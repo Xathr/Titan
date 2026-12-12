@@ -1,10 +1,15 @@
 # Changelog
 
+## v0.13.1
+- Doors, tall plants and beds now place both of their parts (door facing you, bed foot and head).
+- Right-clicking a door, trapdoor or fence gate opens and closes it, and a lever flips. Both halves of a door move together. Sneak to place a block against one instead. Iron doors and trapdoors stay shut, as in vanilla without power.
+- Not yet: buttons and pressure plates (they need timers), redstone power, and fences, panes and walls joining their neighbours.
+
 ## v0.13.0
 - Blocks are placed the way vanilla places them: logs and pillars lie along the face you click, stairs climb away from you and flip when you click the upper half or underside, slabs take the top or bottom half and fill into a double slab when you click the free face, trapdoors lie against the clicked side, furnaces and similar blocks face you, pistons and dispensers follow where you look, and lanterns hang from ceilings.
 - Torches become wall torches when placed on a side (including soul, redstone and copper torches), and cannot be placed on a ceiling. Ladders and buttons attach to the clicked face.
 - The rules key on a block's properties rather than its name, so every block with those properties behaves the same. The properties and state numbering come from the data generator (`world_blocks.txt` gains `block` lines).
-- Not yet: doors, beds and tall plants are refused (they need two blocks), and fences, panes and walls do not connect to neighbours.
+- Not yet: doors, beds and tall plants (fixed in v0.13.1), and fences, panes and walls do not connect to neighbours.
 
 ## v0.12.0
 - Other players are drawn as they really are: crouching when they sneak, with the sprinting animation when they run, swinging their arm when they attack or place blocks, and with the skin layers (cape, jacket, sleeves, trousers, hat) and main hand set in their game options.
