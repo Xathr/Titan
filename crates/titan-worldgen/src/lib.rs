@@ -7,7 +7,9 @@
 pub mod aquifer;
 pub mod biome;
 pub mod density;
+pub mod legacy_noise;
 pub mod noise;
 pub mod overworld;
 pub mod random;
+pub mod surface;
 pub mod zoom;

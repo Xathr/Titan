@@ -102,10 +102,20 @@ fn collect_json(dir: &Path, prefix: &str, target: &mut serde_json::Map<String, V
 fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     let base = input.join("data/minecraft/worldgen");
     let (mut noise, mut density, mut settings) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
+    let (mut rules, mut conditions) = (serde_json::Map::new(), serde_json::Map::new());
+    let mut biomes = serde_json::Map::new();
+    collect_json(&base.join("biome"), "", &mut biomes)?;
+    // Only what generation needs from each biome so far: how warm it is.
+    let climates: serde_json::Map<String, Value> = biomes
+        .iter()
+        .map(|(name, b)| (name.clone(), serde_json::json!({ "temperature": b["temperature"], "temperature_modifier": b.get("temperature_modifier").cloned().unwrap_or(Value::Null) })))
+        .collect();
+    collect_json(&base.join("material_rule"), "", &mut rules)?;
+    collect_json(&base.join("material_condition"), "", &mut conditions)?;
     collect_json(&base.join("noise"), "", &mut noise)?;
     collect_json(&base.join("density_function"), "", &mut density)?;
     collect_json(&base.join("noise_settings"), "", &mut settings)?;
-    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings });
+    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates });
     let text = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     std::fs::write(output.join("worldgen.json"), text).map_err(|e| e.to_string())?;

@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.27.0
+- `titan-worldgen` now builds the surface of chunks the way the game does: grass, dirt, sand, gravel, snow and terracotta by biome, bedrock and deepslate, the copper and iron ore veins with their filler rock, badlands pillars, and icebergs on frozen seas. Every block of 84 chunks, over five seeds and far-apart places, was compared with the game and matched.
+- Biome choice now follows the game's own search tree, including its habit of preferring the previous answer when two biomes are equally near; that was behind the last differences.
+- Still not used by the server; see [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md).
+
 ## v0.26.2
 - Colour for commands, in game and in the console. In game, replies are now several colours at once: `/help` shows each command in yellow with a grey description, `/tps` and `/mspt` go green, yellow or red with how healthy the server is, `/ping` by delay, results in green. Server-written text can use `§` colour codes (`§a` green, `§c` red, `§r` back to plain); players' own chat cannot, so nobody can colour their messages.
 - The console uses the same colours: joins in green, leaves in red, who ran which command, chat with the name picked out, and the start-up lines. `NO_COLOR=1` still turns colour off.
