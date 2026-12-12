@@ -7,6 +7,7 @@ use titan_protocol::packets::play::{
     BlockAction, BlockChangedAck, BlockUpdate, PlayerAction, UseItemOn, face_offset,
 };
 
+use crate::placement::{self, Click};
 use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
 use crate::world::World;
@@ -122,19 +123,22 @@ fn try_place(
     hotbar: &Hotbar,
     click: &UseItemOn,
 ) -> Option<(i32, i32, i32)> {
-    let state = shared.world.blocks().state_for_item(hotbar.held()?)?;
-    let (cx, cy, cz) = click.pos;
-    let (dx, dy, dz) = face_offset(click.face)?;
-    let target = (cx + dx, cy + dy, cz + dz);
-
     let blocks = shared.world.blocks();
+    let held = blocks.state_for_item(hotbar.held()?)?;
+    let (cx, cy, cz) = click.pos;
     let clicked = shared.world.block_at(cx, cy, cz)?;
-    let existing = shared.world.block_at(target.0, target.1, target.2)?;
-    let ok = !blocks.is_air(clicked)
-        && blocks.is_air(existing)
-        && within_reach(slot.position(), click.pos)
-        && within_reach(slot.position(), target);
-    (ok && shared.edit_block(target, state).is_ok()).then_some(target)
+    if blocks.is_air(clicked) || !within_reach(slot.position(), click.pos) {
+        return None;
+    }
+    let (yaw, pitch) = slot.rotation();
+    let request = Click { pos: click.pos, face: click.face, cursor: click.cursor, yaw, pitch };
+    let placement = placement::choose(blocks, held, &request, clicked)?;
+    let (x, y, z) = placement.pos;
+    // A block goes into air, or fills the other half of a slab.
+    let existing = shared.world.block_at(x, y, z)?;
+    let free = blocks.is_air(existing) || placement.pos == click.pos;
+    let ok = free && within_reach(slot.position(), placement.pos);
+    (ok && shared.edit_block(placement.pos, placement.state).is_ok()).then_some(placement.pos)
 }
 
 #[cfg(test)]

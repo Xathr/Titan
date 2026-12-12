@@ -1,0 +1,249 @@
+//! Choosing the block state to place, from the block's own properties.
+//!
+//! Rules key on which properties a block has (`axis`, `facing`, `half`, ...),
+//! not on block names, so every block with those properties behaves alike.
+
+use crate::world::WorldBlocks;
+
+/// A right-click on a block face.
+pub struct Click {
+    pub pos: (i32, i32, i32),
+    /// 0 down, 1 up, 2 north, 3 south, 4 west, 5 east.
+    pub face: u8,
+    /// Where on the face the click landed, 0 to 1 on each axis.
+    pub cursor: [f32; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+/// Where a block goes and what state it has.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub pos: (i32, i32, i32),
+    pub state: u16,
+}
+
+const HORIZONTAL: [&str; 4] = ["south", "west", "north", "east"];
+
+fn face_name(face: u8) -> &'static str {
+    ["down", "up", "north", "south", "west", "east"][usize::from(face.min(5))]
+}
+
+fn opposite(name: &str) -> &'static str {
+    match name {
+        "north" => "south",
+        "south" => "north",
+        "west" => "east",
+        "east" => "west",
+        "up" => "down",
+        _ => "up",
+    }
+}
+
+/// The compass direction a player with this yaw faces.
+fn horizontal(yaw: f32) -> &'static str {
+    HORIZONTAL[((yaw / 90.0 + 0.5).floor() as i64).rem_euclid(4) as usize]
+}
+
+/// The state to place for `held` (the item's default state) and where.
+///
+/// `None` means the block cannot be placed that way.
+pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> Option<Placement> {
+    let (cx, cy, cz) = click.pos;
+    let (dx, dy, dz) = titan_protocol::packets::play::face_offset(click.face)?;
+    let target = (cx + dx, cy + dy, cz + dz);
+    let side = click.face >= 2;
+    let Some(def) = blocks.def_of(held) else {
+        return Some(Placement { pos: target, state: held });
+    };
+
+    // Doors, beds and tall plants are two blocks; only one half is placed here.
+    let two_part = |p: &str, v: &str| def.values(p).is_some_and(|vals| vals.iter().any(|x| x == v));
+    if two_part("half", "upper") || two_part("part", "head") {
+        return None;
+    }
+
+    // Torches turn into their wall form on a side face and need a floor otherwise.
+    if def.name.ends_with("torch") && !def.name.contains("wall") && def.values("facing").is_none() {
+        return match click.face {
+            0 => None,
+            1 => Some(Placement { pos: target, state: held }),
+            _ => {
+                let wall = blocks.def_named(&def.name.replace("torch", "wall_torch"))?;
+                let state = wall.with(wall.default_state(), &[("facing", face_name(click.face))]);
+                Some(Placement { pos: target, state })
+            }
+        };
+    }
+
+    let mut changes: Vec<(&str, &str)> = Vec::new();
+    let top_half = click.face == 0 || (side && click.cursor[1] > 0.5);
+
+    if def.has("axis") {
+        changes.push(("axis", ["y", "y", "z", "z", "x", "x"][usize::from(click.face)]));
+    }
+    if def.has("type") && def.values("type").is_some_and(|v| v.iter().any(|x| x == "double")) {
+        // Clicking the free face of a half slab fills it.
+        if blocks.def_of(clicked).is_some_and(|c| c.name == def.name) {
+            let kind = def.get(clicked, "type");
+            if (kind == Some("bottom") && click.face == 1) || (kind == Some("top") && click.face == 0) {
+                return Some(Placement { pos: click.pos, state: def.with(clicked, &[("type", "double")]) });
+            }
+        }
+        changes.push(("type", if top_half { "top" } else { "bottom" }));
+    }
+    if def.has("hanging") && click.face == 0 {
+        changes.push(("hanging", "true"));
+    }
+    if def.has("face") {
+        changes.push(("face", ["ceiling", "floor", "wall", "wall", "wall", "wall"][usize::from(click.face)]));
+        changes.push(("facing", if side { face_name(click.face) } else { horizontal(click.yaw) }));
+    } else if let Some(values) = def.values("facing") {
+        let looking = horizontal(click.yaw);
+        let four = values.len() == 4;
+        if four && def.has("shape") {
+            // Stairs climb away from the player.
+            changes.push(("facing", looking));
+            changes.push(("half", if top_half { "top" } else { "bottom" }));
+        } else if four && def.has("half") && def.has("open") {
+            // Trapdoors lie against the clicked side, or face the player.
+            changes.push(("facing", if side { face_name(click.face) } else { opposite(looking) }));
+            changes.push(("half", if top_half { "top" } else { "bottom" }));
+        } else if four && !def.has("half") && click.face < 2 && def.name.ends_with("ladder") {
+            return None;
+        } else if four && def.name.ends_with("ladder") {
+            changes.push(("facing", face_name(click.face)));
+        } else if four {
+            changes.push(("facing", opposite(looking)));
+        } else if values.len() == 6 {
+            let towards = if click.pitch > 45.0 {
+                "up"
+            } else if click.pitch < -45.0 {
+                "down"
+            } else {
+                opposite(looking)
+            };
+            changes.push(("facing", towards));
+        }
+    }
+    let state = def.with(held, &changes);
+    Some(Placement { pos: target, state })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn click(pos: (i32, i32, i32), face: u8, cursor_y: f32, yaw: f32, pitch: f32) -> Click {
+        Click { pos, face, cursor: [0.5, cursor_y, 0.5], yaw, pitch }
+    }
+
+    fn held(blocks: &WorldBlocks, name: &str) -> u16 {
+        blocks.def_named(name).unwrap_or_else(|| panic!("no block {name}")).default_state()
+    }
+
+    fn place(name: &str, c: &Click, clicked: u16) -> Option<(Placement, String)> {
+        let blocks = WorldBlocks::load();
+        let p = choose(&blocks, held(&blocks, name), c, clicked)?;
+        let def = blocks.def_of(p.state)?;
+        let desc = def.name.clone();
+        Some((p, desc))
+    }
+
+    fn prop(state: u16, key: &str) -> String {
+        let blocks = WorldBlocks::load();
+        blocks.def_of(state).unwrap().get(state, key).unwrap().to_owned()
+    }
+
+    #[test]
+    fn logs_follow_the_clicked_face() {
+        for (face, axis) in [(0, "y"), (1, "y"), (2, "z"), (3, "z"), (4, "x"), (5, "x")] {
+            let (p, _) = place("oak_log", &click((0, 0, 0), face, 0.5, 0.0, 0.0), 1).unwrap();
+            assert_eq!(prop(p.state, "axis"), axis, "face {face}");
+        }
+    }
+
+    #[test]
+    fn stairs_climb_away_and_flip_on_the_upper_half() {
+        // Yaw 0 faces south, 90 west, 180 north, 270 east.
+        for (yaw, facing) in [(0.0, "south"), (90.0, "west"), (180.0, "north"), (-90.0, "east"), (359.0, "south")] {
+            let (p, _) = place("oak_stairs", &click((0, 0, 0), 1, 0.5, yaw, 0.0), 1).unwrap();
+            assert_eq!(prop(p.state, "facing"), facing, "yaw {yaw}");
+            assert_eq!(prop(p.state, "half"), "bottom");
+        }
+        let (p, _) = place("oak_stairs", &click((0, 0, 0), 3, 0.9, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "half"), "top", "upper half of a side face");
+        let (p, _) = place("oak_stairs", &click((0, 0, 0), 0, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "half"), "top", "underside");
+    }
+
+    #[test]
+    fn slabs_choose_a_half_and_merge() {
+        let blocks = WorldBlocks::load();
+        let slab = held(&blocks, "oak_slab");
+        let def = blocks.def_named("oak_slab").unwrap();
+        let (p, _) = place("oak_slab", &click((0, 0, 0), 3, 0.2, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "type"), "bottom");
+        let (p, _) = place("oak_slab", &click((0, 0, 0), 3, 0.8, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "type"), "top");
+        // Clicking the top of a bottom slab fills the block.
+        let bottom = def.with(slab, &[("type", "bottom")]);
+        let (p, _) = place("oak_slab", &click((4, 5, 6), 1, 0.5, 0.0, 0.0), bottom).unwrap();
+        assert_eq!((p.pos, prop(p.state, "type")), ((4, 5, 6), "double".to_owned()));
+        // Clicking its side does not.
+        let (p, _) = place("oak_slab", &click((4, 5, 6), 3, 0.2, 0.0, 0.0), bottom).unwrap();
+        assert_eq!(p.pos, (4, 5, 7));
+    }
+
+    #[test]
+    fn furnaces_face_the_player_and_pistons_face_the_look() {
+        let (p, _) = place("furnace", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "facing"), "north", "looking south, so the front faces north");
+        let (p, _) = place("piston", &click((0, 0, 0), 1, 0.5, 0.0, 80.0), 1).unwrap();
+        assert_eq!(prop(p.state, "facing"), "up", "looking down puts the head up");
+        let (p, _) = place("piston", &click((0, 0, 0), 1, 0.5, 0.0, -80.0), 1).unwrap();
+        assert_eq!(prop(p.state, "facing"), "down");
+    }
+
+    #[test]
+    fn torches_and_lanterns_and_buttons() {
+        let blocks = WorldBlocks::load();
+        let torch = held(&blocks, "torch");
+        let on_floor = choose(&blocks, torch, &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!((on_floor.state, on_floor.pos), (torch, (0, 1, 0)));
+        assert!(choose(&blocks, torch, &click((0, 0, 0), 0, 0.5, 0.0, 0.0), 1).is_none(), "no torch on a ceiling");
+        let wall = choose(&blocks, torch, &click((0, 0, 0), 5, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(blocks.def_of(wall.state).unwrap().name, "wall_torch");
+        assert_eq!(prop(wall.state, "facing"), "east");
+        let (p, _) = place("lantern", &click((0, 0, 0), 0, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "hanging"), "true");
+        let (p, _) = place("lantern", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "hanging"), "false");
+        let (p, _) = place("stone_button", &click((0, 0, 0), 2, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!((prop(p.state, "face").as_str(), prop(p.state, "facing").as_str()), ("wall", "north"));
+        let (p, _) = place("stone_button", &click((0, 0, 0), 1, 0.5, 90.0, 0.0), 1).unwrap();
+        assert_eq!((prop(p.state, "face").as_str(), prop(p.state, "facing").as_str()), ("floor", "west"));
+    }
+
+    #[test]
+    fn trapdoors_and_ladders() {
+        let (p, _) = place("oak_trapdoor", &click((0, 0, 0), 4, 0.9, 0.0, 0.0), 1).unwrap();
+        assert_eq!((prop(p.state, "facing").as_str(), prop(p.state, "half").as_str()), ("west", "top"));
+        let (p, _) = place("ladder", &click((0, 0, 0), 3, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "facing"), "south");
+        assert!(place("ladder", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).is_none());
+    }
+
+    #[test]
+    fn two_part_blocks_are_not_placed_half_way() {
+        assert!(place("oak_door", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).is_none());
+        assert!(place("red_bed", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).is_none());
+    }
+
+    #[test]
+    fn plain_blocks_are_untouched() {
+        let blocks = WorldBlocks::load();
+        let p = choose(&blocks, 1, &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(p, Placement { pos: (0, 1, 0), state: 1 });
+    }
+}

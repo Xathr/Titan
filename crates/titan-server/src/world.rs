@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use titan_protocol::packets::play::LEVEL_CHUNK_WITH_LIGHT_ID;
 use titan_protocol::{WriteExt, varint};
 
+use crate::blockdef::BlockDef;
 use crate::section::{SECTION_VOLUME, Section};
 use crate::light::{self, CELLS, CELLS_PER_SECTION, Edges, LIGHT_SECTIONS};
 use crate::storage::{Storage, encode_region, region_of};
@@ -59,6 +60,8 @@ pub struct WorldBlocks {
     emission: Vec<u8>,
     /// `(item id, default block state)`, sorted by item.
     items: Vec<(i32, u16)>,
+    /// Blocks whose placed state depends on how they are placed, by first state.
+    defs: Vec<BlockDef>,
 }
 
 impl WorldBlocks {
@@ -69,6 +72,7 @@ impl WorldBlocks {
     fn parse(text: &str) -> Result<Self, String> {
         let (mut state_count, mut air, mut items) = (0, Vec::new(), Vec::new());
         let (mut dampening, mut emission) = (Vec::new(), Vec::new());
+        let mut defs = Vec::new();
         for (i, line) in text.lines().enumerate() {
             let mut parts = line.split(' ');
             let bad = || format!("world_blocks.txt:{}: bad line {line:?}", i + 1);
@@ -94,6 +98,7 @@ impl WorldBlocks {
                     let state = u16::try_from(num(parts.next())?).map_err(|_| bad())?;
                     items.push((item, state));
                 }
+                Some("block") => defs.push(BlockDef::parse(parts).ok_or_else(bad)?),
                 Some("") | None => {}
                 Some(_) => return Err(bad()),
             }
@@ -105,12 +110,22 @@ impl WorldBlocks {
             return Err("world_blocks.txt: light tables must have one digit per block state".into());
         }
         items.sort_unstable();
-        Ok(Self { state_count, air, dampening, emission, items })
+        defs.sort_by_key(|d: &BlockDef| d.default_state());
+        Ok(Self { state_count, air, dampening, emission, items, defs })
     }
 
     #[cfg(test)]
     pub fn state_count(&self) -> u32 {
         self.state_count
+    }
+
+    /// The definition of the block a state belongs to, if it has one.
+    pub fn def_of(&self, state: u16) -> Option<&BlockDef> {
+        self.defs.iter().find(|d| d.contains(state))
+    }
+
+    pub fn def_named(&self, name: &str) -> Option<&BlockDef> {
+        self.defs.iter().find(|d| d.name == name)
     }
 
     pub fn is_air(&self, state: u16) -> bool {

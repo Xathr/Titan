@@ -396,6 +396,11 @@ impl PlayerSlot<'_> {
             .map_or(SPAWN, |m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
+    /// The way the player is looking: yaw and pitch in degrees.
+    pub fn rotation(&self) -> (f32, f32) {
+        self.players.members().get(&self.uuid).map_or((0.0, 0.0), |m| (m.motion.yaw, m.motion.pitch))
+    }
+
     /// Records where the client says the player now is. Other players are
     /// told on the next tick.
     pub fn apply_move(&self, mv: &PlayerMove) {
