@@ -155,6 +155,40 @@ mod tests {
         checked
     }
 
+    /// Prints every column of a chunk like the game oracle does, for finding
+    /// where two versions differ: `DUMP=seed,cx,cz cargo test dump_chunk -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "debugging aid"]
+    fn dump_chunk() {
+        let Ok(spec) = std::env::var("DUMP") else { return };
+        let p: Vec<i64> = spec.split(',').map(|v| v.parse().unwrap()).collect();
+        let (seed, cx, cz) = (p[0], p[1] as i32, p[2] as i32);
+        let data = Data::load();
+        let overworld = Overworld::new(&data, seed);
+        let blocks = overworld.generate_chunk(cx, cz);
+        let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        for z in 0..16 {
+            for x in 0..16 {
+                let mut line = format!("COL {x} {z} ");
+                let (mut last, mut run) = (String::new(), 0);
+                for y in (0..HEIGHT).rev() {
+                    let name = overworld.palette().name(blocks[volume.index(x, y, z)]).to_owned();
+                    if name == last {
+                        run += 1;
+                    } else {
+                        if !last.is_empty() {
+                            line.push_str(&format!("{last}x{run} "));
+                        }
+                        last = name;
+                        run = 1;
+                    }
+                }
+                line.push_str(&format!("{last}x{run}"));
+                println!("{line}");
+            }
+        }
+    }
+
     #[test]
     fn finished_chunks_match_the_game() {
         assert_eq!(check_finished_chunks(include_str!("../tests/surface_fixtures.txt")), 12);
