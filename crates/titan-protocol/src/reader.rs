@@ -51,6 +51,10 @@ impl<'a> Reader<'a> {
         Ok(u16::from_be_bytes(self.read_array()?))
     }
 
+    pub fn read_i16(&mut self) -> Result<i16> {
+        Ok(i16::from_be_bytes(self.read_array()?))
+    }
+
     pub fn read_i32(&mut self) -> Result<i32> {
         Ok(i32::from_be_bytes(self.read_array()?))
     }
