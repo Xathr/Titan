@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.26.1
+- Server health commands, in the spirit of Paper's: `/tps` (ticks per second over the last 1, 5 and 15 minutes), `/mspt` (average, shortest and longest tick time over 5 s, 10 s and 1 min), `/lag` (a summary: tick rate, tick time, memory, players, uptime), `/memory` (also `/mem`), `/uptime`, `/ping` (your keep-alive round trip) and `/version`.
+- Time with nobody online does not count towards the tick rate; only the time the world was actually running does.
+- Memory use is read from the system on Linux and Windows; on other systems `/memory` says it cannot be read.
+
 ## v0.26.0
 - `titan-worldgen` can now find the biome of a single block the way the game does: the biome map is known per 4-block cell, and a block takes the cell the game picks from the eight around it, with the odds shaped by a hash of the world seed. Checked against the game for three seeds and ten places each.
 - Not used by the server yet; see [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md).
