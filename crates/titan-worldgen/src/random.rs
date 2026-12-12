@@ -165,6 +165,19 @@ impl LegacyRandom {
         }
     }
 
+    pub fn set_seed(&mut self, seed: i64) {
+        self.seed = ((seed as u64) ^ 0x5_DEEC_E66D) & 0xFFFF_FFFF_FFFF;
+    }
+
+    pub fn next_float(&mut self) -> f32 {
+        self.next(24) as f32 * 5.960_464_5e-8_f32
+    }
+
+    pub fn next_long(&mut self) -> i64 {
+        let high = i64::from(self.next(32));
+        (high << 32).wrapping_add(i64::from(self.next(32)))
+    }
+
     pub fn next_double(&mut self) -> f64 {
         let upper = i64::from(self.next(26));
         let lower = i64::from(self.next(27));

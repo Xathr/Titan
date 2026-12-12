@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use crate::aquifer::{Aquifer, AquiferConfig, Fill, GlobalFluid};
 use crate::biome::{BiomeTable, Climate};
-use crate::surface::{AIR, BiomeAt, LAVA, STONE, SurfaceBuilder, WATER};
+use crate::carver;
+use crate::surface::{AIR, BiomeAt, LAVA, STONE, SurfaceBuilder, SurfaceInfo, WATER};
 use crate::zoom;
 use crate::density::{Data, Node, World};
 use crate::noise::Volume;
@@ -35,6 +36,8 @@ pub struct Overworld {
     aquifer: AquiferConfig,
     aquifer_random: crate::random::PositionalFactory,
     global: GlobalFluid,
+    seed: i64,
+    caves: bool,
 }
 
 impl Overworld {
@@ -66,14 +69,21 @@ impl Overworld {
         let sea_level_for_surface = settings["sea_level"].as_i64().expect("sea_level") as i32;
         let surface = SurfaceBuilder::new(data, &mut world, sea_level_for_surface);
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level } }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true }
+    }
+
+    /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
+    #[must_use]
+    pub fn without_caves(mut self) -> Self {
+        self.caves = false;
+        self
     }
 
     /// The blocks of a finished chunk (shape, fluids and surface layers) as
     /// numbers into [`Overworld::palette`], in the game's order.
     pub fn generate_chunk(&self, chunk_x: i32, chunk_z: i32) -> Vec<u16> {
-        let mut blocks: Vec<u16> = self
-            .fill_chunk(chunk_x, chunk_z)
+        let (fills, mut aquifer, volume) = self.shape_chunk(chunk_x, chunk_z);
+        let mut blocks: Vec<u16> = fills
             .into_iter()
             .map(|fill| match fill {
                 Fill::Air => AIR,
@@ -82,8 +92,70 @@ impl Overworld {
                 Fill::Lava => LAVA,
             })
             .collect();
-        self.surface.build(chunk_x, chunk_z, &mut blocks, &self.biomes);
+        let info = self.surface.build(chunk_x, chunk_z, &mut blocks, &self.biomes);
+        self.carve(chunk_x, chunk_z, &mut blocks, &volume, &mut aquifer, &info);
         blocks
+    }
+
+    /// Digs the caves and canyons into a chunk that has its surface, filling
+    /// what they open with air, water or lava the way the game's aquifers say.
+    fn carve(&self, chunk_x: i32, chunk_z: i32, blocks: &mut [u16], volume: &Volume, aquifer: &mut Aquifer<'_>, info: &SurfaceInfo) {
+        if !self.caves {
+            return;
+        }
+        let mask = carver::carve_chunk(self.seed, chunk_x, chunk_z);
+        if mask.is_empty() {
+            return;
+        }
+        let special = self.surface.carve_blocks();
+        // One above the highest block of each column (the game's heightmap).
+        let mut heights = [MIN_Y; 256];
+        for z in 0..16 {
+            for x in 0..16 {
+                if let Some(top) = (0..HEIGHT).rev().find(|&y| blocks[volume.index(x, y, z)] != AIR) {
+                    heights[(z * 16 + x) as usize] = MIN_Y + top + 1;
+                }
+            }
+        }
+        for (x, z, bottom, top) in mask.runs() {
+            let (world_x, world_z) = (chunk_x * 16 + x, chunk_z * 16 + z);
+            let mut has_grass = false;
+            for y in (bottom..=top).rev() {
+                let at = volume.index(x, y - MIN_Y, z);
+                let block = blocks[at];
+                if block == special.bedrock {
+                    continue;
+                }
+                if block == special.grass || block == special.mycelium {
+                    has_grass = true;
+                }
+                let Some(fill) = aquifer.compute_substance(world_x, y, world_z, 0.0) else { continue };
+                let state = match fill {
+                    Fill::Air => AIR,
+                    Fill::Stone => STONE,
+                    Fill::Water => WATER,
+                    Fill::Lava => LAVA,
+                };
+                blocks[at] = state;
+                let column = (z * 16 + x) as usize;
+                if state != AIR {
+                    heights[column] = heights[column].max(y + 1);
+                } else if heights[column] - 1 == y {
+                    heights[column] = (MIN_Y..y).rev().find(|&below| blocks[volume.index(x, below - MIN_Y, z)] != AIR).map_or(MIN_Y, |below| below + 1);
+                }
+                if !has_grass || y <= MIN_Y {
+                    continue;
+                }
+                let below = volume.index(x, y - 1 - MIN_Y, z);
+                if blocks[below] != special.dirt {
+                    continue;
+                }
+                let under_fluid = state == WATER || state == LAVA;
+                if let Some(top_material) = self.surface.top_material(info, chunk_x, chunk_z, &heights, world_x, y - 1, world_z, under_fluid, &self.biomes) {
+                    blocks[below] = top_material;
+                }
+            }
+        }
     }
 
     /// The biome of every 4 by 4 by 4 cell of a chunk, as numbers for
@@ -129,6 +201,10 @@ impl Overworld {
     /// The blocks of a chunk, in the game's order: for each row `z`, each
     /// column `x`, from the bottom up.
     pub fn fill_chunk(&self, chunk_x: i32, chunk_z: i32) -> Vec<Fill> {
+        self.shape_chunk(chunk_x, chunk_z).0
+    }
+
+    fn shape_chunk(&self, chunk_x: i32, chunk_z: i32) -> (Vec<Fill>, Aquifer<'_>, Volume) {
         let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
         let density = self.final_density.sample_volume(&volume);
         let mut aquifer = Aquifer::new(&self.aquifer, self.aquifer_random, self.global, &volume);
@@ -142,7 +218,7 @@ impl Overworld {
                 }
             }
         }
-        blocks
+        (blocks, aquifer, volume)
     }
 }
 
@@ -155,6 +231,10 @@ mod tests {
     /// `B` lines: seed, chunk, a hash of the name of every block, and how many
     /// there are of each.
     fn check_finished_chunks(fixtures: &str) -> usize {
+        check_chunks(fixtures, false)
+    }
+
+    fn check_chunks(fixtures: &str, caves: bool) -> usize {
         let data = Data::load();
         let mut worlds = std::collections::HashMap::new();
         let table = std::sync::Arc::new(BiomeTable::load());
@@ -163,7 +243,10 @@ mod tests {
         for line in fixtures.lines() {
             let p: Vec<&str> = line.split(' ').collect();
             let (seed, cx, cz): (i64, i32, i32) = (p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
-            let overworld = worlds.entry(seed).or_insert_with(|| Overworld::with_table(&data, seed, table.clone()));
+            let overworld = worlds.entry(seed).or_insert_with(|| {
+                let world = Overworld::with_table(&data, seed, table.clone());
+                if caves { world } else { world.without_caves() }
+            });
             let blocks = overworld.generate_chunk(cx, cz);
             let palette = overworld.palette();
             let mut counts = std::collections::BTreeMap::new();
@@ -202,7 +285,7 @@ mod tests {
         let p: Vec<i64> = spec.split(',').map(|v| v.parse().unwrap()).collect();
         let (seed, cx, cz) = (p[0], p[1] as i32, p[2] as i32);
         let data = Data::load();
-        let overworld = Overworld::new(&data, seed);
+        let overworld = Overworld::new(&data, seed).without_caves();
         let blocks = overworld.generate_chunk(cx, cz);
         let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
         for z in 0..16 {
@@ -257,6 +340,11 @@ mod tests {
     }
 
     #[test]
+    fn chunks_with_caves_and_canyons_match_the_game() {
+        assert_eq!(check_chunks(include_str!("../tests/carver_fixtures.txt"), true), 72);
+    }
+
+    #[test]
     fn chunks_hold_the_same_blocks_as_the_game() {
         let data = Data::load();
         let mut worlds = std::collections::HashMap::new();
@@ -266,7 +354,7 @@ mod tests {
             let (seed, cx, cz): (i64, i32, i32) = (p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
             let want_hash: u64 = p[4].parse().unwrap();
             let want_counts: Vec<usize> = p[5..9].iter().map(|c| c.parse().unwrap()).collect();
-            let overworld = worlds.entry(seed).or_insert_with(|| Overworld::new(&data, seed));
+            let overworld = worlds.entry(seed).or_insert_with(|| Overworld::new(&data, seed).without_caves());
             let blocks = overworld.fill_chunk(cx, cz);
             let mut counts = [0usize; 4];
             let mut hash = 0xcbf2_9ce4_8422_2325_u64;
