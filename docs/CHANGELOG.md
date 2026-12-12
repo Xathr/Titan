@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.8.1
+- Chat flood protection reworked as a leaky bucket: a burst of 5 messages, then about one per 1.5 seconds. Faster messages are dropped with a notice and never reach other players; persistent flooding is kicked.
+- The console now logs when players leave and when they are kicked (and why).
+- A kick message is no longer lost when a flooding client is disconnected.
+
 ## v0.8.0
 - Tick loop at 20 TPS that parks when nobody is online (no CPU use when idle).
 - World clock: the day/night cycle advances and is synchronised every second.

@@ -12,6 +12,7 @@ use titan_protocol::packets::play::{
 };
 use titan_protocol::{Encode, Packet, encode_typed};
 use tokio::sync::{Notify, broadcast};
+use tracing::info;
 use uuid::Uuid;
 
 /// A complete, ready-to-send packet frame shared between connections.
@@ -156,6 +157,7 @@ impl Drop for PlayerSlot<'_> {
         let mut members = self.players.members();
         let announced = members.remove(&self.uuid).is_some_and(|m| m.announced);
         if announced {
+            info!(name = %self.name, "left the game");
             self.players.broadcast(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
             self.players.broadcast(frame(&SystemChat::colored(
                 format!("{} left the game", self.name),
