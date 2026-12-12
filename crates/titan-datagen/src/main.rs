@@ -1,0 +1,318 @@
+//! Converts the output of Mojang's data generator into the two compact text
+//! files Titan embeds: `registry_data.txt` and `tags.txt`.
+//!
+//! Usage: `titan-datagen <generator-output-dir> <output-dir>`
+//!
+//! See `docs/DATAGEN.md` for how to produce the generator output.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use serde_json::Value;
+
+/// Registries whose contents the server sends to the client during
+/// configuration, in the order they are sent. The position of an entry within
+/// its registry is its numeric ID on the wire.
+const SYNCHRONIZED: &[&str] = &[
+    "banner_pattern",
+    "block_transformer",
+    "chat_type",
+    "damage_type",
+    "dialog",
+    "dimension_type",
+    "enchantment",
+    "instrument",
+    "jukebox_song",
+    "painting_variant",
+    "sulfur_cube_archetype",
+    "test_environment",
+    "test_instance",
+    "timeline",
+    "trim_material",
+    "trim_pattern",
+    "world_clock",
+    "worldgen/biome",
+    "cat_variant",
+    "cat_sound_variant",
+    "chicken_variant",
+    "chicken_sound_variant",
+    "cow_variant",
+    "cow_sound_variant",
+    "frog_variant",
+    "pig_variant",
+    "pig_sound_variant",
+    "wolf_variant",
+    "wolf_sound_variant",
+    "zombie_nautilus_variant",
+];
+
+type Result<T> = std::result::Result<T, String>;
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let [input, output] = args.as_slice() else {
+        eprintln!("usage: titan-datagen <generator-output-dir> <output-dir>");
+        return ExitCode::from(2);
+    };
+    match run(Path::new(input), Path::new(output)) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(input: &Path, output: &Path) -> Result<()> {
+    let data = input.join("data/minecraft");
+
+    // Synchronized registries: entry names in sorted (= ID) order.
+    let mut synced: Vec<(&str, Vec<String>)> = Vec::new();
+    for &registry in SYNCHRONIZED {
+        let names = list_entries(&data.join(registry))?;
+        if names.is_empty() {
+            return Err(format!("registry {registry} has no entries in {}", data.display()));
+        }
+        synced.push((registry, names));
+    }
+
+    // Built-in registries: name -> protocol id, from the reports.
+    let reports = read_json(&input.join("reports/registries.json"))?;
+    let mut builtin: HashMap<String, HashMap<String, i32>> = HashMap::new();
+    for (key, reg) in reports.as_object().ok_or("registries.json is not an object")? {
+        let entries = reg["entries"].as_object().ok_or("registry without entries")?;
+        let mut map = HashMap::with_capacity(entries.len());
+        for (name, v) in entries {
+            let id = v["protocol_id"].as_i64().ok_or("entry without protocol_id")?;
+            map.insert(name.clone(), id as i32);
+        }
+        builtin.insert(key.clone(), map);
+    }
+
+    // Every registry that can carry tags, with name -> id lookups.
+    let mut lookup: HashMap<String, HashMap<String, i32>> = builtin;
+    for (registry, names) in &synced {
+        let map = names
+            .iter()
+            .enumerate()
+            .map(|(i, n)| (format!("minecraft:{n}"), i as i32))
+            .collect();
+        lookup.insert(format!("minecraft:{registry}"), map);
+    }
+
+    let tags = collect_tags(&data.join("tags"), &lookup)?;
+
+    std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
+    write(output.join("registry_data.txt"), &render_registries(&synced))?;
+    write(output.join("tags.txt"), &render_tags(&tags))?;
+    eprintln!(
+        "wrote {} synchronized registries and tags for {} registries",
+        synced.len(),
+        tags.len()
+    );
+    Ok(())
+}
+
+fn render_registries(synced: &[(&str, Vec<String>)]) -> String {
+    let mut out = String::new();
+    for (registry, names) in synced {
+        let _ = writeln!(out, "[{registry}]");
+        for name in names {
+            let _ = writeln!(out, "{name}");
+        }
+    }
+    out
+}
+
+fn render_tags(tags: &BTreeMap<String, BTreeMap<String, Vec<i32>>>) -> String {
+    let mut out = String::new();
+    for (registry, by_name) in tags {
+        let _ = writeln!(out, "[{registry}]");
+        for (name, ids) in by_name {
+            out.push_str(name);
+            for id in ids {
+                let _ = write!(out, " {id}");
+            }
+            out.push('\n');
+        }
+    }
+    out
+}
+
+/// Walks the tags directory and resolves every tag to numeric entry IDs.
+///
+/// Returns `registry (without namespace) -> tag name -> ids`.
+fn collect_tags(
+    root: &Path,
+    lookup: &HashMap<String, HashMap<String, i32>>,
+) -> Result<BTreeMap<String, BTreeMap<String, Vec<i32>>>> {
+    // registry -> tag name -> raw "values" array
+    let mut raw: BTreeMap<String, BTreeMap<String, Value>> = BTreeMap::new();
+    let mut files = Vec::new();
+    walk(root, &mut files)?;
+    for file in files {
+        let rel = file.strip_prefix(root).unwrap().with_extension("");
+        let parts: Vec<String> =
+            rel.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        // Longest leading path that names a known registry; the rest is the tag name.
+        let split = (1..parts.len())
+            .rev()
+            .find(|&n| lookup.contains_key(&format!("minecraft:{}", parts[..n].join("/"))));
+        let Some(split) = split else { continue }; // a registry the client does not know
+        let registry = parts[..split].join("/");
+        let name = parts[split..].join("/");
+        raw.entry(registry).or_default().insert(name, read_json(&file)?);
+    }
+
+    let mut resolved: BTreeMap<String, BTreeMap<String, Vec<i32>>> = BTreeMap::new();
+    for (registry, tags) in &raw {
+        let ids = &lookup[&format!("minecraft:{registry}")];
+        let mut memo: HashMap<String, Vec<i32>> = HashMap::new();
+        for name in tags.keys() {
+            let mut stack = HashSet::new();
+            resolve(registry, name, tags, ids, &mut memo, &mut stack)?;
+        }
+        let by_name = tags.keys().map(|n| (n.clone(), memo.remove(n).unwrap())).collect();
+        resolved.insert(registry.clone(), by_name);
+    }
+    Ok(resolved)
+}
+
+fn resolve(
+    registry: &str,
+    name: &str,
+    tags: &BTreeMap<String, Value>,
+    ids: &HashMap<String, i32>,
+    memo: &mut HashMap<String, Vec<i32>>,
+    stack: &mut HashSet<String>,
+) -> Result<Vec<i32>> {
+    if let Some(done) = memo.get(name) {
+        return Ok(done.clone());
+    }
+    if !stack.insert(name.to_owned()) {
+        return Err(format!("tag cycle at #{registry}/{name}"));
+    }
+    let values = tags[name]["values"].as_array().ok_or_else(|| format!("tag {name} has no values"))?;
+    let mut out: Vec<i32> = Vec::new();
+    let mut seen = HashSet::new();
+    let mut push = |id: i32, out: &mut Vec<i32>| {
+        if seen.insert(id) {
+            out.push(id);
+        }
+    };
+    for value in values {
+        let (entry, required) = match value {
+            Value::String(s) => (s.as_str(), true),
+            Value::Object(o) => (
+                o.get("id").and_then(Value::as_str).ok_or("tag entry object without id")?,
+                o.get("required").and_then(Value::as_bool).unwrap_or(true),
+            ),
+            _ => return Err(format!("bad value in tag {registry}/{name}")),
+        };
+        if let Some(reference) = entry.strip_prefix('#') {
+            let short = reference.strip_prefix("minecraft:").unwrap_or(reference);
+            if tags.contains_key(short) {
+                for id in resolve(registry, short, tags, ids, memo, stack)? {
+                    push(id, &mut out);
+                }
+            } else if required {
+                return Err(format!("{registry}/{name} references missing tag #{reference}"));
+            }
+        } else if let Some(&id) = ids.get(entry) {
+            push(id, &mut out);
+        } else if required {
+            return Err(format!("{registry}/{name} references unknown entry {entry}"));
+        }
+    }
+    stack.remove(name);
+    memo.insert(name.to_owned(), out.clone());
+    Ok(out)
+}
+
+/// Lists `*.json` files under `dir` as slash-separated names without extension.
+fn list_entries(dir: &Path) -> Result<Vec<String>> {
+    let mut files = Vec::new();
+    walk(dir, &mut files)?;
+    let mut names: Vec<String> = files
+        .iter()
+        .map(|f| {
+            let rel = f.strip_prefix(dir).unwrap().with_extension("");
+            rel.components().map(|c| c.as_os_str().to_string_lossy()).collect::<Vec<_>>().join("/")
+        })
+        .collect();
+    names.sort();
+    Ok(names)
+}
+
+fn walk(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    let read = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    for entry in read {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() {
+            walk(&path, out)?;
+        } else if path.extension().is_some_and(|e| e == "json") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn read_json(path: &Path) -> Result<Value> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+fn write(path: PathBuf, text: &str) -> Result<()> {
+    std::fs::write(&path, text).map_err(|e| format!("{}: {e}", path.display()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn ids() -> HashMap<String, i32> {
+        [("minecraft:a", 1), ("minecraft:b", 2), ("minecraft:c", 3)]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect()
+    }
+
+    fn tags(v: Value) -> BTreeMap<String, Value> {
+        v.as_object().unwrap().iter().map(|(k, v)| (k.clone(), v.clone())).collect()
+    }
+
+    fn resolve_all(t: &BTreeMap<String, Value>, name: &str) -> Result<Vec<i32>> {
+        resolve("x", name, t, &ids(), &mut HashMap::new(), &mut HashSet::new())
+    }
+
+    #[test]
+    fn includes_are_flattened_and_deduplicated() {
+        let t = tags(json!({
+            "inner": { "values": ["minecraft:a", "minecraft:b"] },
+            "outer": { "values": ["#minecraft:inner", "minecraft:b", "minecraft:c"] },
+        }));
+        assert_eq!(resolve_all(&t, "outer").unwrap(), vec![1, 2, 3]);
+    }
+
+    #[test]
+    fn optional_missing_entries_are_skipped_required_ones_fail() {
+        let t = tags(json!({
+            "optional": { "values": [{ "id": "minecraft:gone", "required": false }, "minecraft:a"] },
+            "required": { "values": ["minecraft:gone"] },
+        }));
+        assert_eq!(resolve_all(&t, "optional").unwrap(), vec![1]);
+        assert!(resolve_all(&t, "required").is_err());
+    }
+
+    #[test]
+    fn cycles_are_detected() {
+        let t = tags(json!({
+            "a": { "values": ["#minecraft:b"] },
+            "b": { "values": ["#minecraft:a"] },
+        }));
+        assert!(resolve_all(&t, "a").is_err());
+    }
+}
