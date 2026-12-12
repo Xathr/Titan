@@ -8,20 +8,25 @@
 //! ```text
 //! titan-bot [--host 127.0.0.1] [--port 25565] [--name Bot] [--radius 6]
 //!           [--chat "hello"] [--count 1] [--idle] [--seconds N]
+//!           [--sneak] [--sprint] [--swing] [--skin 7F] [--left]
 //! ```
 //!
 //! With `--count 50` fifty bots (Bot1 to Bot50) join from one process;
 //! `--idle` keeps them standing still, and `--seconds` stops after a while.
+//! `--sneak`, `--sprint` and `--swing` make them do those things, so another
+//! player can be seen crouching, running and swinging; `--skin` takes the
+//! skin layers to show as hex (default 7F, everything) and `--left` makes
+//! them left-handed.
 
 use std::process::ExitCode;
 use std::time::Duration;
 
 use titan_protocol::packets::configuration::{
-    FinishConfigurationAck, KnownPacksRequest, KnownPacksResponse,
+    ClientInformation, FinishConfigurationAck, KnownPacksRequest, KnownPacksResponse,
 };
 use titan_protocol::packets::handshake::{Handshake, Intent};
 use titan_protocol::packets::login::{LoginAcknowledged, LoginStart};
-use titan_protocol::packets::play::{KeepAliveResponse, serverbound};
+use titan_protocol::packets::play::{KeepAliveResponse, PlayerInput, serverbound};
 use titan_protocol::{
     FrameReader, GAME_VERSION, PROTOCOL_VERSION, Packet, Reader, WriteExt, encode_typed,
 };
@@ -48,6 +53,11 @@ struct Options {
     count: usize,
     idle: bool,
     seconds: Option<u64>,
+    sneak: bool,
+    sprint: bool,
+    swing: bool,
+    skin: u8,
+    left: bool,
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -60,6 +70,11 @@ fn parse_args() -> Result<Options, String> {
         count: 1,
         idle: false,
         seconds: None,
+        sneak: false,
+        sprint: false,
+        swing: false,
+        skin: 0x7F,
+        left: false,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -73,8 +88,17 @@ fn parse_args() -> Result<Options, String> {
             "--count" => o.count = value()?.parse().ok().filter(|n| *n >= 1).ok_or("bad --count")?,
             "--seconds" => o.seconds = Some(value()?.parse().map_err(|_| "bad --seconds")?),
             "--idle" => o.idle = true,
+            "--sneak" => o.sneak = true,
+            "--sprint" => o.sprint = true,
+            "--swing" => o.swing = true,
+            "--left" => o.left = true,
+            "--skin" => {
+                let digits = value()?;
+                let digits = digits.trim_start_matches("0x");
+                o.skin = u8::from_str_radix(digits, 16).map_err(|_| "bad --skin (hex, like 7F)")?;
+            }
             "--help" | "-h" => {
-                return Err("usage: titan-bot [--host H] [--port P] [--name N] [--radius R] [--chat TEXT] [--count N] [--idle] [--seconds S]".into());
+                return Err("usage: titan-bot [--host H] [--port P] [--name N] [--radius R] [--chat TEXT] [--count N] [--idle] [--seconds S] [--sneak] [--sprint] [--swing] [--skin HEX] [--left]".into());
             }
             other => return Err(format!("unknown option {other}")),
         }
@@ -195,6 +219,21 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
         }
     }
     send(&mut w, &LoginAcknowledged).await?;
+    send(
+        &mut w,
+        &ClientInformation {
+            language: "en_us".into(),
+            view_distance: 8,
+            chat_visibility: 0,
+            chat_colors: true,
+            skin_parts: o.skin,
+            main_hand: i32::from(!o.left),
+            text_filtering: false,
+            allow_listing: true,
+            particles: 0,
+        },
+    )
+    .await?;
 
     // Configuration: accept the server's data packs, then finish.
     loop {
@@ -229,6 +268,18 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                     PLAY_LOGIN => {
                         in_world = true;
                         let _ = joined.send(());
+                        // The first field of the join packet is our entity ID.
+                        let entity = Reader::new(&packet.body).read_i32()?;
+                        if o.sneak {
+                            send_raw(&mut w, serverbound::PLAYER_INPUT, &[PlayerInput::SHIFT]).await?;
+                        }
+                        if o.sprint {
+                            let mut command = Vec::new();
+                            command.write_varint(entity);
+                            command.write_varint(1); // start sprinting
+                            command.write_varint(0);
+                            send_raw(&mut w, serverbound::PLAYER_COMMAND, &command).await?;
+                        }
                     }
                     PLAY_KEEP_ALIVE => {
                         let id = Reader::new(&packet.body).read_i64()?;
@@ -241,9 +292,15 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                     _ => {}
                 }
             }
-            _ = ticker.tick(), if in_world && !o.idle => {
-                angle += 0.05;
+            _ = ticker.tick(), if in_world => {
                 steps += 1;
+                if o.swing && steps % 20 == 0 {
+                    send_raw(&mut w, serverbound::PUNCH, &[]).await?;
+                }
+                if o.idle {
+                    continue;
+                }
+                angle += 0.05;
                 let (x, z) = (centre_x + o.radius * angle.cos(), centre_z + o.radius * angle.sin());
                 // Face the direction of travel; yaw 0 looks along +Z, 90 along -X.
                 let (dx, dz) = (-angle.sin(), angle.cos());
