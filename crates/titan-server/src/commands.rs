@@ -23,15 +23,16 @@ pub struct Context<'a> {
 const FILL_LIMIT: i64 = 32_768;
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 5] = ["help", "list", "light", "setblock", "fill"];
+pub const NAMES: [&str; 6] = ["help", "list", "light", "seed", "setblock", "fill"];
 
 /// What `/help` prints. A leading `# ` marks a heading and `! ` an error;
 /// the chat code colours them.
-const HELP: [&str; 8] = [
+const HELP: [&str; 9] = [
     "# Titan commands",
     "/help - show this list",
     "/list - who is online",
     "/light - the light level where you stand",
+    "/seed - the number this world was generated from",
     "/setblock <x> <y> <z> <block> - change one block",
     "/fill <x1> <y1> <z1> <x2> <y2> <z2> <block> - fill a box (up to 32768 blocks)",
     "Coordinates can be relative: ~ is here, ~5 is five blocks away.",
@@ -66,6 +67,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 None => vec!["You are outside the world.".to_owned()],
             }
         }
+        "seed" => vec![format!("Seed: {} ({} world)", ctx.world.seed() as i64, ctx.world.kind().name())],
         "setblock" | "fill" => build(command, ctx),
         "" => vec!["Type /help for a list of commands.".to_owned()],
         other => vec![format!("! Unknown command: /{other}. Type /help for a list of commands.")],

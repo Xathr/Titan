@@ -21,6 +21,12 @@
 `build`, `chore`, `test`, `refactor`, `perf`. Scope is optional (`protocol`,
 `server`, `world`).
 
+## Tidying up
+
+After a release, delete the branch it was made on (`git push origin --delete
+feature/<name>`). Everything on it is already in `dev` and `main`, so the
+only branches that stay are `main` and `dev`.
+
 ## Tags
 
 Each milestone is tagged `vMAJOR.MINOR.PATCH` on `main`. See

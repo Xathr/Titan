@@ -39,6 +39,12 @@ type SectionEntry = (u8, u8, u8, i32);
 /// A block change waiting for a tick: `(due tick, block)`.
 type Due = (i64, (i32, i32, i32));
 
+/// A seed for a new world: not secret, just different each time.
+fn random_seed() -> u64 {
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64);
+    (nanos ^ (u64::from(std::process::id()) << 40)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 1
+}
+
 pub struct Shared {
     pub config: Config,
     pub config_data: ConfigData,
@@ -66,10 +72,15 @@ impl Shared {
             registry_entry_id("dimension_type", "overworld").expect("overworld dimension exists");
         let overworld_clock =
             registry_entry_id("world_clock", "overworld").expect("overworld clock exists");
+        let kind = crate::terrain::Kind::parse(&config.world_type).unwrap_or(crate::terrain::Kind::Terrain);
+        let seed = match config.seed {
+            0 => random_seed(),
+            fixed => fixed as u64,
+        };
         let world = if config.world_dir.as_os_str().is_empty() {
-            World::new(biome, WorldBlocks::load())
+            World::with_generator(biome, WorldBlocks::load(), kind, seed)
         } else {
-            World::open(biome, WorldBlocks::load(), &config.world_dir)?
+            World::open_with(biome, WorldBlocks::load(), &config.world_dir, kind, seed)?
         };
         #[cfg(feature = "online")]
         let auth = if config.online_mode {
@@ -88,7 +99,7 @@ impl Shared {
         Ok(Self {
             #[cfg(feature = "online")]
             auth,
-            players: Players::new(config.max_players as usize),
+            players: Players::with_spawn(config.max_players as usize, world.spawn()),
             config,
             config_data,
             world,

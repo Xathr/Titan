@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.19.0
+- Terrain generation: rolling hills, mountains, seas with sandy beaches, tunnels underground, and trees (thick forests and open plains), all made from a seed. `world_type = "terrain"` (the default for new worlds) or `"flat"`, and `seed` (0 = random). `/seed` shows it.
+- Only edited chunks are saved, as before, so a world stays small. A `titan.world` file in the world folder records how it was made, so it never changes after creation; older flat worlds stay flat.
+- New players appear on dry land near the origin.
+- Water counts as fluid in the chunk data now (checked with the game's own chunk reader on generated terrain: sea, caves, leaves and trunks).
+- About 2 ms to generate and encode a chunk. 30 players joining at once: 0.3 s, 12.5 MB of memory.
+- Not yet: biomes, rivers, ores, villages, flowing water.
+
 ## v0.18.1
 - The version shown at start-up and in the build was stuck at 0.17.0; it now matches the release.
 

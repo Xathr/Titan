@@ -221,7 +221,9 @@ struct Member {
 }
 
 /// Where players first appear.
-const SPAWN: (f64, f64, f64) = (0.5, crate::world::SURFACE_Y as f64, 0.5);
+/// Where players appear in a superflat world (the default for tests).
+#[cfg(test)]
+const FLAT_SPAWN: (f64, f64, f64) = (0.5, crate::world::SURFACE_Y as f64, 0.5);
 
 /// Another player, as a newly joined player needs to see them.
 pub struct Peer {
@@ -236,11 +238,17 @@ pub struct Players {
     tx: broadcast::Sender<Message>,
     wake: Notify,
     max: usize,
+    spawn: (f64, f64, f64),
 }
 
 impl Players {
+    #[cfg(test)]
     pub fn new(max: usize) -> Self {
-        Self { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max }
+        Self::with_spawn(max, FLAT_SPAWN)
+    }
+
+    pub fn with_spawn(max: usize, spawn: (f64, f64, f64)) -> Self {
+        Self { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, spawn }
     }
 
     fn members(&self) -> MutexGuard<'_, HashMap<Uuid, Member>> {
@@ -340,7 +348,7 @@ impl Players {
                 game_mode: 1,
                 entity_id,
                 announced: false,
-                motion: Motion::at(SPAWN.0, SPAWN.1, SPAWN.2),
+                motion: Motion::at(self.spawn.0, self.spawn.1, self.spawn.2),
                 look: Look::default(),
                 properties: Arc::from([]),
             },
@@ -428,7 +436,7 @@ impl PlayerSlot<'_> {
         self.players
             .members()
             .get(&self.uuid)
-            .map_or(SPAWN, |m| (m.motion.x, m.motion.y, m.motion.z))
+            .map_or(self.players.spawn, |m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
     pub fn is_sneaking(&self) -> bool {

@@ -1,10 +1,10 @@
 //! The world and its blocks.
 //!
-//! The world is an endless superflat: bedrock, two layers of dirt, grass, then
-//! air. Every chunk starts out identical, so untouched chunks cost nothing:
-//! they are sent from one pre-encoded template. A chunk gets its own storage
-//! only when a player edits it, and from then on it is encoded from what it
-//! actually contains (and cached until the next edit).
+//! The world is endless and generated from a seed (see [`crate::terrain`]), or
+//! an endless superflat. Chunks nobody has changed are generated again when
+//! needed and kept in a small cache; a chunk gets its own storage only when a
+//! player edits it, and from then on it is encoded from what it actually
+//! contains (and cached until the next edit). Only edited chunks are saved.
 
 use std::collections::{HashMap, HashSet};
 use std::io;
@@ -18,11 +18,13 @@ use crate::blockdef::BlockDef;
 use crate::section::{SECTION_VOLUME, Section};
 use crate::light::{self, CELLS, CELLS_PER_SECTION, Edges, LIGHT_SECTIONS};
 use crate::storage::{Storage, encode_region, region_of};
+use crate::terrain::{Generator, Kind};
 
 const BLOCK_DATA: &str = include_str!("../data/world_blocks.txt");
 
 /// Block state IDs, taken from `reports/blocks.json` of the 26.3 server jar
 /// (the default state of each block). Refresh them when upgrading versions.
+#[cfg(test)]
 mod block {
     pub const AIR: u16 = 0;
     pub const BEDROCK: u16 = 88;
@@ -36,9 +38,11 @@ pub const MIN_Y: i32 = -64;
 pub const HEIGHT: i32 = 384;
 pub(crate) const SECTIONS: usize = (HEIGHT / 16) as usize;
 /// Layers of solid ground in the flat world: bedrock, dirt, dirt, grass.
+#[cfg(test)]
 const SURFACE_LAYERS: usize = 4;
 
 /// Y coordinate a player stands at on top of the grass.
+#[cfg(test)]
 pub const SURFACE_Y: i32 = MIN_Y + SURFACE_LAYERS as i32;
 /// How far from the origin blocks may be edited, as in vanilla.
 pub const MAX_HORIZONTAL: i32 = 29_999_999;
@@ -64,6 +68,8 @@ pub struct WorldBlocks {
     defs: Vec<BlockDef>,
     /// `(block name, default state)`, sorted by name.
     names: Vec<(String, u16)>,
+    /// State ranges of water and lava, which count as fluid in a section.
+    fluids: Vec<(u16, u16)>,
 }
 
 impl WorldBlocks {
@@ -119,7 +125,12 @@ impl WorldBlocks {
         items.sort_unstable();
         defs.sort_by_key(|d: &BlockDef| d.default_state());
         names.sort_unstable();
-        Ok(Self { state_count, air, dampening, emission, items, defs, names })
+        let fluids = ["water", "lava"]
+            .iter()
+            .filter_map(|n| names.binary_search_by(|(name, _)| name.as_str().cmp(n)).ok())
+            .map(|i| (names[i].1, names[i].1 + 15))
+            .collect();
+        Ok(Self { state_count, air, dampening, emission, items, defs, names, fluids })
     }
 
     #[cfg(test)]
@@ -163,6 +174,11 @@ impl WorldBlocks {
         self.defs.iter().find(|d| d.name == name)
     }
 
+    /// Whether a state is water or lava (any level).
+    pub fn is_fluid(&self, state: u16) -> bool {
+        self.fluids.iter().any(|(lo, hi)| (*lo..=*hi).contains(&state))
+    }
+
     pub fn is_air(&self, state: u16) -> bool {
         self.air.contains(&state)
     }
@@ -195,7 +211,8 @@ fn block_index(x: i32, y: i32, z: i32) -> usize {
     (((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize
 }
 
-/// The state of the unedited world at height `y`.
+/// The state of the unedited superflat at height `y`.
+#[cfg(test)]
 fn flat_state(y: i32) -> u16 {
     match y - MIN_Y {
         0 => block::BEDROCK,
@@ -212,20 +229,13 @@ struct Chunk {
 }
 
 impl Chunk {
-    /// A chunk exactly as the flat world generates it.
-    fn pristine() -> Self {
-        let mut ground = [block::AIR; SECTION_VOLUME];
-        for (i, state) in ground.iter_mut().enumerate() {
-            *state = flat_state(MIN_Y + (i >> 8) as i32);
-        }
-        let mut sections = vec![Section::from_states(&ground)];
-        sections.resize(SECTIONS, Section::Uniform(block::AIR));
+    fn from_sections(sections: Vec<Section>) -> Self {
         Self { sections, encoded: Mutex::new(None) }
     }
 
-    /// Whether every block equals the other chunk's.
-    fn matches(&self, other: &Chunk) -> bool {
-        self.sections.iter().zip(&other.sections).all(|(a, b)| match (a, b) {
+    /// Whether every block equals the generated ones.
+    fn matches(&self, other: &[Section]) -> bool {
+        self.sections.iter().zip(other).all(|(a, b)| match (a, b) {
             (Section::Uniform(x), Section::Uniform(y)) => x == y,
             _ => (0..SECTION_VOLUME).all(|i| a.get(i) == b.get(i)),
         })
@@ -234,6 +244,84 @@ impl Chunk {
     fn invalidate(&mut self) {
         *self.encoded.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
     }
+}
+
+/// Recently generated chunks, so players moving about do not make the server
+/// generate the same ground again and again.
+/// Cache entries by chunk, each with the tick it was last used.
+type Recent<V> = HashMap<(i32, i32), (u64, V)>;
+
+#[derive(Default)]
+struct GenCache {
+    tick: u64,
+    bodies: Recent<Arc<[u8]>>,
+    sections: Recent<Arc<Vec<Section>>>,
+}
+
+/// How many encoded chunks and block lists are kept.
+const BODY_CACHE: usize = 384;
+const SECTION_CACHE: usize = 24;
+
+fn evict<V>(map: &mut Recent<V>, limit: usize) {
+    while map.len() > limit {
+        if let Some(oldest) = map.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| *k) {
+            map.remove(&oldest);
+        }
+    }
+}
+
+impl GenCache {
+    fn body(&mut self, key: (i32, i32)) -> Option<Arc<[u8]>> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.bodies.get_mut(&key).map(|(t, b)| {
+            *t = tick;
+            b.clone()
+        })
+    }
+
+    fn put_body(&mut self, key: (i32, i32), body: Arc<[u8]>) {
+        self.tick += 1;
+        self.bodies.insert(key, (self.tick, body));
+        evict(&mut self.bodies, BODY_CACHE);
+    }
+
+    fn section(&mut self, key: (i32, i32)) -> Option<Arc<Vec<Section>>> {
+        self.tick += 1;
+        let tick = self.tick;
+        self.sections.get_mut(&key).map(|(t, s)| {
+            *t = tick;
+            s.clone()
+        })
+    }
+
+    fn put_section(&mut self, key: (i32, i32), sections: Arc<Vec<Section>>) {
+        self.tick += 1;
+        self.sections.insert(key, (self.tick, sections));
+        evict(&mut self.sections, SECTION_CACHE);
+    }
+
+    fn forget_body(&mut self, key: (i32, i32)) {
+        self.bodies.remove(&key);
+    }
+
+    fn clear(&mut self) {
+        self.bodies = HashMap::new();
+        self.sections = HashMap::new();
+    }
+}
+
+/// Reads the `titan.world` record of how a world was made.
+fn parse_meta(text: &str) -> Option<(Kind, u64)> {
+    let (mut kind, mut seed) = (None, None);
+    for line in text.lines() {
+        match line.split_once('=').map(|(k, v)| (k.trim(), v.trim())) {
+            Some(("generator", v)) => kind = Kind::parse(v),
+            Some(("seed", v)) => seed = v.parse().ok(),
+            _ => {}
+        }
+    }
+    Some((kind?, seed?))
 }
 
 /// What a save wrote.
@@ -246,8 +334,12 @@ pub struct SaveStats {
 pub struct World {
     biome: i32,
     blocks: WorldBlocks,
-    /// The encoded chunk body of an unedited chunk.
-    pristine: Arc<[u8]>,
+    generator: Generator,
+    /// Superflat only: every unedited chunk is the same bytes.
+    flat_body: Option<Arc<[u8]>>,
+    flat_sections: Option<Arc<Vec<Section>>>,
+    /// Recently generated chunks that nobody has edited.
+    cache: Mutex<GenCache>,
     chunks: RwLock<HashMap<(i32, i32), Chunk>>,
     /// Where the world is saved, if it is saved at all.
     storage: Option<Storage>,
@@ -256,37 +348,86 @@ pub struct World {
 }
 
 impl World {
+    /// A superflat world kept in memory.
+    #[cfg(test)]
     pub fn new(biome: i32, blocks: WorldBlocks) -> Self {
-        let pristine = encode_body(
-            &Chunk::pristine().sections,
-            biome,
-            &blocks,
-            &Edges::uniform(SURFACE_LAYERS as u16),
-        )
-        .into();
+        Self::with_generator(biome, blocks, Kind::Flat, 0)
+    }
+
+    pub fn with_generator(biome: i32, blocks: WorldBlocks, kind: Kind, seed: u64) -> Self {
+        let generator = Generator::new(kind, seed, &blocks);
+        let (mut flat_body, mut flat_sections) = (None, None);
+        if kind == Kind::Flat {
+            let sections = generator.chunk(0, 0);
+            flat_body = Some(encode_body(&sections, biome, &blocks, &Edges::uniform(4)).into());
+            flat_sections = Some(Arc::new(sections));
+        }
         Self {
             biome,
             blocks,
-            pristine,
+            generator,
+            flat_body,
+            flat_sections,
+            cache: Mutex::default(),
             chunks: RwLock::default(),
             storage: None,
             dirty: Mutex::default(),
         }
     }
 
-    /// A world saved in `dir`, loading whatever was saved there before.
+    /// A saved superflat world in `dir` (or a new one).
+    #[cfg(test)]
     pub fn open(biome: i32, blocks: WorldBlocks, dir: &Path) -> io::Result<Self> {
+        Self::open_with(biome, blocks, dir, Kind::Flat, 0)
+    }
+
+    /// A world saved in `dir`, loading whatever was saved there before.
+    ///
+    /// The kind and seed are remembered in the folder, so a world keeps the
+    /// terrain it was made with. A folder that has saved chunks but no record
+    /// is an older superflat world and stays flat.
+    pub fn open_with(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64) -> io::Result<Self> {
         let storage = Storage::open(dir)?;
         let loaded = storage.load_all(blocks.state_count)?;
-        let mut world = Self::new(biome, blocks);
-        world.chunks = RwLock::new(
-            loaded
-                .into_iter()
-                .map(|(key, sections)| (key, Chunk { sections, encoded: Mutex::new(None) }))
-                .collect(),
-        );
+        let meta = dir.join("titan.world");
+        let (kind, seed) = match std::fs::read_to_string(&meta).ok().and_then(|t| parse_meta(&t)) {
+            Some(found) => found,
+            None => {
+                let chosen = if loaded.is_empty() { (wanted, seed) } else { (Kind::Flat, 0) };
+                std::fs::write(&meta, format!("generator = {}\nseed = {}\n", chosen.0.name(), chosen.1))?;
+                chosen
+            }
+        };
+        let mut world = Self::with_generator(biome, blocks, kind, seed);
+        world.chunks = RwLock::new(loaded.into_iter().map(|(key, sections)| (key, Chunk::from_sections(sections))).collect());
         world.storage = Some(storage);
         Ok(world)
+    }
+
+    pub fn kind(&self) -> Kind {
+        self.generator.kind()
+    }
+
+    pub fn seed(&self) -> u64 {
+        self.generator.seed()
+    }
+
+    /// Where new players appear.
+    pub fn spawn(&self) -> (f64, f64, f64) {
+        self.generator.spawn_point()
+    }
+
+    /// The blocks of an unedited chunk, from the cache when it is there.
+    fn generated(&self, key: (i32, i32)) -> Arc<Vec<Section>> {
+        if let Some(flat) = &self.flat_sections {
+            return flat.clone();
+        }
+        if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).section(key) {
+            return found;
+        }
+        let made = Arc::new(self.generator.chunk(key.0, key.1));
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, made.clone());
+        made
     }
 
     /// Forgets the cached encodings of edited chunks, freeing their memory.
@@ -294,6 +435,7 @@ impl World {
     /// They are rebuilt on demand, so this costs a few milliseconds per chunk
     /// the next time a player needs it. Called when nobody is online.
     pub fn trim_caches(&self) {
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
         for chunk in self.read().values() {
             *chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
@@ -324,7 +466,6 @@ impl World {
             let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *dirty).into_iter().collect()
         };
-        let pristine = Chunk::pristine();
         let (mut stats, mut first_error) = (SaveStats::default(), None);
         for region in regions {
             // Serialise while holding the lock (CPU only), write after letting go of it.
@@ -334,7 +475,7 @@ impl World {
                     .iter()
                     .filter(|(key, _)| region_of(key.0, key.1) == region)
                     // A chunk that was edited back to how it started needs no space.
-                    .filter(|(_, chunk)| !chunk.matches(&pristine))
+                    .filter(|(key, chunk)| !chunk.matches(&self.generated(**key)))
                     .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice()))
                     .collect();
                 selected.sort_unstable_by_key(|(x, z, _)| (*x, *z));
@@ -380,7 +521,7 @@ impl World {
         }
         Some(match self.read().get(&(x >> 4, z >> 4)) {
             Some(chunk) => chunk.sections[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)),
-            None => flat_state(y),
+            None => self.generated((x >> 4, z >> 4))[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)),
         })
     }
 
@@ -402,10 +543,13 @@ impl World {
         let mut chunks = self.write();
         let key = (x >> 4, z >> 4);
         // Do not create storage for a chunk just to record "nothing changed".
-        if !chunks.contains_key(&key) && flat_state(y) == state {
-            return Ok(false);
+        if !chunks.contains_key(&key) {
+            let ground = self.generated(key);
+            if ground[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)) == state {
+                return Ok(false);
+            }
         }
-        let chunk = chunks.entry(key).or_insert_with(Chunk::pristine);
+        let chunk = chunks.entry(key).or_insert_with(|| Chunk::from_sections((*self.generated(key)).clone()));
         let section = &mut chunk.sections[((y - MIN_Y) >> 4) as usize];
         let index = block_index(x, y, z);
         let old = section.get(index);
@@ -414,6 +558,7 @@ impl World {
         }
         section.set(index, state);
         chunk.invalidate();
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(key);
         if self.storage.is_some() {
             self.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(region_of(key.0, key.1));
         }
@@ -426,8 +571,11 @@ impl World {
             (lz == 0, (key.0, key.1 - 1)),
             (lz == 15, (key.0, key.1 + 1)),
         ] {
-            if on_border && let Some(other) = chunks.get_mut(&neighbour) {
-                other.invalidate();
+            if on_border {
+                if let Some(other) = chunks.get_mut(&neighbour) {
+                    other.invalidate();
+                }
+                self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(neighbour);
             }
         }
         on_change(old);
@@ -445,12 +593,12 @@ impl World {
         }
         let chunks = self.read();
         let key = (x >> 4, z >> 4);
-        let pristine;
+        let generated;
         let sections = match chunks.get(&key) {
             Some(chunk) => &chunk.sections,
             None => {
-                pristine = Chunk::pristine();
-                &pristine.sections
+                generated = self.generated(key);
+                &generated[..]
             }
         };
         let (dampening, emission) = light_inputs(sections, &self.blocks);
@@ -461,18 +609,18 @@ impl World {
 
     /// The column heights just outside a chunk, for lighting its edges.
     fn edges(&self, chunks: &HashMap<(i32, i32), Chunk>, x: i32, z: i32) -> Edges {
-        let heights = |dx: i32, dz: i32| match chunks.get(&(x + dx, z + dz)) {
-            Some(chunk) => column_heights(&chunk.sections, &self.blocks).map(|h| h as u16),
-            None => [SURFACE_LAYERS as u16; HEIGHTMAP_ENTRIES],
+        let height = |wx: i32, wz: i32| -> u16 {
+            match chunks.get(&(wx >> 4, wz >> 4)) {
+                Some(chunk) => column_height(&chunk.sections, &self.blocks, (wx & 15) as usize, (wz & 15) as usize) as u16,
+                None => self.generator.column_top(wx, wz),
+            }
         };
-        let (west, east) = (heights(-1, 0), heights(1, 0));
-        let (north, south) = (heights(0, -1), heights(0, 1));
-        // The neighbour's column nearest to us, for each position along the border.
+        let (bx, bz) = (x * 16, z * 16);
         Edges {
-            west: std::array::from_fn(|k| west[(k << 4) | 15]),
-            east: std::array::from_fn(|k| east[k << 4]),
-            north: std::array::from_fn(|k| north[(15 << 4) | k]),
-            south: std::array::from_fn(|k| south[k]),
+            west: std::array::from_fn(|k| height(bx - 1, bz + k as i32)),
+            east: std::array::from_fn(|k| height(bx + 16, bz + k as i32)),
+            north: std::array::from_fn(|k| height(bx + k as i32, bz - 1)),
+            south: std::array::from_fn(|k| height(bx + k as i32, bz + 16)),
         }
     }
 
@@ -482,7 +630,7 @@ impl World {
     pub fn chunk_body(&self, x: i32, z: i32) -> Arc<[u8]> {
         let chunks = self.read();
         match chunks.get(&(x, z)) {
-            None => self.pristine.clone(),
+            None => self.generated_body(&chunks, x, z),
             Some(chunk) => {
                 let mut cache = chunk.encoded.lock().unwrap_or_else(|e| e.into_inner());
                 cache
@@ -493,6 +641,19 @@ impl World {
                     .clone()
             }
         }
+    }
+
+    fn generated_body(&self, chunks: &HashMap<(i32, i32), Chunk>, x: i32, z: i32) -> Arc<[u8]> {
+        if let Some(flat) = &self.flat_body {
+            return flat.clone();
+        }
+        if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).body((x, z)) {
+            return found;
+        }
+        let sections = self.generated((x, z));
+        let body: Arc<[u8]> = encode_body(&sections, self.biome, &self.blocks, &self.edges(chunks, x, z)).into();
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_body((x, z), body.clone());
+        body
     }
 
     /// Appends a complete Chunk Data and Update Light frame for `(x, z)`.
@@ -572,22 +733,22 @@ fn write_packed(out: &mut Vec<u8>, values: impl ExactSizeIterator<Item = u64>, b
     }
 }
 
-/// The first free layer above the highest block in each column, counted from
-/// the bottom of the world (zero for an empty column).
-fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP_ENTRIES] {
-    let mut heights = [0u64; HEIGHTMAP_ENTRIES];
-    for (column, height) in heights.iter_mut().enumerate() {
-        let (x, z) = ((column & 15) as i32, (column >> 4) as i32);
-        'search: for (i, section) in sections.iter().enumerate().rev() {
-            for ly in (0..16).rev() {
-                if !blocks.is_air(section.get(block_index(x, ly, z))) {
-                    *height = (i * 16 + ly as usize + 1) as u64;
-                    break 'search;
-                }
+/// The first free layer above the highest block in a column, counted from the
+/// bottom of the world (zero for an empty column).
+fn column_height(sections: &[Section], blocks: &WorldBlocks, x: usize, z: usize) -> u64 {
+    for (i, section) in sections.iter().enumerate().rev() {
+        for ly in (0..16).rev() {
+            if !blocks.is_air(section.get(block_index(x as i32, ly, z as i32))) {
+                return (i * 16 + ly as usize + 1) as u64;
             }
         }
     }
-    heights
+    0
+}
+
+/// [`column_height`] for every column of a chunk.
+fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP_ENTRIES] {
+    std::array::from_fn(|column| column_height(sections, blocks, column & 15, column >> 4))
 }
 
 /// Everything in a chunk packet after the chunk's X and Z.
@@ -621,14 +782,14 @@ fn write_section(out: &mut Vec<u8>, section: &Section, biome: i32, blocks: &Worl
     match section {
         Section::Uniform(state) => {
             out.write_u16(if blocks.is_air(*state) { 0 } else { SECTION_VOLUME as u16 });
-            out.write_u16(0); // fluid count: no water or lava is placeable yet
+            out.write_u16(if blocks.is_fluid(*state) { SECTION_VOLUME as u16 } else { 0 });
             write_single_value(out, i32::from(*state));
         }
         other => {
             let dense = other.to_dense();
             let non_air = dense.iter().filter(|s| !blocks.is_air(**s)).count();
             out.write_u16(non_air as u16);
-            out.write_u16(0);
+            out.write_u16(dense.iter().filter(|s| blocks.is_fluid(**s)).count() as u16);
             write_block_palette(out, &dense, blocks.state_count);
         }
     }
@@ -898,6 +1059,30 @@ mod tests {
         assert_eq!(b.state_for_item(1_000_000), None);
         assert!(WorldBlocks::parse("states 5\nitem x 1\n").is_err());
         assert!(WorldBlocks::parse("air 0\n").is_err(), "state count is required");
+    }
+
+    /// Times making and encoding terrain chunks.
+    /// Run with `cargo test --release -- --ignored --nocapture terrain_speed`.
+    #[test]
+    #[ignore = "measurement"]
+    fn terrain_speed() {
+        let w = World::with_generator(5, WorldBlocks::load(), Kind::Terrain, 2024);
+        let started = std::time::Instant::now();
+        let mut bytes = 0;
+        for x in -8..=8 {
+            for z in -8..=8 {
+                bytes += w.chunk_body(x, z).len();
+            }
+        }
+        let took = started.elapsed();
+        println!("289 chunks in {took:?} ({:?} each), {} KB encoded ({} bytes each)", took / 289, bytes / 1024, bytes / 289);
+        let again = std::time::Instant::now();
+        for x in -8..=8 {
+            for z in -8..=8 {
+                w.chunk_body(x, z);
+            }
+        }
+        println!("289 cached chunks in {:?}", again.elapsed());
     }
 
     #[test]

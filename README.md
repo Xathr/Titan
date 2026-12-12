@@ -19,9 +19,10 @@ on CPU, RAM and disk.
 | Other players' sneaking, sprinting, arm swings and skin layers (cape, jacket, sleeves, hat) | working |
 | Breaking and placing blocks (creative mode), seen by everyone, with sky and block light | working |
 | Saving the world to disk (autosave and on shutdown) | working |
+| Terrain: hills, mountains, seas, beaches, caves and trees, from a seed | working |
 | Held items and armour on other players, mobs, survival | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
-You join a flat world with bedrock, dirt and grass, in creative mode. You can
+You join a generated world (or a flat one, if you choose) in creative mode. You can
 walk, fly and chat, and you see other players in the world. You can build and
 break blocks, and your changes are saved in the `world` folder.
 
