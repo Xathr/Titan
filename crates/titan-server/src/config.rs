@@ -28,7 +28,7 @@ pub struct Config {
     pub motd: String,
     /// Maximum number of players shown in the server list.
     pub max_players: u32,
-    /// Async worker threads. 0 picks automatically (CPU count, at most 4).
+    /// Async worker threads. 0 picks automatically (CPU count, at most 2).
     /// Lower values use less memory and CPU on small hosts.
     pub worker_threads: usize,
     /// Chunks sent around each player, in each direction (2-32). Lower values
@@ -80,7 +80,7 @@ impl Config {
     /// Resolves `worker_threads`, applying the automatic default.
     pub fn effective_worker_threads(&self) -> usize {
         match self.worker_threads {
-            0 => std::thread::available_parallelism().map_or(1, |n| n.get()).min(4),
+            0 => std::thread::available_parallelism().map_or(1, |n| n.get()).min(2),
             n => n,
         }
     }
@@ -118,6 +118,14 @@ mod tests {
         }
         let ok: Config = toml::from_str("view_distance = 12").unwrap();
         assert!(ok.validate().is_ok());
+    }
+
+    #[test]
+    fn worker_threads_default_to_a_small_pool() {
+        let auto = Config::default().effective_worker_threads();
+        assert!((1..=2).contains(&auto), "{auto}");
+        let chosen = Config { worker_threads: 6, ..Config::default() };
+        assert_eq!(chosen.effective_worker_threads(), 6, "an explicit setting is respected");
     }
 
     #[test]

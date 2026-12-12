@@ -22,6 +22,7 @@ use titan_protocol::{
 use uuid::Uuid;
 
 use crate::login::{is_valid_name, offline_uuid};
+use crate::net::write_all_vectored;
 use crate::play::serve_play;
 use crate::players::{JoinError, PlayerSlot};
 use crate::state::Shared;
@@ -200,11 +201,11 @@ where
         return finish(r, w).await;
     }
 
-    // Every registry and the tags, then finish: again a single write.
-    let mut out = Vec::with_capacity(shared.config_data.frames.len() + 8);
-    out.extend_from_slice(&shared.config_data.frames);
-    encode_typed(&mut out, &FinishConfiguration)?;
-    w.write_all(&out).await.map_err(ProtocolError::from)?;
+    // Every registry and the tags, then finish. The registry data is the same
+    // for everyone, so it goes out from where it is stored, not from a copy.
+    let mut finish_frame = Vec::new();
+    encode_typed(&mut finish_frame, &FinishConfiguration)?;
+    write_all_vectored(w, &[&shared.config_data.frames, &finish_frame]).await.map_err(ProtocolError::from)?;
 
     expect(r, FinishConfigurationAck::ID).await?.decode::<FinishConfigurationAck>()?;
 
