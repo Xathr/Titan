@@ -104,7 +104,12 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
 
 /// Handles right-clicking a block: place the block in hand next to it.
 pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &UseItemOn) {
-    let placed = (!click.off_hand).then(|| try_place(shared, slot, hotbar, click)).flatten();
+    let used = !click.off_hand && !slot.is_sneaking() && interact(shared, slot, click);
+    let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, hotbar, click)).flatten();
+    if used {
+        acknowledge(shared, slot, click.sequence);
+        return;
+    }
     if placed.is_none() {
         // Nothing was placed: make sure the client's guess is corrected.
         resync(shared, slot, click.pos);
@@ -114,6 +119,40 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         }
     }
     acknowledge(shared, slot, click.sequence);
+}
+
+/// Right-clicking a door, trapdoor, fence gate or lever flips it. Returns
+/// whether the block was one of those.
+fn interact(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
+    let blocks = shared.world.blocks();
+    let (x, y, z) = click.pos;
+    let Some(state) = shared.world.block_at(x, y, z) else { return false };
+    let Some(def) = blocks.def_of(state) else { return false };
+    let property = if def.has("open") && !def.name.starts_with("iron_") {
+        "open"
+    } else if def.name == "lever" {
+        "powered"
+    } else {
+        return false;
+    };
+    if !within_reach(slot.position(), click.pos) {
+        return false;
+    }
+    let flipped = if def.get(state, property) == Some("true") { "false" } else { "true" };
+    let _ = shared.edit_block(click.pos, def.with(state, &[(property, flipped)]));
+    // The other half of a door follows.
+    let other_y = match def.get(state, "half") {
+        Some("lower") if def.has("hinge") => Some(y + 1),
+        Some("upper") if def.has("hinge") => Some(y - 1),
+        _ => None,
+    };
+    if let Some(oy) = other_y
+        && let Some(other) = shared.world.block_at(x, oy, z)
+        && def.contains(other)
+    {
+        let _ = shared.edit_block((x, oy, z), def.with(other, &[(property, flipped)]));
+    }
+    true
 }
 
 /// Returns the position of the new block if one was placed.
@@ -138,7 +177,17 @@ fn try_place(
     let existing = shared.world.block_at(x, y, z)?;
     let free = blocks.is_air(existing) || placement.pos == click.pos;
     let ok = free && within_reach(slot.position(), placement.pos);
-    (ok && shared.edit_block(placement.pos, placement.state).is_ok()).then_some(placement.pos)
+    if !ok {
+        return None;
+    }
+    if let Some(((ex, ey, ez), extra)) = placement.extra {
+        let room = shared.world.block_at(ex, ey, ez).is_some_and(|s| blocks.is_air(s));
+        if !room || shared.edit_block((ex, ey, ez), extra).is_err() {
+            resync(shared, slot, (ex, ey, ez));
+            return None;
+        }
+    }
+    shared.edit_block(placement.pos, placement.state).is_ok().then_some(placement.pos)
 }
 
 #[cfg(test)]

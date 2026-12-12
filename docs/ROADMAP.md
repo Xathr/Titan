@@ -17,7 +17,8 @@ Each milestone is one tagged release.
 | v0.11.0 | World saving: edited chunks persisted to disk, autosave | done |
 | v0.12.0 | Player poses and animations: sneaking, sprinting, arm swing, skin layers | done |
 | v0.13.0 | Block placement that follows the way you face: logs, stairs, slabs, trapdoors, furnaces, torches and more | done |
-| v0.14.0 | Two-block items (doors, beds, tall plants) and blocks that connect to neighbours (fences, panes, walls) | next |
+| v0.13.1 | Doors, beds and tall plants place fully; doors, trapdoors, gates and levers can be used | done |
+| v0.14.0 | Blocks that connect to neighbours (fences, panes, walls, glass panes), buttons | next |
 | later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
 
 ## How registry data works
