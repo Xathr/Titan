@@ -10,10 +10,12 @@ on CPU, RAM and disk.
 |---|---|
 | Server list ping (MOTD, player count, version) | working |
 | Offline-mode login with vanilla-compatible UUIDs | working |
+| Configuration state: known packs, all synchronized registries, tags | working |
 | Joining and playing in a world | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
-A player who logs in is currently disconnected with a message saying joining is
-not implemented yet. That is expected.
+A player who logs in goes through the whole configuration phase and is then
+disconnected in the play state with a message saying joining is not
+implemented yet. That is expected.
 
 ## Quick start
 
@@ -48,6 +50,7 @@ change log verbosity.
 |---|---|
 | `crates/titan-protocol` | Wire format: VarInt, framing, packet definitions. No sockets or logging. |
 | `crates/titan-server` | The `titan` binary: config, networking, connection handling. |
+| `crates/titan-datagen` | Developer tool that builds the embedded registry and tag data ([docs/DATAGEN.md](docs/DATAGEN.md)). |
 
 ## Development
 
@@ -57,13 +60,14 @@ cargo clippy --workspace --all-targets
 ```
 
 Releases are tagged `v0.x.0`; each tag corresponds to one milestone, listed in
-the [changelog](docs/CHANGELOG.md).
+the [changelog](docs/CHANGELOG.md). Branching is described in
+[docs/BRANCHING.md](docs/BRANCHING.md).
 
 ## Performance goals
 
 Titan avoids per-connection and per-packet overhead by design: buffered socket
 reads, a small fixed worker pool, bounded buffers, and no background work when
-idle. An idle release build uses roughly 3 MB of RAM.
+idle. An idle release build uses roughly 4 MB of RAM, with all registry and tag data embedded in a 1.5 MB binary.
 
 ## License
 
