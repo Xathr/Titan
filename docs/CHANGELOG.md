@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.10.1
+- Lighting: sky light and block light now spread like vanilla (sideways, dimmed by leaves and water, passing through glass), so the space under overhangs and roofs is dim rather than pitch black after you rejoin. Torches, glowstone and other glowing blocks light their surroundings.
+- Light is carried over chunk borders for daylight, and a chunk's cached encoding is refreshed when a neighbour's border changes.
 - The repository is now Rust only: the Dockerfile and the Python and Java verification scripts were removed. They remain in the git history (see docs/VERIFYING.md).
 
 ## v0.10.0
