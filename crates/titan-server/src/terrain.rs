@@ -140,6 +140,8 @@ struct Vanilla {
     states: Vec<u16>,
     /// The registry ID of each biome the generator names.
     biome_ids: Vec<i32>,
+    /// Where players stand when they arrive, worked out once.
+    spawn: std::sync::OnceLock<i32>,
 }
 
 impl Vanilla {
@@ -158,7 +160,19 @@ impl Vanilla {
         let biome_ids = (0..overworld.biome_count())
             .map(|i| crate::config_data::registry_entry_id("worldgen/biome", overworld.biome_name(i as u16)).unwrap_or(0))
             .collect();
-        Self { overworld, states, biome_ids }
+        Self { overworld, states, biome_ids, spawn: std::sync::OnceLock::new() }
+    }
+
+    /// The y of the first free block above the highest solid one in a column,
+    /// read from the chunk itself (the estimate can be a few blocks off).
+    fn stand_at(&self, x: i32, z: i32) -> i32 {
+        let blocks = self.overworld.generate_chunk(x >> 4, z >> 4);
+        let volume = titan_worldgen::noise::Volume::new([16, HEIGHT, 16], [(x >> 4) * 16, MIN_Y, (z >> 4) * 16], [1, 1, 1]);
+        let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
+        (0..HEIGHT)
+            .rev()
+            .find(|&y| self.states[usize::from(blocks[volume.index(lx as i32, y, lz as i32)])] != 0)
+            .map_or(SEA_LEVEL, |y| MIN_Y + y + 1)
     }
 
     fn sections(&self, cx: i32, cz: i32) -> Vec<Section> {
@@ -391,7 +405,10 @@ impl Generator {
                         }
                     }
                 }
-                let top = ground_at(best.0, best.1) + 1;
+                let top: i32 = match &self.vanilla {
+                    Some(v) => *v.spawn.get_or_init(|| v.stand_at(best.0, best.1)),
+                    None => ground_at(best.0, best.1) + 1,
+                };
                 // A snow layer would cover the spot in cold places.
                 (f64::from(best.0) + 0.5, f64::from(top), f64::from(best.1) + 0.5)
             }

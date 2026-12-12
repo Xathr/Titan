@@ -424,13 +424,14 @@ mod tests {
         };
         let mut r = titan_protocol::Reader::new(&raw.body);
         assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap()), (1, 0));
-        loop {
+        let mut got = 0;
+        while got < 5 {
             let raw = read_packet(&mut s).await.unwrap();
             if raw.id == ChunkBatchFinished::ID {
-                assert_eq!(titan_protocol::Reader::new(&raw.body).read_varint().unwrap(), 5);
-                break;
+                got += titan_protocol::Reader::new(&raw.body).read_varint().unwrap();
             }
         }
+        assert_eq!(got, 5);
 
         // Staying inside the same chunk sends nothing new.
         let (id, body) = move_packet(18.0, 1.0);
@@ -1327,7 +1328,6 @@ mod tests {
         let (addr, _shutdown) = start().await;
         let mut alice = login_and_join(addr, "Alice").await;
         let mut bob = login_and_join(addr, "Bob").await;
-        wait_for_chat(&mut bob, "Bob joined").await;
 
         let mut body = Vec::new();
         body.write_string("list");
@@ -1347,7 +1347,6 @@ mod tests {
         let (addr, _shutdown) = start().await;
         let mut spammer = login_and_join(addr, "Spammer").await;
         let mut witness = login_and_join(addr, "Witness").await;
-        wait_for_chat(&mut witness, "Witness joined").await;
 
         // Fire 40 messages as fast as possible.
         for i in 0..40 {

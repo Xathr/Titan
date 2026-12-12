@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.28.3
+- Players no longer appear inside the ground in vanilla worlds: the spawn height is read from the generated chunk instead of an estimate.
+- Chat and commands stay responsive while the view loads: chunks are generated and sent 4 at a time rather than 16, so each pause is short.
+
 ## v0.28.2
 - Joining a vanilla world no longer stalls. The view used to be generated and sent in one go before anything else was handled, so the join message and console line arrived about 10 seconds late. Chunks now stream in groups of 16 (nearest first) while the connection keeps answering, and the join is announced immediately.
 
