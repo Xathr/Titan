@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "titan-bot"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "titan-protocol",
  "tokio",
@@ -459,14 +459,14 @@ dependencies = [
 
 [[package]]
 name = "titan-datagen"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "titan-protocol"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "flate2",
  "thiserror",
@@ -476,7 +476,7 @@ dependencies = [
 
 [[package]]
 name = "titan-server"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "md-5",
  "serde",

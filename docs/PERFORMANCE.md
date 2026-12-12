@@ -65,7 +65,7 @@ Writes are limited to the regions that changed.
 ## Measuring it yourself
 
 ```bash
-cargo build --release
+cargo build --release -p titan-server -p titan-bot
 target/release/titan                       # in one terminal
 target/release/titan-bot --count 50 --idle --seconds 20   # in another
 ```
