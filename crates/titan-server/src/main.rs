@@ -2,6 +2,7 @@ mod config;
 mod config_data;
 mod connection;
 mod login;
+mod play;
 mod server;
 mod state;
 mod status;
