@@ -39,19 +39,31 @@ You need the Java version the server jar requires (Java 25 for Minecraft
    `titan-datagen` checks the file's shape. The small program that writes it
    is not part of this Rust-only repository.
 
-4. Convert its output:
+4. Add `biome_params.txt` to the generator's output directory: the table the
+   game uses to pick a biome from the climate. It is built in code, not in the
+   data files, so it is dumped from the server's overworld biome parameter
+   list: one line per entry, `biome` followed by the minimum and maximum of
+   temperature, humidity, continentalness, erosion, depth and weirdness, and
+   the offset, all as the game's own integers (the values times 10,000). As
+   with `light.txt`, the small program that writes it is not part of this
+   repository.
+
+5. Convert its output:
 
    ```bash
-   cargo run -p titan-datagen -- generated crates/titan-server/data
+   cargo run -p titan-datagen -- generated crates/titan-server/data crates/titan-worldgen/data
    ```
 
-5. Refresh the block state IDs used by the flat world in
+   The third argument is optional; it also writes the world generation data
+   (`worldgen.json` and a copy of `biome_params.txt`).
+
+6. Refresh the block state IDs used by the flat world in
    `crates/titan-server/src/world.rs` from `generated/reports/blocks.json`
    (the default state of `air`, `bedrock`, `dirt` and `grass_block`).
-6. Check `PLAYER_ENTITY_TYPE` in `crates/titan-protocol/src/packets/play.rs`
+7. Check `PLAYER_ENTITY_TYPE` in `crates/titan-protocol/src/packets/play.rs`
    against `minecraft:entity_type` / `minecraft:player` in
    `generated/reports/registries.json`.
-7. Update `PROTOCOL_VERSION` and `GAME_VERSION` in
+8. Update `PROTOCOL_VERSION` and `GAME_VERSION` in
    `crates/titan-protocol/src/lib.rs`, check packet IDs against
    `generated/reports/packets.json`, and run `cargo test --workspace`.
 

@@ -55,17 +55,63 @@ type Result<T> = std::result::Result<T, String>;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let [input, output] = args.as_slice() else {
-        eprintln!("usage: titan-datagen <generator-output-dir> <output-dir>");
-        return ExitCode::from(2);
+    let (input, output, worldgen) = match args.as_slice() {
+        [input, output] => (input, output, None),
+        [input, output, worldgen] => (input, output, Some(worldgen)),
+        _ => {
+            eprintln!("usage: titan-datagen <generator-output-dir> <output-dir> [<worldgen-data-dir>]");
+            return ExitCode::from(2);
+        }
     };
-    match run(Path::new(input), Path::new(output)) {
+    let result = run(Path::new(input), Path::new(output)).and_then(|()| match worldgen {
+        Some(dir) => worldgen_bundle(Path::new(input), Path::new(dir)),
+        None => Ok(()),
+    });
+    match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::FAILURE
         }
     }
+}
+
+/// Collects every JSON file under `dir` into `target`, named like the game's
+/// resources (`minecraft:overworld/continents`).
+fn collect_json(dir: &Path, prefix: &str, target: &mut serde_json::Map<String, Value>) -> Result<()> {
+    let mut entries: Vec<_> = std::fs::read_dir(dir)
+        .map_err(|e| format!("{}: {e}", dir.display()))?
+        .collect::<std::io::Result<_>>()
+        .map_err(|e| e.to_string())?;
+    entries.sort_by_key(|e| e.file_name());
+    for entry in entries {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let path = entry.path();
+        if path.is_dir() {
+            collect_json(&path, &format!("{prefix}{name}/"), target)?;
+        } else if let Some(stem) = name.strip_suffix(".json") {
+            target.insert(format!("minecraft:{prefix}{stem}"), read_json(&path)?);
+        }
+    }
+    Ok(())
+}
+
+/// The data world generation is built from: noise definitions, density
+/// functions and noise settings, plus the table of biome climates (produced
+/// from the game outside this repository, like `light.txt`).
+fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
+    let base = input.join("data/minecraft/worldgen");
+    let (mut noise, mut density, mut settings) = (serde_json::Map::new(), serde_json::Map::new(), serde_json::Map::new());
+    collect_json(&base.join("noise"), "", &mut noise)?;
+    collect_json(&base.join("density_function"), "", &mut density)?;
+    collect_json(&base.join("noise_settings"), "", &mut settings)?;
+    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings });
+    let text = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
+    std::fs::write(output.join("worldgen.json"), text).map_err(|e| e.to_string())?;
+    std::fs::copy(input.join("biome_params.txt"), output.join("biome_params.txt"))
+        .map_err(|e| format!("biome_params.txt is missing from the generator output: {e}"))?;
+    Ok(())
 }
 
 fn run(input: &Path, output: &Path) -> Result<()> {
