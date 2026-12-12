@@ -110,12 +110,19 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
         .iter()
         .map(|(name, b)| (name.clone(), serde_json::json!({ "temperature": b["temperature"], "temperature_modifier": b.get("temperature_modifier").cloned().unwrap_or(Value::Null) })))
         .collect();
+    // The ordered feature lists of every biome (one list per decoration step).
+    let biome_features: serde_json::Map<String, Value> = biomes.iter().map(|(name, b)| (name.clone(), b["features"].clone())).collect();
+    let (mut placed, mut configured) = (serde_json::Map::new(), serde_json::Map::new());
+    collect_json(&base.join("placed_feature"), "", &mut placed)?;
+    collect_json(&base.join("feature"), "", &mut configured)?;
+    let mut block_tags = serde_json::Map::new();
+    collect_json(&input.join("data/minecraft/tags/block"), "", &mut block_tags)?;
     collect_json(&base.join("material_rule"), "", &mut rules)?;
     collect_json(&base.join("material_condition"), "", &mut conditions)?;
     collect_json(&base.join("noise"), "", &mut noise)?;
     collect_json(&base.join("density_function"), "", &mut density)?;
     collect_json(&base.join("noise_settings"), "", &mut settings)?;
-    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates });
+    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags });
     let text = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     std::fs::write(output.join("worldgen.json"), text).map_err(|e| e.to_string())?;
