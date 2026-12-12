@@ -220,7 +220,9 @@ fn block_definitions(blocks: &serde_json::Map<String, Value>) -> Result<String> 
         let properties = block["properties"].as_object().unwrap_or(&none);
         // Torches have no properties but turn into wall torches when placed.
         let torch = name.ends_with("torch");
-        if !torch && !properties.keys().any(|k| PLACEMENT_PROPERTIES.contains(&k.as_str())) {
+        // Fences, panes, bars and walls join their neighbours.
+        let joining = ["fence", "_pane", "bars", "_wall"].iter().any(|e| name.ends_with(e)) || name.contains("glass");
+        if !torch && !joining && !properties.keys().any(|k| PLACEMENT_PROPERTIES.contains(&k.as_str())) {
             continue;
         }
         let states = block["states"].as_array().ok_or("block without states")?;

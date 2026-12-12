@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.14.0
+- Fences, glass panes, iron bars and walls now join the blocks beside them when placed, and update when a neighbour is placed or broken. Wooden fences do not join nether brick fences; fences and walls join gates; panes join glass and walls.
+- Walls get a centre post unless they run in a straight line.
+- Joining is approximate: any fully opaque block counts as something to join, since the server has no per-face shape data. Slabs, stairs and other partial blocks do not.
+
 ## v0.13.1
 - Doors, tall plants and beds now place both of their parts (door facing you, bed foot and head).
 - Right-clicking a door, trapdoor or fence gate opens and closes it, and a lever flips. Both halves of a door move together. Sneak to place a block against one instead. Iron doors and trapdoors stay shut, as in vanilla without power.
