@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.11.0
+- The world is saved: chunks players have edited are written to the `world` folder automatically (every 30 seconds by default) and when the server stops, and are loaded again at startup.
+- Compact format: only edited chunks are stored, one file per 32x32 chunks, each section as a single value, a small palette or raw, with a checksum.
+- Crash-safe writes (a temporary file, flushed, then renamed); a failed save is retried; a region file that cannot be read is set aside as `.corrupt` instead of stopping the server or being overwritten.
+- New settings `world_dir` and `autosave_seconds`; an empty `world_dir` keeps the world in memory only.
+- A chunk edited back to its original state takes no space on disk.
+
 ## v0.10.2
 - `/light` reports the sky and block light the server computed at your position, to compare with the client's own reading (F3, Client Light).
 

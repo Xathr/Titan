@@ -14,8 +14,8 @@ Each milestone is one tagged release.
 | v0.8.0 | Tick loop, world clock, chat, join/leave messages, tab list | done |
 | v0.9.0 | Players visible in the world: entities, movement and rotation sync | done |
 | v0.10.0 | Breaking and placing blocks | done |
-| v0.11.0 | World saving: edited chunks persisted to disk, autosave | next |
-| v0.12.0 | Player poses and animations: sneaking, sprinting, arm swing, skin layers | planned |
+| v0.11.0 | World saving: edited chunks persisted to disk, autosave | done |
+| v0.12.0 | Player poses and animations: sneaking, sprinting, arm swing, skin layers | next |
 | later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
 
 ## How registry data works
@@ -53,6 +53,15 @@ refresh rather than a code change.
 * Fluids do not flow and nothing falls (no gravity blocks, no physics).
 * Every player receives every block change, however far away. Fine for a small
   server; it will be limited to players who can see the chunk.
+
+## Known gaps in saving
+
+* Everything saved is loaded into memory when the server starts, so memory
+  grows with the number of edited chunks. Chunks nobody has touched cost nothing.
+* A save rewrites each changed region file (up to 32 by 32 chunks) in full.
+* Only the blocks are saved. Player data (position, inventory) is not, so
+  players always start at the spawn point.
+* The world has no seed or settings file yet; it is always the flat world.
 
 ## Resource goals
 
