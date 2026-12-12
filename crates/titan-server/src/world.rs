@@ -126,10 +126,10 @@ fn write_light_data(out: &mut Vec<u8>) {
     // Sky light is sent for the surface section and the air section above it.
     // The client treats sections above the highest one it has data for as
     // fully lit, exactly as for vanilla chunks.
-    out.write_bitset(&[0b110]); // sky light present: sections 0 and 1
-    out.write_bitset(&[]); // block light present: none
-    out.write_bitset(&[0b1]); // sky light all zero: below the world
-    out.write_bitset(&[(1u64 << (SECTIONS + 2)) - 1]); // block light all zero: everywhere
+    out.write_bitset(0b110); // sky light present: sections 0 and 1
+    out.write_bitset(0); // block light present: none
+    out.write_bitset(0b1); // sky light all zero: below the world
+    out.write_bitset((1u64 << (SECTIONS + 2)) - 1); // block light all zero: everywhere
 
     out.write_varint(2);
     // Surface section: solid layers are dark, the air layers above are lit.
@@ -206,14 +206,15 @@ mod tests {
         }
         s.finish().unwrap();
 
-        // Light data.
-        assert_eq!(r.read_varint().unwrap(), 1);
-        assert_eq!(r.read_i64().unwrap(), 0b110);
-        assert_eq!(r.read_varint().unwrap(), 0);
-        assert_eq!(r.read_varint().unwrap(), 1);
-        assert_eq!(r.read_i64().unwrap(), 0b1);
-        assert_eq!(r.read_varint().unwrap(), 1);
-        assert_eq!(r.read_i64().unwrap(), (1 << 26) - 1);
+        // Light data: four bit sets, each a length-prefixed byte array.
+        let mut bitset = || {
+            let len = r.read_varint().unwrap() as usize;
+            r.read_bytes(len).unwrap().to_vec()
+        };
+        assert_eq!(bitset(), [0b110], "sky light present");
+        assert_eq!(bitset(), [] as [u8; 0], "block light present");
+        assert_eq!(bitset(), [0b1], "sky light empty");
+        assert_eq!(bitset(), [0xFF, 0xFF, 0xFF, 0x03], "block light empty");
         assert_eq!(r.read_varint().unwrap(), 2);
         for _ in 0..2 {
             assert_eq!(r.read_varint().unwrap(), 2048);
