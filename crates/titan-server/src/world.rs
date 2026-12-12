@@ -12,6 +12,8 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use titan_protocol::packets::play::LEVEL_CHUNK_WITH_LIGHT_ID;
 use titan_protocol::{WriteExt, varint};
 
+use crate::light::{self, CELLS, CELLS_PER_SECTION, Edges, LIGHT_SECTIONS};
+
 const BLOCK_DATA: &str = include_str!("../data/world_blocks.txt");
 
 /// Block state IDs, taken from `reports/blocks.json` of the 26.3 server jar
@@ -48,6 +50,10 @@ const HEIGHTMAP_MOTION_BLOCKING: i32 = 4;
 pub struct WorldBlocks {
     state_count: u32,
     air: Vec<u16>,
+    /// How much each block state dims light passing through it (15 = opaque).
+    dampening: Vec<u8>,
+    /// The light level each block state gives off.
+    emission: Vec<u8>,
     /// `(item id, default block state)`, sorted by item.
     items: Vec<(i32, u16)>,
 }
@@ -59,12 +65,26 @@ impl WorldBlocks {
 
     fn parse(text: &str) -> Result<Self, String> {
         let (mut state_count, mut air, mut items) = (0, Vec::new(), Vec::new());
+        let (mut dampening, mut emission) = (Vec::new(), Vec::new());
         for (i, line) in text.lines().enumerate() {
             let mut parts = line.split(' ');
             let bad = || format!("world_blocks.txt:{}: bad line {line:?}", i + 1);
             let num = |p: Option<&str>| p.and_then(|v| v.parse::<i64>().ok()).ok_or_else(bad);
             match parts.next() {
                 Some("states") => state_count = num(parts.next())? as u32,
+                Some(table @ ("dampen" | "emit")) => {
+                    let digits = parts.next().ok_or_else(bad)?;
+                    let levels = digits
+                        .chars()
+                        .map(|c| c.to_digit(16).map(|d| d as u8))
+                        .collect::<Option<Vec<u8>>>()
+                        .ok_or_else(bad)?;
+                    if table == "dampen" {
+                        dampening = levels;
+                    } else {
+                        emission = levels;
+                    }
+                }
                 Some("air") => air.push(u16::try_from(num(parts.next())?).map_err(|_| bad())?),
                 Some("item") => {
                     let item = i32::try_from(num(parts.next())?).map_err(|_| bad())?;
@@ -78,8 +98,11 @@ impl WorldBlocks {
         if state_count == 0 {
             return Err("world_blocks.txt: missing state count".into());
         }
+        if dampening.len() != state_count as usize || emission.len() != state_count as usize {
+            return Err("world_blocks.txt: light tables must have one digit per block state".into());
+        }
         items.sort_unstable();
-        Ok(Self { state_count, air, items })
+        Ok(Self { state_count, air, dampening, emission, items })
     }
 
     #[cfg(test)]
@@ -89,6 +112,16 @@ impl WorldBlocks {
 
     pub fn is_air(&self, state: u16) -> bool {
         self.air.contains(&state)
+    }
+
+    /// How much a block state dims light (0 for anything unknown).
+    pub fn dampening(&self, state: u16) -> u8 {
+        self.dampening.get(usize::from(state)).copied().unwrap_or(0)
+    }
+
+    /// The light level a block state gives off.
+    pub fn emission(&self, state: u16) -> u8 {
+        self.emission.get(usize::from(state)).copied().unwrap_or(0)
     }
 
     /// The block state an item places, if it is a block item.
@@ -182,7 +215,12 @@ pub struct World {
 
 impl World {
     pub fn new(biome: i32, blocks: WorldBlocks) -> Self {
-        let pristine = encode_body(&Chunk::pristine().sections, biome, &blocks);
+        let pristine = encode_body(
+            &Chunk::pristine().sections,
+            biome,
+            &blocks,
+            &Edges::uniform(SURFACE_LAYERS as u16),
+        );
         Self { biome, blocks, pristine, chunks: RwLock::default() }
     }
 
@@ -245,8 +283,38 @@ impl World {
         }
         section.set(index, state);
         chunk.invalidate();
+        // A neighbour lights its edge using our border columns, so an edit on
+        // the border makes its cached encoding out of date too.
+        let (lx, lz) = (x & 15, z & 15);
+        for (on_border, neighbour) in [
+            (lx == 0, (key.0 - 1, key.1)),
+            (lx == 15, (key.0 + 1, key.1)),
+            (lz == 0, (key.0, key.1 - 1)),
+            (lz == 15, (key.0, key.1 + 1)),
+        ] {
+            if on_border && let Some(other) = chunks.get_mut(&neighbour) {
+                other.invalidate();
+            }
+        }
         on_change(old);
         Ok(true)
+    }
+
+    /// The column heights just outside a chunk, for lighting its edges.
+    fn edges(&self, chunks: &HashMap<(i32, i32), Chunk>, x: i32, z: i32) -> Edges {
+        let heights = |dx: i32, dz: i32| match chunks.get(&(x + dx, z + dz)) {
+            Some(chunk) => column_heights(&chunk.sections, &self.blocks).map(|h| h as u16),
+            None => [SURFACE_LAYERS as u16; HEIGHTMAP_ENTRIES],
+        };
+        let (west, east) = (heights(-1, 0), heights(1, 0));
+        let (north, south) = (heights(0, -1), heights(0, 1));
+        // The neighbour's column nearest to us, for each position along the border.
+        Edges {
+            west: std::array::from_fn(|k| west[(k << 4) | 15]),
+            east: std::array::from_fn(|k| east[k << 4]),
+            north: std::array::from_fn(|k| north[(15 << 4) | k]),
+            south: std::array::from_fn(|k| south[k]),
+        }
     }
 
     /// Appends a complete Chunk Data and Update Light frame for `(x, z)`.
@@ -257,7 +325,8 @@ impl World {
             Some(chunk) => {
                 let mut cache = chunk.encoded.lock().unwrap_or_else(|e| e.into_inner());
                 let body = cache.get_or_insert_with(|| {
-                    encode_body(&chunk.sections, self.biome, &self.blocks).into()
+                    let edges = self.edges(&chunks, x, z);
+                    encode_body(&chunk.sections, self.biome, &self.blocks, &edges).into()
                 });
                 write_frame(out, x, z, body);
             }
@@ -295,10 +364,9 @@ fn write_packed(out: &mut Vec<u8>, values: impl ExactSizeIterator<Item = u64>, b
     }
 }
 
-/// Everything in a chunk packet after the chunk's X and Z.
-fn encode_body(sections: &[Section], biome: i32, blocks: &WorldBlocks) -> Vec<u8> {
-    // Height of each column: the first free layer above the highest block,
-    // counted from the bottom of the world.
+/// The first free layer above the highest block in each column, counted from
+/// the bottom of the world (zero for an empty column).
+fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP_ENTRIES] {
     let mut heights = [0u64; HEIGHTMAP_ENTRIES];
     for (column, height) in heights.iter_mut().enumerate() {
         let (x, z) = ((column & 15) as i32, (column >> 4) as i32);
@@ -311,7 +379,12 @@ fn encode_body(sections: &[Section], biome: i32, blocks: &WorldBlocks) -> Vec<u8
             }
         }
     }
+    heights
+}
 
+/// Everything in a chunk packet after the chunk's X and Z.
+fn encode_body(sections: &[Section], biome: i32, blocks: &WorldBlocks, edges: &Edges) -> Vec<u8> {
+    let heights = column_heights(sections, blocks);
     let mut out = Vec::with_capacity(8 * 1024);
 
     // Heightmaps.
@@ -332,7 +405,7 @@ fn encode_body(sections: &[Section], biome: i32, blocks: &WorldBlocks) -> Vec<u8
     out.write_bytes(&data);
     out.write_varint(0); // block entities
 
-    write_light(&mut out, &heights);
+    write_light(&mut out, sections, &heights, blocks, edges);
     out
 }
 
@@ -389,56 +462,79 @@ fn write_block_palette(out: &mut Vec<u8>, states: &[u16; SECTION_VOLUME], state_
     }
 }
 
-/// Sky light from exposure alone: a block is lit if nothing is above it.
+/// Sky and block light, computed from the chunk's blocks (see [`light`]).
 ///
 /// Light sections are numbered from the one below the world. Sections above
-/// the highest one with data are left out, and the client treats them as fully
-/// lit. Block light is always zero.
-fn write_light(out: &mut Vec<u8>, heights: &[u64; HEIGHTMAP_ENTRIES]) {
+/// the highest one with blocks, plus one of open air, are left out of the sky
+/// light, and the client treats them as fully lit. Block light that is not
+/// sent is zero.
+fn write_light(
+    out: &mut Vec<u8>,
+    sections: &[Section],
+    heights: &[u64; HEIGHTMAP_ENTRIES],
+    blocks: &WorldBlocks,
+    edges: &Edges,
+) {
+    // How each cell affects light, laid out as the light engine expects.
+    let (mut dampening, mut emission) = (vec![0u8; CELLS], vec![0u8; CELLS]);
+    for (s, section) in sections.iter().enumerate() {
+        let base = (s + 1) * CELLS_PER_SECTION;
+        for i in 0..CELLS_PER_SECTION {
+            let state = section.get(i);
+            dampening[base + i] = blocks.dampening(state);
+            emission[base + i] = blocks.emission(state);
+        }
+    }
+    let light = light::compute(&dampening, &emission, edges);
+
     let tallest = heights.iter().copied().max().unwrap_or(0) as usize;
     let top_section = tallest.saturating_sub(1) / 16; // highest section holding a block
     let last = (top_section + 1).min(SECTIONS - 1); // plus one of open air above it
 
-    let mut with_light = 0u64;
-    let mut dark = 1u64; // the section below the world is dark
-    let mut arrays: Vec<Vec<u8>> = Vec::new();
+    let (mut sky_present, mut sky_dark) = (0u64, 1u64); // the section below the world is dark
+    let (mut block_present, mut block_dark) = (0u64, 0u64);
+    let (mut sky_arrays, mut block_arrays) = (Vec::new(), Vec::new());
     for section in 0..=last {
-        let mut array = vec![0u8; SECTION_VOLUME / 2];
-        let mut any_light = false;
-        for (index, byte) in array.iter_mut().enumerate() {
-            for half in 0..2 {
-                let cell = index * 2 + half;
-                let (layer, column) = (section * 16 + (cell >> 8), cell & 255);
-                if layer as u64 >= heights[column] {
-                    *byte |= 15 << (4 * half);
-                    any_light = true;
-                }
+        let range = (section + 1) * CELLS_PER_SECTION..(section + 2) * CELLS_PER_SECTION;
+        for (levels, present, dark, arrays) in [
+            (&light.sky, &mut sky_present, &mut sky_dark, &mut sky_arrays),
+            (&light.block, &mut block_present, &mut block_dark, &mut block_arrays),
+        ] {
+            let cells = &levels[range.clone()];
+            if cells.iter().any(|l| *l > 0) {
+                *present |= 1 << (section + 1);
+                arrays.push(light::pack(cells));
+            } else {
+                *dark |= 1 << (section + 1);
             }
         }
-        if any_light {
-            with_light |= 1 << (section + 1);
-            arrays.push(array);
-        } else {
-            dark |= 1 << (section + 1);
+    }
+    // Block light is zero wherever nothing was sent, so say so explicitly.
+    block_dark |= ((1u64 << LIGHT_SECTIONS) - 1) & !block_present;
+
+    out.write_bitset(sky_present);
+    out.write_bitset(block_present);
+    out.write_bitset(sky_dark);
+    out.write_bitset(block_dark);
+    for arrays in [&sky_arrays, &block_arrays] {
+        out.write_varint(arrays.len() as i32);
+        for array in arrays {
+            out.write_varint(array.len() as i32);
+            out.write_bytes(array);
         }
     }
-
-    out.write_bitset(with_light);
-    out.write_bitset(0); // block light present: none
-    out.write_bitset(dark);
-    out.write_bitset((1u64 << (SECTIONS + 2)) - 1); // block light all zero: everywhere
-    out.write_varint(arrays.len() as i32);
-    for array in &arrays {
-        out.write_varint(array.len() as i32);
-        out.write_bytes(array);
-    }
-    out.write_varint(0); // block light arrays
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use titan_protocol::Reader;
+
+    // Block states (default state of each block) from `reports/blocks.json`.
+    const GLASS: u16 = 661;
+    const TORCH: u16 = 4926;
+    const GLOWSTONE: u16 = 8686;
+    const LEAVES: u16 = 294;
 
     fn world() -> World {
         World::new(5, WorldBlocks::load())
@@ -451,6 +547,9 @@ mod tests {
         sky_present: u64,
         sky_dark: u64,
         sky_arrays: Vec<Vec<u8>>,
+        block_present: u64,
+        block_dark: u64,
+        block_arrays: Vec<Vec<u8>>,
     }
 
     fn unpack(r: &mut Reader<'_>, bits: u32, entries: usize) -> Vec<u64> {
@@ -520,18 +619,29 @@ mod tests {
         assert_eq!(f.read_varint().unwrap(), 0, "block entities");
 
         let sky_present = read_bitset(&mut f);
-        assert_eq!(read_bitset(&mut f), 0);
+        let block_present = read_bitset(&mut f);
         let sky_dark = read_bitset(&mut f);
-        assert_eq!(read_bitset(&mut f), (1 << 26) - 1);
-        let sky_arrays = (0..f.read_varint().unwrap())
-            .map(|_| {
-                let n = f.read_varint().unwrap() as usize;
-                f.read_bytes(n).unwrap().to_vec()
-            })
-            .collect();
-        assert_eq!(f.read_varint().unwrap(), 0);
+        let block_dark = read_bitset(&mut f);
+        let arrays = |f: &mut Reader<'_>| -> Vec<Vec<u8>> {
+            (0..f.read_varint().unwrap())
+                .map(|_| {
+                    let n = f.read_varint().unwrap() as usize;
+                    f.read_bytes(n).unwrap().to_vec()
+                })
+                .collect()
+        };
+        let sky_arrays = arrays(&mut f);
+        let block_arrays = arrays(&mut f);
         f.finish().unwrap();
-        Decoded { heights, sections, sky_present, sky_dark, sky_arrays }
+        assert_eq!(sky_present.count_ones() as usize, sky_arrays.len());
+        assert_eq!(block_present.count_ones() as usize, block_arrays.len());
+        assert_eq!(sky_present & sky_dark, 0, "no section is both lit and empty");
+        assert_eq!(
+            block_present | block_dark,
+            (1 << 26) - 1,
+            "every section's block light is either sent or declared empty"
+        );
+        Decoded { heights, sections, sky_present, sky_dark, sky_arrays, block_present, block_dark, block_arrays }
     }
 
     fn chunk(world: &World, x: i32, z: i32) -> Decoded {
@@ -547,11 +657,26 @@ mod tests {
         (d.sky_arrays[before][cell >> 1] >> (4 * (cell & 1))) & 15
     }
 
+    fn block_level(d: &Decoded, section: usize, x: usize, ly: usize, z: usize) -> u8 {
+        if d.block_present >> (section + 1) & 1 == 0 {
+            assert!(d.block_dark >> (section + 1) & 1 == 1);
+            return 0;
+        }
+        let before = (d.block_present & ((1 << (section + 1)) - 1)).count_ones() as usize;
+        let cell = (ly << 8) | (z << 4) | x;
+        (d.block_arrays[before][cell >> 1] >> (4 * (cell & 1))) & 15
+    }
+
     #[test]
     fn block_data_parses_and_maps_items() {
         let b = WorldBlocks::load();
         assert_eq!(b.state_count(), 35_723);
         assert!(b.is_air(0) && !b.is_air(1));
+        assert_eq!((b.dampening(1), b.emission(1)), (15, 0), "stone is opaque and dark");
+        assert_eq!((b.dampening(GLASS), b.emission(GLASS)), (0, 0), "glass is clear");
+        assert_eq!(b.dampening(LEAVES), 1, "leaves dim light by one");
+        assert_eq!((b.dampening(TORCH), b.emission(TORCH)), (0, 14), "a torch glows");
+        assert_eq!((b.dampening(GLOWSTONE), b.emission(GLOWSTONE)), (15, 15), "glowstone is solid and glows");
         assert_eq!(b.state_for_item(1), Some(1), "stone");
         assert_eq!(b.state_for_item(54), Some(block::GRASS_BLOCK), "grass block");
         assert_eq!(b.state_for_item(1_000_000), None);
@@ -656,7 +781,7 @@ mod tests {
         // A roof three blocks above the ground at (8, 8).
         w.set_block((8, -57, 8), 1, |_| {}).unwrap();
         let d = chunk(&w, 0, 0);
-        assert_eq!(lit(&d, 0, 8, 4, 8), 0, "the air under the roof is dark");
+        assert_eq!(lit(&d, 0, 8, 4, 8), 14, "under a one-block roof, daylight spreads in from the side");
         assert_eq!(lit(&d, 0, 8, 7, 8), 0, "the roof block itself");
         assert_eq!(lit(&d, 0, 8, 8, 8), 15, "above the roof is open sky");
         assert_eq!(lit(&d, 0, 9, 4, 8), 15, "beside the roof is open sky");
@@ -678,6 +803,92 @@ mod tests {
         assert_eq!(lit(&d, 11, 0, 0, 0), 15);
         assert_eq!(lit(&d, 5, 4, 5, 4), 0, "inside the tower");
         assert_eq!(lit(&d, 5, 5, 5, 4), 15, "next to the tower");
+    }
+
+
+    #[test]
+    fn a_wide_roof_leaves_the_middle_dim_not_black() {
+        let w = world();
+        for x in 2..=13 {
+            for z in 2..=13 {
+                w.set_block((x, -56, z), 1, |_| {}).unwrap(); // a 12x12 stone roof
+            }
+        }
+        let d = chunk(&w, 0, 0);
+        // Layer 7 is the air just under the roof (y = -57). The edge is next to open sky.
+        assert_eq!(lit(&d, 0, 2, 7, 8), 14);
+        assert_eq!(lit(&d, 0, 4, 7, 8), 12);
+        assert_eq!(lit(&d, 0, 7, 7, 8), 9, "the middle of the room: five steps from daylight");
+        assert!(lit(&d, 0, 7, 7, 7) > 0, "never pitch black");
+    }
+
+    #[test]
+    fn glass_lets_sunlight_through_and_leaves_dim_it() {
+        let w = world();
+        // Glass over the north half of a room, leaves over the south half.
+        for x in 2..=13 {
+            for z in 2..=7 {
+                w.set_block((x, -56, z), GLASS, |_| {}).unwrap();
+            }
+            for z in 8..=13 {
+                w.set_block((x, -56, z), LEAVES, |_| {}).unwrap();
+            }
+        }
+        let d = chunk(&w, 0, 0);
+        // Layer 7 is y=-57, directly under the roof.
+        assert_eq!(lit(&d, 0, 7, 7, 4), 15, "full daylight under glass, even far from the edge");
+        assert_eq!(lit(&d, 0, 7, 7, 11), 14, "one level less under a layer of leaves");
+    }
+
+    #[test]
+    fn glowing_blocks_light_their_surroundings() {
+        let w = world();
+        w.set_block((4, -60, 4), GLOWSTONE, |_| {}).unwrap();
+        w.set_block((10, -60, 10), TORCH, |_| {}).unwrap();
+        let d = chunk(&w, 0, 0);
+        assert_eq!(block_level(&d, 0, 4, 4, 4), 15, "the glowstone block itself");
+        assert_eq!(block_level(&d, 0, 5, 4, 4), 14);
+        assert_eq!(block_level(&d, 0, 4, 8, 4), 11, "four above");
+        assert_eq!(block_level(&d, 0, 10, 4, 10), 14, "a torch");
+        assert_eq!(block_level(&d, 0, 12, 4, 10), 12);
+        // Where the two lights meet the stronger one wins: both are 6 steps away
+        // here, the glowstone's 15 - 6 against the torch's 14 - 6.
+        assert_eq!(block_level(&d, 0, 7, 4, 7), 9);
+        // Block light rises into the next section but not beyond its range.
+        assert!(block_level(&d, 1, 4, 0, 4) > 0, "glowstone at y=-60 lights section 1 (y=-48): twelve up");
+        assert_eq!(block_level(&d, 2, 4, 0, 4), 0);
+        assert_eq!(d.block_present & 1, 0, "nothing below the world");
+    }
+
+    #[test]
+    fn a_chunk_without_glowing_blocks_sends_no_block_light() {
+        let d = chunk(&world(), 0, 0);
+        assert_eq!(d.block_present, 0);
+        assert_eq!(d.block_dark, (1 << 26) - 1);
+        assert!(d.block_arrays.is_empty());
+    }
+
+    #[test]
+    fn light_crosses_chunk_borders_and_follows_neighbour_edits() {
+        let w = world();
+        // A roof over the west edge of chunk (1, 0), so its light comes from chunk (0, 0).
+        for x in 16..=20 {
+            for z in 0..=15 {
+                w.set_block((x, -56, z), 1, |_| {}).unwrap();
+            }
+        }
+        let before = chunk(&w, 1, 0);
+        assert_eq!(lit(&before, 0, 0, 7, 5), 14, "daylight enters from the open chunk to the west");
+
+        // A wall on the border of the west chunk, as tall as the roof, at z = 5 only.
+        for y in -60..=-57 {
+            w.set_block((15, y, 5), 1, |_| {}).unwrap();
+        }
+        let after = chunk(&w, 1, 0);
+        // The wall shuts out the light that came in through z = 5, leaving what the
+        // columns either side still feed in. A stale cached chunk would still say 14.
+        assert_eq!(lit(&after, 0, 0, 7, 5), 13);
+        assert_eq!(lit(&after, 0, 0, 7, 9), 14, "columns away from the wall are untouched");
     }
 
     #[test]
@@ -735,5 +946,38 @@ mod tests {
         let other = chunk(&w, 1, 0);
         assert!(other.sections[4].iter().all(|s| *s == 0), "the neighbour chunk is unchanged");
         assert_eq!(w.read().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod timing {
+    use super::*;
+
+    #[test]
+    #[ignore = "a measurement, run with: cargo test --release -p titan-server timing -- --ignored --nocapture"]
+    fn encoding_an_edited_chunk_is_cheap() {
+        let w = World::new(5, WorldBlocks::load());
+        // A busy chunk: a tall tower, a wide roof and several glowing blocks.
+        for y in -60..=100 {
+            w.set_block((4, y, 4), 1, |_| {}).unwrap();
+        }
+        for x in 0..16 {
+            for z in 0..16 {
+                w.set_block((x, -40, z), 1, |_| {}).unwrap();
+            }
+        }
+        for i in 0..8 {
+            w.set_block((2 * i, -50, 3), 8686, |_| {}).unwrap();
+        }
+        let runs = 200;
+        let start = std::time::Instant::now();
+        for i in 0..runs {
+            // Invalidate the cache each time so the whole encoding is repeated.
+            w.set_block((9, -30, 9), if i % 2 == 0 { 1 } else { 0 }, |_| {}).unwrap();
+            let mut out = Vec::new();
+            w.encode_chunk(&mut out, 0, 0);
+            assert!(!out.is_empty());
+        }
+        println!("encoding an edited chunk with light: {:?} each", start.elapsed() / runs);
     }
 }

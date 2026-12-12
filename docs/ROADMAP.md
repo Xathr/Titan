@@ -8,7 +8,7 @@ Each milestone is one tagged release.
 | v0.2.0 | Protocol codec: VarInt, strings, framing | done |
 | v0.3.0 | Handshake and server list ping | done |
 | v0.4.0 | Offline login and configuration state | done |
-| v0.5.0 | Install guides, Docker, systemd | done |
+| v0.5.0 | Install guides and a systemd unit | done |
 | v0.6.0 | Registry and tag data, known packs, configuration completion | done |
 | v0.7.0 | Play state: join, flat world, chunk streaming, keep-alive | done |
 | v0.8.0 | Tick loop, world clock, chat, join/leave messages, tab list | done |
@@ -44,10 +44,12 @@ refresh rather than a code change.
 * Only items that share a name with their block can be placed. Redstone, signs,
   buckets, seeds and similar are not placeable yet.
 * Blocks with extra data (chests, signs, banners) have no block entities.
-* Sky light comes from exposure only: a block is lit if nothing is above it.
-  Light does not spread sideways under overhangs, and block light is not
-  modelled, so torches do not light anything. Clients recompute light locally
-  as blocks change, which hides most of this.
+* Light spreads like vanilla within a chunk: sky light falls through clear
+  blocks and spreads sideways, leaves and water dim it, and torches, glowstone
+  and other glowing blocks light their surroundings. Across chunk borders only
+  daylight is carried over (from the neighbour's column heights), so a torch
+  next to a border does not light the chunk on the other side, and partial
+  blocks such as slabs and stairs do not shade light by their shape.
 * Fluids do not flow and nothing falls (no gravity blocks, no physics).
 * Every player receives every block change, however far away. Fine for a small
   server; it will be limited to players who can see the chunk.
