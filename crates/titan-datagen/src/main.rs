@@ -115,6 +115,8 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     let (mut placed, mut configured) = (serde_json::Map::new(), serde_json::Map::new());
     collect_json(&base.join("placed_feature"), "", &mut placed)?;
     collect_json(&base.join("feature"), "", &mut configured)?;
+    let mut providers = serde_json::Map::new();
+    collect_json(&base.join("block_state_provider"), "", &mut providers)?;
     let mut block_tags = serde_json::Map::new();
     collect_json(&input.join("data/minecraft/tags/block"), "", &mut block_tags)?;
     collect_json(&base.join("material_rule"), "", &mut rules)?;
@@ -122,7 +124,7 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     collect_json(&base.join("noise"), "", &mut noise)?;
     collect_json(&base.join("density_function"), "", &mut density)?;
     collect_json(&base.join("noise_settings"), "", &mut settings)?;
-    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags });
+    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers });
     let text = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     std::fs::write(output.join("worldgen.json"), text).map_err(|e| e.to_string())?;
@@ -274,8 +276,9 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
     Ok(out)
 }
 
-/// Properties that decide how a block is oriented when placed.
-const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall"];
+/// Properties that decide how a block is oriented when placed, plus `age`, which
+/// world generation sets on plants.
+const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall", "age"];
 
 /// One `block` line for each block whose placed state depends on how it is
 /// placed: its name, its first and default state IDs, and its properties with

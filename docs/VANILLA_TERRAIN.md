@@ -35,8 +35,9 @@ Minecraft 26.3 reworked world generation (new noise classes, 32-bit floats,
 | 2b | Surface layers per biome (the game's material rules: grass, sand, gravel, snow, terracotta, bedrock, deepslate), ore veins, badlands pillars and frozen-sea icebergs | **done, matches the game exactly** (every block of 84 chunks over 5 seeds) |
 | 2c | Using it in the server (`world_type = "vanilla"`, now the default for new worlds), with the game's biome data in the chunks | **done** (every chunk packet around a new player was read back with the game's own reader) |
 | 3 | Caves and canyons (carvers): ordinary caves, deep caves, canyons, the water and lava that fill them, grass and dirt reopened by them | **done, matches the game exactly** (every block of 72 chunks over 3 seeds, with the game's own carving code run on the same chunks) |
-| 4a | Features: the game's order of features, where each goes, and ore veins | **done in the crate, matches the game exactly** (18 areas of 9 chunks over 3 seeds); not in the server yet |
-| 4b | Features: grass, flowers, trees, lakes, springs, the rest | next |
+| 4a | Features: the game's order of features, where each goes, and ore veins | **done, matches the game exactly** (every block of 33 areas of 9 chunks over 3 seeds) |
+| 4b | Features: grass, flowers, bushes and other plants that are one block (or two tall) | **done, matches the game exactly** (same areas, chosen to cover plains, forests, flower fields, meadows, deserts, badlands, jungle, savanna, taiga, swamp) |
+| 4c | Features: trees, mushrooms, water lilies, lakes, springs, snow and ice | next |
 | 5 | Structures (villages, strongholds and so on) | not planned |
 
 A note on ties: where two biomes are equally near a measured climate, the

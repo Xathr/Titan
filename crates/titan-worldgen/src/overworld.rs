@@ -66,6 +66,19 @@ pub struct Overworld {
     caves: bool,
     decorator: crate::feature::Decorator,
     terrain: std::sync::Mutex<TerrainCache>,
+    decorations: std::sync::Mutex<DecorationCache>,
+}
+
+/// What one chunk's features changed: `(chunk of the nine, block index, block)`.
+type Changes = Vec<(u8, u32, u16)>;
+
+/// The most chunks whose feature changes are kept.
+const DECORATION_CACHE: usize = 1024;
+
+#[derive(Default)]
+struct DecorationCache {
+    map: std::collections::HashMap<(i32, i32), Arc<Changes>>,
+    order: std::collections::VecDeque<(i32, i32)>,
 }
 
 /// A chunk's shape, surface and caves, with the biome of each of its cells.
@@ -75,7 +88,7 @@ pub struct Terrain {
 }
 
 /// The most terrain chunks kept: each finished chunk needs the 5 by 5 around it.
-const TERRAIN_CACHE: usize = 160;
+const TERRAIN_CACHE: usize = 128;
 
 #[derive(Default)]
 struct TerrainCache {
@@ -114,7 +127,7 @@ impl Overworld {
         let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, terrain: std::sync::Mutex::new(TerrainCache::default()) }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, terrain: std::sync::Mutex::new(TerrainCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()) }
     }
 
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
@@ -230,7 +243,38 @@ impl Overworld {
                 chunks.push((terrain.blocks.clone(), terrain.biomes.clone()));
             }
         }
-        crate::feature::Region::new((cx, cz), chunks, self.decorator.zoom_seed(), self.decorator.ground())
+        crate::feature::Region::new((cx, cz), chunks, self.decorator.zoom_seed(), self.decorator.flags())
+    }
+
+    /// What the features of chunk `(cx, cz)` change in it and its neighbours,
+    /// placed on plain terrain. Kept, since each chunk's changes are needed by
+    /// the nine chunks they reach.
+    fn decoration(&self, cx: i32, cz: i32) -> Arc<Changes> {
+        if let Some(found) = self.decorations.lock().unwrap_or_else(|e| e.into_inner()).map.get(&(cx, cz)) {
+            return found.clone();
+        }
+        let mut region = self.region_around(cx, cz);
+        let before: Vec<Vec<u16>> = (0..9).map(|slot| region.blocks_of(slot).to_vec()).collect();
+        self.decorator.decorate(&mut region);
+        let mut changes = Changes::new();
+        for (slot, old) in before.iter().enumerate() {
+            for (index, (&now, &was)) in region.blocks_of(slot).iter().zip(old).enumerate() {
+                if now != was {
+                    changes.push((slot as u8, index as u32, now));
+                }
+            }
+        }
+        let made = Arc::new(changes);
+        let mut cache = self.decorations.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.map.insert((cx, cz), made.clone()).is_none() {
+            cache.order.push_back((cx, cz));
+            while cache.order.len() > DECORATION_CACHE {
+                if let Some(old) = cache.order.pop_front() {
+                    cache.map.remove(&old);
+                }
+            }
+        }
+        made
     }
 
     /// A chunk as the game finishes it: its terrain plus everything the
@@ -238,16 +282,14 @@ impl Overworld {
     /// neighbour's features are placed on the plain terrain, so the result
     /// does not depend on the order chunks are made in.
     pub fn finished_chunk(&self, cx: i32, cz: i32) -> Vec<u16> {
-        let own = self.terrain(cx, cz);
-        let mut out = own.blocks.clone();
+        let mut out = self.terrain(cx, cz).blocks.clone();
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let mut region = self.region_around(cx + dx, cz + dz);
-                self.decorator.decorate(&mut region);
-                let slot = ((1 - dz) * 3 + (1 - dx)) as usize;
-                for (at, (&now, &before)) in region.blocks_of(slot).iter().zip(&own.blocks).enumerate() {
-                    if now != before {
-                        out[at] = now;
+                // This chunk, as seen from the neighbour that placed the features.
+                let slot = ((1 - dz) * 3 + (1 - dx)) as u8;
+                for &(at, index, block) in self.decoration(cx + dx, cz + dz).iter() {
+                    if at == slot {
+                        out[index as usize] = block;
                     }
                 }
             }
@@ -489,6 +531,38 @@ mod tests {
     /// `D` lines: seed, middle chunk, which chunk of the nine, then a hash and
     /// the counts of its blocks after the ore features of the middle chunk were
     /// placed (only the ores are checked so far).
+    /// Writes the names of the features that can be placed (for the game-side checking program).
+    #[test]
+    #[ignore = "writes a file for the checking program"]
+    fn list_supported_features() {
+        let data = Data::load();
+        let world = Overworld::with_table(&data, 1, std::sync::Arc::new(BiomeTable::load()));
+        std::fs::write(std::env::var("OUT").expect("OUT"), world.decorator().supported().join("\n")).unwrap();
+    }
+
+    /// Finds chunks in the biomes the plant features use (for making checking data).
+    #[test]
+    #[ignore = "searches for chunks"]
+    fn find_chunks_in_biomes() {
+        let data = Data::load();
+        let world = Overworld::with_table(&data, std::env::var("SEED").unwrap().parse().unwrap(), std::sync::Arc::new(BiomeTable::load()));
+        let wanted = ["plains", "sunflower_plains", "flower_forest", "meadow", "forest", "birch_forest", "desert", "badlands", "savanna", "taiga", "jungle", "swamp", "dark_forest", "old_growth_birch_forest", "cherry_grove", "snowy_plains", "windswept_hills"];
+        let mut found = std::collections::BTreeMap::new();
+        let mut rng = 12345u64;
+        for _ in 0..6000 {
+            rng = rng.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            let (cx, cz) = (((rng >> 33) % 400) as i32 - 200, ((rng >> 13) % 400) as i32 - 200);
+            let cells = world.chunk_biomes(cx * 4, cz * 4);
+            let name = world.biome_name(cells[8][2 * 4 + 2]).to_owned();
+            if wanted.contains(&name.as_str()) {
+                found.entry(name).or_insert((cx * 4, cz * 4));
+            }
+        }
+        for (name, (cx, cz)) in found {
+            println!("FOUND {name} {cx} {cz}");
+        }
+    }
+
     #[test]
     fn ore_features_match_the_game() {
         let data = Data::load();
@@ -520,7 +594,7 @@ mod tests {
             for z in 0..16 {
                 for x in 0..16 {
                     for y in 0..HEIGHT {
-                        let name = palette.name(chunk[volume.index(x, y, z)]);
+                        let name = palette.name(chunk[volume.index(x, y, z)]).split('[').next().unwrap_or_default();
                         *counts.entry(name.to_owned()).or_insert(0usize) += 1;
                         for b in name.encode_utf16() {
                             hash ^= u64::from(b);
@@ -538,7 +612,7 @@ mod tests {
             checked += 1;
         }
         assert!(wrong.is_empty(), "{} of {checked} chunks differ:\n{}", wrong.len(), wrong.join("\n"));
-        assert_eq!(checked, 162);
+        assert_eq!(checked, 297);
     }
 }
 

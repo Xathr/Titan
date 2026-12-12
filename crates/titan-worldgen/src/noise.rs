@@ -100,7 +100,7 @@ pub struct Perlin {
 }
 
 impl Perlin {
-    pub fn new(random: &mut Random) -> Self {
+    pub fn new(random: &mut impl crate::random::Rng) -> Self {
         let offset = (random.next_double() * 256.0, random.next_double() * 256.0, random.next_double() * 256.0);
         let mut perms: [u8; 256] = std::array::from_fn(|i| i as u8);
         for i in 0..256 {
@@ -111,7 +111,7 @@ impl Perlin {
     }
 
     /// The smeared variant, which draws from the generator in the same way.
-    pub fn new_smeared(random: &mut Random, smear: f64) -> Self {
+    pub fn new_smeared(random: &mut impl crate::random::Rng, smear: f64) -> Self {
         let mut noise = Self::new(random);
         noise.smear = Some(smear);
         noise
@@ -371,6 +371,22 @@ impl NormalNoise {
 
     /// Builds the noise from a generator, drawing from it exactly as the game does.
     pub fn create(&self, random: &mut Random) -> NoiseStack {
+        let first = random.fork_positional();
+        let second = random.fork_positional();
+        let mut layers = Vec::new();
+        for (index, frequency, amplitude) in &self.octaves {
+            let name = format!("octave_{index}");
+            let a = Perlin::new(&mut first.from_hash_of(&name));
+            let b = Perlin::new(&mut second.from_hash_of(&name));
+            let value_factor = (self.normalization * amplitude) as f32;
+            layers.push((a, *frequency, value_factor));
+            layers.push((b, *frequency * INPUT_FACTOR, value_factor));
+        }
+        NoiseStack { layers }
+    }
+
+    /// The same, from an older-style generator (what feature noise uses).
+    pub fn create_legacy(&self, random: &mut crate::random::LegacyRandom) -> NoiseStack {
         let first = random.fork_positional();
         let second = random.fork_positional();
         let mut layers = Vec::new();
