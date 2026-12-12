@@ -210,7 +210,8 @@ where
 
     // Now in the play state. When it ends, close without losing a final kick.
     let result = serve_play(r, w, shared, slot).await;
-    let _ = w.shutdown().await;
+    // Close gracefully so a final kick message is not lost to a TCP reset.
+    let _ = finish(r, w).await;
     result
 }
 

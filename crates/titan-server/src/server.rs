@@ -468,16 +468,35 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn spamming_chat_gets_you_kicked() {
+    async fn spam_is_dropped_then_punished_and_others_never_see_it() {
         let (addr, _shutdown) = start().await;
-        let mut s = login_and_join(addr, "Spammer").await;
-        for _ in 0..20 {
-            let (id, body) = chat_packet("spam");
-            if write_packet(&mut s, id, &body).await.is_err() {
+        let mut spammer = login_and_join(addr, "Spammer").await;
+        let mut witness = login_and_join(addr, "Witness").await;
+        wait_for_chat(&mut witness, "Witness joined").await;
+
+        // Fire 40 messages as fast as possible.
+        for i in 0..40 {
+            let (id, body) = chat_packet(&format!("spam{i}"));
+            if write_packet(&mut spammer, id, &body).await.is_err() {
                 break;
             }
         }
-        assert!(!next_with_id(&mut s, PlayDisconnect::ID).await.is_empty());
+
+        // The spammer is warned, then disconnected.
+        wait_for_chat(&mut spammer, "too quickly").await;
+        assert!(!next_with_id(&mut spammer, PlayDisconnect::ID).await.is_empty());
+
+        // The witness saw only the allowed burst, never the flood.
+        use titan_protocol::packets::play::SystemChat;
+        let mut seen = 0;
+        while let Ok(Ok(raw)) =
+            tokio::time::timeout(Duration::from_millis(300), read_packet(&mut witness)).await
+        {
+            if raw.id == SystemChat::ID && String::from_utf8_lossy(&raw.body).contains("<Spammer> spam") {
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 5, "exactly the burst allowance reaches other players");
     }
 
     #[tokio::test]
