@@ -1,6 +1,9 @@
 [workspace]
 resolver = "2"
 members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-datagen", "crates/titan-bot"]
+# A plain `cargo build` builds only the server; the dev tools are built on request
+# (`cargo build -p titan-bot`).
+default-members = ["crates/titan-server"]
 
 [workspace.package]
 version = "0.17.0"
@@ -25,7 +28,13 @@ titan-protocol = { path = "crates/titan-protocol" }
 
 [profile.release]
 opt-level = 3
-lto = "fat"
-codegen-units = 1
+lto = "thin"
+codegen-units = 4
 panic = "abort"
 strip = true
+
+# For squeezing out the last few percent: `cargo build --profile max`.
+[profile.max]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
