@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.18.1
+- The version shown at start-up and in the build was stuck at 0.17.0; it now matches the release.
+
 ## v0.18.0
 - Online mode: `online_mode = true` makes every player prove their Minecraft account. The connection is encrypted (AES-128 with a key agreed over RSA), the player is checked with Mojang's session server, they join under their real name and UUID, and everyone sees their skin.
 - It is an optional build feature so the normal build stays small and quick: `cargo build --release --features online` (about 2 MB bigger, 15 s slower). A normal build refuses `online_mode = true` and says how to rebuild.
