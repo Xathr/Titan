@@ -44,15 +44,15 @@ impl Server {
         };
         let world = format!("{} (seed {}), {world}", self.shared.world.kind().name(), self.shared.world.seed() as i64);
         match self.local_addr() {
-            Ok(addr) => info!("Ready on {addr} - up to {} players, view distance {}", config.max_players, config.view_distance),
+            Ok(addr) => info!("§aReady§r on §f{addr}§r - up to §f{}§r players, view distance §f{}", config.max_players, config.view_distance),
             Err(_) => info!("Ready"),
         }
-        info!("World: {world}");
+        info!("§7World:§r {world}");
         tracing::debug!("{} registries loaded", self.shared.config_data.registry_count);
         if config.compression_threshold >= 0 {
             info!("Compression on above {} bytes", config.compression_threshold);
         }
-        info!("Press Ctrl+C to stop and save");
+        info!("§7Press Ctrl+C to stop and save");
         let ticker = tokio::spawn(tick::run(self.shared.clone()));
         let autosave = match self.shared.config.autosave_seconds {
             0 => None,

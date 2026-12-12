@@ -50,18 +50,27 @@ const HELP: [&str; 16] = [
     "Blocks take properties: oak_stairs[facing=east,half=top]",
 ];
 
+/// Colours a line of `/help`: the command in yellow, what it does in grey.
+fn help_line(line: &str) -> String {
+    match line.split_once(" - ") {
+        Some((command, what)) if command.starts_with('/') => format!("§e{command}§7 - {what}"),
+        _ if line.starts_with("# ") => line.to_owned(),
+        _ => format!("§7{line}"),
+    }
+}
+
 /// Runs `/command` (given without the slash) and returns the reply lines.
 pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let name = command.split_whitespace().next().unwrap_or_default();
     match name {
-        "help" | "?" => HELP.iter().map(|l| (*l).to_owned()).collect(),
+        "help" | "?" => HELP.iter().map(|l| help_line(l)).collect(),
         "list" => {
             let names = ctx.players.names();
             vec![format!(
-                "There are {} of a max of {} players online: {}",
+                "There are §a{}§r of a max of §a{}§r players online: §f{}",
                 names.len(),
                 ctx.players.max(),
-                names.join(", ")
+                names.join("§r, §f")
             )]
         }
         "light" => {
@@ -72,8 +81,8 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             );
             match ctx.world.light_at(x, y, z) {
                 Some((sky, block)) => vec![format!(
-                    "Light at {x} {y} {z} as the server computed it: sky {sky}, block {block}. \
-                     Compare with Client Light on the F3 screen."
+                    "Light at §f{x} {y} {z}§r as the server computed it: sky §e{sky}§r, block §e{block}§r. \
+                     §7Compare with Client Light on the F3 screen."
                 )],
                 None => vec!["You are outside the world.".to_owned()],
             }
@@ -84,11 +93,11 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "memory" | "mem" => memory(ctx),
         "uptime" => uptime(ctx),
         "ping" => match ctx.latency {
-            Some(ms) => vec![format!("Your ping is {ms} ms.")],
+            Some(ms) => vec![format!("Your ping is {}{ms} ms§r.", if ms < 100 { "§a" } else if ms < 250 { "§e" } else { "§c" })],
             None => vec!["Your ping has not been measured yet; try again in a few seconds.".to_owned()],
         },
-        "version" | "about" | "ver" => vec![format!("Titan {} for Minecraft {}", env!("CARGO_PKG_VERSION"), titan_protocol::GAME_VERSION)],
-        "seed" => vec![format!("Seed: {} ({} world)", ctx.world.seed() as i64, ctx.world.kind().name())],
+        "version" | "about" | "ver" => vec![format!("§6Titan §f{}§r for Minecraft §f{}", env!("CARGO_PKG_VERSION"), titan_protocol::GAME_VERSION)],
+        "seed" => vec![format!("Seed: §a{}§r (§7{} world§r)", ctx.world.seed() as i64, ctx.world.kind().name())],
         "setblock" | "fill" => build(command, ctx),
         "" => vec!["Type /help for a list of commands.".to_owned()],
         other => vec![format!("! Unknown command: /{other}. Type /help for a list of commands.")],
@@ -101,25 +110,28 @@ fn needs_server() -> Vec<String> {
 
 /// Colours a rate: 20 is perfect.
 fn rate(value: f64) -> String {
-    let mark = if value >= 19.0 { "" } else if value >= 15.0 { "~" } else { "!" };
-    format!("{mark}{value:.1}")
+    let colour = if value >= 19.0 { "§a" } else if value >= 15.0 { "§e" } else { "§c" };
+    format!("{colour}{value:.1}§r")
 }
 
 fn tps(ctx: &Context<'_>) -> Vec<String> {
     let Some(stats) = ctx.stats else { return needs_server() };
     use std::time::Duration;
     let [a, b, c] = [60, 300, 900].map(|s| rate(stats.tps(Duration::from_secs(s))));
-    vec!["# Ticks per second".to_owned(), format!("Last 1m, 5m, 15m: {a}, {b}, {c}   (20.0 is perfect)")]
+    vec!["# Ticks per second".to_owned(), format!("§7Last 1m, 5m, 15m:§r {a}, {b}, {c}  §8(20.0 is perfect)")]
 }
 
 fn mspt(ctx: &Context<'_>) -> Vec<String> {
     let Some(stats) = ctx.stats else { return needs_server() };
     use std::time::Duration;
     let show = |label: &str, seconds: u64| match stats.tick_times(Duration::from_secs(seconds)) {
-        Some(t) => format!("{label}: {:.1} / {:.1} / {:.1} ms", t.average, t.min, t.max),
-        None => format!("{label}: no ticks yet"),
+        Some(t) => {
+            let colour = if t.average <= 35.0 { "§a" } else if t.average <= 50.0 { "§e" } else { "§c" };
+            format!("§7{label}:§r {colour}{:.1}§r / §a{:.1}§r / {} ms", t.average, t.min, if t.max <= 50.0 { format!("§a{:.1}§r", t.max) } else { format!("§c{:.1}§r", t.max) })
+        }
+        None => format!("§7{label}: no ticks yet"),
     };
-    vec!["# Tick times (average / shortest / longest)".to_owned(), show("Last 5s", 5), show("Last 10s", 10), show("Last 1m", 60), "A tick has 50 ms to finish; slower ticks make the server lag.".to_owned()]
+    vec!["# Tick times (average / shortest / longest)".to_owned(), show("Last 5s", 5), show("Last 10s", 10), show("Last 1m", 60), "§8A tick has 50 ms to finish; slower ticks make the server lag.".to_owned()]
 }
 
 fn format_bytes(bytes: u64) -> String {
@@ -128,7 +140,7 @@ fn format_bytes(bytes: u64) -> String {
 
 fn memory(_: &Context<'_>) -> Vec<String> {
     match crate::stats::process_memory() {
-        Some((now, peak)) => vec!["# Memory".to_owned(), format!("In use: {} (highest so far {})", format_bytes(now), format_bytes(peak))],
+        Some((now, peak)) => vec!["# Memory".to_owned(), format!("In use: §a{}§r (highest so far §7{}§r)", format_bytes(now), format_bytes(peak))],
         None => vec!["! Memory use cannot be read on this system.".to_owned()],
     }
 }
@@ -146,7 +158,7 @@ fn format_duration(d: std::time::Duration) -> String {
 
 fn uptime(ctx: &Context<'_>) -> Vec<String> {
     match ctx.stats {
-        Some(stats) => vec![format!("The server has been running for {}.", format_duration(stats.uptime()))],
+        Some(stats) => vec![format!("The server has been running for §a{}§r.", format_duration(stats.uptime()))],
         None => needs_server(),
     }
 }
@@ -157,11 +169,12 @@ fn lag(ctx: &Context<'_>) -> Vec<String> {
     lines.extend(tps(ctx).into_iter().skip(1));
     if let Some(t) = stats.tick_times(std::time::Duration::from_secs(60)) {
         let load = t.average / 50.0 * 100.0;
-        lines.push(format!("Tick time (1m): {:.1} ms average, {:.1} ms longest, {load:.0}% of the 50 ms budget", t.average, t.max));
+        let colour = if load <= 70.0 { "§a" } else if load <= 100.0 { "§e" } else { "§c" };
+        lines.push(format!("§7Tick time (1m):§r {:.1} ms average, {:.1} ms longest, {colour}{load:.0}%§r of the 50 ms budget", t.average, t.max));
     }
     lines.extend(memory(ctx).into_iter().skip(1));
-    lines.push(format!("Players online: {}, changed chunks kept: {}", ctx.players.online(), ctx.world.edited_chunks()));
-    lines.push(format!("Uptime: {}", format_duration(stats.uptime())));
+    lines.push(format!("§7Players online:§r §a{}§r, §7changed chunks kept:§r §a{}§r", ctx.players.online(), ctx.world.edited_chunks()));
+    lines.push(format!("§7Uptime:§r §a{}§r", format_duration(stats.uptime())));
     lines
 }
 
@@ -211,7 +224,7 @@ fn build(command: &str, ctx: &Context<'_>) -> Vec<String> {
             }
         }
         let changed = edit(&cells);
-        Ok(if changed == 0 { "Nothing changed: those blocks already match.".to_owned() } else { format!("Changed {changed} blocks.") })
+        Ok(if changed == 0 { "§eNothing changed: those blocks already match.".to_owned() } else { format!("§aChanged §f{changed}§a blocks.") })
     };
     vec![run().unwrap_or_else(|e| format!("! {e}"))]
 }
@@ -221,6 +234,11 @@ mod tests {
     use super::*;
     use crate::world::WorldBlocks;
     use uuid::Uuid;
+
+    /// Reply lines without their colour codes.
+    fn plain(lines: Vec<String>) -> Vec<String> {
+        lines.iter().map(|l| titan_protocol::text::colour_runs(l).into_iter().map(|(t, _)| t).collect()).collect()
+    }
 
     #[test]
     fn list_and_help_and_unknown() {
@@ -232,7 +250,7 @@ mod tests {
         let _rx = players.subscribe();
         a.announce();
         b.announce();
-        assert_eq!(run("list", &ctx), ["There are 2 of a max of 8 players online: Amy, Zed"]);
+        assert_eq!(plain(run("list", &ctx)), ["There are 2 of a max of 8 players online: Amy, Zed"]);
         assert!(run("help", &ctx)[0].contains("commands") && run("help", &ctx).len() > 4);
         assert!(run("fly now", &ctx)[0].starts_with("! Unknown command: /fly"));
         assert!(run("", &ctx)[0].contains("/help"));
@@ -248,9 +266,9 @@ mod tests {
         let world = World::new(0, WorldBlocks::load());
         let at = |position| Context { players: &players, world: &world, position, edit: None, stats: None, latency: None };
         let outside = run("light", &at((0.5, -60.0, 0.5)));
-        assert!(outside[0].contains("-60") && outside[0].contains("sky 15, block 0"), "{outside:?}");
+        assert!(plain(outside.clone())[0].contains("-60") && plain(outside.clone())[0].contains("sky 15, block 0"), "{outside:?}");
         let buried = run("light", &at((0.5, -62.5, 0.5)));
-        assert!(buried[0].contains("sky 0"), "{buried:?}");
+        assert!(plain(buried.clone())[0].contains("sky 0"), "{buried:?}");
         assert!(run("light", &at((0.5, 900.0, 0.5)))[0].contains("outside the world"));
     }
 
@@ -264,16 +282,16 @@ mod tests {
             cells.len()
         };
         let ctx = Context { players: &players, world: &world, position: (10.5, -60.0, 20.5), edit: Some(&edit), stats: None, latency: None };
-        assert_eq!(run("setblock ~ ~1 ~-2 stone", &ctx), ["Changed 1 blocks."]);
+        assert_eq!(plain(run("setblock ~ ~1 ~-2 stone", &ctx)), ["Changed 1 blocks."]);
         assert_eq!(log.borrow().as_slice(), [((10, -59, 18), 1)]);
         log.borrow_mut().clear();
-        assert_eq!(run("fill 0 0 0 1 1 1 minecraft:stone", &ctx), ["Changed 8 blocks."]);
+        assert_eq!(plain(run("fill 0 0 0 1 1 1 minecraft:stone", &ctx)), ["Changed 8 blocks."]);
         assert!(run("fill 0 0 0 100 100 100 stone", &ctx)[0].contains("limit"));
         assert!(run("setblock 0 0 0 nonsense", &ctx)[0].contains("Unknown block"));
         assert!(run("setblock 0 0 x stone", &ctx)[0].contains("Not a coordinate"));
         assert!(run("fill 1 2", &ctx)[0].starts_with("! Usage"));
         let stairs = run("setblock 0 0 0 oak_stairs[facing=east,half=top]", &ctx);
-        assert_eq!(stairs, ["Changed 1 blocks."]);
+        assert_eq!(plain(stairs), ["Changed 1 blocks."]);
         let state = log.borrow().last().unwrap().1;
         let b = world.blocks();
         assert_eq!(b.def_of(state).unwrap().get(state, "facing"), Some("east"));
