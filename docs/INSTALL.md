@@ -1,0 +1,142 @@
+# Installing Titan
+
+Titan is built from source with Rust. The result is a single self-contained
+binary named `titan` (about 1.5 MB), with no runtime dependencies.
+
+**Requirements:** Rust 1.85 or newer, and a Minecraft: Java Edition **26.3**
+client (protocol 777).
+
+## 1. Install Rust
+
+All platforms use [rustup](https://rustup.rs):
+
+**Linux and macOS**
+
+```bash
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
+```
+
+Restart your terminal afterwards, then check it worked:
+
+```bash
+rustc --version
+```
+
+On Linux you also need a C linker. Debian/Ubuntu:
+
+```bash
+sudo apt install build-essential git
+```
+
+Fedora:
+
+```bash
+sudo dnf install gcc git
+```
+
+macOS: run `xcode-select --install` if you have not already.
+
+**Windows**
+
+1. Download and run `rustup-init.exe` from <https://rustup.rs>.
+2. When asked, install the *Visual Studio C++ Build Tools* it points you to.
+3. Install [Git for Windows](https://git-scm.com/download/win).
+4. Open a new PowerShell window and run `rustc --version`.
+
+## 2. Build
+
+```bash
+git clone https://github.com/xathr/titan.git
+cd titan
+cargo build --release
+```
+
+The binary is at `target/release/titan` (`target\release\titan.exe` on
+Windows). The first build takes a minute or two; later builds are quick.
+
+## 3. Run
+
+Pick a folder for the server's files and run the binary from there. Titan
+creates `titan.toml` in the current directory on first start.
+
+```bash
+mkdir ~/titan-server && cd ~/titan-server
+~/titan/target/release/titan
+```
+
+You should see a `listening` log line. Stop the server with `Ctrl+C`.
+
+## 4. Connect
+
+In Minecraft 26.3, choose **Multiplayer → Add Server** and enter:
+
+* `localhost` if the client runs on the same machine,
+* the machine's LAN IP for other computers on your network,
+* your public IP or domain for the internet (see below).
+
+The server should appear with your MOTD and `0/20` players. Logging in works
+but you will be disconnected with a "still under construction" message: the
+world is not implemented yet.
+
+## Letting other people connect
+
+1. **Firewall:** allow inbound TCP on the server port (25565 by default).
+   * Ubuntu: `sudo ufw allow 25565/tcp`
+   * Fedora/RHEL: `sudo firewall-cmd --add-port=25565/tcp --permanent && sudo firewall-cmd --reload`
+   * Windows: add an inbound rule for TCP 25565 in Windows Defender Firewall.
+2. **Router:** forward TCP 25565 to the machine running Titan.
+3. **Cloud hosts:** open the port in the provider's security group as well.
+
+Titan runs in *offline mode*: it does not verify accounts with Mojang, so
+anyone can claim any name. Do not expose it to people you do not trust.
+
+## Run as a service (Linux, systemd)
+
+```bash
+sudo useradd --system --create-home --home-dir /var/lib/titan titan
+sudo install -m 755 target/release/titan /usr/local/bin/titan
+sudo cp contrib/titan.service /etc/systemd/system/titan.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now titan
+```
+
+View logs and status:
+
+```bash
+journalctl -u titan -f
+systemctl status titan
+```
+
+Edit `/var/lib/titan/titan.toml` and run `sudo systemctl restart titan` to
+apply configuration changes.
+
+## Run with Docker
+
+```bash
+docker build -t titan .
+docker run -d --name titan -p 25565:25565 -v titan-data:/data titan
+docker logs -f titan
+```
+
+The `titan-data` volume holds `titan.toml`. Because the server listens on
+`0.0.0.0` inside the container, leave `address` at its default.
+
+## Updating
+
+```bash
+cd titan
+git pull
+cargo build --release
+```
+
+Restart the server afterwards.
+
+## Troubleshooting
+
+| Symptom | Likely cause |
+|---|---|
+| `could not bind listen socket: Address already in use` | Another program uses the port. Change `port` in `titan.toml`. |
+| `Permission denied` binding the port | Ports below 1024 need elevated rights. Use a port above 1024. |
+| Client shows "Incompatible client" or an old version | The client must be exactly Minecraft 26.3. |
+| Others cannot connect but you can | Firewall or port forwarding, see above. |
+| `error: package ... requires rustc 1.85` | Run `rustup update`. |

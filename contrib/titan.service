@@ -1,0 +1,25 @@
+[Unit]
+Description=Titan Minecraft server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=titan
+WorkingDirectory=/var/lib/titan
+ExecStart=/usr/local/bin/titan
+Restart=on-failure
+RestartSec=5
+
+# Hardening: Titan only needs to read/write its own directory and use the network.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/titan
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictAddressFamilies=AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target
