@@ -227,6 +227,7 @@ block glass_pane 10034 10065 east=true,false north=true,false south=true,false w
 block granite_slab 19821 19824 type=top,bottom,double waterlogged=true,false
 block granite_stairs 19373 19384 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block granite_wall 21147 21150 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
+block grass_block 8 9 snowy=true,false
 block gray_bed 2142 2145 facing=north,south,west,east occupied=true,false part=head,foot
 block gray_concrete_slab 18349 18352 type=top,bottom,double waterlogged=true,false
 block gray_concrete_stairs 17587 17598 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
@@ -520,6 +521,7 @@ block smooth_red_sandstone_stairs 18733 18744 facing=north,south,west,east half=
 block smooth_sandstone_slab 19809 19812 type=top,bottom,double waterlogged=true,false
 block smooth_sandstone_stairs 19213 19224 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block smooth_stone_slab 15322 15325 type=top,bottom,double waterlogged=true,false
+block snow 8589 8589 layers=1,2,3,4,5,6,7,8
 block soul_campfire 24266 24269 facing=north,south,west,east lit=true,false signal_fire=true,false waterlogged=true,false
 block soul_lantern 24198 24201 hanging=true,false waterlogged=true,false
 block soul_torch 8676 8676

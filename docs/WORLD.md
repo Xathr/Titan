@@ -26,9 +26,24 @@ already saved). A `world` folder from an older version, which has saved chunks
 but no `titan.world`, stays flat. To start fresh, move the folder away. The
 `/seed` command shows the seed.
 
-Not there yet: biomes (everything is the same plains look, with no snow or
-desert), rivers, ores, lava lakes, villages, and flowing water (water is
-still).
+Biomes come from temperature and humidity noise, so they form large regions:
+
+| Biome | Ground |
+|---|---|
+| Plains, forest | grass over dirt; forests are thick with oak trees |
+| Desert | sand over sandstone, with cacti |
+| Snowy plains | snow-covered grass, spruce trees, frozen seas |
+| Hills | bare stone from height 92, capped with snow above 132 |
+| Beach, ocean, deep ocean | sand or gravel, under water |
+
+The client colours grass, leaves and water for each biome itself.
+
+Rock turns to deepslate below the surface of the world's lower half, and holds
+veins of coal, iron, copper, gold, redstone, lapis and diamond at roughly the
+depths they have in vanilla.
+
+Not there yet: rivers, lava lakes, villages, and flowing water (water is
+still). Water that you place stays where it is.
 
 Generating a chunk takes about 2 ms. Recently made chunks are kept (up to a
 few MB) and dropped when the last player leaves.

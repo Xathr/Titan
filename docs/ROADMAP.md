@@ -24,7 +24,8 @@ Each milestone is one tagged release.
 | v0.17.0 | Quick building (`/setblock`, `/fill`), a nicer `/help`, more console detail | done |
 | v0.18.0 | Online-mode login: account checks with Mojang, encrypted connections, player skins | done |
 | v0.19.0 | Terrain generation: hills, seas, caves, trees, seeds | done |
-| v0.20.0 | Biomes (colours, snow, desert), ores, flowing water | next |
+| v0.20.0 | Biomes (desert, snow, hills, seas), ores, deepslate | done |
+| v0.21.0 | Flowing water and lava | next |
 | later | Entities and mobs, held items and armour on other players, plugins | planned |
 
 ## How registry data works
