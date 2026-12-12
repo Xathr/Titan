@@ -28,7 +28,8 @@ Each milestone is one tagged release.
 | v0.21.0 | Flowing water and lava, buckets | done |
 | v0.22.0 | Vanilla world generation, stage 0: random numbers and noise that match the game exactly | done |
 | v0.23.0 | Vanilla world generation, stage 1a: climate and biomes match the game exactly | done |
-| v0.24.0 | Vanilla world generation, stage 1b: terrain shape (final density) and chunk fill | next |
+| v0.24.0 | Vanilla world generation, stage 1b: terrain shape (final density) matches the game exactly | done |
+| v0.25.0 | Vanilla world generation, stage 1c: blocks from density, sea level, aquifers | next |
 | later | Chests, signs and other block data; pressure plates | planned |
 | later | Entities and mobs, held items and armour on other players, plugins | planned |
 
