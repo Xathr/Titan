@@ -28,7 +28,8 @@ ureq = { version = "2", default-features = false, features = ["tls"], optional =
 rand_core = { version = "0.6", features = ["getrandom"], optional = true }
 
 [features]
-# Real-account login (Mojang authentication and encryption). Off by default so
-# the default build stays small and quick to compile:
-#   cargo build --release --features online
+# Real-account login (Mojang authentication and encryption). Included in a
+# normal build. For a smaller, quicker build without it:
+#   cargo build --release --no-default-features
+default = ["online"]
 online = ["dep:rsa", "dep:sha1", "dep:ureq", "dep:rand_core"]

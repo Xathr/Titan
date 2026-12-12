@@ -117,11 +117,8 @@ By default Titan runs in offline mode: anyone can join with any name, which is
 fine for friends on a home network. If the server is open to the internet, use
 online mode so that only real Minecraft accounts can join, with their own skins:
 
-1. Build with the extra feature (it adds about 2 MB and 15 seconds):
-
-   ```
-   cargo build --release --features online
-   ```
+1. Build as usual: online mode is included in a normal `cargo build --release`.
+   (For a build without it, about 2 MB smaller, add `--no-default-features`.)
 
 2. In `titan.toml`, set `online_mode = true`.
 

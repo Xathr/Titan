@@ -93,7 +93,7 @@ impl Shared {
         #[cfg(not(feature = "online"))]
         if config.online_mode {
             return Err(std::io::Error::other(
-                "online_mode is on, but this build does not include it. Rebuild with: cargo build --release --features online",
+                "online_mode is on, but this build does not include it. Rebuild without --no-default-features: cargo build --release",
             ));
         }
         Ok(Self {
