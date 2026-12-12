@@ -240,3 +240,47 @@ mod tests {
         assert_eq!(factory.from_seed(77).next_long(), -2262816870919461870);
     }
 }
+
+/// What the noise code needs from a generator.
+pub trait Rng {
+    fn next_double(&mut self) -> f64;
+    fn next_int_bounded(&mut self, bound: i32) -> i32;
+}
+
+impl Rng for Random {
+    fn next_double(&mut self) -> f64 {
+        Random::next_double(self)
+    }
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        Random::next_int_bounded(self, bound)
+    }
+}
+
+impl Rng for LegacyRandom {
+    fn next_double(&mut self) -> f64 {
+        LegacyRandom::next_double(self)
+    }
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        LegacyRandom::next_int_bounded(self, bound)
+    }
+}
+
+/// Makes older-style generators from names, as `LegacyRandomSource` does.
+#[derive(Debug, Clone, Copy)]
+pub struct LegacyFactory {
+    seed: i64,
+}
+
+impl LegacyRandom {
+    pub fn fork_positional(&mut self) -> LegacyFactory {
+        LegacyFactory { seed: self.next_long() }
+    }
+}
+
+impl LegacyFactory {
+    /// A generator seeded from a name: Java's `String.hashCode` xor the factory's seed.
+    pub fn from_hash_of(&self, name: &str) -> LegacyRandom {
+        let hash = name.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c)));
+        LegacyRandom::new(i64::from(hash) ^ self.seed)
+    }
+}

@@ -176,7 +176,7 @@ impl Vanilla {
     }
 
     fn sections(&self, cx: i32, cz: i32) -> Vec<Section> {
-        let blocks = self.overworld.generate_chunk(cx, cz);
+        let blocks = self.overworld.finished_chunk(cx, cz);
         let volume = titan_worldgen::noise::Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
         (0..SECTIONS)
             .map(|s| {

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.30.0
+- Grass and flowers, placed the way the game places them: short and tall grass, ferns, large ferns, sunflowers, poppies, dandelions, tulips, alliums and the other flowers (the plains, flower forest and meadow flower fields included), dead bushes and dry grass in deserts and badlands, bushes, sweet berry bushes, wildflowers, leaf litter, pumpkins, and the ores (coal, iron, copper, gold, redstone, lapis, diamond, emerald, and the granite, diorite, andesite, tuff, gravel, dirt and clay pockets). Each feature uses the game's own random numbers, so for the same seed the same patches grow in the same places. Every block of 33 areas of nine chunks each, over three seeds and every kind of biome, was compared with the game and matched.
+- A chunk is now finished from its own terrain plus what its eight neighbours' features reach into it, so a chunk comes out the same whichever order chunks are made in.
+- Loading is about a quarter slower (a full view takes about 17 s on two threads in testing) since every chunk needs the terrain around it; changing `generation_threads` trades speed for smoothness.
+- Still to come: trees, mushrooms, water lilies, melons, lakes, springs, snow and ice on top, and structures.
+
 ## v0.29.3
 - Titan's logo is now the icon in the multiplayer server list. To use your own, put a 64 by 64 PNG named `server-icon.png` in the server folder (like the vanilla server).
 - Under the hood, `titan-worldgen` can now place the game's features: the order the game works through them, where each one goes (count, spread, height, rarity, biome checks) and ore veins. Every block of 18 areas (nine chunks each) over three seeds matches the game after its ores are placed. It is not used by the server yet: placing features for every chunk costs about half as much again as making the terrain, so it will be switched on together with trees and plants, which is what makes it worth it.

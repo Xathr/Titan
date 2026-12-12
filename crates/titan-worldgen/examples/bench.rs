@@ -2,6 +2,10 @@ use std::time::Instant;
 use titan_worldgen::{density::Data, overworld::Overworld};
 
 fn main() {
+    if std::env::var("JOIN").is_ok() {
+        join_test();
+        return;
+    }
     let data = Data::load();
     let t = Instant::now();
     let world = Overworld::new(&data, 1234);
@@ -44,3 +48,24 @@ fn main() {
 
 #[allow(dead_code)]
 fn extra() {}
+
+#[allow(dead_code)]
+pub fn join_test() {
+    let data = Data::load();
+    let world = Overworld::new(&data, 4321);
+    let threads: usize = std::env::var("THREADS").ok().and_then(|t| t.parse().ok()).unwrap_or(2);
+    let mut keys: Vec<(i32, i32)> = (-8..=8).flat_map(|x| (-8..=8).map(move |z| (x, z))).collect();
+    keys.sort_by_key(|&(x, z)| x * x + z * z);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let t = Instant::now();
+    std::thread::scope(|s| {
+        for _ in 0..threads {
+            s.spawn(|| loop {
+                let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                let Some(&(x, z)) = keys.get(i) else { break };
+                let _ = world.finished_chunk(x, z);
+            });
+        }
+    });
+    println!("join 289 chunks on {threads} threads: {:?}", t.elapsed());
+}
