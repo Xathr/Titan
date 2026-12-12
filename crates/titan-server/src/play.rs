@@ -5,7 +5,7 @@ use std::time::Instant;
 use titan_protocol::packets::configuration::ClientInformation;
 use titan_protocol::packets::play::{
     ChatCommand, CommandAction, PlayerCommand, PlayerInput, Punch, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
-    SetCreativeModeSlot, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
+    SetCreativeModeSlot, UseItem, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
     KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove,
     SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
 };
@@ -336,6 +336,9 @@ where
                     }
                     serverbound::PLAYER_ACTION => {
                         building::handle_action(shared, slot, &packet.decode::<PlayerAction>()?);
+                    }
+                    serverbound::USE_ITEM => {
+                        building::handle_use_item(shared, slot, &hotbar, &packet.decode::<UseItem>()?);
                     }
                     serverbound::USE_ITEM_ON => {
                         building::handle_use(shared, slot, &hotbar, &packet.decode::<UseItemOn>()?);

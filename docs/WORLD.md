@@ -42,8 +42,23 @@ Rock turns to deepslate below the surface of the world's lower half, and holds
 veins of coal, iron, copper, gold, redstone, lapis and diamond at roughly the
 depths they have in vanilla.
 
-Not there yet: rivers, lava lakes, villages, and flowing water (water is
-still). Water that you place stays where it is.
+## Water and lava
+
+Water and lava flow. A source spreads sideways (water 7 blocks, lava 3),
+falls over edges and drops, and dries up when its source is removed. Two water
+sources with a gap between them fill it with a third, so pools refill. Lava
+turns to obsidian or cobblestone where it meets water. Water takes 5 ticks to
+react to a change, lava 30, as in vanilla.
+
+Buckets work: right-click with an empty bucket to scoop up a source, or with a
+full one to pour it where you are looking. `/setblock x y z water` and
+`/fill` start flows too. Large floods are spread over several ticks (up to
+1500 blocks a tick), so they cost the server very little: 27,000 blocks of
+water settle in 36 ticks with the worst tick at about 1.4 ms.
+
+Not there yet: rivers, lava lakes and villages. Water does not yet put out
+fire (there is no fire), push players, or replace torches and plants it flows
+over.
 
 Generating a chunk takes about 2 ms. Recently made chunks are kept (up to a
 few MB) and dropped when the last player leaves.

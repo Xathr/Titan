@@ -41,6 +41,7 @@ pub mod serverbound {
     pub const SET_CREATIVE_MODE_SLOT: i32 = 0x39;
     pub const PLAYER_ACTION: i32 = 0x29;
     pub const USE_ITEM_ON: i32 = 0x42;
+    pub const USE_ITEM: i32 = 0x43;
 }
 
 /// Clientbound, Play state, ID 0x20.
@@ -696,6 +697,26 @@ pub fn face_offset(face: u8) -> Option<(i32, i32, i32)> {
         4 => Some((-1, 0, 0)),
         5 => Some((1, 0, 0)),
         _ => None,
+    }
+}
+
+/// Serverbound, Play state, ID 0x43 (Use Item): using the held item on whatever
+/// the player is looking at, such as a bucket.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UseItem {
+    pub off_hand: bool,
+    pub sequence: i32,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Packet for UseItem {
+    const ID: i32 = serverbound::USE_ITEM;
+}
+
+impl Decode for UseItem {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { off_hand: r.read_varint()? == 1, sequence: r.read_varint()?, yaw: r.read_f32()?, pitch: r.read_f32()? })
     }
 }
 
@@ -1472,6 +1493,14 @@ mod tests {
         PlayerInfoUpdate { players: vec![entry(vec![textures])] }.encode(&mut skinned);
         assert!(skinned.len() > plain.len());
         assert!(skinned.windows(8).any(|w| w == b"textures") && skinned.windows(4).any(|w| w == b"c2ln"));
+    }
+
+    #[test]
+    fn use_item_matches_the_vanilla_encoding() {
+        // Produced by the game's own codec: main hand, sequence 300, yaw 90, pitch -45.5.
+        let bytes = [0x00, 0xac, 0x02, 0x42, 0xb4, 0x00, 0x00, 0xc2, 0x36, 0x00, 0x00];
+        let packet = UseItem::decode(&mut Reader::new(&bytes)).unwrap();
+        assert_eq!(packet, UseItem { off_hand: false, sequence: 300, yaw: 90.0, pitch: -45.5 });
     }
 
     #[test]

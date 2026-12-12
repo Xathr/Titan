@@ -4,7 +4,7 @@
 //! needs no inventory bookkeeping beyond knowing which block is in hand.
 
 use titan_protocol::packets::play::{
-    BlockAction, BlockChangedAck, BlockUpdate, PlayerAction, UseItemOn, face_offset,
+    BlockAction, BlockChangedAck, BlockUpdate, PlayerAction, UseItem, UseItemOn, face_offset,
 };
 
 use crate::connect;
@@ -106,6 +106,47 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     acknowledge(shared, slot, action.sequence);
 }
 
+/// Handles using a bucket on whatever the player is looking at: an empty one
+/// scoops up the water or lava source it points at, a full one pours at the
+/// block it points at.
+pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, packet: &UseItem) {
+    use crate::fluid;
+    const REACH: f64 = 5.0;
+    let blocks = shared.world.blocks();
+    let bucket = (!packet.off_hand).then(|| hotbar.held().and_then(|item| blocks.bucket(item))).flatten();
+    if let Some(held) = bucket {
+        let (x, y, z) = slot.position();
+        let eyes = (x, y + EYE_HEIGHT, z);
+        let state_at = |c: (i32, i32, i32)| shared.world.block_at(c.0, c.1, c.2);
+        match held {
+            None => {
+                // Stop at the first fluid source, or at any solid block.
+                let found = fluid::cast(eyes, packet.yaw, packet.pitch, REACH, |c| {
+                    state_at(c).is_none_or(|s| !blocks.is_air(s) && !matches!(blocks.fluid_of(s), Some((_, l)) if l != 0))
+                });
+                if let Some(ray) = found
+                    && state_at(ray.hit).and_then(|s| blocks.fluid_of(s)).is_some_and(|(_, l)| l == 0)
+                {
+                    let _ = shared.edit_block(ray.hit, AIR);
+                }
+            }
+            Some(kind) => {
+                // Pour into the cell in front of the first solid block.
+                let found = fluid::cast(eyes, packet.yaw, packet.pitch, REACH, |c| {
+                    state_at(c).is_none_or(|s| !blocks.is_air(s) && blocks.fluid_of(s).is_none())
+                });
+                if let Some(target) = found.and_then(|r| r.before) {
+                    let source = blocks.fluid_state(kind, 0);
+                    if state_at(target).is_some_and(|s| s != source) {
+                        let _ = shared.edit_block(target, source);
+                    }
+                }
+            }
+        }
+    }
+    acknowledge(shared, slot, packet.sequence);
+}
+
 /// Handles right-clicking a block: place the block in hand next to it.
 pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &UseItemOn) {
     let used = !click.off_hand && !slot.is_sneaking() && interact(shared, slot, click);
@@ -152,7 +193,7 @@ fn supported(shared: &Shared, pos: (i32, i32, i32), state: u16, parts: bool) -> 
         }
         match shared.world.block_at(pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2) {
             Some(other) if part => blocks.def_of(other).zip(blocks.def_of(state)).is_some_and(|(a, b)| a.name == b.name),
-            Some(other) => !blocks.is_air(other),
+            Some(other) => !blocks.is_air(other) && blocks.fluid_of(other).is_none(),
             None => false,
         }
     })
@@ -241,7 +282,7 @@ fn try_place(
     let (x, y, z) = placement.pos;
     // A block goes into air, or fills the other half of a slab.
     let existing = shared.world.block_at(x, y, z)?;
-    let free = blocks.is_air(existing) || placement.pos == click.pos;
+    let free = blocks.is_air(existing) || blocks.fluid_of(existing).is_some() || placement.pos == click.pos;
     let ok = free && within_reach(slot.position(), placement.pos);
     if !ok
         || !supported(shared, placement.pos, placement.state, false)

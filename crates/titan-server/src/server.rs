@@ -1224,6 +1224,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_water_bucket_pours_where_the_player_looks_and_the_water_flows() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::serverbound::USE_ITEM;
+        use titan_protocol::packets::play::BlockUpdate;
+
+        let (addr, _shutdown) = start().await;
+        let mut alice = login_and_join(addr, "Alice").await;
+        pick_item(&mut alice, 36, 1129).await; // water bucket
+        select_slot(&mut alice, 0).await;
+        // Straight down from the spawn point: the water lands in the player's own cell.
+        let mut body = Vec::new();
+        body.write_varint(0); // main hand
+        body.write_varint(5); // sequence
+        body.write_f32(0.0);
+        body.write_f32(90.0);
+        write_packet(&mut alice, USE_ITEM, &body).await.unwrap();
+        let (_, update) = next_of(&mut alice, &[BlockUpdate::ID]).await;
+        assert_eq!(block_update(&update), ((0, -60, 0), 89), "a water source");
+        // The tick loop spreads it: a neighbouring cell becomes flowing water (level 1).
+        let mut flowing = false;
+        for _ in 0..40 {
+            let (_, body) = tokio::time::timeout(
+                Duration::from_secs(3),
+                next_of(&mut alice, &[titan_protocol::packets::play::SectionBlocksUpdate::ID]),
+            )
+            .await
+            .expect("the water keeps flowing");
+            let mut r = titan_protocol::Reader::new(&body);
+            r.read_i64().unwrap();
+            for _ in 0..r.read_varint().unwrap() {
+                let (mut value, mut shift) = (0i64, 0);
+                loop {
+                    let byte = r.read_u8().unwrap();
+                    value |= i64::from(byte & 0x7F) << shift;
+                    shift += 7;
+                    if byte & 0x80 == 0 {
+                        break;
+                    }
+                }
+                flowing |= value >> 12 == 90; // flowing water, level 1
+            }
+            if flowing {
+                break;
+            }
+        }
+        assert!(flowing, "flowing water level 1 appeared");
+    }
+
+    #[tokio::test]
     async fn fill_reaches_everyone_as_one_packet_per_section() {
         use titan_protocol::WriteExt;
         use titan_protocol::packets::play::SectionBlocksUpdate;

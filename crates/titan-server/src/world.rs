@@ -70,6 +70,8 @@ pub struct WorldBlocks {
     names: Vec<(String, u16)>,
     /// State ranges of water and lava, which count as fluid in a section.
     fluids: Vec<(u16, u16)>,
+    /// Bucket items: `(item id, what it holds)`.
+    buckets: Vec<(i32, Option<crate::fluid::Fluid>)>,
 }
 
 impl WorldBlocks {
@@ -82,6 +84,7 @@ impl WorldBlocks {
         let (mut dampening, mut emission) = (Vec::new(), Vec::new());
         let mut defs = Vec::new();
         let mut names = Vec::new();
+        let mut buckets = Vec::new();
         for (i, line) in text.lines().enumerate() {
             let mut parts = line.split(' ');
             let bad = || format!("world_blocks.txt:{}: bad line {line:?}", i + 1);
@@ -111,6 +114,15 @@ impl WorldBlocks {
                     let name = parts.next().ok_or_else(bad)?.to_owned();
                     names.push((name, u16::try_from(num(parts.next())?).map_err(|_| bad())?));
                 }
+                Some("bucket") => {
+                    let held = match parts.next() {
+                        Some("water") => Some(crate::fluid::Fluid::Water),
+                        Some("lava") => Some(crate::fluid::Fluid::Lava),
+                        Some("empty") => None,
+                        _ => return Err(bad()),
+                    };
+                    buckets.push((i32::try_from(num(parts.next())?).map_err(|_| bad())?, held));
+                }
                 Some("block") => defs.push(BlockDef::parse(parts).ok_or_else(bad)?),
                 Some("") | None => {}
                 Some(_) => return Err(bad()),
@@ -130,7 +142,7 @@ impl WorldBlocks {
             .filter_map(|n| names.binary_search_by(|(name, _)| name.as_str().cmp(n)).ok())
             .map(|i| (names[i].1, names[i].1 + 15))
             .collect();
-        Ok(Self { state_count, air, dampening, emission, items, defs, names, fluids })
+        Ok(Self { state_count, air, dampening, emission, items, defs, names, fluids, buckets })
     }
 
     #[cfg(test)]
@@ -172,6 +184,25 @@ impl WorldBlocks {
 
     pub fn def_named(&self, name: &str) -> Option<&BlockDef> {
         self.defs.iter().find(|d| d.name == name)
+    }
+
+    /// Which fluid a state is, and its level, if it is water or lava.
+    pub fn fluid_of(&self, state: u16) -> Option<(crate::fluid::Fluid, u8)> {
+        use crate::fluid::Fluid;
+        let kinds = [Fluid::Water, Fluid::Lava];
+        self.fluids.iter().zip(kinds).find(|((lo, hi), _)| (*lo..=*hi).contains(&state)).map(|((lo, _), kind)| (kind, (state - lo) as u8))
+    }
+
+    /// The state of a fluid at a level.
+    pub fn fluid_state(&self, fluid: crate::fluid::Fluid, level: u8) -> u16 {
+        let index = usize::from(fluid == crate::fluid::Fluid::Lava);
+        self.fluids[index].0 + u16::from(level)
+    }
+
+    /// What a bucket item holds: `Some(None)` for an empty bucket,
+    /// `Some(Some(fluid))` for a full one, `None` if the item is no bucket.
+    pub fn bucket(&self, item: i32) -> Option<Option<crate::fluid::Fluid>> {
+        self.buckets.iter().find(|(i, _)| *i == item).map(|(_, held)| *held)
     }
 
     /// Whether a state is water or lava (any level).
