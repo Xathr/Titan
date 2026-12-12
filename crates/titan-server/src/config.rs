@@ -1,0 +1,91 @@
+//! Server configuration, loaded from `titan.toml`.
+
+use std::net::IpAddr;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConfigError {
+    #[error("could not read config file {path}: {source}")]
+    Read { path: String, source: std::io::Error },
+    #[error("could not write default config file {path}: {source}")]
+    Write { path: String, source: std::io::Error },
+    #[error("invalid config file {path}: {source}")]
+    Parse { path: String, source: toml::de::Error },
+    #[error("invalid configuration: {0}")]
+    Invalid(String),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Address the server listens on.
+    pub address: IpAddr,
+    /// TCP port the server listens on.
+    pub port: u16,
+    /// Message shown in the multiplayer server list.
+    pub motd: String,
+    /// Maximum number of players shown in the server list.
+    pub max_players: u32,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            address: IpAddr::from([0, 0, 0, 0]),
+            port: 25565,
+            motd: "A Titan Minecraft Server".to_owned(),
+            max_players: 20,
+        }
+    }
+}
+
+impl Config {
+    /// Loads the config at `path`. If the file does not exist, a default one is
+    /// written there first so operators have something to edit.
+    pub fn load_or_create(path: &Path) -> Result<Self, ConfigError> {
+        let shown = path.display().to_string();
+        if !path.exists() {
+            let default = Self::default();
+            let text = toml::to_string_pretty(&default).expect("default config serializes");
+            std::fs::write(path, text)
+                .map_err(|source| ConfigError::Write { path: shown.clone(), source })?;
+            return Ok(default);
+        }
+        let text = std::fs::read_to_string(path)
+            .map_err(|source| ConfigError::Read { path: shown.clone(), source })?;
+        let config: Self =
+            toml::from_str(&text).map_err(|source| ConfigError::Parse { path: shown, source })?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    fn validate(&self) -> Result<(), ConfigError> {
+        if self.port == 0 {
+            return Err(ConfigError::Invalid("port must not be 0".into()));
+        }
+        if self.max_players == 0 {
+            return Err(ConfigError::Invalid("max_players must be at least 1".into()));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn partial_file_falls_back_to_defaults() {
+        let config: Config = toml::from_str("port = 30000").unwrap();
+        assert_eq!(config.port, 30000);
+        assert_eq!(config.max_players, 20);
+    }
+
+    #[test]
+    fn zero_port_is_rejected() {
+        let config: Config = toml::from_str("port = 0").unwrap();
+        assert!(config.validate().is_err());
+    }
+}

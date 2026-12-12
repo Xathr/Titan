@@ -1,0 +1,5 @@
+/target
+/world
+/logs
+titan.toml
+*.log
