@@ -1,7 +1,9 @@
+<p align="center"><img src="docs/logo/titan.svg" alt="Titan logo" width="160"></p>
+
 # Titan
 
-A Minecraft: Java Edition server written in Rust, built to be fast and light
-on CPU, RAM and disk.
+**Minecraft, minus the weight:** a lean Java Edition server in Rust that does
+almost nothing when nobody is online.
 
 **Status: early development.** Titan currently speaks protocol **777
 (Minecraft 26.3)** and supports:
