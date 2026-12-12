@@ -387,7 +387,17 @@ impl SystemChat {
     pub fn colored(text: impl Into<String>, color: &'static str) -> Self {
         Self { text: text.into(), color: Some(color), overlay: false }
     }
+
+    /// Text with `§` colour codes (`§a` green, `§c` red, `§r` back to plain).
+    /// Only for text the server wrote: players' own chat goes through
+    /// [`new`](Self::new), so they cannot colour it.
+    pub fn styled(text: impl Into<String>) -> Self {
+        Self { text: text.into(), color: Some(STYLED), overlay: false }
+    }
 }
+
+/// Marks a [`SystemChat`] whose text carries colour codes.
+const STYLED: &str = "\u{0}styled";
 
 impl Packet for SystemChat {
     const ID: i32 = 0x7C;
@@ -395,7 +405,11 @@ impl Packet for SystemChat {
 
 impl Encode for SystemChat {
     fn encode(&self, out: &mut Vec<u8>) {
-        text::write_component_nbt(out, &self.text, self.color);
+        if self.color == Some(STYLED) {
+            text::write_styled_nbt(out, &self.text);
+        } else {
+            text::write_component_nbt(out, &self.text, self.color);
+        }
         out.write_bool(self.overlay);
     }
 }
