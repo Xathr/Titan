@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.29.1
+- Vanilla chunk generation is about 4.5 times faster (a finished chunk with caves takes about 100 ms of one core, down from about 460 ms; a full view of 289 chunks loads in a few seconds). Almost all the time went on looking up the biome of the same 4-block cell again for every block of every column; the climate of a cell is now worked out once and the answer for the cell a column is still in is reused. The result is identical: every block of the 156 test chunks still matches the game.
+
 ## v0.29.0
 - Caves and canyons, made the way the game makes them. Ordinary caves, the extra deep caves and canyons are dug into every chunk from the world seed, with the same shapes, sizes and places as the game; what they open fills with air, water or lava as the underground water rules say, and the dirt under a grass block a cave opens becomes grass again. Every block of 72 chunks over three seeds was compared with the game's own carving and matched.
 - Still to come for vanilla worlds: trees, flowers, grass and other plants, ore pockets (apart from the big veins), and structures.
