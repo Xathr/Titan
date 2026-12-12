@@ -6,7 +6,7 @@ members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-datagen
 default-members = ["crates/titan-server"]
 
 [workspace.package]
-version = "0.27.0"
+version = "0.28.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
@@ -25,6 +25,7 @@ md-5 = "0.10"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 titan-protocol = { path = "crates/titan-protocol" }
+titan-worldgen = { path = "crates/titan-worldgen" }
 
 [profile.release]
 opt-level = 3

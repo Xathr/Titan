@@ -40,7 +40,8 @@ pub struct Config {
     /// Seconds between automatic saves of changed chunks. 0 saves only when
     /// the server stops.
     pub autosave_seconds: u64,
-    /// "terrain" for hills, seas, caves and trees, or "flat" for a superflat.
+    /// "vanilla" for Minecraft's own generator, "terrain" for Titan's simpler
+    /// one, or "flat" for a superflat.
     /// Only used when a world is first made; after that the world remembers.
     pub world_type: String,
     /// Seed for terrain. 0 picks a random one when the world is made.
@@ -67,7 +68,7 @@ impl Default for Config {
             view_distance: 8,
             world_dir: PathBuf::from("world"),
             autosave_seconds: 30,
-            world_type: "terrain".to_owned(),
+            world_type: "vanilla".to_owned(),
             seed: 0,
             compression_threshold: -1,
             online_mode: false,
@@ -159,7 +160,11 @@ world_dir = {world}
 autosave_seconds = {autosave}
 
 # What a NEW world looks like (an existing world keeps its own):
-#   "terrain" = hills, seas, beaches, caves and trees
+#   "vanilla" = Minecraft's own world generator: the same land, seas,
+#               mountains, rivers, biomes, ore and underground water as the
+#               real game makes from the same seed. (Caves are carved and
+#               trees planted only in later versions.)
+#   "terrain" = Titan's own simpler hills, seas, caves and trees
 #   "flat"    = an endless flat grass plain
 world_type = "{world_type}"
 
@@ -196,7 +201,7 @@ seed = {seed}
             return Err(ConfigError::Invalid("compression_threshold must be -1 (off) or at least 0".into()));
         }
         if crate::terrain::Kind::parse(&self.world_type).is_none() {
-            return Err(ConfigError::Invalid("world_type must be \"terrain\" or \"flat\"".into()));
+            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"terrain\" or \"flat\"".into()));
         }
         if self.port == 0 {
             return Err(ConfigError::Invalid("port must not be 0".into()));
