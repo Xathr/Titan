@@ -1220,7 +1220,7 @@ mod tests {
     async fn online_mode_needs_a_build_that_includes_it() {
         let config = Config { online_mode: true, ..test_config() };
         let err = Server::bind_with_timing(config, PlayTiming::default()).await.err().expect("refused");
-        assert!(err.to_string().contains("--features online"), "{err}");
+        assert!(err.to_string().contains("no-default-features"), "{err}");
     }
 
     #[tokio::test]
