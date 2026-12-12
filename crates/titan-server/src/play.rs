@@ -344,7 +344,12 @@ where
                         }
                         debug!(%name, command = %command.command, "command");
                         let mut out = Vec::new();
-                        for line in commands::run(clean_chat(&command.command).as_str(), &shared.players) {
+                        let ctx = commands::Context {
+                            players: &shared.players,
+                            world: &shared.world,
+                            position: slot.position(),
+                        };
+                        for line in commands::run(clean_chat(&command.command).as_str(), &ctx) {
                             encode_typed(&mut out, &SystemChat::new(line))?;
                         }
                         w.write_all(&out).await.map_err(ProtocolError::from)?;
