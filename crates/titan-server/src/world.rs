@@ -300,6 +300,31 @@ impl World {
         Ok(true)
     }
 
+    /// The sky and block light the server computes at a position, as
+    /// `(sky, block)`, or `None` outside the world.
+    ///
+    /// This lights the whole chunk each time, so it is for diagnostics, not
+    /// for anything that runs per tick.
+    pub fn light_at(&self, x: i32, y: i32, z: i32) -> Option<(u8, u8)> {
+        if !Self::in_bounds(x, y, z) {
+            return None;
+        }
+        let chunks = self.read();
+        let key = (x >> 4, z >> 4);
+        let pristine;
+        let sections = match chunks.get(&key) {
+            Some(chunk) => &chunk.sections,
+            None => {
+                pristine = Chunk::pristine();
+                &pristine.sections
+            }
+        };
+        let (dampening, emission) = light_inputs(sections, &self.blocks);
+        let light = light::compute(&dampening, &emission, &self.edges(&chunks, key.0, key.1));
+        let cell = light::cell((x & 15) as usize, (y - MIN_Y) as usize + 16, (z & 15) as usize);
+        Some((light.sky[cell], light.block[cell]))
+    }
+
     /// The column heights just outside a chunk, for lighting its edges.
     fn edges(&self, chunks: &HashMap<(i32, i32), Chunk>, x: i32, z: i32) -> Edges {
         let heights = |dx: i32, dz: i32| match chunks.get(&(x + dx, z + dz)) {
@@ -462,6 +487,20 @@ fn write_block_palette(out: &mut Vec<u8>, states: &[u16; SECTION_VOLUME], state_
     }
 }
 
+/// How each cell of a chunk affects light, laid out as the light engine expects.
+fn light_inputs(sections: &[Section], blocks: &WorldBlocks) -> (Vec<u8>, Vec<u8>) {
+    let (mut dampening, mut emission) = (vec![0u8; CELLS], vec![0u8; CELLS]);
+    for (s, section) in sections.iter().enumerate() {
+        let base = (s + 1) * CELLS_PER_SECTION;
+        for i in 0..CELLS_PER_SECTION {
+            let state = section.get(i);
+            dampening[base + i] = blocks.dampening(state);
+            emission[base + i] = blocks.emission(state);
+        }
+    }
+    (dampening, emission)
+}
+
 /// Sky and block light, computed from the chunk's blocks (see [`light`]).
 ///
 /// Light sections are numbered from the one below the world. Sections above
@@ -475,16 +514,7 @@ fn write_light(
     blocks: &WorldBlocks,
     edges: &Edges,
 ) {
-    // How each cell affects light, laid out as the light engine expects.
-    let (mut dampening, mut emission) = (vec![0u8; CELLS], vec![0u8; CELLS]);
-    for (s, section) in sections.iter().enumerate() {
-        let base = (s + 1) * CELLS_PER_SECTION;
-        for i in 0..CELLS_PER_SECTION {
-            let state = section.get(i);
-            dampening[base + i] = blocks.dampening(state);
-            emission[base + i] = blocks.emission(state);
-        }
-    }
+    let (dampening, emission) = light_inputs(sections, blocks);
     let light = light::compute(&dampening, &emission, edges);
 
     let tallest = heights.iter().copied().max().unwrap_or(0) as usize;
@@ -858,6 +888,24 @@ mod tests {
         assert!(block_level(&d, 1, 4, 0, 4) > 0, "glowstone at y=-60 lights section 1 (y=-48): twelve up");
         assert_eq!(block_level(&d, 2, 4, 0, 4), 0);
         assert_eq!(d.block_present & 1, 0, "nothing below the world");
+    }
+
+    #[test]
+    fn light_at_reports_what_the_server_computed() {
+        let w = world();
+        assert_eq!(w.light_at(3, -60, 3), Some((15, 0)), "open sky above the ground");
+        assert_eq!(w.light_at(3, -62, 3), Some((0, 0)), "inside the dirt");
+        assert_eq!(w.light_at(3, 400, 3), None, "outside the world");
+        // Roof a 12x12 area; the middle is dimmer than the edge.
+        for x in 2..=13 {
+            for z in 2..=13 {
+                w.set_block((x, -56, z), 1, |_| {}).unwrap();
+            }
+        }
+        assert_eq!(w.light_at(2, -57, 8), Some((14, 0)));
+        assert_eq!(w.light_at(7, -57, 8), Some((9, 0)));
+        w.set_block((7, -57, 8), GLOWSTONE, |_| {}).unwrap();
+        assert_eq!(w.light_at(7, -58, 8), Some((9, 14)), "under a glowstone block");
     }
 
     #[test]

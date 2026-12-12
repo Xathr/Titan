@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.10.2
+- `/light` reports the sky and block light the server computed at your position, to compare with the client's own reading (F3, Client Light).
+
 ## v0.10.1
 - Lighting: sky light and block light now spread like vanilla (sideways, dimmed by leaves and water, passing through glass), so the space under overhangs and roofs is dim rather than pitch black after you rejoin. Torches, glowstone and other glowing blocks light their surroundings.
 - Light is carried over chunk borders for daylight, and a chunk's cached encoding is refreshed when a neighbour's border changes.
