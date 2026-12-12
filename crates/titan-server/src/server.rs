@@ -36,13 +36,22 @@ impl Server {
 
     /// Accepts connections until `shutdown` resolves.
     pub async fn run(self, shutdown: impl Future<Output = ()>) {
-        info!(
-            addr = ?self.local_addr().ok(),
-            motd = %self.shared.config.motd,
-            registries = self.shared.config_data.registry_count,
-            edited_chunks = self.shared.world.edited_chunks(),
-            "listening"
-        );
+        let config = &self.shared.config;
+        let world = if config.world_dir.as_os_str().is_empty() {
+            "in memory only".to_owned()
+        } else {
+            format!("saved in \"{}\", {} edited chunks", config.world_dir.display(), self.shared.world.edited_chunks())
+        };
+        match self.local_addr() {
+            Ok(addr) => info!("Ready on {addr} - up to {} players, view distance {}", config.max_players, config.view_distance),
+            Err(_) => info!("Ready"),
+        }
+        info!("World: {world}");
+        tracing::debug!("{} registries loaded", self.shared.config_data.registry_count);
+        if config.compression_threshold >= 0 {
+            info!("Compression on above {} bytes", config.compression_threshold);
+        }
+        info!("Press Ctrl+C to stop and save");
         let ticker = tokio::spawn(tick::run(self.shared.clone()));
         let autosave = match self.shared.config.autosave_seconds {
             0 => None,
@@ -65,7 +74,7 @@ impl Server {
             autosave.abort();
         }
         save_world(&self.shared).await;
-        info!("shutting down");
+        info!("Shutting down...");
     }
 }
 
@@ -85,7 +94,7 @@ async fn save_world(shared: &Arc<Shared>) {
     let world = shared.clone();
     match tokio::task::spawn_blocking(move || world.world.save()).await {
         Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
-            info!(chunks = stats.chunks, regions = stats.regions, "world saved");
+            info!("World saved ({} chunks in {} regions)", stats.chunks, stats.regions);
         }
         Ok(Ok(_)) => {}
         Ok(Err(err)) => error!(%err, "could not save the world; will try again"),
@@ -714,27 +723,27 @@ mod tests {
         // Alice picks stone (item 1) into her first hotbar slot and places it on the grass.
         pick_item(&mut alice, 36, 1).await;
         select_slot(&mut alice, 0).await;
-        right_click(&mut alice, (0, -61, 0), 1, 7).await;
+        right_click(&mut alice, (3, -61, 0), 1, 7).await;
 
         // Alice hears the new block first and then the acknowledgement; Bob hears the block.
         let (id, body) = next_of(&mut alice, &[update, ack]).await;
         assert_eq!(id, update);
-        assert_eq!(block_update(&body), ((0, -60, 0), 1));
+        assert_eq!(block_update(&body), ((3, -60, 0), 1));
         let (id, body) = next_of(&mut alice, &[update, ack]).await;
         assert_eq!(id, ack, "the acknowledgement follows the change");
         assert_eq!(titan_protocol::Reader::new(&body).read_varint().unwrap(), 7);
         let (_, body) = next_of(&mut bob, &[update]).await;
-        assert_eq!(block_update(&body), ((0, -60, 0), 1));
+        assert_eq!(block_update(&body), ((3, -60, 0), 1));
 
         // She breaks it again.
-        dig(&mut alice, 0, (0, -60, 0), 8).await;
+        dig(&mut alice, 0, (3, -60, 0), 8).await;
         let (id, body) = next_of(&mut alice, &[update, ack]).await;
-        assert_eq!((id, block_update(&body)), (update, ((0, -60, 0), 0)));
+        assert_eq!((id, block_update(&body)), (update, ((3, -60, 0), 0)));
         let (id, body) = next_of(&mut alice, &[update, ack]).await;
         assert_eq!(id, ack);
         assert_eq!(titan_protocol::Reader::new(&body).read_varint().unwrap(), 8);
         let (_, body) = next_of(&mut bob, &[update]).await;
-        assert_eq!(block_update(&body), ((0, -60, 0), 0));
+        assert_eq!(block_update(&body), ((3, -60, 0), 0));
 
         // A click far out of reach is refused: Alice is sent the truth and an ack, Bob nothing.
         right_click(&mut alice, (60, -61, 60), 1, 9).await;
@@ -847,11 +856,11 @@ mod tests {
         let mut s = login_and_join(addr, "Builder").await;
         pick_item(&mut s, 36, 1).await;
         select_slot(&mut s, 0).await;
-        right_click(&mut s, (0, -61, 0), 1, 1).await;
+        right_click(&mut s, (3, -61, 0), 1, 1).await;
         updates_until_ack(&mut s).await;
         dig(&mut s, 0, (1, -61, 0), 2).await;
         updates_until_ack(&mut s).await;
-        assert_eq!(shared.world.block_at(0, -60, 0), Some(1));
+        assert_eq!(shared.world.block_at(3, -60, 0), Some(1));
         assert!(!dir.join("r.0.0.titan").exists(), "nothing is written until a save");
         stop.send(()).unwrap();
         finished.await.unwrap(); // shutting down saves
@@ -860,7 +869,7 @@ mod tests {
         // Second run, same directory: the changes are still there.
         let (addr, shared, stop, finished) = start_saving(&dir, 0).await;
         assert_eq!(shared.world.edited_chunks(), 1);
-        assert_eq!(shared.world.block_at(0, -60, 0), Some(1), "the placed stone");
+        assert_eq!(shared.world.block_at(3, -60, 0), Some(1), "the placed stone");
         assert_eq!(shared.world.block_at(1, -61, 0), Some(0), "the broken grass");
         assert_eq!(shared.world.block_at(5, -61, 5), Some(9), "everything else is the flat world");
 
@@ -878,7 +887,7 @@ mod tests {
         let mut s = login_and_join(addr, "Builder").await;
         pick_item(&mut s, 36, 1).await;
         select_slot(&mut s, 0).await;
-        right_click(&mut s, (0, -61, 0), 1, 1).await;
+        right_click(&mut s, (3, -61, 0), 1, 1).await;
         updates_until_ack(&mut s).await;
         assert_eq!(shared.world.edited_chunks(), 1);
 

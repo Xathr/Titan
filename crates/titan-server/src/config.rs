@@ -69,8 +69,7 @@ impl Config {
         let shown = path.display().to_string();
         if !path.exists() {
             let default = Self::default();
-            let text = toml::to_string_pretty(&default).expect("default config serializes");
-            std::fs::write(path, text)
+            std::fs::write(path, default.render())
                 .map_err(|source| ConfigError::Write { path: shown.clone(), source })?;
             return Ok(default);
         }
@@ -80,6 +79,69 @@ impl Config {
             toml::from_str(&text).map_err(|source| ConfigError::Parse { path: shown, source })?;
         config.validate()?;
         Ok(config)
+    }
+
+    /// The config as a documented file, ready to edit.
+    pub fn render(&self) -> String {
+        let motd = toml::Value::String(self.motd.clone());
+        let world = toml::Value::String(self.world_dir.display().to_string());
+        format!(
+            r#"# ==========================================================
+#   Titan - server settings
+#   Edit this file, then restart the server to apply changes.
+#   Anything you delete falls back to its default.
+# ==========================================================
+
+# --- Network -----------------------------------------------
+
+# Address to listen on. 0.0.0.0 means every network card.
+address = "{address}"
+
+# TCP port. Minecraft's default is 25565.
+port = {port}
+
+# --- Server list -------------------------------------------
+
+# The line of text shown under the server name in the multiplayer list.
+motd = {motd}
+
+# How many players may be online at once (also shown in the list).
+max_players = {max_players}
+
+# --- Performance -------------------------------------------
+
+# Chunks sent around each player in every direction (2 to 32).
+# Lower uses less bandwidth and CPU.
+view_distance = {view_distance}
+
+# Background threads. 0 picks automatically (your CPU count, at most 2).
+worker_threads = {worker_threads}
+
+# Compress packets at least this many bytes long.
+#   -1  = off: least CPU, best at home or on the same machine
+#   256 = on:  saves bandwidth for players over the internet
+compression_threshold = {compression}
+
+# --- World -------------------------------------------------
+
+# Folder the world is saved in. Leave it as "" to never save
+# (everything is lost when the server stops).
+world_dir = {world}
+
+# Seconds between automatic saves of changed chunks.
+# 0 saves only when the server stops.
+autosave_seconds = {autosave}
+"#,
+            address = self.address,
+            port = self.port,
+            motd = motd,
+            max_players = self.max_players,
+            view_distance = self.view_distance,
+            worker_threads = self.worker_threads,
+            compression = self.compression_threshold,
+            world = world,
+            autosave = self.autosave_seconds,
+        )
     }
 
     /// Resolves `worker_threads`, applying the automatic default.
@@ -110,6 +172,30 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_written_file_reads_back_the_same() {
+        let config = Config { motd: "Say \"hi\" \\ there".into(), port: 30000, compression_threshold: 256, ..Config::default() };
+        let text = config.render();
+        assert!(text.contains("# ====") && text.contains("compression_threshold = 256"));
+        let back: Config = toml::from_str(&text).unwrap();
+        assert_eq!(back.motd, config.motd);
+        assert_eq!((back.port, back.compression_threshold), (30000, 256));
+        assert_eq!(back.world_dir, config.world_dir);
+        assert_eq!(toml::to_string(&back).unwrap(), toml::to_string(&config).unwrap());
+        let dir = tempfile_dir();
+        let path = dir.join("titan.toml");
+        let made = Config::load_or_create(&path).unwrap();
+        assert_eq!(made.port, 25565);
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with("# ====="));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    fn tempfile_dir() -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("titan-config-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
 
     #[test]
     fn partial_file_falls_back_to_defaults() {
