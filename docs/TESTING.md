@@ -38,6 +38,17 @@ target/release/titan-bot --count 50 --idle --seconds 20
 
 It prints how long it took for everyone to join. Watch the server process
 (Task Manager on Windows, `top` or `ps` on Linux) for its memory and CPU use.
+To see poses and animations, which you cannot see on yourself, start a bot
+that does them:
+
+```bash
+target/release/titan-bot --name Actor --sneak --swing --skin 7F
+```
+
+`--sneak` and `--sprint` hold those keys, `--swing` swings an arm once a
+second, `--skin` sets the skin layers shown (hex, `7F` is all of them, `00`
+none) and `--left` makes the bot left-handed.
+
 Without `--idle` the bots walk in circles and see each other, which is the
 heavier case. [PERFORMANCE.md](PERFORMANCE.md) lists what to expect.
 

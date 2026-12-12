@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.12.0
+- Other players are drawn as they really are: crouching when they sneak, with the sprinting animation when they run, swinging their arm when they attack or place blocks, and with the skin layers (cape, jacket, sleeves, trousers, hat) and main hand set in their game options.
+- Players joining later see everyone's current look from the start, and changing a setting in game updates it for everyone.
+- Arm swings are limited to one per tick per player.
+- `titan-bot`: `--sneak`, `--sprint`, `--swing`, `--skin` and `--left`, to see these from another player's point of view.
+- Client settings are now read during login (they were previously skipped).
+
 ## v0.11.1
 - Memory: 50 players now cost 5.6 MB instead of 11.7 MB. Chunks and the registry data every client receives are written to the socket from shared storage instead of being copied into a new buffer per player.
 - Memory: edited blocks are stored as bit-packed palettes (512 bytes to 2 KB per section instead of 8 KB); built-up chunks take about a quarter of the memory.
