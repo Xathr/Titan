@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.20.1
+- Tidied two lint warnings; no change in behaviour.
+
 ## v0.20.0
 - Biomes: deserts (sand, sandstone, cacti), snowy plains (snow-covered grass, spruce trees, frozen seas), forests, plains, rocky hills with snow-capped peaks, beaches and oceans (deep and shallow). They form large regions from temperature and humidity noise, and the client colours grass, leaves and water to match.
 - Ores: coal, iron, copper, gold, redstone, lapis and diamond in veins at vanilla-like depths, and a layer of deepslate (with its own ore versions) in the lower half of the world.
