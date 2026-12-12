@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-datagen", "crates/titan-bot"]
 
 [workspace.package]
-version = "0.16.1"
+version = "0.17.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
