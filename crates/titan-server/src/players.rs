@@ -27,6 +27,8 @@ pub struct Message {
     /// Entity ID of the player this message is not for, such as the player an
     /// entity packet describes.
     pub except: Option<i32>,
+    /// If set, the message is for this player alone.
+    pub only: Option<i32>,
 }
 
 /// How many undelivered frames a connection may fall behind before it is
@@ -212,12 +214,17 @@ impl Players {
 
     pub fn broadcast(&self, frame: Frame) {
         // Fails only when nobody is listening, which is fine.
-        let _ = self.tx.send(Message { frame, except: None });
+        let _ = self.tx.send(Message { frame, except: None, only: None });
     }
 
     /// Sends to everyone except the player with this entity ID.
     pub fn broadcast_except(&self, frame: Frame, entity_id: i32) {
-        let _ = self.tx.send(Message { frame, except: Some(entity_id) });
+        let _ = self.tx.send(Message { frame, except: Some(entity_id), only: None });
+    }
+
+    /// Sends to one player only, in order with everything else that is broadcast.
+    pub fn send_to(&self, entity_id: i32, frame: Frame) {
+        let _ = self.tx.send(Message { frame, except: None, only: Some(entity_id) });
     }
 
     /// Tells every viewer about players who moved since the last tick.
@@ -282,6 +289,14 @@ impl PlayerSlot<'_> {
 
     pub fn entity_id(&self) -> i32 {
         self.entity_id
+    }
+
+    /// Where the player's feet are, as last reported by the client.
+    pub fn position(&self) -> (f64, f64, f64) {
+        self.players
+            .members()
+            .get(&self.uuid)
+            .map_or(SPAWN, |m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
     /// Records where the client says the player now is. Other players are

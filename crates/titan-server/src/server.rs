@@ -522,6 +522,188 @@ mod tests {
         assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap()), (1, bob_entity));
     }
 
+    /// Reads packets until one has an ID in `ids`, returning that ID and body.
+    async fn next_of(s: &mut TcpStream, ids: &[i32]) -> (i32, Vec<u8>) {
+        loop {
+            let raw = tokio::time::timeout(Duration::from_secs(5), read_packet(s))
+                .await
+                .expect("timed out waiting for a packet")
+                .unwrap();
+            if ids.contains(&raw.id) {
+                return (raw.id, raw.body);
+            }
+        }
+    }
+
+    /// Decodes a Block Update body into `(position, state)`.
+    fn block_update(body: &[u8]) -> ((i32, i32, i32), i32) {
+        let mut r = titan_protocol::Reader::new(body);
+        let pos = titan_protocol::packets::play::unpack_position(r.read_i64().unwrap());
+        (pos, r.read_varint().unwrap())
+    }
+
+    async fn pick_item(s: &mut TcpStream, slot: i16, item: i32) {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::serverbound::SET_CREATIVE_MODE_SLOT;
+        let mut body = Vec::new();
+        body.write_i16(slot);
+        body.write_varint(1); // count
+        body.write_varint(item);
+        body.write_varint(0); // components added
+        body.write_varint(0); // components removed
+        write_packet(s, SET_CREATIVE_MODE_SLOT, &body).await.unwrap();
+    }
+
+    async fn select_slot(s: &mut TcpStream, slot: i16) {
+        use titan_protocol::WriteExt;
+        let mut body = Vec::new();
+        body.write_i16(slot);
+        write_packet(s, titan_protocol::packets::play::serverbound::SET_CARRIED_ITEM, &body)
+            .await
+            .unwrap();
+    }
+
+    async fn right_click(s: &mut TcpStream, pos: (i32, i32, i32), face: i32, sequence: i32) {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{pack_position, serverbound::USE_ITEM_ON};
+        let mut body = Vec::new();
+        body.write_varint(0); // main hand
+        body.write_i64(pack_position(pos.0, pos.1, pos.2));
+        body.write_varint(face);
+        for c in [0.5f32, 1.0, 0.5] {
+            body.write_f32(c);
+        }
+        body.write_bool(false);
+        body.write_bool(false);
+        body.write_varint(sequence);
+        write_packet(s, USE_ITEM_ON, &body).await.unwrap();
+    }
+
+    async fn dig(s: &mut TcpStream, action: i32, pos: (i32, i32, i32), sequence: i32) {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{pack_position, serverbound::PLAYER_ACTION};
+        let mut body = Vec::new();
+        body.write_varint(action);
+        body.write_i64(pack_position(pos.0, pos.1, pos.2));
+        body.write_u8(1); // face: up
+        body.write_varint(sequence);
+        write_packet(s, PLAYER_ACTION, &body).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn players_place_and_break_blocks_that_everyone_sees() {
+        use titan_protocol::packets::play::{BlockChangedAck, BlockUpdate};
+        let (update, ack) = (BlockUpdate::ID, BlockChangedAck::ID);
+
+        let (addr, _shutdown) = start().await;
+        let mut alice = login_and_join(addr, "Alice").await;
+        let mut bob = login_and_join(addr, "Bob").await;
+
+        // Alice picks stone (item 1) into her first hotbar slot and places it on the grass.
+        pick_item(&mut alice, 36, 1).await;
+        select_slot(&mut alice, 0).await;
+        right_click(&mut alice, (0, -61, 0), 1, 7).await;
+
+        // Alice hears the new block first and then the acknowledgement; Bob hears the block.
+        let (id, body) = next_of(&mut alice, &[update, ack]).await;
+        assert_eq!(id, update);
+        assert_eq!(block_update(&body), ((0, -60, 0), 1));
+        let (id, body) = next_of(&mut alice, &[update, ack]).await;
+        assert_eq!(id, ack, "the acknowledgement follows the change");
+        assert_eq!(titan_protocol::Reader::new(&body).read_varint().unwrap(), 7);
+        let (_, body) = next_of(&mut bob, &[update]).await;
+        assert_eq!(block_update(&body), ((0, -60, 0), 1));
+
+        // She breaks it again.
+        dig(&mut alice, 0, (0, -60, 0), 8).await;
+        let (id, body) = next_of(&mut alice, &[update, ack]).await;
+        assert_eq!((id, block_update(&body)), (update, ((0, -60, 0), 0)));
+        let (id, body) = next_of(&mut alice, &[update, ack]).await;
+        assert_eq!(id, ack);
+        assert_eq!(titan_protocol::Reader::new(&body).read_varint().unwrap(), 8);
+        let (_, body) = next_of(&mut bob, &[update]).await;
+        assert_eq!(block_update(&body), ((0, -60, 0), 0));
+
+        // A click far out of reach is refused: Alice is sent the truth and an ack, Bob nothing.
+        right_click(&mut alice, (60, -61, 60), 1, 9).await;
+        let (id, body) = next_of(&mut alice, &[update, ack]).await;
+        assert_eq!((id, block_update(&body)), (update, ((60, -61, 60), 9)), "the real grass block");
+        let (id, _) = next_of(&mut alice, &[update, ack]).await;
+        assert_eq!(id, update, "and the empty spot above it");
+        let (id, body) = next_of(&mut alice, &[update, ack]).await;
+        assert_eq!(id, ack);
+        assert_eq!(titan_protocol::Reader::new(&body).read_varint().unwrap(), 9);
+
+        // So is placing with an empty hand (slot 1 holds nothing).
+        select_slot(&mut alice, 1).await;
+        right_click(&mut alice, (1, -61, 0), 1, 10).await;
+        next_of(&mut alice, &[ack]).await;
+
+        // Bob saw none of the refused attempts.
+        let mut extra = 0;
+        while let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_millis(300), read_packet(&mut bob)).await {
+            if raw.id == update {
+                extra += 1;
+            }
+        }
+        assert_eq!(extra, 0);
+    }
+
+    /// Collects the block updates sent before the next acknowledgement, and the
+    /// acknowledged sequence number.
+    async fn updates_until_ack(s: &mut TcpStream) -> (Vec<((i32, i32, i32), i32)>, i32) {
+        use titan_protocol::packets::play::{BlockChangedAck, BlockUpdate};
+        let mut updates = Vec::new();
+        loop {
+            let (id, body) = next_of(s, &[BlockUpdate::ID, BlockChangedAck::ID]).await;
+            if id == BlockChangedAck::ID {
+                return (updates, titan_protocol::Reader::new(&body).read_varint().unwrap());
+            }
+            updates.push(block_update(&body));
+        }
+    }
+
+    #[tokio::test]
+    async fn breaking_and_placing_obey_the_rules() {
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Builder").await;
+        pick_item(&mut s, 36, 1).await;
+        select_slot(&mut s, 0).await;
+
+        // Placing into an occupied spot changes nothing: the client is told what
+        // is really at both the clicked block and the target.
+        right_click(&mut s, (0, -62, 0), 1, 1).await; // would target (0,-61,0), already grass
+        let (updates, seq) = updates_until_ack(&mut s).await;
+        assert_eq!((updates, seq), (vec![((0, -62, 0), 10), ((0, -61, 0), 9)], 1));
+
+        // Clicking on air cannot place against it.
+        right_click(&mut s, (0, -50, 0), 1, 2).await;
+        let (updates, seq) = updates_until_ack(&mut s).await;
+        assert_eq!((updates, seq), (vec![((0, -50, 0), 0), ((0, -49, 0), 0)], 2));
+
+        // Breaking air is refused with a correction.
+        dig(&mut s, 0, (0, -50, 0), 3).await;
+        assert_eq!(updates_until_ack(&mut s).await, (vec![((0, -50, 0), 0)], 3));
+
+        // Bedrock can be broken in creative.
+        dig(&mut s, 0, (0, -64, 0), 4).await;
+        assert_eq!(updates_until_ack(&mut s).await, (vec![((0, -64, 0), 0)], 4));
+
+        // Nothing can be placed below the world: only the real clicked block is restated.
+        right_click(&mut s, (0, -64, 0), 0, 5).await;
+        assert_eq!(updates_until_ack(&mut s).await, (vec![((0, -64, 0), 0)], 5));
+
+        // Aborting and finishing a dig are just acknowledged (with the block restated).
+        dig(&mut s, 2, (0, -63, 0), 6).await;
+        assert_eq!(updates_until_ack(&mut s).await, (vec![((0, -63, 0), 10)], 6));
+        dig(&mut s, 3, (0, -63, 0), 7).await;
+        assert_eq!(updates_until_ack(&mut s).await, (vec![((0, -63, 0), 10)], 7));
+
+        // A hotbar selection outside 0..=8 is a protocol violation.
+        select_slot(&mut s, 12).await;
+        assert!(!next_with_id(&mut s, PlayDisconnect::ID).await.is_empty());
+    }
+
     #[tokio::test]
     async fn commands_reply_only_to_the_sender() {
         use titan_protocol::WriteExt;
