@@ -42,6 +42,7 @@ impl Server {
         } else {
             format!("saved in \"{}\", {} edited chunks", config.world_dir.display(), self.shared.world.edited_chunks())
         };
+        let world = format!("{} (seed {}), {world}", self.shared.world.kind().name(), self.shared.world.seed() as i64);
         match self.local_addr() {
             Ok(addr) => info!("Ready on {addr} - up to {} players, view distance {}", config.max_players, config.view_distance),
             Err(_) => info!("Ready"),
@@ -122,6 +123,7 @@ mod tests {
             view_distance: 2,
             world_dir: std::path::PathBuf::new(),
             autosave_seconds: 0,
+            world_type: "flat".to_owned(),
             ..Config::default()
         }
     }

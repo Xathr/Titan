@@ -40,6 +40,11 @@ pub struct Config {
     /// Seconds between automatic saves of changed chunks. 0 saves only when
     /// the server stops.
     pub autosave_seconds: u64,
+    /// "terrain" for hills, seas, caves and trees, or "flat" for a superflat.
+    /// Only used when a world is first made; after that the world remembers.
+    pub world_type: String,
+    /// Seed for terrain. 0 picks a random one when the world is made.
+    pub seed: i64,
     /// Packets at least this many bytes long are compressed. -1 turns
     /// compression off, which is best on a home network or the same machine
     /// and uses the least CPU. Around 256 saves bandwidth over the internet.
@@ -62,6 +67,8 @@ impl Default for Config {
             view_distance: 8,
             world_dir: PathBuf::from("world"),
             autosave_seconds: 30,
+            world_type: "terrain".to_owned(),
+            seed: 0,
             compression_threshold: -1,
             online_mode: false,
             session_server: "https://sessionserver.mojang.com".to_owned(),
@@ -151,6 +158,15 @@ world_dir = {world}
 # Seconds between automatic saves of changed chunks.
 # 0 saves only when the server stops.
 autosave_seconds = {autosave}
+
+# What a NEW world looks like (an existing world keeps its own):
+#   "terrain" = hills, seas, beaches, caves and trees
+#   "flat"    = an endless flat grass plain
+world_type = "{world_type}"
+
+# Number that decides the terrain; the same seed gives the same world.
+# 0 picks a random one when the world is first made.
+seed = {seed}
 "#,
             address = self.address,
             port = self.port,
@@ -163,6 +179,8 @@ autosave_seconds = {autosave}
             session = toml::Value::String(self.session_server.clone()),
             world = world,
             autosave = self.autosave_seconds,
+            world_type = self.world_type,
+            seed = self.seed,
         )
     }
 
@@ -177,6 +195,9 @@ autosave_seconds = {autosave}
     fn validate(&self) -> Result<(), ConfigError> {
         if !(-1..=1_000_000).contains(&self.compression_threshold) {
             return Err(ConfigError::Invalid("compression_threshold must be -1 (off) or at least 0".into()));
+        }
+        if crate::terrain::Kind::parse(&self.world_type).is_none() {
+            return Err(ConfigError::Invalid("world_type must be \"terrain\" or \"flat\"".into()));
         }
         if self.port == 0 {
             return Err(ConfigError::Invalid("port must not be 0".into()));

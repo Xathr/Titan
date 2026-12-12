@@ -5,6 +5,7 @@ block acacia_button 12514 12523 face=floor,wall,ceiling facing=north,south,west,
 block acacia_door 16163 16174 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block acacia_fence 15747 15778 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block acacia_fence_gate 15427 15434 facing=north,south,west,east in_wall=true,false open=true,false powered=true,false
+block acacia_leaves 379 406 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block acacia_log 151 152 axis=x,y,z
 block acacia_shelf 4092 4101 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
 block acacia_slab 15201 15204 type=top,bottom,double waterlogged=true,false
@@ -20,6 +21,7 @@ block andesite_wall 22443 22446 east=none,low,tall north=none,low,tall south=non
 block anvil 12962 12962 facing=north,south,west,east
 block attached_melon_stem 10072 10072 facing=north,south,west,east
 block attached_pumpkin_stem 10068 10068 facing=north,south,west,east
+block azalea_leaves 603 630 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block bamboo_block 174 175 axis=x,y,z
 block bamboo_button 12658 12667 face=floor,wall,ceiling facing=north,south,west,east powered=true,false
 block bamboo_door 16547 16558 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
@@ -44,6 +46,7 @@ block birch_button 12466 12475 face=floor,wall,ceiling facing=north,south,west,e
 block birch_door 16035 16046 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block birch_fence 15683 15714 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block birch_fence_gate 15363 15370 facing=north,south,west,east in_wall=true,false open=true,false powered=true,false
+block birch_leaves 323 350 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block birch_log 145 146 axis=x,y,z
 block birch_shelf 4220 4229 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
 block birch_slab 15189 15192 type=top,bottom,double waterlogged=true,false
@@ -100,6 +103,7 @@ block cherry_button 12538 12547 face=floor,wall,ceiling facing=north,south,west,
 block cherry_door 16227 16238 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block cherry_fence 15779 15810 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block cherry_fence_gate 15459 15466 facing=north,south,west,east in_wall=true,false open=true,false powered=true,false
+block cherry_leaves 407 434 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block cherry_log 154 155 axis=x,y,z
 block cherry_shelf 4284 4293 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
 block cherry_slab 15207 15210 type=top,bottom,double waterlogged=true,false
@@ -168,6 +172,7 @@ block dark_oak_button 12562 12571 face=floor,wall,ceiling facing=north,south,wes
 block dark_oak_door 16291 16302 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block dark_oak_fence 15811 15842 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block dark_oak_fence_gate 15491 15498 facing=north,south,west,east in_wall=true,false open=true,false powered=true,false
+block dark_oak_leaves 435 462 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block dark_oak_log 157 158 axis=x,y,z
 block dark_oak_shelf 4412 4421 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
 block dark_oak_slab 15213 15216 type=top,bottom,double waterlogged=true,false
@@ -215,6 +220,7 @@ block exposed_cut_copper_slab 31811 31814 type=top,bottom,double waterlogged=tru
 block exposed_cut_copper_stairs 31245 31256 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block exposed_lightning_rod 33397 33416 facing=north,east,south,west,up,down powered=true,false waterlogged=true,false
 block fire_coral_wall_fan 18608 18608 facing=north,south,west,east waterlogged=true,false
+block flowering_azalea_leaves 631 658 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block furnace 6883 6884 facing=north,south,west,east lit=true,false
 block glass 661 661
 block glass_pane 10034 10065 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
@@ -255,6 +261,7 @@ block jungle_button 12490 12499 face=floor,wall,ceiling facing=north,south,west,
 block jungle_door 16099 16110 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block jungle_fence 15715 15746 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block jungle_fence_gate 15395 15402 facing=north,south,west,east in_wall=true,false open=true,false powered=true,false
+block jungle_leaves 351 378 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block jungle_log 148 149 axis=x,y,z
 block jungle_shelf 4476 4485 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
 block jungle_slab 15195 15198 type=top,bottom,double waterlogged=true,false
@@ -317,6 +324,7 @@ block mangrove_button 12610 12619 face=floor,wall,ceiling facing=north,south,wes
 block mangrove_door 16419 16430 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block mangrove_fence 15875 15906 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block mangrove_fence_gate 15555 15562 facing=north,south,west,east in_wall=true,false open=true,false powered=true,false
+block mangrove_leaves 491 518 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block mangrove_log 163 164 axis=x,y,z
 block mangrove_propagule 46 51 age=0,1,2,3,4 hanging=true,false stage=0,1 waterlogged=true,false
 block mangrove_shelf 4540 4549 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
@@ -347,6 +355,7 @@ block oak_button 12418 12427 face=floor,wall,ceiling facing=north,south,west,eas
 block oak_door 7243 7254 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block oak_fence 8635 8666 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block oak_fence_gate 10380 10387 facing=north,south,west,east in_wall=true,false open=true,false powered=true,false
+block oak_leaves 267 294 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block oak_log 139 140 axis=x,y,z
 block oak_shelf 4604 4613 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
 block oak_slab 15177 15180 type=top,bottom,double waterlogged=true,false
@@ -361,6 +370,7 @@ block orange_bed 2046 2049 facing=north,south,west,east occupied=true,false part
 block orange_concrete_slab 18313 18316 type=top,bottom,double waterlogged=true,false
 block orange_concrete_stairs 17107 17118 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block orange_glazed_terracotta 16951 16951 facing=north,south,west,east
+block orange_poplar_leaves 547 574 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block orange_shulker_box 16857 16861 facing=north,east,south,west,up,down
 block orange_stained_glass 8769 8769
 block orange_stained_glass_pane 13259 13290 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
@@ -381,6 +391,7 @@ block pale_oak_button 12586 12595 face=floor,wall,ceiling facing=north,south,wes
 block pale_oak_door 16355 16366 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block pale_oak_fence 15843 15874 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block pale_oak_fence_gate 15523 15530 facing=north,south,west,east in_wall=true,false open=true,false powered=true,false
+block pale_oak_leaves 463 490 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block pale_oak_log 160 161 axis=x,y,z
 block pale_oak_shelf 4668 4677 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
 block pale_oak_slab 15219 15222 type=top,bottom,double waterlogged=true,false
@@ -475,6 +486,7 @@ block red_glazed_terracotta 17003 17003 facing=north,south,west,east
 block red_nether_brick_slab 19833 19836 type=top,bottom,double waterlogged=true,false
 block red_nether_brick_stairs 19533 19544 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block red_nether_brick_wall 22767 22770 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
+block red_poplar_leaves 519 546 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block red_sandstone_slab 15309 15312 type=top,bottom,double waterlogged=true,false
 block red_sandstone_stairs 15097 15108 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block red_sandstone_wall 20499 20502 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
@@ -516,6 +528,7 @@ block spruce_button 12442 12451 face=floor,wall,ceiling facing=north,south,west,
 block spruce_door 15971 15982 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block spruce_fence 15651 15682 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block spruce_fence_gate 15331 15338 facing=north,south,west,east in_wall=true,false open=true,false powered=true,false
+block spruce_leaves 295 322 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block spruce_log 142 143 axis=x,y,z
 block spruce_shelf 4796 4805 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
 block spruce_slab 15183 15186 type=top,bottom,double waterlogged=true,false
@@ -659,6 +672,7 @@ block yellow_bed 2094 2097 facing=north,south,west,east occupied=true,false part
 block yellow_concrete_slab 18331 18334 type=top,bottom,double waterlogged=true,false
 block yellow_concrete_stairs 17347 17358 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block yellow_glazed_terracotta 16963 16963 facing=north,south,west,east
+block yellow_poplar_leaves 575 602 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block yellow_shulker_box 16875 16879 facing=north,east,south,west,up,down
 block yellow_stained_glass 8772 8772
 block yellow_stained_glass_pane 13355 13386 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false

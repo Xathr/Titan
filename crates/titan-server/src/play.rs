@@ -21,7 +21,7 @@ use crate::net::write_all_vectored;
 use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
 use crate::building::{self, Hotbar};
-use crate::world::{SURFACE_Y, World, frame_header};
+use crate::world::{World, frame_header};
 
 /// Largest coordinate vanilla accepts from a client.
 const MAX_COORDINATE: f64 = 3.0e7;
@@ -168,9 +168,8 @@ where
         slot.set_client_info(info.skin_parts, info.main_hand);
     }
     let radius = i32::from(shared.config.view_distance);
-    let spawn_x = 0.5;
-    let spawn_z = 0.5;
-    let mut center = (0, 0);
+    let (spawn_x, spawn_y, spawn_z) = shared.world.spawn();
+    let mut center = ((spawn_x.floor() as i32) >> 4, (spawn_z.floor() as i32) >> 4);
 
     // The join burst: world info first, then the loading screen and chunks.
     let mut out = Vec::with_capacity(512);
@@ -190,7 +189,7 @@ where
             dimension: "minecraft:overworld".to_owned(),
             hashed_seed: 0,
             game_mode: 1, // creative
-            is_flat: true,
+            is_flat: shared.world.kind() == crate::terrain::Kind::Flat,
             sea_level: 63,
         },
     )?;
@@ -210,9 +209,9 @@ where
         &mut out,
         &SetDefaultSpawnPosition {
             dimension: "minecraft:overworld".to_owned(),
-            x: 0,
-            y: SURFACE_Y,
-            z: 0,
+            x: spawn_x.floor() as i32,
+            y: spawn_y as i32,
+            z: spawn_z.floor() as i32,
             yaw: 0.0,
             pitch: 0.0,
         },
@@ -222,7 +221,7 @@ where
         &SyncPlayerPosition {
             teleport_id: 1,
             x: spawn_x,
-            y: f64::from(SURFACE_Y),
+            y: spawn_y,
             z: spawn_z,
             yaw: 0.0,
             pitch: 0.0,

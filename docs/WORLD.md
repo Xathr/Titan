@@ -2,9 +2,36 @@
 
 ## What is saved
 
-Titan's world is an endless flat world, generated on demand. Only the chunks
-players have **edited** are written to disk; everything else is generated
-again when needed. Player data (position, inventory) is not saved yet.
+Titan's world is endless and generated on demand from a **seed**. Only the
+chunks players have **edited** are written to disk; everything else is
+generated again when needed, so a world stays tiny however far you explore.
+Player data (position, inventory) is not saved yet.
+
+## Terrain
+
+New worlds are `terrain` by default: rolling hills, a few mountains, seas with
+beaches, tunnels underground (kept below the sea floor so they never drain it)
+and trees, thicker in forests. It is all derived from the seed, so the same
+seed gives the same world on any machine.
+
+```toml
+world_type = "terrain"    # or "flat" for an endless flat grass plain
+seed = 0                  # 0 = pick one when the world is created
+```
+
+These apply only when a world is **created**. The folder remembers how it was
+made in a small `titan.world` file; changing the settings later does not alter
+an existing world (that would tear the terrain at the border of anything
+already saved). A `world` folder from an older version, which has saved chunks
+but no `titan.world`, stays flat. To start fresh, move the folder away. The
+`/seed` command shows the seed.
+
+Not there yet: biomes (everything is the same plains look, with no snow or
+desert), rivers, ores, lava lakes, villages, and flowing water (water is
+still).
+
+Generating a chunk takes about 2 ms. Recently made chunks are kept (up to a
+few MB) and dropped when the last player leaves.
 
 ## Settings
 
