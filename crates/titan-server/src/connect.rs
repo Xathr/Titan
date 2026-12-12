@@ -55,6 +55,9 @@ fn joins(blocks: &WorldBlocks, me: Kind, other: Option<u16>) -> bool {
 /// The state `state` should have given what is north, east, south and west of it.
 pub fn desired(blocks: &WorldBlocks, state: u16, around: [Option<u16>; 4]) -> u16 {
     let Some(def) = blocks.def_of(state) else { return state };
+    if def.has("shape") && def.has("half") && def.has("facing") && def.name.ends_with("stairs") {
+        return stair_shape(blocks, def, state, around);
+    }
     let Some(me) = kind(def) else { return state };
     let names = ["north", "east", "south", "west"];
     let on: Vec<bool> = around.iter().map(|o| joins(blocks, me, *o)).collect();
@@ -73,6 +76,36 @@ pub fn desired(blocks: &WorldBlocks, state: u16, around: [Option<u16>; 4]) -> u1
         changes.push(("up", if straight { "false" } else { "true" }));
     }
     def.with(state, &changes)
+}
+
+const COMPASS: [&str; 4] = ["north", "east", "south", "west"];
+
+/// Stairs bend into a corner when a stair beside them runs across them.
+fn stair_shape(blocks: &WorldBlocks, def: &BlockDef, state: u16, around: [Option<u16>; 4]) -> u16 {
+    let facing = def.get(state, "facing").and_then(|f| COMPASS.iter().position(|c| *c == f));
+    let half = def.get(state, "half");
+    let Some(f) = facing else { return state };
+    // A neighbouring stair's facing (as a compass index) if it matches our half.
+    let stair_at = |i: usize| -> Option<usize> {
+        let s = around[i]?;
+        let d = blocks.def_of(s).filter(|d| d.name.ends_with("stairs") && d.has("shape"))?;
+        if d.get(s, "half") != half {
+            return None;
+        }
+        d.get(s, "facing").and_then(|f| COMPASS.iter().position(|c| *c == f))
+    };
+    // No stair beside us with the same facing and half, in direction `i`.
+    let free = |i: usize| stair_at(i) != Some(f);
+    let left = (f + 3) % 4; // counter-clockwise seen from above
+    let across = |other: usize| other % 2 != f % 2;
+    let shape = if let Some(o) = stair_at(f).filter(|o| across(*o)).filter(|o| free((o + 2) % 4)) {
+        if o == left { "outer_left" } else { "outer_right" }
+    } else if let Some(o) = stair_at((f + 2) % 4).filter(|o| across(*o)).filter(|o| free(*o)) {
+        if o == left { "inner_left" } else { "inner_right" }
+    } else {
+        "straight"
+    };
+    def.with(state, &[("shape", shape)])
 }
 
 const AROUND: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
@@ -136,6 +169,29 @@ mod tests {
         assert_eq!(get(&b, corner, "up"), "true");
         let alone = desired(&b, wall, [None; 4]);
         assert_eq!((get(&b, alone, "north"), get(&b, alone, "up")), ("none".to_owned(), "true".to_owned()));
+    }
+
+    #[test]
+    fn stairs_bend_around_corners() {
+        let b = WorldBlocks::load();
+        let def = b.def_named("oak_stairs").unwrap();
+        let base = def.default_state();
+        let face = |name| def.with(base, &[("facing", name)]);
+        let shape = |s: u16| def.get(s, "shape").unwrap().to_owned();
+        // Facing north, with a stair in front facing west: outer corner on the left.
+        let s = desired(&b, face("north"), [Some(face("west")), None, None, None]);
+        assert_eq!(shape(s), "outer_left");
+        let s = desired(&b, face("north"), [Some(face("east")), None, None, None]);
+        assert_eq!(shape(s), "outer_right");
+        // A stair behind running across it: inner corner.
+        let s = desired(&b, face("north"), [None, None, Some(face("west")), None]);
+        assert_eq!(shape(s), "inner_left");
+        let s = desired(&b, face("north"), [None, None, Some(face("east")), None]);
+        assert_eq!(shape(s), "inner_right");
+        // In line, or different half, stays straight.
+        assert_eq!(shape(desired(&b, face("north"), [Some(face("north")), None, Some(face("north")), None])), "straight");
+        let top = def.with(face("west"), &[("half", "top")]);
+        assert_eq!(shape(desired(&b, face("north"), [Some(top), None, None, None])), "straight");
     }
 
     #[test]
