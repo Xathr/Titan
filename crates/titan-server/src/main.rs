@@ -9,6 +9,7 @@ mod play;
 mod players;
 mod server;
 mod state;
+mod storage;
 mod status;
 mod tick;
 mod world;
@@ -61,10 +62,49 @@ async fn run(config: Config) -> ExitCode {
         }
     };
 
-    server
-        .run(async {
-            let _ = tokio::signal::ctrl_c().await;
-        })
-        .await;
+    server.run(shutdown_signal()).await;
     ExitCode::SUCCESS
+}
+
+/// Resolves when the server is asked to stop, so that it can save the world.
+///
+/// That is Ctrl+C everywhere, plus SIGTERM (what `systemctl stop` and `kill`
+/// send) on Unix, and closing the console window or logging off on Windows.
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        match signal(SignalKind::terminate()) {
+            Ok(mut terminate) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = terminate.recv() => {}
+                }
+            }
+            Err(_) => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(windows)]
+    {
+        use tokio::signal::windows;
+        match (windows::ctrl_close(), windows::ctrl_shutdown(), windows::ctrl_logoff()) {
+            (Ok(mut close), Ok(mut shutdown), Ok(mut logoff)) => {
+                tokio::select! {
+                    _ = tokio::signal::ctrl_c() => {}
+                    _ = close.recv() => {}
+                    _ = shutdown.recv() => {}
+                    _ = logoff.recv() => {}
+                }
+            }
+            _ => {
+                let _ = tokio::signal::ctrl_c().await;
+            }
+        }
+    }
+    #[cfg(not(any(unix, windows)))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }

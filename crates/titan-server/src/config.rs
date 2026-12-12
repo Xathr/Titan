@@ -1,7 +1,7 @@
 //! Server configuration, loaded from `titan.toml`.
 
 use std::net::IpAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +34,12 @@ pub struct Config {
     /// Chunks sent around each player, in each direction (2-32). Lower values
     /// reduce bandwidth and CPU.
     pub view_distance: u8,
+    /// Directory the world is saved in. Leave it empty to keep the world in
+    /// memory only, so that every change is lost on restart.
+    pub world_dir: PathBuf,
+    /// Seconds between automatic saves of changed chunks. 0 saves only when
+    /// the server stops.
+    pub autosave_seconds: u64,
 }
 
 impl Default for Config {
@@ -45,6 +51,8 @@ impl Default for Config {
             max_players: 20,
             worker_threads: 0,
             view_distance: 8,
+            world_dir: PathBuf::from("world"),
+            autosave_seconds: 30,
         }
     }
 }
@@ -110,6 +118,15 @@ mod tests {
         }
         let ok: Config = toml::from_str("view_distance = 12").unwrap();
         assert!(ok.validate().is_ok());
+    }
+
+    #[test]
+    fn saving_defaults_and_overrides() {
+        let config: Config = toml::from_str("").unwrap();
+        assert_eq!((config.world_dir.as_path(), config.autosave_seconds), (Path::new("world"), 30));
+        let config: Config = toml::from_str("world_dir = \"\"\nautosave_seconds = 0").unwrap();
+        assert!(config.world_dir.as_os_str().is_empty());
+        assert_eq!(config.autosave_seconds, 0);
     }
 
     #[test]

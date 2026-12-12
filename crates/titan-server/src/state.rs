@@ -48,24 +48,29 @@ pub struct Shared {
 }
 
 impl Shared {
-    pub fn new(config: Config, timing: PlayTiming) -> Self {
+    pub fn new(config: Config, timing: PlayTiming) -> std::io::Result<Self> {
         let config_data = ConfigData::load().expect("embedded registry data is valid");
         let biome = registry_entry_id("worldgen/biome", "plains").expect("plains biome exists");
         let overworld_type =
             registry_entry_id("dimension_type", "overworld").expect("overworld dimension exists");
         let overworld_clock =
             registry_entry_id("world_clock", "overworld").expect("overworld clock exists");
-        Self {
+        let world = if config.world_dir.as_os_str().is_empty() {
+            World::new(biome, WorldBlocks::load())
+        } else {
+            World::open(biome, WorldBlocks::load(), &config.world_dir)?
+        };
+        Ok(Self {
             players: Players::new(config.max_players as usize),
             config,
             config_data,
-            world: World::new(biome, WorldBlocks::load()),
+            world,
             timing,
             overworld_type,
             overworld_clock,
             world_ticks: AtomicI64::new(0),
             next_entity_id: AtomicI32::new(1),
-        }
+        })
     }
 
     pub fn next_entity_id(&self) -> i32 {

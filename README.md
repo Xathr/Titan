@@ -17,12 +17,12 @@ on CPU, RAM and disk.
 | World clock and a 20 TPS tick loop that sleeps when nobody is online | working |
 | Seeing other players in the world, with smooth movement and head turning | working |
 | Breaking and placing blocks (creative mode), seen by everyone, with sky and block light | working |
-| Saving the world, poses and animations | not yet (see the [roadmap](docs/ROADMAP.md)) |
+| Saving the world to disk (autosave and on shutdown) | working |
+| Poses and animations | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 You join a flat world with bedrock, dirt and grass, in creative mode. You can
 walk, fly and chat, and you see other players in the world. You can build and
-break blocks, but **changes are lost when the server stops** until saving
-arrives in the next release.
+break blocks, and your changes are saved in the `world` folder.
 
 ## Quick start
 
@@ -47,6 +47,8 @@ motd = "A Titan Minecraft Server"
 max_players = 20          # also the limit: further logins are refused
 worker_threads = 0        # 0 = automatic (CPU count, at most 4)
 view_distance = 8         # chunks sent around each player (2-32)
+world_dir = "world"       # where the world is saved (empty = never save)
+autosave_seconds = 30     # how often changes are written (0 = only on shutdown)
 ```
 
 Set the `RUST_LOG` environment variable (for example `RUST_LOG=debug`) to
