@@ -230,7 +230,7 @@ fn block_definitions(blocks: &serde_json::Map<String, Value>) -> Result<String> 
         // Torches have no properties but turn into wall torches when placed.
         let torch = name.ends_with("torch");
         // Fences, panes, bars and walls join their neighbours.
-        let joining = name.ends_with("_leaves") || name.ends_with("stairs") || name.ends_with("_button") || ["fence", "_pane", "bars", "_wall"].iter().any(|e| name.ends_with(e)) || name.contains("glass");
+        let joining = name == "minecraft:grass_block" || name == "minecraft:snow" || name.ends_with("_leaves") || name.ends_with("stairs") || name.ends_with("_button") || ["fence", "_pane", "bars", "_wall"].iter().any(|e| name.ends_with(e)) || name.contains("glass");
         if !torch && !joining && !properties.keys().any(|k| PLACEMENT_PROPERTIES.contains(&k.as_str())) {
             continue;
         }
