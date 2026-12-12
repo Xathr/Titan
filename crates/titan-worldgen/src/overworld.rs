@@ -64,6 +64,7 @@ pub struct Overworld {
     global: GlobalFluid,
     seed: i64,
     caves: bool,
+    decorator: crate::feature::Decorator,
 }
 
 impl Overworld {
@@ -93,9 +94,11 @@ impl Overworld {
         };
         let sea_level = settings["sea_level"].as_i64().expect("sea_level") as i32;
         let sea_level_for_surface = settings["sea_level"].as_i64().expect("sea_level") as i32;
-        let surface = SurfaceBuilder::new(data, &mut world, sea_level_for_surface);
+        let mut surface = SurfaceBuilder::new(data, &mut world, sea_level_for_surface);
+        let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
+        let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator }
     }
 
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
@@ -182,6 +185,26 @@ impl Overworld {
                 }
             }
         }
+    }
+
+    /// The terrain of the nine chunks around `(cx, cz)`, ready for features.
+    pub fn region_around(&self, cx: i32, cz: i32) -> crate::feature::Region {
+        let mut chunks = Vec::with_capacity(9);
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                chunks.push((self.generate_chunk(cx + dx, cz + dz), self.chunk_biomes(cx + dx, cz + dz).into_iter().map(|c| c).collect()));
+            }
+        }
+        crate::feature::Region::new((cx, cz), chunks, self.decorator.zoom_seed(), self.decorator.ground())
+    }
+
+    /// Adds the features of the middle chunk of a region.
+    pub fn decorate(&self, region: &mut crate::feature::Region) {
+        self.decorator.decorate(region);
+    }
+
+    pub fn decorator(&self) -> &crate::feature::Decorator {
+        &self.decorator
     }
 
     /// The biome of every 4 by 4 by 4 cell of a chunk, as numbers for
@@ -403,6 +426,62 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 12);
+    }
+
+    /// `S` lines: the game's order of the features of a decoration step.
+    /// `D` lines: seed, middle chunk, which chunk of the nine, then a hash and
+    /// the counts of its blocks after the ore features of the middle chunk were
+    /// placed (only the ores are checked so far).
+    #[test]
+    fn ore_features_match_the_game() {
+        let data = Data::load();
+        let table = std::sync::Arc::new(BiomeTable::load());
+        let mut worlds: std::collections::HashMap<i64, Overworld> = std::collections::HashMap::new();
+        let mut regions: std::collections::HashMap<(i64, i32, i32), Vec<Vec<u16>>> = std::collections::HashMap::new();
+        let (mut checked, mut wrong) = (0, Vec::new());
+        for line in include_str!("../tests/feature_fixtures.txt").lines() {
+            let p: Vec<&str> = line.split(' ').collect();
+            if p[0] == "S" {
+                let step: usize = p[1].parse().unwrap();
+                let world = worlds.entry(1).or_insert_with(|| Overworld::with_table(&data, 1, table.clone()));
+                let got = world.decorator().step_names(step).join(" ");
+                assert_eq!(got, p[2..].join(" "), "order of step {step}");
+                continue;
+            }
+            let (seed, cx, cz): (i64, i32, i32) = (p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
+            let (dx, dz): (i32, i32) = (p[4].parse().unwrap(), p[5].parse().unwrap());
+            let world = worlds.entry(seed).or_insert_with(|| Overworld::with_table(&data, seed, table.clone()));
+            let blocks = regions.entry((seed, cx, cz)).or_insert_with(|| {
+                let mut region = world.region_around(cx, cz);
+                world.decorate(&mut region);
+                region.into_blocks()
+            });
+            let chunk = &blocks[((dz + 1) * 3 + dx + 1) as usize];
+            let palette = world.palette();
+            let (mut hash, mut counts) = (0xcbf2_9ce4_8422_2325_u64, std::collections::BTreeMap::new());
+            let volume = Volume::new([16, HEIGHT, 16], [0, MIN_Y, 0], [1, 1, 1]);
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in 0..HEIGHT {
+                        let name = palette.name(chunk[volume.index(x, y, z)]);
+                        *counts.entry(name.to_owned()).or_insert(0usize) += 1;
+                        for b in name.encode_utf16() {
+                            hash ^= u64::from(b);
+                            hash = hash.wrapping_mul(0x100_0000_01b3);
+                        }
+                        hash ^= 0xff;
+                        hash = hash.wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+            }
+            let got = format!("{{{}}}", counts.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","));
+            if got != p[7..].join(" ") || hash != p[6].parse::<u64>().unwrap() {
+                wrong.push(format!("seed {seed} middle {cx} {cz} chunk {dx} {dz}: got {got}, want {}", p[7..].join(" ")));
+            }
+            checked += 1;
+        }
+        assert!(wrong.is_empty(), "{} of {checked} chunks differ:\n{}", wrong.len(), wrong.join("\n"));
+        assert_eq!(checked, 162);
     }
 }
 

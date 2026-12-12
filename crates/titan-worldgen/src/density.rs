@@ -22,6 +22,14 @@ pub struct Data {
     rules: HashMap<String, Value>,
     conditions: HashMap<String, Value>,
     climates: HashMap<String, Value>,
+    placed: HashMap<String, Value>,
+    configured: HashMap<String, Value>,
+    biome_features: HashMap<String, Value>,
+    block_tags: HashMap<String, Value>,
+}
+
+fn qualified(name: &str) -> String {
+    if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") }
 }
 
 impl Data {
@@ -30,7 +38,7 @@ impl Data {
         let table = |key: &str| -> HashMap<String, Value> {
             bundle[key].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
         };
-        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate") }
+        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags") }
     }
 
     pub fn settings(&self, name: &str) -> Option<&Value> {
@@ -41,6 +49,24 @@ impl Data {
     pub fn biome_temperature(&self, name: &str) -> Option<(f32, bool)> {
         let climate = self.climates.get(&format!("minecraft:{name}"))?;
         Some((climate["temperature"].as_f64()? as f32, climate["temperature_modifier"] == "frozen"))
+    }
+
+    /// A placed feature's definition, by name (with or without `minecraft:`).
+    pub fn placed_feature(&self, name: &str) -> Option<&Value> {
+        self.placed.get(&qualified(name))
+    }
+
+    pub fn configured_feature(&self, name: &str) -> Option<&Value> {
+        self.configured.get(&qualified(name))
+    }
+
+    /// The ordered feature lists of a biome, one per decoration step.
+    pub fn biome_features(&self, biome: &str) -> Option<&Value> {
+        self.biome_features.get(&qualified(biome))
+    }
+
+    pub fn block_tag(&self, name: &str) -> Option<&Value> {
+        self.block_tags.get(&qualified(name))
     }
 
     pub fn rule(&self, name: &str) -> Option<&Value> {
