@@ -29,6 +29,7 @@ pub async fn run(shared: Arc<Shared>) {
 
         let started = Instant::now();
         let ticks = shared.advance_world();
+        shared.run_scheduled(ticks);
         shared.players.sync_entities();
         if ticks % CLOCK_SYNC_TICKS == 0 {
             shared.players.broadcast(shared.time_frame());
