@@ -10,3 +10,4 @@ pub mod density;
 pub mod noise;
 pub mod overworld;
 pub mod random;
+pub mod zoom;
