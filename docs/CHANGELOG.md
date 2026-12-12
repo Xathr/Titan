@@ -6,6 +6,7 @@
 - Crash-safe writes (a temporary file, flushed, then renamed); a failed save is retried; a region file that cannot be read is set aside as `.corrupt` instead of stopping the server or being overwritten.
 - New settings `world_dir` and `autosave_seconds`; an empty `world_dir` keeps the world in memory only.
 - A chunk edited back to its original state takes no space on disk.
+- The server now also saves and stops cleanly on SIGTERM (`systemctl stop`, `kill`) and, on Windows, when the console window is closed or the user logs off, not just on Ctrl+C.
 
 ## v0.10.2
 - `/light` reports the sky and block light the server computed at your position, to compare with the client's own reading (F3, Client Light).

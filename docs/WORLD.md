@@ -15,10 +15,11 @@ world_dir = "world"       # directory for the saved world; empty = never save
 autosave_seconds = 30     # seconds between saves; 0 = only when the server stops
 ```
 
-The server saves when changes have been made at each autosave interval, and
-once more when it stops (Ctrl+C, or SIGTERM from a service manager is handled
-by stopping the process, so prefer Ctrl+C or `systemctl stop`). If the server
-is killed abruptly, at most one autosave interval of changes is lost.
+The server saves at each autosave interval if anything changed, and once more
+when it is asked to stop: Ctrl+C, SIGTERM (what `systemctl stop` and a plain
+`kill` send), or closing the console window on Windows. If the process is
+killed outright (`kill -9`, power loss), at most one autosave interval of
+changes is lost.
 
 ## The folder
 
