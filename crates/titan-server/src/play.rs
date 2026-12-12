@@ -3,7 +3,7 @@
 use std::time::{Duration, Instant};
 
 use titan_protocol::packets::play::{
-    ChatCommand, ChatMessage, ChunkBatchFinished, ChunkBatchStart, GameEvent, KeepAlive,
+    ChatCommand, ChatMessage, ChunkBatchFinished, Commands, ChunkBatchStart, GameEvent, KeepAlive,
     KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, SetCenterChunk,
     SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, read_move_xz, serverbound,
 };
@@ -139,6 +139,7 @@ where
             walking_speed: 0.1,
         },
     )?;
+    encode_typed(&mut out, &Commands { names: commands::NAMES.to_vec() })?;
     encode_typed(
         &mut out,
         &SetDefaultSpawnPosition {

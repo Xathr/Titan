@@ -406,6 +406,43 @@ impl Encode for SetTime {
     }
 }
 
+/// Clientbound, Play state, ID 0x10 (Commands).
+///
+/// Declares the commands the server understands so the client sends them and
+/// offers tab completion. Titan's commands take no arguments, so the tree is
+/// just a root with one executable literal per command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Commands {
+    pub names: Vec<&'static str>,
+}
+
+impl Commands {
+    const LITERAL: u8 = 0b01;
+    const EXECUTABLE: u8 = 0b100;
+}
+
+impl Packet for Commands {
+    const ID: i32 = 0x10;
+}
+
+impl Encode for Commands {
+    fn encode(&self, out: &mut Vec<u8>) {
+        // Node 0 is the root; nodes 1..=n are the commands.
+        out.write_varint(self.names.len() as i32 + 1);
+        out.write_u8(0); // root
+        out.write_varint(self.names.len() as i32);
+        for i in 1..=self.names.len() {
+            out.write_varint(i as i32);
+        }
+        for name in &self.names {
+            out.write_u8(Self::LITERAL | Self::EXECUTABLE);
+            out.write_varint(0); // no children
+            out.write_string(name);
+        }
+        out.write_varint(0); // root index
+    }
+}
+
 /// Serverbound, Play state, ID 0x09 (Chat Message).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatMessage {
@@ -495,6 +532,7 @@ mod tests {
         assert_eq!(PlayerInfoRemove::ID, 70);
         assert_eq!(SystemChat::ID, 124);
         assert_eq!(SetTime::ID, 115);
+        assert_eq!(Commands::ID, 16);
         assert_eq!(ChatMessage::ID, 9);
         assert_eq!(ChatCommand::ID, 7);
     }
@@ -507,6 +545,22 @@ mod tests {
         body.write_f64(-3.25);
         body.write_u8(1);
         assert_eq!(read_move_xz(&body).unwrap(), (10.5, -3.25));
+    }
+
+    #[test]
+    fn command_tree_layout() {
+        let mut out = Vec::new();
+        Commands { names: vec!["help", "list"] }.encode(&mut out);
+        assert_eq!(
+            out,
+            [
+                3, // three nodes
+                0, 2, 1, 2, // root: no flags, children 1 and 2
+                5, 0, 4, b'h', b'e', b'l', b'p', // literal + executable, "help"
+                5, 0, 4, b'l', b'i', b's', b't', // literal + executable, "list"
+                0, // root is node 0
+            ]
+        );
     }
 
     fn unhex(s: &str) -> Vec<u8> {

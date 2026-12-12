@@ -2,6 +2,9 @@
 
 use crate::players::Players;
 
+/// The commands announced to clients; keep in sync with [`run`].
+pub const NAMES: [&str; 2] = ["help", "list"];
+
 /// Runs `/command` (given without the slash) and returns the reply lines.
 pub fn run(command: &str, players: &Players) -> Vec<String> {
     let name = command.split_whitespace().next().unwrap_or_default();
@@ -38,5 +41,8 @@ mod tests {
         assert!(run("help", &players)[0].contains("/list"));
         assert!(run("fly now", &players)[0].starts_with("Unknown command: /fly"));
         assert!(run("", &players)[0].contains("/help"));
+        for name in NAMES {
+            assert!(!run(name, &players)[0].starts_with("Unknown"), "/{name} is announced but unknown");
+        }
     }
 }

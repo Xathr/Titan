@@ -41,6 +41,7 @@ public class VerifyPackets {
         check(dir, 71, "player_info_update", ClientboundPlayerInfoUpdatePacket.STREAM_CODEC, access);
         check(dir, 124, "system_chat", ClientboundSystemChatPacket.STREAM_CODEC, access);
         check(dir, 115, "set_time", ClientboundSetTimePacket.STREAM_CODEC, access);
+        check(dir, 16, "commands", ClientboundCommandsPacket.STREAM_CODEC, access);
         check(dir, 70, "player_info_remove", ClientboundPlayerInfoRemovePacket.STREAM_CODEC, access);
         System.out.println("OK");
     }

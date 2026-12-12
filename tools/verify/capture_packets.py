@@ -16,7 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from capture_chunk import Conn, string, varint  # noqa: E402
 
 WANTED = {50: "login", 71: "player_info_update", 124: "system_chat", 115: "set_time",
-          70: "player_info_remove"}
+          70: "player_info_remove", 16: "commands"}
 
 
 def join(port, name):
