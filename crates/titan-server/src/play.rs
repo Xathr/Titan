@@ -1,6 +1,6 @@
 //! The play state: joining the flat world and staying connected.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use titan_protocol::packets::play::{
     ChatCommand, ChatMessage, ChunkBatchFinished, Commands, ChunkBatchStart, GameEvent, KeepAlive,
@@ -23,29 +23,51 @@ use crate::world::{FlatWorld, SURFACE_Y};
 const MAX_COORDINATE: f64 = 3.0e7;
 /// Chunk packets are written in groups of this many to bound buffer size.
 const WRITE_GROUP: usize = 16;
-/// A player may send this many chat messages or commands per window.
-const CHAT_BURST: u32 = 10;
-const CHAT_WINDOW: Duration = Duration::from_secs(2);
+/// Chat flood protection: a leaky bucket.
+///
+/// Each message adds one to the bucket, which drains steadily. A player can
+/// send a short burst, after which messages are dropped until the bucket
+/// drains; a player who keeps hammering anyway is kicked.
+const CHAT_BURST: f64 = 5.0;
+/// Seconds for one message's worth to drain, i.e. the sustained rate.
+const CHAT_DRAIN_SECS: f64 = 1.5;
+/// Dropped messages still fill the bucket, by this much each.
+const CHAT_DROP_PENALTY: f64 = 0.5;
+/// Past this level the player is flooding, not just typing fast.
+const CHAT_KICK_LEVEL: f64 = 12.0;
 
-/// Limits how fast a player can chat, so one client cannot flood everyone.
+#[derive(Debug, PartialEq, Eq)]
+enum ChatVerdict {
+    Allow,
+    /// Too fast: ignore the message and tell the player.
+    Drop,
+    /// Flooding: disconnect.
+    Kick,
+}
+
 struct ChatLimiter {
-    window_start: Instant,
-    count: u32,
+    level: f64,
+    last: Instant,
 }
 
 impl ChatLimiter {
     fn new() -> Self {
-        Self { window_start: Instant::now(), count: 0 }
+        Self { level: 0.0, last: Instant::now() }
     }
 
-    /// Records one message; false once the player exceeds the allowance.
-    fn allow(&mut self, now: Instant) -> bool {
-        if now.duration_since(self.window_start) >= CHAT_WINDOW {
-            self.window_start = now;
-            self.count = 0;
+    fn check(&mut self, now: Instant) -> ChatVerdict {
+        let drained = now.saturating_duration_since(self.last).as_secs_f64() / CHAT_DRAIN_SECS;
+        self.level = (self.level - drained).max(0.0);
+        self.last = now;
+        if self.level + 1.0 <= CHAT_BURST {
+            self.level += 1.0;
+            ChatVerdict::Allow
+        } else if self.level < CHAT_KICK_LEVEL {
+            self.level += CHAT_DROP_PENALTY;
+            ChatVerdict::Drop
+        } else {
+            ChatVerdict::Kick
         }
-        self.count += 1;
-        self.count <= CHAT_BURST
     }
 }
 
@@ -197,7 +219,7 @@ where
             frame = broadcasts.recv() => match frame {
                 Ok(frame) => w.write_all(&frame).await.map_err(ProtocolError::from)?,
                 Err(RecvError::Lagged(_)) => {
-                    return kick(w, "Disconnected: too far behind the server").await;
+                    return kick(w, name, "Disconnected: too far behind the server").await;
                 }
                 Err(RecvError::Closed) => return Ok(()),
             },
@@ -215,7 +237,7 @@ where
                         if !x.is_finite() || !z.is_finite()
                             || x.abs() > MAX_COORDINATE || z.abs() > MAX_COORDINATE
                         {
-                            return kick(w, "Invalid move player packet received").await;
+                            return kick(w, name, "Invalid move player packet received").await;
                         }
                         let moved = ((x / 16.0).floor() as i32, (z / 16.0).floor() as i32);
                         if moved != center {
@@ -235,8 +257,13 @@ where
                     }
                     serverbound::CHAT => {
                         let chat: ChatMessage = packet.decode()?;
-                        if !chat_limit.allow(Instant::now()) {
-                            return kick(w, "Kicked for spamming").await;
+                        match chat_limit.check(Instant::now()) {
+                            ChatVerdict::Allow => {}
+                            ChatVerdict::Drop => {
+                                send_notice(w, SLOW_DOWN).await?;
+                                continue;
+                            }
+                            ChatVerdict::Kick => return kick(w, name, "Kicked for spamming").await,
                         }
                         let text = clean_chat(&chat.message);
                         if !text.is_empty() {
@@ -246,8 +273,13 @@ where
                     }
                     serverbound::CHAT_COMMAND => {
                         let command: ChatCommand = packet.decode()?;
-                        if !chat_limit.allow(Instant::now()) {
-                            return kick(w, "Kicked for spamming").await;
+                        match chat_limit.check(Instant::now()) {
+                            ChatVerdict::Allow => {}
+                            ChatVerdict::Drop => {
+                                send_notice(w, SLOW_DOWN).await?;
+                                continue;
+                            }
+                            ChatVerdict::Kick => return kick(w, name, "Kicked for spamming").await,
                         }
                         debug!(%name, command = %command.command, "command");
                         let mut out = Vec::new();
@@ -264,7 +296,7 @@ where
             _ = ticker.tick() => {
                 if let Some((_, sent)) = pending {
                     if sent.elapsed() >= timing.keep_alive_timeout {
-                        return kick(w, "Timed out").await;
+                        return kick(w, name, "Timed out").await;
                     }
                 } else {
                     let id = started.elapsed().as_millis() as i64;
@@ -276,22 +308,82 @@ where
     }
 }
 
-async fn kick<W: AsyncWrite + Unpin>(w: &mut W, reason: &str) -> Result<(), ConnectionError> {
+const SLOW_DOWN: &str = "You are sending messages too quickly. Please slow down.";
+
+/// Tells one player something, in red, without involving anyone else.
+async fn send_notice<W: AsyncWrite + Unpin>(w: &mut W, text: &str) -> Result<(), ConnectionError> {
+    write_typed(w, &SystemChat::colored(text, "red")).await?;
+    Ok(())
+}
+
+async fn kick<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    name: &str,
+    reason: &str,
+) -> Result<(), ConnectionError> {
+    info!(%name, %reason, "kicked");
     write_typed(w, &PlayDisconnect { reason: reason.to_owned() }).await?;
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
+    use std::time::Duration;
+
     use super::*;
 
+    fn secs(start: Instant, s: f64) -> Instant {
+        start + Duration::from_secs_f64(s)
+    }
+
     #[test]
-    fn chat_limiter_allows_a_burst_then_resets() {
-        let start = Instant::now();
-        let mut limit = ChatLimiter { window_start: start, count: 0 };
-        assert!((0..CHAT_BURST).all(|_| limit.allow(start)));
-        assert!(!limit.allow(start), "the eleventh message in a window is too many");
-        assert!(limit.allow(start + CHAT_WINDOW), "a new window starts fresh");
+    fn chat_limiter_allows_a_short_burst_then_drops() {
+        let t0 = Instant::now();
+        let mut limit = ChatLimiter { level: 0.0, last: t0 };
+        for _ in 0..5 {
+            assert_eq!(limit.check(t0), ChatVerdict::Allow);
+        }
+        assert_eq!(limit.check(t0), ChatVerdict::Drop, "the sixth message at once is too fast");
+    }
+
+    #[test]
+    fn chat_limiter_sustained_rate_is_about_one_per_second_and_a_half() {
+        let t0 = Instant::now();
+        let mut limit = ChatLimiter { level: 0.0, last: t0 };
+        // Drain the burst, then send one message every 3 seconds: always fine.
+        for _ in 0..5 {
+            limit.check(t0);
+        }
+        for i in 1..=20 {
+            assert_eq!(limit.check(secs(t0, 20.0 + 3.0 * f64::from(i))), ChatVerdict::Allow);
+        }
+        // Half a second apart is too fast to keep up for long.
+        let mut fresh = ChatLimiter { level: 0.0, last: t0 };
+        let verdicts: Vec<_> = (0..30).map(|i| fresh.check(secs(t0, 0.5 * f64::from(i)))).collect();
+        assert!(verdicts.contains(&ChatVerdict::Drop), "{verdicts:?}");
+    }
+
+    #[test]
+    fn chat_limiter_recovers_after_a_pause() {
+        let t0 = Instant::now();
+        let mut limit = ChatLimiter { level: 0.0, last: t0 };
+        for _ in 0..8 {
+            limit.check(t0); // fill the bucket and get a few dropped
+        }
+        assert_eq!(limit.check(t0), ChatVerdict::Drop);
+        assert_eq!(limit.check(secs(t0, 30.0)), ChatVerdict::Allow, "a long pause resets it");
+    }
+
+    #[test]
+    fn chat_limiter_kicks_only_persistent_flooding() {
+        let t0 = Instant::now();
+        let mut limit = ChatLimiter { level: 0.0, last: t0 };
+        let verdicts: Vec<_> = (0..40).map(|_| limit.check(t0)).collect();
+        assert_eq!(verdicts.iter().filter(|v| **v == ChatVerdict::Allow).count(), 5);
+        assert!(verdicts.contains(&ChatVerdict::Drop), "dropped before being kicked");
+        assert_eq!(verdicts.last(), Some(&ChatVerdict::Kick));
+        let first_kick = verdicts.iter().position(|v| *v == ChatVerdict::Kick).unwrap();
+        assert!(verdicts[..first_kick].iter().all(|v| *v != ChatVerdict::Kick));
     }
 
     #[test]
