@@ -53,6 +53,8 @@ pub enum Node {
     /// Computed only at the corners of cells and blended in between.
     Interpolated { input: Arc<Node>, cell_xz: i32, cell_y: i32 },
     /// The old terrain noise: two limit noises chosen between by a main noise.
+    /// Looks down a column in steps for the first place that is solid.
+    FindTopSurface { density: Arc<Node>, upper_bound: Arc<Node>, lower_bound: i32, cell_height: i32 },
     Blended { min: Arc<NoiseStack>, max: Arc<NoiseStack>, main: Arc<NoiseStack>, xz: f64, y: f64, main_xz: f64, main_y: f64 },
     /// Marks that exist for caching or interpolation in chunk generation; a
     /// single point's value is just the input's.
@@ -229,8 +231,30 @@ impl Node {
                 )
             }
             Self::Blended { .. } => self.sample_volume(&Volume::new([1, 1, 1], [x, y, z], [1, 1, 1]))[0],
+            Self::FindTopSurface { upper_bound, .. } => {
+                let upper = upper_bound.sample(x, 0, z);
+                self.find_surface_from(x, z, upper) as f32
+            }
             Self::Pass(input) => input.sample(x, y, z),
         }
+    }
+
+    /// For a `FindTopSurface` node: the first solid probe going down from the
+    /// cell at `upper`, or the lower bound.
+    pub fn find_surface_from(&self, x: i32, z: i32, upper: f32) -> i32 {
+        let Self::FindTopSurface { density, lower_bound, cell_height, .. } = self else { panic!("not a find_top_surface node") };
+        let top = (upper / *cell_height as f32).floor() as i32 * cell_height;
+        if top <= *lower_bound {
+            return *lower_bound;
+        }
+        let mut probe = top;
+        while probe >= *lower_bound {
+            if density.sample(x, probe, z) > 0.0 {
+                return probe;
+            }
+            probe -= cell_height;
+        }
+        *lower_bound
     }
 }
 
@@ -447,6 +471,19 @@ impl Node {
                     })
                     .collect()
             }
+            Self::FindTopSurface { upper_bound, .. } => {
+                let mut out = (*upper_bound.volume(vol, memo)).clone();
+                let mut index = 0;
+                for iz in 0..vol.size[2] {
+                    for ix in 0..vol.size[0] {
+                        let (x, z) = (vol.block(0, ix), vol.block(2, iz));
+                        let value = self.find_surface_from(x, z, out[index]) as f32;
+                        out[index] = value;
+                        index += 1;
+                    }
+                }
+                out
+            }
             Self::Pass(input) => (*input.volume(vol, memo)).clone(),
         }
     }
@@ -580,6 +617,16 @@ impl<'a> World<'a> {
         stack
     }
 
+    /// A density function written out in place (as the aquifer settings do).
+    pub fn inline(&mut self, json: &Value) -> Arc<Node> {
+        self.build(json)
+    }
+
+    /// A positional random factory for a named purpose, as the game gives out.
+    pub fn random_factory(&self, name: &str) -> PositionalFactory {
+        self.random.from_hash_of(name).fork_positional()
+    }
+
     /// A named density function, such as `minecraft:overworld/continents`.
     pub fn function(&mut self, name: &str) -> Arc<Node> {
         if let Some(found) = self.nodes.get(name) {
@@ -693,6 +740,12 @@ impl<'a> World<'a> {
                 let main = Arc::new(blended_fbm(&mut random, -7, main_smear_y, 12.75));
                 Node::Blended { min, max, main, xz, y, main_xz: xz / xz_factor, main_y: y / y_factor }
             }
+            "find_top_surface" => Node::FindTopSurface {
+                density: self.child(json, "density"),
+                upper_bound: self.child(json, "upper_bound"),
+                lower_bound: json["lower_bound"].as_i64().expect("lower_bound") as i32,
+                cell_height: json["cell_height"].as_i64().expect("cell_height") as i32,
+            },
             "cache" | "blend_density" | "flat_cache" | "cache_2d" | "cache_once" | "cache_all_in_cell" => Node::Pass(self.child(json, "input")),
             other => panic!("density function type {other} is not supported yet"),
         };
