@@ -12,6 +12,7 @@ use titan_protocol::packets::play::{
     PlayerInfoUpdate, PlayerListEntry, PlayerMove, RemoveEntities, RotateHead, SpawnPlayer,
     SystemChat, pack_angle, quantize,
 };
+use titan_protocol::packets::login::Property;
 use titan_protocol::{Encode, Packet, encode_typed};
 use tokio::sync::{Notify, broadcast};
 use tracing::info;
@@ -215,6 +216,8 @@ struct Member {
     announced: bool,
     motion: Motion,
     look: Look,
+    /// Skin textures from Mojang, empty for offline players.
+    properties: Arc<[Property]>,
 }
 
 /// Where players first appear.
@@ -339,6 +342,7 @@ impl Players {
                 announced: false,
                 motion: Motion::at(SPAWN.0, SPAWN.1, SPAWN.2),
                 look: Look::default(),
+                properties: Arc::from([]),
             },
         );
         drop(members);
@@ -361,6 +365,13 @@ impl PlayerSlot<'_> {
     /// Remembers where the player connected from, for the console.
     pub fn set_address(&self, address: std::net::SocketAddr) {
         *self.address.lock().unwrap_or_else(|e| e.into_inner()) = Some(address);
+    }
+
+    /// Sets the skin textures other players will see.
+    pub fn set_properties(&self, properties: Vec<Property>) {
+        if let Some(member) = self.players.members().get_mut(&self.uuid) {
+            member.properties = properties.into();
+        }
     }
 
     pub fn address(&self) -> Option<std::net::SocketAddr> {
@@ -448,7 +459,7 @@ impl PlayerSlot<'_> {
             .iter()
             .filter(|(id, m)| m.announced && **id != self.uuid)
             .map(|(id, m)| Peer {
-                entry: PlayerListEntry { uuid: *id, name: m.name.clone(), game_mode: m.game_mode },
+                entry: PlayerListEntry { uuid: *id, name: m.name.clone(), game_mode: m.game_mode, properties: m.properties.clone() },
                 spawn: SpawnPlayer {
                     entity_id: m.entity_id,
                     uuid: *id,
@@ -463,7 +474,7 @@ impl PlayerSlot<'_> {
             .collect();
         let me = members.get_mut(&self.uuid).expect("slot is reserved");
         me.announced = true;
-        let entry = PlayerListEntry { uuid: self.uuid, name: self.name.clone(), game_mode: me.game_mode };
+        let entry = PlayerListEntry { uuid: self.uuid, name: self.name.clone(), game_mode: me.game_mode, properties: me.properties.clone() };
         let spawn = SpawnPlayer {
             entity_id: me.entity_id,
             uuid: self.uuid,

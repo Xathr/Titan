@@ -311,6 +311,8 @@ pub struct PlayerListEntry {
     pub uuid: Uuid,
     pub name: String,
     pub game_mode: i32,
+    /// Skin textures, when the player was verified online.
+    pub properties: std::sync::Arc<[crate::packets::login::Property]>,
 }
 
 /// Clientbound, Play state, ID 0x47 (Player Info Update).
@@ -338,9 +340,9 @@ impl Encode for PlayerInfoUpdate {
         out.write_varint(self.players.len() as i32);
         for p in &self.players {
             out.write_uuid(p.uuid);
-            // Add Player: the profile name and no properties (skins).
+            // Add Player: the profile name and its properties (skins).
             out.write_string(&p.name);
-            out.write_varint(0);
+            crate::packets::login::write_properties(out, &p.properties);
             out.write_varint(p.game_mode);
             out.write_bool(true); // listed
             out.write_varint(0); // latency
@@ -1452,6 +1454,24 @@ mod tests {
         assert_eq!((first >> 12, (first >> 8) & 15, (first >> 4) & 15, first & 15), (1, 3, 7, 5));
         let second = varlong();
         assert_eq!((second >> 12, (second >> 8) & 15), (35_722, 15));
+    }
+
+    #[test]
+    fn player_list_carries_skin_properties() {
+        use crate::packets::login::Property;
+        let entry = |properties: Vec<Property>| PlayerListEntry {
+            uuid: Uuid::from_u128(1),
+            name: "Notch".into(),
+            game_mode: 1,
+            properties: properties.into(),
+        };
+        let mut plain = Vec::new();
+        PlayerInfoUpdate { players: vec![entry(vec![])] }.encode(&mut plain);
+        let mut skinned = Vec::new();
+        let textures = Property { name: "textures".into(), value: "VEVYVFVSRVM=".into(), signature: Some("c2ln".into()) };
+        PlayerInfoUpdate { players: vec![entry(vec![textures])] }.encode(&mut skinned);
+        assert!(skinned.len() > plain.len());
+        assert!(skinned.windows(8).any(|w| w == b"textures") && skinned.windows(4).any(|w| w == b"c2ln"));
     }
 
     #[test]
