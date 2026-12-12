@@ -1,0 +1,623 @@
+//! Surface layers: what the top of the ground, the sea floor, the deep rock
+//! and the ore veins are made of.
+//!
+//! The game describes this as a tree of rules and conditions in JSON
+//! (`worldgen/material_rule`). Rules are tried from the top of a column down,
+//! and the first one that applies gives the block.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use serde_json::Value;
+
+use crate::density::{Data, Node, World};
+use crate::noise::{NoiseStack, Volume};
+use crate::random::{PositionalFactory, Random};
+
+pub const MIN_Y: i32 = -64;
+pub const HEIGHT: i32 = 384;
+const MAX_GEN_Y: i32 = MIN_Y + HEIGHT - 1;
+const WAY_BELOW_MIN_Y: i32 = -4064;
+
+pub const AIR: u16 = 0;
+pub const STONE: u16 = 1;
+pub const WATER: u16 = 2;
+pub const LAVA: u16 = 3;
+
+/// The names of the blocks a chunk uses; a block is its number here.
+#[derive(Debug, Clone)]
+pub struct Palette {
+    names: Vec<Arc<str>>,
+    index: HashMap<Arc<str>, u16>,
+}
+
+impl Palette {
+    fn new() -> Self {
+        let mut palette = Self { names: Vec::new(), index: HashMap::new() };
+        for name in ["air", "stone", "water", "lava"] {
+            palette.id(name);
+        }
+        palette
+    }
+
+    /// The number of a block (given without `minecraft:`), adding it if new.
+    pub fn id(&mut self, name: &str) -> u16 {
+        let name = name.strip_prefix("minecraft:").unwrap_or(name);
+        if let Some(found) = self.index.get(name) {
+            return *found;
+        }
+        let shared: Arc<str> = Arc::from(name);
+        self.names.push(shared.clone());
+        self.index.insert(shared, (self.names.len() - 1) as u16);
+        (self.names.len() - 1) as u16
+    }
+
+    pub fn name(&self, id: u16) -> &str {
+        &self.names[usize::from(id)]
+    }
+
+    pub fn len(&self) -> usize {
+        self.names.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.names.is_empty()
+    }
+}
+
+enum Cond {
+    Biome(Vec<String>),
+    NoiseThreshold { noise: Arc<NoiseStack>, min: f64, max: f64, is_3d: bool },
+    YAbove { anchor: i32, multiplier: i32, add_stone_depth: bool },
+    Water { offset: i32, multiplier: i32, add_stone_depth: bool },
+    StoneDepth { offset: i32, add_surface_depth: bool, secondary: i32, ceiling: bool },
+    VerticalGradient { random: PositionalFactory, below: i32, above: i32 },
+    Not(Box<Cond>),
+    Steep,
+    Hole,
+    AbovePreliminarySurface,
+}
+
+struct OreVein {
+    ore: u16,
+    raw: u16,
+    filler: u16,
+    raw_chance: f32,
+    density: Arc<Node>,
+    richness: Arc<Node>,
+    filler_gap: Arc<Node>,
+}
+
+enum Rule {
+    Sequence(Vec<Rule>),
+    If(Cond, Box<Rule>),
+    Block(u16),
+    Bandlands,
+    OreVein(Box<OreVein>),
+}
+
+/// Where each biome is, asked by block position.
+pub trait BiomeAt {
+    fn biome_at(&self, x: i32, y: i32, z: i32) -> &str;
+}
+
+/// What the rules look at while one column is worked down.
+struct Context<'a> {
+    x: i32,
+    z: i32,
+    y: i32,
+    gradient_x: i32,
+    gradient_z: i32,
+    surface_depth: i32,
+    secondary: Option<f64>,
+    min_surface_level: Option<i32>,
+    stone_above: i32,
+    stone_below: i32,
+    water_height: i32,
+    biome: Option<String>,
+    chunk_x: i32,
+    chunk_z: i32,
+    preliminary: &'a [f32],
+    biomes: &'a dyn BiomeAt,
+    ore_density: &'a HashMap<usize, Vec<f32>>,
+}
+
+/// Builds the surface of chunks for one world.
+pub struct SurfaceBuilder {
+    rule: Rule,
+    palette: Palette,
+    surface_noise: Arc<NoiseStack>,
+    surface_secondary: Arc<NoiseStack>,
+    clay_offset: Arc<NoiseStack>,
+    badlands_surface: Arc<NoiseStack>,
+    badlands_pillar: Arc<NoiseStack>,
+    badlands_roof: Arc<NoiseStack>,
+    iceberg_surface: Arc<NoiseStack>,
+    iceberg_pillar: Arc<NoiseStack>,
+    iceberg_roof: Arc<NoiseStack>,
+    frozen: crate::legacy_noise::FrozenTemperature,
+    frozen_oceans: Vec<(&'static str, f32)>,
+    snow_block: u16,
+    packed_ice: u16,
+    noise_random: PositionalFactory,
+    clay_bands: Vec<u16>,
+    preliminary: Arc<Node>,
+    ore_veins: Vec<Arc<Node>>,
+    sea_level: i32,
+}
+
+struct Compiler<'a, 'w> {
+    data: &'a Data,
+    world: &'a mut World<'w>,
+    palette: &'a mut Palette,
+    ore_nodes: &'a mut Vec<Arc<Node>>,
+}
+
+fn anchor(json: &Value) -> i32 {
+    if let Some(v) = json.get("absolute") {
+        v.as_i64().expect("absolute anchor") as i32
+    } else if let Some(v) = json.get("above_bottom") {
+        MIN_Y + v.as_i64().expect("above_bottom") as i32
+    } else if let Some(v) = json.get("below_top") {
+        MAX_GEN_Y - v.as_i64().expect("below_top") as i32
+    } else {
+        panic!("unknown anchor {json}")
+    }
+}
+
+impl Compiler<'_, '_> {
+    fn rule(&mut self, json: &Value) -> Rule {
+        if let Some(name) = json.as_str() {
+            let referenced = self.data.rule(name).unwrap_or_else(|| panic!("no material rule {name}")).clone();
+            return self.rule(&referenced);
+        }
+        let kind = json["type"].as_str().expect("rule type").trim_start_matches("minecraft:");
+        match kind {
+            "sequence" => Rule::Sequence(json["sequence"].as_array().expect("sequence").iter().map(|r| self.rule(r)).collect()),
+            "condition" => Rule::If(self.condition(&json["if_true"]), Box::new(self.rule(&json["then_run"]))),
+            "block" => Rule::Block(self.palette.id(json["result_state"].as_str().expect("result_state"))),
+            "bandlands" => Rule::Bandlands,
+            "ore_vein" => {
+                let mut node = |key: &str| match &json[key] {
+                    Value::String(name) => self.world.function(name),
+                    other => self.world.inline(other),
+                };
+                let (density, richness, filler_gap) = (node("density"), node("richness"), node("filler_gap"));
+                self.ore_nodes.push(density.clone());
+                self.ore_nodes.push(richness.clone());
+                Rule::OreVein(Box::new(OreVein {
+                    ore: self.palette.id(json["ore_block"].as_str().expect("ore_block")),
+                    raw: self.palette.id(json["raw_ore_block"].as_str().expect("raw_ore_block")),
+                    filler: self.palette.id(json["filler_block"].as_str().expect("filler_block")),
+                    raw_chance: json["raw_ore_chance"].as_f64().expect("raw_ore_chance") as f32,
+                    density,
+                    richness,
+                    filler_gap,
+                }))
+            }
+            other => panic!("material rule {other} is not supported"),
+        }
+    }
+
+    fn condition(&mut self, json: &Value) -> Cond {
+        if let Some(name) = json.as_str() {
+            let referenced = self.data.condition(name).unwrap_or_else(|| panic!("no material condition {name}")).clone();
+            return self.condition(&referenced);
+        }
+        let kind = json["type"].as_str().expect("condition type").trim_start_matches("minecraft:");
+        let int = |key: &str| json[key].as_i64().unwrap_or_else(|| panic!("missing {key} in {json}")) as i32;
+        let flag = |key: &str| json[key].as_bool().unwrap_or_else(|| panic!("missing {key} in {json}"));
+        match kind {
+            "biome" => {
+                let names = match &json["biome_is"] {
+                    Value::String(n) => vec![n.clone()],
+                    Value::Array(list) => list.iter().map(|n| n.as_str().expect("biome").to_owned()).collect(),
+                    other => panic!("bad biome_is {other}"),
+                };
+                Cond::Biome(names.iter().map(|n| n.trim_start_matches("minecraft:").to_owned()).collect())
+            }
+            "noise_threshold" => Cond::NoiseThreshold {
+                noise: self.world.noise(json["noise"].as_str().expect("noise")),
+                min: json["min_threshold"].as_f64().expect("min"),
+                max: json["max_threshold"].as_f64().expect("max"),
+                is_3d: json.get("is_3d").and_then(Value::as_bool).unwrap_or(false),
+            },
+            "y_above" => Cond::YAbove { anchor: anchor(&json["anchor"]), multiplier: int("surface_depth_multiplier"), add_stone_depth: flag("add_stone_depth") },
+            "water" => Cond::Water { offset: int("offset"), multiplier: int("surface_depth_multiplier"), add_stone_depth: flag("add_stone_depth") },
+            "stone_depth" => Cond::StoneDepth {
+                offset: int("offset"),
+                add_surface_depth: flag("add_surface_depth"),
+                secondary: int("secondary_depth_range"),
+                ceiling: json["surface_type"] == "ceiling",
+            },
+            "vertical_gradient" => Cond::VerticalGradient {
+                random: self.world.random_factory(json["random_name"].as_str().expect("random_name")),
+                below: anchor(&json["true_at_and_below"]),
+                above: anchor(&json["false_at_and_above"]),
+            },
+            "not" => Cond::Not(Box::new(self.condition(&json["invert"]))),
+            "steep" => Cond::Steep,
+            "hole" => Cond::Hole,
+            "above_preliminary_surface" => Cond::AbovePreliminarySurface,
+            other => panic!("material condition {other} is not supported"),
+        }
+    }
+}
+
+fn map(value: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f64 {
+    let alpha = (value - from_min) / (from_max - from_min);
+    to_min + alpha * (to_max - to_min)
+}
+
+impl<'a> Context<'a> {
+    fn secondary(&mut self, system: &SurfaceBuilder) -> f64 {
+        *self.secondary.get_or_insert_with(|| f64::from(system.surface_secondary.get(f64::from(self.x), 0.0, f64::from(self.z))))
+    }
+
+    fn min_surface_level(&mut self, surface_depth: i32) -> i32 {
+        *self.min_surface_level.get_or_insert_with(|| {
+            let index = ((self.z - self.chunk_z * 16) * 16 + (self.x - self.chunk_x * 16)) as usize;
+            self.preliminary[index].floor() as i32 + surface_depth - 8
+        })
+    }
+
+    fn biome(&mut self) -> &str {
+        if self.biome.is_none() {
+            self.biome = Some(self.biomes.biome_at(self.x, self.y, self.z).to_owned());
+        }
+        self.biome.as_deref().unwrap_or("")
+    }
+}
+
+impl SurfaceBuilder {
+    pub fn new(data: &Data, world: &mut World<'_>, sea_level: i32) -> Self {
+        let mut palette = Palette::new();
+        let mut ore_nodes = Vec::new();
+        let rule_json = data.settings("minecraft:overworld").expect("settings")["material_rule"].as_str().expect("material rule name").to_owned();
+        let rule = Compiler { data, world, palette: &mut palette, ore_nodes: &mut ore_nodes }.rule(&Value::String(rule_json));
+        let noise_random = world.random_factory_root();
+        let band_names = ["terracotta", "orange_terracotta", "yellow_terracotta", "brown_terracotta", "red_terracotta", "white_terracotta", "light_gray_terracotta"];
+        let ids: Vec<u16> = band_names.iter().map(|n| palette.id(n)).collect();
+        let clay_bands = generate_bands(&mut noise_random.from_hash_of("minecraft:clay_bands"), &ids);
+        let snow_block = palette.id("snow_block");
+        let packed_ice = palette.id("packed_ice");
+        palette.id("ice");
+        let frozen_oceans = ["frozen_ocean", "deep_frozen_ocean"].map(|name| (name, data.biome_temperature(name).map_or(0.0, |(t, _)| t))).to_vec();
+        let settings = data.settings("minecraft:overworld").expect("settings");
+        let preliminary = world.function(settings["noise_router"]["chunk_surface_level"].as_str().expect("chunk_surface_level"));
+        Self {
+            rule,
+            palette,
+            surface_noise: world.noise("minecraft:surface"),
+            surface_secondary: world.noise("minecraft:surface_secondary"),
+            clay_offset: world.noise("minecraft:clay_bands_offset"),
+            badlands_surface: world.noise("minecraft:badlands_surface"),
+            badlands_pillar: world.noise("minecraft:badlands_pillar"),
+            badlands_roof: world.noise("minecraft:badlands_pillar_roof"),
+            iceberg_surface: world.noise("minecraft:iceberg_surface"),
+            iceberg_pillar: world.noise("minecraft:iceberg_pillar"),
+            iceberg_roof: world.noise("minecraft:iceberg_pillar_roof"),
+            frozen: crate::legacy_noise::FrozenTemperature::new(),
+            frozen_oceans,
+            snow_block,
+            packed_ice,
+            noise_random,
+            clay_bands,
+            preliminary,
+            ore_veins: ore_nodes,
+            sea_level,
+        }
+    }
+
+    pub fn palette(&self) -> &Palette {
+        &self.palette
+    }
+
+    fn surface_depth(&self, x: i32, z: i32) -> i32 {
+        let noise = f64::from(self.surface_noise.get(f64::from(x), 0.0, f64::from(z)));
+        (noise * 2.75 + 3.0 + self.noise_random.at(x, 0, z).next_double() * 0.25) as i32
+    }
+
+    fn band(&self, x: i32, y: i32, z: i32) -> u16 {
+        let offset = (f64::from(self.clay_offset.get(f64::from(x), 0.0, f64::from(z)) * 4.0_f32) + 0.5).floor() as i32;
+        let len = self.clay_bands.len() as i32;
+        self.clay_bands[((y + offset + len) % len) as usize]
+    }
+
+    /// Replaces the stone and water of a freshly shaped chunk with the layers
+    /// the game puts there. `blocks` is in the order of [`Volume::index`].
+    pub fn build(&self, chunk_x: i32, chunk_z: i32, blocks: &mut [u16], biomes: &dyn BiomeAt) {
+        let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
+        let (min_x, min_z) = (chunk_x * 16, chunk_z * 16);
+        let get = |blocks: &[u16], x: i32, y: i32, z: i32| -> u16 {
+            if !(MIN_Y..=MAX_GEN_Y).contains(&y) { AIR } else { blocks[volume.index(x - min_x, y - MIN_Y, z - min_z)] }
+        };
+        // The highest block of each column, before any layers are added.
+        let mut heights = [MIN_Y - 1; 256];
+        for z in 0..16 {
+            for x in 0..16 {
+                for y in (0..HEIGHT).rev() {
+                    if blocks[volume.index(x, y, z)] != AIR {
+                        heights[(z * 16 + x) as usize] = MIN_Y + y;
+                        break;
+                    }
+                }
+            }
+        }
+        let height_at = |x: i32, z: i32| heights[(z * 16 + x) as usize];
+        let preliminary_volume = Volume::new([16, 1, 16], [min_x, 0, min_z], [1, 1, 1]);
+        let preliminary = self.preliminary.sample_volume(&preliminary_volume);
+        let ore_density: HashMap<usize, Vec<f32>> = self.ore_veins.iter().map(|n| (Arc::as_ptr(n) as usize, n.sample_volume(&volume))).collect();
+        for x in 0..16 {
+            for z in 0..16 {
+                let (block_x, block_z) = (min_x + x, min_z + z);
+                let starting = height_at(x, z) + 1;
+                let surface_biome = biomes.biome_at(block_x, starting, block_z).to_owned();
+                if surface_biome == "eroded_badlands" {
+                    self.eroded_badlands_extension(blocks, &volume, block_x, block_z, starting);
+                }
+                let height = height_at(x, z) + 1;
+                let gradient_x = height_at((x + 1).min(15), z) - height_at((x - 1).max(0), z);
+                let gradient_z = height_at(x, (z + 1).min(15)) - height_at(x, (z - 1).max(0));
+                let mut context = Context {
+                    x: block_x,
+                    z: block_z,
+                    y: 0,
+                    gradient_x,
+                    gradient_z,
+                    surface_depth: self.surface_depth(block_x, block_z),
+                    secondary: None,
+                    min_surface_level: None,
+                    stone_above: 0,
+                    stone_below: 0,
+                    water_height: i32::MIN,
+                    biome: None,
+                    chunk_x,
+                    chunk_z,
+                    preliminary: &preliminary,
+                    biomes,
+                    ore_density: &ore_density,
+                };
+                let (mut stone_above, mut water_height, mut next_ceiling) = (0, i32::MIN, i32::MAX);
+                for y in (MIN_Y..=height).rev() {
+                    let old = get(blocks, block_x, y, block_z);
+                    if old == AIR {
+                        stone_above = 0;
+                        water_height = i32::MIN;
+                        continue;
+                    }
+                    if old == WATER || old == LAVA {
+                        if water_height == i32::MIN {
+                            water_height = y + 1;
+                        }
+                        continue;
+                    }
+                    if next_ceiling >= y {
+                        next_ceiling = WAY_BELOW_MIN_Y;
+                        for look in (MIN_Y - 1..y).rev() {
+                            let next = get(blocks, block_x, look, block_z);
+                            if next != AIR && next != WATER && next != LAVA {
+                                continue;
+                            }
+                            next_ceiling = look + 1;
+                            break;
+                        }
+                    }
+                    let stone_below = y - next_ceiling + 1;
+                    stone_above += 1;
+                    context.y = y;
+                    context.biome = None;
+                    context.stone_above = stone_above;
+                    context.stone_below = stone_below;
+                    context.water_height = water_height;
+                    if let Some(state) = self.apply(&self.rule, &mut context, block_x, y, block_z) {
+                        blocks[volume.index(x, y - MIN_Y, z)] = state;
+                    }
+                }
+                if let Some((_, base)) = self.frozen_oceans.iter().find(|(name, _)| *name == surface_biome) {
+                    let depth = context.surface_depth;
+                    let floor = context.min_surface_level(depth);
+                    self.frozen_ocean_extension(blocks, &volume, floor, *base, block_x, block_z, starting);
+                }
+            }
+        }
+    }
+
+    fn apply(&self, rule: &Rule, ctx: &mut Context<'_>, x: i32, y: i32, z: i32) -> Option<u16> {
+        match rule {
+            Rule::Block(id) => Some(*id),
+            Rule::Bandlands => Some(self.band(x, y, z)),
+            Rule::Sequence(rules) => rules.iter().find_map(|r| self.apply(r, ctx, x, y, z)),
+            Rule::If(condition, then) => {
+                if self.test(condition, ctx) {
+                    self.apply(then, ctx, x, y, z)
+                } else {
+                    None
+                }
+            }
+            Rule::OreVein(vein) => {
+                let index = ((z - ctx.chunk_z * 16) * 16 + (x - ctx.chunk_x * 16)) as usize * HEIGHT as usize + (y - MIN_Y) as usize;
+                let _ = index;
+                let volume = Volume::new([16, HEIGHT, 16], [ctx.chunk_x * 16, MIN_Y, ctx.chunk_z * 16], [1, 1, 1]);
+                let at = volume.index(x - ctx.chunk_x * 16, y - MIN_Y, z - ctx.chunk_z * 16);
+                let density = ctx.ore_density[&(Arc::as_ptr(&vein.density) as usize)][at];
+                if density <= 0.0 {
+                    return None;
+                }
+                let mut random = self.ore_random().at(x, y, z);
+                if random.next_float() > density {
+                    return None;
+                }
+                let richness = ctx.ore_density[&(Arc::as_ptr(&vein.richness) as usize)][at];
+                if random.next_float() < richness && vein.filler_gap.sample(x, y, z) < 0.0 {
+                    return Some(if random.next_float() < vein.raw_chance { vein.raw } else { vein.ore });
+                }
+                Some(vein.filler)
+            }
+        }
+    }
+
+    fn ore_random(&self) -> PositionalFactory {
+        self.noise_random.from_hash_of("minecraft:ore").fork_positional()
+    }
+
+    fn test(&self, condition: &Cond, ctx: &mut Context<'_>) -> bool {
+        match condition {
+            Cond::Biome(names) => ctx.biome().to_owned().as_str() != "" && names.iter().any(|n| n == ctx.biome()),
+            Cond::NoiseThreshold { noise, min, max, is_3d } => {
+                let y = if *is_3d { f64::from(ctx.y) } else { 0.0 };
+                let value = f64::from(noise.get(f64::from(ctx.x), y, f64::from(ctx.z)));
+                value >= *min && value <= *max
+            }
+            Cond::YAbove { anchor, multiplier, add_stone_depth } => {
+                ctx.y + if *add_stone_depth { ctx.stone_above } else { 0 } >= anchor + ctx.surface_depth * multiplier
+            }
+            Cond::Water { offset, multiplier, add_stone_depth } => {
+                ctx.water_height == i32::MIN
+                    || ctx.y + if *add_stone_depth { ctx.stone_above } else { 0 } >= ctx.water_height + offset + ctx.surface_depth * multiplier
+            }
+            Cond::StoneDepth { offset, add_surface_depth, secondary, ceiling } => {
+                let depth = if *ceiling { ctx.stone_below } else { ctx.stone_above };
+                let surface = if *add_surface_depth { ctx.surface_depth } else { 0 };
+                let secondary_depth = if *secondary == 0 { 0 } else { map(ctx.secondary(self), -1.0, 1.0, 0.0, f64::from(*secondary)) as i32 };
+                depth <= 1 + offset + surface + secondary_depth
+            }
+            Cond::VerticalGradient { random, below, above } => {
+                if ctx.y <= *below {
+                    return true;
+                }
+                if ctx.y >= *above {
+                    return false;
+                }
+                let probability = map(f64::from(ctx.y), f64::from(*below), f64::from(*above), 1.0, 0.0);
+                f64::from(random.at(ctx.x, ctx.y, ctx.z).next_float()) < probability
+            }
+            Cond::Not(inner) => !self.test(inner, ctx),
+            Cond::Steep => ctx.gradient_x <= -4 || ctx.gradient_z >= 4,
+            Cond::Hole => ctx.surface_depth <= 0,
+            Cond::AbovePreliminarySurface => {
+                let depth = ctx.surface_depth;
+                ctx.y >= ctx.min_surface_level(depth)
+            }
+        }
+    }
+
+    /// Icebergs: columns of packed ice and snow rising from frozen seas.
+    #[allow(clippy::too_many_arguments)]
+    fn frozen_ocean_extension(&self, blocks: &mut [u16], volume: &Volume, min_surface_level: i32, base_temperature: f32, x: i32, z: i32, height: i32) {
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let surface = (f64::from(self.iceberg_surface.get(fx, 0.0, fz)) * 8.25).abs();
+        let pillar = f64::from(self.iceberg_pillar.get(fx * 1.28, 0.0, fz * 1.28) * 15.0_f32);
+        let iceberg = surface.min(pillar);
+        if iceberg <= 1.8 {
+            return;
+        }
+        let roof = (f64::from(self.iceberg_roof.get(fx * 1.17, 0.0, fz * 1.17)) * 1.5).abs();
+        let mut top = (iceberg * iceberg * 1.2).min((roof * 40.0).ceil() + 14.0);
+        if self.frozen.modify(x, z, base_temperature) > 0.1 {
+            top -= 2.0;
+        }
+        if top <= 2.0 {
+            return;
+        }
+        let sea = f64::from(self.sea_level);
+        let bottom = (sea - top - 7.0) as i32;
+        top += sea;
+        let top = top as i32;
+        let mut random = self.noise_random.at(x, 0, z);
+        let max_snow_depth = 2 + random.next_int_bounded(4);
+        let min_snow_height = self.sea_level + 18 + random.next_int_bounded(10);
+        let mut snow_depth = 0;
+        let (min_x, min_z) = (volume.min[0], volume.min[2]);
+        let mut y = height.max(top + 1);
+        while y >= min_surface_level {
+            if (MIN_Y..=MAX_GEN_Y).contains(&y) {
+                let index = volume.index(x - min_x, y - MIN_Y, z - min_z);
+                let block = blocks[index];
+                let melt_air = block == AIR && y < top && random.next_double() > 0.01;
+                let grow = melt_air || (block == WATER && y > bottom && y < self.sea_level && random.next_double() > 0.15);
+                if grow {
+                    if snow_depth <= max_snow_depth && y > min_snow_height {
+                        blocks[index] = self.snow_block;
+                        snow_depth += 1;
+                    } else {
+                        blocks[index] = self.packed_ice;
+                    }
+                }
+            }
+            y -= 1;
+        }
+    }
+
+    fn eroded_badlands_extension(&self, blocks: &mut [u16], volume: &Volume, x: i32, z: i32, height: i32) {
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let surface = (f64::from(self.badlands_surface.get(fx, 0.0, fz)) * 8.25).abs();
+        let pillar = f64::from(self.badlands_pillar.get(fx * 0.2, 0.0, fz * 0.2) * 15.0_f32);
+        let buffer = surface.min(pillar);
+        if buffer <= 0.0 {
+            return;
+        }
+        let floor = (f64::from(self.badlands_roof.get(fx * 0.75, 0.0, fz * 0.75)) * 1.5).abs();
+        let top = 64.0 + (buffer * buffer * 2.5).min((floor * 50.0).ceil() + 24.0);
+        let start = top.floor() as i32;
+        if height > start {
+            return;
+        }
+        let (min_x, min_z) = (volume.min[0], volume.min[2]);
+        let index = |y: i32| volume.index(x - min_x, y - MIN_Y, z - min_z);
+        let mut y = start;
+        while y >= MIN_Y && blocks[index(y)] != STONE {
+            if blocks[index(y)] == WATER {
+                return;
+            }
+            y -= 1;
+        }
+        let mut y = start;
+        while y >= MIN_Y && blocks[index(y)] == AIR {
+            blocks[index(y)] = STONE;
+            y -= 1;
+        }
+    }
+}
+
+fn generate_bands(random: &mut Random, ids: &[u16]) -> Vec<u16> {
+    let [terracotta, orange, yellow, brown, red, white, light_gray] = ids else { panic!("seven band blocks") };
+    let mut bands = vec![*terracotta; 192];
+    let mut i = 0;
+    while i < bands.len() {
+        i += random.next_int_bounded(5) as usize + 1;
+        if i < bands.len() {
+            bands[i] = *orange;
+        }
+        i += 1;
+    }
+    let make = |random: &mut Random, bands: &mut Vec<u16>, base_width: i32, state: u16| {
+        let count = random.next_int_between_inclusive(6, 15);
+        for _ in 0..count {
+            let width = base_width + random.next_int_bounded(3);
+            let start = random.next_int_bounded(bands.len() as i32);
+            let mut p = 0;
+            while (start + p) < bands.len() as i32 && p < width {
+                bands[(start + p) as usize] = state;
+                p += 1;
+            }
+        }
+    };
+    make(random, &mut bands, 1, *yellow);
+    make(random, &mut bands, 2, *brown);
+    make(random, &mut bands, 1, *red);
+    let white_count = random.next_int_between_inclusive(9, 15);
+    let (mut n, mut start) = (0, 0);
+    while n < white_count && (start as usize) < bands.len() {
+        bands[start as usize] = *white;
+        if start - 1 > 0 && random.next_boolean() {
+            bands[(start - 1) as usize] = *light_gray;
+        }
+        if (start + 1) < bands.len() as i32 && random.next_boolean() {
+            bands[(start + 1) as usize] = *light_gray;
+        }
+        n += 1;
+        start += random.next_int_bounded(16) + 4;
+    }
+    bands
+}
