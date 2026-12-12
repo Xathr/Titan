@@ -1,3 +1,4 @@
+mod blockdef;
 mod building;
 mod commands;
 mod config;
@@ -7,6 +8,7 @@ mod light;
 mod login;
 mod net;
 mod play;
+mod placement;
 mod players;
 mod section;
 mod server;

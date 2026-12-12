@@ -188,11 +188,83 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
     let mut out = String::new();
     let _ = writeln!(out, "states {state_count}");
     out.push_str(&light_data(input, state_count)?);
+    out.push_str(&block_definitions(blocks)?);
     for id in air {
         let _ = writeln!(out, "air {id}");
     }
     for (item, state) in placeable {
         let _ = writeln!(out, "item {item} {state}");
+    }
+    Ok(out)
+}
+
+/// Properties that decide how a block is oriented when placed.
+const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall"];
+
+/// One `block` line for each block whose placed state depends on how it is
+/// placed: its name, its first and default state IDs, and its properties with
+/// their values in order.
+///
+/// A block's states are numbered consecutively, the last property changing
+/// fastest, so the state for any combination of values is
+/// `first + sum(index of value * stride of property)`. This is checked for
+/// every state of every block listed; the few blocks that break the rule
+/// (chests and the piston's moving parts) are left out.
+fn block_definitions(blocks: &serde_json::Map<String, Value>) -> Result<String> {
+    let mut out = String::new();
+    let mut names: Vec<&String> = blocks.keys().collect();
+    names.sort();
+    for name in names {
+        let block = &blocks[name];
+        let none = serde_json::Map::new();
+        let properties = block["properties"].as_object().unwrap_or(&none);
+        // Torches have no properties but turn into wall torches when placed.
+        let torch = name.ends_with("torch");
+        if !torch && !properties.keys().any(|k| PLACEMENT_PROPERTIES.contains(&k.as_str())) {
+            continue;
+        }
+        let states = block["states"].as_array().ok_or("block without states")?;
+        let keys: Vec<&String> = properties.keys().collect();
+        let values = |key: &str| -> Result<Vec<&str>> {
+            properties[key]
+                .as_array()
+                .ok_or_else(|| format!("{name}: property {key} has no values"))?
+                .iter()
+                .map(|v| v.as_str().ok_or_else(|| format!("{name}: bad value")))
+                .collect()
+        };
+        let first = states.iter().filter_map(|s| s["id"].as_u64()).min().ok_or("no states")?;
+        let mut default = first;
+        let mut regular = true;
+        for state in states {
+            let id = state["id"].as_u64().ok_or("state without id")?;
+            if state["default"].as_bool().unwrap_or(false) {
+                default = id;
+            }
+            let mut expected = first;
+            let mut stride = 1u64;
+            for key in keys.iter().rev() {
+                let all = values(key)?;
+                let chosen = state["properties"][key.as_str()].as_str().unwrap_or("");
+                match all.iter().position(|v| *v == chosen) {
+                    Some(index) => expected += index as u64 * stride,
+                    None => regular = false,
+                }
+                stride *= all.len() as u64;
+            }
+            if expected != id {
+                regular = false;
+            }
+        }
+        if !regular {
+            continue; // not described by the formula, so not placed by it
+        }
+        let short = name.strip_prefix("minecraft:").unwrap_or(name);
+        let _ = write!(out, "block {short} {first} {default}");
+        for key in &keys {
+            let _ = write!(out, " {key}={}", values(key)?.join(","));
+        }
+        out.push('\n');
     }
     Ok(out)
 }
