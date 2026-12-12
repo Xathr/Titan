@@ -1,3 +1,5 @@
+use uuid::Uuid;
+
 use crate::packet::{Decode, Encode, Packet};
 use crate::reader::Reader;
 use crate::text;
@@ -12,6 +14,8 @@ pub fn pack_position(x: i32, y: i32, z: i32) -> i64 {
 /// Serverbound packet IDs the server reacts to, or deliberately ignores.
 pub mod serverbound {
     pub const ACCEPT_TELEPORTATION: i32 = 0x00;
+    pub const CHAT_COMMAND: i32 = 0x07;
+    pub const CHAT: i32 = 0x09;
     pub const KEEP_ALIVE: i32 = 0x1C;
     pub const MOVE_PLAYER_POS: i32 = 0x1E;
     pub const MOVE_PLAYER_POS_ROT: i32 = 0x1F;
@@ -279,6 +283,175 @@ impl Encode for KeepAliveResponse {
     }
 }
 
+/// One row of the player list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerListEntry {
+    pub uuid: Uuid,
+    pub name: String,
+    pub game_mode: i32,
+}
+
+/// Clientbound, Play state, ID 0x47 (Player Info Update).
+///
+/// Always sends the actions Add Player, Update Game Mode, Update Listed and
+/// Update Latency, which is everything needed to show a player in the tab list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerInfoUpdate {
+    pub players: Vec<PlayerListEntry>,
+}
+
+impl PlayerInfoUpdate {
+    /// Bit set of actions: ADD_PLAYER (0), UPDATE_GAME_MODE (2),
+    /// UPDATE_LISTED (3), UPDATE_LATENCY (4).
+    const ACTIONS: u8 = 0b1_1101;
+}
+
+impl Packet for PlayerInfoUpdate {
+    const ID: i32 = 0x47;
+}
+
+impl Encode for PlayerInfoUpdate {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_u8(Self::ACTIONS);
+        out.write_varint(self.players.len() as i32);
+        for p in &self.players {
+            out.write_uuid(p.uuid);
+            // Add Player: the profile name and no properties (skins).
+            out.write_string(&p.name);
+            out.write_varint(0);
+            out.write_varint(p.game_mode);
+            out.write_bool(true); // listed
+            out.write_varint(0); // latency
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x46 (Player Info Remove).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerInfoRemove {
+    pub players: Vec<Uuid>,
+}
+
+impl Packet for PlayerInfoRemove {
+    const ID: i32 = 0x46;
+}
+
+impl Encode for PlayerInfoRemove {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.players.len() as i32);
+        for id in &self.players {
+            out.write_uuid(*id);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x7C (System Chat Message).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemChat {
+    pub text: String,
+    pub color: Option<&'static str>,
+    /// Show above the hotbar instead of in the chat window.
+    pub overlay: bool,
+}
+
+impl SystemChat {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self { text: text.into(), color: None, overlay: false }
+    }
+
+    pub fn colored(text: impl Into<String>, color: &'static str) -> Self {
+        Self { text: text.into(), color: Some(color), overlay: false }
+    }
+}
+
+impl Packet for SystemChat {
+    const ID: i32 = 0x7C;
+}
+
+impl Encode for SystemChat {
+    fn encode(&self, out: &mut Vec<u8>) {
+        text::write_component_nbt(out, &self.text, self.color);
+        out.write_bool(self.overlay);
+    }
+}
+
+/// Clientbound, Play state, ID 0x73 (Update Time).
+///
+/// Since 26.1 time is driven by world clocks: a map from clock to its state.
+/// Titan runs a single clock, the overworld's.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetTime {
+    /// Ticks the world has been running.
+    pub game_time: i64,
+    /// Index of the clock in the `minecraft:world_clock` registry.
+    pub clock: i32,
+    /// Ticks on that clock (the time of day is this modulo 24000).
+    pub clock_ticks: i64,
+    /// Clock speed: 1.0 runs at normal speed, 0.0 stops it.
+    pub rate: f32,
+}
+
+impl Packet for SetTime {
+    const ID: i32 = 0x73;
+}
+
+impl Encode for SetTime {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(self.game_time);
+        out.write_varint(1); // one clock
+        out.write_varint(self.clock);
+        out.write_varlong(self.clock_ticks);
+        out.write_f32(0.0); // partial tick
+        out.write_f32(self.rate);
+    }
+}
+
+/// Serverbound, Play state, ID 0x09 (Chat Message).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub message: String,
+    pub timestamp_millis: i64,
+    pub salt: i64,
+    /// Present when the client signs its messages; Titan does not verify it.
+    pub signed: bool,
+}
+
+impl Packet for ChatMessage {
+    const ID: i32 = serverbound::CHAT;
+}
+
+impl Decode for ChatMessage {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let message = r.read_string(256)?;
+        let timestamp_millis = r.read_i64()?;
+        let salt = r.read_i64()?;
+        let signed = r.read_bool()?;
+        if signed {
+            r.read_bytes(256)?; // message signature
+        }
+        r.read_varint()?; // last seen messages: offset
+        r.read_bytes(3)?; // acknowledged messages, a fixed 20-bit set
+        r.read_u8()?; // checksum
+        Ok(Self { message, timestamp_millis, salt, signed })
+    }
+}
+
+/// Serverbound, Play state, ID 0x07 (Chat Command): a command without the `/`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatCommand {
+    pub command: String,
+}
+
+impl Packet for ChatCommand {
+    const ID: i32 = serverbound::CHAT_COMMAND;
+}
+
+impl Decode for ChatCommand {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { command: r.read_string(32767)? })
+    }
+}
+
 /// Reads the X and Z of a Set Player Position (and Rotation) packet.
 ///
 /// Both movement packets start with three doubles; the rest is ignored.
@@ -318,6 +491,12 @@ mod tests {
         assert_eq!(PlayerAbilities::ID, 65);
         assert_eq!(PlayDisconnect::ID, 32);
         assert_eq!(KeepAliveResponse::ID, 28);
+        assert_eq!(PlayerInfoUpdate::ID, 71);
+        assert_eq!(PlayerInfoRemove::ID, 70);
+        assert_eq!(SystemChat::ID, 124);
+        assert_eq!(SetTime::ID, 115);
+        assert_eq!(ChatMessage::ID, 9);
+        assert_eq!(ChatCommand::ID, 7);
     }
 
     #[test]
@@ -328,5 +507,45 @@ mod tests {
         body.write_f64(-3.25);
         body.write_u8(1);
         assert_eq!(read_move_xz(&body).unwrap(), (10.5, -3.25));
+    }
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    // The next three fixtures were produced by the vanilla client's own
+    // encoders (`ServerboundChatPacket.STREAM_CODEC` and friends in 26.3), so
+    // they check our parsers against the real wire format, not our reading of it.
+    #[test]
+    fn decodes_vanilla_unsigned_chat() {
+        let body = unhex("0b68656c6c6f20776f726c640000018bcfe5687b000000000000002a00030100085a");
+        let chat = crate::RawPacket { id: ChatMessage::ID, body }.decode::<ChatMessage>().unwrap();
+        assert_eq!(chat.message, "hello world");
+        assert_eq!(chat.timestamp_millis, 1_700_000_000_123);
+        assert_eq!(chat.salt, 42);
+        assert!(!chat.signed);
+    }
+
+    #[test]
+    fn decodes_vanilla_signed_chat() {
+        let body = unhex("097369676e656420c3a90000000000000005fffffffffffffff901000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebfc0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedfe0e1e2e3e4e5e6e7e8e9eaebecedeeeff0f1f2f3f4f5f6f7f8f9fafbfcfdfeff030100085a");
+        let chat = crate::RawPacket { id: ChatMessage::ID, body }.decode::<ChatMessage>().unwrap();
+        assert_eq!(chat.message, "signed \u{e9}");
+        assert_eq!(chat.salt, -7);
+        assert!(chat.signed);
+    }
+
+    #[test]
+    fn decodes_vanilla_chat_command() {
+        let body = unhex("046c697374");
+        let cmd = crate::RawPacket { id: ChatCommand::ID, body }.decode::<ChatCommand>().unwrap();
+        assert_eq!(cmd.command, "list");
+    }
+
+    #[test]
+    fn truncated_chat_is_rejected() {
+        let mut body = unhex("0b68656c6c6f20776f726c640000018bcfe5687b000000000000002a00030100085a");
+        body.truncate(body.len() - 1);
+        assert!(crate::RawPacket { id: ChatMessage::ID, body }.decode::<ChatMessage>().is_err());
     }
 }

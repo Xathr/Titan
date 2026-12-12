@@ -26,6 +26,19 @@ pub fn write(out: &mut Vec<u8>, value: i32) {
     }
 }
 
+/// Appends a 64-bit VarLong (up to ten bytes), used for large counters.
+pub fn write_long(out: &mut Vec<u8>, value: i64) {
+    let mut v = value as u64;
+    loop {
+        if v & !0x7F == 0 {
+            out.push(v as u8);
+            return;
+        }
+        out.push((v & 0x7F) as u8 | CONTINUE);
+        v >>= 7;
+    }
+}
+
 /// Number of bytes `value` occupies when encoded.
 pub fn encoded_len(value: i32) -> usize {
     let v = value as u32;
@@ -101,6 +114,20 @@ mod tests {
             assert_eq!(read(&mut slice).unwrap(), value);
             assert!(slice.is_empty());
         }
+    }
+
+    #[test]
+    fn varlong_known_vectors() {
+        let enc = |v| {
+            let mut out = Vec::new();
+            write_long(&mut out, v);
+            out
+        };
+        assert_eq!(enc(0), [0x00]);
+        assert_eq!(enc(127), [0x7f]);
+        assert_eq!(enc(128), [0x80, 0x01]);
+        assert_eq!(enc(2147483647), [0xff, 0xff, 0xff, 0xff, 0x07]);
+        assert_eq!(enc(-1), [0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01]);
     }
 
     #[test]
