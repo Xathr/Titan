@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.24.0
+- `titan-worldgen` now computes the terrain shape the way the game does: the whole `final_density` of a chunk, which decides where there is ground and where there are caves. That needed every kind of density function the overworld uses, the old blended terrain noise, and the game's cell interpolation (it computes values only at the corners of 4 by 8 by 4 cells and blends between them). Checked against the game for all 98,304 values of each of 8 chunks over 2 seeds, to the last bit.
+- Still not used by the server; see [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md).
+
 ## v0.23.0
 - `titan-worldgen` can now work out the climate at any place from a seed, the way the game does: continents, erosion, ridges, temperature, vegetation and depth (including the spline that shapes depth), and from that the biome. All 144 values and 24 biome choices checked against the game's own output, over three seeds and places up to a quarter of a million blocks from the origin, matched to the last bit.
 - The game's world generation data (noise definitions, density functions, noise settings and the biome table) is now part of the data `titan-datagen` produces.

@@ -48,11 +48,55 @@ fn wrap(x: f64) -> f64 {
     x - (x / 33_554_432.0 + 0.5).floor() * 33_554_432.0
 }
 
+fn smear_offset(original_y: f64, relative_y: f64, scale: f64) -> f64 {
+    let limit = if original_y >= 0.0 && original_y < relative_y { original_y } else { relative_y };
+    (limit / scale + f64::from(1.0e-7_f32)).floor() * scale
+}
+
+/// A place in a block of space that is sampled all at once: counts, first
+/// block and distance between blocks along each axis. Values are stored with
+/// `y` changing fastest, then `x`, then `z`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct Volume {
+    pub size: [i32; 3],
+    pub min: [i32; 3],
+    pub step: [i32; 3],
+}
+
+impl Volume {
+    pub fn new(size: [i32; 3], min: [i32; 3], step: [i32; 3]) -> Self {
+        Self { size, min, step }
+    }
+
+    pub fn len(&self) -> usize {
+        (self.size[0] * self.size[1] * self.size[2]) as usize
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    pub fn block(&self, axis: usize, index: i32) -> i32 {
+        self.min[axis] + index * self.step[axis]
+    }
+
+    pub fn max_block(&self, axis: usize) -> i32 {
+        self.block(axis, self.size[axis] - 1)
+    }
+
+    pub fn index(&self, x: i32, y: i32, z: i32) -> usize {
+        ((z * self.size[0] + x) * self.size[1] + y) as usize
+    }
+}
+
 /// One layer of Perlin noise.
 #[derive(Debug, Clone)]
 pub struct Perlin {
     perms: [u8; 256],
     offset: (f64, f64, f64),
+    /// Set for the "smeared" variant used by the old terrain noise, which
+    /// stretches the noise vertically in steps of this size.
+    smear: Option<f64>,
 }
 
 impl Perlin {
@@ -63,7 +107,14 @@ impl Perlin {
             let j = random.next_int_bounded(256 - i as i32) as usize;
             perms.swap(i, i + j);
         }
-        Self { perms, offset }
+        Self { perms, offset, smear: None }
+    }
+
+    /// The smeared variant, which draws from the generator in the same way.
+    pub fn new_smeared(random: &mut Random, smear: f64) -> Self {
+        let mut noise = Self::new(random);
+        noise.smear = Some(smear);
+        noise
     }
 
     fn permute(&self, x: i32) -> i32 {
@@ -76,10 +127,18 @@ impl Perlin {
     }
 
     pub fn get(&self, x: f64, y: f64, z: f64) -> f32 {
-        let (x, y, z) = (wrap(x) + self.offset.0, wrap(y) + self.offset.1, wrap(z) + self.offset.2);
+        let (original_y, wrapped_y) = (y, wrap(y));
+        let (x, y, z) = (wrap(x) + self.offset.0, wrapped_y + self.offset.1, wrap(z) + self.offset.2);
         let (fx, fy, fz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
-        let (rx, ry, rz) = ((x - f64::from(fx)) as f32, (y - f64::from(fy)) as f32, (z - f64::from(fz)) as f32);
-        self.sample(fx, fy, fz, rx, ry, rz)
+        let (rx, rz) = ((x - f64::from(fx)) as f32, (z - f64::from(fz)) as f32);
+        match self.smear {
+            None => self.sample(fx, fy, fz, rx, (y - f64::from(fy)) as f32, rz),
+            Some(scale) => {
+                let ry = y - f64::from(fy);
+                let fudged = (ry - smear_offset(original_y, ry, scale)) as f32;
+                self.sample_with(fx, fy, fz, rx, fudged, rz, ry as f32)
+            }
+        }
     }
 
     pub fn get_2d(&self, x: f64, y: f64) -> f32 {
@@ -87,6 +146,11 @@ impl Perlin {
     }
 
     fn sample(&self, x: i32, y: i32, z: i32, rx: f32, ry: f32, rz: f32) -> f32 {
+        self.sample_with(x, y, z, rx, ry, rz, ry)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn sample_with(&self, x: i32, y: i32, z: i32, rx: f32, ry: f32, rz: f32, alpha_y: f32) -> f32 {
         let x0 = self.permute(x);
         let x1 = self.permute(x + 1);
         let xy00 = self.permute(x0 + y);
@@ -101,7 +165,71 @@ impl Perlin {
         let d101 = self.grad_dot(self.permute(xy10 + z + 1), rx - 1.0, ry, rz - 1.0);
         let d011 = self.grad_dot(self.permute(xy01 + z + 1), rx, ry - 1.0, rz - 1.0);
         let d111 = self.grad_dot(self.permute(xy11 + z + 1), rx - 1.0, ry - 1.0, rz - 1.0);
-        lerp3(smoothstep(rx), smoothstep(ry), smoothstep(rz), d000, d100, d010, d110, d001, d101, d011, d111)
+        lerp3(smoothstep(rx), smoothstep(alpha_y), smoothstep(rz), d000, d100, d010, d110, d001, d101, d011, d111)
+    }
+}
+
+impl Perlin {
+    /// Adds this noise, scaled, to every value of a volume, the way the game
+    /// does it for whole volumes. It splits the gradient into its horizontal
+    /// and vertical parts, so the last bits can differ from [`Perlin::get`].
+    pub fn add_to_volume(&self, out: &mut [f32], volume: &Volume, xz_scale: f64, y_scale: f64, amplitude: f32) {
+        let mut index = 0;
+        for iz in 0..volume.size[2] {
+            let z = wrap(f64::from(volume.block(2, iz)) * xz_scale) + self.offset.2;
+            let floor_z = z.floor() as i32;
+            let rel_z = (z - f64::from(floor_z)) as f32;
+            let alpha_z = smoothstep(rel_z);
+            for ix in 0..volume.size[0] {
+                let x = wrap(f64::from(volume.block(0, ix)) * xz_scale) + self.offset.0;
+                let floor_x = x.floor() as i32;
+                let rel_x = (x - f64::from(floor_x)) as f32;
+                let (x0, x1) = (self.permute(floor_x), self.permute(floor_x + 1));
+                let alpha_x = smoothstep(rel_x);
+                for iy in 0..volume.size[1] {
+                    let original_y = f64::from(volume.block(1, iy)) * y_scale;
+                    let y = wrap(original_y) + self.offset.1;
+                    let floor_y = y.floor() as i32;
+                    let rel_y = y - f64::from(floor_y);
+                    let alpha_y = smoothstep(rel_y as f32);
+                    let fudged = match self.smear {
+                        None => rel_y as f32,
+                        Some(scale) => (rel_y - smear_offset(original_y, rel_y, scale)) as f32,
+                    };
+                    let xy00 = self.permute(x0 + floor_y);
+                    let xy01 = self.permute(x0 + floor_y + 1);
+                    let xy10 = self.permute(x1 + floor_y);
+                    let xy11 = self.permute(x1 + floor_y + 1);
+                    let corner = |hash: i32, dx: f32, dz: f32| {
+                        let (gx, gy, gz) = GRADIENTS[(self.permute(hash) & 0xF) as usize];
+                        (gx as f32 * dx + gz as f32 * dz, gy as f32)
+                    };
+                    let (d000, g000) = corner(xy00 + floor_z, rel_x, rel_z);
+                    let (d100, g100) = corner(xy10 + floor_z, rel_x - 1.0, rel_z);
+                    let (d010, g010) = corner(xy01 + floor_z, rel_x, rel_z);
+                    let (d110, g110) = corner(xy11 + floor_z, rel_x - 1.0, rel_z);
+                    let (d001, g001) = corner(xy00 + floor_z + 1, rel_x, rel_z - 1.0);
+                    let (d101, g101) = corner(xy10 + floor_z + 1, rel_x - 1.0, rel_z - 1.0);
+                    let (d011, g011) = corner(xy01 + floor_z + 1, rel_x, rel_z - 1.0);
+                    let (d111, g111) = corner(xy11 + floor_z + 1, rel_x - 1.0, rel_z - 1.0);
+                    let value = lerp3(
+                        alpha_x,
+                        alpha_y,
+                        alpha_z,
+                        d000 + g000 * fudged,
+                        d100 + g100 * fudged,
+                        d010 + g010 * (fudged - 1.0),
+                        d110 + g110 * (fudged - 1.0),
+                        d001 + g001 * fudged,
+                        d101 + g101 * fudged,
+                        d011 + g011 * (fudged - 1.0),
+                        d111 + g111 * (fudged - 1.0),
+                    );
+                    out[index] += amplitude * value;
+                    index += 1;
+                }
+            }
+        }
     }
 }
 
@@ -112,6 +240,18 @@ pub struct NoiseStack {
 }
 
 impl NoiseStack {
+    /// A stack of layers made the way the old terrain noise makes them.
+    pub fn from_layers(layers: Vec<(Perlin, f64, f32)>) -> Self {
+        Self { layers }
+    }
+
+    /// Adds the stack, scaled, to a volume (see [`Perlin::add_to_volume`]).
+    pub fn add_to_volume(&self, out: &mut [f32], volume: &Volume, xz_scale: f64, y_scale: f64, amplitude: f32) {
+        for (noise, frequency, layer_amplitude) in &self.layers {
+            noise.add_to_volume(out, volume, xz_scale * frequency, y_scale * frequency, amplitude * layer_amplitude);
+        }
+    }
+
     pub fn get(&self, x: f64, y: f64, z: f64) -> f32 {
         let mut value = 0.0_f32;
         for (noise, frequency, amplitude) in &self.layers {
