@@ -187,6 +187,7 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
 
     let mut out = String::new();
     let _ = writeln!(out, "states {state_count}");
+    out.push_str(&light_data(input, state_count)?);
     for id in air {
         let _ = writeln!(out, "air {id}");
     }
@@ -194,6 +195,33 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
         let _ = writeln!(out, "item {item} {state}");
     }
     Ok(out)
+}
+
+/// The `dampen` and `emit` lines written by `tools/datagen/DumpLight.java`,
+/// checked for sanity, since a wrong table would silently produce bad lighting.
+fn light_data(input: &Path, state_count: u64) -> Result<String> {
+    let path = input.join("light.txt");
+    let text = std::fs::read_to_string(&path).map_err(|e| {
+        format!("{}: {e} (run tools/datagen/DumpLight.java; see docs/DATAGEN.md)", path.display())
+    })?;
+    let mut seen = Vec::new();
+    for line in text.lines() {
+        let (kind, digits) = line.split_once(' ').ok_or_else(|| format!("bad line {line:?}"))?;
+        if !matches!(kind, "dampen" | "emit") {
+            return Err(format!("{}: unknown table {kind:?}", path.display()));
+        }
+        if digits.len() as u64 != state_count || !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!(
+                "{}: the {kind} table must have exactly {state_count} hex digits",
+                path.display()
+            ));
+        }
+        seen.push(kind);
+    }
+    if seen != ["dampen", "emit"] {
+        return Err(format!("{}: expected a dampen table and an emit table", path.display()));
+    }
+    Ok(text)
 }
 
 /// Walks the tags directory and resolves every tag to numeric entry IDs.
