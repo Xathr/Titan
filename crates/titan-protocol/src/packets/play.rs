@@ -34,6 +34,10 @@ pub mod serverbound {
     pub const MOVE_PLAYER_ROT: i32 = 0x20;
     pub const MOVE_PLAYER_STATUS_ONLY: i32 = 0x21;
     pub const SET_CARRIED_ITEM: i32 = 0x36;
+    pub const CLIENT_INFORMATION: i32 = 0x0E;
+    pub const PLAYER_COMMAND: i32 = 0x2A;
+    pub const PLAYER_INPUT: i32 = 0x2B;
+    pub const PUNCH: i32 = 0x2E;
     pub const SET_CREATIVE_MODE_SLOT: i32 = 0x39;
     pub const PLAYER_ACTION: i32 = 0x29;
     pub const USE_ITEM_ON: i32 = 0x42;
@@ -886,6 +890,186 @@ impl Decode for ChatCommand {
     }
 }
 
+/// Serverbound, Play state, ID 0x2B (Player Input): which keys are held.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerInput {
+    pub flags: u8,
+}
+
+impl PlayerInput {
+    pub const FORWARD: u8 = 1;
+    pub const BACKWARD: u8 = 2;
+    pub const LEFT: u8 = 4;
+    pub const RIGHT: u8 = 8;
+    pub const JUMP: u8 = 16;
+    pub const SHIFT: u8 = 32;
+    pub const SPRINT: u8 = 64;
+
+    /// Whether the sneak key is held.
+    pub fn sneaking(self) -> bool {
+        self.flags & Self::SHIFT != 0
+    }
+}
+
+impl Packet for PlayerInput {
+    const ID: i32 = serverbound::PLAYER_INPUT;
+}
+
+impl Decode for PlayerInput {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { flags: r.read_u8()? })
+    }
+}
+
+impl Encode for PlayerInput {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_u8(self.flags);
+    }
+}
+
+/// What a Player Command asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandAction {
+    StartSprinting,
+    StopSprinting,
+    /// Leaving a bed, riding jumps, opening the inventory, gliding: not handled.
+    Other(i32),
+}
+
+/// Serverbound, Play state, ID 0x2A (Player Command).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerCommand {
+    pub entity_id: i32,
+    pub action: CommandAction,
+    pub data: i32,
+}
+
+impl Packet for PlayerCommand {
+    const ID: i32 = serverbound::PLAYER_COMMAND;
+}
+
+impl Decode for PlayerCommand {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let entity_id = r.read_varint()?;
+        let action = match r.read_varint()? {
+            1 => CommandAction::StartSprinting,
+            2 => CommandAction::StopSprinting,
+            other => CommandAction::Other(other),
+        };
+        Ok(Self { entity_id, action, data: r.read_varint()? })
+    }
+}
+
+/// Serverbound, Play state, ID 0x2E (Punch): the player swung their arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Punch;
+
+impl Packet for Punch {
+    const ID: i32 = serverbound::PUNCH;
+}
+
+impl Decode for Punch {
+    fn decode(_: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self)
+    }
+}
+
+/// Clientbound, Play state, ID 0x7B (Swing Animation): an entity swings an arm.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SwingAnimation {
+    pub entity_id: i32,
+    pub off_hand: bool,
+}
+
+impl Packet for SwingAnimation {
+    const ID: i32 = 0x7B;
+}
+
+impl Encode for SwingAnimation {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_varint(i32::from(self.off_hand));
+        out.write_varint(1); // the ordinary "whack" swing...
+        out.write_varint(6); // ...lasting six ticks
+    }
+}
+
+/// Indices of the pieces of entity data Titan sets on players.
+pub mod entity_data {
+    /// Status flags (a byte): see [`SNEAKING`] and [`SPRINTING`].
+    pub const FLAGS: u8 = 0;
+    /// The pose.
+    pub const POSE: u8 = 6;
+    /// Main hand: 0 left, 1 right.
+    pub const MAIN_HAND: u8 = 15;
+    /// Which parts of the skin are shown (a byte).
+    pub const SKIN_PARTS: u8 = 16;
+
+    pub const SNEAKING: u8 = 1 << 1;
+    pub const SPRINTING: u8 = 1 << 3;
+
+    pub const POSE_STANDING: i32 = 0;
+    pub const POSE_CROUCHING: i32 = 5;
+}
+
+/// One value of an entity's synchronised data.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DataEntry {
+    Flags(u8),
+    Pose(i32),
+    MainHand(i32),
+    SkinParts(u8),
+}
+
+impl DataEntry {
+    // Serializer type IDs, in the order the game registers its data types.
+    const BYTE: i32 = 0;
+    const POSE: i32 = 20;
+    const HUMANOID_ARM: i32 = 42;
+}
+
+/// Clientbound, Play state, ID 0x65 (Set Entity Metadata).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetEntityData {
+    pub entity_id: i32,
+    pub entries: Vec<DataEntry>,
+}
+
+impl Packet for SetEntityData {
+    const ID: i32 = 0x65;
+}
+
+impl Encode for SetEntityData {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        for entry in &self.entries {
+            match *entry {
+                DataEntry::Flags(v) => {
+                    out.write_u8(entity_data::FLAGS);
+                    out.write_varint(DataEntry::BYTE);
+                    out.write_u8(v);
+                }
+                DataEntry::Pose(v) => {
+                    out.write_u8(entity_data::POSE);
+                    out.write_varint(DataEntry::POSE);
+                    out.write_varint(v);
+                }
+                DataEntry::MainHand(v) => {
+                    out.write_u8(entity_data::MAIN_HAND);
+                    out.write_varint(DataEntry::HUMANOID_ARM);
+                    out.write_varint(v);
+                }
+                DataEntry::SkinParts(v) => {
+                    out.write_u8(entity_data::SKIN_PARTS);
+                    out.write_varint(DataEntry::BYTE);
+                    out.write_u8(v);
+                }
+            }
+        }
+        out.write_u8(0xFF); // end of the list
+    }
+}
+
 /// Reads the X and Z of a Set Player Position (and Rotation) packet.
 ///
 /// Both movement packets start with three doubles; the rest is ignored.
@@ -944,6 +1128,12 @@ mod tests {
         assert_eq!(SetCreativeModeSlot::ID, 57);
         assert_eq!(BlockUpdate::ID, 8);
         assert_eq!(BlockChangedAck::ID, 4);
+        assert_eq!(PlayerInput::ID, 43);
+        assert_eq!(PlayerCommand::ID, 42);
+        assert_eq!(Punch::ID, 46);
+        assert_eq!(SwingAnimation::ID, 123);
+        assert_eq!(SetEntityData::ID, 101);
+        assert_eq!(serverbound::CLIENT_INFORMATION, 14);
         assert_eq!(serverbound::MOVE_PLAYER_STATUS_ONLY, 33);
         assert_eq!(ChatMessage::ID, 9);
         assert_eq!(ChatCommand::ID, 7);
@@ -1132,5 +1322,87 @@ mod tests {
         let mut out = Vec::new();
         BlockChangedAck { sequence: 1000 }.encode(&mut out);
         assert_eq!(out, [0xe8, 0x07]);
+    }
+
+    #[test]
+    fn player_input_flags() {
+        let input = |flags| PlayerInput { flags };
+        assert!(input(PlayerInput::SHIFT).sneaking());
+        assert!(input(PlayerInput::FORWARD | PlayerInput::SHIFT | PlayerInput::SPRINT).sneaking());
+        assert!(!input(PlayerInput::FORWARD | PlayerInput::JUMP | PlayerInput::SPRINT).sneaking());
+        assert!(!input(0).sneaking());
+    }
+
+    #[test]
+    fn player_commands_decode() {
+        let decode = |bytes: &[u8]| {
+            crate::RawPacket { id: PlayerCommand::ID, body: bytes.to_vec() }.decode::<PlayerCommand>().unwrap()
+        };
+        assert_eq!(
+            decode(&[5, 1, 0]),
+            PlayerCommand { entity_id: 5, action: CommandAction::StartSprinting, data: 0 }
+        );
+        assert_eq!(decode(&[0x90, 0x01, 2, 0]).action, CommandAction::StopSprinting);
+        assert_eq!(decode(&[5, 6, 0]).action, CommandAction::Other(6), "open inventory");
+        assert!(crate::RawPacket { id: PlayerCommand::ID, body: vec![5, 1] }.decode::<PlayerCommand>().is_err());
+    }
+
+    #[test]
+    fn entity_data_is_encoded_with_the_registration_order_ids() {
+        let mut out = Vec::new();
+        SetEntityData {
+            entity_id: 300,
+            entries: vec![
+                DataEntry::Flags(entity_data::SNEAKING | entity_data::SPRINTING),
+                DataEntry::Pose(entity_data::POSE_CROUCHING),
+                DataEntry::MainHand(1),
+                DataEntry::SkinParts(0x7F),
+            ],
+        }
+        .encode(&mut out);
+        assert_eq!(
+            out,
+            [
+                0xAC, 0x02, // entity 300
+                0, 0, 0b1010, // index 0, byte, sneaking | sprinting
+                6, 20, 5, // index 6, pose, crouching
+                15, 42, 1, // index 15, humanoid arm, right
+                16, 0, 0x7F, // index 16, byte, all skin parts
+                0xFF, // end
+            ]
+        );
+        let mut empty = Vec::new();
+        SetEntityData { entity_id: 1, entries: vec![] }.encode(&mut empty);
+        assert_eq!(empty, [1, 0xFF]);
+    }
+
+    #[test]
+    fn swing_animation_layout() {
+        let mut out = Vec::new();
+        SwingAnimation { entity_id: 7, off_hand: false }.encode(&mut out);
+        assert_eq!(out, [7, 0, 1, 6]);
+        out.clear();
+        SwingAnimation { entity_id: 7, off_hand: true }.encode(&mut out);
+        assert_eq!(out, [7, 1, 1, 6]);
+    }
+
+    // Produced by the vanilla encoders of 26.3 (see docs/VERIFYING.md).
+    #[test]
+    fn decodes_vanilla_player_input() {
+        let walk_sneaking = unhex("35");
+        let input = crate::RawPacket { id: PlayerInput::ID, body: walk_sneaking }.decode::<PlayerInput>().unwrap();
+        assert_eq!(input.flags, PlayerInput::FORWARD | PlayerInput::LEFT | PlayerInput::JUMP | PlayerInput::SHIFT);
+        assert!(input.sneaking());
+        let sprint = unhex("41");
+        let input = crate::RawPacket { id: PlayerInput::ID, body: sprint }.decode::<PlayerInput>().unwrap();
+        assert!(!input.sneaking());
+        assert_eq!(input.flags, PlayerInput::FORWARD | PlayerInput::SPRINT);
+    }
+
+    #[test]
+    fn decodes_the_vanilla_punch() {
+        // The packet has no fields at all.
+        assert!(crate::RawPacket { id: Punch::ID, body: vec![] }.decode::<Punch>().is_ok());
+        assert!(crate::RawPacket { id: Punch::ID, body: vec![0] }.decode::<Punch>().is_err());
     }
 }
