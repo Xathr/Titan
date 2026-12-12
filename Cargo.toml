@@ -17,7 +17,8 @@ serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
-uuid = { version = "1", features = ["v3"] }
+uuid = "1"
+md-5 = "0.10"
 
 titan-protocol = { path = "crates/titan-protocol" }
 

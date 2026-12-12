@@ -125,4 +125,63 @@ mod tests {
         send(&mut s, &StatusRequest).await;
         assert_eq!(read_packet(&mut s).await.unwrap().id, StatusResponse::ID);
     }
+
+    async fn handshake(stream: &mut TcpStream, addr: SocketAddr, version: i32, intent: Intent) {
+        send(stream, &Handshake {
+            protocol_version: version,
+            server_address: "localhost".into(),
+            server_port: addr.port(),
+            intent,
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn offline_login_reaches_configuration() {
+        use titan_protocol::packets::configuration::ConfigDisconnect;
+        use titan_protocol::packets::login::{LoginAcknowledged, LoginStart, LoginSuccess};
+
+        let (addr, _shutdown) = start().await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, PROTOCOL_VERSION, Intent::Login).await;
+        send(&mut s, &LoginStart { name: "Notch".into(), uuid: uuid::Uuid::nil() }).await;
+
+        let raw = read_packet(&mut s).await.unwrap();
+        assert_eq!(raw.id, LoginSuccess::ID);
+        let mut r = titan_protocol::Reader::new(&raw.body);
+        assert_eq!(r.read_uuid().unwrap().to_string(), "b50ad385-829d-3141-a216-7e7d7539ba7f");
+        assert_eq!(r.read_string(16).unwrap(), "Notch");
+        assert_eq!(r.read_varint().unwrap(), 0);
+        r.read_uuid().unwrap();
+        r.finish().unwrap();
+
+        send(&mut s, &LoginAcknowledged).await;
+        let raw = read_packet(&mut s).await.unwrap();
+        assert_eq!(raw.id, ConfigDisconnect::ID);
+        assert_eq!(raw.body[0], 8, "plain text is a String tag");
+    }
+
+    #[tokio::test]
+    async fn wrong_protocol_version_is_told_why() {
+        use titan_protocol::packets::login::LoginDisconnect;
+
+        let (addr, _shutdown) = start().await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, PROTOCOL_VERSION - 1, Intent::Login).await;
+        let raw = read_packet(&mut s).await.unwrap();
+        assert_eq!(raw.id, LoginDisconnect::ID);
+        let json = titan_protocol::Reader::new(&raw.body).read_string(262144).unwrap();
+        assert!(json.contains(titan_protocol::GAME_VERSION), "{json}");
+    }
+
+    #[tokio::test]
+    async fn invalid_name_is_rejected() {
+        use titan_protocol::packets::login::{LoginDisconnect, LoginStart};
+
+        let (addr, _shutdown) = start().await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, PROTOCOL_VERSION, Intent::Login).await;
+        send(&mut s, &LoginStart { name: "bad name".into(), uuid: uuid::Uuid::nil() }).await;
+        assert_eq!(read_packet(&mut s).await.unwrap().id, LoginDisconnect::ID);
+    }
 }

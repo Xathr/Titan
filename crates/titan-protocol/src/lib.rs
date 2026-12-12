@@ -10,6 +10,7 @@ pub mod packet;
 pub mod packets;
 pub mod reader;
 pub mod state;
+pub mod text;
 pub mod varint;
 pub mod writer;
 

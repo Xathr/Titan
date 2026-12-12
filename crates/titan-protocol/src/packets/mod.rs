@@ -2,5 +2,7 @@
 //!
 //! Packet IDs follow protocol version [`crate::PROTOCOL_VERSION`].
 
+pub mod configuration;
 pub mod handshake;
+pub mod login;
 pub mod status;

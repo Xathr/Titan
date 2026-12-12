@@ -4,14 +4,20 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncWrite, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, trace};
+use titan_protocol::packets::configuration::ConfigDisconnect;
 use titan_protocol::packets::handshake::{Handshake, Intent};
+use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess};
 use titan_protocol::packets::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
-use titan_protocol::{ProtocolError, RawPacket, Packet, read_packet, write_typed};
+use titan_protocol::{
+    GAME_VERSION, PROTOCOL_VERSION, Packet, ProtocolError, RawPacket, read_packet, write_typed,
+};
+use uuid::Uuid;
 
+use crate::login::{is_valid_name, offline_uuid};
 use crate::state::Shared;
 use crate::status::status_json;
 
@@ -67,8 +73,7 @@ where
 
     match handshake.intent {
         Intent::Status => serve_status(r, w, shared).await,
-        // Login is implemented in a later release; close politely for now.
-        Intent::Login | Intent::Transfer => Ok(()),
+        Intent::Login | Intent::Transfer => serve_login(r, w, &handshake).await,
     }
 }
 
@@ -95,4 +100,68 @@ where
             other => return Err(ConnectionError::UnexpectedPacket(other)),
         }
     }
+}
+
+/// Shown to players who log in successfully until the play state exists.
+const NOT_JOINABLE: &str = "Titan is still under construction: logging in works, \
+but joining the world is not implemented yet.";
+
+async fn serve_login<R, W>(
+    r: &mut R,
+    w: &mut W,
+    handshake: &Handshake,
+) -> Result<(), ConnectionError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    if handshake.protocol_version != PROTOCOL_VERSION {
+        let message = format!("This server runs Minecraft {GAME_VERSION}. Please use that version.");
+        write_typed(w, &LoginDisconnect::plain(&message)).await?;
+        return finish(r, w).await;
+    }
+
+    let packet = recv(r).await?;
+    if packet.id != LoginStart::ID {
+        return Err(ConnectionError::UnexpectedPacket(packet.id));
+    }
+    let start: LoginStart = packet.decode()?;
+    if !is_valid_name(&start.name) {
+        write_typed(w, &LoginDisconnect::plain("Invalid player name.")).await?;
+        return finish(r, w).await;
+    }
+
+    // Offline mode: trust the claimed name and derive the UUID from it.
+    let uuid = offline_uuid(&start.name);
+    debug!(name = %start.name, %uuid, "player logging in");
+    write_typed(w, &LoginSuccess { uuid, name: start.name, session_id: Uuid::new_v4() }).await?;
+
+    let ack = recv(r).await?;
+    if ack.id != LoginAcknowledged::ID {
+        return Err(ConnectionError::UnexpectedPacket(ack.id));
+    }
+    ack.decode::<LoginAcknowledged>()?;
+
+    // Now in the configuration state. Play is not implemented yet.
+    write_typed(w, &ConfigDisconnect { reason: NOT_JOINABLE.to_owned() }).await?;
+    finish(r, w).await
+}
+
+/// Closes the connection without losing the final packet.
+///
+/// Dropping a socket that still has unread data makes the OS send a TCP reset,
+/// which can discard our last packet before the client reads it. So close our
+/// side first, then briefly drain whatever the client still sends.
+async fn finish<R, W>(r: &mut R, w: &mut W) -> Result<(), ConnectionError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    w.shutdown().await.map_err(ProtocolError::from)?;
+    let mut scratch = [0u8; 512];
+    let drain = async {
+        while matches!(r.read(&mut scratch).await, Ok(n) if n > 0) {}
+    };
+    let _ = timeout(Duration::from_secs(1), drain).await;
+    Ok(())
 }
