@@ -29,6 +29,8 @@ const MAX_COORDINATE: f64 = 3.0e7;
 const MIN_SWING_GAP: std::time::Duration = std::time::Duration::from_millis(45);
 /// Chunks are written in groups of this many, one system call per group.
 const WRITE_GROUP: usize = 8;
+/// Chunks per batch while a view is still being sent.
+const CHUNKS_PER_BATCH: usize = 16;
 /// Chat flood protection: a leaky bucket.
 ///
 /// Each message adds one to the bucket, which drains steadily. A player can
@@ -258,7 +260,6 @@ where
         }
     }
     w.write_all(&out).await.map_err(ProtocolError::from)?;
-    send_batch(w, &shared.world, &square(center, radius)).await?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
 
@@ -274,11 +275,20 @@ where
     let mut pending: Option<(i64, Instant)> = None;
     let mut chat_limit = ChatLimiter::new();
     let mut scratch: Vec<u8> = Vec::new();
+    // Chunks still to send, nearest first. They go out a few at a time between
+    // everything else the connection has to do, so that generating a big view
+    // never holds up chat, movement or the join message.
+    let mut to_send: std::collections::VecDeque<(i32, i32)> = square(center, radius).into();
     let mut hotbar = Hotbar::default();
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
 
     loop {
         tokio::select! {
+            () = std::future::ready(()), if !to_send.is_empty() => {
+                let take = to_send.len().min(CHUNKS_PER_BATCH);
+                let group: Vec<(i32, i32)> = to_send.drain(..take).collect();
+                send_batch(w, &shared.world, &group).await?;
+            }
             message = broadcasts.recv() => {
                 // Gather everything already queued and send it in one write:
                 // a busy tick produces dozens of small updates per player.
@@ -342,9 +352,9 @@ where
                                 let mut out = Vec::new();
                                 encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
                                 w.write_all(&out).await.map_err(ProtocolError::from)?;
-                                if !fresh.is_empty() {
-                                    send_batch(w, &shared.world, &fresh).await?;
-                                }
+                                // What the player moved away from is no longer needed.
+                                to_send.retain(|&c| in_square(center, radius, c));
+                                to_send.extend(fresh);
                             }
                         }
                     }

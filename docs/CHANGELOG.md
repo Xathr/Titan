@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.28.2
+- Joining a vanilla world no longer stalls. The view used to be generated and sent in one go before anything else was handled, so the join message and console line arrived about 10 seconds late. Chunks now stream in groups of 16 (nearest first) while the connection keeps answering, and the join is announced immediately.
+
 ## v0.28.1
 - Fixed vanilla worlds coming out as a solid block of stone up to the sky: the generator's "air" was being turned into stone because air is not in the table of placeable blocks. Air is now mapped directly, and the server refuses to start if the generator ever makes a block it does not know, instead of quietly using stone.
 
