@@ -336,8 +336,12 @@ mod tests {
                 }
                 ChunkBatchFinished::ID => {
                     let mut r = titan_protocol::Reader::new(&raw.body);
-                    assert_eq!(r.read_varint().unwrap() as usize, chunks);
-                    break;
+                    // Chunks stream in groups, so a join may span several batches.
+                    r.read_varint().unwrap();
+                    started = false;
+                    if seen >= chunks {
+                        break;
+                    }
                 }
                 _ => burst.push(raw),
             }
@@ -539,10 +543,14 @@ mod tests {
         use titan_protocol::packets::play::{PlayerInfoRemove, PlayerInfoUpdate};
 
         let (addr, _shutdown) = start().await;
-        let mut alice = login_and_join(addr, "Alice").await;
-        // Alice is announced to herself: her list entry, then the join message.
-        next_with_id(&mut alice, PlayerInfoUpdate::ID).await;
-        wait_for_chat(&mut alice, "Alice joined the game").await;
+        // Alice is announced to herself, either inside the chunk stream or just after it.
+        let (mut alice, first) = login_and_join_with_burst(addr, "Alice").await;
+        if !first.iter().any(|p| p.id == PlayerInfoUpdate::ID) {
+            next_with_id(&mut alice, PlayerInfoUpdate::ID).await;
+        }
+        if !first.iter().any(|p| String::from_utf8_lossy(&p.body).contains("Alice joined the game")) {
+            wait_for_chat(&mut alice, "Alice joined the game").await;
+        }
 
         // Bob joins: Alice gets his list entry and the message...
         let (mut bob, burst) = login_and_join_with_burst(addr, "Bob").await;
@@ -552,7 +560,9 @@ mod tests {
         // ...and Bob's join burst already lists Alice.
         let listed = burst.iter().find(|p| p.id == PlayerInfoUpdate::ID).expect("tab list in burst");
         assert!(String::from_utf8_lossy(&listed.body).contains("Alice"));
-        wait_for_chat(&mut bob, "Bob joined the game").await;
+        if !burst.iter().any(|p| String::from_utf8_lossy(&p.body).contains("Bob joined the game")) {
+            wait_for_chat(&mut bob, "Bob joined the game").await;
+        }
 
         // Chat reaches everyone, including the sender.
         let (id, body) = chat_packet("hello world");
