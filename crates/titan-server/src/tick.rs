@@ -35,6 +35,7 @@ pub async fn run(shared: Arc<Shared>) {
             shared.players.broadcast(shared.time_frame());
         }
         let took = started.elapsed();
+        shared.stats.record(started, took);
         if took > shared.timing.tick_interval {
             warn!(?took, "tick took longer than its budget");
         }

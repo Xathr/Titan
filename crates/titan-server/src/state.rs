@@ -68,6 +68,7 @@ pub struct Shared {
     pub players: Players,
     world_ticks: AtomicI64,
     next_entity_id: AtomicI32,
+    pub stats: crate::stats::Stats,
     /// Present when `online_mode` is on.
     #[cfg(feature = "online")]
     pub auth: Option<crate::online::Authenticator>,
@@ -119,6 +120,7 @@ impl Shared {
             overworld_clock,
             world_ticks: AtomicI64::new(0),
             scheduled: std::sync::Mutex::default(),
+            stats: crate::stats::Stats::new(),
             next_entity_id: AtomicI32::new(1),
         })
     }

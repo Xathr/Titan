@@ -19,6 +19,7 @@ mod section;
 mod server;
 mod state;
 mod storage;
+mod stats;
 mod status;
 mod terrain;
 mod tick;
