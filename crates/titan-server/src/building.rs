@@ -8,7 +8,7 @@ use titan_protocol::packets::play::{
 };
 
 use crate::connect;
-use crate::placement::{self, Click};
+use crate::placement::{self, Click, Need};
 use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
 use crate::world::World;
@@ -96,6 +96,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 resync(shared, slot, pos);
             } else {
                 connect::refresh(shared, pos);
+                settle(shared, pos);
             }
         }
         BlockAction::AbortDestroy | BlockAction::StopDestroy => resync(shared, slot, action.pos),
@@ -122,6 +123,61 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         }
     }
     acknowledge(shared, slot, click.sequence);
+}
+
+/// Whether a block stops players walking through it. Blocks with no shape
+/// data count as solid only if they are fully opaque.
+fn solid(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
+    match blocks.def_of(state) {
+        Some(def) => {
+            let n = def.name.as_str();
+            !(def.has("face") || n.ends_with("torch") || n.ends_with("ladder"))
+        }
+        None => blocks.dampening(state) >= 15,
+    }
+}
+
+/// Whether the block `state` at `pos` still has what it needs. Two-part blocks
+/// are checked for their other half only when `parts` is set, since the second
+/// half is placed after the first.
+fn supported(shared: &Shared, pos: (i32, i32, i32), state: u16, parts: bool) -> bool {
+    let blocks = shared.world.blocks();
+    placement::needs(blocks, state).into_iter().all(|need| {
+        let (offset, part) = match need {
+            Need::Solid(o) => (o, false),
+            Need::Part(o) => (o, true),
+        };
+        if part && !parts {
+            return true;
+        }
+        match shared.world.block_at(pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2) {
+            Some(other) if part => blocks.def_of(other).zip(blocks.def_of(state)).is_some_and(|(a, b)| a.name == b.name),
+            Some(other) => !blocks.is_air(other),
+            None => false,
+        }
+    })
+}
+
+/// After `pos` changed, removes the blocks around it that have lost whatever
+/// held them up, and then the ones that depended on those.
+fn settle(shared: &Shared, pos: (i32, i32, i32)) {
+    let mut work = vec![pos];
+    // Far more than any real structure needs; stops runaway chains.
+    let mut budget = 4096;
+    while let Some((x, y, z)) = work.pop() {
+        for (dx, dy, dz) in [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
+            let at = (x + dx, y + dy, z + dz);
+            let Some(state) = shared.world.block_at(at.0, at.1, at.2) else { continue };
+            if budget == 0 || shared.world.blocks().is_air(state) || supported(shared, at, state, true) {
+                continue;
+            }
+            budget -= 1;
+            if shared.edit_block(at, AIR).is_ok() {
+                connect::refresh(shared, at);
+                work.push(at);
+            }
+        }
+    }
 }
 
 /// Right-clicking a door, trapdoor, fence gate or lever flips it. Returns
@@ -187,7 +243,10 @@ fn try_place(
     let existing = shared.world.block_at(x, y, z)?;
     let free = blocks.is_air(existing) || placement.pos == click.pos;
     let ok = free && within_reach(slot.position(), placement.pos);
-    if !ok {
+    if !ok
+        || !supported(shared, placement.pos, placement.state, false)
+        || (solid(blocks, placement.state) && shared.players.occupies(placement.pos))
+    {
         return None;
     }
     if let Some(((ex, ey, ez), extra)) = placement.extra {

@@ -6,6 +6,7 @@ mod connect;
 mod config_data;
 mod connection;
 mod light;
+mod logging;
 mod login;
 mod net;
 mod play;
@@ -31,8 +32,12 @@ use crate::server::Server;
 const CONFIG_PATH: &str = "titan.toml";
 
 fn main() -> ExitCode {
+    let console = logging::Console::new();
+    banner(console.colour());
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
+        .with_ansi(console.colour())
+        .event_format(console)
         .init();
 
     let config = match Config::load_or_create(&PathBuf::from(CONFIG_PATH)) {
@@ -56,6 +61,16 @@ fn main() -> ExitCode {
         }
     };
     runtime.block_on(run(config))
+}
+
+/// The logo printed once at start-up.
+fn banner(colour: bool) {
+    let (on, off) = if colour { ("\x1b[36;1m", "\x1b[0m") } else { ("", "") };
+    println!("{on}  _____ _ _              {off}");
+    println!("{on} |_   _(_) |_ __ _ _ _    {off}  Minecraft {} server", titan_protocol::GAME_VERSION);
+    println!("{on}   | | | |  _/ _` | ' \\   {off}  version {}", env!("CARGO_PKG_VERSION"));
+    println!("{on}   |_| |_|\\__\\__,_|_||_|  {off}");
+    println!();
 }
 
 async fn run(config: Config) -> ExitCode {

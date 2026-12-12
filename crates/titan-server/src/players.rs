@@ -286,6 +286,19 @@ impl Players {
         let _ = self.tx.send(Message { frame, except: None, only: Some(entity_id) });
     }
 
+    /// Whether any player's body overlaps the block cell at `cell`.
+    pub fn occupies(&self, cell: (i32, i32, i32)) -> bool {
+        const HALF_WIDTH: f64 = 0.3;
+        self.members().values().filter(|m| m.announced).any(|m| {
+            let height = if m.look.sneaking { 1.5 } else { 1.8 };
+            let (x, y, z) = (m.motion.x, m.motion.y, m.motion.z);
+            let overlap = |lo: f64, hi: f64, cell: i32| lo < f64::from(cell) + 1.0 && hi > f64::from(cell);
+            overlap(x - HALF_WIDTH, x + HALF_WIDTH, cell.0)
+                && overlap(y, y + height, cell.1)
+                && overlap(z - HALF_WIDTH, z + HALF_WIDTH, cell.2)
+        })
+    }
+
     /// Tells every viewer about players who moved since the last tick.
     pub fn sync_entities(&self) {
         for member in self.members().values_mut().filter(|m| m.announced) {
@@ -468,7 +481,7 @@ impl Drop for PlayerSlot<'_> {
         let mut members = self.players.members();
         let announced = members.remove(&self.uuid).is_some_and(|m| m.announced);
         if announced {
-            info!(name = %self.name, "left the game");
+            info!("- {} left the game", self.name);
             self.players.broadcast(frame(&RemoveEntities { entity_ids: vec![self.entity_id] }));
             self.players.broadcast(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
             self.players.broadcast(frame(&SystemChat::colored(
@@ -710,6 +723,19 @@ mod tests {
         a.swing();
         let msg = rx.try_recv().unwrap();
         assert_eq!((msg.frame[1], msg.except), (SwingAnimation::ID as u8, Some(11)));
+    }
+
+    #[test]
+    fn a_player_blocks_the_cells_their_body_is_in() {
+        let players = Players::new(4);
+        let a = players.reserve(id(1), "A", 1).unwrap();
+        a.announce();
+        let (x, y, z) = a.position();
+        let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        assert!(players.occupies((bx, by, bz)), "their feet");
+        assert!(players.occupies((bx, by + 1, bz)), "their head");
+        assert!(!players.occupies((bx, by + 2, bz)), "above them");
+        assert!(!players.occupies((bx, by - 1, bz)), "below them");
     }
 
     #[test]

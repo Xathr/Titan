@@ -249,7 +249,7 @@ where
     }
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     send_batch(w, &shared.world, &square(center, radius)).await?;
-    info!(%name, "joined the game");
+    info!("+ {name} joined the game");
 
     // Keep-alive bookkeeping. `next_packet` is cancel-safe, so it can share a
     // `select!` with the timer.
@@ -448,7 +448,7 @@ async fn kick<W: AsyncWrite + Unpin>(
     name: &str,
     reason: &str,
 ) -> Result<(), ConnectionError> {
-    info!(%name, %reason, "kicked");
+    info!("! {name} was kicked: {reason}");
     write_typed(w, &PlayDisconnect { reason: reason.to_owned() }).await?;
     Ok(())
 }
