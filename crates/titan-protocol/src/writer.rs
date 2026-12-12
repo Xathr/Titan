@@ -9,7 +9,11 @@ pub trait WriteExt {
     fn write_u16(&mut self, v: u16);
     fn write_i32(&mut self, v: i32);
     fn write_i64(&mut self, v: i64);
+    fn write_f32(&mut self, v: f32);
+    fn write_f64(&mut self, v: f64);
     fn write_varint(&mut self, v: i32);
+    /// Writes a `BitSet`: a VarInt count of longs followed by the longs.
+    fn write_bitset(&mut self, longs: &[u64]);
     fn write_uuid(&mut self, v: Uuid);
     fn write_string(&mut self, v: &str);
     fn write_bytes(&mut self, v: &[u8]);
@@ -36,8 +40,23 @@ impl WriteExt for Vec<u8> {
         self.extend_from_slice(&v.to_be_bytes());
     }
 
+    fn write_f32(&mut self, v: f32) {
+        self.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn write_f64(&mut self, v: f64) {
+        self.extend_from_slice(&v.to_be_bytes());
+    }
+
     fn write_varint(&mut self, v: i32) {
         varint::write(self, v);
+    }
+
+    fn write_bitset(&mut self, longs: &[u64]) {
+        varint::write(self, longs.len() as i32);
+        for l in longs {
+            self.extend_from_slice(&l.to_be_bytes());
+        }
     }
 
     fn write_uuid(&mut self, v: Uuid) {
@@ -69,6 +88,8 @@ mod tests {
         buf.write_u16(25565);
         buf.write_i32(-5);
         buf.write_i64(i64::MIN + 3);
+        buf.write_f32(1.5);
+        buf.write_f64(-2.25);
         buf.write_varint(300);
         buf.write_uuid(id);
         buf.write_string("héllo ☃");
@@ -79,6 +100,8 @@ mod tests {
         assert_eq!(r.read_u16().unwrap(), 25565);
         assert_eq!(r.read_i32().unwrap(), -5);
         assert_eq!(r.read_i64().unwrap(), i64::MIN + 3);
+        assert_eq!(r.read_f32().unwrap(), 1.5);
+        assert_eq!(r.read_f64().unwrap(), -2.25);
         assert_eq!(r.read_varint().unwrap(), 300);
         assert_eq!(r.read_uuid().unwrap(), id);
         assert_eq!(r.read_string(32).unwrap(), "héllo ☃");

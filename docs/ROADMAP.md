@@ -10,8 +10,8 @@ Each milestone is one tagged release.
 | v0.4.0 | Offline login and configuration state | done |
 | v0.5.0 | Install guides, Docker, systemd | done |
 | v0.6.0 | Registry and tag data, known packs, configuration completion | done |
-| v0.7.0 | Play state: join, flat world, keep-alive | next |
-| v0.8.0 | Tick loop, chat, players seeing each other | planned |
+| v0.7.0 | Play state: join, flat world, chunk streaming, keep-alive | done |
+| v0.8.0 | Tick loop, chat, players seeing each other | next |
 | v0.9.0 | Block break/place and world saving | planned |
 | later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
 
@@ -24,6 +24,15 @@ the data from the vanilla server jar (see [DATAGEN.md](DATAGEN.md)) and
 negotiates the `minecraft:core` pack through Known Packs, so only entry names
 (not their data) cross the wire. Upgrading to a new Minecraft version is a data
 refresh rather than a code change.
+
+## Known gaps in the play state
+
+* Network compression is not enabled. Chunks are small (about 7 KB) but a full
+  view-distance-8 join sends about 2 MB per player; compression would cut that
+  by more than 90% for a flat world.
+* The world clock, weather and command tree are not sent yet.
+* Movement is not validated beyond rejecting non-finite or out-of-range
+  coordinates.
 
 ## Resource goals
 

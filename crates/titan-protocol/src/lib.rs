@@ -6,6 +6,7 @@
 
 pub mod error;
 pub mod frame;
+pub mod frame_reader;
 pub mod packet;
 pub mod packets;
 pub mod reader;
@@ -23,6 +24,7 @@ pub use error::{ProtocolError, Result};
 pub use frame::{
     RawPacket, encode_frame, encode_typed, read_packet, write_packet, write_typed,
 };
+pub use frame_reader::FrameReader;
 pub use packet::{Decode, Encode, Packet};
 pub use reader::Reader;
 pub use state::State;

@@ -59,6 +59,14 @@ impl<'a> Reader<'a> {
         Ok(i64::from_be_bytes(self.read_array()?))
     }
 
+    pub fn read_f32(&mut self) -> Result<f32> {
+        Ok(f32::from_be_bytes(self.read_array()?))
+    }
+
+    pub fn read_f64(&mut self) -> Result<f64> {
+        Ok(f64::from_be_bytes(self.read_array()?))
+    }
+
     pub fn read_varint(&mut self) -> Result<i32> {
         varint::read(&mut self.buf)
     }

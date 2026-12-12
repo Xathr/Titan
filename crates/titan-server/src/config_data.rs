@@ -18,6 +18,15 @@ pub enum DataError {
     Protocol(#[from] titan_protocol::ProtocolError),
 }
 
+/// Looks up the numeric ID of `entry` in a synchronized registry.
+pub fn registry_entry_id(registry: &str, entry: &str) -> Option<i32> {
+    let (_, lines) = sections("registry_data.txt", REGISTRY_DATA)
+        .ok()?
+        .into_iter()
+        .find(|(name, _)| *name == registry)?;
+    lines.iter().position(|(_, line)| *line == entry).map(|i| i as i32)
+}
+
 /// Pre-encoded configuration packets.
 pub struct ConfigData {
     /// All Registry Data packets followed by Update Tags, back to back.
@@ -110,6 +119,14 @@ mod tests {
         let data = ConfigData::load().unwrap();
         assert_eq!(data.registry_count, 32);
         assert!(data.frames.len() > 50_000, "tags should make this large");
+    }
+
+    #[test]
+    fn finds_entry_ids() {
+        assert!(registry_entry_id("dimension_type", "overworld").is_some());
+        assert!(registry_entry_id("worldgen/biome", "plains").is_some());
+        assert_eq!(registry_entry_id("worldgen/biome", "no_such_biome"), None);
+        assert_eq!(registry_entry_id("no_such_registry", "x"), None);
     }
 
     #[test]

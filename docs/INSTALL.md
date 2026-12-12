@@ -1,7 +1,7 @@
 # Installing Titan
 
 Titan is built from source with Rust. The result is a single self-contained
-binary named `titan` (about 1.5 MB), with no runtime dependencies.
+binary named `titan` (about 1.6 MB), with no runtime dependencies.
 
 **Requirements:** Rust 1.85 or newer, and a Minecraft: Java Edition **26.3**
 client (protocol 777).
@@ -74,9 +74,9 @@ In Minecraft 26.3, choose **Multiplayer → Add Server** and enter:
 * the machine's LAN IP for other computers on your network,
 * your public IP or domain for the internet (see below).
 
-The server should appear with your MOTD and `0/20` players. Logging in works
-but you will be disconnected with a "still under construction" message once
-configuration finishes: the world is not implemented yet.
+The server should appear with your MOTD and `0/20` players. Join it and you
+will spawn in a creative flat world. You can walk and fly around; building,
+chat and other players are not implemented yet.
 
 ## Letting other people connect
 

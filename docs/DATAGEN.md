@@ -34,7 +34,10 @@ You need the Java version the server jar requires (Java 25 for Minecraft
    cargo run -p titan-datagen -- generated crates/titan-server/data
    ```
 
-4. Update `PROTOCOL_VERSION` and `GAME_VERSION` in
+4. Refresh the block state IDs used by the flat world in
+   `crates/titan-server/src/world.rs` from `generated/reports/blocks.json`
+   (the default state of `air`, `bedrock`, `dirt` and `grass_block`).
+5. Update `PROTOCOL_VERSION` and `GAME_VERSION` in
    `crates/titan-protocol/src/lib.rs`, check packet IDs against
    `generated/reports/packets.json`, and run `cargo test --workspace`.
 
