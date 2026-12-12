@@ -7,7 +7,10 @@ the vanilla server's own decoding code instead.
 `tools/verify/VerifyChunk.java` feeds a chunk packet captured from a running
 Titan server into Mojang's `ClientboundLevelChunkWithLightPacket` codec and
 fails if any byte is left over (the same check that produces the client error
-"was larger than I expected, found N bytes extra").
+"was larger than I expected, found N bytes extra"). It then reads every
+section with the vanilla `LevelChunkSection` reader and checks the block layers
+(bedrock, dirt, dirt, grass, air), which is the code path that rejects
+malformed palettes.
 
 ## Steps
 
@@ -36,4 +39,5 @@ runtime new enough for it, and a running Titan server.
    java -cp ".:$CP" VerifyChunk chunk.bin
    ```
 
-   It should end with `unread bytes after decode: 0` and `OK`.
+   It should list the block layers, report that all 24 sections decoded with no
+   bytes left over, and end with `OK`.
