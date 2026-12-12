@@ -4,6 +4,7 @@
 //! framing) but nothing about how a server behaves. It performs no logging and
 //! owns no sockets, which keeps it easy to test and reuse.
 
+pub mod compress;
 pub mod error;
 pub mod frame;
 pub mod frame_reader;
@@ -24,6 +25,7 @@ pub use error::{ProtocolError, Result};
 pub use frame::{
     RawPacket, encode_frame, encode_typed, read_packet, write_packet, write_typed,
 };
+pub use compress::FrameWriter;
 pub use frame_reader::FrameReader;
 pub use packet::{Decode, Encode, Packet};
 pub use reader::Reader;

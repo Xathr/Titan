@@ -20,7 +20,8 @@ Each milestone is one tagged release.
 | v0.13.1 | Doors, beds and tall plants place fully; doors, trapdoors, gates and levers can be used | done |
 | v0.14.0 | Fences, glass panes, iron bars and walls join their neighbours | done |
 | v0.15.0 | Stairs that curve into corners; buttons that pop back out | done |
-| v0.16.0 | Compression, then online-mode login and encryption | next |
+| v0.16.0 | Packet compression (off by default; `compression_threshold`) | done |
+| v0.17.0 | Online-mode login and encryption | next |
 | later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
 
 ## How registry data works

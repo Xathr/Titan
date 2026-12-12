@@ -13,10 +13,10 @@ use titan_protocol::packets::configuration::{
     KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
 };
 use titan_protocol::packets::handshake::{Handshake, Intent};
-use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess};
+use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess, SetCompression};
 use titan_protocol::packets::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
 use titan_protocol::{
-    FrameReader, GAME_VERSION, PROTOCOL_VERSION, Packet, ProtocolError, RawPacket, encode_typed,
+    FrameReader, FrameWriter, GAME_VERSION, PROTOCOL_VERSION, Packet, ProtocolError, RawPacket, encode_typed,
     write_typed,
 };
 use uuid::Uuid;
@@ -43,7 +43,8 @@ pub enum ConnectionError {
 pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
     // Packets are small and latency-sensitive; do not wait for Nagle.
     let _ = stream.set_nodelay(true);
-    let (read, mut write) = stream.into_split();
+    let (read, write) = stream.into_split();
+    let mut write = FrameWriter::new(write);
     let mut read = FrameReader::new(read);
 
     match serve(&mut read, &mut write, &shared).await {
@@ -62,7 +63,7 @@ async fn recv<R: AsyncRead + Unpin>(r: &mut FrameReader<R>) -> Result<RawPacket,
     }
 }
 
-async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut W, shared: &Shared) -> Result<(), ConnectionError>
+async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Shared) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -107,7 +108,7 @@ where
 
 async fn serve_login<R, W>(
     r: &mut FrameReader<R>,
-    w: &mut W,
+    w: &mut FrameWriter<W>,
     handshake: &Handshake,
     shared: &Shared,
 ) -> Result<(), ConnectionError>
@@ -145,6 +146,13 @@ where
         }
     };
     debug!(name = %start.name, %uuid, "player logging in");
+    let threshold = shared.config.compression_threshold;
+    if threshold >= 0 {
+        write_typed(w, &SetCompression { threshold }).await?;
+        w.flush().await.map_err(ProtocolError::from)?;
+        w.enable(threshold);
+        r.enable_compression(threshold);
+    }
     write_typed(w, &LoginSuccess { uuid, name: start.name.clone(), session_id: Uuid::new_v4() })
         .await?;
 

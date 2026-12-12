@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.16.0
+- Packet compression, as vanilla does it: set `compression_threshold` in `titan.toml` (for example 256) and packets at least that long are compressed with zlib in both directions. The default is -1 (off), which uses the least CPU and is right for a home network or the same machine; turn it on to save bandwidth for players over the internet.
+- With compression on, chunks and registry data are compressed per player instead of being sent straight from shared memory, so expect more CPU and memory per player.
+- Incoming compressed packets are size-checked, so a packet that lies about its size or expands past 8 MiB is refused.
+
 ## v0.15.0
 - Stairs bend into inner and outer corners next to stairs of the same half, as they do in vanilla, and update when a neighbour is placed or broken.
 - Buttons press in when clicked and pop back out after 1 second (stone) or 1.5 seconds (wood). The server now has a small queue of block changes that run on a later tick.
