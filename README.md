@@ -16,11 +16,13 @@ on CPU, RAM and disk.
 | Chat, join/leave messages, tab list, `/help` and `/list` | working |
 | World clock and a 20 TPS tick loop that sleeps when nobody is online | working |
 | Seeing other players in the world, with smooth movement and head turning | working |
-| Blocks, saving | not yet (see the [roadmap](docs/ROADMAP.md)) |
+| Breaking and placing blocks (creative mode), seen by everyone | working |
+| Saving the world, poses and animations | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 You join a flat world with bedrock, dirt and grass, in creative mode. You can
-walk, fly and chat, and you see other players in the world. You cannot change
-anything yet.
+walk, fly and chat, and you see other players in the world. You can build and
+break blocks, but **changes are lost when the server stops** until saving
+arrives in the next release.
 
 ## Quick start
 

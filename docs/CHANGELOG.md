@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.10.0
+- Breaking and placing blocks in creative mode, visible to every player, with block-change acknowledgements so the client's predictions stay correct.
+- Reach, build height and horizontal limits are enforced; refused actions are corrected on the client.
+- The world is now editable: untouched chunks still cost nothing (one shared template), edited chunks get their own storage with palettes, heightmaps and sky light computed from their contents, cached until the next edit.
+- The server follows what each player holds in the hotbar (creative inventory) to know which block to place.
+- `titan-datagen` also emits `world_blocks.txt` (block state count, air states, item-to-block mapping).
+- Verified against Mojang's section reader, including a section with 320 distinct blocks.
+
 ## v0.9.0
 - Players are visible to each other: spawned on join, removed on leave, with movement, turning and head rotation synchronised every tick.
 - Movement is sent as small changes from the last position other players were told about (as vanilla does), falling back to an absolute position for long jumps. A 5,000-step test confirms the positions never drift.
