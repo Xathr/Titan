@@ -20,6 +20,8 @@ pub enum Kind {
     Flat,
     /// Hills, seas, caves and trees.
     Terrain,
+    /// Minecraft's own generator (see `titan-worldgen`).
+    Vanilla,
 }
 
 impl Kind {
@@ -27,6 +29,7 @@ impl Kind {
         match self {
             Self::Flat => "flat",
             Self::Terrain => "terrain",
+            Self::Vanilla => "vanilla",
         }
     }
 
@@ -34,6 +37,7 @@ impl Kind {
         match text {
             "flat" => Some(Self::Flat),
             "terrain" => Some(Self::Terrain),
+            "vanilla" => Some(Self::Vanilla),
             _ => None,
         }
     }
@@ -121,10 +125,55 @@ struct Palette {
 pub struct Generator {
     kind: Kind,
     seed: u64,
+    vanilla: Option<Box<Vanilla>>,
     p: Palette,
     biomes: BiomeIds,
     /// What flat worlds are made of: one biome everywhere.
     flat_biome: i32,
+}
+
+/// The game's own generator, with what is needed to turn its blocks and
+/// biomes into this server's block states and biome IDs.
+struct Vanilla {
+    overworld: titan_worldgen::overworld::Overworld,
+    /// The state of each block in the generator's palette.
+    states: Vec<u16>,
+    /// The registry ID of each biome the generator names.
+    biome_ids: Vec<i32>,
+}
+
+impl Vanilla {
+    fn new(seed: u64, blocks: &WorldBlocks) -> Self {
+        let data = titan_worldgen::density::Data::load();
+        let overworld = titan_worldgen::overworld::Overworld::new(&data, seed as i64);
+        let palette = overworld.palette();
+        let states = (0..palette.len())
+            .map(|i| blocks.parse_state(palette.name(i as u16)).unwrap_or_else(|_| blocks.parse_state("stone").expect("stone exists")))
+            .collect();
+        let biome_ids = (0..overworld.biome_count())
+            .map(|i| crate::config_data::registry_entry_id("worldgen/biome", overworld.biome_name(i as u16)).unwrap_or(0))
+            .collect();
+        Self { overworld, states, biome_ids }
+    }
+
+    fn sections(&self, cx: i32, cz: i32) -> Vec<Section> {
+        let blocks = self.overworld.generate_chunk(cx, cz);
+        let volume = titan_worldgen::noise::Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        (0..SECTIONS)
+            .map(|s| {
+                let mut dense = [0u16; SECTION_VOLUME];
+                for ly in 0..16 {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            let block = blocks[volume.index(x, (s * 16) as i32 + ly, z)];
+                            dense[((ly as usize) << 8) | ((z as usize) << 4) | x as usize] = self.states[usize::from(block)];
+                        }
+                    }
+                }
+                Section::from_states(&dense)
+            })
+            .collect()
+    }
 }
 
 // --- noise ---------------------------------------------------------------
@@ -227,7 +276,8 @@ impl Generator {
             spruce_leaves: state("spruce_leaves[persistent=true]"),
             ores,
         };
-        Self { kind, seed, p, biomes: BiomeIds::load(), flat_biome }
+        let vanilla = (kind == Kind::Vanilla).then(|| Box::new(Vanilla::new(seed, blocks)));
+        Self { kind, seed, vanilla, p, biomes: BiomeIds::load(), flat_biome }
     }
 
     pub fn kind(&self) -> Kind {
@@ -286,12 +336,18 @@ impl Generator {
         }
     }
 
-    /// The biome of each 4x4 cell of a chunk, as registry IDs, row by row.
-    pub fn biomes(&self, cx: i32, cz: i32) -> [i32; 16] {
-        match self.kind {
+    /// The biome of each 4x4x4 cell of a chunk, as registry IDs: for each of
+    /// the 24 sections, 64 cells layer by layer, then row by row.
+    pub fn biomes(&self, cx: i32, cz: i32) -> Vec<[i32; 64]> {
+        let columns: [i32; 16] = match self.kind {
             Kind::Flat => [self.flat_biome; 16],
             Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 3) * 4, cz * 16 + (i as i32 >> 2) * 4))),
-        }
+            Kind::Vanilla => {
+                let vanilla = self.vanilla.as_ref().expect("vanilla generator");
+                return vanilla.overworld.chunk_biomes(cx, cz).iter().map(|section| std::array::from_fn(|i| vanilla.biome_ids[usize::from(section[i])])).collect();
+            }
+        };
+        vec![std::array::from_fn(|cell| columns[cell & 15]); SECTIONS]
     }
 
     /// The first layer above the highest block in a column, counted from the
@@ -300,6 +356,10 @@ impl Generator {
         match self.kind {
             Kind::Flat => 4,
             Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - MIN_Y + 1) as u16,
+            Kind::Vanilla => {
+                let ground = self.vanilla.as_ref().expect("vanilla generator").overworld.surface_estimate(x, z);
+                (ground.max(SEA_LEVEL) - MIN_Y + 1).clamp(1, HEIGHT) as u16
+            }
         }
     }
 
@@ -307,14 +367,18 @@ impl Generator {
     pub fn spawn_point(&self) -> (f64, f64, f64) {
         match self.kind {
             Kind::Flat => (0.5, f64::from(MIN_Y + 4), 0.5),
-            Kind::Terrain => {
+            Kind::Terrain | Kind::Vanilla => {
+                let ground_at = |x: i32, z: i32| match &self.vanilla {
+                    Some(vanilla) => vanilla.overworld.surface_estimate(x, z),
+                    None => self.surface(x, z),
+                };
                 let mut best = (0, 0);
                 'search: for ring in 0..40 {
                     let r = ring * 8;
                     for step in 0..=(ring * 2).max(1) {
                         let t = step * 8 - r;
                         for (x, z) in [(t, -r), (t, r), (-r, t), (r, t)] {
-                            let ground = self.surface(x, z);
+                            let ground = ground_at(x, z);
                             if ground > SEA_LEVEL + 1 && ground < ROCK_LINE - 10 {
                                 best = (x, z);
                                 break 'search;
@@ -322,7 +386,7 @@ impl Generator {
                         }
                     }
                 }
-                let top = self.surface(best.0, best.1) + 1;
+                let top = ground_at(best.0, best.1) + 1;
                 // A snow layer would cover the spot in cold places.
                 (f64::from(best.0) + 0.5, f64::from(top), f64::from(best.1) + 0.5)
             }
@@ -334,6 +398,7 @@ impl Generator {
         match self.kind {
             Kind::Flat => self.flat(),
             Kind::Terrain => self.terrain(cx, cz),
+            Kind::Vanilla => self.vanilla.as_ref().expect("vanilla generator").sections(cx, cz),
         }
     }
 
@@ -776,6 +841,22 @@ mod tests {
         let (surface, above) = top_blocks(snowy.expect("a snowy place exists"));
         assert_eq!(surface, g.p.grass_snowy, "snowy grass");
         assert_eq!(above, g.p.snow_layer, "with a layer of snow on it");
+    }
+
+    #[test]
+    fn the_games_generator_makes_whole_chunks_with_their_biomes() {
+        let blocks = WorldBlocks::load();
+        let g = Generator::new(Kind::Vanilla, 1234, &blocks, 0);
+        let sections = g.chunk(5, -7);
+        assert_eq!(sections.len(), SECTIONS);
+        let bedrock = blocks.parse_state("bedrock").unwrap();
+        let floor = (0..16 * 16).filter(|i| sections[0].get(*i) == bedrock).count();
+        assert!(floor >= 200, "mostly bedrock on the bottom layer ({floor})");
+        let biomes = g.biomes(5, -7);
+        assert_eq!(biomes.len(), SECTIONS);
+        assert!(biomes.iter().flatten().all(|id| *id > 0));
+        let (x, y, z) = g.spawn_point();
+        assert!(y > 0.0 && x.abs() < 1000.0 && z.abs() < 1000.0, "spawn {x} {y} {z}");
     }
 
     #[test]

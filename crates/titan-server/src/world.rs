@@ -672,6 +672,34 @@ impl World {
         }
     }
 
+    /// Makes ready the chunks in `keys` that would otherwise have to be
+    /// generated one after another, using every core. Does nothing for the
+    /// worlds that generate quickly.
+    pub fn generate_missing(&self, keys: &[(i32, i32)]) {
+        if self.generator.kind() != Kind::Vanilla {
+            return;
+        }
+        let missing: Vec<(i32, i32)> = {
+            let chunks = self.read();
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            keys.iter().copied().filter(|k| !chunks.contains_key(k) && cache.body(*k).is_none()).collect()
+        };
+        if missing.len() < 2 {
+            return;
+        }
+        let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).min(missing.len());
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    let Some(&(x, z)) = missing.get(i) else { break };
+                    self.chunk_body(x, z);
+                });
+            }
+        });
+    }
+
     fn generated_body(&self, chunks: &HashMap<(i32, i32), Chunk>, x: i32, z: i32) -> Arc<[u8]> {
         if let Some(flat) = &self.flat_body {
             return flat.clone();
@@ -781,7 +809,7 @@ fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP
 }
 
 /// Everything in a chunk packet after the chunk's X and Z.
-fn encode_body(sections: &[Section], biomes: &[i32; 16], blocks: &WorldBlocks, edges: &Edges) -> Vec<u8> {
+fn encode_body(sections: &[Section], biomes: &[[i32; 64]], blocks: &WorldBlocks, edges: &Edges) -> Vec<u8> {
     let heights = column_heights(sections, blocks);
     let mut out = Vec::with_capacity(8 * 1024);
 
@@ -796,8 +824,8 @@ fn encode_body(sections: &[Section], biomes: &[i32; 16], blocks: &WorldBlocks, e
 
     // Section data, a length-prefixed byte array.
     let mut data = Vec::with_capacity(4096);
-    for section in sections {
-        write_section(&mut data, section, biomes, blocks);
+    for (section, cells) in sections.iter().zip(biomes) {
+        write_section(&mut data, section, cells, blocks);
     }
     out.write_varint(data.len() as i32);
     out.write_bytes(&data);
@@ -807,7 +835,7 @@ fn encode_body(sections: &[Section], biomes: &[i32; 16], blocks: &WorldBlocks, e
     out
 }
 
-fn write_section(out: &mut Vec<u8>, section: &Section, biomes: &[i32; 16], blocks: &WorldBlocks) {
+fn write_section(out: &mut Vec<u8>, section: &Section, biomes: &[i32; 64], blocks: &WorldBlocks) {
     match section {
         Section::Uniform(state) => {
             out.write_u16(if blocks.is_air(*state) { 0 } else { SECTION_VOLUME as u16 });
@@ -827,7 +855,7 @@ fn write_section(out: &mut Vec<u8>, section: &Section, biomes: &[i32; 16], block
 
 /// The biome container of a section: 4x4x4 cells, with every layer of cells
 /// the same as the chunk's 4x4 grid.
-fn write_biomes(out: &mut Vec<u8>, biomes: &[i32; 16]) {
+fn write_biomes(out: &mut Vec<u8>, biomes: &[i32; 64]) {
     let mut palette: Vec<i32> = Vec::new();
     for id in biomes {
         if !palette.contains(id) {
@@ -837,7 +865,9 @@ fn write_biomes(out: &mut Vec<u8>, biomes: &[i32; 16]) {
     if palette.len() == 1 {
         return write_single_value(out, palette[0]);
     }
-    // At most eight biomes exist, so the palette is always small enough.
+    // A section holds at most 64 cells; with more than eight distinct biomes
+    // the container would need global IDs, which Titan does not write.
+    assert!(palette.len() <= 8, "too many biomes in one section");
     let bits = ceil_log2(palette.len() as u32).max(1);
     out.write_u8(bits as u8);
     out.write_varint(palette.len() as i32);
@@ -846,7 +876,7 @@ fn write_biomes(out: &mut Vec<u8>, biomes: &[i32; 16]) {
     }
     let index_of = |id: &i32| palette.iter().position(|p| p == id).unwrap_or(0) as u64;
     // Cells are numbered layer by layer, then row by row.
-    write_packed(out, (0..64usize).map(|cell| index_of(&biomes[cell & 15])), bits);
+    write_packed(out, biomes.iter().map(index_of), bits);
 }
 
 /// A paletted container holding one value: 0 bits, the value, no data.

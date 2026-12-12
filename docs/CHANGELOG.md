@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.28.0
+- Minecraft's own world generator is now in the server: `world_type = "vanilla"`, the default for new worlds. Land, seas, mountains, biomes, surface layers, ore veins, underground water and lava, bedrock and deepslate come out the way the game makes them from the same seed (checked block by block against the game, see VANILLA_TERRAIN.md). Chunks carry the game's biomes, which vary with height (cave biomes underground).
+- Chunks are generated side by side on all cores, away from the threads that talk to players. First join takes a few seconds (about 12 s for the full view of 289 chunks on 4 cores); the server stays at about 20 MB.
+- Not there yet: carved caves and canyons, and trees, flowers and other plants. `"terrain"` (Titan's own) and `"flat"` are still available, and existing worlds keep the type they were made with.
+
 ## v0.27.0
 - `titan-worldgen` now builds the surface of chunks the way the game does: grass, dirt, sand, gravel, snow and terracotta by biome, bedrock and deepslate, the copper and iron ore veins with their filler rock, badlands pillars, and icebergs on frozen seas. Every block of 84 chunks, over five seeds and far-apart places, was compared with the game and matched.
 - Biome choice now follows the game's own search tree, including its habit of preferring the previous answer when two biomes are equally near; that was behind the last differences.
