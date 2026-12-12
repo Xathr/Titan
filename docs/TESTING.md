@@ -22,12 +22,18 @@ Options: `--host`, `--port`, `--name`, `--radius` (blocks) and `--chat`.
 Join with a real client and you will see Walker in the tab list, walking
 around the spawn.
 
-To check how the server copes with a crowd, start several (give each its own
-`--name`; names must be unique):
+To check how the server copes with a crowd, build the bot once and start
+several copies of the executable (each needs its own unique `--name`):
+
+```bash
+cargo build --release -p titan-bot
+```
 
 ```powershell
-1..20 | ForEach-Object { Start-Process cargo -ArgumentList "run","--release","-p","titan-bot","--","--name","Bot$_" }
+1..20 | ForEach-Object { Start-Process .\target\release\titan-bot.exe -ArgumentList "--name","Bot$_" -WindowStyle Hidden }
 ```
+
+Stop them all with `Stop-Process -Name titan-bot`.
 
 Raise `max_players` in `titan.toml` first, or the extra bots are refused.
 
