@@ -156,6 +156,58 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
     Some(Placement { pos: target, state, extra: None })
 }
 
+/// What a block needs next to it to stay where it is.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Need {
+    /// A block (not air) at this offset to rest on or hang from.
+    Solid((i32, i32, i32)),
+    /// The other half of the same block at this offset.
+    Part((i32, i32, i32)),
+}
+
+fn step(name: &str) -> (i32, i32, i32) {
+    match name {
+        "north" => (0, 0, -1),
+        "south" => (0, 0, 1),
+        "west" => (-1, 0, 0),
+        "east" => (1, 0, 0),
+        "up" => (0, 1, 0),
+        _ => (0, -1, 0),
+    }
+}
+
+/// What the block `state` depends on. Empty for blocks that float freely.
+pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
+    let Some(def) = blocks.def_of(state) else { return Vec::new() };
+    let name = def.name.as_str();
+    let facing = def.get(state, "facing");
+    if def.has("face") {
+        let offset = match def.get(state, "face") {
+            Some("floor") => (0, -1, 0),
+            Some("ceiling") => (0, 1, 0),
+            _ => step(opposite(facing.unwrap_or("north"))),
+        };
+        return vec![Need::Solid(offset)];
+    }
+    if def.has("half") && def.values("half").is_some_and(|v| v.iter().any(|x| x == "upper")) {
+        return match def.get(state, "half") {
+            Some("upper") => vec![Need::Part((0, -1, 0))],
+            _ if def.has("hinge") => vec![Need::Solid((0, -1, 0)), Need::Part((0, 1, 0))],
+            _ => vec![Need::Solid((0, -1, 0)), Need::Part((0, 1, 0))],
+        };
+    }
+    if name.ends_with("wall_torch") || name.ends_with("ladder") {
+        return vec![Need::Solid(step(opposite(facing.unwrap_or("north"))))];
+    }
+    if name.ends_with("torch") || (name.ends_with("lantern") && def.get(state, "hanging") == Some("false")) {
+        return vec![Need::Solid((0, -1, 0))];
+    }
+    if name.ends_with("lantern") {
+        return vec![Need::Solid((0, 1, 0))];
+    }
+    Vec::new()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -271,6 +323,22 @@ mod tests {
         assert_eq!((prop(p.state, "part").as_str(), p.extra.unwrap().0), ("foot", (0, 1, 1)));
         let (p, _) = place("tall_grass", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
         assert_eq!(p.extra.unwrap().0, (0, 2, 0));
+    }
+
+    #[test]
+    fn blocks_say_what_holds_them_up() {
+        let b = WorldBlocks::load();
+        let lantern = b.def_named("lantern").unwrap();
+        let hanging = lantern.with(lantern.default_state(), &[("hanging", "true")]);
+        assert_eq!(needs(&b, hanging), vec![Need::Solid((0, 1, 0))]);
+        assert_eq!(needs(&b, lantern.with(hanging, &[("hanging", "false")])), vec![Need::Solid((0, -1, 0))]);
+        let wall = b.def_named("wall_torch").unwrap();
+        let east = wall.with(wall.default_state(), &[("facing", "east")]);
+        assert_eq!(needs(&b, east), vec![Need::Solid((-1, 0, 0))], "attached to the block west of it");
+        let door = b.def_named("oak_door").unwrap();
+        let upper = door.with(door.default_state(), &[("half", "upper")]);
+        assert_eq!(needs(&b, upper), vec![Need::Part((0, -1, 0))]);
+        assert!(needs(&b, 1).is_empty());
     }
 
     #[test]
