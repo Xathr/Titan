@@ -28,9 +28,9 @@ const MAX_COORDINATE: f64 = 3.0e7;
 /// Arm swings closer together than this are not passed on.
 const MIN_SWING_GAP: std::time::Duration = std::time::Duration::from_millis(45);
 /// Chunks are written in groups of this many, one system call per group.
-const WRITE_GROUP: usize = 8;
+const WRITE_GROUP: usize = 4;
 /// Chunks per batch while a view is still being sent.
-const CHUNKS_PER_BATCH: usize = 16;
+const CHUNKS_PER_BATCH: usize = 4;
 /// Chat flood protection: a leaky bucket.
 ///
 /// Each message adds one to the bucket, which drains steadily. A player can
