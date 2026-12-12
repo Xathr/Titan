@@ -1,5 +1,8 @@
 # Changelog
 
+## Unreleased
+- The repository is now Rust only: the Dockerfile and the Python and Java verification scripts were removed. They remain in the git history (see docs/VERIFYING.md).
+
 ## v0.10.0
 - Breaking and placing blocks in creative mode, visible to every player, with block-change acknowledgements so the client's predictions stay correct.
 - Reach, build height and horizontal limits are enforced; refused actions are corrected on the client.
