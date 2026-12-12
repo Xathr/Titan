@@ -12,8 +12,9 @@ Each milestone is one tagged release.
 | v0.6.0 | Registry and tag data, known packs, configuration completion | done |
 | v0.7.0 | Play state: join, flat world, chunk streaming, keep-alive | done |
 | v0.8.0 | Tick loop, world clock, chat, join/leave messages, tab list | done |
-| v0.9.0 | Players visible in the world: entities, movement and rotation sync | next |
-| v0.10.0 | Block break/place and world saving | planned |
+| v0.9.0 | Players visible in the world: entities, movement and rotation sync | done |
+| v0.10.0 | Block break/place and world saving | next |
+| v0.11.0 | Player poses and animations: sneaking, sprinting, arm swing, skin layers | planned |
 | later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
 
 ## How registry data works

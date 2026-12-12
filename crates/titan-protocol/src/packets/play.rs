@@ -11,6 +11,11 @@ pub fn pack_position(x: i32, y: i32, z: i32) -> i64 {
     ((i64::from(x) & 0x3FF_FFFF) << 38) | ((i64::from(z) & 0x3FF_FFFF) << 12) | (i64::from(y) & 0xFFF)
 }
 
+/// Converts degrees to the protocol's one-byte angle (256 steps per turn).
+pub fn pack_angle(degrees: f32) -> u8 {
+    ((degrees * 256.0 / 360.0).floor() as i32 & 0xFF) as u8
+}
+
 /// Serverbound packet IDs the server reacts to, or deliberately ignores.
 pub mod serverbound {
     pub const ACCEPT_TELEPORTATION: i32 = 0x00;
@@ -19,6 +24,8 @@ pub mod serverbound {
     pub const KEEP_ALIVE: i32 = 0x1C;
     pub const MOVE_PLAYER_POS: i32 = 0x1E;
     pub const MOVE_PLAYER_POS_ROT: i32 = 0x1F;
+    pub const MOVE_PLAYER_ROT: i32 = 0x20;
+    pub const MOVE_PLAYER_STATUS_ONLY: i32 = 0x21;
 }
 
 /// Clientbound, Play state, ID 0x20.
@@ -406,6 +413,220 @@ impl Encode for SetTime {
     }
 }
 
+/// The entity type ID of a player in the `minecraft:entity_type` registry.
+pub const PLAYER_ENTITY_TYPE: i32 = 159;
+
+/// Clientbound, Play state, ID 0x01 (Spawn Entity), for a player entity.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnPlayer {
+    pub entity_id: i32,
+    pub uuid: Uuid,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+}
+
+impl Packet for SpawnPlayer {
+    const ID: i32 = 0x01;
+}
+
+impl Encode for SpawnPlayer {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_uuid(self.uuid);
+        out.write_varint(PLAYER_ENTITY_TYPE);
+        out.write_f64(self.x);
+        out.write_f64(self.y);
+        out.write_f64(self.z);
+        out.write_u8(0); // velocity: the zero vector is a single byte
+        out.write_u8(pack_angle(self.pitch));
+        out.write_u8(pack_angle(self.yaw));
+        out.write_u8(pack_angle(self.yaw)); // head rotation follows the yaw
+        out.write_varint(0); // entity data
+    }
+}
+
+/// Clientbound, Play state, ID 0x4E (Remove Entities).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RemoveEntities {
+    pub entity_ids: Vec<i32>,
+}
+
+impl Packet for RemoveEntities {
+    const ID: i32 = 0x4E;
+}
+
+impl Encode for RemoveEntities {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_ids.len() as i32);
+        for id in &self.entity_ids {
+            out.write_varint(*id);
+        }
+    }
+}
+
+/// How far a delta move can reach: positions are sent as multiples of 1/4096
+/// of a block in a signed 16-bit value, so a little under eight blocks.
+pub const MAX_DELTA: i64 = 32767;
+
+/// Converts a coordinate to the fixed-point form used by delta moves.
+pub fn quantize(coordinate: f64) -> i64 {
+    (coordinate * 4096.0).round() as i64
+}
+
+/// Clientbound, Play state, ID 0x36 (Update Entity Position).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct MoveEntityPos {
+    pub entity_id: i32,
+    pub delta: [i16; 3],
+    pub on_ground: bool,
+}
+
+impl Packet for MoveEntityPos {
+    const ID: i32 = 0x36;
+}
+
+impl Encode for MoveEntityPos {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_varint(i32::from(self.on_ground)); // flags: on ground, zero interpolation steps
+        for d in self.delta {
+            out.write_i16(d);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x37 (Update Entity Position and Rotation).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveEntityPosRot {
+    pub entity_id: i32,
+    pub delta: [i16; 3],
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+}
+
+impl Packet for MoveEntityPosRot {
+    const ID: i32 = 0x37;
+}
+
+impl Encode for MoveEntityPosRot {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_varint(i32::from(self.on_ground));
+        for d in self.delta {
+            out.write_i16(d);
+        }
+        out.write_u8(pack_angle(self.yaw));
+        out.write_u8(pack_angle(self.pitch));
+    }
+}
+
+/// Clientbound, Play state, ID 0x39 (Update Entity Rotation).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoveEntityRot {
+    pub entity_id: i32,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+}
+
+impl Packet for MoveEntityRot {
+    const ID: i32 = 0x39;
+}
+
+impl Encode for MoveEntityRot {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_bool(self.on_ground);
+        out.write_u8(pack_angle(self.yaw));
+        out.write_u8(pack_angle(self.pitch));
+    }
+}
+
+/// Clientbound, Play state, ID 0x55 (Set Head Rotation).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RotateHead {
+    pub entity_id: i32,
+    pub yaw: f32,
+}
+
+impl Packet for RotateHead {
+    const ID: i32 = 0x55;
+}
+
+impl Encode for RotateHead {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_u8(pack_angle(self.yaw));
+    }
+}
+
+/// Clientbound, Play state, ID 0x23 (Teleport Entity, "entity position sync").
+///
+/// Moves an entity to an absolute position; used when it has travelled too far
+/// for a delta move.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntityPositionSync {
+    pub entity_id: i32,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub on_ground: bool,
+}
+
+impl Packet for EntityPositionSync {
+    const ID: i32 = 0x23;
+}
+
+impl Encode for EntityPositionSync {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_varint(0); // a linear path...
+        out.write_f64(self.x); // ...ending here
+        out.write_f64(self.y);
+        out.write_f64(self.z);
+        out.write_f32(self.yaw);
+        out.write_f32(self.pitch);
+        out.write_bool(self.on_ground);
+    }
+}
+
+/// A decoded player movement packet from the client.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlayerMove {
+    pub position: Option<(f64, f64, f64)>,
+    /// `(yaw, pitch)` in degrees.
+    pub rotation: Option<(f32, f32)>,
+    pub on_ground: bool,
+}
+
+impl PlayerMove {
+    /// Decodes any of the four movement packets, given its packet ID.
+    pub fn decode(id: i32, body: &[u8]) -> Result<Self> {
+        let mut r = Reader::new(body);
+        let position = match id {
+            serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT => {
+                Some((r.read_f64()?, r.read_f64()?, r.read_f64()?))
+            }
+            _ => None,
+        };
+        let rotation = match id {
+            serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT => {
+                Some((r.read_f32()?, r.read_f32()?))
+            }
+            _ => None,
+        };
+        let flags = r.read_u8()?;
+        r.finish()?;
+        Ok(Self { position, rotation, on_ground: flags & 1 != 0 })
+    }
+}
+
 /// Clientbound, Play state, ID 0x10 (Commands).
 ///
 /// Declares the commands the server understands so the client sends them and
@@ -533,6 +754,15 @@ mod tests {
         assert_eq!(SystemChat::ID, 124);
         assert_eq!(SetTime::ID, 115);
         assert_eq!(Commands::ID, 16);
+        assert_eq!(SpawnPlayer::ID, 1);
+        assert_eq!(RemoveEntities::ID, 78);
+        assert_eq!(MoveEntityPos::ID, 54);
+        assert_eq!(MoveEntityPosRot::ID, 55);
+        assert_eq!(MoveEntityRot::ID, 57);
+        assert_eq!(RotateHead::ID, 85);
+        assert_eq!(EntityPositionSync::ID, 35);
+        assert_eq!(serverbound::MOVE_PLAYER_ROT, 32);
+        assert_eq!(serverbound::MOVE_PLAYER_STATUS_ONLY, 33);
         assert_eq!(ChatMessage::ID, 9);
         assert_eq!(ChatCommand::ID, 7);
     }
@@ -545,6 +775,45 @@ mod tests {
         body.write_f64(-3.25);
         body.write_u8(1);
         assert_eq!(read_move_xz(&body).unwrap(), (10.5, -3.25));
+    }
+
+    #[test]
+    fn angles_wrap_like_vanilla() {
+        assert_eq!(pack_angle(0.0), 0);
+        assert_eq!(pack_angle(90.0), 64);
+        assert_eq!(pack_angle(180.0), 128);
+        assert_eq!(pack_angle(-90.0), 192);
+        assert_eq!(pack_angle(360.0), 0);
+        assert_eq!(pack_angle(-0.5), 255);
+    }
+
+    #[test]
+    fn quantize_rounds_to_the_nearest_4096th() {
+        assert_eq!(quantize(1.0), 4096);
+        assert_eq!(quantize(-1.0), -4096);
+        assert_eq!(quantize(0.5 / 4096.0), 1, "halves round away from zero");
+        assert_eq!(quantize(0.4 / 4096.0), 0);
+    }
+
+    #[test]
+    fn move_packets_decode_by_id() {
+        let mut pos_rot = Vec::new();
+        for v in [1.5f64, 64.0, -2.0] {
+            pos_rot.write_f64(v);
+        }
+        pos_rot.write_f32(90.0);
+        pos_rot.write_f32(-10.0);
+        pos_rot.write_u8(1);
+        let m = PlayerMove::decode(serverbound::MOVE_PLAYER_POS_ROT, &pos_rot).unwrap();
+        assert_eq!(m.position, Some((1.5, 64.0, -2.0)));
+        assert_eq!(m.rotation, Some((90.0, -10.0)));
+        assert!(m.on_ground);
+
+        let status = PlayerMove::decode(serverbound::MOVE_PLAYER_STATUS_ONLY, &[0]).unwrap();
+        assert_eq!((status.position, status.rotation, status.on_ground), (None, None, false));
+        // Trailing bytes and truncation are rejected.
+        assert!(PlayerMove::decode(serverbound::MOVE_PLAYER_STATUS_ONLY, &[0, 0]).is_err());
+        assert!(PlayerMove::decode(serverbound::MOVE_PLAYER_POS, &pos_rot[..10]).is_err());
     }
 
     #[test]

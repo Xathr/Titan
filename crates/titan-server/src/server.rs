@@ -444,6 +444,84 @@ mod tests {
         wait_for_chat(&mut alice, "Bob left the game").await;
     }
 
+    fn move_packet_with(id: i32, f: impl FnOnce(&mut Vec<u8>)) -> (i32, Vec<u8>) {
+        let mut body = Vec::new();
+        f(&mut body);
+        (id, body)
+    }
+
+    #[tokio::test]
+    async fn players_appear_move_and_disappear_for_each_other() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{
+            MoveEntityPos, MoveEntityPosRot, RemoveEntities, RotateHead, SpawnPlayer, serverbound,
+        };
+
+        let (addr, _shutdown) = start().await;
+        let (mut alice, alice_burst) = login_and_join_with_burst(addr, "Alice").await;
+        assert!(
+            alice_burst.iter().all(|p| p.id != SpawnPlayer::ID),
+            "nobody else is here to spawn"
+        );
+
+        // Bob joins; his burst spawns Alice, and Alice is told to spawn Bob.
+        let (mut bob, bob_burst) = login_and_join_with_burst(addr, "Bob").await;
+        let spawned_for_bob = bob_burst.iter().find(|p| p.id == SpawnPlayer::ID).expect("alice spawns");
+        let mut r = titan_protocol::Reader::new(&spawned_for_bob.body);
+        let alice_entity = r.read_varint().unwrap();
+        assert_eq!(r.read_uuid().unwrap(), crate::login::offline_uuid("Alice"));
+        let spawn_for_alice = next_with_id(&mut alice, SpawnPlayer::ID).await;
+        let bob_entity = titan_protocol::Reader::new(&spawn_for_alice).read_varint().unwrap();
+        assert_ne!(alice_entity, bob_entity);
+
+        // Bob walks half a block east: Alice gets a delta of 2048/4096 for that entity.
+        let (id, body) = move_packet_with(serverbound::MOVE_PLAYER_POS, |b| {
+            b.write_f64(1.0);
+            b.write_f64(f64::from(crate::world::SURFACE_Y));
+            b.write_f64(0.5);
+            b.write_u8(1);
+        });
+        write_packet(&mut bob, id, &body).await.unwrap();
+        let moved = next_with_id(&mut alice, MoveEntityPos::ID).await;
+        let mut r = titan_protocol::Reader::new(&moved);
+        assert_eq!(r.read_varint().unwrap(), bob_entity);
+        assert_eq!(r.read_varint().unwrap(), 1, "on ground, no interpolation steps");
+        assert_eq!(i16::from_be_bytes(r.read_bytes(2).unwrap().try_into().unwrap()), 2048);
+
+        // Turning and moving: a combined update plus a head rotation.
+        let (id, body) = move_packet_with(serverbound::MOVE_PLAYER_POS_ROT, |b| {
+            b.write_f64(1.5);
+            b.write_f64(f64::from(crate::world::SURFACE_Y));
+            b.write_f64(0.5);
+            b.write_f32(90.0);
+            b.write_f32(0.0);
+            b.write_u8(1);
+        });
+        write_packet(&mut bob, id, &body).await.unwrap();
+        next_with_id(&mut alice, MoveEntityPosRot::ID).await;
+        let head = next_with_id(&mut alice, RotateHead::ID).await;
+        let mut r = titan_protocol::Reader::new(&head);
+        assert_eq!(r.read_varint().unwrap(), bob_entity);
+        assert_eq!(r.read_u8().unwrap(), 64, "90 degrees is a quarter turn of 256");
+
+        // Bob never receives packets about himself.
+        let mut about_bob = 0;
+        while let Ok(Ok(raw)) =
+            tokio::time::timeout(Duration::from_millis(200), read_packet(&mut bob)).await
+        {
+            if [MoveEntityPos::ID, MoveEntityPosRot::ID, RotateHead::ID].contains(&raw.id) {
+                about_bob += 1;
+            }
+        }
+        assert_eq!(about_bob, 0);
+
+        // Leaving removes Bob's entity.
+        drop(bob);
+        let removed = next_with_id(&mut alice, RemoveEntities::ID).await;
+        let mut r = titan_protocol::Reader::new(&removed);
+        assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap()), (1, bob_entity));
+    }
+
     #[tokio::test]
     async fn commands_reply_only_to_the_sender() {
         use titan_protocol::WriteExt;

@@ -45,7 +45,8 @@ runtime new enough for it, and a running Titan server.
 ## Other packets
 
 `tools/verify/VerifyPackets.java` does the same for the join packet, player
-list updates and removals, system chat and the clock. Unlike the chunk check
+list updates and removals, system chat, the clock, the command tree, and the
+entity packets (spawn, removal, movement, rotation and position sync). Unlike the chunk check
 it needs real registries (the packets refer to dimensions, clocks and so on),
 so it loads the vanilla data from the data generator output described in
 [DATAGEN.md](DATAGEN.md):

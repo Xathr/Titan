@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.9.0
+- Players are visible to each other: spawned on join, removed on leave, with movement, turning and head rotation synchronised every tick.
+- Movement is sent as small changes from the last position other players were told about (as vanilla does), falling back to an absolute position for long jumps. A 5,000-step test confirms the positions never drift.
+- Updates queued for a player are sent in a single write, cutting CPU use about 3.5x with many players moving.
+- `titan-bot`: a fake player that walks in circles, for testing with one real client and for load testing.
+- Movement packets are validated (non-finite values and absurd coordinates are kicked).
+
 ## v0.8.1
 - Chat flood protection reworked as a leaky bucket: a burst of 5 messages, then about one per 1.5 seconds. Faster messages are dropped with a notice and never reach other players; persistent flooding is kicked.
 - The console now logs when players leave and when they are kicked (and why).

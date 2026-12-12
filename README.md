@@ -15,11 +15,12 @@ on CPU, RAM and disk.
 | Keep-alive and timeouts | working |
 | Chat, join/leave messages, tab list, `/help` and `/list` | working |
 | World clock and a 20 TPS tick loop that sleeps when nobody is online | working |
-| Seeing other players in the world, blocks, saving | not yet (see the [roadmap](docs/ROADMAP.md)) |
+| Seeing other players in the world, with smooth movement and head turning | working |
+| Blocks, saving | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 You join a flat world with bedrock, dirt and grass, in creative mode. You can
-walk, fly and chat. Other players appear in the tab list but not yet in the
-world, and you cannot change anything yet.
+walk, fly and chat, and you see other players in the world. You cannot change
+anything yet.
 
 ## Quick start
 
@@ -55,6 +56,7 @@ change log verbosity.
 |---|---|
 | `crates/titan-protocol` | Wire format: VarInt, framing, packet definitions. No sockets or logging. |
 | `crates/titan-server` | The `titan` binary: config, networking, connection handling. |
+| `crates/titan-bot` | Test tool: a fake player that joins and walks in circles ([docs/TESTING.md](docs/TESTING.md)). |
 | `crates/titan-datagen` | Developer tool that builds the embedded registry and tag data ([docs/DATAGEN.md](docs/DATAGEN.md)). |
 
 ## Development
@@ -72,7 +74,7 @@ the [changelog](docs/CHANGELOG.md). Branching is described in
 
 Titan avoids per-connection and per-packet overhead by design: buffered socket
 reads, a small fixed worker pool, bounded buffers, and no background work when
-idle. An idle release build uses roughly 4 MB of RAM, with all registry and tag data embedded in a 1.6 MB binary. In a test with 50 players in the world at view distance 8, the server used about 8 MB of RAM and well under 1% of a CPU core, and all 50 joined in about 200 ms. With nobody online the tick loop sleeps and the server uses no CPU. Chunks of a flat world are identical, so they are encoded once and shared.
+idle. An idle release build uses roughly 4 MB of RAM, with all registry and tag data embedded in a 1.6 MB binary. In a test with 50 players in the world at view distance 8, the server used about 8 MB of RAM and well under 1% of a CPU core, and all 50 joined in about 200 ms. With 40 players all walking and all seeing each other, it used about 8 MB and roughly 5% of one core. With nobody online the tick loop sleeps and the server uses no CPU. Chunks of a flat world are identical, so they are encoded once and shared.
 
 ## License
 
