@@ -20,7 +20,9 @@ pub const PROTOCOL_VERSION: i32 = 777;
 pub const GAME_VERSION: &str = "26.3";
 
 pub use error::{ProtocolError, Result};
-pub use frame::{RawPacket, read_packet, write_packet, write_typed};
+pub use frame::{
+    RawPacket, encode_frame, encode_typed, read_packet, write_packet, write_typed,
+};
 pub use packet::{Decode, Encode, Packet};
 pub use reader::Reader;
 pub use state::State;

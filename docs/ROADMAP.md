@@ -9,24 +9,21 @@ Each milestone is one tagged release.
 | v0.3.0 | Handshake and server list ping | done |
 | v0.4.0 | Offline login and configuration state | done |
 | v0.5.0 | Install guides, Docker, systemd | done |
-| v0.6.0 | Registry data (see below) and configuration completion | next |
-| v0.7.0 | Play state: join, flat world, keep-alive | planned |
+| v0.6.0 | Registry and tag data, known packs, configuration completion | done |
+| v0.7.0 | Play state: join, flat world, keep-alive | next |
 | v0.8.0 | Tick loop, chat, players seeing each other | planned |
 | v0.9.0 | Block break/place and world saving | planned |
 | later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
 
-## Why registry data comes first
+## How registry data works
 
 A client only enters the play state after the server has sent every
 *synchronized registry* (dimension types, biomes, damage types, painting and
-mob variants, ...). Minecraft 26.3 has dozens of them, and the full list of
-entry names changes between versions.
-
-Rather than hard-coding that list, Titan will generate it from the vanilla
-data pack and negotiate `minecraft:core` through the Known Packs exchange, so
-only entry names (not their data) cross the wire. This keeps the binary small
-and makes upgrading to a new Minecraft version a data refresh rather than a
-code change.
+mob variants, ...) and all tags. Rather than hard-coding them, Titan generates
+the data from the vanilla server jar (see [DATAGEN.md](DATAGEN.md)) and
+negotiates the `minecraft:core` pack through Known Packs, so only entry names
+(not their data) cross the wire. Upgrading to a new Minecraft version is a data
+refresh rather than a code change.
 
 ## Resource goals
 

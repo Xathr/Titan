@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.6.0
+- `titan-datagen` tool and generated data: 32 synchronized registries and resolved tags for protocol 777.
+- Configuration state completed: brand, feature flags, Known Packs negotiation, registries, tags, finish.
+- Burst packets are sent in a single write from buffers built once at startup.
+- Players reach the play state and are kicked there with an explanation.
+
 ## v0.5.0
 - Documentation: README, install guide, roadmap; Dockerfile and systemd unit.
 

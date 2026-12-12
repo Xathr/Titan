@@ -51,16 +51,33 @@ pub async fn read_packet<R: AsyncRead + Unpin>(r: &mut R) -> Result<RawPacket> {
     Ok(RawPacket { id, body })
 }
 
-/// Writes a frame with the given ID and pre-encoded body.
-pub async fn write_packet<W: AsyncWrite + Unpin>(w: &mut W, id: i32, body: &[u8]) -> Result<()> {
+/// Appends a complete frame (length, ID, body) to `out`.
+///
+/// Building several frames into one buffer lets a burst of packets go out in a
+/// single write.
+pub fn encode_frame(out: &mut Vec<u8>, id: i32, body: &[u8]) -> Result<()> {
     let len = varint::encoded_len(id) + body.len();
     if len > MAX_FRAME_LEN {
         return Err(ProtocolError::PacketTooLarge { len, max: MAX_FRAME_LEN });
     }
-    let mut out = Vec::with_capacity(varint::MAX_LEN * 2 + body.len());
-    varint::write(&mut out, len as i32);
-    varint::write(&mut out, id);
+    out.reserve(varint::MAX_LEN * 2 + body.len());
+    varint::write(out, len as i32);
+    varint::write(out, id);
     out.extend_from_slice(body);
+    Ok(())
+}
+
+/// Appends a typed packet's frame to `out`.
+pub fn encode_typed<P: Packet + Encode>(out: &mut Vec<u8>, packet: &P) -> Result<()> {
+    let mut body = Vec::new();
+    packet.encode(&mut body);
+    encode_frame(out, P::ID, &body)
+}
+
+/// Writes a frame with the given ID and pre-encoded body.
+pub async fn write_packet<W: AsyncWrite + Unpin>(w: &mut W, id: i32, body: &[u8]) -> Result<()> {
+    let mut out = Vec::new();
+    encode_frame(&mut out, id, body)?;
     w.write_all(&out).await?;
     Ok(())
 }

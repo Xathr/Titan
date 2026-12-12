@@ -75,8 +75,8 @@ In Minecraft 26.3, choose **Multiplayer → Add Server** and enter:
 * your public IP or domain for the internet (see below).
 
 The server should appear with your MOTD and `0/20` players. Logging in works
-but you will be disconnected with a "still under construction" message: the
-world is not implemented yet.
+but you will be disconnected with a "still under construction" message once
+configuration finishes: the world is not implemented yet.
 
 ## Letting other people connect
 

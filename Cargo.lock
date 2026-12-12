@@ -408,6 +408,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "titan-datagen"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "titan-protocol"
 version = "0.1.0"
 dependencies = [
