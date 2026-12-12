@@ -37,6 +37,23 @@ Stop them all with `Stop-Process -Name titan-bot`.
 
 Raise `max_players` in `titan.toml` first, or the extra bots are refused.
 
+## Checking the lighting
+
+Minecraft has no cast shadows. Light only gets dimmer where sunlight is
+blocked, so a thin tower looks evenly lit and the effect shows under big roofs
+and in enclosed rooms.
+
+To check it, build a roof about 12 by 12 blocks and stand under its middle,
+then compare two readings:
+
+* `/light` in chat: the sky and block light the **server** computed at your
+  feet.
+* The **Client Light** line on the F3 screen: what your client is using.
+
+They should agree. Under such a roof expect the sky light to be about 9 in the
+middle and 14 near an open edge. Under a glass roof it stays at 15, and next
+to a torch or glowstone the block light rises toward 14 or 15.
+
 ## Checking packets against Mojang's code
 
 See [VERIFYING.md](VERIFYING.md).

@@ -13,7 +13,7 @@ on CPU, RAM and disk.
 | Configuration state: known packs, all synchronized registries, tags | working |
 | Joining a creative flat world, walking around, chunks streaming in | working |
 | Keep-alive and timeouts | working |
-| Chat, join/leave messages, tab list, `/help` and `/list` | working |
+| Chat, join/leave messages, tab list, `/help`, `/list` and `/light` | working |
 | World clock and a 20 TPS tick loop that sleeps when nobody is online | working |
 | Seeing other players in the world, with smooth movement and head turning | working |
 | Breaking and placing blocks (creative mode), seen by everyone, with sky and block light | working |
