@@ -4,7 +4,9 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 
 use tokio::net::TcpListener;
-use tracing::{info, warn};
+use std::time::Duration;
+
+use tracing::{error, info, warn};
 
 use crate::config::Config;
 use crate::connection;
@@ -25,7 +27,7 @@ impl Server {
     pub async fn bind_with_timing(config: Config, timing: PlayTiming) -> std::io::Result<Self> {
         let addr = SocketAddr::new(config.address, config.port);
         let listener = TcpListener::bind(addr).await?;
-        Ok(Self { shared: Arc::new(Shared::new(config, timing)), listener })
+        Ok(Self { shared: Arc::new(Shared::new(config, timing)?), listener })
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
@@ -38,9 +40,14 @@ impl Server {
             addr = ?self.local_addr().ok(),
             motd = %self.shared.config.motd,
             registries = self.shared.config_data.registry_count,
+            edited_chunks = self.shared.world.edited_chunks(),
             "listening"
         );
         let ticker = tokio::spawn(tick::run(self.shared.clone()));
+        let autosave = match self.shared.config.autosave_seconds {
+            0 => None,
+            seconds => Some(tokio::spawn(autosave(self.shared.clone(), Duration::from_secs(seconds)))),
+        };
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -54,13 +61,42 @@ impl Server {
             }
         }
         ticker.abort();
+        if let Some(autosave) = autosave {
+            autosave.abort();
+        }
+        save_world(&self.shared).await;
         info!("shutting down");
+    }
+}
+
+/// Saves the world every `every`, when anything has changed.
+async fn autosave(shared: Arc<Shared>, every: Duration) {
+    let mut ticker = tokio::time::interval(every);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    ticker.tick().await; // the first tick is immediate
+    loop {
+        ticker.tick().await;
+        save_world(&shared).await;
+    }
+}
+
+/// Writes changed chunks to disk without holding up the async threads.
+async fn save_world(shared: &Arc<Shared>) {
+    let world = shared.clone();
+    match tokio::task::spawn_blocking(move || world.world.save()).await {
+        Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
+            info!(chunks = stats.chunks, regions = stats.regions, "world saved");
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => error!(%err, "could not save the world; will try again"),
+        Err(err) => error!(%err, "the save task failed"),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
     use std::time::Duration;
     use titan_protocol::packets::handshake::{Handshake, Intent};
     use titan_protocol::packets::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
@@ -69,18 +105,24 @@ mod tests {
     use tokio::net::TcpStream;
     use tokio::sync::oneshot;
 
+    /// A server on a random local port that keeps its world in memory.
+    fn test_config() -> Config {
+        Config {
+            address: [127, 0, 0, 1].into(),
+            port: 0,
+            view_distance: 2,
+            world_dir: std::path::PathBuf::new(),
+            autosave_seconds: 0,
+            ..Config::default()
+        }
+    }
+
     async fn start() -> (SocketAddr, oneshot::Sender<()>) {
         start_with(PlayTiming::default()).await
     }
 
     async fn start_with(timing: PlayTiming) -> (SocketAddr, oneshot::Sender<()>) {
-        let config = Config {
-            address: [127, 0, 0, 1].into(),
-            port: 0,
-            motd: "test server".into(),
-            view_distance: 2,
-            ..Config::default()
-        };
+        let config = Config { motd: "test server".into(), ..test_config() };
         let server = Server::bind_with_timing(config, timing).await.unwrap();
         let addr = server.local_addr().unwrap();
         let (tx, rx) = oneshot::channel();
@@ -704,6 +746,98 @@ mod tests {
         assert!(!next_with_id(&mut s, PlayDisconnect::ID).await.is_empty());
     }
 
+    fn temp_world(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("titan-e2e-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    /// Starts a server that saves into `dir`, returning what is needed to stop it.
+    async fn start_saving(
+        dir: &std::path::Path,
+        autosave_seconds: u64,
+    ) -> (SocketAddr, Arc<Shared>, oneshot::Sender<()>, tokio::task::JoinHandle<()>) {
+        let config = Config { world_dir: dir.to_owned(), autosave_seconds, ..test_config() };
+        let server = Server::bind(config).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let shared = server.shared.clone();
+        let (tx, rx) = oneshot::channel();
+        let handle = tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        (addr, shared, tx, handle)
+    }
+
+    #[tokio::test]
+    async fn builds_survive_a_restart() {
+        let dir = temp_world("restart");
+
+        // First run: place a stone block, break the grass beside it, then stop.
+        let (addr, shared, stop, finished) = start_saving(&dir, 0).await;
+        let mut s = login_and_join(addr, "Builder").await;
+        pick_item(&mut s, 36, 1).await;
+        select_slot(&mut s, 0).await;
+        right_click(&mut s, (0, -61, 0), 1, 1).await;
+        updates_until_ack(&mut s).await;
+        dig(&mut s, 0, (1, -61, 0), 2).await;
+        updates_until_ack(&mut s).await;
+        assert_eq!(shared.world.block_at(0, -60, 0), Some(1));
+        assert!(!dir.join("r.0.0.titan").exists(), "nothing is written until a save");
+        stop.send(()).unwrap();
+        finished.await.unwrap(); // shutting down saves
+        assert!(dir.join("r.0.0.titan").exists());
+
+        // Second run, same directory: the changes are still there.
+        let (addr, shared, stop, finished) = start_saving(&dir, 0).await;
+        assert_eq!(shared.world.edited_chunks(), 1);
+        assert_eq!(shared.world.block_at(0, -60, 0), Some(1), "the placed stone");
+        assert_eq!(shared.world.block_at(1, -61, 0), Some(0), "the broken grass");
+        assert_eq!(shared.world.block_at(5, -61, 5), Some(9), "everything else is the flat world");
+
+        // A player can join the reloaded world as usual.
+        let _visitor = login_and_join(addr, "Visitor").await;
+        stop.send(()).unwrap();
+        finished.await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_world_is_saved_automatically_while_the_server_runs() {
+        let dir = temp_world("autosave");
+        let (addr, shared, stop, finished) = start_saving(&dir, 1).await;
+        let mut s = login_and_join(addr, "Builder").await;
+        pick_item(&mut s, 36, 1).await;
+        select_slot(&mut s, 0).await;
+        right_click(&mut s, (0, -61, 0), 1, 1).await;
+        updates_until_ack(&mut s).await;
+        assert_eq!(shared.world.edited_chunks(), 1);
+
+        // Within a couple of seconds the autosave has written it, with the server still running.
+        let region = dir.join("r.0.0.titan");
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !region.exists() && std::time::Instant::now() < deadline {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(region.exists(), "autosave wrote the region while the server was running");
+
+        stop.send(()).unwrap();
+        finished.await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_world_that_will_not_load_does_not_stop_the_server() {
+        let dir = temp_world("damaged");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("r.0.0.titan"), b"this is not a region file").unwrap();
+        let (_addr, shared, stop, finished) = start_saving(&dir, 0).await;
+        assert_eq!(shared.world.edited_chunks(), 0, "the damaged file is ignored");
+        assert!(dir.join("r.0.0.titan.corrupt").exists(), "and kept aside for inspection");
+        stop.send(()).unwrap();
+        finished.await.unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn commands_reply_only_to_the_sender() {
         use titan_protocol::WriteExt;
@@ -763,13 +897,7 @@ mod tests {
     async fn duplicate_names_and_full_servers_are_refused() {
         use titan_protocol::packets::login::{LoginDisconnect, LoginStart};
 
-        let config = Config {
-            address: [127, 0, 0, 1].into(),
-            port: 0,
-            max_players: 1,
-            view_distance: 2,
-            ..Config::default()
-        };
+        let config = Config { max_players: 1, ..test_config() };
         let server = Server::bind(config).await.unwrap();
         let addr = server.local_addr().unwrap();
         let (_tx, rx) = oneshot::channel::<()>();
@@ -813,12 +941,7 @@ mod tests {
     #[tokio::test]
     async fn the_tick_loop_sleeps_without_players() {
         let timing = PlayTiming { tick_interval: Duration::from_millis(5), ..PlayTiming::default() };
-        let config = Config {
-            address: [127, 0, 0, 1].into(),
-            port: 0,
-            view_distance: 2,
-            ..Config::default()
-        };
+        let config = test_config();
         let server = Server::bind_with_timing(config, timing).await.unwrap();
         let addr = server.local_addr().unwrap();
         let shared = server.shared.clone();

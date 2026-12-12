@@ -9,6 +9,7 @@ mod play;
 mod players;
 mod server;
 mod state;
+mod storage;
 mod status;
 mod tick;
 mod world;
