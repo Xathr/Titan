@@ -30,7 +30,9 @@ const MIN_SWING_GAP: std::time::Duration = std::time::Duration::from_millis(45);
 /// Chunks are written in groups of this many, one system call per group.
 const WRITE_GROUP: usize = 4;
 /// Chunks per batch while a view is still being sent.
-const CHUNKS_PER_BATCH: usize = 4;
+const CHUNKS_PER_BATCH: usize = 8;
+/// How many chunks the background task makes at a time (side by side on all cores).
+const GENERATE_AHEAD: usize = 16;
 /// Chat flood protection: a leaky bucket.
 ///
 /// Each message adds one to the bucket, which drains steadily. A player can
@@ -168,7 +170,7 @@ async fn send_batch<W: AsyncWrite + Unpin>(
 pub async fn serve_play<R, W>(
     r: &mut FrameReader<R>,
     w: &mut W,
-    shared: &Shared,
+    shared: &std::sync::Arc<Shared>,
     slot: &PlayerSlot<'_>,
     info: Option<ClientInformation>,
 ) -> Result<(), ConnectionError>
@@ -279,14 +281,31 @@ where
     // everything else the connection has to do, so that generating a big view
     // never holds up chat, movement or the join message.
     let mut to_send: std::collections::VecDeque<(i32, i32)> = square(center, radius).into();
+    // Generation runs in the background, ahead of sending: `ready` counts the
+    // chunks at the front of `to_send` that are made, `ahead` is the group being made.
+    let mut ready = 0usize;
+    let mut ahead: Option<(usize, tokio::task::JoinHandle<()>)> = None;
     let mut hotbar = Hotbar::default();
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
 
     loop {
         tokio::select! {
-            () = std::future::ready(()), if !to_send.is_empty() => {
-                let take = to_send.len().min(CHUNKS_PER_BATCH);
+            () = std::future::ready(()), if ahead.is_none() && ready < to_send.len() => {
+                let group: Vec<(i32, i32)> = to_send.iter().skip(ready).take(GENERATE_AHEAD).copied().collect();
+                let world = std::sync::Arc::clone(shared);
+                let count = group.len();
+                ahead = Some((count, tokio::task::spawn_blocking(move || world.world.generate_missing(&group))));
+            }
+            done = async { (&mut ahead.as_mut().expect("guarded").1).await }, if ahead.is_some() => {
+                let (count, _) = ahead.take().expect("guarded");
+                if done.is_ok() {
+                    ready += count;
+                }
+            }
+            () = std::future::ready(()), if ready > 0 => {
+                let take = ready.min(CHUNKS_PER_BATCH);
                 let group: Vec<(i32, i32)> = to_send.drain(..take).collect();
+                ready -= take;
                 send_batch(w, &shared.world, &group).await?;
             }
             message = broadcasts.recv() => {
@@ -355,6 +374,9 @@ where
                                 // What the player moved away from is no longer needed.
                                 to_send.retain(|&c| in_square(center, radius, c));
                                 to_send.extend(fresh);
+                                // Whatever was made stays cached; start counting again.
+                                ready = 0;
+                                ahead = None;
                             }
                         }
                     }
