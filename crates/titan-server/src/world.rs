@@ -332,7 +332,6 @@ pub struct SaveStats {
 }
 
 pub struct World {
-    biome: i32,
     blocks: WorldBlocks,
     generator: Generator,
     /// Superflat only: every unedited chunk is the same bytes.
@@ -355,15 +354,14 @@ impl World {
     }
 
     pub fn with_generator(biome: i32, blocks: WorldBlocks, kind: Kind, seed: u64) -> Self {
-        let generator = Generator::new(kind, seed, &blocks);
+        let generator = Generator::new(kind, seed, &blocks, biome);
         let (mut flat_body, mut flat_sections) = (None, None);
         if kind == Kind::Flat {
             let sections = generator.chunk(0, 0);
-            flat_body = Some(encode_body(&sections, biome, &blocks, &Edges::uniform(4)).into());
+            flat_body = Some(encode_body(&sections, &generator.biomes(0, 0), &blocks, &Edges::uniform(4)).into());
             flat_sections = Some(Arc::new(sections));
         }
         Self {
-            biome,
             blocks,
             generator,
             flat_body,
@@ -636,7 +634,7 @@ impl World {
                 cache
                     .get_or_insert_with(|| {
                         let edges = self.edges(&chunks, x, z);
-                        encode_body(&chunk.sections, self.biome, &self.blocks, &edges).into()
+                        encode_body(&chunk.sections, &self.generator.biomes(x, z), &self.blocks, &edges).into()
                     })
                     .clone()
             }
@@ -651,7 +649,7 @@ impl World {
             return found;
         }
         let sections = self.generated((x, z));
-        let body: Arc<[u8]> = encode_body(&sections, self.biome, &self.blocks, &self.edges(chunks, x, z)).into();
+        let body: Arc<[u8]> = encode_body(&sections, &self.generator.biomes(x, z), &self.blocks, &self.edges(chunks, x, z)).into();
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_body((x, z), body.clone());
         body
     }
@@ -752,7 +750,7 @@ fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP
 }
 
 /// Everything in a chunk packet after the chunk's X and Z.
-fn encode_body(sections: &[Section], biome: i32, blocks: &WorldBlocks, edges: &Edges) -> Vec<u8> {
+fn encode_body(sections: &[Section], biomes: &[i32; 16], blocks: &WorldBlocks, edges: &Edges) -> Vec<u8> {
     let heights = column_heights(sections, blocks);
     let mut out = Vec::with_capacity(8 * 1024);
 
@@ -768,7 +766,7 @@ fn encode_body(sections: &[Section], biome: i32, blocks: &WorldBlocks, edges: &E
     // Section data, a length-prefixed byte array.
     let mut data = Vec::with_capacity(4096);
     for section in sections {
-        write_section(&mut data, section, biome, blocks);
+        write_section(&mut data, section, biomes, blocks);
     }
     out.write_varint(data.len() as i32);
     out.write_bytes(&data);
@@ -778,7 +776,7 @@ fn encode_body(sections: &[Section], biome: i32, blocks: &WorldBlocks, edges: &E
     out
 }
 
-fn write_section(out: &mut Vec<u8>, section: &Section, biome: i32, blocks: &WorldBlocks) {
+fn write_section(out: &mut Vec<u8>, section: &Section, biomes: &[i32; 16], blocks: &WorldBlocks) {
     match section {
         Section::Uniform(state) => {
             out.write_u16(if blocks.is_air(*state) { 0 } else { SECTION_VOLUME as u16 });
@@ -793,7 +791,31 @@ fn write_section(out: &mut Vec<u8>, section: &Section, biome: i32, blocks: &Worl
             write_block_palette(out, &dense, blocks.state_count);
         }
     }
-    write_single_value(out, biome);
+    write_biomes(out, biomes);
+}
+
+/// The biome container of a section: 4x4x4 cells, with every layer of cells
+/// the same as the chunk's 4x4 grid.
+fn write_biomes(out: &mut Vec<u8>, biomes: &[i32; 16]) {
+    let mut palette: Vec<i32> = Vec::new();
+    for id in biomes {
+        if !palette.contains(id) {
+            palette.push(*id);
+        }
+    }
+    if palette.len() == 1 {
+        return write_single_value(out, palette[0]);
+    }
+    // At most eight biomes exist, so the palette is always small enough.
+    let bits = ceil_log2(palette.len() as u32).max(1);
+    out.write_u8(bits as u8);
+    out.write_varint(palette.len() as i32);
+    for id in &palette {
+        out.write_varint(*id);
+    }
+    let index_of = |id: &i32| palette.iter().position(|p| p == id).unwrap_or(0) as u64;
+    // Cells are numbered layer by layer, then row by row.
+    write_packed(out, (0..64usize).map(|cell| index_of(&biomes[cell & 15])), bits);
 }
 
 /// A paletted container holding one value: 0 bits, the value, no data.
