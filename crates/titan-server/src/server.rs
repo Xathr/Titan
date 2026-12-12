@@ -9,6 +9,7 @@ use tracing::{info, warn};
 use crate::config::Config;
 use crate::connection;
 use crate::state::{PlayTiming, Shared};
+use crate::tick;
 
 pub struct Server {
     shared: Arc<Shared>,
@@ -39,6 +40,7 @@ impl Server {
             registries = self.shared.config_data.registry_count,
             "listening"
         );
+        let ticker = tokio::spawn(tick::run(self.shared.clone()));
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -51,6 +53,7 @@ impl Server {
                 },
             }
         }
+        ticker.abort();
         info!("shutting down");
     }
 }
@@ -204,13 +207,15 @@ mod tests {
     }
 
     /// Reads the join burst: Login (play) first, then a batch of `chunks` chunks.
-    async fn join_world(s: &mut TcpStream, chunks: usize) {
+    /// Returns every packet of the burst other than the chunks themselves.
+    async fn join_world(s: &mut TcpStream, chunks: usize) -> Vec<titan_protocol::RawPacket> {
         use titan_protocol::packets::play::{
             ChunkBatchFinished, ChunkBatchStart, LEVEL_CHUNK_WITH_LIGHT_ID, LoginPlay,
-            SetCenterChunk,
         };
 
-        assert_eq!(read_packet(s).await.unwrap().id, LoginPlay::ID);
+        let first = read_packet(s).await.unwrap();
+        assert_eq!(first.id, LoginPlay::ID);
+        let mut burst = vec![first];
         let (mut started, mut seen) = (false, 0);
         loop {
             let raw = read_packet(s).await.unwrap();
@@ -225,11 +230,11 @@ mod tests {
                     assert_eq!(r.read_varint().unwrap() as usize, chunks);
                     break;
                 }
-                SetCenterChunk::ID => {}
-                _ => {} // abilities, spawn position, position sync, game event
+                _ => burst.push(raw),
             }
         }
         assert_eq!(seen, chunks);
+        burst
     }
 
     fn move_packet(x: f64, z: f64) -> (i32, Vec<u8>) {
@@ -243,6 +248,14 @@ mod tests {
     }
 
     async fn login_and_join(addr: SocketAddr, name: &str) -> TcpStream {
+        login_and_join_with_burst(addr, name).await.0
+    }
+
+    /// Like `login_and_join`, also returning the non-chunk packets of the join burst.
+    async fn login_and_join_with_burst(
+        addr: SocketAddr,
+        name: &str,
+    ) -> (TcpStream, Vec<titan_protocol::RawPacket>) {
         use titan_protocol::packets::configuration::{
             FinishConfiguration, FinishConfigurationAck, KnownPacksRequest, KnownPacksResponse,
         };
@@ -262,8 +275,8 @@ mod tests {
         }
         while read_packet(&mut s).await.unwrap().id != FinishConfiguration::ID {}
         send(&mut s, &FinishConfigurationAck).await;
-        join_world(&mut s, 25).await;
-        s
+        let burst = join_world(&mut s, 25).await;
+        (s, burst)
     }
 
     #[tokio::test]
@@ -330,6 +343,7 @@ mod tests {
         let timing = PlayTiming {
             keep_alive_interval: Duration::from_millis(50),
             keep_alive_timeout: Duration::from_millis(200),
+            ..PlayTiming::default()
         };
         let (addr, _shutdown) = start_with(timing).await;
         let mut s = login_and_join(addr, "Pinger").await;
@@ -356,6 +370,196 @@ mod tests {
         })
         .await;
         assert!(kicked.is_ok(), "an unresponsive player must be kicked");
+    }
+
+    /// Reads packets until one has `id`, returning its body.
+    async fn next_with_id(s: &mut TcpStream, id: i32) -> Vec<u8> {
+        loop {
+            let raw = tokio::time::timeout(Duration::from_secs(5), read_packet(s))
+                .await
+                .expect("timed out waiting for a packet")
+                .unwrap();
+            if raw.id == id {
+                return raw.body;
+            }
+        }
+    }
+
+    /// Reads system chat messages until one contains `needle`.
+    async fn wait_for_chat(s: &mut TcpStream, needle: &str) -> String {
+        use titan_protocol::packets::play::SystemChat;
+        loop {
+            let body = next_with_id(s, SystemChat::ID).await;
+            // A plain or coloured component: all text is valid UTF-8 here.
+            let text = String::from_utf8_lossy(&body).into_owned();
+            if text.contains(needle) {
+                return text;
+            }
+        }
+    }
+
+    fn chat_packet(message: &str) -> (i32, Vec<u8>) {
+        use titan_protocol::WriteExt;
+        let mut body = Vec::new();
+        body.write_string(message);
+        body.write_i64(0); // timestamp
+        body.write_i64(0); // salt
+        body.write_bool(false); // unsigned
+        body.write_varint(0); // last seen: offset
+        body.write_bytes(&[0, 0, 0]); // last seen: acknowledged bits
+        body.write_u8(0); // last seen: checksum
+        (titan_protocol::packets::play::serverbound::CHAT, body)
+    }
+
+    #[tokio::test]
+    async fn players_see_each_other_and_chat() {
+        use titan_protocol::packets::play::{PlayerInfoRemove, PlayerInfoUpdate};
+
+        let (addr, _shutdown) = start().await;
+        let mut alice = login_and_join(addr, "Alice").await;
+        // Alice is announced to herself: her list entry, then the join message.
+        next_with_id(&mut alice, PlayerInfoUpdate::ID).await;
+        wait_for_chat(&mut alice, "Alice joined the game").await;
+
+        // Bob joins: Alice gets his list entry and the message...
+        let (mut bob, burst) = login_and_join_with_burst(addr, "Bob").await;
+        let info = next_with_id(&mut alice, PlayerInfoUpdate::ID).await;
+        assert!(String::from_utf8_lossy(&info).contains("Bob"));
+        wait_for_chat(&mut alice, "Bob joined the game").await;
+        // ...and Bob's join burst already lists Alice.
+        let listed = burst.iter().find(|p| p.id == PlayerInfoUpdate::ID).expect("tab list in burst");
+        assert!(String::from_utf8_lossy(&listed.body).contains("Alice"));
+        wait_for_chat(&mut bob, "Bob joined the game").await;
+
+        // Chat reaches everyone, including the sender.
+        let (id, body) = chat_packet("hello world");
+        write_packet(&mut bob, id, &body).await.unwrap();
+        wait_for_chat(&mut alice, "<Bob> hello world").await;
+        wait_for_chat(&mut bob, "<Bob> hello world").await;
+
+        // Leaving removes the player and announces it.
+        drop(bob);
+        let remove = next_with_id(&mut alice, PlayerInfoRemove::ID).await;
+        assert_eq!(remove[0], 1, "one player removed");
+        wait_for_chat(&mut alice, "Bob left the game").await;
+    }
+
+    #[tokio::test]
+    async fn commands_reply_only_to_the_sender() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::serverbound::CHAT_COMMAND;
+
+        let (addr, _shutdown) = start().await;
+        let mut alice = login_and_join(addr, "Alice").await;
+        let mut bob = login_and_join(addr, "Bob").await;
+        wait_for_chat(&mut bob, "Bob joined").await;
+
+        let mut body = Vec::new();
+        body.write_string("list");
+        write_packet(&mut alice, CHAT_COMMAND, &body).await.unwrap();
+        let reply = wait_for_chat(&mut alice, "players online").await;
+        assert!(reply.contains("Alice") && reply.contains("Bob"), "{reply}");
+
+        // Bob saw nothing of it: his next chat is Alice's later message.
+        let (id, body) = chat_packet("after");
+        write_packet(&mut alice, id, &body).await.unwrap();
+        let seen = wait_for_chat(&mut bob, "<Alice>").await;
+        assert!(seen.contains("after") && !seen.contains("players online"));
+    }
+
+    #[tokio::test]
+    async fn spamming_chat_gets_you_kicked() {
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Spammer").await;
+        for _ in 0..20 {
+            let (id, body) = chat_packet("spam");
+            if write_packet(&mut s, id, &body).await.is_err() {
+                break;
+            }
+        }
+        assert!(!next_with_id(&mut s, PlayDisconnect::ID).await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn duplicate_names_and_full_servers_are_refused() {
+        use titan_protocol::packets::login::{LoginDisconnect, LoginStart};
+
+        let config = Config {
+            address: [127, 0, 0, 1].into(),
+            port: 0,
+            max_players: 1,
+            view_distance: 2,
+            ..Config::default()
+        };
+        let server = Server::bind(config).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let (_tx, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+
+        let _first = login_and_join(addr, "Solo").await;
+
+        for (name, expected) in [("Solo", "already online"), ("Other", "full")] {
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            handshake(&mut s, addr, PROTOCOL_VERSION, Intent::Login).await;
+            send(&mut s, &LoginStart { name: name.into(), uuid: uuid::Uuid::nil() }).await;
+            let raw = read_packet(&mut s).await.unwrap();
+            assert_eq!(raw.id, LoginDisconnect::ID, "{name}");
+            let json = titan_protocol::Reader::new(&raw.body).read_string(262144).unwrap();
+            assert!(json.contains(expected), "{name}: {json}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_clock_is_sent_on_join_and_then_every_second_of_ticks() {
+        use titan_protocol::packets::play::SetTime;
+
+        // Fast ticks keep the test short: 20 ticks of 5 ms.
+        let timing = PlayTiming { tick_interval: Duration::from_millis(5), ..PlayTiming::default() };
+        let (addr, _shutdown) = start_with(timing).await;
+        let mut s = login_and_join(addr, "Clock").await;
+
+        let mut last = None;
+        for _ in 0..2 {
+            let body = next_with_id(&mut s, SetTime::ID).await;
+            let game_time = titan_protocol::Reader::new(&body).read_i64().unwrap();
+            if let Some(previous) = last {
+                assert_eq!(game_time - previous, 20, "one update per 20 ticks");
+            }
+            last = Some(game_time);
+        }
+    }
+
+    #[tokio::test]
+    async fn the_tick_loop_sleeps_without_players() {
+        let timing = PlayTiming { tick_interval: Duration::from_millis(5), ..PlayTiming::default() };
+        let config = Config {
+            address: [127, 0, 0, 1].into(),
+            port: 0,
+            view_distance: 2,
+            ..Config::default()
+        };
+        let server = Server::bind_with_timing(config, timing).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let shared = server.shared.clone();
+        let (_tx, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(shared.world_ticks(), 0, "no players, no ticks");
+
+        let s = login_and_join(addr, "Waker").await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert!(shared.world_ticks() > 5, "ticking with a player: {}", shared.world_ticks());
+
+        drop(s);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        let parked = shared.world_ticks();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(shared.world_ticks(), parked, "parked again after the player left");
     }
 
     #[tokio::test]

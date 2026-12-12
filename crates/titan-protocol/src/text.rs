@@ -17,6 +17,28 @@ pub fn write_plain_nbt(out: &mut Vec<u8>, text: &str) {
     out.write_bytes(&encoded);
 }
 
+/// Appends a text component with an optional colour as a network NBT compound.
+///
+/// Colours are the vanilla names (`"yellow"`, `"gray"`, ...). Without a colour
+/// this is the same compact String tag as [`write_plain_nbt`].
+pub fn write_component_nbt(out: &mut Vec<u8>, text: &str, color: Option<&str>) {
+    let Some(color) = color else {
+        return write_plain_nbt(out, text);
+    };
+    const TAG_COMPOUND: u8 = 10;
+    const TAG_END: u8 = 0;
+    out.write_u8(TAG_COMPOUND);
+    for (name, value) in [("text", text), ("color", color)] {
+        out.write_u8(TAG_STRING);
+        out.write_u16(name.len() as u16);
+        out.write_bytes(name.as_bytes());
+        let value = modified_utf8(value);
+        out.write_u16(u16::try_from(value.len()).expect("text component under 64 KiB"));
+        out.write_bytes(&value);
+    }
+    out.write_u8(TAG_END);
+}
+
 /// Renders plain text as a JSON text component, e.g. `{"text":"hi"}`.
 pub fn plain_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 12);
@@ -66,6 +88,24 @@ mod tests {
         let mut out = Vec::new();
         write_plain_nbt(&mut out, "hi");
         assert_eq!(out, [8, 0, 2, b'h', b'i']);
+    }
+
+    #[test]
+    fn coloured_component_is_a_compound() {
+        let mut out = Vec::new();
+        write_component_nbt(&mut out, "hi", Some("red"));
+        assert_eq!(
+            out,
+            [
+                10, // compound
+                8, 0, 4, b't', b'e', b'x', b't', 0, 2, b'h', b'i', // text: "hi"
+                8, 0, 5, b'c', b'o', b'l', b'o', b'r', 0, 3, b'r', b'e', b'd', // color: "red"
+                0, // end
+            ]
+        );
+        let mut plain = Vec::new();
+        write_component_nbt(&mut plain, "hi", None);
+        assert_eq!(plain, [8, 0, 2, b'h', b'i']);
     }
 
     #[test]
