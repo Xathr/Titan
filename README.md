@@ -45,7 +45,7 @@ address = "0.0.0.0"       # interface to listen on
 port = 25565              # TCP port
 motd = "A Titan Minecraft Server"
 max_players = 20          # also the limit: further logins are refused
-worker_threads = 0        # 0 = automatic (CPU count, at most 4)
+worker_threads = 0        # 0 = automatic (CPU count, at most 2)
 view_distance = 8         # chunks sent around each player (2-32)
 world_dir = "world"       # where the world is saved (empty = never save)
 autosave_seconds = 30     # how often changes are written (0 = only on shutdown)
@@ -76,9 +76,17 @@ the [changelog](docs/CHANGELOG.md). Branching is described in
 
 ## Performance goals
 
-Titan avoids per-connection and per-packet overhead by design: buffered socket
-reads, a small fixed worker pool, bounded buffers, and no background work when
-idle. An idle release build uses roughly 4 MB of RAM, with all registry and tag data embedded in a 1.6 MB binary. In a test with 50 players in the world at view distance 8, the server used about 8 MB of RAM and well under 1% of a CPU core, and all 50 joined in about 200 ms. With 40 players all walking and all seeing each other, it used about 8 MB and roughly 5% of one core. With nobody online the tick loop sleeps and the server uses no CPU. Chunks of a flat world are identical, so they are encoded once and shared.
+Titan is built to be light: shared data is never copied per player, edited
+blocks are stored as small palettes, and nothing runs when nobody is online.
+Measured on a release build (see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
+
+| | |
+|---|---|
+| Idle, nobody online | about 5 MB of RAM and no CPU |
+| 100 players in the world | about 7 MB of RAM; all joined in 160 ms |
+| 40 players all walking, all seeing each other | about 5.5 MB and about 5% of one CPU core |
+| Binary | about 1.9 MB, no runtime dependencies |
+| 100 built-up chunks | about 210 KB of RAM, a few KB per chunk on disk |
 
 ## License
 

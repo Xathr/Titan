@@ -30,7 +30,8 @@ use std::path::{Path, PathBuf};
 
 use tracing::warn;
 
-use crate::world::{SECTION_VOLUME, SECTIONS, Section};
+use crate::section::{SECTION_VOLUME, Section};
+use crate::world::SECTIONS;
 
 const MAGIC: &[u8; 8] = b"TITANRG1";
 /// The region a chunk belongs to: regions are 32 by 32 chunks.
@@ -72,51 +73,26 @@ pub fn encode_region(chunks: &[(i32, i32, &[Section])]) -> Vec<u8> {
 }
 
 fn encode_section(out: &mut Vec<u8>, section: &Section) {
-    let blocks = match section {
+    // Unused palette entries are dropped and the narrowest width chosen first.
+    let section = section.compacted();
+    if let Some((bits, palette, packed)) = section.palette_parts() {
+        out.push(1);
+        out.push(bits);
+        out.extend_from_slice(&(palette.len() as u16).to_le_bytes());
+        for state in palette {
+            out.extend_from_slice(&state.to_le_bytes());
+        }
+        out.extend_from_slice(&packed);
+        return;
+    }
+    match &section {
         Section::Uniform(state) => {
             out.push(0);
             out.extend_from_slice(&state.to_le_bytes());
-            return;
-        }
-        Section::Blocks(blocks) => blocks,
-    };
-    let mut palette: Vec<u16> = Vec::new();
-    for state in blocks.iter() {
-        if !palette.contains(state) {
-            palette.push(*state);
-            if palette.len() > 256 {
-                break;
-            }
-        }
-    }
-    match palette.len() {
-        1 => {
-            out.push(0);
-            out.extend_from_slice(&palette[0].to_le_bytes());
-        }
-        2..=256 => {
-            let bits = (usize::BITS - (palette.len() - 1).leading_zeros()).max(1) as usize;
-            out.push(1);
-            out.push(bits as u8);
-            out.extend_from_slice(&(palette.len() as u16).to_le_bytes());
-            for state in &palette {
-                out.extend_from_slice(&state.to_le_bytes());
-            }
-            let mut packed = vec![0u8; SECTION_VOLUME * bits / 8];
-            for (i, state) in blocks.iter().enumerate() {
-                let index = palette.iter().position(|s| s == state).expect("in palette") as u32;
-                for bit in 0..bits {
-                    if index >> bit & 1 == 1 {
-                        let position = i * bits + bit;
-                        packed[position / 8] |= 1 << (position % 8);
-                    }
-                }
-            }
-            out.extend_from_slice(&packed);
         }
         _ => {
             out.push(2);
-            for state in blocks.iter() {
+            for state in section.to_dense().iter() {
                 out.extend_from_slice(&state.to_le_bytes());
             }
         }
@@ -182,7 +158,7 @@ pub fn decode_region(
                     Section::Uniform(state)
                 }
                 1 => {
-                    let bits = usize::from(r.u8()?);
+                    let bits = r.u8()?;
                     let len = usize::from(r.u16()?);
                     if !(1..=8).contains(&bits) || len < 2 || len > 1 << bits {
                         return Err(FormatError(format!("bad palette: {len} entries at {bits} bits")));
@@ -191,19 +167,9 @@ pub fn decode_region(
                     if let Some(bad) = palette.iter().find(|s| !known(**s)) {
                         return Err(FormatError(format!("unknown block state {bad}")));
                     }
-                    let packed = r.take(SECTION_VOLUME * bits / 8)?;
-                    let mut blocks = Box::new([0u16; SECTION_VOLUME]);
-                    for (i, block) in blocks.iter_mut().enumerate() {
-                        let mut index = 0usize;
-                        for bit in 0..bits {
-                            let position = i * bits + bit;
-                            index |= usize::from(packed[position / 8] >> (position % 8) & 1) << bit;
-                        }
-                        *block = *palette
-                            .get(index)
-                            .ok_or_else(|| FormatError("palette index out of range".into()))?;
-                    }
-                    Section::Blocks(blocks)
+                    let packed = r.take(SECTION_VOLUME * usize::from(bits) / 8)?;
+                    Section::from_palette_parts(bits, palette, packed)
+                        .ok_or_else(|| FormatError("palette index out of range".into()))?
                 }
                 2 => {
                     let mut blocks = Box::new([0u16; SECTION_VOLUME]);
@@ -213,7 +179,7 @@ pub fn decode_region(
                             return Err(FormatError(format!("unknown block state {block}")));
                         }
                     }
-                    Section::Blocks(blocks)
+                    Section::from_states(&blocks)
                 }
                 other => return Err(FormatError(format!("unknown section kind {other}"))),
             });
@@ -318,25 +284,24 @@ mod tests {
     fn sample_sections() -> Vec<Section> {
         let mut sections = vec![Section::Uniform(0); SECTIONS];
         // Two states: a one-bit palette.
-        let mut two = Box::new([0u16; SECTION_VOLUME]);
-        two[5] = 1;
-        two[4095] = 1;
-        sections[0] = Section::Blocks(two);
+        sections[0].set(5, 1);
+        sections[0].set(4095, 1);
         // Seventeen states: five bits.
-        let mut many = Box::new([1u16; SECTION_VOLUME]);
+        sections[1] = Section::Uniform(1);
         for i in 0..16 {
-            many[i * 100] = 100 + i as u16;
+            sections[1].set(i * 100, 100 + i as u16);
         }
-        sections[1] = Section::Blocks(many);
         // More than 256 states: stored raw.
-        let mut raw = Box::new([0u16; SECTION_VOLUME]);
+        let mut raw = [0u16; SECTION_VOLUME];
         for (i, b) in raw.iter_mut().enumerate() {
             *b = (i % 400) as u16 + 1;
         }
-        sections[2] = Section::Blocks(raw);
+        sections[2] = Section::from_states(&raw);
         sections[3] = Section::Uniform(9);
-        // A "blocks" section whose blocks are all the same collapses to uniform.
-        sections[4] = Section::Blocks(Box::new([7u16; SECTION_VOLUME]));
+        // Edited and edited back: one state left in a palette, saved as a single value.
+        sections[4] = Section::Uniform(7);
+        sections[4].set(1, 8);
+        sections[4].set(1, 7);
         sections
     }
 
@@ -363,11 +328,11 @@ mod tests {
     #[test]
     fn storage_is_compact() {
         let mut sections = vec![Section::Uniform(0); SECTIONS];
-        let mut ground = Box::new([0u16; SECTION_VOLUME]);
+        let mut ground = [0u16; SECTION_VOLUME];
         for (i, b) in ground.iter_mut().enumerate() {
             *b = if i < 256 { 88 } else if i < 768 { 10 } else if i < 1024 { 9 } else { 0 };
         }
-        sections[0] = Section::Blocks(ground);
+        sections[0] = Section::from_states(&ground);
         let bytes = encode_region(&[(0, 0, &sections)]);
         // Four states need two bits per block: 1 KiB, not the 8 KiB it takes in memory.
         assert!(bytes.len() < 1200, "{} bytes", bytes.len());

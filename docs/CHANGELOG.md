@@ -1,5 +1,13 @@
 # Changelog
 
+## v0.11.1
+- Memory: 50 players now cost 5.6 MB instead of 11.7 MB. Chunks and the registry data every client receives are written to the socket from shared storage instead of being copied into a new buffer per player.
+- Memory: edited blocks are stored as bit-packed palettes (512 bytes to 2 KB per section instead of 8 KB); built-up chunks take about a quarter of the memory.
+- Memory: cached chunk encodings are freed when the last player leaves.
+- CPU and memory: the default worker pool is 2 threads instead of 4.
+- `titan-bot`: `--count`, `--idle` and `--seconds`, so a crowd can be tested with one command.
+- New `docs/PERFORMANCE.md` with the measurements.
+
 ## v0.11.0
 - The world is saved: chunks players have edited are written to the `world` folder automatically (every 30 seconds by default) and when the server stops, and are loaded again at startup.
 - Compact format: only edited chunks are stored, one file per 32x32 chunks, each section as a single value, a small palette or raw, with a checksum.

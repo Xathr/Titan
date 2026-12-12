@@ -20,6 +20,8 @@ pub async fn run(shared: Arc<Shared>) {
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     loop {
         if shared.players.is_empty() {
+            // Nobody to send chunks to: let go of the cached encodings.
+            shared.world.trim_caches();
             shared.players.wait_for_players().await;
             ticker.reset();
         }

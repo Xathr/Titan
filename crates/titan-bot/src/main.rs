@@ -6,8 +6,12 @@
 //! putting load on a server.
 //!
 //! ```text
-//! titan-bot [--host 127.0.0.1] [--port 25565] [--name Bot] [--radius 6] [--chat "hello"]
+//! titan-bot [--host 127.0.0.1] [--port 25565] [--name Bot] [--radius 6]
+//!           [--chat "hello"] [--count 1] [--idle] [--seconds N]
 //! ```
+//!
+//! With `--count 50` fifty bots (Bot1 to Bot50) join from one process;
+//! `--idle` keeps them standing still, and `--seconds` stops after a while.
 
 use std::process::ExitCode;
 use std::time::Duration;
@@ -34,12 +38,16 @@ const PLAY_DISCONNECT: i32 = 0x20;
 const PLAY_KEEP_ALIVE: i32 = 0x2D;
 const PLAY_LOGIN: i32 = 0x32;
 
+#[derive(Clone)]
 struct Options {
     host: String,
     port: u16,
     name: String,
     radius: f64,
     chat: Option<String>,
+    count: usize,
+    idle: bool,
+    seconds: Option<u64>,
 }
 
 fn parse_args() -> Result<Options, String> {
@@ -49,6 +57,9 @@ fn parse_args() -> Result<Options, String> {
         name: "Bot".into(),
         radius: 6.0,
         chat: None,
+        count: 1,
+        idle: false,
+        seconds: None,
     };
     let mut args = std::env::args().skip(1);
     while let Some(flag) = args.next() {
@@ -59,8 +70,11 @@ fn parse_args() -> Result<Options, String> {
             "--name" => o.name = value()?,
             "--radius" => o.radius = value()?.parse().map_err(|_| "bad --radius")?,
             "--chat" => o.chat = Some(value()?),
+            "--count" => o.count = value()?.parse().ok().filter(|n| *n >= 1).ok_or("bad --count")?,
+            "--seconds" => o.seconds = Some(value()?.parse().map_err(|_| "bad --seconds")?),
+            "--idle" => o.idle = true,
             "--help" | "-h" => {
-                return Err("usage: titan-bot [--host H] [--port P] [--name N] [--radius R] [--chat TEXT]".into());
+                return Err("usage: titan-bot [--host H] [--port P] [--name N] [--radius R] [--chat TEXT] [--count N] [--idle] [--seconds S]".into());
             }
             other => return Err(format!("unknown option {other}")),
         }
@@ -77,16 +91,65 @@ async fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match run(options).await {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            eprintln!("bot stopped: {err}");
-            ExitCode::FAILURE
+
+    let (joined_tx, mut joined_rx) = tokio::sync::mpsc::unbounded_channel::<()>();
+    let started = std::time::Instant::now();
+    let mut bots = Vec::new();
+    for i in 1..=options.count {
+        let mut bot = options.clone();
+        if options.count > 1 {
+            bot.name = format!("{}{i}", options.name);
+            // Spread the walkers out so they do not all follow the same circle.
+            bot.radius = options.radius + (i % 9) as f64;
         }
+        let joined = joined_tx.clone();
+        let name = bot.name.clone();
+        bots.push(tokio::spawn(async move {
+            if let Err(err) = run(bot, joined).await {
+                eprintln!("{name} stopped: {err}");
+            }
+        }));
+    }
+    drop(joined_tx);
+
+    // Report once everyone is in (or has failed trying).
+    let mut joined = 0;
+    while joined < options.count {
+        tokio::select! {
+            Some(()) = joined_rx.recv() => joined += 1,
+            () = wait_for_all(&bots) => break,
+        }
+    }
+    if options.count > 1 {
+        println!("{joined} of {} bots joined in {:?}", options.count, started.elapsed());
+    }
+
+    // Stay until asked to stop, or until the time is up, or every bot has gone.
+    let limit = async {
+        match options.seconds {
+            Some(seconds) => tokio::time::sleep(Duration::from_secs(seconds)).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        () = limit => {}
+        _ = tokio::signal::ctrl_c() => {}
+        () = wait_for_all(&bots) => {}
+    }
+    for bot in &bots {
+        bot.abort();
+    }
+    if joined == 0 { ExitCode::FAILURE } else { ExitCode::SUCCESS }
+}
+
+/// Resolves once every bot task has finished.
+async fn wait_for_all(bots: &[tokio::task::JoinHandle<()>]) {
+    while bots.iter().any(|b| !b.is_finished()) {
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
 }
 
-type Error = Box<dyn std::error::Error>;
+type Error = Box<dyn std::error::Error + Send + Sync>;
 
 async fn send<P: Packet + titan_protocol::Encode>(w: &mut OwnedWriteHalf, p: &P) -> Result<(), Error> {
     let mut out = Vec::new();
@@ -102,7 +165,7 @@ async fn send_raw(w: &mut OwnedWriteHalf, id: i32, body: &[u8]) -> Result<(), Er
     Ok(())
 }
 
-async fn run(o: Options) -> Result<(), Error> {
+async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Result<(), Error> {
     let stream = TcpStream::connect((o.host.as_str(), o.port)).await?;
     stream.set_nodelay(true)?;
     let (read, mut w) = stream.into_split();
@@ -146,7 +209,9 @@ async fn run(o: Options) -> Result<(), Error> {
         }
     }
     send(&mut w, &FinishConfigurationAck).await?;
-    println!("{} connected to {}:{} (Minecraft {GAME_VERSION})", o.name, o.host, o.port);
+    if o.count == 1 {
+        println!("{} connected to {}:{} (Minecraft {GAME_VERSION})", o.name, o.host, o.port);
+    }
 
     // Play: answer keep-alives and walk in a circle at 20 steps per second.
     let mut ticker = interval(Duration::from_millis(50));
@@ -161,7 +226,10 @@ async fn run(o: Options) -> Result<(), Error> {
             packet = r.next_packet() => {
                 let packet = packet?;
                 match packet.id {
-                    PLAY_LOGIN => in_world = true,
+                    PLAY_LOGIN => {
+                        in_world = true;
+                        let _ = joined.send(());
+                    }
                     PLAY_KEEP_ALIVE => {
                         let id = Reader::new(&packet.body).read_i64()?;
                         send(&mut w, &KeepAliveResponse { id }).await?;
@@ -173,7 +241,7 @@ async fn run(o: Options) -> Result<(), Error> {
                     _ => {}
                 }
             }
-            _ = ticker.tick(), if in_world => {
+            _ = ticker.tick(), if in_world && !o.idle => {
                 angle += 0.05;
                 steps += 1;
                 let (x, z) = (centre_x + o.radius * angle.cos(), centre_z + o.radius * angle.sin());
