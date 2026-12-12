@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use titan_protocol::packets::play::{
-    EntityPositionSync, MAX_DELTA, MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PlayerInfoRemove,
+    DataEntry, EntityPositionSync, SetEntityData, SwingAnimation, entity_data, MAX_DELTA, MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PlayerInfoRemove,
     PlayerInfoUpdate, PlayerListEntry, PlayerMove, RemoveEntities, RotateHead, SpawnPlayer,
     SystemChat, pack_angle, quantize,
 };
@@ -151,6 +151,62 @@ impl Motion {
     }
 }
 
+/// What other players see of a player beyond where they stand and look.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Look {
+    sneaking: bool,
+    sprinting: bool,
+    /// Which parts of the skin to show (cape, jacket, sleeves, legs, hat).
+    skin_parts: u8,
+    /// 0 for the left hand, 1 for the right.
+    main_hand: i32,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self { sneaking: false, sprinting: false, skin_parts: 0, main_hand: 1 }
+    }
+}
+
+impl Look {
+    fn flags(&self) -> u8 {
+        (if self.sneaking { entity_data::SNEAKING } else { 0 })
+            | (if self.sprinting { entity_data::SPRINTING } else { 0 })
+    }
+
+    fn pose(&self) -> i32 {
+        if self.sneaking { entity_data::POSE_CROUCHING } else { entity_data::POSE_STANDING }
+    }
+
+    /// Every value, for someone who has not seen this player before.
+    fn entries(&self) -> Vec<DataEntry> {
+        vec![
+            DataEntry::Flags(self.flags()),
+            DataEntry::Pose(self.pose()),
+            DataEntry::MainHand(self.main_hand),
+            DataEntry::SkinParts(self.skin_parts),
+        ]
+    }
+
+    /// Only the values that differ from `old`, for someone who has.
+    fn changes_from(&self, old: &Look) -> Vec<DataEntry> {
+        let mut changes = Vec::new();
+        if self.flags() != old.flags() {
+            changes.push(DataEntry::Flags(self.flags()));
+        }
+        if self.pose() != old.pose() {
+            changes.push(DataEntry::Pose(self.pose()));
+        }
+        if self.main_hand != old.main_hand {
+            changes.push(DataEntry::MainHand(self.main_hand));
+        }
+        if self.skin_parts != old.skin_parts {
+            changes.push(DataEntry::SkinParts(self.skin_parts));
+        }
+        changes
+    }
+}
+
 struct Member {
     name: String,
     game_mode: i32,
@@ -158,6 +214,7 @@ struct Member {
     /// True once the player is in the world and visible to others.
     announced: bool,
     motion: Motion,
+    look: Look,
 }
 
 /// Where players first appear.
@@ -167,6 +224,8 @@ const SPAWN: (f64, f64, f64) = (0.5, crate::world::SURFACE_Y as f64, 0.5);
 pub struct Peer {
     pub entry: PlayerListEntry,
     pub spawn: SpawnPlayer,
+    /// Their sneaking, skin layers and so on.
+    pub data: SetEntityData,
 }
 
 pub struct Players {
@@ -266,6 +325,7 @@ impl Players {
                 entity_id,
                 announced: false,
                 motion: Motion::at(SPAWN.0, SPAWN.1, SPAWN.2),
+                look: Look::default(),
             },
         );
         drop(members);
@@ -289,6 +349,43 @@ impl PlayerSlot<'_> {
 
     pub fn entity_id(&self) -> i32 {
         self.entity_id
+    }
+
+    /// The player started or stopped sneaking.
+    pub fn set_sneaking(&self, sneaking: bool) {
+        self.update_look(|look| look.sneaking = sneaking);
+    }
+
+    /// The player started or stopped sprinting.
+    pub fn set_sprinting(&self, sprinting: bool) {
+        self.update_look(|look| look.sprinting = sprinting);
+    }
+
+    /// The player's settings say which skin layers to show and which hand is main.
+    pub fn set_client_info(&self, skin_parts: u8, main_hand: i32) {
+        self.update_look(|look| {
+            look.skin_parts = skin_parts;
+            look.main_hand = i32::from(main_hand == 1);
+        });
+    }
+
+    /// Tells everyone else about whatever changed in the player's look.
+    fn update_look(&self, change: impl FnOnce(&mut Look)) {
+        let mut members = self.players.members();
+        let Some(member) = members.get_mut(&self.uuid) else { return };
+        let old = member.look;
+        change(&mut member.look);
+        let entries = member.look.changes_from(&old);
+        if member.announced && !entries.is_empty() {
+            let data = SetEntityData { entity_id: self.entity_id, entries };
+            self.players.broadcast_except(frame(&data), self.entity_id);
+        }
+    }
+
+    /// The player swung their arm.
+    pub fn swing(&self) {
+        let swing = SwingAnimation { entity_id: self.entity_id, off_hand: false };
+        self.players.broadcast_except(frame(&swing), self.entity_id);
     }
 
     /// Where the player's feet are, as last reported by the client.
@@ -328,6 +425,7 @@ impl PlayerSlot<'_> {
                     yaw: m.motion.base_yaw,
                     pitch: m.motion.base_pitch,
                 },
+                data: SetEntityData { entity_id: m.entity_id, entries: m.look.entries() },
             })
             .collect();
         let me = members.get_mut(&self.uuid).expect("slot is reserved");
@@ -346,6 +444,8 @@ impl PlayerSlot<'_> {
         // the snapshot above and this announcement.
         self.players.broadcast(frame(&PlayerInfoUpdate { players: vec![entry] }));
         self.players.broadcast_except(frame(&spawn), self.entity_id);
+        let data = SetEntityData { entity_id: me.entity_id, entries: me.look.entries() };
+        self.players.broadcast_except(frame(&data), self.entity_id);
         self.players.broadcast(frame(&SystemChat::colored(
             format!("{} joined the game", self.name),
             "yellow",
@@ -411,6 +511,7 @@ mod tests {
         // The player list entry comes before the entity that uses it.
         assert_eq!(rx.recv().await.unwrap().frame[1], PlayerInfoUpdate::ID as u8);
         assert_eq!(rx.recv().await.unwrap().frame[1], SpawnPlayer::ID as u8);
+        assert_eq!(rx.recv().await.unwrap().frame[1], SetEntityData::ID as u8, "their look follows the spawn");
         assert_eq!(rx.recv().await.unwrap().frame[1], SystemChat::ID as u8);
         drop(a);
         assert_eq!(rx.recv().await.unwrap().frame[1], RemoveEntities::ID as u8);
@@ -545,12 +646,61 @@ mod tests {
         let mut rx = players.subscribe();
         let a = players.reserve(id(1), "A", 11).unwrap();
         a.announce();
-        let kinds: Vec<_> = (0..3).map(|_| rx.try_recv().unwrap()).collect();
+        let kinds: Vec<_> = (0..4).map(|_| rx.try_recv().unwrap()).collect();
         assert_eq!(kinds[0].frame[1], PlayerInfoUpdate::ID as u8);
         assert_eq!((kinds[1].frame[1], kinds[1].except), (SpawnPlayer::ID as u8, Some(11)));
-        assert_eq!(kinds[2].frame[1], SystemChat::ID as u8);
+        assert_eq!((kinds[2].frame[1], kinds[2].except), (SetEntityData::ID as u8, Some(11)));
+        assert_eq!(kinds[3].frame[1], SystemChat::ID as u8);
         drop(a);
         assert_eq!(rx.recv().await.unwrap().frame[1], RemoveEntities::ID as u8);
+    }
+
+    #[test]
+    fn a_look_sends_everything_to_newcomers_and_only_changes_to_the_rest() {
+        let plain = Look::default();
+        assert_eq!(
+            plain.entries(),
+            [DataEntry::Flags(0), DataEntry::Pose(0), DataEntry::MainHand(1), DataEntry::SkinParts(0)]
+        );
+        let crouching = Look { sneaking: true, ..plain };
+        assert_eq!(crouching.changes_from(&plain), [DataEntry::Flags(0b10), DataEntry::Pose(5)]);
+        assert_eq!(plain.changes_from(&crouching), [DataEntry::Flags(0), DataEntry::Pose(0)]);
+        let running = Look { sprinting: true, ..plain };
+        assert_eq!(running.changes_from(&plain), [DataEntry::Flags(0b1000)], "sprinting does not change the pose");
+        let both = Look { sneaking: true, sprinting: true, ..plain };
+        assert_eq!(both.entries()[0], DataEntry::Flags(0b1010));
+        let dressed = Look { skin_parts: 0x7F, main_hand: 0, ..plain };
+        assert_eq!(dressed.changes_from(&plain), [DataEntry::MainHand(0), DataEntry::SkinParts(0x7F)]);
+        assert!(plain.changes_from(&plain).is_empty(), "nothing changed, nothing to say");
+    }
+
+    #[tokio::test]
+    async fn looks_are_announced_and_changes_reach_only_the_others() {
+        let players = Players::new(4);
+        let mut rx = players.subscribe();
+        let a = players.reserve(id(1), "A", 11).unwrap();
+        a.set_client_info(0x7F, 1); // before joining: remembered, not announced
+        assert!(rx.try_recv().is_err());
+        a.announce();
+        let kinds: Vec<_> = (0..4).map(|_| rx.try_recv().unwrap()).collect();
+        assert_eq!(kinds[2].frame[1], SetEntityData::ID as u8, "right after the spawn");
+        assert_eq!(kinds[2].except, Some(11));
+        assert!(kinds[2].frame.windows(3).any(|w| w == [16, 0, 0x7F]), "with the skin layers");
+
+        // A newcomer is handed the existing look.
+        let b = players.reserve(id(2), "B", 12).unwrap();
+        let peers = b.announce();
+        assert_eq!(peers[0].data.entries[3], DataEntry::SkinParts(0x7F));
+
+        while rx.try_recv().is_ok() {}
+        a.set_sneaking(true);
+        let msg = rx.try_recv().unwrap();
+        assert_eq!((msg.frame[1], msg.except), (SetEntityData::ID as u8, Some(11)));
+        a.set_sneaking(true);
+        assert!(rx.try_recv().is_err(), "no change, no packet");
+        a.swing();
+        let msg = rx.try_recv().unwrap();
+        assert_eq!((msg.frame[1], msg.except), (SwingAnimation::ID as u8, Some(11)));
     }
 
     #[test]

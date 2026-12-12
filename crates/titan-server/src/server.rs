@@ -298,6 +298,15 @@ mod tests {
         addr: SocketAddr,
         name: &str,
     ) -> (TcpStream, Vec<titan_protocol::RawPacket>) {
+        login_and_join_with_settings(addr, name, None).await
+    }
+
+    /// Joins after sending client settings during configuration, as a real client does.
+    async fn login_and_join_with_settings(
+        addr: SocketAddr,
+        name: &str,
+        settings: Option<titan_protocol::packets::configuration::ClientInformation>,
+    ) -> (TcpStream, Vec<titan_protocol::RawPacket>) {
         use titan_protocol::packets::configuration::{
             FinishConfiguration, FinishConfigurationAck, KnownPacksRequest, KnownPacksResponse,
         };
@@ -308,6 +317,11 @@ mod tests {
         send(&mut s, &LoginStart { name: name.into(), uuid: uuid::Uuid::nil() }).await;
         read_packet(&mut s).await.unwrap(); // login success
         send(&mut s, &LoginAcknowledged).await;
+        if let Some(settings) = settings {
+            let mut body = Vec::new();
+            titan_protocol::Encode::encode(&settings, &mut body);
+            write_packet(&mut s, 0, &body).await.unwrap(); // Client Information (configuration)
+        }
         loop {
             let raw = read_packet(&mut s).await.unwrap();
             if raw.id == KnownPacksRequest::ID {
@@ -836,6 +850,125 @@ mod tests {
         stop.send(()).unwrap();
         finished.await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn settings(skin_parts: u8, main_hand: i32) -> titan_protocol::packets::configuration::ClientInformation {
+        titan_protocol::packets::configuration::ClientInformation {
+            language: "en_us".into(),
+            view_distance: 8,
+            chat_visibility: 0,
+            chat_colors: true,
+            skin_parts,
+            main_hand,
+            text_filtering: false,
+            allow_listing: true,
+            particles: 0,
+        }
+    }
+
+    /// Decodes the entries of a Set Entity Metadata body into `(index, value)` pairs,
+    /// where the value is the raw byte or varint.
+    fn entity_data(body: &[u8]) -> (i32, Vec<(u8, i32)>) {
+        let mut r = titan_protocol::Reader::new(body);
+        let entity = r.read_varint().unwrap();
+        let mut entries = Vec::new();
+        loop {
+            let index = r.read_u8().unwrap();
+            if index == 0xFF {
+                break;
+            }
+            let serializer = r.read_varint().unwrap();
+            let value = if serializer == 0 { i32::from(r.read_u8().unwrap()) } else { r.read_varint().unwrap() };
+            entries.push((index, value));
+        }
+        r.finish().unwrap();
+        (entity, entries)
+    }
+
+    #[tokio::test]
+    async fn players_see_each_others_poses_animations_and_skin_layers() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{PlayerInput, SetEntityData, SpawnPlayer, SwingAnimation, serverbound};
+
+        let (addr, _shutdown) = start().await;
+        // Alice joins with the cape and jacket shown, and is left-handed.
+        let (mut alice, _) = login_and_join_with_settings(addr, "Alice", Some(settings(0x03, 0))).await;
+        let (mut bob, bob_burst) = login_and_join_with_settings(addr, "Bob", Some(settings(0x7F, 1))).await;
+
+        // Bob's burst already shows Alice as she is: skin layers 0x03 and left-handed.
+        let at = bob_burst.iter().position(|p| p.id == SpawnPlayer::ID).expect("alice spawns");
+        assert_eq!(bob_burst[at + 1].id, SetEntityData::ID, "her look follows her spawn");
+        let (alice_entity, entries) = entity_data(&bob_burst[at + 1].body);
+        assert_eq!(entries, [(0, 0), (6, 0), (15, 0), (16, 3)]);
+
+        // Alice is told how Bob looks when he arrives.
+        next_with_id(&mut alice, SpawnPlayer::ID).await;
+        let (bob_entity, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
+        assert_eq!(entries, [(0, 0), (6, 0), (15, 1), (16, 0x7F)]);
+        assert_ne!(alice_entity, bob_entity);
+
+        // Bob sneaks: Alice sees the flag and the crouching pose.
+        write_packet(&mut bob, serverbound::PLAYER_INPUT, &[PlayerInput::SHIFT]).await.unwrap();
+        let (entity, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
+        assert_eq!((entity, entries), (bob_entity, vec![(0, 0b10), (6, 5)]));
+        // Holding the key down again is not news.
+        write_packet(&mut bob, serverbound::PLAYER_INPUT, &[PlayerInput::SHIFT | PlayerInput::FORWARD]).await.unwrap();
+        // He lets go and starts sprinting.
+        write_packet(&mut bob, serverbound::PLAYER_INPUT, &[PlayerInput::FORWARD]).await.unwrap();
+        let (_, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
+        assert_eq!(entries, [(0, 0), (6, 0)], "standing up again");
+        let mut command = Vec::new();
+        command.write_varint(bob_entity);
+        command.write_varint(1); // start sprinting
+        command.write_varint(0);
+        write_packet(&mut bob, serverbound::PLAYER_COMMAND, &command).await.unwrap();
+        let (_, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
+        assert_eq!(entries, [(0, 0b1000)], "sprinting sets a flag but not the pose");
+
+        // A sprint command for someone else's entity is ignored.
+        let mut forged = Vec::new();
+        forged.write_varint(alice_entity);
+        forged.write_varint(2);
+        forged.write_varint(0);
+        write_packet(&mut bob, serverbound::PLAYER_COMMAND, &forged).await.unwrap();
+
+        // Bob swings his arm: Alice sees it, Bob is not told about his own swing.
+        write_packet(&mut bob, serverbound::PUNCH, &[]).await.unwrap();
+        let swing = next_with_id(&mut alice, SwingAnimation::ID).await;
+        assert_eq!(swing, [bob_entity as u8, 0, 1, 6], "main hand, ordinary swing");
+
+        // Bob changes his settings in game: he hides his jacket and switches hands.
+        let mut change = Vec::new();
+        titan_protocol::Encode::encode(&settings(0x40, 0), &mut change);
+        write_packet(&mut bob, serverbound::CLIENT_INFORMATION, &change).await.unwrap();
+        let (_, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
+        assert_eq!(entries, [(15, 0), (16, 0x40)]);
+
+        // Bob heard none of this about himself, and the forged command did nothing to Alice.
+        let mut about_bob = 0;
+        while let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_millis(200), read_packet(&mut bob)).await {
+            if raw.id == SetEntityData::ID || raw.id == SwingAnimation::ID {
+                about_bob += 1;
+            }
+        }
+        assert_eq!(about_bob, 0);
+    }
+
+    #[tokio::test]
+    async fn a_player_who_arrives_later_sees_the_current_pose() {
+        use titan_protocol::packets::play::{PlayerInput, SetEntityData, SpawnPlayer, serverbound};
+
+        let (addr, _shutdown) = start().await;
+        let (mut alice, _) = login_and_join_with_settings(addr, "Alice", Some(settings(0x7F, 1))).await;
+        // Alice crouches before anyone else is there.
+        write_packet(&mut alice, serverbound::PLAYER_INPUT, &[PlayerInput::SHIFT]).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+
+        let (_bob, burst) = login_and_join_with_settings(addr, "Bob", None).await;
+        let at = burst.iter().position(|p| p.id == SpawnPlayer::ID).unwrap();
+        assert_eq!(burst[at + 1].id, SetEntityData::ID);
+        let (_, entries) = entity_data(&burst[at + 1].body);
+        assert_eq!(entries, [(0, 0b10), (6, 5), (15, 1), (16, 0x7F)], "already crouching when Bob arrives");
     }
 
     #[tokio::test]

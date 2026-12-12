@@ -2,8 +2,9 @@
 
 use std::time::Instant;
 
+use titan_protocol::packets::configuration::ClientInformation;
 use titan_protocol::packets::play::{
-    ChatCommand, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
+    ChatCommand, CommandAction, PlayerCommand, PlayerInput, Punch, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
     SetCreativeModeSlot, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
     KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove,
     SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
@@ -24,6 +25,8 @@ use crate::world::{SURFACE_Y, World, frame_header};
 
 /// Largest coordinate vanilla accepts from a client.
 const MAX_COORDINATE: f64 = 3.0e7;
+/// Arm swings closer together than this are not passed on.
+const MIN_SWING_GAP: std::time::Duration = std::time::Duration::from_millis(45);
 /// Chunks are written in groups of this many, one system call per group.
 const WRITE_GROUP: usize = 8;
 /// Chat flood protection: a leaky bucket.
@@ -154,12 +157,16 @@ pub async fn serve_play<R, W>(
     w: &mut W,
     shared: &Shared,
     slot: &PlayerSlot<'_>,
+    info: Option<ClientInformation>,
 ) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     let name = slot.name();
+    if let Some(info) = info {
+        slot.set_client_info(info.skin_parts, info.main_hand);
+    }
     let radius = i32::from(shared.config.view_distance);
     let spawn_x = 0.5;
     let spawn_z = 0.5;
@@ -237,6 +244,7 @@ where
         encode_typed(&mut out, &PlayerInfoUpdate { players })?;
         for peer in &others {
             encode_typed(&mut out, &peer.spawn)?;
+            encode_typed(&mut out, &peer.data)?;
         }
     }
     w.write_all(&out).await.map_err(ProtocolError::from)?;
@@ -256,6 +264,7 @@ where
     let mut chat_limit = ChatLimiter::new();
     let mut scratch: Vec<u8> = Vec::new();
     let mut hotbar = Hotbar::default();
+    let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
 
     loop {
         tokio::select! {
@@ -341,6 +350,32 @@ where
                         // Only the start of the stack matters; see the packet's docs.
                         let set: SetCreativeModeSlot = packet.decode_prefix()?;
                         hotbar.set_creative_slot(set.slot, set.item);
+                    }
+                    serverbound::PLAYER_INPUT => {
+                        let input: PlayerInput = packet.decode()?;
+                        slot.set_sneaking(input.sneaking());
+                    }
+                    serverbound::PLAYER_COMMAND => {
+                        let command: PlayerCommand = packet.decode()?;
+                        if command.entity_id == slot.entity_id() {
+                            match command.action {
+                                CommandAction::StartSprinting => slot.set_sprinting(true),
+                                CommandAction::StopSprinting => slot.set_sprinting(false),
+                                CommandAction::Other(_) => {}
+                            }
+                        }
+                    }
+                    serverbound::PUNCH => {
+                        packet.decode::<Punch>()?;
+                        // A player can swing at most once a tick; ignore a flood.
+                        if last_swing.elapsed() >= MIN_SWING_GAP {
+                            last_swing = Instant::now();
+                            slot.swing();
+                        }
+                    }
+                    serverbound::CLIENT_INFORMATION => {
+                        let info: ClientInformation = packet.decode()?;
+                        slot.set_client_info(info.skin_parts, info.main_hand);
                     }
                     serverbound::CHAT => {
                         let chat: ChatMessage = packet.decode()?;
