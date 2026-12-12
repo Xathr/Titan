@@ -29,7 +29,8 @@ Minecraft 26.3 reworked world generation (new noise classes, 32-bit floats,
 |---|---|---|
 | 0 | Random numbers (Xoroshiro, seeding by name and position), Perlin noise, layered "normal" noise | **done, matches the game exactly** |
 | 1a | The six climate functions (continents, erosion, ridges, temperature, vegetation, depth) from the game's data, and picking the biome from them | **done, matches the game exactly** (all 144 values and 24 biome choices, over three seeds, including far-away places) |
-| 1b | The rest of the density functions (final density, jaggedness, caves) and filling a chunk from them with sea level water | next |
+| 1b | The terrain shape: the final density of a whole chunk (all the density functions, the old blended terrain noise, and cell interpolation) | **done, matches the game exactly** (every one of the 98,304 values of 8 chunks over 2 seeds) |
+| 1c | Turning density into blocks: stone, air and sea level water, with the game's underground water and lava pockets (aquifers) | next |
 | 2 | Surface layers per biome, underground water and lava (aquifers), ore veins, deepslate | planned |
 | 3 | Caves and canyons | planned |
 | 4 | Features: trees, flowers, grass, ores, lakes, in the order the game places them | planned |

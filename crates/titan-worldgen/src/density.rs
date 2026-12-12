@@ -6,11 +6,12 @@
 //! The arithmetic is 32-bit float in the same order as the game's.
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use serde_json::Value;
 
-use crate::noise::{NoiseStack, NormalNoise};
+use crate::noise::{NoiseStack, NormalNoise, Perlin, Volume};
 use crate::random::{PositionalFactory, Random};
 
 /// The game's data: noise definitions, density functions and settings.
@@ -48,6 +49,11 @@ pub enum Node {
     Lerp(Arc<Node>, Arc<Node>, Arc<Node>),
     Spline(Spline),
     RangeChoice { input: Arc<Node>, min: f32, max: f32, inside: Arc<Node>, outside: Arc<Node> },
+    IntervalSelect { input: Arc<Node>, thresholds: Vec<f32>, functions: Vec<Arc<Node>> },
+    /// Computed only at the corners of cells and blended in between.
+    Interpolated { input: Arc<Node>, cell_xz: i32, cell_y: i32 },
+    /// The old terrain noise: two limit noises chosen between by a main noise.
+    Blended { min: Arc<NoiseStack>, max: Arc<NoiseStack>, main: Arc<NoiseStack>, xz: f64, y: f64, main_xz: f64, main_y: f64 },
     /// Marks that exist for caching or interpolation in chunk generation; a
     /// single point's value is just the input's.
     Pass(Arc<Node>),
@@ -93,10 +99,15 @@ fn lerp(alpha: f32, a: f32, b: f32) -> f32 {
 
 impl Spline {
     fn sample(&self, x: i32, y: i32, z: i32) -> f32 {
+        self.eval(&mut |node| node.sample(x, y, z))
+    }
+
+    /// The spline's value, given a way to read each coordinate function.
+    fn eval(&self, coordinate_value: &mut dyn FnMut(&Arc<Node>) -> f32) -> f32 {
         match self {
             Self::Constant(v) => *v,
             Self::Multipoint { coordinate, locations, values, derivatives } => {
-                let input = coordinate.sample(x, y, z);
+                let input = coordinate_value(coordinate);
                 // The first point the input is below, minus one.
                 let start = locations.partition_point(|l| input >= *l) as i32 - 1;
                 let last = locations.len() - 1;
@@ -105,17 +116,17 @@ impl Spline {
                     if derivative == 0.0 { value } else { value + derivative * (input - locations[index]) }
                 };
                 if start < 0 {
-                    return extend(values[0].sample(x, y, z), 0);
+                    return extend(values[0].eval(coordinate_value), 0);
                 }
                 let start = start as usize;
                 if start == last {
-                    return extend(values[last].sample(x, y, z), last);
+                    return extend(values[last].eval(coordinate_value), last);
                 }
                 let (x1, x2) = (locations[start], locations[start + 1]);
                 let t = (input - x1) / (x2 - x1);
                 let (d1, d2) = (derivatives[start], derivatives[start + 1]);
-                let y1 = values[start].sample(x, y, z);
-                let y2 = values[start + 1].sample(x, y, z);
+                let y1 = values[start].eval(coordinate_value);
+                let y2 = values[start + 1].eval(coordinate_value);
                 let a = d1 * (x2 - x1) - (y2 - y1);
                 let b = -d2 * (x2 - x1) + (y2 - y1);
                 lerp(t, y1, y2) + t * (1.0 - t) * lerp(t, a, b)
@@ -197,9 +208,349 @@ impl Node {
                 let v = input.sample(x, y, z);
                 if v >= *min && v < *max { inside.sample(x, y, z) } else { outside.sample(x, y, z) }
             }
+            Self::IntervalSelect { input, thresholds, functions } => {
+                let v = input.sample(x, y, z);
+                let pick = thresholds.iter().position(|t| v < *t).unwrap_or(functions.len() - 1);
+                functions[pick].sample(x, y, z)
+            }
+            Self::Interpolated { input, cell_xz, cell_y } => {
+                let (ix, iy, iz) = (x.rem_euclid(*cell_xz), y.rem_euclid(*cell_y), z.rem_euclid(*cell_xz));
+                if ix == 0 && iy == 0 && iz == 0 {
+                    return input.sample(x, y, z);
+                }
+                let volume = Volume::new([2, 2, 2], [x - ix, y - iy, z - iz], [*cell_xz, *cell_y, *cell_xz]);
+                let corners = input.sample_volume(&volume);
+                let at = |a, b, c| corners[volume.index(a, b, c)];
+                lerp3(
+                    ix as f32 / *cell_xz as f32,
+                    iy as f32 / *cell_y as f32,
+                    iz as f32 / *cell_xz as f32,
+                    [at(0, 0, 0), at(1, 0, 0), at(0, 1, 0), at(1, 1, 0), at(0, 0, 1), at(1, 0, 1), at(0, 1, 1), at(1, 1, 1)],
+                )
+            }
+            Self::Blended { .. } => self.sample_volume(&Volume::new([1, 1, 1], [x, y, z], [1, 1, 1]))[0],
             Self::Pass(input) => input.sample(x, y, z),
         }
     }
+}
+
+fn lerp3(a1: f32, a2: f32, a3: f32, c: [f32; 8]) -> f32 {
+    let lerp2 = |a1, a2, x00, x10, x01, x11| lerp(a2, lerp(a1, x00, x10), lerp(a1, x01, x11));
+    lerp(a3, lerp2(a1, a2, c[0], c[1], c[2], c[3]), lerp2(a1, a2, c[4], c[5], c[6], c[7]))
+}
+
+/// Results already worked out for one volume, so shared parts of the tree are
+/// computed once.
+#[derive(Default)]
+pub struct Memo(HashMap<(usize, Volume), Rc<Vec<f32>>>);
+
+fn clamp(v: f32, min: f32, max: f32) -> f32 {
+    if v < min { min } else { v.min(max) }
+}
+
+impl Node {
+    /// The values of the whole volume, as the game computes a volume (which
+    /// differs from sampling its points one by one in the last bits).
+    pub fn sample_volume(&self, volume: &Volume) -> Vec<f32> {
+        (*self.volume(volume, &mut Memo::default())).clone()
+    }
+
+    fn volume(&self, vol: &Volume, memo: &mut Memo) -> Rc<Vec<f32>> {
+        let key = (self as *const Node as usize, *vol);
+        if let Some(found) = memo.0.get(&key) {
+            return found.clone();
+        }
+        let result = Rc::new(self.compute_volume(vol, memo));
+        memo.0.insert(key, result.clone());
+        result
+    }
+
+    fn compute_volume(&self, vol: &Volume, memo: &mut Memo) -> Vec<f32> {
+        let len = vol.len();
+        match self {
+            Self::Const(v) => vec![*v; len],
+            Self::Noise { noise, xz_scale, y_scale, shift } => {
+                if shift.iter().all(Option::is_none) {
+                    let mut out = vec![0.0; len];
+                    noise.add_to_volume(&mut out, vol, *xz_scale, *y_scale, 1.0);
+                    return out;
+                }
+                let shifts: Vec<Option<Rc<Vec<f32>>>> = shift.iter().map(|s| s.as_ref().map(|n| n.volume(vol, memo))).collect();
+                let mut out = vec![0.0; len];
+                let mut index = 0;
+                for iz in 0..vol.size[2] {
+                    let base_z = f64::from(vol.block(2, iz)) * xz_scale;
+                    for ix in 0..vol.size[0] {
+                        let base_x = f64::from(vol.block(0, ix)) * xz_scale;
+                        for iy in 0..vol.size[1] {
+                            let shifted = |axis: usize, base: f64| match &shifts[axis] {
+                                Some(buffer) => base + f64::from(buffer[index]),
+                                None => base,
+                            };
+                            let base_y = f64::from(vol.block(1, iy)) * y_scale;
+                            out[index] = noise.get(shifted(0, base_x), shifted(1, base_y), shifted(2, base_z));
+                            index += 1;
+                        }
+                    }
+                }
+                out
+            }
+            Self::ShiftA(noise) | Self::Shift(noise) => {
+                let y_scale = if matches!(self, Self::ShiftA(_)) { 0.0 } else { 0.25 };
+                let mut out = vec![0.0; len];
+                noise.add_to_volume(&mut out, vol, 0.25, y_scale, 1.0);
+                out.iter_mut().for_each(|v| *v *= 4.0);
+                out
+            }
+            Self::ShiftB(noise) => {
+                let transposed = Volume::new([vol.size[2], vol.size[0], 1], [vol.min[2], vol.min[0], 0], [vol.step[2], vol.step[0], 1]);
+                let mut buffer = vec![0.0; transposed.len()];
+                noise.add_to_volume(&mut buffer, &transposed, 0.25, 0.25, 4.0);
+                let mut out = vec![0.0; len];
+                for z in 0..vol.size[2] {
+                    for x in 0..vol.size[0] {
+                        let value = buffer[transposed.index(z, x, 0)];
+                        let start = vol.index(x, 0, z);
+                        out[start..start + vol.size[1] as usize].fill(value);
+                    }
+                }
+                out
+            }
+            Self::Binary(op, l, r) => {
+                let mut out = (*l.volume(vol, memo)).clone();
+                let right = r.volume(vol, memo);
+                for (a, b) in out.iter_mut().zip(right.iter()) {
+                    match op {
+                        Binary::Add => *a += b,
+                        Binary::Sub => *a -= b,
+                        Binary::Mul => *a *= b,
+                        Binary::Div => *a /= b,
+                        Binary::Min => {
+                            if *b < *a {
+                                *a = *b;
+                            }
+                        }
+                        Binary::Max => {
+                            if *b > *a {
+                                *a = *b;
+                            }
+                        }
+                    }
+                }
+                out
+            }
+            Self::Unary(op, input) => {
+                let mut out = (*input.volume(vol, memo)).clone();
+                for v in out.iter_mut() {
+                    let x = *v;
+                    *v = match op {
+                        Unary::Abs => x.abs(),
+                        Unary::Square => x * x,
+                        Unary::Cube => x * x * x,
+                        Unary::HalfNegative => if x > 0.0 { x } else { x * 0.5 },
+                        Unary::QuarterNegative => if x > 0.0 { x } else { x * 0.25 },
+                        Unary::Squeeze => {
+                            let c = clamp(x, -1.0, 1.0);
+                            c / 2.0 - c * c * c / 24.0
+                        }
+                        Unary::Negate => -x,
+                    };
+                }
+                out
+            }
+            Self::Clamp(input, min, max) => {
+                let mut out = (*input.volume(vol, memo)).clone();
+                out.iter_mut().for_each(|v| *v = clamp(*v, *min, *max));
+                out
+            }
+            Self::Gradient { axis, from, to, from_value, factor } => {
+                let axis_index = match axis {
+                    Axis::X => 0,
+                    Axis::Y => 1,
+                    Axis::Z => 2,
+                };
+                let mut out = vec![0.0; len];
+                let mut index = 0;
+                for iz in 0..vol.size[2] {
+                    for ix in 0..vol.size[0] {
+                        for iy in 0..vol.size[1] {
+                            let coordinate = vol.block(axis_index, [ix, iy, iz][axis_index]);
+                            let relative = coordinate.clamp(*from.min(to), *from.max(to)) - from;
+                            out[index] = from_value + relative as f32 * factor;
+                            index += 1;
+                        }
+                    }
+                }
+                out
+            }
+            Self::Lerp(alpha, first, second) => {
+                let mut out = (*alpha.volume(vol, memo)).clone();
+                let (first, second) = (first.volume(vol, memo), second.volume(vol, memo));
+                for (i, a) in out.iter_mut().enumerate() {
+                    *a = if *a == 0.0 {
+                        first[i]
+                    } else if *a == 1.0 {
+                        second[i]
+                    } else {
+                        lerp(*a, first[i], second[i])
+                    };
+                }
+                out
+            }
+            Self::Spline(spline) => {
+                let mut buffers: HashMap<usize, Rc<Vec<f32>>> = HashMap::new();
+                spline.collect_coordinates(vol, memo, &mut buffers);
+                let mut index = 0;
+                (0..len)
+                    .map(|i| {
+                        index = i;
+                        spline.eval(&mut |node| buffers[&(Arc::as_ptr(node) as usize)][index])
+                    })
+                    .collect()
+            }
+            Self::RangeChoice { input, min, max, inside, outside } => {
+                let mut out = (*inside.volume(vol, memo)).clone();
+                let (input, outside) = (input.volume(vol, memo), outside.volume(vol, memo));
+                for i in 0..len {
+                    if !(input[i] >= *min && input[i] < *max) {
+                        out[i] = outside[i];
+                    }
+                }
+                out
+            }
+            Self::IntervalSelect { input, thresholds, functions } => {
+                let selector = input.volume(vol, memo);
+                let buffers: Vec<Rc<Vec<f32>>> = functions.iter().map(|f| f.volume(vol, memo)).collect();
+                (0..len)
+                    .map(|i| {
+                        let pick = thresholds.iter().position(|t| selector[i] < *t).unwrap_or(functions.len() - 1);
+                        buffers[pick][i]
+                    })
+                    .collect()
+            }
+            Self::Interpolated { input, cell_xz, cell_y } => interpolate(input, *cell_xz, *cell_y, vol, memo),
+            Self::Blended { min, max, main, xz, y, main_xz, main_y } => {
+                let (mut lo, mut hi, mut choice) = (vec![0.0; len], vec![0.0; len], vec![0.0; len]);
+                min.add_to_volume(&mut lo, vol, *xz, *y, 1.0);
+                max.add_to_volume(&mut hi, vol, *xz, *y, 1.0);
+                main.add_to_volume(&mut choice, vol, *main_xz, *main_y, 1.0);
+                (0..len)
+                    .map(|i| {
+                        let alpha = clamp(choice[i] + 0.5, 0.0, 1.0);
+                        if alpha == 0.0 {
+                            lo[i]
+                        } else if alpha == 1.0 {
+                            hi[i]
+                        } else {
+                            lerp(alpha, lo[i], hi[i])
+                        }
+                    })
+                    .collect()
+            }
+            Self::Pass(input) => (*input.volume(vol, memo)).clone(),
+        }
+    }
+}
+
+impl Spline {
+    fn collect_coordinates(&self, vol: &Volume, memo: &mut Memo, buffers: &mut HashMap<usize, Rc<Vec<f32>>>) {
+        if let Self::Multipoint { coordinate, values, .. } = self {
+            buffers.entry(Arc::as_ptr(coordinate) as usize).or_insert_with(|| coordinate.volume(vol, memo));
+            for v in values {
+                v.collect_coordinates(vol, memo, buffers);
+            }
+        }
+    }
+}
+
+/// An `interpolated` node over a volume: the input is worked out only at the
+/// corners of cells, and the blocks between are blended from them.
+fn interpolate(input: &Arc<Node>, cell_xz: i32, cell_y: i32, vol: &Volume, memo: &mut Memo) -> Vec<f32> {
+    let cells = [cell_xz, cell_y, cell_xz];
+    let step_ok = (0..3).all(|a| !(vol.step[a] != cells[a] && vol.size[a] != 1));
+    let aligned = (0..3).all(|a| vol.min[a].rem_euclid(cells[a]) == 0);
+    if step_ok && aligned {
+        return (*input.volume(vol, memo)).clone();
+    }
+    if vol.step != [1, 1, 1] {
+        let blocks = Volume::new([vol.size[0] * vol.step[0], vol.size[1] * vol.step[1], vol.size[2] * vol.step[2]], vol.min, [1, 1, 1]);
+        let full = interpolate_blocks(input, cell_xz, cell_y, &blocks, memo);
+        let mut out = vec![0.0; vol.len()];
+        for z in 0..vol.size[2] {
+            for x in 0..vol.size[0] {
+                for y in 0..vol.size[1] {
+                    out[vol.index(x, y, z)] = full[blocks.index(x * vol.step[0], y * vol.step[1], z * vol.step[2])];
+                }
+            }
+        }
+        return out;
+    }
+    interpolate_blocks(input, cell_xz, cell_y, vol, memo)
+}
+
+fn interpolate_blocks(input: &Arc<Node>, cell_xz: i32, cell_y: i32, vol: &Volume, memo: &mut Memo) -> Vec<f32> {
+    let cells = [cell_xz, cell_y, cell_xz];
+    let min_cell: Vec<i32> = (0..3).map(|a| vol.min[a].div_euclid(cells[a])).collect();
+    let max_cell: Vec<i32> = (0..3).map(|a| vol.max_block(a).div_euclid(cells[a])).collect();
+    let count: Vec<i32> = (0..3).map(|a| max_cell[a] - min_cell[a] + 1).collect();
+    let corner_size: Vec<i32> = (0..3).map(|a| if vol.max_block(a).rem_euclid(cells[a]) == 0 { count[a] } else { count[a] + 1 }).collect();
+    let corners = Volume::new([corner_size[0], corner_size[1], corner_size[2]], [min_cell[0] * cell_xz, min_cell[1] * cell_y, min_cell[2] * cell_xz], [cell_xz, cell_y, cell_xz]);
+    let buffer = input.volume(&corners, memo);
+    let (inv_xz, inv_y) = (1.0_f32 / cell_xz as f32, 1.0_f32 / cell_y as f32);
+    let mut out = vec![0.0; vol.len()];
+    for cz in 0..count[2] {
+        let nz = (cz + 1).min(corners.size[2] - 1);
+        for cx in 0..count[0] {
+            let nx = (cx + 1).min(corners.size[0] - 1);
+            let at = |x: i32, y: i32, z: i32| buffer[corners.index(x, y, z)];
+            let (mut v000, mut v100, mut v001, mut v101) = (at(cx, 0, cz), at(nx, 0, cz), at(cx, 0, nz), at(nx, 0, nz));
+            for cy in 0..count[1] {
+                let ny = (cy + 1).min(corners.size[1] - 1);
+                let (v010, v110, v011, v111) = (at(cx, ny, cz), at(nx, ny, cz), at(cx, ny, nz), at(nx, ny, nz));
+                let (ox, oy, oz) = (corners.block(0, cx) - vol.min[0], corners.block(1, cy) - vol.min[1], corners.block(2, cz) - vol.min[2]);
+                let (x0, y0, z0) = ((-ox).max(0), (-oy).max(0), (-oz).max(0));
+                let (x1, y1, z1) = (cell_xz.min(vol.size[0] - ox) - 1, cell_y.min(vol.size[1] - oy) - 1, cell_xz.min(vol.size[2] - oz) - 1);
+                for z in z0..=z1 {
+                    let alpha_z = z as f32 * inv_xz;
+                    let v00 = lerp(alpha_z, v000, v001);
+                    let v01 = lerp(alpha_z, v010, v011);
+                    let v10 = lerp(alpha_z, v100, v101);
+                    let v11 = lerp(alpha_z, v110, v111);
+                    for x in x0..=x1 {
+                        let alpha_x = x as f32 * inv_xz;
+                        let v_0 = lerp(alpha_x, v00, v10);
+                        let v_1 = lerp(alpha_x, v01, v11);
+                        let value_step = (v_1 - v_0) * inv_y;
+                        let mut value = v_0 + value_step * y0 as f32;
+                        let start = vol.index(ox + x, oy + y0, oz + z);
+                        for slot in &mut out[start..start + (y1 - y0 + 1).max(0) as usize] {
+                            *slot = value;
+                            value += value_step;
+                        }
+                    }
+                }
+                v000 = v010;
+                v100 = v110;
+                v001 = v011;
+                v101 = v111;
+            }
+        }
+    }
+    out
+}
+
+/// The layers of one of the old terrain noises, drawn from `random` in order.
+fn blended_fbm(random: &mut Random, first_octave: i32, smear_scale_y: f64, value_factor: f64) -> NoiseStack {
+    let octaves = -first_octave + 1;
+    let mut factor = 1.0_f64;
+    let mut value_factor = value_factor / (2.0_f64.powi(octaves) - 1.0);
+    let mut layers = Vec::new();
+    for _ in 0..octaves {
+        layers.push((Perlin::new_smeared(random, smear_scale_y * factor), factor, value_factor as f32));
+        factor /= 2.0;
+        value_factor *= 2.0;
+    }
+    NoiseStack::from_layers(layers)
 }
 
 /// Builds the density functions of a world: every noise generator is made
@@ -319,7 +670,30 @@ impl<'a> World<'a> {
             // Without blending or structures nearby these are constants.
             "blend_alpha" => Node::Const(1.0),
             "blend_offset" | "beardifier" => Node::Const(0.0),
-            "cache" | "interpolated" | "blend_density" | "flat_cache" | "cache_2d" | "cache_once" | "cache_all_in_cell" => Node::Pass(self.child(json, "input")),
+            "interpolated" => Node::Interpolated {
+                input: self.child(json, "input"),
+                cell_xz: json["cell_size_xz"].as_i64().expect("cell_size_xz") as i32,
+                cell_y: json["cell_size_y"].as_i64().expect("cell_size_y") as i32,
+            },
+            "interval_select" => Node::IntervalSelect {
+                input: self.child(json, "input"),
+                thresholds: json["thresholds"].as_array().expect("thresholds").iter().map(|t| t.as_f64().expect("number") as f32).collect(),
+                functions: json["functions"].as_array().expect("functions").iter().map(|f| self.build(f)).collect(),
+            },
+            "old_blended_noise" => {
+                let scale = |key: &str| json[key].as_f64().expect("blended noise scale");
+                let (xz_scale, y_scale, xz_factor, y_factor, smear) = (scale("xz_scale"), scale("y_scale"), scale("xz_factor"), scale("y_factor"), scale("smear_scale_multiplier"));
+                let mut random = self.random.from_hash_of("minecraft:terrain");
+                let xz = 684.412 * xz_scale;
+                let y = 684.412 * y_scale;
+                let limit_smear_y = y * smear;
+                let main_smear_y = limit_smear_y / y_factor;
+                let min = Arc::new(blended_fbm(&mut random, -15, limit_smear_y, 0.999_984_741_210_937_5));
+                let max = Arc::new(blended_fbm(&mut random, -15, limit_smear_y, 0.999_984_741_210_937_5));
+                let main = Arc::new(blended_fbm(&mut random, -7, main_smear_y, 12.75));
+                Node::Blended { min, max, main, xz, y, main_xz: xz / xz_factor, main_y: y / y_factor }
+            }
+            "cache" | "blend_density" | "flat_cache" | "cache_2d" | "cache_once" | "cache_all_in_cell" => Node::Pass(self.child(json, "input")),
             other => panic!("density function type {other} is not supported yet"),
         };
         Arc::new(node)
@@ -373,5 +747,48 @@ mod tests {
             }
         }
         assert_eq!(checked, 6 * 24);
+    }
+
+    /// `H` lines hold a hash of every float the game computed for the final
+    /// density of a whole chunk (16 by 384 by 16, in the game's order), `V`
+    /// lines a few of the values themselves.
+    #[test]
+    fn final_density_of_whole_chunks_matches_the_game() {
+        let data = Data::load();
+        let router = data.settings("minecraft:overworld").expect("overworld settings")["noise_router"].clone();
+        let mut worlds: HashMap<i64, World> = HashMap::new();
+        let mut hashes = HashMap::new();
+        let mut samples: HashMap<(i64, i32, i32), Vec<(usize, f32)>> = HashMap::new();
+        for line in include_str!("../tests/final_density_fixtures.txt").lines() {
+            let p: Vec<&str> = line.split(' ').collect();
+            let key = (p[1].parse::<i64>().unwrap(), p[2].parse::<i32>().unwrap(), p[3].parse::<i32>().unwrap());
+            if p[0] == "H" {
+                hashes.insert(key, (p[4].parse::<usize>().unwrap(), p[5].parse::<u64>().unwrap()));
+            } else {
+                let values = p[4..].iter().map(|v| {
+                    let (i, f) = v.split_once(':').unwrap();
+                    (i.parse().unwrap(), f.parse().unwrap())
+                });
+                samples.insert(key, values.collect());
+            }
+        }
+        for (key, (count, want_hash)) in &hashes {
+            let (seed, cx, cz) = *key;
+            let world = worlds.entry(seed).or_insert_with(|| World::new(&data, seed));
+            let node = world.function(router["final_density"].as_str().unwrap());
+            let volume = Volume::new([16, 384, 16], [cx * 16, -64, cz * 16], [1, 1, 1]);
+            let values = node.sample_volume(&volume);
+            assert_eq!(values.len(), *count);
+            for (index, want) in &samples[key] {
+                assert_eq!(values[*index], *want, "value {index} of chunk {cx} {cz} (seed {seed})");
+            }
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            for v in &values {
+                hash ^= u64::from(v.to_bits());
+                hash = hash.wrapping_mul(0x100_0000_01b3);
+            }
+            assert_eq!(hash, *want_hash, "hash of chunk {cx} {cz} (seed {seed})");
+        }
+        assert_eq!(hashes.len(), 8);
     }
 }
