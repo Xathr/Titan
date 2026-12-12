@@ -111,17 +111,6 @@ systemctl status titan
 Edit `/var/lib/titan/titan.toml` and run `sudo systemctl restart titan` to
 apply configuration changes.
 
-## Run with Docker
-
-```bash
-docker build -t titan .
-docker run -d --name titan -p 25565:25565 -v titan-data:/data titan
-docker logs -f titan
-```
-
-The `titan-data` volume holds `titan.toml`. Because the server listens on
-`0.0.0.0` inside the container, leave `address` at its default.
-
 ## Updating
 
 ```bash

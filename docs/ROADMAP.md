@@ -8,7 +8,7 @@ Each milestone is one tagged release.
 | v0.2.0 | Protocol codec: VarInt, strings, framing | done |
 | v0.3.0 | Handshake and server list ping | done |
 | v0.4.0 | Offline login and configuration state | done |
-| v0.5.0 | Install guides, Docker, systemd | done |
+| v0.5.0 | Install guides and a systemd unit | done |
 | v0.6.0 | Registry and tag data, known packs, configuration completion | done |
 | v0.7.0 | Play state: join, flat world, chunk streaming, keep-alive | done |
 | v0.8.0 | Tick loop, world clock, chat, join/leave messages, tab list | done |
