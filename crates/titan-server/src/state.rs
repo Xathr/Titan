@@ -51,6 +51,9 @@ pub struct Shared {
     pub players: Players,
     world_ticks: AtomicI64,
     next_entity_id: AtomicI32,
+    /// Present when `online_mode` is on.
+    #[cfg(feature = "online")]
+    pub auth: Option<crate::online::Authenticator>,
     /// Block changes waiting for a later tick: `(due tick, block)`.
     scheduled: std::sync::Mutex<Vec<Due>>,
 }
@@ -68,7 +71,23 @@ impl Shared {
         } else {
             World::open(biome, WorldBlocks::load(), &config.world_dir)?
         };
+        #[cfg(feature = "online")]
+        let auth = if config.online_mode {
+            let auth = crate::online::Authenticator::new(&config.session_server)
+                .map_err(|e| std::io::Error::other(format!("could not make the server's encryption key: {e}")))?;
+            Some(auth)
+        } else {
+            None
+        };
+        #[cfg(not(feature = "online"))]
+        if config.online_mode {
+            return Err(std::io::Error::other(
+                "online_mode is on, but this build does not include it. Rebuild with: cargo build --release --features online",
+            ));
+        }
         Ok(Self {
+            #[cfg(feature = "online")]
+            auth,
             players: Players::new(config.max_players as usize),
             config,
             config_data,

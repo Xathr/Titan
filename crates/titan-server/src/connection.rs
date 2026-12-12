@@ -133,9 +133,23 @@ where
         return finish(r, w).await;
     }
 
-    // Offline mode: trust the claimed name and derive the UUID from it.
-    let uuid = offline_uuid(&start.name);
-    let slot = match shared.players.reserve(uuid, &start.name, shared.next_entity_id()) {
+    // Online mode proves the account with Mojang. Offline mode trusts the
+    // claimed name and derives the UUID from it.
+    #[cfg(feature = "online")]
+    let verified = match &shared.auth {
+        Some(auth) => match verify_online(r, w, auth, &start.name).await? {
+            Some(profile) => Some(profile),
+            None => return Ok(()),
+        },
+        None => None,
+    };
+    #[cfg(not(feature = "online"))]
+    let verified: Option<crate::login::Verified> = None;
+    let (uuid, name, properties) = match verified {
+        Some(profile) => (profile.uuid, profile.name, profile.properties),
+        None => (offline_uuid(&start.name), start.name.clone(), Vec::new()),
+    };
+    let slot = match shared.players.reserve(uuid, &name, shared.next_entity_id()) {
         Ok(slot) => slot,
         Err(err) => {
             let message = match err {
@@ -147,7 +161,8 @@ where
         }
     };
     slot.set_address(peer);
-    debug!(name = %start.name, %uuid, "player logging in");
+    slot.set_properties(properties.clone());
+    debug!(%name, %uuid, "player logging in");
     let threshold = shared.config.compression_threshold;
     if threshold >= 0 {
         write_typed(w, &SetCompression { threshold }).await?;
@@ -155,8 +170,7 @@ where
         w.enable(threshold);
         r.enable_compression(threshold);
     }
-    write_typed(w, &LoginSuccess { uuid, name: start.name.clone(), session_id: Uuid::new_v4() })
-        .await?;
+    write_typed(w, &LoginSuccess { uuid, name, properties, session_id: Uuid::new_v4() }).await?;
 
     let ack = recv(r).await?;
     if ack.id != LoginAcknowledged::ID {
@@ -165,6 +179,69 @@ where
     ack.decode::<LoginAcknowledged>()?;
 
     serve_configuration(r, w, shared, &slot).await
+}
+
+/// Encrypts the connection and asks Mojang who the player is. `None` means the
+/// player was refused and has been told why.
+#[cfg(feature = "online")]
+async fn verify_online<R, W>(
+    r: &mut FrameReader<R>,
+    w: &mut FrameWriter<W>,
+    auth: &crate::online::Authenticator,
+    name: &str,
+) -> Result<Option<crate::online::Profile>, ConnectionError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    use rand_core::{OsRng, RngCore};
+    use titan_protocol::crypto::ciphers;
+    use titan_protocol::packets::login::{EncryptionRequest, EncryptionResponse};
+
+    let mut challenge = [0u8; 4];
+    OsRng.fill_bytes(&mut challenge);
+    write_typed(
+        w,
+        &EncryptionRequest {
+            server_id: String::new(),
+            public_key: auth.public_der().to_vec(),
+            challenge: challenge.to_vec(),
+            should_authenticate: true,
+        },
+    )
+    .await?;
+    w.flush().await.map_err(ProtocolError::from)?;
+
+    let packet = recv(r).await?;
+    if packet.id != EncryptionResponse::ID {
+        return Err(ConnectionError::UnexpectedPacket(packet.id));
+    }
+    let reply: EncryptionResponse = packet.decode()?;
+    let secret = auth.decrypt(&reply.shared_secret).and_then(|s| <[u8; 16]>::try_from(s).ok());
+    let proved = auth.decrypt(&reply.challenge).is_some_and(|c| c == challenge);
+    let (Some(secret), true) = (secret, proved) else {
+        write_typed(w, &LoginDisconnect::plain("Encryption failed.")).await?;
+        finish(r, w).await?;
+        return Ok(None);
+    };
+    let (encrypt, decrypt) = ciphers(&secret);
+    w.enable_encryption(encrypt);
+    r.enable_encryption(decrypt);
+
+    let hash = crate::online::server_hash("", &secret, auth.public_der());
+    match auth.verify(name, &hash).await {
+        Ok(profile) => Ok(Some(profile)),
+        Err(err) => {
+            debug!(%name, %err, "login refused");
+            let message = match err {
+                crate::online::AuthError::NotVerified => "Failed to verify username! Try restarting your game and the launcher.",
+                _ => "Could not reach the authentication servers. Please try again.",
+            };
+            write_typed(w, &LoginDisconnect::plain(message)).await?;
+            finish(r, w).await?;
+            Ok(None)
+        }
+    }
 }
 
 /// Reads packets until one with `wanted` arrives, skipping the harmless

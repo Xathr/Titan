@@ -12,6 +12,9 @@ tokio = { workspace = true, features = ["io-util"] }
 thiserror.workspace = true
 uuid.workspace = true
 flate2.workspace = true
+aes = "0.8"
+cfb8 = "0.8"
+cipher = "0.4"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }

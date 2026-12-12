@@ -44,6 +44,11 @@ pub struct Config {
     /// compression off, which is best on a home network or the same machine
     /// and uses the least CPU. Around 256 saves bandwidth over the internet.
     pub compression_threshold: i32,
+    /// Check every player's account with Mojang and encrypt connections.
+    /// Needs a build with `--features online`.
+    pub online_mode: bool,
+    /// The session server used to check accounts in online mode.
+    pub session_server: String,
 }
 
 impl Default for Config {
@@ -58,6 +63,8 @@ impl Default for Config {
             world_dir: PathBuf::from("world"),
             autosave_seconds: 30,
             compression_threshold: -1,
+            online_mode: false,
+            session_server: "https://sessionserver.mojang.com".to_owned(),
         }
     }
 }
@@ -122,6 +129,19 @@ worker_threads = {worker_threads}
 #   256 = on:  saves bandwidth for players over the internet
 compression_threshold = {compression}
 
+# --- Accounts ----------------------------------------------
+
+# false = anyone can join with any name (fine for friends on a LAN).
+# true  = every player is checked with Mojang, so only real accounts can
+#         join, and they keep their own skin and identity. Connections are
+#         encrypted. Needs a build made with:
+#             cargo build --release --features online
+online_mode = {online}
+
+# Where accounts are checked in online mode. Leave this alone unless you
+# know why you are changing it.
+session_server = {session}
+
 # --- World -------------------------------------------------
 
 # Folder the world is saved in. Leave it as "" to never save
@@ -139,6 +159,8 @@ autosave_seconds = {autosave}
             view_distance = self.view_distance,
             worker_threads = self.worker_threads,
             compression = self.compression_threshold,
+            online = self.online_mode,
+            session = toml::Value::String(self.session_server.clone()),
             world = world,
             autosave = self.autosave_seconds,
         )
