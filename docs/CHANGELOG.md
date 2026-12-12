@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.29.0
+- Caves and canyons, made the way the game makes them. Ordinary caves, the extra deep caves and canyons are dug into every chunk from the world seed, with the same shapes, sizes and places as the game; what they open fills with air, water or lava as the underground water rules say, and the dirt under a grass block a cave opens becomes grass again. Every block of 72 chunks over three seeds was compared with the game's own carving and matched.
+- Still to come for vanilla worlds: trees, flowers, grass and other plants, ore pockets (apart from the big veins), and structures.
+
 ## v0.28.4
 - Joining no longer lags: chunks are now made by a background task, 16 at a time on all cores, while the connection carries on with chat, commands and movement and sends chunks as they finish. Before, each small group was made inside the connection and the whole view took about twice as long.
 

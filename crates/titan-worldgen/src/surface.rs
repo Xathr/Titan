@@ -139,11 +139,29 @@ pub struct SurfaceBuilder {
     frozen_oceans: Vec<(&'static str, f32)>,
     snow_block: u16,
     packed_ice: u16,
+    /// Blocks the carvers treat specially.
+    carve_blocks: CarveBlocks,
     noise_random: PositionalFactory,
     clay_bands: Vec<u16>,
     preliminary: Arc<Node>,
     ore_veins: Vec<Arc<Node>>,
     sea_level: i32,
+}
+
+/// The blocks caves and canyons care about, as palette numbers.
+#[derive(Debug, Clone, Copy)]
+pub struct CarveBlocks {
+    pub bedrock: u16,
+    pub grass: u16,
+    pub mycelium: u16,
+    pub dirt: u16,
+}
+
+/// What building the surface of a chunk worked out, for finding the top
+/// material of a block later (when a cave opens the ground).
+pub struct SurfaceInfo {
+    preliminary: Vec<f32>,
+    ore_density: HashMap<usize, Vec<f32>>,
 }
 
 struct Compiler<'a, 'w> {
@@ -281,6 +299,7 @@ impl SurfaceBuilder {
         let clay_bands = generate_bands(&mut noise_random.from_hash_of("minecraft:clay_bands"), &ids);
         let snow_block = palette.id("snow_block");
         let packed_ice = palette.id("packed_ice");
+        let carve_blocks = CarveBlocks { bedrock: palette.id("bedrock"), grass: palette.id("grass_block"), mycelium: palette.id("mycelium"), dirt: palette.id("dirt") };
         palette.id("ice");
         let frozen_oceans = ["frozen_ocean", "deep_frozen_ocean"].map(|name| (name, data.biome_temperature(name).map_or(0.0, |(t, _)| t))).to_vec();
         let settings = data.settings("minecraft:overworld").expect("settings");
@@ -301,6 +320,7 @@ impl SurfaceBuilder {
             frozen_oceans,
             snow_block,
             packed_ice,
+            carve_blocks,
             noise_random,
             clay_bands,
             preliminary,
@@ -311,6 +331,40 @@ impl SurfaceBuilder {
 
     pub fn palette(&self) -> &Palette {
         &self.palette
+    }
+
+    pub fn carve_blocks(&self) -> CarveBlocks {
+        self.carve_blocks
+    }
+
+    /// What the surface rules would put at `(x, y, z)` if it were the top of
+    /// the ground (one block of stone above and below), as the game works out
+    /// the dirt under a grass block a cave has just opened. `heights` are the
+    /// chunk's column heights (one above the highest block), `z * 16 + x`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn top_material(&self, info: &SurfaceInfo, chunk_x: i32, chunk_z: i32, heights: &[i32], x: i32, y: i32, z: i32, under_fluid: bool, biomes: &dyn BiomeAt) -> Option<u16> {
+        let (lx, lz) = (x - chunk_x * 16, z - chunk_z * 16);
+        let at = |x: i32, z: i32| heights[(z * 16 + x) as usize];
+        let mut context = Context {
+            x,
+            z,
+            y,
+            gradient_x: at((lx + 1).min(15), lz) - at((lx - 1).max(0), lz),
+            gradient_z: at(lx, (lz + 1).min(15)) - at(lx, (lz - 1).max(0)),
+            surface_depth: self.surface_depth(x, z),
+            secondary: None,
+            min_surface_level: None,
+            stone_above: 1,
+            stone_below: 1,
+            water_height: if under_fluid { y + 1 } else { i32::MIN },
+            biome: None,
+            chunk_x,
+            chunk_z,
+            preliminary: &info.preliminary,
+            biomes,
+            ore_density: &info.ore_density,
+        };
+        self.apply(&self.rule, &mut context, x, y, z)
     }
 
     fn surface_depth(&self, x: i32, z: i32) -> i32 {
@@ -326,7 +380,7 @@ impl SurfaceBuilder {
 
     /// Replaces the stone and water of a freshly shaped chunk with the layers
     /// the game puts there. `blocks` is in the order of [`Volume::index`].
-    pub fn build(&self, chunk_x: i32, chunk_z: i32, blocks: &mut [u16], biomes: &dyn BiomeAt) {
+    pub fn build(&self, chunk_x: i32, chunk_z: i32, blocks: &mut [u16], biomes: &dyn BiomeAt) -> SurfaceInfo {
         let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
         let (min_x, min_z) = (chunk_x * 16, chunk_z * 16);
         let get = |blocks: &[u16], x: i32, y: i32, z: i32| -> u16 {
@@ -421,6 +475,7 @@ impl SurfaceBuilder {
                 }
             }
         }
+        SurfaceInfo { preliminary: preliminary.to_vec(), ore_density }
     }
 
     fn apply(&self, rule: &Rule, ctx: &mut Context<'_>, x: i32, y: i32, z: i32) -> Option<u16> {

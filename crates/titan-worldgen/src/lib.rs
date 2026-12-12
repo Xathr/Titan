@@ -6,6 +6,7 @@
 
 pub mod aquifer;
 pub mod biome;
+pub mod carver;
 pub mod density;
 pub mod legacy_noise;
 pub mod noise;
