@@ -24,11 +24,18 @@ pub struct FrameReader<R> {
     buf: Vec<u8>,
     /// Start of the unconsumed bytes in `buf`.
     pos: usize,
+    /// Compression threshold once enabled; frames then carry a data length.
+    compression: Option<i32>,
 }
 
 impl<R: AsyncRead + Unpin> FrameReader<R> {
     pub fn new(reader: R) -> Self {
-        Self { reader, buf: Vec::with_capacity(INITIAL_CAPACITY), pos: 0 }
+        Self { reader, buf: Vec::with_capacity(INITIAL_CAPACITY), pos: 0, compression: None }
+    }
+
+    /// Expects the compressed frame layout from the next packet on.
+    pub fn enable_compression(&mut self, threshold: i32) {
+        self.compression = Some(threshold);
     }
 
     /// Reads the next packet. Cancel-safe.
@@ -84,10 +91,23 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
         }
 
         let mut frame = &avail[..len];
-        let id = varint::read(&mut frame)?;
-        let body = frame.to_vec();
+        let packet = if self.compression.is_some() {
+            let size = varint::read(&mut frame)?;
+            if size == 0 {
+                let id = varint::read(&mut frame)?;
+                RawPacket { id, body: frame.to_vec() }
+            } else {
+                let inflated = crate::compress::inflate(frame, size)?;
+                let mut slice = inflated.as_slice();
+                let id = varint::read(&mut slice)?;
+                RawPacket { id, body: slice.to_vec() }
+            }
+        } else {
+            let id = varint::read(&mut frame)?;
+            RawPacket { id, body: frame.to_vec() }
+        };
         self.pos += prefix + len;
-        Ok(Some(RawPacket { id, body }))
+        Ok(Some(packet))
     }
 }
 

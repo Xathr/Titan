@@ -76,6 +76,23 @@ impl Encode for LoginSuccess {
     }
 }
 
+/// Clientbound, Login state, ID 0x03: from the next packet on, frames use the
+/// compressed layout when they are at least `threshold` bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetCompression {
+    pub threshold: i32,
+}
+
+impl Packet for SetCompression {
+    const ID: i32 = 0x03;
+}
+
+impl Encode for SetCompression {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.threshold);
+    }
+}
+
 /// Serverbound, Login state, ID 0x03. Has no fields; moves to Configuration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LoginAcknowledged;
