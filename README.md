@@ -33,8 +33,8 @@ cargo run --release
 ```
 
 Add `localhost` as a server in a Minecraft 26.3 client and you will see
-Titan's MOTD and player count. Full instructions for Linux, macOS, Windows,
-systemd are in [docs/INSTALL.md](docs/INSTALL.md).
+Titan's MOTD and player count. Full instructions for Linux, macOS, Windows
+and systemd are in [docs/INSTALL.md](docs/INSTALL.md).
 
 ## Configuration
 
