@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.16.1
+- Blocks that need support now need it: a hanging lantern needs a block above, torches, standing lanterns, doors and tall plants need a block below, wall torches, ladders, buttons and levers need the block they are attached to. They cannot be placed without it, and they disappear when it is broken (and whatever depended on them goes too).
+- You can no longer place a block inside yourself or another player.
+- A new `titan.toml` is written with a heading and a comment above every setting. Existing files are left alone.
+- A tidier console: a logo at start-up, a running clock, coloured levels, and short messages (`+ Zed joined the game`, `- Zed left the game`, `! Zed was kicked: ...`, `Ready on 0.0.0.0:25565`). `NO_COLOR=1` turns colours off.
+- The version shown at start-up is now correct.
+
 ## v0.16.0
 - Packet compression, as vanilla does it: set `compression_threshold` in `titan.toml` (for example 256) and packets at least that long are compressed with zlib in both directions. The default is -1 (off), which uses the least CPU and is right for a home network or the same machine; turn it on to save bandwidth for players over the internet.
 - With compression on, chunks and registry data are compressed per player instead of being sent straight from shared memory, so expect more CPU and memory per player.
