@@ -63,7 +63,7 @@ async fn recv<R: AsyncRead + Unpin>(r: &mut FrameReader<R>) -> Result<RawPacket,
     }
 }
 
-async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Shared, peer: SocketAddr) -> Result<(), ConnectionError>
+async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Arc<Shared>, peer: SocketAddr) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -110,7 +110,7 @@ async fn serve_login<R, W>(
     r: &mut FrameReader<R>,
     w: &mut FrameWriter<W>,
     handshake: &Handshake,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     peer: SocketAddr,
 ) -> Result<(), ConnectionError>
 where
@@ -272,7 +272,7 @@ async fn expect<R: AsyncRead + Unpin>(
 async fn serve_configuration<R, W>(
     r: &mut FrameReader<R>,
     w: &mut W,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     slot: &PlayerSlot<'_>,
 ) -> Result<(), ConnectionError>
 where
