@@ -303,8 +303,11 @@ where
                 match packet.id {
                     serverbound::KEEP_ALIVE => {
                         let response: KeepAliveResponse = packet.decode()?;
-                        if pending.is_some_and(|(id, _)| id == response.id) {
-                            pending = None;
+                        if let Some((id, sent)) = pending {
+                            if id == response.id {
+                                slot.set_latency(sent.elapsed().as_millis().min(60_000) as u32);
+                                pending = None;
+                            }
                         }
                     }
                     serverbound::MOVE_PLAYER_POS
@@ -414,6 +417,8 @@ where
                                 world: &shared.world,
                                 position: slot.position(),
                                 edit: Some(&edit),
+                                stats: Some(&shared.stats),
+                                latency: slot.latency(),
                             };
                             commands::run(clean_chat(&command.command).as_str(), &ctx)
                         };

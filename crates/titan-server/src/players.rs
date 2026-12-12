@@ -218,6 +218,8 @@ struct Member {
     look: Look,
     /// Skin textures from Mojang, empty for offline players.
     properties: Arc<[Property]>,
+    /// Milliseconds a keep-alive took to come back, once one has.
+    latency: Option<u32>,
 }
 
 /// Where players first appear.
@@ -351,6 +353,7 @@ impl Players {
                 motion: Motion::at(self.spawn.0, self.spawn.1, self.spawn.2),
                 look: Look::default(),
                 properties: Arc::from([]),
+                latency: None,
             },
         );
         drop(members);
@@ -373,6 +376,17 @@ impl PlayerSlot<'_> {
     /// Remembers where the player connected from, for the console.
     pub fn set_address(&self, address: std::net::SocketAddr) {
         *self.address.lock().unwrap_or_else(|e| e.into_inner()) = Some(address);
+    }
+
+    /// Records how long the last keep-alive took to answer.
+    pub fn set_latency(&self, milliseconds: u32) {
+        if let Some(member) = self.players.members().get_mut(&self.uuid) {
+            member.latency = Some(milliseconds);
+        }
+    }
+
+    pub fn latency(&self) -> Option<u32> {
+        self.players.members().get(&self.uuid).and_then(|m| m.latency)
     }
 
     /// Sets the skin textures other players will see.
