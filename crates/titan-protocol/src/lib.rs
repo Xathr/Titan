@@ -7,10 +7,16 @@
 pub mod error;
 pub mod frame;
 pub mod packet;
+pub mod packets;
 pub mod reader;
 pub mod state;
 pub mod varint;
 pub mod writer;
+
+/// Protocol version spoken by this build (Minecraft 26.3).
+pub const PROTOCOL_VERSION: i32 = 777;
+/// Human-readable game version matching [`PROTOCOL_VERSION`].
+pub const GAME_VERSION: &str = "26.3";
 
 pub use error::{ProtocolError, Result};
 pub use frame::{RawPacket, read_packet, write_packet, write_typed};

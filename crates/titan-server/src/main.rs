@@ -1,5 +1,8 @@
 mod config;
+mod connection;
 mod server;
+mod state;
+mod status;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,8 +15,7 @@ use crate::server::Server;
 
 const CONFIG_PATH: &str = "titan.toml";
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn main() -> ExitCode {
     tracing_subscriber::fmt()
         .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
         .init();
@@ -26,6 +28,22 @@ async fn main() -> ExitCode {
         }
     };
 
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(config.effective_worker_threads())
+        .max_blocking_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(err) => {
+            error!("could not start async runtime: {err}");
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(run(config))
+}
+
+async fn run(config: Config) -> ExitCode {
     let server = match Server::bind(config).await {
         Ok(server) => server,
         Err(err) => {

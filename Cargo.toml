@@ -13,6 +13,7 @@ repository = "https://github.com/xathr/titan"
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "time", "signal", "sync"] }
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"

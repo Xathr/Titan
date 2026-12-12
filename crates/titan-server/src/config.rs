@@ -28,6 +28,9 @@ pub struct Config {
     pub motd: String,
     /// Maximum number of players shown in the server list.
     pub max_players: u32,
+    /// Async worker threads. 0 picks automatically (CPU count, at most 4).
+    /// Lower values use less memory and CPU on small hosts.
+    pub worker_threads: usize,
 }
 
 impl Default for Config {
@@ -37,6 +40,7 @@ impl Default for Config {
             port: 25565,
             motd: "A Titan Minecraft Server".to_owned(),
             max_players: 20,
+            worker_threads: 0,
         }
     }
 }
@@ -59,6 +63,14 @@ impl Config {
             toml::from_str(&text).map_err(|source| ConfigError::Parse { path: shown, source })?;
         config.validate()?;
         Ok(config)
+    }
+
+    /// Resolves `worker_threads`, applying the automatic default.
+    pub fn effective_worker_threads(&self) -> usize {
+        match self.worker_threads {
+            0 => std::thread::available_parallelism().map_or(1, |n| n.get()).min(4),
+            n => n,
+        }
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
