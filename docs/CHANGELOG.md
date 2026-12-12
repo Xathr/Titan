@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.18.0
+- Online mode: `online_mode = true` makes every player prove their Minecraft account. The connection is encrypted (AES-128 with a key agreed over RSA), the player is checked with Mojang's session server, they join under their real name and UUID, and everyone sees their skin.
+- It is an optional build feature so the normal build stays small and quick: `cargo build --release --features online` (about 2 MB bigger, 15 s slower). A normal build refuses `online_mode = true` and says how to rebuild.
+- `session_server` in `titan.toml` sets where accounts are checked.
+- Checked without a Mojang account: the key exchange, encryption (compared with Java's own AES/CFB8), the server hash (the documented examples) and the whole login against a stand-in session server, including wrong challenges and unknown players. A real account login has not been tried.
+
 ## v0.17.1
 - Faster builds: a plain `cargo build` now builds only the server (the bot and data tools are built when asked for: `cargo build -p titan-bot`). Release builds use thin link-time optimisation with 4 code units: a clean build went from 33 s to 19 s and a rebuild after a code change from 21 s to 8 s on a 4-core machine. The binary is about 10% bigger.
 - `cargo build --profile max` keeps the old, slowest-to-build, smallest settings.

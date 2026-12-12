@@ -18,6 +18,7 @@ use flate2::read::ZlibDecoder;
 use flate2::write::ZlibEncoder;
 use tokio::io::AsyncWrite;
 
+use crate::crypto::Encrypt;
 use crate::error::{ProtocolError, Result};
 use crate::varint;
 
@@ -58,10 +59,13 @@ fn compress_frame(out: &mut Vec<u8>, packet: &[u8], threshold: i32) {
 }
 
 /// An [`AsyncWrite`] that turns plain frames into compressed ones once
-/// [`enable`](Self::enable) has been called. Until then it passes bytes through.
+/// [`enable`](Self::enable) has been called, and encrypts the stream once
+/// [`enable_encryption`](Self::enable_encryption) has. Until then it passes
+/// bytes through.
 pub struct FrameWriter<W> {
     inner: W,
     threshold: Option<i32>,
+    encrypt: Option<Encrypt>,
     /// Plain bytes that do not yet make a whole frame.
     input: Vec<u8>,
     /// Compressed bytes waiting for the socket.
@@ -73,12 +77,18 @@ pub struct FrameWriter<W> {
 
 impl<W> FrameWriter<W> {
     pub fn new(inner: W) -> Self {
-        Self { inner, threshold: None, input: Vec::new(), out: Vec::new(), out_pos: 0, owed: None }
+        Self { inner, threshold: None, encrypt: None, input: Vec::new(), out: Vec::new(), out_pos: 0, owed: None }
     }
 
     /// Compresses everything written from now on.
     pub fn enable(&mut self, threshold: i32) {
         self.threshold = Some(threshold);
+    }
+
+    /// Encrypts everything written from now on. Anything already written
+    /// should have been flushed first.
+    pub fn enable_encryption(&mut self, cipher: Encrypt) {
+        self.encrypt = Some(cipher);
     }
 
     /// Moves every complete frame from `input` to `out`.
@@ -120,17 +130,26 @@ impl<W: AsyncWrite + Unpin> FrameWriter<W> {
 impl<W: AsyncWrite + Unpin> AsyncWrite for FrameWriter<W> {
     fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
-        let Some(threshold) = this.threshold else {
+        if this.threshold.is_none() && this.encrypt.is_none() {
             return Pin::new(&mut this.inner).poll_write(cx, buf);
-        };
+        }
         if let Some(n) = this.owed {
             // Called again for a write already taken: finish sending it.
             ready!(this.drain(cx))?;
             this.owed = None;
             return Poll::Ready(Ok(n));
         }
-        this.input.extend_from_slice(buf);
-        this.convert(threshold)?;
+        let from = this.out.len();
+        match this.threshold {
+            Some(threshold) => {
+                this.input.extend_from_slice(buf);
+                this.convert(threshold)?;
+            }
+            None => this.out.extend_from_slice(buf),
+        }
+        if let Some(cipher) = this.encrypt.as_mut() {
+            cipher.apply(&mut this.out[from..]);
+        }
         this.owed = Some(buf.len());
         match this.drain(cx) {
             Poll::Ready(result) => {
@@ -204,6 +223,44 @@ mod tests {
         // First frame: length 12, data length 0, then id and 10 bytes.
         assert_eq!(&wire[..3], &[12, 0, 1]);
         assert!(wire.len() < 100, "a thousand zeros compress to almost nothing: {}", wire.len());
+    }
+
+    #[tokio::test]
+    async fn encryption_and_compression_stack() {
+        let (enc, _) = crate::crypto::ciphers(&[3; 16]);
+        let (_, dec) = crate::crypto::ciphers(&[3; 16]);
+        let mut writer = FrameWriter::new(Vec::new());
+        writer.enable(32);
+        writer.enable_encryption(enc);
+        let mut plain = Vec::new();
+        write_packet(&mut plain, 5, &[9; 400]).await.unwrap();
+        write_packet(&mut plain, 6, b"tiny").await.unwrap();
+        for piece in plain.chunks(13) {
+            writer.write_all(piece).await.unwrap();
+        }
+        let wire = writer.inner;
+        assert!(!wire.windows(4).any(|w| w == b"tiny"), "nothing readable on the wire");
+        let mut reader = FrameReader::new(wire.as_slice());
+        reader.enable_compression(32);
+        reader.enable_encryption(dec);
+        assert_eq!(reader.next_packet().await.unwrap(), RawPacket { id: 5, body: vec![9; 400] });
+        assert_eq!(reader.next_packet().await.unwrap(), RawPacket { id: 6, body: b"tiny".to_vec() });
+    }
+
+    #[tokio::test]
+    async fn encryption_alone_covers_plain_frames() {
+        let (enc, _) = crate::crypto::ciphers(&[4; 16]);
+        let (_, dec) = crate::crypto::ciphers(&[4; 16]);
+        let mut writer = FrameWriter::new(Vec::new());
+        writer.enable_encryption(enc);
+        let mut plain = Vec::new();
+        write_packet(&mut plain, 1, b"secret").await.unwrap();
+        writer.write_all(&plain).await.unwrap();
+        let wire = writer.inner;
+        assert!(!wire.windows(6).any(|w| w == b"secret"));
+        let mut reader = FrameReader::new(wire.as_slice());
+        reader.enable_encryption(dec);
+        assert_eq!(reader.next_packet().await.unwrap().body, b"secret");
     }
 
     #[tokio::test]

@@ -5,6 +5,7 @@
 //! owns no sockets, which keeps it easy to test and reuse.
 
 pub mod compress;
+pub mod crypto;
 pub mod error;
 pub mod frame;
 pub mod frame_reader;

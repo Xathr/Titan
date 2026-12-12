@@ -26,11 +26,19 @@ pub struct FrameReader<R> {
     pos: usize,
     /// Compression threshold once enabled; frames then carry a data length.
     compression: Option<i32>,
+    decrypt: Option<crate::crypto::Decrypt>,
 }
 
 impl<R: AsyncRead + Unpin> FrameReader<R> {
     pub fn new(reader: R) -> Self {
-        Self { reader, buf: Vec::with_capacity(INITIAL_CAPACITY), pos: 0, compression: None }
+        Self { reader, buf: Vec::with_capacity(INITIAL_CAPACITY), pos: 0, compression: None, decrypt: None }
+    }
+
+    /// Decrypts everything received from now on, including bytes that have
+    /// already arrived but not been used yet.
+    pub fn enable_encryption(&mut self, mut cipher: crate::crypto::Decrypt) {
+        cipher.apply(&mut self.buf[self.pos..]);
+        self.decrypt = Some(cipher);
     }
 
     /// Expects the compressed frame layout from the next packet on.
@@ -48,6 +56,10 @@ impl<R: AsyncRead + Unpin> FrameReader<R> {
             let n = self.reader.read_buf(&mut self.buf).await?;
             if n == 0 {
                 return Err(ProtocolError::Io(std::io::ErrorKind::UnexpectedEof.into()));
+            }
+            if let Some(cipher) = self.decrypt.as_mut() {
+                let start = self.buf.len() - n;
+                cipher.apply(&mut self.buf[start..]);
             }
         }
     }

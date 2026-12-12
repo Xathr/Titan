@@ -1063,6 +1063,164 @@ mod tests {
         assert_eq!(entries, [(0, 0b10), (6, 5), (15, 1), (16, 0x7F)], "already crouching when Bob arrives");
     }
 
+    /// A stand-in for Mojang's session server: answers every request with `reply`
+    /// (200 and that body, or 204 for `None`) and records the request lines.
+    #[cfg(feature = "online")]
+    async fn fake_session_server(reply: Option<&'static str>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let log = log.clone();
+                tokio::spawn(async move {
+                    let mut buf = vec![0u8; 4096];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let text = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    log.lock().unwrap().push(text.lines().next().unwrap_or("").to_owned());
+                    let response = match reply {
+                        Some(body) => format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+                        None => "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned(),
+                    };
+                    let _ = socket.write_all(response.as_bytes()).await;
+                });
+            }
+        });
+        (url, seen)
+    }
+
+    /// Plays the client's side of online login up to the server's answer.
+    /// Returns the secret used and the first packet read after encryption started.
+    #[cfg(feature = "online")]
+    async fn online_client(addr: SocketAddr, name: &str) -> ([u8; 16], Vec<u8>, titan_protocol::RawPacket) {
+        use rsa::pkcs8::DecodePublicKey;
+        use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
+        use titan_protocol::crypto::ciphers;
+        use titan_protocol::packets::login::{EncryptionResponse, LoginStart};
+        use titan_protocol::{FrameReader, FrameWriter};
+        use tokio::io::AsyncWriteExt;
+
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (read, write) = stream.into_split();
+        let (mut reader, mut writer) = (FrameReader::new(read), FrameWriter::new(write));
+        let mut out = Vec::new();
+        titan_protocol::encode_typed(
+            &mut out,
+            &Handshake { protocol_version: PROTOCOL_VERSION, server_address: "localhost".into(), server_port: addr.port(), intent: Intent::Login },
+        )
+        .unwrap();
+        titan_protocol::encode_typed(&mut out, &LoginStart { name: name.into(), uuid: uuid::Uuid::nil() }).unwrap();
+        writer.write_all(&out).await.unwrap();
+
+        let request = reader.next_packet().await.unwrap();
+        assert_eq!(request.id, 1, "an encryption request");
+        let mut r = titan_protocol::Reader::new(&request.body);
+        assert_eq!(r.read_string(20).unwrap(), "");
+        let key_len = r.read_varint().unwrap() as usize;
+        let der = r.read_bytes(key_len).unwrap().to_vec();
+        let challenge_len = r.read_varint().unwrap() as usize;
+        let challenge = r.read_bytes(challenge_len).unwrap().to_vec();
+        assert!(r.read_bool().unwrap(), "the client is asked to authenticate");
+
+        let public = RsaPublicKey::from_public_key_der(&der).unwrap();
+        let secret = [0x5a; 16];
+        let response = EncryptionResponse {
+            shared_secret: public.encrypt(&mut rand_core::OsRng, Pkcs1v15Encrypt, &secret).unwrap(),
+            challenge: public.encrypt(&mut rand_core::OsRng, Pkcs1v15Encrypt, &challenge).unwrap(),
+        };
+        let mut out = Vec::new();
+        titan_protocol::encode_typed(&mut out, &response).unwrap();
+        writer.write_all(&out).await.unwrap();
+        writer.flush().await.unwrap();
+        let (encrypt, decrypt) = ciphers(&secret);
+        writer.enable_encryption(encrypt);
+        reader.enable_encryption(decrypt);
+        let answer = reader.next_packet().await.unwrap();
+        (secret, der, answer)
+    }
+
+    #[cfg(feature = "online")]
+    async fn start_online(session_server: String) -> SocketAddr {
+        let config = Config { online_mode: true, session_server, ..test_config() };
+        let server = Server::bind_with_timing(config, PlayTiming::default()).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(server.run(std::future::pending()));
+        addr
+    }
+
+    #[cfg(feature = "online")]
+    #[tokio::test]
+    async fn online_login_encrypts_verifies_and_uses_the_real_profile() {
+        let (url, seen) = fake_session_server(Some(
+            r#"{"id":"069a79f444e94726a5befca90e38aaf5","name":"Notch","properties":[{"name":"textures","value":"VEVYVFVSRVM=","signature":"c2ln"}]}"#,
+        ))
+        .await;
+        let addr = start_online(url).await;
+        let (secret, der, answer) = online_client(addr, "notch").await;
+        assert_eq!(answer.id, 2, "login success, readable only through the cipher");
+        let mut r = titan_protocol::Reader::new(&answer.body);
+        assert_eq!(r.read_uuid().unwrap().to_string(), "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+        assert_eq!(r.read_string(16).unwrap(), "Notch", "the name Mojang knows, not the one typed");
+        assert_eq!(r.read_varint().unwrap(), 1, "one profile property");
+        assert_eq!(r.read_string(64).unwrap(), "textures");
+        assert_eq!(r.read_string(32767).unwrap(), "VEVYVFVSRVM=");
+        assert!(r.read_bool().unwrap());
+        assert_eq!(r.read_string(1024).unwrap(), "c2ln");
+
+        let hash = crate::online::server_hash("", &secret, &der);
+        let line = seen.lock().unwrap()[0].clone();
+        assert!(line.starts_with("GET /session/minecraft/hasJoined?username=notch&serverId="), "{line}");
+        assert!(line.contains(&format!("serverId={hash} ")), "{line} should carry {hash}");
+    }
+
+    #[cfg(feature = "online")]
+    #[tokio::test]
+    async fn online_login_refuses_players_mojang_does_not_know() {
+        let (url, _) = fake_session_server(None).await;
+        let addr = start_online(url).await;
+        let (_, _, answer) = online_client(addr, "Impostor").await;
+        assert_eq!(answer.id, 0, "a login disconnect");
+        let text = String::from_utf8_lossy(&answer.body).into_owned();
+        assert!(text.contains("verify"), "{text}");
+    }
+
+    #[cfg(feature = "online")]
+    #[tokio::test]
+    async fn online_login_refuses_a_wrong_challenge() {
+        use rsa::pkcs8::DecodePublicKey;
+        use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
+        use titan_protocol::packets::login::{EncryptionResponse, LoginStart};
+        let (url, seen) = fake_session_server(None).await;
+        let addr = start_online(url).await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, PROTOCOL_VERSION, Intent::Login).await;
+        send(&mut s, &LoginStart { name: "Cheat".into(), uuid: uuid::Uuid::nil() }).await;
+        let request = read_packet(&mut s).await.unwrap();
+        let mut r = titan_protocol::Reader::new(&request.body);
+        r.read_string(20).unwrap();
+        let n = r.read_varint().unwrap() as usize;
+        let public = RsaPublicKey::from_public_key_der(r.read_bytes(n).unwrap()).unwrap();
+        let wrong = EncryptionResponse {
+            shared_secret: public.encrypt(&mut rand_core::OsRng, Pkcs1v15Encrypt, &[1u8; 16]).unwrap(),
+            challenge: public.encrypt(&mut rand_core::OsRng, Pkcs1v15Encrypt, b"nope").unwrap(),
+        };
+        send(&mut s, &wrong).await;
+        let answer = read_packet(&mut s).await.unwrap();
+        assert_eq!(answer.id, 0, "refused before Mojang is even asked");
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[cfg(not(feature = "online"))]
+    #[tokio::test]
+    async fn online_mode_needs_a_build_that_includes_it() {
+        let config = Config { online_mode: true, ..test_config() };
+        let err = Server::bind_with_timing(config, PlayTiming::default()).await.err().expect("refused");
+        assert!(err.to_string().contains("--features online"), "{err}");
+    }
+
     #[tokio::test]
     async fn fill_reaches_everyone_as_one_packet_per_section() {
         use titan_protocol::WriteExt;

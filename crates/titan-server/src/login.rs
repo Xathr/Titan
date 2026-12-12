@@ -15,6 +15,15 @@ pub fn offline_uuid(name: &str) -> Uuid {
     uuid::Builder::from_md5_bytes(hash).into_uuid()
 }
 
+/// Stand-in for a verified profile in builds without online mode, so the
+/// login code reads the same either way. It is never constructed.
+#[cfg(not(feature = "online"))]
+pub struct Verified {
+    pub uuid: uuid::Uuid,
+    pub name: String,
+    pub properties: Vec<titan_protocol::packets::login::Property>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

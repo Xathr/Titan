@@ -111,6 +111,26 @@ systemctl status titan
 Edit `/var/lib/titan/titan.toml` and run `sudo systemctl restart titan` to
 apply configuration changes.
 
+## Online mode (real accounts)
+
+By default Titan runs in offline mode: anyone can join with any name, which is
+fine for friends on a home network. If the server is open to the internet, use
+online mode so that only real Minecraft accounts can join, with their own skins:
+
+1. Build with the extra feature (it adds about 2 MB and 15 seconds):
+
+   ```
+   cargo build --release --features online
+   ```
+
+2. In `titan.toml`, set `online_mode = true`.
+
+3. Restart. Players are checked with Mojang when they join, and the connection
+   is encrypted. The server needs to be able to reach `sessionserver.mojang.com`.
+
+A normal build (without the feature) refuses to start if `online_mode = true`,
+and tells you what to rebuild with.
+
 ## Your world and backups
 
 Titan saves the world in a `world` folder next to `titan.toml`: automatically

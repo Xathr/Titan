@@ -22,8 +22,9 @@ Each milestone is one tagged release.
 | v0.15.0 | Stairs that curve into corners; buttons that pop back out | done |
 | v0.16.0 | Packet compression (off by default; `compression_threshold`) | done |
 | v0.17.0 | Quick building (`/setblock`, `/fill`), a nicer `/help`, more console detail | done |
-| v0.18.0 | Online-mode login and encryption | next |
-| later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
+| v0.18.0 | Online-mode login: account checks with Mojang, encrypted connections, player skins | done |
+| v0.19.0 | Terrain generation (hills, caves, trees) | next |
+| later | Entities and mobs, held items and armour on other players, plugins | planned |
 
 ## How registry data works
 
