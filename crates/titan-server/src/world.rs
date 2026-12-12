@@ -82,6 +82,7 @@ fn write_chunk_data(out: &mut Vec<u8>, biome_id: i32) {
     write_surface_section(&mut sections, biome_id);
     for _ in 1..SECTIONS {
         sections.write_u16(0); // no non-air blocks
+        sections.write_u16(0); // no fluids
         write_single_value(&mut sections, block::AIR as i32);
         write_single_value(&mut sections, biome_id);
     }
@@ -94,6 +95,7 @@ fn write_chunk_data(out: &mut Vec<u8>, biome_id: i32) {
 /// The bottom section: bedrock, two dirt layers, grass, then air.
 fn write_surface_section(out: &mut Vec<u8>, biome_id: i32) {
     out.write_u16((SURFACE_LAYERS * 256) as u16); // non-air block count
+    out.write_u16(0); // fluid count: no water or lava
 
     // Indirect palette at 4 bits per block.
     let palette = [block::AIR, block::BEDROCK, block::DIRT, block::GRASS_BLOCK];
@@ -190,6 +192,7 @@ mod tests {
         for i in 0..SECTIONS {
             let blocks = s.read_u16().unwrap();
             assert_eq!(blocks, if i == 0 { 1024 } else { 0 }, "section {i}");
+            assert_eq!(s.read_u16().unwrap(), 0, "fluid count of section {i}");
             let bits = s.read_u8().unwrap();
             if bits == 0 {
                 s.read_varint().unwrap();
