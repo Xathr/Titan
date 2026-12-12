@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.28.1
+- Fixed vanilla worlds coming out as a solid block of stone up to the sky: the generator's "air" was being turned into stone because air is not in the table of placeable blocks. Air is now mapped directly, and the server refuses to start if the generator ever makes a block it does not know, instead of quietly using stone.
+
 ## v0.28.0
 - Minecraft's own world generator is now in the server: `world_type = "vanilla"`, the default for new worlds. Land, seas, mountains, biomes, surface layers, ore veins, underground water and lava, bedrock and deepslate come out the way the game makes them from the same seed (checked block by block against the game, see VANILLA_TERRAIN.md). Chunks carry the game's biomes, which vary with height (cave biomes underground).
 - Chunks are generated side by side on all cores, away from the threads that talk to players. First join takes a few seconds (about 12 s for the full view of 289 chunks on 4 cores); the server stays at about 20 MB.

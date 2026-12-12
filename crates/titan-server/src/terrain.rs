@@ -147,8 +147,13 @@ impl Vanilla {
         let data = titan_worldgen::density::Data::load();
         let overworld = titan_worldgen::overworld::Overworld::new(&data, seed as i64);
         let palette = overworld.palette();
+        // Air is not in the table of block names (it cannot be placed), so it
+        // is mapped by hand; every other block the generator can make must exist.
         let states = (0..palette.len())
-            .map(|i| blocks.parse_state(palette.name(i as u16)).unwrap_or_else(|_| blocks.parse_state("stone").expect("stone exists")))
+            .map(|i| match palette.name(i as u16) {
+                "air" => 0,
+                name => blocks.parse_state(name).unwrap_or_else(|e| panic!("the generator makes {name}, which this server does not know: {e}")),
+            })
             .collect();
         let biome_ids = (0..overworld.biome_count())
             .map(|i| crate::config_data::registry_entry_id("worldgen/biome", overworld.biome_name(i as u16)).unwrap_or(0))
@@ -849,6 +854,7 @@ mod tests {
         let g = Generator::new(Kind::Vanilla, 1234, &blocks, 0);
         let sections = g.chunk(5, -7);
         assert_eq!(sections.len(), SECTIONS);
+        assert!(sections.iter().any(|s| (0..SECTION_VOLUME).any(|i| s.get(i) == 0)), "there is air above the ground");
         let bedrock = blocks.parse_state("bedrock").unwrap();
         let floor = (0..16 * 16).filter(|i| sections[0].get(*i) == bedrock).count();
         assert!(floor >= 200, "mostly bedrock on the bottom layer ({floor})");
