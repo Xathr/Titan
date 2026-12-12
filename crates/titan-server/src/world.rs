@@ -6,13 +6,16 @@
 //! only when a player edits it, and from then on it is encoded from what it
 //! actually contains (and cached until the next edit).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::io;
+use std::path::Path;
 use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use titan_protocol::packets::play::LEVEL_CHUNK_WITH_LIGHT_ID;
 use titan_protocol::{WriteExt, varint};
 
 use crate::light::{self, CELLS, CELLS_PER_SECTION, Edges, LIGHT_SECTIONS};
+use crate::storage::{Storage, encode_region, region_of};
 
 const BLOCK_DATA: &str = include_str!("../data/world_blocks.txt");
 
@@ -29,8 +32,8 @@ mod block {
 pub const MIN_Y: i32 = -64;
 /// Build height: 24 sections of 16 blocks (`height` of the dimension type).
 pub const HEIGHT: i32 = 384;
-const SECTIONS: usize = (HEIGHT / 16) as usize;
-const SECTION_VOLUME: usize = 16 * 16 * 16;
+pub(crate) const SECTIONS: usize = (HEIGHT / 16) as usize;
+pub(crate) const SECTION_VOLUME: usize = 16 * 16 * 16;
 /// Layers of solid ground in the flat world: bedrock, dirt, dirt, grass.
 const SURFACE_LAYERS: usize = 4;
 
@@ -140,15 +143,24 @@ pub enum EditError {
 
 /// A 16x16x16 piece of a chunk.
 #[derive(Clone)]
-enum Section {
+pub(crate) enum Section {
     /// Every block is the same state; costs two bytes.
     Uniform(u16),
     /// One state per block, indexed by `y << 8 | z << 4 | x`.
     Blocks(Box<[u16; SECTION_VOLUME]>),
 }
 
+impl std::fmt::Debug for Section {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Uniform(state) => write!(f, "Uniform({state})"),
+            Self::Blocks(_) => f.write_str("Blocks(..)"),
+        }
+    }
+}
+
 impl Section {
-    fn get(&self, index: usize) -> u16 {
+    pub(crate) fn get(&self, index: usize) -> u16 {
         match self {
             Self::Uniform(state) => *state,
             Self::Blocks(blocks) => blocks[index],
@@ -200,9 +212,24 @@ impl Chunk {
         Self { sections, encoded: Mutex::new(None) }
     }
 
+    /// Whether every block equals the other chunk's.
+    fn matches(&self, other: &Chunk) -> bool {
+        self.sections.iter().zip(&other.sections).all(|(a, b)| match (a, b) {
+            (Section::Uniform(x), Section::Uniform(y)) => x == y,
+            _ => (0..SECTION_VOLUME).all(|i| a.get(i) == b.get(i)),
+        })
+    }
+
     fn invalidate(&mut self) {
         *self.encoded.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
     }
+}
+
+/// What a save wrote.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct SaveStats {
+    pub chunks: usize,
+    pub regions: usize,
 }
 
 pub struct World {
@@ -211,6 +238,10 @@ pub struct World {
     /// The encoded chunk body of an unedited chunk.
     pristine: Vec<u8>,
     chunks: RwLock<HashMap<(i32, i32), Chunk>>,
+    /// Where the world is saved, if it is saved at all.
+    storage: Option<Storage>,
+    /// Regions with changes not yet written to disk.
+    dirty: Mutex<HashSet<(i32, i32)>>,
 }
 
 impl World {
@@ -221,7 +252,73 @@ impl World {
             &blocks,
             &Edges::uniform(SURFACE_LAYERS as u16),
         );
-        Self { biome, blocks, pristine, chunks: RwLock::default() }
+        Self {
+            biome,
+            blocks,
+            pristine,
+            chunks: RwLock::default(),
+            storage: None,
+            dirty: Mutex::default(),
+        }
+    }
+
+    /// A world saved in `dir`, loading whatever was saved there before.
+    pub fn open(biome: i32, blocks: WorldBlocks, dir: &Path) -> io::Result<Self> {
+        let storage = Storage::open(dir)?;
+        let loaded = storage.load_all(blocks.state_count)?;
+        let mut world = Self::new(biome, blocks);
+        world.chunks = RwLock::new(
+            loaded
+                .into_iter()
+                .map(|(key, sections)| (key, Chunk { sections, encoded: Mutex::new(None) }))
+                .collect(),
+        );
+        world.storage = Some(storage);
+        Ok(world)
+    }
+
+    /// How many chunks differ from the generated world.
+    pub fn edited_chunks(&self) -> usize {
+        self.read().len()
+    }
+
+    /// Writes every region changed since the last save. Safe to call at any
+    /// time; changes made while it runs are picked up by the next save.
+    pub fn save(&self) -> io::Result<SaveStats> {
+        let Some(storage) = &self.storage else { return Ok(SaveStats::default()) };
+        let regions: Vec<_> = {
+            let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
+            std::mem::take(&mut *dirty).into_iter().collect()
+        };
+        let pristine = Chunk::pristine();
+        let (mut stats, mut first_error) = (SaveStats::default(), None);
+        for region in regions {
+            // Serialise while holding the lock (CPU only), write after letting go of it.
+            let (bytes, count) = {
+                let chunks = self.read();
+                let mut selected: Vec<(i32, i32, &[Section])> = chunks
+                    .iter()
+                    .filter(|(key, _)| region_of(key.0, key.1) == region)
+                    // A chunk that was edited back to how it started needs no space.
+                    .filter(|(_, chunk)| !chunk.matches(&pristine))
+                    .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice()))
+                    .collect();
+                selected.sort_unstable_by_key(|(x, z, _)| (*x, *z));
+                (encode_region(&selected), selected.len())
+            };
+            let written = if count == 0 { storage.remove(region) } else { storage.write(region, &bytes) };
+            match written {
+                Ok(()) => {
+                    stats.chunks += count;
+                    stats.regions += 1;
+                }
+                Err(err) => {
+                    self.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(region);
+                    first_error.get_or_insert(err);
+                }
+            }
+        }
+        first_error.map_or(Ok(stats), Err)
     }
 
     pub fn blocks(&self) -> &WorldBlocks {
@@ -283,6 +380,9 @@ impl World {
         }
         section.set(index, state);
         chunk.invalidate();
+        if self.storage.is_some() {
+            self.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(region_of(key.0, key.1));
+        }
         // A neighbour lights its edge using our border columns, so an edit on
         // the border makes its cached encoding out of date too.
         let (lx, lz) = (x & 15, z & 15);
@@ -906,6 +1006,113 @@ mod tests {
         assert_eq!(w.light_at(7, -57, 8), Some((9, 0)));
         w.set_block((7, -57, 8), GLOWSTONE, |_| {}).unwrap();
         assert_eq!(w.light_at(7, -58, 8), Some((9, 14)), "under a glowstone block");
+    }
+
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("titan-world-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        dir
+    }
+
+    fn open(dir: &std::path::Path) -> World {
+        World::open(5, WorldBlocks::load(), dir).unwrap()
+    }
+
+    #[test]
+    fn saved_edits_come_back_when_the_world_is_reopened() {
+        let dir = temp_dir("roundtrip");
+        let w = open(&dir);
+        let edits = [((3, -60, 3), 1u16), ((-20, 50, 70), 2), ((600, -64, -600), 3)];
+        for (pos, state) in edits {
+            w.set_block(pos, state, |_| {}).unwrap();
+        }
+        w.set_block((3, -61, 3), 0, |_| {}).unwrap(); // dig the grass
+        assert_eq!(w.save().unwrap(), SaveStats { chunks: 3, regions: 3 });
+        drop(w);
+
+        let w = open(&dir);
+        assert_eq!(w.edited_chunks(), 3);
+        for (pos, state) in edits {
+            assert_eq!(w.block_at(pos.0, pos.1, pos.2), Some(state), "{pos:?}");
+        }
+        assert_eq!(w.block_at(3, -61, 3), Some(0), "the dug block stays dug");
+        assert_eq!(w.block_at(4, -61, 3), Some(9), "its neighbour is still grass");
+        // The reloaded chunk encodes exactly as before: same blocks, light and heights.
+        let again = chunk(&w, 0, 0);
+        assert_eq!(again.sections[0][block_index(3, -60, 3)], 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn only_changed_regions_are_rewritten() {
+        let dir = temp_dir("dirty");
+        let w = open(&dir);
+        assert_eq!(w.save().unwrap(), SaveStats::default(), "nothing to save yet");
+        w.set_block((0, 10, 0), 1, |_| {}).unwrap(); // region (0, 0)
+        w.set_block((16 * 40, 10, 0), 1, |_| {}).unwrap(); // region (1, 0)
+        assert_eq!(w.save().unwrap().regions, 2);
+        let first = std::fs::metadata(dir.join("r.0.0.titan")).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+
+        w.set_block((16 * 40, 11, 0), 1, |_| {}).unwrap();
+        assert_eq!(w.save().unwrap(), SaveStats { chunks: 1, regions: 1 });
+        assert_eq!(std::fs::metadata(dir.join("r.0.0.titan")).unwrap().modified().unwrap(), first, "untouched");
+        assert_eq!(w.save().unwrap(), SaveStats::default(), "and now there is nothing to do again");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_chunk_edited_back_to_normal_takes_no_disk_space() {
+        let dir = temp_dir("revert");
+        let w = open(&dir);
+        w.set_block((0, 10, 0), 1, |_| {}).unwrap();
+        w.save().unwrap();
+        assert!(dir.join("r.0.0.titan").exists());
+        w.set_block((0, 10, 0), 0, |_| {}).unwrap(); // put it back
+        assert_eq!(w.save().unwrap(), SaveStats { chunks: 0, regions: 1 });
+        assert!(!dir.join("r.0.0.titan").exists(), "the now-empty region file is removed");
+        assert!(open(&dir).edited_chunks() == 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_save_is_retried_and_loses_nothing() {
+        let dir = temp_dir("failure");
+        let w = open(&dir);
+        w.set_block((0, 10, 0), 1, |_| {}).unwrap();
+        std::fs::remove_dir_all(&dir).unwrap(); // the disk "goes away"
+        assert!(w.save().is_err(), "writing into a missing directory fails");
+        std::fs::create_dir_all(&dir).unwrap(); // and comes back
+        assert_eq!(w.save().unwrap(), SaveStats { chunks: 1, regions: 1 }, "the change was still pending");
+        assert_eq!(open(&dir).block_at(0, 10, 0), Some(1));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_world_without_a_directory_saves_nothing_and_says_so() {
+        let w = world();
+        w.set_block((0, 10, 0), 1, |_| {}).unwrap();
+        assert_eq!(w.save().unwrap(), SaveStats::default());
+    }
+
+    #[test]
+    fn a_damaged_region_does_not_stop_the_world_opening() {
+        let dir = temp_dir("damaged");
+        let w = open(&dir);
+        w.set_block((0, 10, 0), 1, |_| {}).unwrap();
+        w.save().unwrap();
+        drop(w);
+        let file = dir.join("r.0.0.titan");
+        let mut bytes = std::fs::read(&file).unwrap();
+        let middle = bytes.len() / 2;
+        bytes[middle] ^= 0xFF;
+        std::fs::write(&file, bytes).unwrap();
+
+        let w = open(&dir);
+        assert_eq!(w.edited_chunks(), 0, "the unreadable region is not loaded");
+        assert!(dir.join("r.0.0.titan.corrupt").exists());
+        assert_eq!(w.block_at(0, 10, 0), Some(0), "that area is back to the flat world");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

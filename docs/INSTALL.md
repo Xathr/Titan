@@ -111,6 +111,16 @@ systemctl status titan
 Edit `/var/lib/titan/titan.toml` and run `sudo systemctl restart titan` to
 apply configuration changes.
 
+## Your world and backups
+
+Titan saves the world in a `world` folder next to `titan.toml`: automatically
+every 30 seconds while changes are being made, and when the server stops with
+Ctrl+C (or `systemctl stop titan`). Only chunks that players have edited are
+stored, so the folder stays small.
+
+To back up the world, stop the server and copy the `world` folder. To start
+over, stop the server and delete it. See [WORLD.md](WORLD.md) for details.
+
 ## Updating
 
 ```bash
