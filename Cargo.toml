@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-datagen"]
+members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-datagen", "crates/titan-bot"]
 
 [workspace.package]
 version = "0.1.0"

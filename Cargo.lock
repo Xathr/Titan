@@ -408,6 +408,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "titan-bot"
+version = "0.1.0"
+dependencies = [
+ "titan-protocol",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "titan-datagen"
 version = "0.1.0"
 dependencies = [
