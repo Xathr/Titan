@@ -201,6 +201,10 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
     for id in air {
         let _ = writeln!(out, "air {id}");
     }
+    for (name, kind) in [("minecraft:bucket", "empty"), ("minecraft:water_bucket", "water"), ("minecraft:lava_bucket", "lava")] {
+        let id = items[name]["protocol_id"].as_u64().ok_or("bucket item missing")?;
+        let _ = writeln!(out, "bucket {kind} {id}");
+    }
     for (item, state) in placeable {
         let _ = writeln!(out, "item {item} {state}");
     }

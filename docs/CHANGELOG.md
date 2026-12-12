@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.21.0
+- Flowing water and lava. Sources spread (water 7 blocks, lava 3), fall, thin out, dry up when their source is removed, and two water sources beside a gap fill it with a third. Lava meeting water becomes obsidian or cobblestone. Digging next to the sea lets it in; placing a block removes the water it replaces.
+- Buckets: an empty bucket scoops up the source you look at and a full one pours water or lava where you look. The Use Item packet was checked against the game's own encoder.
+- Fluid work is capped at 1500 blocks per tick, and changes go out as one packet per 16x16x16 section, so even a 27,000-block flood costs about 1.4 ms in its worst tick.
+- Not yet: water pushing players or putting out fire, lava lakes, and plants or torches being washed away.
+
 ## v0.20.1
 - Tidied two lint warnings; no change in behaviour.
 

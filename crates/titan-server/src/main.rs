@@ -5,6 +5,7 @@ mod config;
 mod connect;
 mod config_data;
 mod connection;
+mod fluid;
 mod light;
 mod logging;
 mod login;

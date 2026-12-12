@@ -984,7 +984,7 @@ dependencies = [
 
 [[package]]
 name = "titan-bot"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "titan-protocol",
  "tokio",
@@ -993,14 +993,14 @@ dependencies = [
 
 [[package]]
 name = "titan-datagen"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "titan-protocol"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "aes",
  "cfb8",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "titan-server"
-version = "0.20.0"
+version = "0.20.1"
 dependencies = [
  "md-5",
  "rand_core",
