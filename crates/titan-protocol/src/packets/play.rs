@@ -1,5 +1,6 @@
 use uuid::Uuid;
 
+use crate::error::ProtocolError;
 use crate::packet::{Decode, Encode, Packet};
 use crate::reader::Reader;
 use crate::text;
@@ -9,6 +10,12 @@ use crate::error::Result;
 /// Packs a block position into the protocol's 64-bit form.
 pub fn pack_position(x: i32, y: i32, z: i32) -> i64 {
     ((i64::from(x) & 0x3FF_FFFF) << 38) | ((i64::from(z) & 0x3FF_FFFF) << 12) | (i64::from(y) & 0xFFF)
+}
+
+/// Splits a packed block position into `(x, y, z)`.
+pub fn unpack_position(packed: i64) -> (i32, i32, i32) {
+    // Each field is sign-extended by shifting it to the top of the word first.
+    ((packed >> 38) as i32, ((packed << 52) >> 52) as i32, ((packed << 26) >> 38) as i32)
 }
 
 /// Converts degrees to the protocol's one-byte angle (256 steps per turn).
@@ -26,6 +33,10 @@ pub mod serverbound {
     pub const MOVE_PLAYER_POS_ROT: i32 = 0x1F;
     pub const MOVE_PLAYER_ROT: i32 = 0x20;
     pub const MOVE_PLAYER_STATUS_ONLY: i32 = 0x21;
+    pub const SET_CARRIED_ITEM: i32 = 0x36;
+    pub const SET_CREATIVE_MODE_SLOT: i32 = 0x39;
+    pub const PLAYER_ACTION: i32 = 0x29;
+    pub const USE_ITEM_ON: i32 = 0x42;
 }
 
 /// Clientbound, Play state, ID 0x20.
@@ -627,6 +638,171 @@ impl PlayerMove {
     }
 }
 
+/// What a client's Player Action packet asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BlockAction {
+    StartDestroy,
+    ChangeDestroyDirection,
+    AbortDestroy,
+    StopDestroy,
+    /// Dropping items, swapping hands, releasing a bow, spear stabs: not handled.
+    Other(i32),
+}
+
+/// Serverbound, Play state, ID 0x29 (Player Action).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PlayerAction {
+    pub action: BlockAction,
+    pub pos: (i32, i32, i32),
+    /// Face of the block, as a `Direction` ID (0 down, 1 up, 2 north, 3 south, 4 west, 5 east).
+    pub face: u8,
+    /// Acknowledge with Block Changed Ack once handled.
+    pub sequence: i32,
+}
+
+impl Packet for PlayerAction {
+    const ID: i32 = serverbound::PLAYER_ACTION;
+}
+
+impl Decode for PlayerAction {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let action = match r.read_varint()? {
+            0 => BlockAction::StartDestroy,
+            1 => BlockAction::ChangeDestroyDirection,
+            2 => BlockAction::AbortDestroy,
+            3 => BlockAction::StopDestroy,
+            other => BlockAction::Other(other),
+        };
+        let pos = unpack_position(r.read_i64()?);
+        let face = r.read_u8()?;
+        let sequence = r.read_varint()?;
+        Ok(Self { action, pos, face, sequence })
+    }
+}
+
+/// The offset a block face points in, as `(dx, dy, dz)`.
+pub fn face_offset(face: u8) -> Option<(i32, i32, i32)> {
+    match face {
+        0 => Some((0, -1, 0)),
+        1 => Some((0, 1, 0)),
+        2 => Some((0, 0, -1)),
+        3 => Some((0, 0, 1)),
+        4 => Some((-1, 0, 0)),
+        5 => Some((1, 0, 0)),
+        _ => None,
+    }
+}
+
+/// Serverbound, Play state, ID 0x42 (Use Item On): right-clicking a block.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct UseItemOn {
+    pub off_hand: bool,
+    /// The block that was clicked.
+    pub pos: (i32, i32, i32),
+    pub face: u8,
+    /// Where on the block face the click landed, from 0 to 1 on each axis.
+    pub cursor: [f32; 3],
+    pub inside: bool,
+    pub sequence: i32,
+}
+
+impl Packet for UseItemOn {
+    const ID: i32 = serverbound::USE_ITEM_ON;
+}
+
+impl Decode for UseItemOn {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let hand = r.read_varint()?;
+        let pos = unpack_position(r.read_i64()?);
+        let face = u8::try_from(r.read_varint()?)
+            .ok()
+            .filter(|f| *f < 6)
+            .ok_or(ProtocolError::InvalidValue { what: "block face", value: -1 })?;
+        let cursor = [r.read_f32()?, r.read_f32()?, r.read_f32()?];
+        let inside = r.read_bool()?;
+        let _world_border_hit = r.read_bool()?;
+        let sequence = r.read_varint()?;
+        Ok(Self { off_hand: hand == 1, pos, face, cursor, inside, sequence })
+    }
+}
+
+/// Serverbound, Play state, ID 0x36 (Set Held Item): the selected hotbar slot, 0 to 8.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetCarriedItem {
+    pub slot: i16,
+}
+
+impl Packet for SetCarriedItem {
+    const ID: i32 = serverbound::SET_CARRIED_ITEM;
+}
+
+impl Decode for SetCarriedItem {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { slot: r.read_i16()? })
+    }
+}
+
+/// Serverbound, Play state, ID 0x39 (Set Creative Mode Slot).
+///
+/// Only the start of the item stack is read: how many, and which item. The
+/// optional data components that may follow (names, enchantments, ...) are
+/// ignored, because they have no bearing on what block the item places.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetCreativeModeSlot {
+    /// Inventory slot; the hotbar is slots 36 to 44.
+    pub slot: i16,
+    /// The item's ID in the `minecraft:item` registry, or `None` for an empty slot.
+    pub item: Option<i32>,
+}
+
+impl Packet for SetCreativeModeSlot {
+    const ID: i32 = serverbound::SET_CREATIVE_MODE_SLOT;
+}
+
+impl Decode for SetCreativeModeSlot {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let slot = r.read_i16()?;
+        let count = r.read_varint()?;
+        let item = if count > 0 { Some(r.read_varint()?) } else { None };
+        Ok(Self { slot, item })
+    }
+}
+
+/// Clientbound, Play state, ID 0x08 (Block Update).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockUpdate {
+    pub pos: (i32, i32, i32),
+    /// Block state ID.
+    pub state: i32,
+}
+
+impl Packet for BlockUpdate {
+    const ID: i32 = 0x08;
+}
+
+impl Encode for BlockUpdate {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(pack_position(self.pos.0, self.pos.1, self.pos.2));
+        out.write_varint(self.state);
+    }
+}
+
+/// Clientbound, Play state, ID 0x04 (Acknowledge Block Change).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockChangedAck {
+    pub sequence: i32,
+}
+
+impl Packet for BlockChangedAck {
+    const ID: i32 = 0x04;
+}
+
+impl Encode for BlockChangedAck {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.sequence);
+    }
+}
+
 /// Clientbound, Play state, ID 0x10 (Commands).
 ///
 /// Declares the commands the server understands so the client sends them and
@@ -762,6 +938,12 @@ mod tests {
         assert_eq!(RotateHead::ID, 85);
         assert_eq!(EntityPositionSync::ID, 35);
         assert_eq!(serverbound::MOVE_PLAYER_ROT, 32);
+        assert_eq!(PlayerAction::ID, 41);
+        assert_eq!(UseItemOn::ID, 66);
+        assert_eq!(SetCarriedItem::ID, 54);
+        assert_eq!(SetCreativeModeSlot::ID, 57);
+        assert_eq!(BlockUpdate::ID, 8);
+        assert_eq!(BlockChangedAck::ID, 4);
         assert_eq!(serverbound::MOVE_PLAYER_STATUS_ONLY, 33);
         assert_eq!(ChatMessage::ID, 9);
         assert_eq!(ChatCommand::ID, 7);
@@ -870,5 +1052,85 @@ mod tests {
         let mut body = unhex("0b68656c6c6f20776f726c640000018bcfe5687b000000000000002a00030100085a");
         body.truncate(body.len() - 1);
         assert!(crate::RawPacket { id: ChatMessage::ID, body }.decode::<ChatMessage>().is_err());
+    }
+
+    #[test]
+    fn positions_round_trip_including_negatives() {
+        for p in [(0, 0, 0), (10, -61, -3), (-100, 300, 77), (-1, -64, -1), (33_554_431, 2047, -33_554_432)] {
+            assert_eq!(unpack_position(pack_position(p.0, p.1, p.2)), p);
+        }
+    }
+
+    #[test]
+    fn faces_point_where_directions_do() {
+        assert_eq!(face_offset(1), Some((0, 1, 0)));
+        assert_eq!(face_offset(2), Some((0, 0, -1)));
+        assert_eq!(face_offset(5), Some((1, 0, 0)));
+        assert_eq!(face_offset(6), None);
+    }
+
+    // Bytes below were produced by the vanilla encoders of 26.3 (`Fixtures.java`
+    // in tools/verify), except the item stacks, whose layout is taken from the
+    // vanilla decoder: count, item ID, then a components patch.
+    #[test]
+    fn decodes_vanilla_player_actions() {
+        let start = unhex("00000002bfffffdfc30105");
+        let a = crate::RawPacket { id: PlayerAction::ID, body: start }.decode::<PlayerAction>().unwrap();
+        assert_eq!(a, PlayerAction { action: BlockAction::StartDestroy, pos: (10, -61, -3), face: 1, sequence: 5 });
+
+        let abort = unhex("02ffffe7000004d12c0400");
+        let a = crate::RawPacket { id: PlayerAction::ID, body: abort }.decode::<PlayerAction>().unwrap();
+        assert_eq!(a, PlayerAction { action: BlockAction::AbortDestroy, pos: (-100, 300, 77), face: 4, sequence: 0 });
+    }
+
+    #[test]
+    fn decodes_vanilla_use_item_on() {
+        let main = unhex("000000010000002fc3013e8000003f8000003f400000000006");
+        let u = crate::RawPacket { id: UseItemOn::ID, body: main }.decode::<UseItemOn>().unwrap();
+        assert_eq!(u, UseItemOn { off_hand: false, pos: (4, -61, 2), face: 1, cursor: [0.25, 1.0, 0.75], inside: false, sequence: 6 });
+
+        let off = unhex("01ffffffbfffff7046023f0000003f000000000000000100e807");
+        let u = crate::RawPacket { id: UseItemOn::ID, body: off }.decode::<UseItemOn>().unwrap();
+        assert_eq!(u, UseItemOn { off_hand: true, pos: (-2, 70, -9), face: 2, cursor: [0.5, 0.5, 0.0], inside: true, sequence: 1000 });
+    }
+
+    #[test]
+    fn use_item_on_rejects_a_bad_face() {
+        let mut body = unhex("000000010000002fc3013e8000003f8000003f400000000006");
+        body[9] = 9; // the face byte
+        assert!(crate::RawPacket { id: UseItemOn::ID, body }.decode::<UseItemOn>().is_err());
+    }
+
+    #[test]
+    fn reads_the_start_of_creative_item_stacks() {
+        let decode = |bytes: &[u8]| {
+            crate::RawPacket { id: SetCreativeModeSlot::ID, body: bytes.to_vec() }
+                .decode_prefix::<SetCreativeModeSlot>()
+                .unwrap()
+        };
+        // slot 36, count 1, item 1 (stone), no components added or removed
+        assert_eq!(decode(&[0, 36, 1, 1, 0, 0]), SetCreativeModeSlot { slot: 36, item: Some(1) });
+        // a stack with components: the patch after the item is ignored
+        assert_eq!(decode(&[0, 40, 64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF]).item, Some(178));
+        // an empty slot is a single zero count
+        assert_eq!(decode(&[0, 36, 0]), SetCreativeModeSlot { slot: 36, item: None });
+        // negative slots (such as -1 for "dropped") decode too
+        assert_eq!(decode(&[0xFF, 0xFF, 0]).slot, -1);
+    }
+
+    #[test]
+    fn set_carried_item_reads_a_short() {
+        let c = crate::RawPacket { id: SetCarriedItem::ID, body: vec![0, 3] }.decode::<SetCarriedItem>().unwrap();
+        assert_eq!(c.slot, 3);
+    }
+
+    #[test]
+    fn block_update_and_ack_layout() {
+        let mut out = Vec::new();
+        BlockUpdate { pos: (10, -61, -3), state: 9 }.encode(&mut out);
+        assert_eq!(out, [0x00, 0x00, 0x02, 0xbf, 0xff, 0xff, 0xdf, 0xc3, 9]);
+        let mut out = Vec::new();
+        BlockChangedAck { sequence: 1000 }.encode(&mut out);
+        assert_eq!(out, [0xe8, 0x07]);
     }
 }

@@ -13,8 +13,9 @@ Each milestone is one tagged release.
 | v0.7.0 | Play state: join, flat world, chunk streaming, keep-alive | done |
 | v0.8.0 | Tick loop, world clock, chat, join/leave messages, tab list | done |
 | v0.9.0 | Players visible in the world: entities, movement and rotation sync | done |
-| v0.10.0 | Block break/place and world saving | next |
-| v0.11.0 | Player poses and animations: sneaking, sprinting, arm swing, skin layers | planned |
+| v0.10.0 | Breaking and placing blocks | done |
+| v0.11.0 | World saving: edited chunks persisted to disk, autosave | next |
+| v0.12.0 | Player poses and animations: sneaking, sprinting, arm swing, skin layers | planned |
 | later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
 
 ## How registry data works
@@ -35,6 +36,21 @@ refresh rather than a code change.
 * The world clock, weather and command tree are not sent yet.
 * Movement is not validated beyond rejecting non-finite or out-of-range
   coordinates.
+
+## Known gaps in building
+
+* Blocks are placed in their default state: stairs, logs, doors, slabs and
+  other orientation-dependent blocks do not face the way the player does.
+* Only items that share a name with their block can be placed. Redstone, signs,
+  buckets, seeds and similar are not placeable yet.
+* Blocks with extra data (chests, signs, banners) have no block entities.
+* Sky light comes from exposure only: a block is lit if nothing is above it.
+  Light does not spread sideways under overhangs, and block light is not
+  modelled, so torches do not light anything. Clients recompute light locally
+  as blocks change, which hides most of this.
+* Fluids do not flow and nothing falls (no gravity blocks, no physics).
+* Every player receives every block change, however far away. Fine for a small
+  server; it will be limited to players who can see the chunk.
 
 ## Resource goals
 

@@ -3,3 +3,5 @@
 /logs
 titan.toml
 *.log
+__pycache__/
+*.pyc

@@ -3,7 +3,8 @@
 use std::time::Instant;
 
 use titan_protocol::packets::play::{
-    ChatCommand, ChatMessage, ChunkBatchFinished, Commands, ChunkBatchStart, GameEvent, KeepAlive,
+    ChatCommand, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
+    SetCreativeModeSlot, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
     KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove,
     SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
 };
@@ -17,7 +18,8 @@ use crate::commands;
 use crate::connection::ConnectionError;
 use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
-use crate::world::{FlatWorld, SURFACE_Y};
+use crate::building::{self, Hotbar};
+use crate::world::{SURFACE_Y, World};
 
 /// Largest coordinate vanilla accepts from a client.
 const MAX_COORDINATE: f64 = 3.0e7;
@@ -104,7 +106,7 @@ fn in_square(center: (i32, i32), radius: i32, chunk: (i32, i32)) -> bool {
 /// Sends `chunks` as one chunk batch.
 async fn send_batch<W: AsyncWrite + Unpin>(
     w: &mut W,
-    world: &FlatWorld,
+    world: &World,
     chunks: &[(i32, i32)],
 ) -> Result<(), ConnectionError> {
     let mut out = Vec::new();
@@ -227,6 +229,7 @@ where
     let mut pending: Option<(i64, Instant)> = None;
     let mut chat_limit = ChatLimiter::new();
     let mut scratch: Vec<u8> = Vec::new();
+    let mut hotbar = Hotbar::default();
 
     loop {
         tokio::select! {
@@ -239,7 +242,8 @@ where
                     match next {
                         Ok(message) => {
                             // Entity packets about this very player are not for them.
-                            if message.except != Some(slot.entity_id()) {
+                            let mine = slot.entity_id();
+                            if message.except != Some(mine) && message.only.is_none_or(|e| e == mine) {
                                 scratch.extend_from_slice(&message.frame);
                             }
                         }
@@ -294,6 +298,23 @@ where
                                 }
                             }
                         }
+                    }
+                    serverbound::PLAYER_ACTION => {
+                        building::handle_action(shared, slot, &packet.decode::<PlayerAction>()?);
+                    }
+                    serverbound::USE_ITEM_ON => {
+                        building::handle_use(shared, slot, &hotbar, &packet.decode::<UseItemOn>()?);
+                    }
+                    serverbound::SET_CARRIED_ITEM => {
+                        let selected: SetCarriedItem = packet.decode()?;
+                        if !hotbar.select(selected.slot) {
+                            return kick(w, name, "Invalid hotbar selection").await;
+                        }
+                    }
+                    serverbound::SET_CREATIVE_MODE_SLOT => {
+                        // Only the start of the stack matters; see the packet's docs.
+                        let set: SetCreativeModeSlot = packet.decode_prefix()?;
+                        hotbar.set_creative_slot(set.slot, set.item);
                     }
                     serverbound::CHAT => {
                         let chat: ChatMessage = packet.decode()?;
