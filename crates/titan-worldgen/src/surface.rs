@@ -333,6 +333,10 @@ impl SurfaceBuilder {
         &self.palette
     }
 
+    pub fn palette_mut(&mut self) -> &mut Palette {
+        &mut self.palette
+    }
+
     pub fn carve_blocks(&self) -> CarveBlocks {
         self.carve_blocks
     }

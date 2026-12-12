@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.29.3
+- Titan's logo is now the icon in the multiplayer server list. To use your own, put a 64 by 64 PNG named `server-icon.png` in the server folder (like the vanilla server).
+- Under the hood, `titan-worldgen` can now place the game's features: the order the game works through them, where each one goes (count, spread, height, rarity, biome checks) and ore veins. Every block of 18 areas (nine chunks each) over three seeds matches the game after its ores are placed. It is not used by the server yet: placing features for every chunk costs about half as much again as making the terrain, so it will be switched on together with trees and plants, which is what makes it worth it.
+
 ## v0.29.2
 - Ticks stay at 20 per second while chunks are made. Terrain used every core, so the tick loop had to wait for a turn. It now uses half the cores (at least one); `generation_threads` in `titan.toml` changes that (0 = automatic, a number to set it by hand).
 

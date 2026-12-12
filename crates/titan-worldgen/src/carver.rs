@@ -24,7 +24,7 @@ const RANGE: i32 = 4;
 /// The game's table for sine and cosine, in 32-bit floats.
 static SIN: LazyLock<Vec<f32>> = LazyLock::new(|| (0..65536).map(|i| (f64::from(i) / 10430.378350470453).sin() as f32).collect());
 
-fn sin(x: f64) -> f32 {
+pub(crate) fn sin(x: f64) -> f32 {
     SIN[(((x * 10430.378350470453) as i64) & 0xFFFF) as usize]
 }
 

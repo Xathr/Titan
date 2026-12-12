@@ -19,6 +19,16 @@ fn main() {
         let _ = world.generate_chunk(41 + i, 41);
     }
     println!("full chunk avg {:?}", t.elapsed() / 8);
+    let t = Instant::now();
+    for i in 0..6 {
+        let _ = world.finished_chunk(60 + i, 60);
+    }
+    println!("finished chunk (cold row of 6) avg {:?}", t.elapsed() / 6);
+    let t = Instant::now();
+    for i in 0..6 {
+        let _ = world.finished_chunk(60 + i, 61);
+    }
+    println!("finished chunk (next row) avg {:?}", t.elapsed() / 6);
     let plain = Overworld::new(&data, 1234).without_caves();
     let t = Instant::now();
     for i in 0..8 {
