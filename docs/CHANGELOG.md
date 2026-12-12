@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.1
+- Fix: chunk light masks were encoded as long arrays; the protocol sends them as byte arrays. Joining now works in the real client.
+- Add `tools/verify` to check packets against Mojang's own decoder.
+
 ## v0.7.0
 - Play state: players join a creative flat world with chunks streamed around them.
 - Chunks are encoded once and shared; new chunks stream in as players cross chunk borders.
