@@ -1968,6 +1968,9 @@ name zombie_wall_head 12795
 air 0
 air 18649
 air 18650
+bucket empty 1128
+bucket water 1129
+bucket lava 1130
 item 1 1
 item 2 2
 item 3 3
