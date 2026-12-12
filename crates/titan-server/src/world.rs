@@ -362,6 +362,20 @@ pub struct SaveStats {
     pub regions: usize,
 }
 
+static GENERATION_THREADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Sets how many threads make terrain (0 = half the cores).
+pub fn set_generation_threads(n: usize) {
+    GENERATION_THREADS.store(n, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn generation_threads() -> usize {
+    match GENERATION_THREADS.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).max(1),
+        n => n,
+    }
+}
+
 pub struct World {
     blocks: WorldBlocks,
     generator: Generator,
@@ -687,7 +701,7 @@ impl World {
         if missing.len() < 2 {
             return;
         }
-        let workers = std::thread::available_parallelism().map_or(2, |n| n.get()).min(missing.len());
+        let workers = generation_threads().min(missing.len());
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..workers {

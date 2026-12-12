@@ -89,6 +89,7 @@ impl Shared {
             0 => random_seed(),
             fixed => fixed as u64,
         };
+        crate::world::set_generation_threads(config.generation_threads);
         let world = if config.world_dir.as_os_str().is_empty() {
             World::with_generator(biome, WorldBlocks::load(), kind, seed)
         } else {
