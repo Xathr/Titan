@@ -26,6 +26,7 @@ pub struct Data {
     configured: HashMap<String, Value>,
     biome_features: HashMap<String, Value>,
     block_tags: HashMap<String, Value>,
+    providers: HashMap<String, Value>,
 }
 
 fn qualified(name: &str) -> String {
@@ -38,7 +39,7 @@ impl Data {
         let table = |key: &str| -> HashMap<String, Value> {
             bundle[key].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
         };
-        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags") }
+        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider") }
     }
 
     pub fn settings(&self, name: &str) -> Option<&Value> {
@@ -63,6 +64,11 @@ impl Data {
     /// The ordered feature lists of a biome, one per decoration step.
     pub fn biome_features(&self, biome: &str) -> Option<&Value> {
         self.biome_features.get(&qualified(biome))
+    }
+
+    /// A named block state provider.
+    pub fn state_provider(&self, name: &str) -> Option<&Value> {
+        self.providers.get(&qualified(name))
     }
 
     pub fn block_tag(&self, name: &str) -> Option<&Value> {
