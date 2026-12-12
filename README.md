@@ -16,9 +16,10 @@ on CPU, RAM and disk.
 | Chat, join/leave messages, tab list, `/help`, `/list` and `/light` | working |
 | World clock and a 20 TPS tick loop that sleeps when nobody is online | working |
 | Seeing other players in the world, with smooth movement and head turning | working |
+| Other players' sneaking, sprinting, arm swings and skin layers (cape, jacket, sleeves, hat) | working |
 | Breaking and placing blocks (creative mode), seen by everyone, with sky and block light | working |
 | Saving the world to disk (autosave and on shutdown) | working |
-| Poses and animations | not yet (see the [roadmap](docs/ROADMAP.md)) |
+| Held items and armour on other players, mobs, survival | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 You join a flat world with bedrock, dirt and grass, in creative mode. You can
 walk, fly and chat, and you see other players in the world. You can build and

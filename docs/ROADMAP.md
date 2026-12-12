@@ -15,7 +15,8 @@ Each milestone is one tagged release.
 | v0.9.0 | Players visible in the world: entities, movement and rotation sync | done |
 | v0.10.0 | Breaking and placing blocks | done |
 | v0.11.0 | World saving: edited chunks persisted to disk, autosave | done |
-| v0.12.0 | Player poses and animations: sneaking, sprinting, arm swing, skin layers | next |
+| v0.12.0 | Player poses and animations: sneaking, sprinting, arm swing, skin layers | done |
+| v0.13.0 | Block placement that follows the way you face: stairs, logs, slabs, doors, and more placeable items | next |
 | later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
 
 ## How registry data works
@@ -53,6 +54,15 @@ refresh rather than a code change.
 * Fluids do not flow and nothing falls (no gravity blocks, no physics).
 * Every player receives every block change, however far away. Fine for a small
   server; it will be limited to players who can see the chunk.
+
+## Known gaps in poses
+
+* Items held in the hands and armour worn are not shown on other players:
+  the server does not track equipment yet.
+* Only sneaking and sprinting are shown. Swimming, gliding, sleeping and
+  riding are not, so other players stay upright in water.
+* Only the main-hand swing is relayed; the off hand is not.
+* Status effects such as being on fire or invisible are not modelled.
 
 ## Known gaps in saving
 

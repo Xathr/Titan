@@ -9,6 +9,62 @@ use crate::writer::WriteExt;
 /// Keep Alive, Pong and Resource Pack Response.
 pub const IGNORABLE_SERVERBOUND: [i32; 6] = [0x00, 0x01, 0x02, 0x04, 0x05, 0x06];
 
+/// Client Information: Serverbound, ID 0x00 in the Configuration state and
+/// 0x0E in Play (sent again whenever the player changes a setting).
+pub const CLIENT_INFORMATION_PLAY_ID: i32 = 0x0E;
+
+/// The client's settings. Only the ones that affect what other players see
+/// are acted on; the rest are read so the packet is validated.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClientInformation {
+    pub language: String,
+    pub view_distance: u8,
+    pub chat_visibility: i32,
+    pub chat_colors: bool,
+    /// Which parts of the skin to show: cape 0x01, jacket 0x02, left sleeve
+    /// 0x04, right sleeve 0x08, left leg 0x10, right leg 0x20, hat 0x40.
+    pub skin_parts: u8,
+    /// 0 for the left hand, 1 for the right.
+    pub main_hand: i32,
+    pub text_filtering: bool,
+    pub allow_listing: bool,
+    pub particles: i32,
+}
+
+impl Packet for ClientInformation {
+    const ID: i32 = 0x00;
+}
+
+impl Decode for ClientInformation {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self {
+            language: r.read_string(16)?,
+            view_distance: r.read_u8()?,
+            chat_visibility: r.read_varint()?,
+            chat_colors: r.read_bool()?,
+            skin_parts: r.read_u8()?,
+            main_hand: r.read_varint()?,
+            text_filtering: r.read_bool()?,
+            allow_listing: r.read_bool()?,
+            particles: r.read_varint()?,
+        })
+    }
+}
+
+impl Encode for ClientInformation {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.language);
+        out.write_u8(self.view_distance);
+        out.write_varint(self.chat_visibility);
+        out.write_bool(self.chat_colors);
+        out.write_u8(self.skin_parts);
+        out.write_varint(self.main_hand);
+        out.write_bool(self.text_filtering);
+        out.write_bool(self.allow_listing);
+        out.write_varint(self.particles);
+    }
+}
+
 /// Clientbound, Configuration state, ID 0x02.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConfigDisconnect {
@@ -214,5 +270,48 @@ mod tests {
         body.write_varint(1_000_000);
         let raw = RawPacket { id: KnownPacksResponse::ID, body };
         assert!(raw.decode::<KnownPacksResponse>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod client_information_tests {
+    use super::*;
+    use crate::RawPacket;
+
+    fn unhex(s: &str) -> Vec<u8> {
+        (0..s.len()).step_by(2).map(|i| u8::from_str_radix(&s[i..i + 2], 16).unwrap()).collect()
+    }
+
+    // Produced by the vanilla `ClientInformation.write` of 26.3.
+    #[test]
+    fn decodes_vanilla_client_information() {
+        let default = RawPacket { id: 0, body: unhex("05656e5f75730200010001000000") }
+            .decode::<ClientInformation>()
+            .unwrap();
+        assert_eq!(default.language, "en_us");
+        assert_eq!((default.view_distance, default.skin_parts, default.main_hand), (2, 0, 1));
+        assert!(default.chat_colors);
+
+        let custom = RawPacket { id: 0, body: unhex("0564655f64650c02005500010002") }
+            .decode::<ClientInformation>()
+            .unwrap();
+        assert_eq!(custom.language, "de_de");
+        assert_eq!(custom.view_distance, 12);
+        assert_eq!(custom.chat_visibility, 2);
+        assert!(!custom.chat_colors);
+        assert_eq!(custom.skin_parts, 0x55);
+        assert_eq!(custom.main_hand, 0, "left-handed");
+        assert!(custom.text_filtering && !custom.allow_listing);
+        assert_eq!(custom.particles, 2);
+    }
+
+    #[test]
+    fn encoding_round_trips_and_truncation_is_refused() {
+        let bytes = unhex("0564655f64650c02005500010002");
+        let info = RawPacket { id: 0, body: bytes.clone() }.decode::<ClientInformation>().unwrap();
+        let mut again = Vec::new();
+        info.encode(&mut again);
+        assert_eq!(again, bytes);
+        assert!(RawPacket { id: 0, body: bytes[..bytes.len() - 1].to_vec() }.decode::<ClientInformation>().is_err());
     }
 }

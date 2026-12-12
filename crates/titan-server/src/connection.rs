@@ -9,7 +9,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, trace};
 use titan_protocol::packets::configuration::{
-    ConfigDisconnect, FeatureFlags, FinishConfiguration, FinishConfigurationAck, IGNORABLE_SERVERBOUND,
+    ClientInformation, ConfigDisconnect, FeatureFlags, FinishConfiguration, FinishConfigurationAck, IGNORABLE_SERVERBOUND,
     KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
 };
 use titan_protocol::packets::handshake::{Handshake, Intent};
@@ -159,14 +159,22 @@ where
 
 /// Reads packets until one with `wanted` arrives, skipping the harmless
 /// packets a vanilla client sends in the configuration state.
+///
+/// The client's settings may arrive at any point in between; they are kept in
+/// `info`, since they say which skin layers to show.
 async fn expect<R: AsyncRead + Unpin>(
     r: &mut FrameReader<R>,
     wanted: i32,
+    info: &mut Option<ClientInformation>,
 ) -> Result<RawPacket, ConnectionError> {
     loop {
         let packet = recv(r).await?;
         if packet.id == wanted {
             return Ok(packet);
+        }
+        if packet.id == ClientInformation::ID {
+            *info = Some(packet.decode()?);
+            continue;
         }
         if !IGNORABLE_SERVERBOUND.contains(&packet.id) {
             return Err(ConnectionError::UnexpectedPacket(packet.id));
@@ -194,7 +202,8 @@ where
 
     // Registry entries are sent by name only, so the client must already have
     // the vanilla data pack for exactly this version.
-    let response: KnownPacksResponse = expect(r, KnownPacksResponse::ID).await?.decode()?;
+    let mut info = None;
+    let response: KnownPacksResponse = expect(r, KnownPacksResponse::ID, &mut info).await?.decode()?;
     if !response.packs.contains(&core) {
         let message = format!("Your client does not have the data for Minecraft {GAME_VERSION}.");
         write_typed(w, &ConfigDisconnect { reason: message }).await?;
@@ -207,10 +216,10 @@ where
     encode_typed(&mut finish_frame, &FinishConfiguration)?;
     write_all_vectored(w, &[&shared.config_data.frames, &finish_frame]).await.map_err(ProtocolError::from)?;
 
-    expect(r, FinishConfigurationAck::ID).await?.decode::<FinishConfigurationAck>()?;
+    expect(r, FinishConfigurationAck::ID, &mut info).await?.decode::<FinishConfigurationAck>()?;
 
     // Now in the play state. When it ends, close without losing a final kick.
-    let result = serve_play(r, w, shared, slot).await;
+    let result = serve_play(r, w, shared, slot, info).await;
     // Close gracefully so a final kick message is not lost to a TCP reset.
     let _ = finish(r, w).await;
     result
