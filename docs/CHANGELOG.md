@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.28.4
+- Joining no longer lags: chunks are now made by a background task, 16 at a time on all cores, while the connection carries on with chat, commands and movement and sends chunks as they finish. Before, each small group was made inside the connection and the whole view took about twice as long.
+
 ## v0.28.3
 - Players no longer appear inside the ground in vanilla worlds: the spawn height is read from the generated chunk instead of an estimate.
 - Chat and commands stay responsive while the view loads: chunks are generated and sent 4 at a time rather than 16, so each pause is short.
