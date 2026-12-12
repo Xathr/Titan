@@ -3,6 +3,7 @@ mod commands;
 mod config;
 mod config_data;
 mod connection;
+mod light;
 mod login;
 mod play;
 mod players;
