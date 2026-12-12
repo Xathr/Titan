@@ -132,7 +132,7 @@ where
 
     // Offline mode: trust the claimed name and derive the UUID from it.
     let uuid = offline_uuid(&start.name);
-    let slot = match shared.players.reserve(uuid, &start.name) {
+    let slot = match shared.players.reserve(uuid, &start.name, shared.next_entity_id()) {
         Ok(slot) => slot,
         Err(err) => {
             let message = match err {

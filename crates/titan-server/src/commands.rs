@@ -32,8 +32,8 @@ mod tests {
     #[test]
     fn list_and_help_and_unknown() {
         let players = Players::new(8);
-        let a = players.reserve(Uuid::from_u128(1), "Zed").unwrap();
-        let b = players.reserve(Uuid::from_u128(2), "Amy").unwrap();
+        let a = players.reserve(Uuid::from_u128(1), "Zed", 1).unwrap();
+        let b = players.reserve(Uuid::from_u128(2), "Amy", 2).unwrap();
         let _rx = players.subscribe();
         a.announce();
         b.announce();
