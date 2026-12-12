@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/titan-server"]
+members = ["crates/titan-protocol", "crates/titan-server"]
 
 [workspace.package]
 version = "0.1.0"
@@ -16,6 +16,9 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 thiserror = "2"
+uuid = { version = "1", features = ["v3"] }
+
+titan-protocol = { path = "crates/titan-protocol" }
 
 [profile.release]
 lto = "thin"

@@ -1,0 +1,16 @@
+[package]
+name = "titan-protocol"
+description = "Minecraft: Java Edition network protocol primitives for Titan"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+tokio = { workspace = true, features = ["io-util"] }
+thiserror.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["rt", "macros"] }
