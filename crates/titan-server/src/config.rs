@@ -50,7 +50,7 @@ pub struct Config {
     /// and uses the least CPU. Around 256 saves bandwidth over the internet.
     pub compression_threshold: i32,
     /// Check every player's account with Mojang and encrypt connections.
-    /// Needs a build with `--features online`.
+    /// Included in a normal build.
     pub online_mode: bool,
     /// The session server used to check accounts in online mode.
     pub session_server: String,
@@ -141,8 +141,7 @@ compression_threshold = {compression}
 # false = anyone can join with any name (fine for friends on a LAN).
 # true  = every player is checked with Mojang, so only real accounts can
 #         join, and they keep their own skin and identity. Connections are
-#         encrypted. Needs a build made with:
-#             cargo build --release --features online
+#         encrypted. A normal build includes this.
 online_mode = {online}
 
 # Where accounts are checked in online mode. Leave this alone unless you
