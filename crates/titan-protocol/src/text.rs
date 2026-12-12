@@ -39,6 +39,89 @@ pub fn write_component_nbt(out: &mut Vec<u8>, text: &str, color: Option<&str>) {
     out.write_u8(TAG_END);
 }
 
+/// The colour names for the legacy `§` codes (`§a` is green, and so on).
+fn legacy_colour(code: char) -> Option<&'static str> {
+    Some(match code.to_ascii_lowercase() {
+        '0' => "black",
+        '1' => "dark_blue",
+        '2' => "dark_green",
+        '3' => "dark_aqua",
+        '4' => "dark_red",
+        '5' => "dark_purple",
+        '6' => "gold",
+        '7' => "gray",
+        '8' => "dark_gray",
+        '9' => "blue",
+        'a' => "green",
+        'b' => "aqua",
+        'c' => "red",
+        'd' => "light_purple",
+        'e' => "yellow",
+        'f' => "white",
+        _ => return None,
+    })
+}
+
+/// Splits text with `§` colour codes into runs of one colour each. `§r`
+/// goes back to no colour; other format codes are dropped.
+pub fn colour_runs(text: &str) -> Vec<(String, Option<&'static str>)> {
+    let mut runs: Vec<(String, Option<&'static str>)> = Vec::new();
+    let mut colour = None;
+    let mut current = String::new();
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        if c != '§' {
+            current.push(c);
+            continue;
+        }
+        let Some(code) = chars.next() else { break };
+        if !current.is_empty() {
+            runs.push((std::mem::take(&mut current), colour));
+        }
+        match legacy_colour(code) {
+            Some(name) => colour = Some(name),
+            None if code.eq_ignore_ascii_case(&'r') => colour = None,
+            None => {}
+        }
+    }
+    if !current.is_empty() {
+        runs.push((current, colour));
+    }
+    runs
+}
+
+/// Appends a component made of several coloured pieces, from text with `§`
+/// colour codes, as a network NBT compound with an `extra` list.
+pub fn write_styled_nbt(out: &mut Vec<u8>, text: &str) {
+    const TAG_LIST: u8 = 9;
+    const TAG_COMPOUND: u8 = 10;
+    const TAG_END: u8 = 0;
+    let write_string = |out: &mut Vec<u8>, name: &str, value: &str| {
+        out.write_u8(TAG_STRING);
+        out.write_u16(name.len() as u16);
+        out.write_bytes(name.as_bytes());
+        let value = modified_utf8(value);
+        out.write_u16(u16::try_from(value.len()).expect("text component under 64 KiB"));
+        out.write_bytes(&value);
+    };
+    let runs = colour_runs(text);
+    out.write_u8(TAG_COMPOUND);
+    write_string(out, "text", "");
+    out.write_u8(TAG_LIST);
+    out.write_u16(5);
+    out.write_bytes(b"extra");
+    out.write_u8(TAG_COMPOUND);
+    out.write_bytes(&(runs.len() as i32).to_be_bytes());
+    for (piece, colour) in &runs {
+        write_string(out, "text", piece);
+        if let Some(colour) = colour {
+            write_string(out, "color", colour);
+        }
+        out.write_u8(TAG_END);
+    }
+    out.write_u8(TAG_END);
+}
+
 /// Renders plain text as a JSON text component, e.g. `{"text":"hi"}`.
 pub fn plain_json(text: &str) -> String {
     let mut out = String::with_capacity(text.len() + 12);
@@ -81,6 +164,28 @@ fn modified_utf8(s: &str) -> Vec<u8> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn colour_codes_split_into_runs() {
+        use super::colour_runs;
+        assert_eq!(
+            colour_runs("§6Title §7gray §rplain"),
+            vec![("Title ".to_owned(), Some("gold")), ("gray ".to_owned(), Some("gray")), ("plain".to_owned(), None)]
+        );
+        assert_eq!(colour_runs("no codes"), vec![("no codes".to_owned(), None)]);
+        assert_eq!(colour_runs("§aab§l§cde§"), vec![("ab".to_owned(), Some("green")), ("de".to_owned(), Some("red"))]);
+    }
+
+    #[test]
+    fn styled_text_is_a_compound_with_extra_pieces() {
+        let mut out = Vec::new();
+        super::write_styled_nbt(&mut out, "§aHi§cYo");
+        // compound, "text": "", list "extra" of two compounds, end.
+        assert_eq!(out[0], 10);
+        assert!(out.windows(5).any(|w| w == b"extra"));
+        assert!(out.windows(5).any(|w| w == b"green") && out.windows(3).any(|w| w == b"red"));
+        assert_eq!(*out.last().unwrap(), 0);
+    }
+
     use super::*;
 
     #[test]
