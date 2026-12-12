@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.29.2
+- Ticks stay at 20 per second while chunks are made. Terrain used every core, so the tick loop had to wait for a turn. It now uses half the cores (at least one); `generation_threads` in `titan.toml` changes that (0 = automatic, a number to set it by hand).
+
 ## v0.29.1
 - Vanilla chunk generation is about 4.5 times faster (a finished chunk with caves takes about 100 ms of one core, down from about 460 ms; a full view of 289 chunks loads in a few seconds). Almost all the time went on looking up the biome of the same 4-block cell again for every block of every column; the climate of a cell is now worked out once and the answer for the cell a column is still in is reused. The result is identical: every block of the 156 test chunks still matches the game.
 

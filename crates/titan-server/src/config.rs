@@ -44,6 +44,9 @@ pub struct Config {
     /// one, or "flat" for a superflat.
     /// Only used when a world is first made; after that the world remembers.
     pub world_type: String,
+    /// Threads that make new terrain. 0 uses half the cores, so the server
+    /// keeps a steady 20 TPS while the world loads.
+    pub generation_threads: usize,
     /// Seed for terrain. 0 picks a random one when the world is made.
     pub seed: i64,
     /// Packets at least this many bytes long are compressed. -1 turns
@@ -69,6 +72,7 @@ impl Default for Config {
             world_dir: PathBuf::from("world"),
             autosave_seconds: 30,
             world_type: "vanilla".to_owned(),
+            generation_threads: 0,
             seed: 0,
             compression_threshold: -1,
             online_mode: false,
@@ -168,6 +172,11 @@ autosave_seconds = {autosave}
 #   "flat"    = an endless flat grass plain
 world_type = "{world_type}"
 
+# How many threads make new terrain. 0 = half of the cores (at least 1), which
+# keeps ticks steady while the world loads. More loads chunks faster but can
+# make the server lag while players explore.
+generation_threads = {gen_threads}
+
 # Number that decides the terrain; the same seed gives the same world.
 # 0 picks a random one when the world is first made.
 seed = {seed}
@@ -185,6 +194,7 @@ seed = {seed}
             autosave = self.autosave_seconds,
             world_type = self.world_type,
             seed = self.seed,
+            gen_threads = self.generation_threads,
         )
     }
 
