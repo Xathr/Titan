@@ -466,7 +466,7 @@ impl Generator {
                 let (mut x, mut z) = (next(16), next(16));
                 let mut y = low + next((high - low) as u32);
                 for _ in 0..*size {
-                    if (0..16).contains(&x) && (0..16).contains(&z) && y >= MIN_Y + 1 {
+                    if (0..16).contains(&x) && (0..16).contains(&z) && y > MIN_Y {
                         let layer = y - MIN_Y;
                         if let Some(section) = dense.get_mut((layer >> 4) as usize) {
                             let cell = &mut section[(((layer & 15) << 8) | (z << 4) | x) as usize];
@@ -766,7 +766,7 @@ mod tests {
             let sections = g.chunk(cx, cz);
             let ground = g.surface(x, z);
             let layer = ground - MIN_Y;
-            let index = |dy: i32| (((((layer + dy) & 15) << 8) | ((z & 15) << 4) | (x & 15))) as usize;
+            let index = |dy: i32| ((((layer + dy) & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize;
             let get = |dy: i32| sections[((layer + dy) >> 4) as usize].get(index(dy));
             (get(0), get(1))
         };
