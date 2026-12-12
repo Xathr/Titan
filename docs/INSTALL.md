@@ -75,8 +75,9 @@ In Minecraft 26.3, choose **Multiplayer → Add Server** and enter:
 * your public IP or domain for the internet (see below).
 
 The server should appear with your MOTD and `0/20` players. Join it and you
-will spawn in a creative flat world. You can walk and fly around; building,
-chat and other players are not implemented yet.
+will spawn in a creative flat world. You can walk, fly and chat (try `/help`
+and `/list`). Other players show up in the tab list; seeing them in the world
+and building are not implemented yet.
 
 ## Letting other people connect
 

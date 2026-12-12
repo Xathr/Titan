@@ -1,0 +1,38 @@
+//! The server tick loop.
+//!
+//! The world advances 20 times per second while at least one player is
+//! connected. With nobody online the loop parks and costs nothing.
+
+use std::sync::Arc;
+use std::time::Instant;
+
+use tokio::time::{MissedTickBehavior, interval};
+use tracing::warn;
+
+use crate::state::Shared;
+
+/// Ticks between clock updates sent to clients: once per second.
+const CLOCK_SYNC_TICKS: i64 = 20;
+
+pub async fn run(shared: Arc<Shared>) {
+    let mut ticker = interval(shared.timing.tick_interval);
+    // If the server falls behind, skip ticks instead of bursting to catch up.
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    loop {
+        if shared.players.is_empty() {
+            shared.players.wait_for_players().await;
+            ticker.reset();
+        }
+        ticker.tick().await;
+
+        let started = Instant::now();
+        let ticks = shared.advance_world();
+        if ticks % CLOCK_SYNC_TICKS == 0 {
+            shared.players.broadcast(shared.time_frame());
+        }
+        let took = started.elapsed();
+        if took > shared.timing.tick_interval {
+            warn!(?took, "tick took longer than its budget");
+        }
+    }
+}

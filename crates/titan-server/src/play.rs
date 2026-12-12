@@ -1,18 +1,21 @@
 //! The play state: joining the flat world and staying connected.
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use titan_protocol::packets::play::{
-    ChunkBatchFinished, ChunkBatchStart, GameEvent, KeepAlive, KeepAliveResponse, LoginPlay,
-    PlayDisconnect, PlayerAbilities, SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition,
-    read_move_xz, serverbound,
+    ChatCommand, ChatMessage, ChunkBatchFinished, Commands, ChunkBatchStart, GameEvent, KeepAlive,
+    KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, SetCenterChunk,
+    SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, read_move_xz, serverbound,
 };
 use titan_protocol::{FrameReader, ProtocolError, encode_typed, write_typed};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
+use tokio::sync::broadcast::error::RecvError;
 use tokio::time::{MissedTickBehavior, interval_at};
-use tracing::{debug, trace};
+use tracing::{debug, info, trace};
 
+use crate::commands;
 use crate::connection::ConnectionError;
+use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
 use crate::world::{FlatWorld, SURFACE_Y};
 
@@ -20,6 +23,36 @@ use crate::world::{FlatWorld, SURFACE_Y};
 const MAX_COORDINATE: f64 = 3.0e7;
 /// Chunk packets are written in groups of this many to bound buffer size.
 const WRITE_GROUP: usize = 16;
+/// A player may send this many chat messages or commands per window.
+const CHAT_BURST: u32 = 10;
+const CHAT_WINDOW: Duration = Duration::from_secs(2);
+
+/// Limits how fast a player can chat, so one client cannot flood everyone.
+struct ChatLimiter {
+    window_start: Instant,
+    count: u32,
+}
+
+impl ChatLimiter {
+    fn new() -> Self {
+        Self { window_start: Instant::now(), count: 0 }
+    }
+
+    /// Records one message; false once the player exceeds the allowance.
+    fn allow(&mut self, now: Instant) -> bool {
+        if now.duration_since(self.window_start) >= CHAT_WINDOW {
+            self.window_start = now;
+            self.count = 0;
+        }
+        self.count += 1;
+        self.count <= CHAT_BURST
+    }
+}
+
+/// Removes control and formatting characters, which vanilla refuses in chat.
+fn clean_chat(message: &str) -> String {
+    message.chars().filter(|c| !c.is_control() && *c != '\u{a7}').collect::<String>().trim().to_owned()
+}
 
 /// Chunk coordinates within `radius` of `center`, nearest first.
 fn square(center: (i32, i32), radius: i32) -> Vec<(i32, i32)> {
@@ -61,13 +94,13 @@ pub async fn serve_play<R, W>(
     r: &mut FrameReader<R>,
     w: &mut W,
     shared: &Shared,
-    name: &str,
+    slot: &PlayerSlot<'_>,
 ) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
-    let _online = shared.join();
+    let name = slot.name();
     let radius = i32::from(shared.config.view_distance);
     let spawn_x = 0.5;
     let spawn_z = 0.5;
@@ -106,6 +139,7 @@ where
             walking_speed: 0.1,
         },
     )?;
+    encode_typed(&mut out, &Commands { names: commands::NAMES.to_vec() })?;
     encode_typed(
         &mut out,
         &SetDefaultSpawnPosition {
@@ -133,9 +167,18 @@ where
         &GameEvent { event: GameEvent::LEVEL_CHUNKS_LOAD_START, value: 0.0 },
     )?;
     encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
+    out.extend_from_slice(&shared.time_frame());
+
+    // Listen before announcing, so our own join message reaches us too, then
+    // learn who is already here.
+    let mut broadcasts = shared.players.subscribe();
+    let others = slot.announce();
+    if !others.is_empty() {
+        encode_typed(&mut out, &PlayerInfoUpdate { players: others })?;
+    }
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     send_batch(w, &shared.world, &square(center, radius)).await?;
-    debug!(%name, "joined the world");
+    info!(%name, "joined the game");
 
     // Keep-alive bookkeeping. `next_packet` is cancel-safe, so it can share a
     // `select!` with the timer.
@@ -147,9 +190,17 @@ where
     ticker.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let started = Instant::now();
     let mut pending: Option<(i64, Instant)> = None;
+    let mut chat_limit = ChatLimiter::new();
 
     loop {
         tokio::select! {
+            frame = broadcasts.recv() => match frame {
+                Ok(frame) => w.write_all(&frame).await.map_err(ProtocolError::from)?,
+                Err(RecvError::Lagged(_)) => {
+                    return kick(w, "Disconnected: too far behind the server").await;
+                }
+                Err(RecvError::Closed) => return Ok(()),
+            },
             packet = r.next_packet() => {
                 let packet = packet?;
                 match packet.id {
@@ -182,7 +233,30 @@ where
                             }
                         }
                     }
-                    // Every other packet (teleport confirmation, ticks, chat, ...)
+                    serverbound::CHAT => {
+                        let chat: ChatMessage = packet.decode()?;
+                        if !chat_limit.allow(Instant::now()) {
+                            return kick(w, "Kicked for spamming").await;
+                        }
+                        let text = clean_chat(&chat.message);
+                        if !text.is_empty() {
+                            info!("<{name}> {text}");
+                            shared.players.broadcast(frame(&SystemChat::new(format!("<{name}> {text}"))));
+                        }
+                    }
+                    serverbound::CHAT_COMMAND => {
+                        let command: ChatCommand = packet.decode()?;
+                        if !chat_limit.allow(Instant::now()) {
+                            return kick(w, "Kicked for spamming").await;
+                        }
+                        debug!(%name, command = %command.command, "command");
+                        let mut out = Vec::new();
+                        for line in commands::run(clean_chat(&command.command).as_str(), &shared.players) {
+                            encode_typed(&mut out, &SystemChat::new(line))?;
+                        }
+                        w.write_all(&out).await.map_err(ProtocolError::from)?;
+                    }
+                    // Every other packet (teleport confirmation, ticks, ...)
                     // is accepted and ignored for now.
                     other => trace!(id = other, "ignoring play packet"),
                 }
@@ -210,6 +284,22 @@ async fn kick<W: AsyncWrite + Unpin>(w: &mut W, reason: &str) -> Result<(), Conn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_limiter_allows_a_burst_then_resets() {
+        let start = Instant::now();
+        let mut limit = ChatLimiter { window_start: start, count: 0 };
+        assert!((0..CHAT_BURST).all(|_| limit.allow(start)));
+        assert!(!limit.allow(start), "the eleventh message in a window is too many");
+        assert!(limit.allow(start + CHAT_WINDOW), "a new window starts fresh");
+    }
+
+    #[test]
+    fn chat_is_cleaned() {
+        assert_eq!(clean_chat("  hello \u{7}world\n"), "hello world");
+        assert_eq!(clean_chat("\u{a7}cred"), "cred");
+        assert_eq!(clean_chat("\u{7}\u{7}"), "");
+    }
 
     #[test]
     fn square_is_sorted_nearest_first_and_complete() {

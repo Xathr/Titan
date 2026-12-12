@@ -23,6 +23,7 @@ use uuid::Uuid;
 
 use crate::login::{is_valid_name, offline_uuid};
 use crate::play::serve_play;
+use crate::players::{JoinError, PlayerSlot};
 use crate::state::Shared;
 use crate::status::status_json;
 
@@ -90,7 +91,7 @@ where
             StatusRequest::ID if !answered_status => {
                 packet.decode::<StatusRequest>()?;
                 answered_status = true;
-                let json = status_json(&shared.config, shared.online());
+                let json = status_json(&shared.config, shared.players.online());
                 write_typed(w, &StatusResponse { json }).await?;
             }
             PingRequest::ID => {
@@ -131,6 +132,17 @@ where
 
     // Offline mode: trust the claimed name and derive the UUID from it.
     let uuid = offline_uuid(&start.name);
+    let slot = match shared.players.reserve(uuid, &start.name) {
+        Ok(slot) => slot,
+        Err(err) => {
+            let message = match err {
+                JoinError::Full(max) => format!("The server is full ({max}/{max} players)."),
+                JoinError::AlreadyOnline => "A player with that name is already online.".to_owned(),
+            };
+            write_typed(w, &LoginDisconnect::plain(&message)).await?;
+            return finish(r, w).await;
+        }
+    };
     debug!(name = %start.name, %uuid, "player logging in");
     write_typed(w, &LoginSuccess { uuid, name: start.name.clone(), session_id: Uuid::new_v4() })
         .await?;
@@ -141,7 +153,7 @@ where
     }
     ack.decode::<LoginAcknowledged>()?;
 
-    serve_configuration(r, w, shared, &start.name).await
+    serve_configuration(r, w, shared, &slot).await
 }
 
 /// Reads packets until one with `wanted` arrives, skipping the harmless
@@ -165,7 +177,7 @@ async fn serve_configuration<R, W>(
     r: &mut FrameReader<R>,
     w: &mut W,
     shared: &Shared,
-    name: &str,
+    slot: &PlayerSlot<'_>,
 ) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -197,7 +209,7 @@ where
     expect(r, FinishConfigurationAck::ID).await?.decode::<FinishConfigurationAck>()?;
 
     // Now in the play state. When it ends, close without losing a final kick.
-    let result = serve_play(r, w, shared, name).await;
+    let result = serve_play(r, w, shared, slot).await;
     let _ = w.shutdown().await;
     result
 }
