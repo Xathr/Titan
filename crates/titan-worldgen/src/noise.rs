@@ -199,6 +199,21 @@ pub struct NormalNoise {
 }
 
 impl NormalNoise {
+    /// Reads a noise definition as the game's data files give it: a base
+    /// octave, an octave count, a base amplitude and optional amplitude
+    /// modifiers, normalised unless the file says otherwise.
+    pub fn from_json(json: &serde_json::Value) -> Self {
+        let base_octave = json["base_octave"].as_i64().expect("base_octave") as i32;
+        let count = json.get("octave_count").and_then(|v| v.as_u64()).unwrap_or(1) as usize;
+        let base_amplitude = json.get("base_amplitude").and_then(|v| v.as_f64()).unwrap_or(1.0);
+        let modifiers: Vec<f64> = json.get("amplitude_modifiers").and_then(|v| v.as_array()).map_or_else(Vec::new, |a| a.iter().filter_map(|v| v.as_f64()).collect());
+        let normalize = !matches!(json.get("normalize"), Some(serde_json::Value::Bool(false)));
+        let octaves = build_octaves(base_octave, base_amplitude, count, normalize, &modifiers);
+        let target: f64 = octaves.iter().map(|o| o.amplitude.abs()).sum();
+        let normalization = normalization_factor(target, &octaves);
+        Self { octaves: octaves.iter().map(|o| (o.index, o.frequency, o.amplitude)).collect(), normalization }
+    }
+
     pub fn from_parameters(p: &NoiseParameters) -> Self {
         let count = p.amplitudes.len();
         // The game's "parity" constructor works out a base amplitude that

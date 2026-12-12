@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.23.0
+- `titan-worldgen` can now work out the climate at any place from a seed, the way the game does: continents, erosion, ridges, temperature, vegetation and depth (including the spline that shapes depth), and from that the biome. All 144 values and 24 biome choices checked against the game's own output, over three seeds and places up to a quarter of a million blocks from the origin, matched to the last bit.
+- The game's world generation data (noise definitions, density functions, noise settings and the biome table) is now part of the data `titan-datagen` produces.
+- Still not used by the server; see [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md).
+
 ## v0.22.0
 - Groundwork for terrain that is exactly Minecraft's: a new crate, `titan-worldgen`, with the game's random number generator, the way it seeds generators from names and positions, Perlin noise and layered noise. All of it was checked against the game's own output, to the last bit.
 - It is not used by the server yet; world generation is unchanged. See [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md) for the plan.
