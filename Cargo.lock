@@ -820,6 +820,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "sha2"
+version = "0.10.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7507d819769d01a365ab707794a4084392c824f54a7a6a7862f8c3d0892b283"
+dependencies = [
+ "cfg-if",
+ "cpufeatures",
+ "digest",
+]
+
+[[package]]
 name = "sharded-slab"
 version = "0.1.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -984,7 +995,7 @@ dependencies = [
 
 [[package]]
 name = "titan-bot"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "titan-protocol",
  "tokio",
@@ -993,14 +1004,14 @@ dependencies = [
 
 [[package]]
 name = "titan-datagen"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "titan-protocol"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "aes",
  "cfb8",
@@ -1013,7 +1024,7 @@ dependencies = [
 
 [[package]]
 name = "titan-server"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "md-5",
  "rand_core",
@@ -1033,10 +1044,11 @@ dependencies = [
 
 [[package]]
 name = "titan-worldgen"
-version = "0.25.0"
+version = "0.26.0"
 dependencies = [
  "md-5",
  "serde_json",
+ "sha2",
 ]
 
 [[package]]
