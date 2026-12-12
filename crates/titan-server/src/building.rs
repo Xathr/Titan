@@ -135,6 +135,13 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
         "open"
     } else if def.name == "lever" {
         "powered"
+    } else if def.name.ends_with("_button") {
+        // A button stays pressed for a moment, then pops back out.
+        if within_reach(slot.position(), click.pos) && def.get(state, "powered") == Some("false") {
+            let _ = shared.edit_block(click.pos, def.with(state, &[("powered", "true")]));
+            shared.schedule(if def.name.contains("stone") { 20 } else { 30 }, click.pos);
+        }
+        return true;
     } else {
         return false;
     };

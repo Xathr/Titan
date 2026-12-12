@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.15.0
+- Stairs bend into inner and outer corners next to stairs of the same half, as they do in vanilla, and update when a neighbour is placed or broken.
+- Buttons press in when clicked and pop back out after 1 second (stone) or 1.5 seconds (wood). The server now has a small queue of block changes that run on a later tick.
+- Not yet: pressure plates, chests and signs (these need block-entity data), and redstone power.
+
 ## v0.14.0
 - Fences, glass panes, iron bars and walls now join the blocks beside them when placed, and update when a neighbour is placed or broken. Wooden fences do not join nether brick fences; fences and walls join gates; panes join glass and walls.
 - Walls get a centre post unless they run in a straight line.

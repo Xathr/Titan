@@ -33,6 +33,9 @@ impl Default for PlayTiming {
     }
 }
 
+/// A block change waiting for a tick: `(due tick, block)`.
+type Due = (i64, (i32, i32, i32));
+
 pub struct Shared {
     pub config: Config,
     pub config_data: ConfigData,
@@ -45,6 +48,8 @@ pub struct Shared {
     pub players: Players,
     world_ticks: AtomicI64,
     next_entity_id: AtomicI32,
+    /// Block changes waiting for a later tick: `(due tick, block)`.
+    scheduled: std::sync::Mutex<Vec<Due>>,
 }
 
 impl Shared {
@@ -69,6 +74,7 @@ impl Shared {
             overworld_type,
             overworld_clock,
             world_ticks: AtomicI64::new(0),
+            scheduled: std::sync::Mutex::new(Vec::new()),
             next_entity_id: AtomicI32::new(1),
         })
     }
@@ -78,6 +84,35 @@ impl Shared {
     }
 
     /// Ticks the world has run, which only advances while players are online.
+    /// Asks for the block at `pos` to be looked at again after `delay` ticks.
+    pub fn schedule(&self, delay: i64, pos: (i32, i32, i32)) {
+        let due = self.world_ticks() + delay;
+        self.scheduled.lock().unwrap_or_else(|e| e.into_inner()).push((due, pos));
+    }
+
+    /// Runs everything that has come due: buttons pop back out.
+    pub fn run_scheduled(&self, now: i64) {
+        let due: Vec<_> = {
+            let mut queue = self.scheduled.lock().unwrap_or_else(|e| e.into_inner());
+            if queue.iter().all(|(t, _)| *t > now) {
+                return;
+            }
+            let (due, later) = queue.drain(..).partition(|(t, _)| *t <= now);
+            *queue = later;
+            due
+        };
+        let blocks = self.world.blocks();
+        for (_, pos) in due {
+            let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) else { continue };
+            if let Some(def) = blocks.def_of(state)
+                && def.name.ends_with("_button")
+                && def.get(state, "powered") == Some("true")
+            {
+                let _ = self.edit_block(pos, def.with(state, &[("powered", "false")]));
+            }
+        }
+    }
+
     pub fn world_ticks(&self) -> i64 {
         self.world_ticks.load(Ordering::Relaxed)
     }
