@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.7.2
+- Fix: chunk sections were missing the fluid count that follows the block count.
+- `tools/verify` now also decodes every section with the vanilla section reader.
+
 ## v0.7.1
 - Fix: chunk light masks were encoded as long arrays; the protocol sends them as byte arrays. Joining now works in the real client.
 - Add `tools/verify` to check packets against Mojang's own decoder.
