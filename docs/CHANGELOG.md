@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.17.1
+- Faster builds: a plain `cargo build` now builds only the server (the bot and data tools are built when asked for: `cargo build -p titan-bot`). Release builds use thin link-time optimisation with 4 code units: a clean build went from 33 s to 19 s and a rebuild after a code change from 21 s to 8 s on a 4-core machine. The binary is about 10% bigger.
+- `cargo build --profile max` keeps the old, slowest-to-build, smallest settings.
+
 ## v0.17.0
 - Faster building with commands: `/setblock x y z block` and `/fill x1 y1 z1 x2 y2 z2 block` (up to 32,768 blocks). Coordinates can be relative (`~`, `~5`), blocks can be named with or without `minecraft:`, and properties work: `oak_stairs[facing=east,half=top]`. A fill is sent to players as one packet per 16x16x16 section instead of one per block (the section-update packet, checked against the game's own definition).
 - Placing and breaking by hand was already quick on the server (about 0.04 ms per action; `cargo test --release -- --ignored --nocapture build_speed` measures it). How fast you can place by holding the button is set by the game client, not the server.
