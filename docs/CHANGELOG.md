@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.26.0
+- `titan-worldgen` can now find the biome of a single block the way the game does: the biome map is known per 4-block cell, and a block takes the cell the game picks from the eight around it, with the odds shaped by a hash of the world seed. Checked against the game for three seeds and ten places each.
+- Not used by the server yet; see [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md).
+
 ## v0.25.0
 - `titan-worldgen` can now make the rock of a chunk the way the game does: which blocks are stone, air, sea water or lava, including the underground water and lava pockets (aquifers) and the barriers of rock that hold them back. Every block of 12 chunks over 2 seeds was compared with the game's own and matched.
 - Still not used by the server, and still without surface layers (grass, sand, gravel and so on), biomes in the blocks, ores, caves carved after the fact, or trees; see [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md).
