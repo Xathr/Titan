@@ -8,7 +8,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use titan_protocol::packets::play::{
-    PlayerInfoRemove, PlayerInfoUpdate, PlayerListEntry, SystemChat,
+    EntityPositionSync, MAX_DELTA, MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PlayerInfoRemove,
+    PlayerInfoUpdate, PlayerListEntry, PlayerMove, RemoveEntities, RotateHead, SpawnPlayer,
+    SystemChat, pack_angle, quantize,
 };
 use titan_protocol::{Encode, Packet, encode_typed};
 use tokio::sync::{Notify, broadcast};
@@ -17,6 +19,15 @@ use uuid::Uuid;
 
 /// A complete, ready-to-send packet frame shared between connections.
 pub type Frame = Arc<[u8]>;
+
+/// A shared frame plus who should not receive it.
+#[derive(Clone)]
+pub struct Message {
+    pub frame: Frame,
+    /// Entity ID of the player this message is not for, such as the player an
+    /// entity packet describes.
+    pub except: Option<i32>,
+}
 
 /// How many undelivered frames a connection may fall behind before it is
 /// disconnected rather than allowed to hold memory.
@@ -35,16 +46,130 @@ pub enum JoinError {
     AlreadyOnline,
 }
 
+/// Where a player is, and what other players have been told about it.
+///
+/// Other players are sent *changes* relative to the last position they were
+/// told about (`base_*`), as vanilla does, so a player standing still costs
+/// nothing and every viewer's picture stays exactly in step.
+#[derive(Debug, Clone, PartialEq)]
+struct Motion {
+    x: f64,
+    y: f64,
+    z: f64,
+    yaw: f32,
+    pitch: f32,
+    on_ground: bool,
+    /// Changed since the last tick's synchronisation.
+    dirty: bool,
+    /// The position and rotation viewers currently believe in.
+    base: [f64; 3],
+    base_yaw: f32,
+    base_pitch: f32,
+}
+
+impl Motion {
+    fn at(x: f64, y: f64, z: f64) -> Self {
+        Self {
+            x,
+            y,
+            z,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+            dirty: false,
+            base: [x, y, z],
+            base_yaw: 0.0,
+            base_pitch: 0.0,
+        }
+    }
+
+    fn apply(&mut self, mv: &PlayerMove) {
+        if let Some((x, y, z)) = mv.position {
+            (self.x, self.y, self.z) = (x, y, z);
+        }
+        if let Some((yaw, pitch)) = mv.rotation {
+            (self.yaw, self.pitch) = (yaw, pitch);
+        }
+        self.on_ground = mv.on_ground;
+        self.dirty = true;
+    }
+
+    /// The packets that bring viewers up to date, if any are needed.
+    fn sync(&mut self, entity_id: i32) -> Vec<Frame> {
+        if !std::mem::take(&mut self.dirty) {
+            return Vec::new();
+        }
+        let now = [self.x, self.y, self.z];
+        let delta = [0, 1, 2].map(|i| quantize(now[i]) - quantize(self.base[i]));
+        let moved = delta != [0, 0, 0];
+        let turned = pack_angle(self.yaw) != pack_angle(self.base_yaw)
+            || pack_angle(self.pitch) != pack_angle(self.base_pitch);
+        let on_ground = self.on_ground;
+        let (yaw, pitch) = (self.yaw, self.pitch);
+
+        let mut frames = Vec::new();
+        if delta.iter().any(|d| d.abs() > MAX_DELTA) {
+            frames.push(frame(&EntityPositionSync {
+                entity_id,
+                x: now[0],
+                y: now[1],
+                z: now[2],
+                yaw,
+                pitch,
+                on_ground,
+            }));
+        } else {
+            let d = delta.map(|v| v as i16);
+            match (moved, turned) {
+                (true, true) => frames.push(frame(&MoveEntityPosRot {
+                    entity_id,
+                    delta: d,
+                    yaw,
+                    pitch,
+                    on_ground,
+                })),
+                (true, false) => {
+                    frames.push(frame(&MoveEntityPos { entity_id, delta: d, on_ground }));
+                }
+                (false, true) => {
+                    frames.push(frame(&MoveEntityRot { entity_id, yaw, pitch, on_ground }));
+                }
+                (false, false) => {}
+            }
+        }
+        if turned {
+            frames.push(frame(&RotateHead { entity_id, yaw }));
+        }
+        if moved || turned {
+            self.base = now;
+            self.base_yaw = yaw;
+            self.base_pitch = pitch;
+        }
+        frames
+    }
+}
+
 struct Member {
     name: String,
     game_mode: i32,
+    entity_id: i32,
     /// True once the player is in the world and visible to others.
     announced: bool,
+    motion: Motion,
+}
+
+/// Where players first appear.
+const SPAWN: (f64, f64, f64) = (0.5, crate::world::SURFACE_Y as f64, 0.5);
+
+/// Another player, as a newly joined player needs to see them.
+pub struct Peer {
+    pub entry: PlayerListEntry,
+    pub spawn: SpawnPlayer,
 }
 
 pub struct Players {
     members: Mutex<HashMap<Uuid, Member>>,
-    tx: broadcast::Sender<Frame>,
+    tx: broadcast::Sender<Message>,
     wake: Notify,
     max: usize,
 }
@@ -81,13 +206,27 @@ impl Players {
     }
 
     /// Receives every broadcast from now on.
-    pub fn subscribe(&self) -> broadcast::Receiver<Frame> {
+    pub fn subscribe(&self) -> broadcast::Receiver<Message> {
         self.tx.subscribe()
     }
 
     pub fn broadcast(&self, frame: Frame) {
         // Fails only when nobody is listening, which is fine.
-        let _ = self.tx.send(frame);
+        let _ = self.tx.send(Message { frame, except: None });
+    }
+
+    /// Sends to everyone except the player with this entity ID.
+    pub fn broadcast_except(&self, frame: Frame, entity_id: i32) {
+        let _ = self.tx.send(Message { frame, except: Some(entity_id) });
+    }
+
+    /// Tells every viewer about players who moved since the last tick.
+    pub fn sync_entities(&self) {
+        for member in self.members().values_mut().filter(|m| m.announced) {
+            for frame in member.motion.sync(member.entity_id) {
+                self.broadcast_except(frame, member.entity_id);
+            }
+        }
     }
 
     /// Resolves once at least one player is connected.
@@ -99,7 +238,12 @@ impl Players {
 
     /// Claims a place for a player who is logging in. The place is released
     /// when the returned slot is dropped.
-    pub fn reserve(&self, uuid: Uuid, name: &str) -> Result<PlayerSlot<'_>, JoinError> {
+    pub fn reserve(
+        &self,
+        uuid: Uuid,
+        name: &str,
+        entity_id: i32,
+    ) -> Result<PlayerSlot<'_>, JoinError> {
         let mut members = self.members();
         if members.contains_key(&uuid) {
             return Err(JoinError::AlreadyOnline);
@@ -107,10 +251,19 @@ impl Players {
         if members.len() >= self.max {
             return Err(JoinError::Full(self.max));
         }
-        members.insert(uuid, Member { name: name.to_owned(), game_mode: 1, announced: false });
+        members.insert(
+            uuid,
+            Member {
+                name: name.to_owned(),
+                game_mode: 1,
+                entity_id,
+                announced: false,
+                motion: Motion::at(SPAWN.0, SPAWN.1, SPAWN.2),
+            },
+        );
         drop(members);
         self.wake.notify_one();
-        Ok(PlayerSlot { players: self, uuid, name: name.to_owned() })
+        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id })
     }
 }
 
@@ -119,6 +272,7 @@ pub struct PlayerSlot<'a> {
     players: &'a Players,
     uuid: Uuid,
     name: String,
+    entity_id: i32,
 }
 
 impl PlayerSlot<'_> {
@@ -126,24 +280,57 @@ impl PlayerSlot<'_> {
         &self.name
     }
 
+    pub fn entity_id(&self) -> i32 {
+        self.entity_id
+    }
+
+    /// Records where the client says the player now is. Other players are
+    /// told on the next tick.
+    pub fn apply_move(&self, mv: &PlayerMove) {
+        if let Some(member) = self.players.members().get_mut(&self.uuid) {
+            member.motion.apply(mv);
+        }
+    }
+
     /// Makes the player visible: tells everyone they joined and returns the
     /// players who were already there.
     ///
     /// Call [`Players::subscribe`] first so the announcement reaches this
     /// player's own connection too.
-    pub fn announce(&self) -> Vec<PlayerListEntry> {
+    pub fn announce(&self) -> Vec<Peer> {
         let mut members = self.players.members();
         let others = members
             .iter()
             .filter(|(id, m)| m.announced && **id != self.uuid)
-            .map(|(id, m)| PlayerListEntry { uuid: *id, name: m.name.clone(), game_mode: m.game_mode })
+            .map(|(id, m)| Peer {
+                entry: PlayerListEntry { uuid: *id, name: m.name.clone(), game_mode: m.game_mode },
+                spawn: SpawnPlayer {
+                    entity_id: m.entity_id,
+                    uuid: *id,
+                    x: m.motion.base[0],
+                    y: m.motion.base[1],
+                    z: m.motion.base[2],
+                    yaw: m.motion.base_yaw,
+                    pitch: m.motion.base_pitch,
+                },
+            })
             .collect();
         let me = members.get_mut(&self.uuid).expect("slot is reserved");
         me.announced = true;
         let entry = PlayerListEntry { uuid: self.uuid, name: self.name.clone(), game_mode: me.game_mode };
+        let spawn = SpawnPlayer {
+            entity_id: me.entity_id,
+            uuid: self.uuid,
+            x: me.motion.base[0],
+            y: me.motion.base[1],
+            z: me.motion.base[2],
+            yaw: me.motion.base_yaw,
+            pitch: me.motion.base_pitch,
+        };
         // Sent while the lock is held so no join or leave can slip in between
         // the snapshot above and this announcement.
         self.players.broadcast(frame(&PlayerInfoUpdate { players: vec![entry] }));
+        self.players.broadcast_except(frame(&spawn), self.entity_id);
         self.players.broadcast(frame(&SystemChat::colored(
             format!("{} joined the game", self.name),
             "yellow",
@@ -158,6 +345,7 @@ impl Drop for PlayerSlot<'_> {
         let announced = members.remove(&self.uuid).is_some_and(|m| m.announced);
         if announced {
             info!(name = %self.name, "left the game");
+            self.players.broadcast(frame(&RemoveEntities { entity_ids: vec![self.entity_id] }));
             self.players.broadcast(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
             self.players.broadcast(frame(&SystemChat::colored(
                 format!("{} left the game", self.name),
@@ -178,19 +366,19 @@ mod tests {
     #[test]
     fn duplicate_and_full_are_refused() {
         let players = Players::new(2);
-        let a = players.reserve(id(1), "A").unwrap();
-        assert_eq!(players.reserve(id(1), "A").err(), Some(JoinError::AlreadyOnline));
-        let _b = players.reserve(id(2), "B").unwrap();
-        assert_eq!(players.reserve(id(3), "C").err(), Some(JoinError::Full(2)));
+        let a = players.reserve(id(1), "A", 1).unwrap();
+        assert_eq!(players.reserve(id(1), "A", 1).err(), Some(JoinError::AlreadyOnline));
+        let _b = players.reserve(id(2), "B", 2).unwrap();
+        assert_eq!(players.reserve(id(3), "C", 3).err(), Some(JoinError::Full(2)));
         drop(a);
-        assert!(players.reserve(id(3), "C").is_ok(), "a freed place can be reused");
+        assert!(players.reserve(id(3), "C", 3).is_ok(), "a freed place can be reused");
     }
 
     #[test]
     fn only_announced_players_are_online() {
         let players = Players::new(4);
-        let a = players.reserve(id(1), "Bob").unwrap();
-        let b = players.reserve(id(2), "alice").unwrap();
+        let a = players.reserve(id(1), "Bob", 1).unwrap();
+        let b = players.reserve(id(2), "alice", 2).unwrap();
         assert_eq!(players.online(), 0, "logging in is not the same as being in the world");
         let _rx = players.subscribe();
         assert!(a.announce().is_empty());
@@ -203,21 +391,158 @@ mod tests {
     async fn announcements_reach_subscribers_in_order() {
         let players = Players::new(4);
         let mut rx = players.subscribe();
-        let a = players.reserve(id(1), "Ann").unwrap();
+        let a = players.reserve(id(1), "Ann", 1).unwrap();
         a.announce();
-        assert_eq!(rx.recv().await.unwrap()[1], PlayerInfoUpdate::ID as u8);
-        assert_eq!(rx.recv().await.unwrap()[1], SystemChat::ID as u8);
+        // The player list entry comes before the entity that uses it.
+        assert_eq!(rx.recv().await.unwrap().frame[1], PlayerInfoUpdate::ID as u8);
+        assert_eq!(rx.recv().await.unwrap().frame[1], SpawnPlayer::ID as u8);
+        assert_eq!(rx.recv().await.unwrap().frame[1], SystemChat::ID as u8);
         drop(a);
-        assert_eq!(rx.recv().await.unwrap()[1], PlayerInfoRemove::ID as u8);
-        assert_eq!(rx.recv().await.unwrap()[1], SystemChat::ID as u8);
+        assert_eq!(rx.recv().await.unwrap().frame[1], RemoveEntities::ID as u8);
+        assert_eq!(rx.recv().await.unwrap().frame[1], PlayerInfoRemove::ID as u8);
+        assert_eq!(rx.recv().await.unwrap().frame[1], SystemChat::ID as u8);
         assert!(players.is_empty());
+    }
+
+    fn mv(x: f64, y: f64, z: f64) -> PlayerMove {
+        PlayerMove { position: Some((x, y, z)), rotation: None, on_ground: true }
+    }
+
+    fn ids(frames: &[Frame]) -> Vec<u8> {
+        frames.iter().map(|f| f[1]).collect()
+    }
+
+    #[test]
+    fn standing_still_sends_nothing() {
+        let mut m = Motion::at(0.5, -60.0, 0.5);
+        assert!(m.sync(7).is_empty(), "nothing changed");
+        m.apply(&mv(0.5, -60.0, 0.5));
+        assert!(m.sync(7).is_empty(), "a move to the same spot changes nothing");
+    }
+
+    #[test]
+    fn small_moves_are_deltas_in_4096ths() {
+        let mut m = Motion::at(0.0, 0.0, 0.0);
+        m.apply(&mv(0.25, 0.0, -0.5));
+        let frames = m.sync(7);
+        assert_eq!(ids(&frames), [MoveEntityPos::ID as u8]);
+        // [length, id, entity 7, flags (on ground), dx, dy, dz as big-endian shorts]
+        assert_eq!(&frames[0][2..], [7, 1, 0x04, 0x00, 0x00, 0x00, 0xF8, 0x00]);
+        // 0.25 * 4096 = 1024 = 0x0400, and -0.5 * 4096 = -2048 = 0xF800.
+        assert!(m.sync(7).is_empty(), "the change was consumed");
+    }
+
+    #[test]
+    fn turning_sends_rotation_and_head_packets() {
+        let mut m = Motion::at(0.0, 0.0, 0.0);
+        m.apply(&PlayerMove { position: None, rotation: Some((90.0, 10.0)), on_ground: true });
+        assert_eq!(ids(&m.sync(1)), [MoveEntityRot::ID as u8, RotateHead::ID as u8]);
+
+        // Moving and turning together is one packet plus the head.
+        m.apply(&PlayerMove { position: Some((1.0, 0.0, 0.0)), rotation: Some((180.0, 10.0)), on_ground: false });
+        assert_eq!(ids(&m.sync(1)), [MoveEntityPosRot::ID as u8, RotateHead::ID as u8]);
+
+        // Moving without turning needs no head packet.
+        m.apply(&PlayerMove { position: Some((2.0, 0.0, 0.0)), rotation: Some((180.0, 10.0)), on_ground: true });
+        assert_eq!(ids(&m.sync(1)), [MoveEntityPos::ID as u8]);
+    }
+
+    #[test]
+    fn tiny_rotations_that_round_to_the_same_angle_are_not_sent() {
+        let mut m = Motion::at(0.0, 0.0, 0.0);
+        m.apply(&PlayerMove { position: None, rotation: Some((0.1, 0.0)), on_ground: true });
+        assert!(m.sync(1).is_empty(), "0.1 degrees is below one angle step (1.4 degrees)");
+    }
+
+    #[test]
+    fn long_jumps_use_an_absolute_position() {
+        let mut m = Motion::at(0.0, 0.0, 0.0);
+        m.apply(&mv(7.9, 0.0, 0.0));
+        assert_eq!(ids(&m.sync(1)), [MoveEntityPos::ID as u8], "just under eight blocks is still a delta");
+        m.apply(&mv(100.0, 0.0, 0.0));
+        assert_eq!(ids(&m.sync(1)), [EntityPositionSync::ID as u8]);
+        // Afterwards deltas continue from the new position.
+        m.apply(&mv(100.5, 0.0, 0.0));
+        assert_eq!(ids(&m.sync(1)), [MoveEntityPos::ID as u8]);
+    }
+
+    /// Replays what a viewer's client does: apply each delta to its own copy
+    /// of the position. Rounding errors must never accumulate.
+    #[test]
+    fn many_small_moves_never_drift_from_the_real_position() {
+        let mut m = Motion::at(0.5, -60.0, 0.5);
+        let mut client = [quantize(0.5), quantize(-60.0), quantize(0.5)];
+        let (mut x, mut z) = (0.5f64, 0.5f64);
+        for step in 0..5000 {
+            // An irregular walk with values that are not multiples of 1/4096.
+            x += 0.2155 + f64::from(step % 7) * 0.0111;
+            z -= 0.1789 + f64::from(step % 5) * 0.0137;
+            m.apply(&mv(x, -60.0, z));
+            for f in m.sync(1) {
+                if f[1] == MoveEntityPos::ID as u8 {
+                    // [len, id, entity, flags, dx(2), dy(2), dz(2)]
+                    let d = |i: usize| i64::from(i16::from_be_bytes([f[4 + 2 * i], f[5 + 2 * i]]));
+                    client[0] += d(0);
+                    client[1] += d(1);
+                    client[2] += d(2);
+                } else if f[1] == EntityPositionSync::ID as u8 {
+                    panic!("steps this small never need an absolute move");
+                }
+            }
+            assert_eq!(client, [quantize(x), quantize(-60.0), quantize(z)], "step {step}");
+        }
+    }
+
+    #[test]
+    fn a_new_player_sees_others_where_everyone_last_saw_them() {
+        let players = Players::new(4);
+        let _rx = players.subscribe();
+        let a = players.reserve(id(1), "A", 11).unwrap();
+        a.announce();
+        a.apply_move(&mv(3.0, -60.0, 3.0));
+        // Before the tick syncs the move, a newcomer is told the old position
+        // so the delta that follows lands everyone in the same place.
+        let b = players.reserve(id(2), "B", 12).unwrap();
+        let peers = b.announce();
+        assert_eq!(peers.len(), 1);
+        assert_eq!((peers[0].spawn.x, peers[0].spawn.z), (0.5, 0.5));
+        assert_eq!(peers[0].spawn.entity_id, 11);
+        players.sync_entities();
+    }
+
+    #[tokio::test]
+    async fn movement_is_broadcast_to_others_but_not_the_mover() {
+        let players = Players::new(4);
+        let mut rx = players.subscribe();
+        let a = players.reserve(id(1), "A", 11).unwrap();
+        a.announce();
+        while rx.try_recv().is_ok() {}
+        a.apply_move(&mv(2.0, -60.0, 0.5));
+        players.sync_entities();
+        let msg = rx.recv().await.unwrap();
+        assert_eq!(msg.frame[1], MoveEntityPos::ID as u8);
+        assert_eq!(msg.except, Some(11), "never sent back to the player who moved");
+    }
+
+    #[tokio::test]
+    async fn joining_spawns_the_entity_for_others_only_and_leaving_removes_it() {
+        let players = Players::new(4);
+        let mut rx = players.subscribe();
+        let a = players.reserve(id(1), "A", 11).unwrap();
+        a.announce();
+        let kinds: Vec<_> = (0..3).map(|_| rx.try_recv().unwrap()).collect();
+        assert_eq!(kinds[0].frame[1], PlayerInfoUpdate::ID as u8);
+        assert_eq!((kinds[1].frame[1], kinds[1].except), (SpawnPlayer::ID as u8, Some(11)));
+        assert_eq!(kinds[2].frame[1], SystemChat::ID as u8);
+        drop(a);
+        assert_eq!(rx.recv().await.unwrap().frame[1], RemoveEntities::ID as u8);
     }
 
     #[test]
     fn leaving_before_joining_the_world_is_silent() {
         let players = Players::new(4);
         let mut rx = players.subscribe();
-        drop(players.reserve(id(1), "Ghost").unwrap());
+        drop(players.reserve(id(1), "Ghost", 1).unwrap());
         assert!(rx.try_recv().is_err());
     }
 }

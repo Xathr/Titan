@@ -4,12 +4,12 @@ use std::time::Instant;
 
 use titan_protocol::packets::play::{
     ChatCommand, ChatMessage, ChunkBatchFinished, Commands, ChunkBatchStart, GameEvent, KeepAlive,
-    KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, SetCenterChunk,
-    SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, read_move_xz, serverbound,
+    KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove,
+    SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
 };
 use titan_protocol::{FrameReader, ProtocolError, encode_typed, write_typed};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use tokio::sync::broadcast::error::RecvError;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::time::{MissedTickBehavior, interval_at};
 use tracing::{debug, info, trace};
 
@@ -76,6 +76,15 @@ fn clean_chat(message: &str) -> String {
     message.chars().filter(|c| !c.is_control() && *c != '\u{a7}').collect::<String>().trim().to_owned()
 }
 
+/// Rejects movement with non-finite or absurd values, as vanilla does.
+fn is_sane(mv: &PlayerMove) -> bool {
+    let position_ok = mv.position.is_none_or(|(x, y, z)| {
+        [x, y, z].iter().all(|v| v.is_finite()) && x.abs() <= MAX_COORDINATE && z.abs() <= MAX_COORDINATE && y.abs() <= MAX_COORDINATE
+    });
+    let rotation_ok = mv.rotation.is_none_or(|(yaw, pitch)| yaw.is_finite() && pitch.is_finite());
+    position_ok && rotation_ok
+}
+
 /// Chunk coordinates within `radius` of `center`, nearest first.
 fn square(center: (i32, i32), radius: i32) -> Vec<(i32, i32)> {
     let mut chunks: Vec<(i32, i32)> = (-radius..=radius)
@@ -133,7 +142,7 @@ where
     encode_typed(
         &mut out,
         &LoginPlay {
-            entity_id: shared.next_entity_id(),
+            entity_id: slot.entity_id(),
             hardcore: false,
             dimension_names: vec!["minecraft:overworld".to_owned()],
             max_players: shared.config.max_players as i32,
@@ -196,7 +205,11 @@ where
     let mut broadcasts = shared.players.subscribe();
     let others = slot.announce();
     if !others.is_empty() {
-        encode_typed(&mut out, &PlayerInfoUpdate { players: others })?;
+        let players = others.iter().map(|p| p.entry.clone()).collect();
+        encode_typed(&mut out, &PlayerInfoUpdate { players })?;
+        for peer in &others {
+            encode_typed(&mut out, &peer.spawn)?;
+        }
     }
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     send_batch(w, &shared.world, &square(center, radius)).await?;
@@ -213,16 +226,39 @@ where
     let started = Instant::now();
     let mut pending: Option<(i64, Instant)> = None;
     let mut chat_limit = ChatLimiter::new();
+    let mut scratch: Vec<u8> = Vec::new();
 
     loop {
         tokio::select! {
-            frame = broadcasts.recv() => match frame {
-                Ok(frame) => w.write_all(&frame).await.map_err(ProtocolError::from)?,
-                Err(RecvError::Lagged(_)) => {
-                    return kick(w, name, "Disconnected: too far behind the server").await;
+            message = broadcasts.recv() => {
+                // Gather everything already queued and send it in one write:
+                // a busy tick produces dozens of small updates per player.
+                scratch.clear();
+                let mut next = message;
+                loop {
+                    match next {
+                        Ok(message) => {
+                            // Entity packets about this very player are not for them.
+                            if message.except != Some(slot.entity_id()) {
+                                scratch.extend_from_slice(&message.frame);
+                            }
+                        }
+                        Err(RecvError::Lagged(_)) => {
+                            return kick(w, name, "Disconnected: too far behind the server").await;
+                        }
+                        Err(RecvError::Closed) => return Ok(()),
+                    }
+                    next = match broadcasts.try_recv() {
+                        Ok(message) => Ok(message),
+                        Err(TryRecvError::Lagged(n)) => Err(RecvError::Lagged(n)),
+                        Err(TryRecvError::Closed) => Err(RecvError::Closed),
+                        Err(TryRecvError::Empty) => break,
+                    };
                 }
-                Err(RecvError::Closed) => return Ok(()),
-            },
+                if !scratch.is_empty() {
+                    w.write_all(&scratch).await.map_err(ProtocolError::from)?;
+                }
+            }
             packet = r.next_packet() => {
                 let packet = packet?;
                 match packet.id {
@@ -232,26 +268,30 @@ where
                             pending = None;
                         }
                     }
-                    serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT => {
-                        let (x, z) = read_move_xz(&packet.body)?;
-                        if !x.is_finite() || !z.is_finite()
-                            || x.abs() > MAX_COORDINATE || z.abs() > MAX_COORDINATE
-                        {
+                    serverbound::MOVE_PLAYER_POS
+                    | serverbound::MOVE_PLAYER_POS_ROT
+                    | serverbound::MOVE_PLAYER_ROT
+                    | serverbound::MOVE_PLAYER_STATUS_ONLY => {
+                        let mv = PlayerMove::decode(packet.id, &packet.body)?;
+                        if !is_sane(&mv) {
                             return kick(w, name, "Invalid move player packet received").await;
                         }
-                        let moved = ((x / 16.0).floor() as i32, (z / 16.0).floor() as i32);
-                        if moved != center {
-                            let old = center;
-                            center = moved;
-                            let fresh: Vec<_> = square(center, radius)
-                                .into_iter()
-                                .filter(|&c| !in_square(old, radius, c))
-                                .collect();
-                            let mut out = Vec::new();
-                            encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
-                            w.write_all(&out).await.map_err(ProtocolError::from)?;
-                            if !fresh.is_empty() {
-                                send_batch(w, &shared.world, &fresh).await?;
+                        slot.apply_move(&mv);
+                        if let Some((x, _, z)) = mv.position {
+                            let moved = ((x / 16.0).floor() as i32, (z / 16.0).floor() as i32);
+                            if moved != center {
+                                let old = center;
+                                center = moved;
+                                let fresh: Vec<_> = square(center, radius)
+                                    .into_iter()
+                                    .filter(|&c| !in_square(old, radius, c))
+                                    .collect();
+                                let mut out = Vec::new();
+                                encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
+                                w.write_all(&out).await.map_err(ProtocolError::from)?;
+                                if !fresh.is_empty() {
+                                    send_batch(w, &shared.world, &fresh).await?;
+                                }
                             }
                         }
                     }

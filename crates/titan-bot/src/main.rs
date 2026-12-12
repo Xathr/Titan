@@ -1,0 +1,207 @@
+//! A fake player for testing.
+//!
+//! Joins a server, then walks in a circle, optionally saying something. It is
+//! a minimal client built on the same protocol crate as the server, useful for
+//! seeing a second player in the world with only one real client, and for
+//! putting load on a server.
+//!
+//! ```text
+//! titan-bot [--host 127.0.0.1] [--port 25565] [--name Bot] [--radius 6] [--chat "hello"]
+//! ```
+
+use std::process::ExitCode;
+use std::time::Duration;
+
+use titan_protocol::packets::configuration::{
+    FinishConfigurationAck, KnownPacksRequest, KnownPacksResponse,
+};
+use titan_protocol::packets::handshake::{Handshake, Intent};
+use titan_protocol::packets::login::{LoginAcknowledged, LoginStart};
+use titan_protocol::packets::play::{KeepAliveResponse, serverbound};
+use titan_protocol::{
+    FrameReader, GAME_VERSION, PROTOCOL_VERSION, Packet, Reader, WriteExt, encode_typed,
+};
+use tokio::net::TcpStream;
+use tokio::net::tcp::OwnedWriteHalf;
+use tokio::time::{MissedTickBehavior, interval};
+
+// Clientbound packet IDs the bot reacts to (see `reports/packets.json`).
+const LOGIN_DISCONNECT: i32 = 0x00;
+const LOGIN_SUCCESS: i32 = 0x02;
+const CONFIG_FINISH: i32 = 0x03;
+const CONFIG_KNOWN_PACKS: i32 = 0x0F;
+const PLAY_DISCONNECT: i32 = 0x20;
+const PLAY_KEEP_ALIVE: i32 = 0x2D;
+const PLAY_LOGIN: i32 = 0x32;
+
+struct Options {
+    host: String,
+    port: u16,
+    name: String,
+    radius: f64,
+    chat: Option<String>,
+}
+
+fn parse_args() -> Result<Options, String> {
+    let mut o = Options {
+        host: "127.0.0.1".into(),
+        port: 25565,
+        name: "Bot".into(),
+        radius: 6.0,
+        chat: None,
+    };
+    let mut args = std::env::args().skip(1);
+    while let Some(flag) = args.next() {
+        let mut value = || args.next().ok_or(format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--host" => o.host = value()?,
+            "--port" => o.port = value()?.parse().map_err(|_| "bad --port")?,
+            "--name" => o.name = value()?,
+            "--radius" => o.radius = value()?.parse().map_err(|_| "bad --radius")?,
+            "--chat" => o.chat = Some(value()?),
+            "--help" | "-h" => {
+                return Err("usage: titan-bot [--host H] [--port P] [--name N] [--radius R] [--chat TEXT]".into());
+            }
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(o)
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> ExitCode {
+    let options = match parse_args() {
+        Ok(o) => o,
+        Err(message) => {
+            eprintln!("{message}");
+            return ExitCode::from(2);
+        }
+    };
+    match run(options).await {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("bot stopped: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+type Error = Box<dyn std::error::Error>;
+
+async fn send<P: Packet + titan_protocol::Encode>(w: &mut OwnedWriteHalf, p: &P) -> Result<(), Error> {
+    let mut out = Vec::new();
+    encode_typed(&mut out, p)?;
+    tokio::io::AsyncWriteExt::write_all(w, &out).await?;
+    Ok(())
+}
+
+async fn send_raw(w: &mut OwnedWriteHalf, id: i32, body: &[u8]) -> Result<(), Error> {
+    let mut out = Vec::new();
+    titan_protocol::encode_frame(&mut out, id, body)?;
+    tokio::io::AsyncWriteExt::write_all(w, &out).await?;
+    Ok(())
+}
+
+async fn run(o: Options) -> Result<(), Error> {
+    let stream = TcpStream::connect((o.host.as_str(), o.port)).await?;
+    stream.set_nodelay(true)?;
+    let (read, mut w) = stream.into_split();
+    let mut r = FrameReader::new(read);
+
+    // Handshake and login.
+    send(
+        &mut w,
+        &Handshake {
+            protocol_version: PROTOCOL_VERSION,
+            server_address: o.host.clone(),
+            server_port: o.port,
+            intent: Intent::Login,
+        },
+    )
+    .await?;
+    send(&mut w, &LoginStart { name: o.name.clone(), uuid: uuid::Uuid::nil() }).await?;
+    loop {
+        let packet = r.next_packet().await?;
+        match packet.id {
+            LOGIN_SUCCESS => break,
+            LOGIN_DISCONNECT => {
+                let reason = Reader::new(&packet.body).read_string(262_144)?;
+                return Err(format!("login refused: {reason}").into());
+            }
+            _ => {}
+        }
+    }
+    send(&mut w, &LoginAcknowledged).await?;
+
+    // Configuration: accept the server's data packs, then finish.
+    loop {
+        let packet = r.next_packet().await?;
+        match packet.id {
+            CONFIG_KNOWN_PACKS => {
+                let request: KnownPacksRequest = packet.decode()?;
+                send(&mut w, &KnownPacksResponse { packs: request.packs }).await?;
+            }
+            CONFIG_FINISH => break,
+            _ => {}
+        }
+    }
+    send(&mut w, &FinishConfigurationAck).await?;
+    println!("{} connected to {}:{} (Minecraft {GAME_VERSION})", o.name, o.host, o.port);
+
+    // Play: answer keep-alives and walk in a circle at 20 steps per second.
+    let mut ticker = interval(Duration::from_millis(50));
+    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    let (centre_x, centre_z, y) = (0.5, 0.5, -60.0);
+    let (mut angle, mut steps) = (0.0f64, 0u32);
+    let mut chatted = o.chat.is_none();
+    let mut in_world = false;
+
+    loop {
+        tokio::select! {
+            packet = r.next_packet() => {
+                let packet = packet?;
+                match packet.id {
+                    PLAY_LOGIN => in_world = true,
+                    PLAY_KEEP_ALIVE => {
+                        let id = Reader::new(&packet.body).read_i64()?;
+                        send(&mut w, &KeepAliveResponse { id }).await?;
+                    }
+                    PLAY_DISCONNECT => {
+                        println!("kicked from the server");
+                        return Ok(());
+                    }
+                    _ => {}
+                }
+            }
+            _ = ticker.tick(), if in_world => {
+                angle += 0.05;
+                steps += 1;
+                let (x, z) = (centre_x + o.radius * angle.cos(), centre_z + o.radius * angle.sin());
+                // Face the direction of travel; yaw 0 looks along +Z, 90 along -X.
+                let (dx, dz) = (-angle.sin(), angle.cos());
+                let yaw = (-dx.atan2(dz)).to_degrees() as f32;
+                let mut body = Vec::new();
+                body.write_f64(x);
+                body.write_f64(y);
+                body.write_f64(z);
+                body.write_f32(yaw);
+                body.write_f32(0.0);
+                body.write_u8(1); // on ground
+                send_raw(&mut w, serverbound::MOVE_PLAYER_POS_ROT, &body).await?;
+
+                if !chatted && steps == 60 {
+                    chatted = true;
+                    let mut chat = Vec::new();
+                    chat.write_string(o.chat.as_deref().unwrap_or_default());
+                    chat.write_i64(0); // timestamp
+                    chat.write_i64(0); // salt
+                    chat.write_bool(false); // unsigned
+                    chat.write_varint(0); // last seen messages
+                    chat.write_bytes(&[0, 0, 0]);
+                    chat.write_u8(0);
+                    send_raw(&mut w, serverbound::CHAT, &chat).await?;
+                }
+            }
+        }
+    }
+}

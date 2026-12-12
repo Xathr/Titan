@@ -7,6 +7,7 @@ pub trait WriteExt {
     fn write_u8(&mut self, v: u8);
     fn write_bool(&mut self, v: bool);
     fn write_u16(&mut self, v: u16);
+    fn write_i16(&mut self, v: i16);
     fn write_i32(&mut self, v: i32);
     fn write_i64(&mut self, v: i64);
     fn write_f32(&mut self, v: f32);
@@ -32,6 +33,10 @@ impl WriteExt for Vec<u8> {
     }
 
     fn write_u16(&mut self, v: u16) {
+        self.extend_from_slice(&v.to_be_bytes());
+    }
+
+    fn write_i16(&mut self, v: i16) {
         self.extend_from_slice(&v.to_be_bytes());
     }
 
