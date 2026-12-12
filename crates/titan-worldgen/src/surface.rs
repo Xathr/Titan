@@ -132,6 +132,13 @@ pub struct SurfaceBuilder {
     badlands_surface: Arc<NoiseStack>,
     badlands_pillar: Arc<NoiseStack>,
     badlands_roof: Arc<NoiseStack>,
+    iceberg_surface: Arc<NoiseStack>,
+    iceberg_pillar: Arc<NoiseStack>,
+    iceberg_roof: Arc<NoiseStack>,
+    frozen: crate::legacy_noise::FrozenTemperature,
+    frozen_oceans: Vec<(&'static str, f32)>,
+    snow_block: u16,
+    packed_ice: u16,
     noise_random: PositionalFactory,
     clay_bands: Vec<u16>,
     preliminary: Arc<Node>,
@@ -171,12 +178,9 @@ impl Compiler<'_, '_> {
             "block" => Rule::Block(self.palette.id(json["result_state"].as_str().expect("result_state"))),
             "bandlands" => Rule::Bandlands,
             "ore_vein" => {
-                let mut node = |key: &str| {
-                    let n = match &json[key] {
-                        Value::String(name) => self.world.function(name),
-                        other => self.world.inline(other),
-                    };
-                    n
+                let mut node = |key: &str| match &json[key] {
+                    Value::String(name) => self.world.function(name),
+                    other => self.world.inline(other),
                 };
                 let (density, richness, filler_gap) = (node("density"), node("richness"), node("filler_gap"));
                 self.ore_nodes.push(density.clone());
@@ -275,9 +279,10 @@ impl SurfaceBuilder {
         let band_names = ["terracotta", "orange_terracotta", "yellow_terracotta", "brown_terracotta", "red_terracotta", "white_terracotta", "light_gray_terracotta"];
         let ids: Vec<u16> = band_names.iter().map(|n| palette.id(n)).collect();
         let clay_bands = generate_bands(&mut noise_random.from_hash_of("minecraft:clay_bands"), &ids);
-        for name in ["ice", "packed_ice", "snow_block"] {
-            palette.id(name);
-        }
+        let snow_block = palette.id("snow_block");
+        let packed_ice = palette.id("packed_ice");
+        palette.id("ice");
+        let frozen_oceans = ["frozen_ocean", "deep_frozen_ocean"].map(|name| (name, data.biome_temperature(name).map_or(0.0, |(t, _)| t))).to_vec();
         let settings = data.settings("minecraft:overworld").expect("settings");
         let preliminary = world.function(settings["noise_router"]["chunk_surface_level"].as_str().expect("chunk_surface_level"));
         Self {
@@ -289,6 +294,13 @@ impl SurfaceBuilder {
             badlands_surface: world.noise("minecraft:badlands_surface"),
             badlands_pillar: world.noise("minecraft:badlands_pillar"),
             badlands_roof: world.noise("minecraft:badlands_pillar_roof"),
+            iceberg_surface: world.noise("minecraft:iceberg_surface"),
+            iceberg_pillar: world.noise("minecraft:iceberg_pillar"),
+            iceberg_roof: world.noise("minecraft:iceberg_pillar_roof"),
+            frozen: crate::legacy_noise::FrozenTemperature::new(),
+            frozen_oceans,
+            snow_block,
+            packed_ice,
             noise_random,
             clay_bands,
             preliminary,
@@ -318,7 +330,7 @@ impl SurfaceBuilder {
         let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
         let (min_x, min_z) = (chunk_x * 16, chunk_z * 16);
         let get = |blocks: &[u16], x: i32, y: i32, z: i32| -> u16 {
-            if y < MIN_Y || y > MAX_GEN_Y { AIR } else { blocks[volume.index(x - min_x, y - MIN_Y, z - min_z)] }
+            if !(MIN_Y..=MAX_GEN_Y).contains(&y) { AIR } else { blocks[volume.index(x - min_x, y - MIN_Y, z - min_z)] }
         };
         // The highest block of each column, before any layers are added.
         let mut heights = [MIN_Y - 1; 256];
@@ -402,6 +414,11 @@ impl SurfaceBuilder {
                         blocks[volume.index(x, y - MIN_Y, z)] = state;
                     }
                 }
+                if let Some((_, base)) = self.frozen_oceans.iter().find(|(name, _)| *name == surface_biome) {
+                    let depth = context.surface_depth;
+                    let floor = context.min_surface_level(depth);
+                    self.frozen_ocean_extension(blocks, &volume, floor, *base, block_x, block_z, starting);
+                }
             }
         }
     }
@@ -482,6 +499,53 @@ impl SurfaceBuilder {
                 let depth = ctx.surface_depth;
                 ctx.y >= ctx.min_surface_level(depth)
             }
+        }
+    }
+
+    /// Icebergs: columns of packed ice and snow rising from frozen seas.
+    #[allow(clippy::too_many_arguments)]
+    fn frozen_ocean_extension(&self, blocks: &mut [u16], volume: &Volume, min_surface_level: i32, base_temperature: f32, x: i32, z: i32, height: i32) {
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        let surface = (f64::from(self.iceberg_surface.get(fx, 0.0, fz)) * 8.25).abs();
+        let pillar = f64::from(self.iceberg_pillar.get(fx * 1.28, 0.0, fz * 1.28) * 15.0_f32);
+        let iceberg = surface.min(pillar);
+        if iceberg <= 1.8 {
+            return;
+        }
+        let roof = (f64::from(self.iceberg_roof.get(fx * 1.17, 0.0, fz * 1.17)) * 1.5).abs();
+        let mut top = (iceberg * iceberg * 1.2).min((roof * 40.0).ceil() + 14.0);
+        if self.frozen.modify(x, z, base_temperature) > 0.1 {
+            top -= 2.0;
+        }
+        if top <= 2.0 {
+            return;
+        }
+        let sea = f64::from(self.sea_level);
+        let bottom = (sea - top - 7.0) as i32;
+        top += sea;
+        let top = top as i32;
+        let mut random = self.noise_random.at(x, 0, z);
+        let max_snow_depth = 2 + random.next_int_bounded(4);
+        let min_snow_height = self.sea_level + 18 + random.next_int_bounded(10);
+        let mut snow_depth = 0;
+        let (min_x, min_z) = (volume.min[0], volume.min[2]);
+        let mut y = height.max(top + 1);
+        while y >= min_surface_level {
+            if (MIN_Y..=MAX_GEN_Y).contains(&y) {
+                let index = volume.index(x - min_x, y - MIN_Y, z - min_z);
+                let block = blocks[index];
+                let melt_air = block == AIR && y < top && random.next_double() > 0.01;
+                let grow = melt_air || (block == WATER && y > bottom && y < self.sea_level && random.next_double() > 0.15);
+                if grow {
+                    if snow_depth <= max_snow_depth && y > min_snow_height {
+                        blocks[index] = self.snow_block;
+                        snow_depth += 1;
+                    } else {
+                        blocks[index] = self.packed_ice;
+                    }
+                }
+            }
+            y -= 1;
         }
     }
 

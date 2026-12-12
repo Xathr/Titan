@@ -134,6 +134,44 @@ impl Random {
     }
 }
 
+/// The older linear congruential generator some noise still uses (the one
+/// behind `java.util.Random`).
+#[derive(Debug, Clone)]
+pub struct LegacyRandom {
+    seed: u64,
+}
+
+impl LegacyRandom {
+    pub fn new(seed: i64) -> Self {
+        Self { seed: ((seed as u64) ^ 0x5_DEEC_E66D) & 0xFFFF_FFFF_FFFF }
+    }
+
+    fn next(&mut self, bits: u32) -> i32 {
+        self.seed = (self.seed.wrapping_mul(25_214_903_917).wrapping_add(11)) & 0xFFFF_FFFF_FFFF;
+        (self.seed >> (48 - bits)) as i64 as i32
+    }
+
+    pub fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        assert!(bound > 0, "bound must be positive");
+        if bound & (bound - 1) == 0 {
+            return ((i64::from(bound) * i64::from(self.next(31))) >> 31) as i32;
+        }
+        loop {
+            let sample = self.next(31);
+            let modulo = sample % bound;
+            if sample.wrapping_sub(modulo).wrapping_add(bound - 1) >= 0 {
+                return modulo;
+            }
+        }
+    }
+
+    pub fn next_double(&mut self) -> f64 {
+        let upper = i64::from(self.next(26));
+        let lower = i64::from(self.next(27));
+        ((upper << 27) + lower) as f64 * f64::from(1.110_223e-16_f32)
+    }
+}
+
 /// Makes generators whose seeds depend on a name, a position or a number.
 #[derive(Debug, Clone, Copy)]
 pub struct PositionalFactory {

@@ -29,6 +29,7 @@ fn dimension_distance((min, max): (i64, i64), target: i64) -> i64 {
 }
 
 impl Entry {
+    #[cfg(test)]
     fn fitness(&self, target: &Target) -> i64 {
         let mut sum = self.offset * self.offset;
         for (range, t) in self.ranges.iter().zip(target) {
@@ -39,86 +40,186 @@ impl Entry {
     }
 }
 
-enum Tree {
-    Leaf { entries: Vec<(usize, Entry)> },
-    Split { bounds: [(i64, i64); 6], min_offset: i64, children: Vec<Tree> },
+/// The tree the game uses to find the nearest entry quickly. It is built the
+/// same way, and searched the same way (including starting from the entry the
+/// previous search found), so that equally good entries are resolved the way
+/// the game resolves them.
+enum TreeNode {
+    Leaf { space: [(i64, i64); 7], entry: usize },
+    Sub { space: [(i64, i64); 7], children: Vec<usize> },
 }
 
-const LEAF_SIZE: usize = 8;
+struct RTree {
+    nodes: Vec<TreeNode>,
+    leaf_of_entry: Vec<usize>,
+    root: usize,
+}
 
-fn bounds_of(entries: &[(usize, Entry)]) -> ([(i64, i64); 6], i64) {
-    let mut bounds = [(i64::MAX, i64::MIN); 6];
-    let mut min_offset = i64::MAX;
-    for (_, e) in entries {
-        for (b, r) in bounds.iter_mut().zip(&e.ranges) {
-            b.0 = b.0.min(r.0);
-            b.1 = b.1.max(r.1);
+const CHILDREN_PER_NODE: usize = 19;
+
+fn space_of(entry: &Entry) -> [(i64, i64); 7] {
+    let mut space = [(0, 0); 7];
+    space[..6].copy_from_slice(&entry.ranges);
+    space[6] = (entry.offset, entry.offset);
+    space
+}
+
+fn node_space(nodes: &[TreeNode], id: usize) -> [(i64, i64); 7] {
+    match &nodes[id] {
+        TreeNode::Leaf { space, .. } | TreeNode::Sub { space, .. } => *space,
+    }
+}
+
+fn node_distance(space: &[(i64, i64); 7], target: &[i64; 7]) -> i64 {
+    let mut sum = 0;
+    for (range, t) in space.iter().zip(target) {
+        let d = dimension_distance(*range, *t);
+        sum += d * d;
+    }
+    sum
+}
+
+fn center(range: (i64, i64)) -> i64 {
+    (range.0 + range.1) / 2
+}
+
+impl RTree {
+    fn new(entries: &[Entry]) -> Self {
+        let mut tree = Self { nodes: Vec::new(), leaf_of_entry: Vec::new(), root: 0 };
+        let mut leaves: Vec<usize> = Vec::new();
+        for (i, entry) in entries.iter().enumerate() {
+            tree.nodes.push(TreeNode::Leaf { space: space_of(entry), entry: i });
+            leaves.push(tree.nodes.len() - 1);
+            tree.leaf_of_entry.push(tree.nodes.len() - 1);
         }
-        min_offset = min_offset.min(e.offset.abs());
+        tree.root = tree.build(leaves);
+        tree
     }
-    (bounds, min_offset)
-}
 
-fn build(mut entries: Vec<(usize, Entry)>) -> Tree {
-    if entries.len() <= LEAF_SIZE {
-        return Tree::Leaf { entries };
+    fn sub(&mut self, children: Vec<usize>) -> usize {
+        let mut space = [(i64::MAX, i64::MIN); 7];
+        for child in &children {
+            let child_space = node_space(&self.nodes, *child);
+            for (s, c) in space.iter_mut().zip(child_space) {
+                s.0 = s.0.min(c.0);
+                s.1 = s.1.max(c.1);
+            }
+        }
+        self.nodes.push(TreeNode::Sub { space, children });
+        self.nodes.len() - 1
     }
-    let (bounds, min_offset) = bounds_of(&entries);
-    // Split along the dimension where the entries are most spread out.
-    let dimension = (0..6).max_by_key(|d| bounds[*d].1 - bounds[*d].0).unwrap_or(0);
-    entries.sort_by_key(|(_, e)| e.ranges[dimension].0 + e.ranges[dimension].1);
-    let half = entries.len() / 2;
-    let right = entries.split_off(half);
-    Tree::Split { bounds, min_offset, children: vec![build(entries), build(right)] }
-}
 
-impl Tree {
-    fn search(&self, target: &Target, best: &mut (i64, usize, u16)) {
-        match self {
-            Self::Leaf { entries } => {
-                for (index, entry) in entries {
-                    let fitness = entry.fitness(target);
-                    if fitness < best.0 || (fitness == best.0 && *index < best.1) {
-                        *best = (fitness, *index, entry.biome);
-                    }
+    fn sort(&self, children: &mut [usize], dimension: usize, absolute: bool) {
+        let key = |id: usize, d: usize| {
+            let c = center(node_space(&self.nodes, id)[d]);
+            if absolute { c.abs() } else { c }
+        };
+        children.sort_by(|a, b| {
+            for offset in 0..7 {
+                let d = (dimension + offset) % 7;
+                let order = key(*a, d).cmp(&key(*b, d));
+                if order.is_ne() {
+                    return order;
                 }
             }
-            Self::Split { children, .. } => {
-                let mut order: Vec<(i64, &Tree)> = children.iter().map(|c| (c.lower_bound(target), c)).collect();
-                order.sort_by_key(|(bound, _)| *bound);
-                for (bound, child) in order {
-                    if bound <= best.0 {
-                        child.search(target, best);
+            std::cmp::Ordering::Equal
+        });
+    }
+
+    fn cost(space: &[(i64, i64); 7]) -> i64 {
+        space.iter().map(|(lo, hi)| (hi - lo).abs()).sum()
+    }
+
+    fn bucketize(&mut self, nodes: &[usize]) -> Vec<usize> {
+        let expected = (CHILDREN_PER_NODE as f64).powf(((nodes.len() as f64 - 0.01).ln() / (CHILDREN_PER_NODE as f64).ln()).floor()) as usize;
+        let mut buckets = Vec::new();
+        let mut current = Vec::new();
+        for node in nodes {
+            current.push(*node);
+            if current.len() >= expected {
+                buckets.push(self.sub(std::mem::take(&mut current)));
+            }
+        }
+        if !current.is_empty() {
+            buckets.push(self.sub(current));
+        }
+        buckets
+    }
+
+    fn build(&mut self, mut children: Vec<usize>) -> usize {
+        if children.len() == 1 {
+            return children[0];
+        }
+        if children.len() <= CHILDREN_PER_NODE {
+            let magnitude = |nodes: &[TreeNode], id: usize| -> i64 { node_space(nodes, id).iter().map(|r| ((r.0 + r.1) / 2).abs()).sum() };
+            let nodes = &self.nodes;
+            children.sort_by_key(|id| magnitude(nodes, *id));
+            return self.sub(children);
+        }
+        let (mut min_cost, mut min_dimension, mut min_buckets) = (i64::MAX, 0, Vec::new());
+        for d in 0..7 {
+            let mut sorted = children.clone();
+            self.sort(&mut sorted, d, false);
+            // The game sorts the same list again for each dimension.
+            children = sorted;
+            let buckets = self.bucketize(&children);
+            let total: i64 = buckets.iter().map(|b| Self::cost(&node_space(&self.nodes, *b))).sum();
+            if min_cost > total {
+                min_cost = total;
+                min_dimension = d;
+                min_buckets = buckets;
+            }
+        }
+        self.sort(&mut min_buckets, min_dimension, true);
+        let grandchildren: Vec<Vec<usize>> = min_buckets
+            .iter()
+            .map(|b| match &self.nodes[*b] {
+                TreeNode::Sub { children, .. } => children.clone(),
+                TreeNode::Leaf { .. } => unreachable!("buckets are subtrees"),
+            })
+            .collect();
+        let built: Vec<usize> = grandchildren.into_iter().map(|g| self.build(g)).collect();
+        self.sub(built)
+    }
+
+    /// The nearest leaf, starting from the previous result if there is one.
+    fn search(&self, target: &[i64; 7], candidate: Option<usize>, entries: &[Entry]) -> usize {
+        let leaf_distance = |entry: usize| node_distance(&space_of(&entries[entry]), target);
+        self.search_node(self.root, target, candidate, &leaf_distance).expect("the tree is not empty")
+    }
+
+    fn search_node(&self, id: usize, target: &[i64; 7], candidate: Option<usize>, leaf_distance: &dyn Fn(usize) -> i64) -> Option<usize> {
+        match &self.nodes[id] {
+            TreeNode::Leaf { entry, .. } => Some(*entry),
+            TreeNode::Sub { children, .. } => {
+                let mut min_distance = candidate.map_or(i64::MAX, leaf_distance);
+                let mut closest = candidate;
+                for child in children {
+                    let child_distance = node_distance(&node_space(&self.nodes, *child), target);
+                    if min_distance <= child_distance {
+                        continue;
                     }
+                    let Some(leaf) = self.search_node(*child, target, closest, leaf_distance) else { continue };
+                    let distance = if matches!(&self.nodes[*child], TreeNode::Leaf { entry, .. } if *entry == leaf) { child_distance } else { leaf_distance(leaf) };
+                    if min_distance <= distance {
+                        continue;
+                    }
+                    min_distance = distance;
+                    closest = Some(leaf);
                 }
+                closest
             }
         }
-    }
-
-    fn lower_bound(&self, target: &Target) -> i64 {
-        match self {
-            Self::Leaf { entries } => {
-                let (bounds, min_offset) = bounds_of(entries);
-                Self::bound(&bounds, min_offset, target)
-            }
-            Self::Split { bounds, min_offset, .. } => Self::bound(bounds, *min_offset, target),
-        }
-    }
-
-    fn bound(bounds: &[(i64, i64); 6], min_offset: i64, target: &Target) -> i64 {
-        let mut sum = min_offset * min_offset;
-        for (b, t) in bounds.iter().zip(target) {
-            let d = dimension_distance(*b, *t);
-            sum += d * d;
-        }
-        sum
     }
 }
 
 /// The table of biome climates.
 pub struct BiomeTable {
     names: Vec<String>,
-    tree: Tree,
+    entries: Vec<Entry>,
+    tree: RTree,
+    /// The entry the last search found: the game starts the next one there.
+    last: std::cell::Cell<Option<usize>>,
 }
 
 impl BiomeTable {
@@ -141,20 +242,34 @@ impl BiomeTable {
             let ranges = std::array::from_fn(|i| (numbers[i * 2], numbers[i * 2 + 1]));
             entries.push((index, Entry { ranges, offset: numbers[12], biome }));
         }
-        Self { names, tree: build(entries) }
+        let entries: Vec<Entry> = entries.into_iter().map(|(_, e)| e).collect();
+        let tree = RTree::new(&entries);
+        Self { names, entries, tree, last: std::cell::Cell::new(None) }
     }
 
-    /// The biome whose climate is nearest to `target`. Ties go to the entry
-    /// that comes first in the table.
+    /// The biome whose climate is nearest to `target`. Where several are
+    /// equally near, the game's answer depends on what it looked up just
+    /// before, and so does this one.
     pub fn find(&self, target: &Target) -> &str {
         &self.names[self.find_index(target)]
     }
 
     /// Like [`find`](Self::find), as a number to use with [`name`](Self::name).
     pub fn find_index(&self, target: &Target) -> usize {
-        let mut best = (i64::MAX, usize::MAX, 0u16);
-        self.tree.search(target, &mut best);
-        usize::from(best.2)
+        usize::from(self.entries[self.find_entry(target)].biome)
+    }
+
+    /// The table entry nearest to `target`.
+    pub fn find_entry(&self, target: &Target) -> usize {
+        let full = [target[0], target[1], target[2], target[3], target[4], target[5], 0];
+        let found = self.tree.search(&full, self.last.get(), &self.entries);
+        self.last.set(Some(found));
+        found
+    }
+
+    /// Forgets the previous search, as a new thread would have.
+    pub fn reset(&self) {
+        self.last.set(None);
     }
 
     pub fn name(&self, index: usize) -> &str {
@@ -229,18 +344,8 @@ mod tests {
     }
 
     #[test]
-    fn the_tree_finds_what_a_full_search_finds() {
-        let text = include_str!("../data/biome_params.txt");
-        let table = BiomeTable::parse(text);
-        let entries: Vec<(Entry, &str)> = text
-            .lines()
-            .map(|line| {
-                let mut parts = line.split(' ');
-                let name = parts.next().unwrap();
-                let n: Vec<i64> = parts.map(|p| p.parse().unwrap()).collect();
-                (Entry { ranges: std::array::from_fn(|i| (n[i * 2], n[i * 2 + 1])), offset: n[12], biome: 0 }, name)
-            })
-            .collect();
+    fn the_tree_finds_an_entry_as_near_as_the_nearest() {
+        let table = BiomeTable::parse(include_str!("../data/biome_params.txt"));
         let mut seed = 12345u64;
         let mut next = move || {
             seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
@@ -248,14 +353,9 @@ mod tests {
         };
         for _ in 0..3000 {
             let target: Target = std::array::from_fn(|_| next());
-            let mut best = (i64::MAX, "");
-            for (entry, name) in &entries {
-                let f = entry.fitness(&target);
-                if f < best.0 {
-                    best = (f, name);
-                }
-            }
-            assert_eq!(table.find(&target), best.1, "target {target:?}");
+            let nearest = table.entries.iter().map(|e| e.fitness(&target)).min().unwrap();
+            let found = table.entries[table.find_entry(&target)].fitness(&target);
+            assert_eq!(found, nearest, "target {target:?}");
         }
     }
 }

@@ -32,10 +32,16 @@ Minecraft 26.3 reworked world generation (new noise classes, 32-bit floats,
 | 1b | The terrain shape: the final density of a whole chunk (all the density functions, the old blended terrain noise, and cell interpolation) | **done, matches the game exactly** (every one of the 98,304 values of 8 chunks over 2 seeds) |
 | 1c | Turning density into blocks: stone, air, sea level water, and the game's underground water and lava pockets (aquifers) | **done, matches the game exactly** (every block of 12 chunks over 2 seeds) |
 | 2a | The biome of a single block, smoothed between 4-block cells (what surface rules ask) | **done, matches the game exactly** |
-| 2b | Surface layers per biome (the game's material rules: grass, sand, gravel, snow, terracotta, bedrock, deepslate), and ore veins | next |
+| 2b | Surface layers per biome (the game's material rules: grass, sand, gravel, snow, terracotta, bedrock, deepslate), ore veins, badlands pillars and frozen-sea icebergs | **done, matches the game exactly** (every block of 84 chunks over 5 seeds) |
 | 3 | Caves and canyons | planned |
 | 4 | Features: trees, flowers, grass, ores, lakes, in the order the game places them | planned |
 | 5 | Structures (villages, strongholds and so on) | not planned |
+
+A note on ties: where two biomes are equally near a measured climate, the
+game picks the one it found last time, or else the first its search tree
+meets. Titan uses the same tree and the same habit, which is what makes these
+chunks match; but it means the result for a tied place depends on what was
+looked up just before, in the game as in Titan.
 
 The crate is `crates/titan-worldgen`. It does not depend on the rest of the
 server, so it can be tested on its own.

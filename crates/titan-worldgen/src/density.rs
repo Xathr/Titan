@@ -21,6 +21,7 @@ pub struct Data {
     settings: HashMap<String, Value>,
     rules: HashMap<String, Value>,
     conditions: HashMap<String, Value>,
+    climates: HashMap<String, Value>,
 }
 
 impl Data {
@@ -29,11 +30,17 @@ impl Data {
         let table = |key: &str| -> HashMap<String, Value> {
             bundle[key].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
         };
-        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition") }
+        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate") }
     }
 
     pub fn settings(&self, name: &str) -> Option<&Value> {
         self.settings.get(name)
+    }
+
+    /// A biome's base temperature and whether it is the frozen kind.
+    pub fn biome_temperature(&self, name: &str) -> Option<(f32, bool)> {
+        let climate = self.climates.get(&format!("minecraft:{name}"))?;
+        Some((climate["temperature"].as_f64()? as f32, climate["temperature_modifier"] == "frozen"))
     }
 
     pub fn rule(&self, name: &str) -> Option<&Value> {

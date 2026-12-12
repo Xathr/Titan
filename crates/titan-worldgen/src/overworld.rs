@@ -2,9 +2,6 @@
 
 use std::sync::Arc;
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-
 use crate::aquifer::{Aquifer, AquiferConfig, Fill, GlobalFluid};
 use crate::biome::{BiomeTable, Climate};
 use crate::surface::{AIR, BiomeAt, LAVA, STONE, SurfaceBuilder, WATER};
@@ -18,17 +15,16 @@ pub const HEIGHT: i32 = 384;
 /// Which biome is where, for the surface rules.
 pub struct BiomeSource {
     climate: Climate,
-    table: BiomeTable,
+    table: std::rc::Rc<BiomeTable>,
     zoom_seed: i64,
-    cache: RefCell<HashMap<(i32, i32, i32), usize>>,
 }
 
 impl BiomeAt for BiomeSource {
     fn biome_at(&self, x: i32, y: i32, z: i32) -> &str {
         let cell = zoom::cell_for_block(self.zoom_seed, x, y, z);
-        let mut cache = self.cache.borrow_mut();
-        let index = *cache.entry(cell).or_insert_with(|| self.table.find_index(&self.climate.sample(cell.0, cell.1, cell.2)));
-        self.table.name(index)
+        // Each lookup goes to the table, as the game's does: where two biomes
+        // are equally near, its answer depends on the lookup before.
+        self.table.name(self.table.find_index(&self.climate.sample(cell.0, cell.1, cell.2)))
     }
 }
 
@@ -43,6 +39,12 @@ pub struct Overworld {
 
 impl Overworld {
     pub fn new(data: &Data, seed: i64) -> Self {
+        Self::with_table(data, seed, std::rc::Rc::new(BiomeTable::load()))
+    }
+
+    /// Like [`new`](Self::new), sharing the biome table (and so the game's
+    /// habit of remembering its last lookup) with other worlds.
+    pub fn with_table(data: &Data, seed: i64, table: std::rc::Rc<BiomeTable>) -> Self {
         let settings = data.settings("minecraft:overworld").expect("overworld settings");
         let mut world = World::new(data, seed);
         let router = &settings["noise_router"];
@@ -63,7 +65,7 @@ impl Overworld {
         let sea_level = settings["sea_level"].as_i64().expect("sea_level") as i32;
         let sea_level_for_surface = settings["sea_level"].as_i64().expect("sea_level") as i32;
         let surface = SurfaceBuilder::new(data, &mut world, sea_level_for_surface);
-        let biomes = BiomeSource { climate: Climate::new(data, &mut world), table: BiomeTable::load(), zoom_seed: zoom::zoom_seed(seed), cache: RefCell::new(HashMap::new()) };
+        let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
         Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level } }
     }
 
@@ -80,7 +82,6 @@ impl Overworld {
                 Fill::Lava => LAVA,
             })
             .collect();
-        self.biomes.cache.borrow_mut().clear();
         self.surface.build(chunk_x, chunk_z, &mut blocks, &self.biomes);
         blocks
     }
@@ -120,12 +121,13 @@ mod tests {
     fn check_finished_chunks(fixtures: &str) -> usize {
         let data = Data::load();
         let mut worlds = std::collections::HashMap::new();
+        let table = std::rc::Rc::new(BiomeTable::load());
         let mut checked = 0;
         let mut wrong: Vec<String> = Vec::new();
         for line in fixtures.lines() {
             let p: Vec<&str> = line.split(' ').collect();
             let (seed, cx, cz): (i64, i32, i32) = (p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
-            let overworld = worlds.entry(seed).or_insert_with(|| Overworld::new(&data, seed));
+            let overworld = worlds.entry(seed).or_insert_with(|| Overworld::with_table(&data, seed, table.clone()));
             let blocks = overworld.generate_chunk(cx, cz);
             let palette = overworld.palette();
             let mut counts = std::collections::BTreeMap::new();
@@ -186,6 +188,23 @@ mod tests {
                 line.push_str(&format!("{last}x{run}"));
                 println!("{line}");
             }
+        }
+    }
+
+    /// `BIOMES=seed,x,z`: the biome at heights 58 down to 52, with the climate.
+    #[test]
+    #[ignore = "debugging aid"]
+    fn dump_biomes() {
+        let Ok(spec) = std::env::var("BIOMES") else { return };
+        let p: Vec<i64> = spec.split(',').map(|v| v.parse().unwrap()).collect();
+        let data = Data::load();
+        let mut world = World::new(&data, p[0]);
+        let climate = Climate::new(&data, &mut world);
+        let table = BiomeTable::load();
+        for y in (52..=58).rev() {
+            let cell = zoom::cell_for_block(zoom::zoom_seed(p[0]), p[1] as i32, y, p[2] as i32);
+            let target = climate.sample(cell.0, cell.1, cell.2);
+            println!("Y {y} CELL {} {} {} {:?} {}", cell.0, cell.1, cell.2, target, table.find(&target));
         }
     }
 
