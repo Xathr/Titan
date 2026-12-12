@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.19.1
+- Online mode is now part of a normal `cargo build --release`; no extra flag is needed. `cargo build --release --no-default-features` makes the smaller build without it.
+
 ## v0.19.0
 - Terrain generation: rolling hills, mountains, seas with sandy beaches, tunnels underground, and trees (thick forests and open plains), all made from a seed. `world_type = "terrain"` (the default for new worlds) or `"flat"`, and `seed` (0 = random). `/seed` shows it.
 - Only edited chunks are saved, as before, so a world stays small. A `titan.world` file in the world folder records how it was made, so it never changes after creation; older flat worlds stay flat.
