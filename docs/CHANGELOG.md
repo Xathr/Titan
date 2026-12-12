@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.17.0
+- Faster building with commands: `/setblock x y z block` and `/fill x1 y1 z1 x2 y2 z2 block` (up to 32,768 blocks). Coordinates can be relative (`~`, `~5`), blocks can be named with or without `minecraft:`, and properties work: `oak_stairs[facing=east,half=top]`. A fill is sent to players as one packet per 16x16x16 section instead of one per block (the section-update packet, checked against the game's own definition).
+- Placing and breaking by hand was already quick on the server (about 0.04 ms per action; `cargo test --release -- --ignored --nocapture build_speed` measures it). How fast you can place by holding the button is set by the game client, not the server.
+- `/help` is a tidy, coloured list with a heading and a line per command, plus tips. Errors are shown in red.
+- More in the console: where a player joined from and how many are online (`+ Zed joined the game from 192.168.1.5 (3/20 online)`), how long they played when they leave, and every command a player runs.
+
 ## v0.16.1
 - Blocks that need support now need it: a hanging lantern needs a block above, torches, standing lanterns, doors and tall plants need a block below, wall torches, ladders, buttons and levers need the block they are attached to. They cannot be placed without it, and they disappear when it is broken (and whatever depended on them goes too).
 - You can no longer place a block inside yourself or another player.
