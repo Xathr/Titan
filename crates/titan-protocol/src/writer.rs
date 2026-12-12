@@ -12,8 +12,10 @@ pub trait WriteExt {
     fn write_f32(&mut self, v: f32);
     fn write_f64(&mut self, v: f64);
     fn write_varint(&mut self, v: i32);
-    /// Writes a `BitSet`: a VarInt count of longs followed by the longs.
-    fn write_bitset(&mut self, longs: &[u64]);
+    /// Writes a `BitSet` of up to 64 bits the way the protocol does: as a
+    /// length-prefixed byte array holding the bits least-significant first,
+    /// with trailing zero bytes omitted (Java's `BitSet.toByteArray`).
+    fn write_bitset(&mut self, bits: u64);
     fn write_uuid(&mut self, v: Uuid);
     fn write_string(&mut self, v: &str);
     fn write_bytes(&mut self, v: &[u8]);
@@ -52,11 +54,11 @@ impl WriteExt for Vec<u8> {
         varint::write(self, v);
     }
 
-    fn write_bitset(&mut self, longs: &[u64]) {
-        varint::write(self, longs.len() as i32);
-        for l in longs {
-            self.extend_from_slice(&l.to_be_bytes());
-        }
+    fn write_bitset(&mut self, bits: u64) {
+        let bytes = bits.to_le_bytes();
+        let len = 8 - (bits.leading_zeros() / 8) as usize;
+        varint::write(self, len as i32);
+        self.extend_from_slice(&bytes[..len]);
     }
 
     fn write_uuid(&mut self, v: Uuid) {
@@ -106,6 +108,22 @@ mod tests {
         assert_eq!(r.read_uuid().unwrap(), id);
         assert_eq!(r.read_string(32).unwrap(), "héllo ☃");
         r.finish().unwrap();
+    }
+
+    #[test]
+    fn bitsets_match_java_to_byte_array() {
+        let enc = |bits| {
+            let mut v = Vec::new();
+            v.write_bitset(bits);
+            v
+        };
+        assert_eq!(enc(0), [0]); // empty set: no bytes
+        assert_eq!(enc(0b110), [1, 0x06]);
+        assert_eq!(enc(1), [1, 0x01]);
+        assert_eq!(enc(0x100), [2, 0x00, 0x01]);
+        // Bits 0..26 set: four bytes, little-endian.
+        assert_eq!(enc((1 << 26) - 1), [4, 0xFF, 0xFF, 0xFF, 0x03]);
+        assert_eq!(enc(1 << 63), [8, 0, 0, 0, 0, 0, 0, 0, 0x80]);
     }
 
     #[test]
