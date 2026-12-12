@@ -396,6 +396,10 @@ impl PlayerSlot<'_> {
             .map_or(SPAWN, |m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
+    pub fn is_sneaking(&self) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.look.sneaking)
+    }
+
     /// The way the player is looking: yaw and pitch in degrees.
     pub fn rotation(&self) -> (f32, f32) {
         self.players.members().get(&self.uuid).map_or((0.0, 0.0), |m| (m.motion.yaw, m.motion.pitch))

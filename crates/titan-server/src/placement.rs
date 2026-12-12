@@ -21,6 +21,8 @@ pub struct Click {
 pub struct Placement {
     pub pos: (i32, i32, i32),
     pub state: u16,
+    /// A second block placed with the first: the top of a door, the head of a bed.
+    pub extra: Option<((i32, i32, i32), u16)>,
 }
 
 const HORIZONTAL: [&str; 4] = ["south", "west", "north", "east"];
@@ -54,24 +56,48 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
     let target = (cx + dx, cy + dy, cz + dz);
     let side = click.face >= 2;
     let Some(def) = blocks.def_of(held) else {
-        return Some(Placement { pos: target, state: held });
+        return Some(Placement { pos: target, state: held, extra: None });
     };
 
-    // Doors, beds and tall plants are two blocks; only one half is placed here.
-    let two_part = |p: &str, v: &str| def.values(p).is_some_and(|vals| vals.iter().any(|x| x == v));
-    if two_part("half", "upper") || two_part("part", "head") {
-        return None;
+    // Doors and tall plants are two blocks high; beds are two blocks long.
+    let has = |p: &str, v: &str| def.values(p).is_some_and(|vals| vals.iter().any(|x| x == v));
+    if has("half", "upper") {
+        let mut lower: Vec<(&str, &str)> = vec![("half", "lower")];
+        if def.has("facing") {
+            lower.push(("facing", horizontal(click.yaw)));
+        }
+        let mut upper = lower.clone();
+        upper[0] = ("half", "upper");
+        return Some(Placement {
+            pos: target,
+            state: def.with(held, &lower),
+            extra: Some(((target.0, target.1 + 1, target.2), def.with(held, &upper))),
+        });
+    }
+    if has("part", "head") {
+        let facing = horizontal(click.yaw);
+        let (hx, hz) = match facing {
+            "south" => (0, 1),
+            "west" => (-1, 0),
+            "north" => (0, -1),
+            _ => (1, 0),
+        };
+        return Some(Placement {
+            pos: target,
+            state: def.with(held, &[("part", "foot"), ("facing", facing)]),
+            extra: Some(((target.0 + hx, target.1, target.2 + hz), def.with(held, &[("part", "head"), ("facing", facing)]))),
+        });
     }
 
     // Torches turn into their wall form on a side face and need a floor otherwise.
     if def.name.ends_with("torch") && !def.name.contains("wall") && def.values("facing").is_none() {
         return match click.face {
             0 => None,
-            1 => Some(Placement { pos: target, state: held }),
+            1 => Some(Placement { pos: target, state: held, extra: None }),
             _ => {
                 let wall = blocks.def_named(&def.name.replace("torch", "wall_torch"))?;
                 let state = wall.with(wall.default_state(), &[("facing", face_name(click.face))]);
-                Some(Placement { pos: target, state })
+                Some(Placement { pos: target, state, extra: None })
             }
         };
     }
@@ -87,7 +113,7 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
         if blocks.def_of(clicked).is_some_and(|c| c.name == def.name) {
             let kind = def.get(clicked, "type");
             if (kind == Some("bottom") && click.face == 1) || (kind == Some("top") && click.face == 0) {
-                return Some(Placement { pos: click.pos, state: def.with(clicked, &[("type", "double")]) });
+                return Some(Placement { pos: click.pos, state: def.with(clicked, &[("type", "double")]), extra: None });
             }
         }
         changes.push(("type", if top_half { "top" } else { "bottom" }));
@@ -127,7 +153,7 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
         }
     }
     let state = def.with(held, &changes);
-    Some(Placement { pos: target, state })
+    Some(Placement { pos: target, state, extra: None })
 }
 
 #[cfg(test)]
@@ -235,15 +261,22 @@ mod tests {
     }
 
     #[test]
-    fn two_part_blocks_are_not_placed_half_way() {
-        assert!(place("oak_door", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).is_none());
-        assert!(place("red_bed", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).is_none());
+    fn two_part_blocks_place_both_parts() {
+        let (p, _) = place("oak_door", &click((0, 0, 0), 1, 0.5, 90.0, 0.0), 1).unwrap();
+        assert_eq!((prop(p.state, "half").as_str(), prop(p.state, "facing").as_str()), ("lower", "west"));
+        let (top, state) = p.extra.unwrap();
+        assert_eq!(top, (0, 2, 0));
+        assert_eq!((prop(state, "half").as_str(), prop(state, "facing").as_str()), ("upper", "west"));
+        let (p, _) = place("red_bed", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!((prop(p.state, "part").as_str(), p.extra.unwrap().0), ("foot", (0, 1, 1)));
+        let (p, _) = place("tall_grass", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(p.extra.unwrap().0, (0, 2, 0));
     }
 
     #[test]
     fn plain_blocks_are_untouched() {
         let blocks = WorldBlocks::load();
         let p = choose(&blocks, 1, &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
-        assert_eq!(p, Placement { pos: (0, 1, 0), state: 1 });
+        assert_eq!(p, Placement { pos: (0, 1, 0), state: 1, extra: None });
     }
 }
