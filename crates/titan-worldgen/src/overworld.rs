@@ -20,12 +20,38 @@ pub struct BiomeSource {
     zoom_seed: i64,
 }
 
+type Cell3 = (i32, i32, i32);
+
+thread_local! {
+    /// The last lookup this thread made: the zoom seed, the cell and the biome.
+    /// Asking again for the same cell gives the same answer (the table prefers
+    /// the biome it found last), so going down a column does not repeat the work.
+    static CLIMATE_CACHE: std::cell::RefCell<(i64, std::collections::HashMap<Cell3, crate::biome::Target>)> = std::cell::RefCell::new((0, std::collections::HashMap::new()));
+    static LAST_LOOKUP: std::cell::Cell<Option<(i64, Cell3, usize)>> = const { std::cell::Cell::new(None) };
+}
+
 impl BiomeAt for BiomeSource {
     fn biome_at(&self, x: i32, y: i32, z: i32) -> &str {
         let cell = zoom::cell_for_block(self.zoom_seed, x, y, z);
+        if let Some((seed, last_cell, index)) = LAST_LOOKUP.get() {
+            if seed == self.zoom_seed && last_cell == cell {
+                return self.table.name(index);
+            }
+        }
         // Each lookup goes to the table, as the game's does: where two biomes
         // are equally near, its answer depends on the lookup before.
-        self.table.name(self.table.find_index(&self.climate.sample(cell.0, cell.1, cell.2)))
+        // The climate of a cell never changes, and the columns around share it.
+        let target = CLIMATE_CACHE.with_borrow_mut(|(seed, cache)| {
+            if *seed != self.zoom_seed || cache.len() > 40_000 {
+                cache.clear();
+                *seed = self.zoom_seed;
+            }
+            cache.entry(cell).or_insert_with(|| self.climate.sample(cell.0, cell.1, cell.2))
+                .to_owned()
+        });
+        let index = self.table.find_index(&target);
+        LAST_LOOKUP.set(Some((self.zoom_seed, cell, index)));
+        self.table.name(index)
     }
 }
 
@@ -164,6 +190,8 @@ impl Overworld {
     /// are looked up in the order the game does it.
     pub fn chunk_biomes(&self, chunk_x: i32, chunk_z: i32) -> Vec<[u16; 64]> {
         let mut sections = vec![[0u16; 64]; 24];
+        // These lookups move the table's memory of its last answer.
+        LAST_LOOKUP.set(None);
         for (section, cells) in sections.iter_mut().enumerate() {
             let quart_y = (MIN_Y >> 2) + section as i32 * 4;
             for x in 0..4 {
@@ -175,6 +203,7 @@ impl Overworld {
                 }
             }
         }
+        LAST_LOOKUP.set(None);
         sections
     }
 
