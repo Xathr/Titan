@@ -4,5 +4,7 @@
 //! produced by the real generator for the same inputs, and a result that
 //! differs in the last bit is a bug. See `docs/VANILLA_TERRAIN.md`.
 
+pub mod biome;
+pub mod density;
 pub mod noise;
 pub mod random;
