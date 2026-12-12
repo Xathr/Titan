@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.22.0
+- Groundwork for terrain that is exactly Minecraft's: a new crate, `titan-worldgen`, with the game's random number generator, the way it seeds generators from names and positions, Perlin noise and layered noise. All of it was checked against the game's own output, to the last bit.
+- It is not used by the server yet; world generation is unchanged. See [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md) for the plan.
+
 ## v0.21.0
 - Flowing water and lava. Sources spread (water 7 blocks, lava 3), fall, thin out, dry up when their source is removed, and two water sources beside a gap fill it with a third. Lava meeting water becomes obsidian or cobblestone. Digging next to the sea lets it in; placing a block removes the water it replaces.
 - Buckets: an empty bucket scoops up the source you look at and a full one pours water or lava where you look. The Use Item packet was checked against the game's own encoder.

@@ -26,7 +26,9 @@ Each milestone is one tagged release.
 | v0.19.0 | Terrain generation: hills, seas, caves, trees, seeds | done |
 | v0.20.0 | Biomes (desert, snow, hills, seas), ores, deepslate | done |
 | v0.21.0 | Flowing water and lava, buckets | done |
-| v0.22.0 | Chests and signs (block data), pressure plates | next |
+| v0.22.0 | Vanilla world generation, stage 0: random numbers and noise that match the game exactly | done |
+| v0.23.0 | Vanilla world generation, stage 1: density functions, biome map, chunk fill (see [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md)) | next |
+| later | Chests, signs and other block data; pressure plates | planned |
 | later | Entities and mobs, held items and armour on other players, plugins | planned |
 
 ## How registry data works
