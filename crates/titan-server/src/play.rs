@@ -249,7 +249,7 @@ where
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     send_batch(w, &shared.world, &square(center, radius)).await?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
-    info!("+ {name} joined the game{from} ({}/{} online)", shared.players.online(), shared.players.max());
+    info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
 
     // Keep-alive bookkeeping. `next_packet` is cancel-safe, so it can share a
     // `select!` with the timer.
@@ -395,7 +395,7 @@ where
                         }
                         let text = clean_chat(&chat.message);
                         if !text.is_empty() {
-                            info!("<{name}> {text}");
+                            info!("§7<§f{name}§7>§r {}", text.replace('§', ""));
                             shared.players.broadcast(frame(&SystemChat::new(format!("<{name}> {text}"))));
                         }
                     }
@@ -409,7 +409,7 @@ where
                             }
                             ChatVerdict::Kick => return kick(w, name, "Kicked for spamming").await,
                         }
-                        info!("{name} ran /{}", clean_chat(&command.command));
+                        info!("§e{name}§r ran §b/{}", clean_chat(&command.command));
                         let lines = {
                             let edit = |cells: &[((i32, i32, i32), u16)]| shared.edit_many(cells);
                             let ctx = commands::Context {
@@ -425,9 +425,9 @@ where
                         let mut out = Vec::new();
                         for line in lines {
                             match (line.strip_prefix("# "), line.strip_prefix("! ")) {
-                                (Some(heading), _) => encode_typed(&mut out, &SystemChat::colored(heading, "gold"))?,
-                                (_, Some(error)) => encode_typed(&mut out, &SystemChat::colored(error, "red"))?,
-                                _ => encode_typed(&mut out, &SystemChat::new(line))?,
+                                (Some(heading), _) => encode_typed(&mut out, &SystemChat::styled(format!("§6{heading}")))?,
+                                (_, Some(error)) => encode_typed(&mut out, &SystemChat::styled(format!("§c{error}")))?,
+                                _ => encode_typed(&mut out, &SystemChat::styled(line))?,
                             }
                         }
                         w.write_all(&out).await.map_err(ProtocolError::from)?;
@@ -465,7 +465,7 @@ async fn kick<W: AsyncWrite + Unpin>(
     name: &str,
     reason: &str,
 ) -> Result<(), ConnectionError> {
-    info!("! {name} was kicked: {reason}");
+    info!("§c! §f{name}§r was kicked: §c{reason}");
     write_typed(w, &PlayDisconnect { reason: reason.to_owned() }).await?;
     Ok(())
 }

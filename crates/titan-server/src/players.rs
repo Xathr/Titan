@@ -527,7 +527,7 @@ impl Drop for PlayerSlot<'_> {
         if announced {
             let secs = self.joined.elapsed().as_secs();
             let played = if secs >= 3600 { format!("{}h {:02}m", secs / 3600, secs / 60 % 60) } else { format!("{}m {:02}s", secs / 60, secs % 60) };
-            info!("- {} left the game after {played} ({}/{} online)", self.name, members.values().filter(|m| m.announced).count(), self.players.max());
+            info!("§c- §f{}§r left the game after {played}§7 ({}/{} online)", self.name, members.values().filter(|m| m.announced).count(), self.players.max());
             self.players.broadcast(frame(&RemoveEntities { entity_ids: vec![self.entity_id] }));
             self.players.broadcast(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
             self.players.broadcast(frame(&SystemChat::colored(

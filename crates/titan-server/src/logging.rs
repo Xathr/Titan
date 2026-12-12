@@ -59,6 +59,40 @@ impl Visit for Collect {
     }
 }
 
+/// Turns the `§` colour codes in a message into terminal colours, or drops
+/// them when the terminal has none.
+fn paint(text: &str, colour: bool) -> String {
+    use titan_protocol::text::colour_runs;
+    if !colour {
+        return colour_runs(text).into_iter().map(|(t, _)| t).collect();
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    for (piece, name) in colour_runs(text) {
+        let code = match name {
+            Some("black") => "30",
+            Some("dark_blue") => "34",
+            Some("dark_green") => "32",
+            Some("dark_aqua") => "36",
+            Some("dark_red") => "31",
+            Some("dark_purple") => "35",
+            Some("gold") => "33",
+            Some("gray") => "37",
+            Some("dark_gray") => "90",
+            Some("blue") => "94",
+            Some("green") => "92",
+            Some("aqua") => "96",
+            Some("red") => "91",
+            Some("light_purple") => "95",
+            Some("yellow") => "93",
+            Some("white") => "97",
+            _ => "0",
+        };
+        out.push_str(&format!("\x1b[{code}m{piece}"));
+    }
+    out.push_str("\x1b[0m");
+    out
+}
+
 fn clock(seconds: u64) -> String {
     format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
 }
@@ -80,10 +114,12 @@ where
             Level::TRACE => ("TRACE", "35"),
         };
         let time = clock(self.started.elapsed().as_secs());
+        let message = paint(&found.message, self.colour);
+        let details = found.details.clone();
         if self.colour {
-            writeln!(out, "\x1b[90m{time}\x1b[0m \x1b[{colour}m{label}\x1b[0m {}\x1b[90m{}\x1b[0m", found.message, found.details)
+            writeln!(out, "\x1b[90m{time}\x1b[0m \x1b[{colour}m{label}\x1b[0m {message}\x1b[90m{details}\x1b[0m")
         } else {
-            writeln!(out, "{time} {label} {}{}", found.message, found.details)
+            writeln!(out, "{time} {label} {message}{details}")
         }
     }
 }

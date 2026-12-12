@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.26.2
+- Colour for commands, in game and in the console. In game, replies are now several colours at once: `/help` shows each command in yellow with a grey description, `/tps` and `/mspt` go green, yellow or red with how healthy the server is, `/ping` by delay, results in green. Server-written text can use `§` colour codes (`§a` green, `§c` red, `§r` back to plain); players' own chat cannot, so nobody can colour their messages.
+- The console uses the same colours: joins in green, leaves in red, who ran which command, chat with the name picked out, and the start-up lines. `NO_COLOR=1` still turns colour off.
+
 ## v0.26.1
 - Server health commands, in the spirit of Paper's: `/tps` (ticks per second over the last 1, 5 and 15 minutes), `/mspt` (average, shortest and longest tick time over 5 s, 10 s and 1 min), `/lag` (a summary: tick rate, tick time, memory, players, uptime), `/memory` (also `/mem`), `/uptime`, `/ping` (your keep-alive round trip) and `/version`.
 - Time with nobody online does not count towards the tick rate; only the time the world was actually running does.
