@@ -4,7 +4,7 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, trace};
@@ -12,28 +12,24 @@ use titan_protocol::packets::configuration::{
     ConfigDisconnect, FeatureFlags, FinishConfiguration, FinishConfigurationAck, IGNORABLE_SERVERBOUND,
     KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
 };
-use titan_protocol::packets::play::PlayDisconnect;
 use titan_protocol::packets::handshake::{Handshake, Intent};
 use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess};
 use titan_protocol::packets::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
 use titan_protocol::{
-    GAME_VERSION, PROTOCOL_VERSION, Packet, ProtocolError, RawPacket, encode_typed, read_packet,
+    FrameReader, GAME_VERSION, PROTOCOL_VERSION, Packet, ProtocolError, RawPacket, encode_typed,
     write_typed,
 };
 use uuid::Uuid;
 
 use crate::login::{is_valid_name, offline_uuid};
+use crate::play::serve_play;
 use crate::state::Shared;
 use crate::status::status_json;
 
 /// How long a client may sit idle between packets before being dropped.
 const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
-/// Small read buffer: packets in these phases are tiny, and many idle
-/// connections should not each pin a large buffer.
-const READ_BUFFER: usize = 1024;
-
 #[derive(Debug, thiserror::Error)]
-enum ConnectionError {
+pub enum ConnectionError {
     #[error(transparent)]
     Protocol(#[from] ProtocolError),
     #[error("timed out waiting for the client")]
@@ -46,7 +42,7 @@ pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
     // Packets are small and latency-sensitive; do not wait for Nagle.
     let _ = stream.set_nodelay(true);
     let (read, mut write) = stream.into_split();
-    let mut read = BufReader::with_capacity(READ_BUFFER, read);
+    let mut read = FrameReader::new(read);
 
     match serve(&mut read, &mut write, &shared).await {
         Ok(()) => trace!(%peer, "connection closed"),
@@ -57,14 +53,14 @@ pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
     }
 }
 
-async fn recv<R: AsyncRead + Unpin>(r: &mut R) -> Result<RawPacket, ConnectionError> {
-    match timeout(IDLE_TIMEOUT, read_packet(r)).await {
+async fn recv<R: AsyncRead + Unpin>(r: &mut FrameReader<R>) -> Result<RawPacket, ConnectionError> {
+    match timeout(IDLE_TIMEOUT, r.next_packet()).await {
         Ok(packet) => Ok(packet?),
         Err(_) => Err(ConnectionError::TimedOut),
     }
 }
 
-async fn serve<R, W>(r: &mut R, w: &mut W, shared: &Shared) -> Result<(), ConnectionError>
+async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut W, shared: &Shared) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -82,7 +78,7 @@ where
     }
 }
 
-async fn serve_status<R, W>(r: &mut R, w: &mut W, shared: &Shared) -> Result<(), ConnectionError>
+async fn serve_status<R, W>(r: &mut FrameReader<R>, w: &mut W, shared: &Shared) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -107,12 +103,8 @@ where
     }
 }
 
-/// Shown to players who log in successfully until the play state exists.
-const NOT_JOINABLE: &str = "Titan is still under construction: logging in works, \
-but joining the world is not implemented yet.";
-
 async fn serve_login<R, W>(
-    r: &mut R,
+    r: &mut FrameReader<R>,
     w: &mut W,
     handshake: &Handshake,
     shared: &Shared,
@@ -140,7 +132,8 @@ where
     // Offline mode: trust the claimed name and derive the UUID from it.
     let uuid = offline_uuid(&start.name);
     debug!(name = %start.name, %uuid, "player logging in");
-    write_typed(w, &LoginSuccess { uuid, name: start.name, session_id: Uuid::new_v4() }).await?;
+    write_typed(w, &LoginSuccess { uuid, name: start.name.clone(), session_id: Uuid::new_v4() })
+        .await?;
 
     let ack = recv(r).await?;
     if ack.id != LoginAcknowledged::ID {
@@ -148,12 +141,15 @@ where
     }
     ack.decode::<LoginAcknowledged>()?;
 
-    serve_configuration(r, w, shared).await
+    serve_configuration(r, w, shared, &start.name).await
 }
 
 /// Reads packets until one with `wanted` arrives, skipping the harmless
 /// packets a vanilla client sends in the configuration state.
-async fn expect<R: AsyncRead + Unpin>(r: &mut R, wanted: i32) -> Result<RawPacket, ConnectionError> {
+async fn expect<R: AsyncRead + Unpin>(
+    r: &mut FrameReader<R>,
+    wanted: i32,
+) -> Result<RawPacket, ConnectionError> {
     loop {
         let packet = recv(r).await?;
         if packet.id == wanted {
@@ -165,7 +161,12 @@ async fn expect<R: AsyncRead + Unpin>(r: &mut R, wanted: i32) -> Result<RawPacke
     }
 }
 
-async fn serve_configuration<R, W>(r: &mut R, w: &mut W, shared: &Shared) -> Result<(), ConnectionError>
+async fn serve_configuration<R, W>(
+    r: &mut FrameReader<R>,
+    w: &mut W,
+    shared: &Shared,
+    name: &str,
+) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -195,9 +196,10 @@ where
 
     expect(r, FinishConfigurationAck::ID).await?.decode::<FinishConfigurationAck>()?;
 
-    // Now in the play state, which is not implemented yet.
-    write_typed(w, &PlayDisconnect { reason: NOT_JOINABLE.to_owned() }).await?;
-    finish(r, w).await
+    // Now in the play state. When it ends, close without losing a final kick.
+    let result = serve_play(r, w, shared, name).await;
+    let _ = w.shutdown().await;
+    result
 }
 
 /// Closes the connection without losing the final packet.
@@ -205,16 +207,13 @@ where
 /// Dropping a socket that still has unread data makes the OS send a TCP reset,
 /// which can discard our last packet before the client reads it. So close our
 /// side first, then briefly drain whatever the client still sends.
-async fn finish<R, W>(r: &mut R, w: &mut W) -> Result<(), ConnectionError>
+async fn finish<R, W>(r: &mut FrameReader<R>, w: &mut W) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
 {
     w.shutdown().await.map_err(ProtocolError::from)?;
-    let mut scratch = [0u8; 512];
-    let drain = async {
-        while matches!(r.read(&mut scratch).await, Ok(n) if n > 0) {}
-    };
+    let drain = async { while r.next_packet().await.is_ok() {} };
     let _ = timeout(Duration::from_secs(1), drain).await;
     Ok(())
 }

@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.7.0
+- Play state: players join a creative flat world with chunks streamed around them.
+- Chunks are encoded once and shared; new chunks stream in as players cross chunk borders.
+- Keep-alive exchange with timeouts; the online count follows players in the world.
+- `FrameReader`: a cancel-safe, buffered packet reader used for all connection states.
+- `view_distance` setting.
+
 ## v0.6.0
 - `titan-datagen` tool and generated data: 32 synchronized registries and resolved tags for protocol 777.
 - Configuration state completed: brand, feature flags, Known Packs negotiation, registries, tags, finish.
