@@ -11,8 +11,9 @@ Each milestone is one tagged release.
 | v0.5.0 | Install guides, Docker, systemd | done |
 | v0.6.0 | Registry and tag data, known packs, configuration completion | done |
 | v0.7.0 | Play state: join, flat world, chunk streaming, keep-alive | done |
-| v0.8.0 | Tick loop, chat, players seeing each other | next |
-| v0.9.0 | Block break/place and world saving | planned |
+| v0.8.0 | Tick loop, world clock, chat, join/leave messages, tab list | done |
+| v0.9.0 | Players visible in the world: entities, movement and rotation sync | next |
+| v0.10.0 | Block break/place and world saving | planned |
 | later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
 
 ## How registry data works

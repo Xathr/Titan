@@ -41,3 +41,33 @@ runtime new enough for it, and a running Titan server.
 
    It should list the block layers, report that all 24 sections decoded with no
    bytes left over, and end with `OK`.
+
+## Other packets
+
+`tools/verify/VerifyPackets.java` does the same for the join packet, player
+list updates and removals, system chat and the clock. Unlike the chunk check
+it needs real registries (the packets refer to dimensions, clocks and so on),
+so it loads the vanilla data from the data generator output described in
+[DATAGEN.md](DATAGEN.md):
+
+```bash
+python3 tools/verify/capture_packets.py 25565 captured
+javac -cp "$CP" -d . tools/verify/VerifyPackets.java
+java -cp ".:$CP" VerifyPackets captured generated
+```
+
+`generated` is the directory passed to `--output` when running the generator.
+Each packet prints as decoded by Mojang's own code, which makes mistakes easy
+to spot (for example the clock should read `minecraft:overworld`).
+
+## Packets the client sends
+
+For packets that only the client sends, run the encoder instead:
+
+```bash
+javac -cp "$CP" -d . tools/verify/Fixtures.java
+java -cp ".:$CP" Fixtures
+```
+
+It prints the bytes the vanilla client would send for a chat message and a
+command. The unit tests in `titan-protocol` contain such bytes as fixtures.

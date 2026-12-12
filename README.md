@@ -13,10 +13,13 @@ on CPU, RAM and disk.
 | Configuration state: known packs, all synchronized registries, tags | working |
 | Joining a creative flat world, walking around, chunks streaming in | working |
 | Keep-alive and timeouts | working |
-| Chat, blocks, other players, saving | not yet (see the [roadmap](docs/ROADMAP.md)) |
+| Chat, join/leave messages, tab list, `/help` and `/list` | working |
+| World clock and a 20 TPS tick loop that sleeps when nobody is online | working |
+| Seeing other players in the world, blocks, saving | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 You join a flat world with bedrock, dirt and grass, in creative mode. You can
-walk and fly, but you cannot change anything yet.
+walk, fly and chat. Other players appear in the tab list but not yet in the
+world, and you cannot change anything yet.
 
 ## Quick start
 
@@ -38,7 +41,7 @@ Titan writes a default `titan.toml` in its working directory on first run:
 address = "0.0.0.0"       # interface to listen on
 port = 25565              # TCP port
 motd = "A Titan Minecraft Server"
-max_players = 20          # shown in the server list
+max_players = 20          # also the limit: further logins are refused
 worker_threads = 0        # 0 = automatic (CPU count, at most 4)
 view_distance = 8         # chunks sent around each player (2-32)
 ```
@@ -69,7 +72,7 @@ the [changelog](docs/CHANGELOG.md). Branching is described in
 
 Titan avoids per-connection and per-packet overhead by design: buffered socket
 reads, a small fixed worker pool, bounded buffers, and no background work when
-idle. An idle release build uses roughly 4 MB of RAM, with all registry and tag data embedded in a 1.6 MB binary. In a test with 50 players in the world at view distance 8, the server used about 10 MB of RAM and around 1% CPU, and all 50 joined in under 200 ms. Chunks of a flat world are identical, so they are encoded once and shared.
+idle. An idle release build uses roughly 4 MB of RAM, with all registry and tag data embedded in a 1.6 MB binary. In a test with 50 players in the world at view distance 8, the server used about 8 MB of RAM and well under 1% of a CPU core, and all 50 joined in about 200 ms. With nobody online the tick loop sleeps and the server uses no CPU. Chunks of a flat world are identical, so they are encoded once and shared.
 
 ## License
 

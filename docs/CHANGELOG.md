@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.8.0
+- Tick loop at 20 TPS that parks when nobody is online (no CPU use when idle).
+- World clock: the day/night cycle advances and is synchronised every second.
+- Chat: messages reach everyone, with join/leave announcements, a rate limit and sanitising.
+- Player list (tab list) kept up to date as players join and leave.
+- `/help` and `/list` commands.
+- Player limit enforced (`max_players`) and duplicate logins refused with a clear message.
+- Packets are encoded once and shared between connections.
+- Verification tools extended to the new packets; chat packets are tested against bytes from the vanilla encoder.
+
 ## v0.7.2
 - Fix: chunk sections were missing the fluid count that follows the block count.
 - `tools/verify` now also decodes every section with the vanilla section reader.
