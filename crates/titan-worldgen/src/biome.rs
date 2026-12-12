@@ -147,9 +147,18 @@ impl BiomeTable {
     /// The biome whose climate is nearest to `target`. Ties go to the entry
     /// that comes first in the table.
     pub fn find(&self, target: &Target) -> &str {
+        &self.names[self.find_index(target)]
+    }
+
+    /// Like [`find`](Self::find), as a number to use with [`name`](Self::name).
+    pub fn find_index(&self, target: &Target) -> usize {
         let mut best = (i64::MAX, usize::MAX, 0u16);
         self.tree.search(target, &mut best);
-        &self.names[usize::from(best.2)]
+        usize::from(best.2)
+    }
+
+    pub fn name(&self, index: usize) -> &str {
+        &self.names[index]
     }
 }
 

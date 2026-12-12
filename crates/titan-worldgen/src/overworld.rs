@@ -2,14 +2,39 @@
 
 use std::sync::Arc;
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use crate::aquifer::{Aquifer, AquiferConfig, Fill, GlobalFluid};
+use crate::biome::{BiomeTable, Climate};
+use crate::surface::{AIR, BiomeAt, LAVA, STONE, SurfaceBuilder, WATER};
+use crate::zoom;
 use crate::density::{Data, Node, World};
 use crate::noise::Volume;
 
 pub const MIN_Y: i32 = -64;
 pub const HEIGHT: i32 = 384;
 
+/// Which biome is where, for the surface rules.
+pub struct BiomeSource {
+    climate: Climate,
+    table: BiomeTable,
+    zoom_seed: i64,
+    cache: RefCell<HashMap<(i32, i32, i32), usize>>,
+}
+
+impl BiomeAt for BiomeSource {
+    fn biome_at(&self, x: i32, y: i32, z: i32) -> &str {
+        let cell = zoom::cell_for_block(self.zoom_seed, x, y, z);
+        let mut cache = self.cache.borrow_mut();
+        let index = *cache.entry(cell).or_insert_with(|| self.table.find_index(&self.climate.sample(cell.0, cell.1, cell.2)));
+        self.table.name(index)
+    }
+}
+
 pub struct Overworld {
+    surface: SurfaceBuilder,
+    biomes: BiomeSource,
     final_density: Arc<Node>,
     aquifer: AquiferConfig,
     aquifer_random: crate::random::PositionalFactory,
@@ -36,7 +61,32 @@ impl Overworld {
             surface_level: part("surface_level"),
         };
         let sea_level = settings["sea_level"].as_i64().expect("sea_level") as i32;
-        Self { final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level } }
+        let sea_level_for_surface = settings["sea_level"].as_i64().expect("sea_level") as i32;
+        let surface = SurfaceBuilder::new(data, &mut world, sea_level_for_surface);
+        let biomes = BiomeSource { climate: Climate::new(data, &mut world), table: BiomeTable::load(), zoom_seed: zoom::zoom_seed(seed), cache: RefCell::new(HashMap::new()) };
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level } }
+    }
+
+    /// The blocks of a finished chunk (shape, fluids and surface layers) as
+    /// numbers into [`Overworld::palette`], in the game's order.
+    pub fn generate_chunk(&self, chunk_x: i32, chunk_z: i32) -> Vec<u16> {
+        let mut blocks: Vec<u16> = self
+            .fill_chunk(chunk_x, chunk_z)
+            .into_iter()
+            .map(|fill| match fill {
+                Fill::Air => AIR,
+                Fill::Stone => STONE,
+                Fill::Water => WATER,
+                Fill::Lava => LAVA,
+            })
+            .collect();
+        self.biomes.cache.borrow_mut().clear();
+        self.surface.build(chunk_x, chunk_z, &mut blocks, &self.biomes);
+        blocks
+    }
+
+    pub fn palette(&self) -> &crate::surface::Palette {
+        self.surface.palette()
     }
 
     /// The blocks of a chunk, in the game's order: for each row `z`, each
@@ -65,6 +115,58 @@ mod tests {
 
     /// `A` lines: seed, chunk, then a hash of the kind of every block in the
     /// game's order (0 air, 1 stone, 2 water, 3 lava) and how many of each.
+    /// `B` lines: seed, chunk, a hash of the name of every block, and how many
+    /// there are of each.
+    fn check_finished_chunks(fixtures: &str) -> usize {
+        let data = Data::load();
+        let mut worlds = std::collections::HashMap::new();
+        let mut checked = 0;
+        let mut wrong: Vec<String> = Vec::new();
+        for line in fixtures.lines() {
+            let p: Vec<&str> = line.split(' ').collect();
+            let (seed, cx, cz): (i64, i32, i32) = (p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
+            let overworld = worlds.entry(seed).or_insert_with(|| Overworld::new(&data, seed));
+            let blocks = overworld.generate_chunk(cx, cz);
+            let palette = overworld.palette();
+            let mut counts = std::collections::BTreeMap::new();
+            let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+            let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in 0..HEIGHT {
+                        let name = palette.name(blocks[volume.index(x, y, z)]);
+                        *counts.entry(name.to_owned()).or_insert(0usize) += 1;
+                        for b in name.encode_utf16() {
+                            hash ^= u64::from(b);
+                            hash = hash.wrapping_mul(0x100_0000_01b3);
+                        }
+                        hash ^= 0xff;
+                        hash = hash.wrapping_mul(0x100_0000_01b3);
+                    }
+                }
+            }
+            let got = format!("{{{}}}", counts.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","));
+            if got != p[5..].join(" ") || hash != p[4].parse::<u64>().unwrap() {
+                wrong.push(format!("chunk {cx} {cz} (seed {seed}): got {got}, want {}", p[5..].join(" ")));
+            }
+            checked += 1;
+        }
+        assert!(wrong.is_empty(), "{} of {checked} chunks differ:\n{}", wrong.len(), wrong.join("\n"));
+        checked
+    }
+
+    #[test]
+    fn finished_chunks_match_the_game() {
+        assert_eq!(check_finished_chunks(include_str!("../tests/surface_fixtures.txt")), 12);
+    }
+
+    /// 72 chunks scattered over three seeds and a 6000-block square: oceans,
+    /// deserts, badlands, caves with lava, ore veins.
+    #[test]
+    fn scattered_chunks_match_the_game() {
+        assert_eq!(check_finished_chunks(include_str!("../tests/surface_wide_fixtures.txt")), 72);
+    }
+
     #[test]
     fn chunks_hold_the_same_blocks_as_the_game() {
         let data = Data::load();

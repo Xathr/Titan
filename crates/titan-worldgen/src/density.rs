@@ -19,6 +19,8 @@ pub struct Data {
     noise: HashMap<String, Value>,
     density: HashMap<String, Value>,
     settings: HashMap<String, Value>,
+    rules: HashMap<String, Value>,
+    conditions: HashMap<String, Value>,
 }
 
 impl Data {
@@ -27,11 +29,19 @@ impl Data {
         let table = |key: &str| -> HashMap<String, Value> {
             bundle[key].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
         };
-        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings") }
+        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition") }
     }
 
     pub fn settings(&self, name: &str) -> Option<&Value> {
         self.settings.get(name)
+    }
+
+    pub fn rule(&self, name: &str) -> Option<&Value> {
+        self.rules.get(name)
+    }
+
+    pub fn condition(&self, name: &str) -> Option<&Value> {
+        self.conditions.get(name)
     }
 }
 
@@ -606,7 +616,7 @@ impl<'a> World<'a> {
     }
 
     /// The noise generator with this name, made once per world.
-    fn noise(&mut self, name: &str) -> Arc<NoiseStack> {
+    pub fn noise(&mut self, name: &str) -> Arc<NoiseStack> {
         if let Some(found) = self.noises.get(name) {
             return found.clone();
         }
@@ -620,6 +630,11 @@ impl<'a> World<'a> {
     /// A density function written out in place (as the aquifer settings do).
     pub fn inline(&mut self, json: &Value) -> Arc<Node> {
         self.build(json)
+    }
+
+    /// The root factory every named one is made from.
+    pub fn random_factory_root(&self) -> PositionalFactory {
+        self.random
     }
 
     /// A positional random factory for a named purpose, as the game gives out.

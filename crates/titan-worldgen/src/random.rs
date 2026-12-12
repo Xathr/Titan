@@ -111,6 +111,11 @@ impl Random {
         self.next_bits(53) as f64 * f64::from(1.110_223e-16_f32)
     }
 
+    /// A number from `min` to `max`, both included.
+    pub fn next_int_between_inclusive(&mut self, min: i32, max: i32) -> i32 {
+        self.next_int_bounded(max - min + 1) + min
+    }
+
     pub fn next_boolean(&mut self) -> bool {
         self.next_long() & 1 != 0
     }
