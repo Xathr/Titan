@@ -65,6 +65,22 @@ pub struct Overworld {
     seed: i64,
     caves: bool,
     decorator: crate::feature::Decorator,
+    terrain: std::sync::Mutex<TerrainCache>,
+}
+
+/// A chunk's shape, surface and caves, with the biome of each of its cells.
+pub struct Terrain {
+    blocks: Vec<u16>,
+    biomes: Vec<[u16; 64]>,
+}
+
+/// The most terrain chunks kept: each finished chunk needs the 5 by 5 around it.
+const TERRAIN_CACHE: usize = 160;
+
+#[derive(Default)]
+struct TerrainCache {
+    map: std::collections::HashMap<(i32, i32), Arc<Terrain>>,
+    order: std::collections::VecDeque<(i32, i32)>,
 }
 
 impl Overworld {
@@ -98,7 +114,7 @@ impl Overworld {
         let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, terrain: std::sync::Mutex::new(TerrainCache::default()) }
     }
 
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
@@ -187,15 +203,56 @@ impl Overworld {
         }
     }
 
+    /// A chunk's terrain, from the cache when it is there.
+    fn terrain(&self, cx: i32, cz: i32) -> Arc<Terrain> {
+        if let Some(found) = self.terrain.lock().unwrap_or_else(|e| e.into_inner()).map.get(&(cx, cz)) {
+            return found.clone();
+        }
+        let made = Arc::new(Terrain { blocks: self.generate_chunk(cx, cz), biomes: self.chunk_biomes(cx, cz) });
+        let mut cache = self.terrain.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.map.insert((cx, cz), made.clone()).is_none() {
+            cache.order.push_back((cx, cz));
+            while cache.order.len() > TERRAIN_CACHE {
+                if let Some(old) = cache.order.pop_front() {
+                    cache.map.remove(&old);
+                }
+            }
+        }
+        made
+    }
+
     /// The terrain of the nine chunks around `(cx, cz)`, ready for features.
     pub fn region_around(&self, cx: i32, cz: i32) -> crate::feature::Region {
         let mut chunks = Vec::with_capacity(9);
         for dz in -1..=1 {
             for dx in -1..=1 {
-                chunks.push((self.generate_chunk(cx + dx, cz + dz), self.chunk_biomes(cx + dx, cz + dz).into_iter().map(|c| c).collect()));
+                let terrain = self.terrain(cx + dx, cz + dz);
+                chunks.push((terrain.blocks.clone(), terrain.biomes.clone()));
             }
         }
         crate::feature::Region::new((cx, cz), chunks, self.decorator.zoom_seed(), self.decorator.ground())
+    }
+
+    /// A chunk as the game finishes it: its terrain plus everything the
+    /// features of the chunk and its eight neighbours put into it. Each
+    /// neighbour's features are placed on the plain terrain, so the result
+    /// does not depend on the order chunks are made in.
+    pub fn finished_chunk(&self, cx: i32, cz: i32) -> Vec<u16> {
+        let own = self.terrain(cx, cz);
+        let mut out = own.blocks.clone();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let mut region = self.region_around(cx + dx, cz + dz);
+                self.decorator.decorate(&mut region);
+                let slot = ((1 - dz) * 3 + (1 - dx)) as usize;
+                for (at, (&now, &before)) in region.blocks_of(slot).iter().zip(&own.blocks).enumerate() {
+                    if now != before {
+                        out[at] = now;
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// Adds the features of the middle chunk of a region.

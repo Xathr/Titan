@@ -10,6 +10,8 @@
 //! A feature is a place (a list of modifiers that turn the chunk's corner into
 //! zero or more spots) and a thing to put there.
 
+#![allow(clippy::int_plus_one, clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
@@ -424,6 +426,11 @@ impl Region {
 
     fn all_biomes(&self) -> BTreeSet<u16> {
         self.chunks.iter().flat_map(|c| c.biomes.iter().flatten().copied()).collect()
+    }
+
+    /// The blocks of one of the nine chunks (row by row from the north west one).
+    pub fn blocks_of(&self, slot: usize) -> &[u16] {
+        &self.chunks[slot].blocks
     }
 
     pub fn into_blocks(self) -> Vec<Vec<u16>> {
