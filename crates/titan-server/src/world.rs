@@ -14,6 +14,7 @@ use std::sync::{Arc, Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use titan_protocol::packets::play::LEVEL_CHUNK_WITH_LIGHT_ID;
 use titan_protocol::{WriteExt, varint};
 
+use crate::section::{SECTION_VOLUME, Section};
 use crate::light::{self, CELLS, CELLS_PER_SECTION, Edges, LIGHT_SECTIONS};
 use crate::storage::{Storage, encode_region, region_of};
 
@@ -33,7 +34,6 @@ pub const MIN_Y: i32 = -64;
 /// Build height: 24 sections of 16 blocks (`height` of the dimension type).
 pub const HEIGHT: i32 = 384;
 pub(crate) const SECTIONS: usize = (HEIGHT / 16) as usize;
-pub(crate) const SECTION_VOLUME: usize = 16 * 16 * 16;
 /// Layers of solid ground in the flat world: bedrock, dirt, dirt, grass.
 const SURFACE_LAYERS: usize = 4;
 
@@ -141,45 +141,6 @@ pub enum EditError {
     UnknownState,
 }
 
-/// A 16x16x16 piece of a chunk.
-#[derive(Clone)]
-pub(crate) enum Section {
-    /// Every block is the same state; costs two bytes.
-    Uniform(u16),
-    /// One state per block, indexed by `y << 8 | z << 4 | x`.
-    Blocks(Box<[u16; SECTION_VOLUME]>),
-}
-
-impl std::fmt::Debug for Section {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Uniform(state) => write!(f, "Uniform({state})"),
-            Self::Blocks(_) => f.write_str("Blocks(..)"),
-        }
-    }
-}
-
-impl Section {
-    pub(crate) fn get(&self, index: usize) -> u16 {
-        match self {
-            Self::Uniform(state) => *state,
-            Self::Blocks(blocks) => blocks[index],
-        }
-    }
-
-    fn set(&mut self, index: usize, state: u16) {
-        match self {
-            Self::Uniform(current) if *current == state => {}
-            Self::Uniform(current) => {
-                let mut blocks = Box::new([*current; SECTION_VOLUME]);
-                blocks[index] = state;
-                *self = Self::Blocks(blocks);
-            }
-            Self::Blocks(blocks) => blocks[index] = state,
-        }
-    }
-}
-
 fn block_index(x: i32, y: i32, z: i32) -> usize {
     (((y & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize
 }
@@ -203,11 +164,11 @@ struct Chunk {
 impl Chunk {
     /// A chunk exactly as the flat world generates it.
     fn pristine() -> Self {
-        let mut ground = Box::new([block::AIR; SECTION_VOLUME]);
+        let mut ground = [block::AIR; SECTION_VOLUME];
         for (i, state) in ground.iter_mut().enumerate() {
             *state = flat_state(MIN_Y + (i >> 8) as i32);
         }
-        let mut sections = vec![Section::Blocks(ground)];
+        let mut sections = vec![Section::from_states(&ground)];
         sections.resize(SECTIONS, Section::Uniform(block::AIR));
         Self { sections, encoded: Mutex::new(None) }
     }
@@ -236,7 +197,7 @@ pub struct World {
     biome: i32,
     blocks: WorldBlocks,
     /// The encoded chunk body of an unedited chunk.
-    pristine: Vec<u8>,
+    pristine: Arc<[u8]>,
     chunks: RwLock<HashMap<(i32, i32), Chunk>>,
     /// Where the world is saved, if it is saved at all.
     storage: Option<Storage>,
@@ -251,7 +212,8 @@ impl World {
             biome,
             &blocks,
             &Edges::uniform(SURFACE_LAYERS as u16),
-        );
+        )
+        .into();
         Self {
             biome,
             blocks,
@@ -275,6 +237,28 @@ impl World {
         );
         world.storage = Some(storage);
         Ok(world)
+    }
+
+    /// Forgets the cached encodings of edited chunks, freeing their memory.
+    ///
+    /// They are rebuilt on demand, so this costs a few milliseconds per chunk
+    /// the next time a player needs it. Called when nobody is online.
+    pub fn trim_caches(&self) {
+        for chunk in self.read().values() {
+            *chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
+    /// Bytes held by edited chunks' blocks and by their cached encodings.
+    #[cfg(test)]
+    pub fn memory_use(&self) -> (usize, usize) {
+        let chunks = self.read();
+        let blocks = chunks.values().flat_map(|c| &c.sections).map(Section::memory).sum();
+        let cached = chunks
+            .values()
+            .filter_map(|c| c.encoded.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map(|b| b.len()))
+            .sum();
+        (blocks, cached)
     }
 
     /// How many chunks differ from the generated world.
@@ -442,31 +426,80 @@ impl World {
         }
     }
 
-    /// Appends a complete Chunk Data and Update Light frame for `(x, z)`.
-    pub fn encode_chunk(&self, out: &mut Vec<u8>, x: i32, z: i32) {
+    /// The encoded chunk at `(x, z)`: everything in its packet after the
+    /// header and coordinates. Shared, not copied: all unedited chunks are the
+    /// same bytes, and an edited chunk's encoding is kept until its next edit.
+    pub fn chunk_body(&self, x: i32, z: i32) -> Arc<[u8]> {
         let chunks = self.read();
         match chunks.get(&(x, z)) {
-            None => write_frame(out, x, z, &self.pristine),
+            None => self.pristine.clone(),
             Some(chunk) => {
                 let mut cache = chunk.encoded.lock().unwrap_or_else(|e| e.into_inner());
-                let body = cache.get_or_insert_with(|| {
-                    let edges = self.edges(&chunks, x, z);
-                    encode_body(&chunk.sections, self.biome, &self.blocks, &edges).into()
-                });
-                write_frame(out, x, z, body);
+                cache
+                    .get_or_insert_with(|| {
+                        let edges = self.edges(&chunks, x, z);
+                        encode_body(&chunk.sections, self.biome, &self.blocks, &edges).into()
+                    })
+                    .clone()
             }
         }
     }
+
+    /// Appends a complete Chunk Data and Update Light frame for `(x, z)`.
+    ///
+    /// Only for tests: sending a chunk to a socket writes [`frame_header`] and
+    /// [`chunk_body`](Self::chunk_body) separately, which avoids this copy.
+    #[cfg(test)]
+    pub fn encode_chunk(&self, out: &mut Vec<u8>, x: i32, z: i32) {
+        let body = self.chunk_body(x, z);
+        let header = frame_header(x, z, body.len());
+        out.reserve(header.as_slice().len() + body.len());
+        out.extend_from_slice(header.as_slice());
+        out.extend_from_slice(&body);
+    }
 }
 
-fn write_frame(out: &mut Vec<u8>, x: i32, z: i32, body: &[u8]) {
-    let len = varint::encoded_len(LEVEL_CHUNK_WITH_LIGHT_ID) + 8 + body.len();
-    out.reserve(len + varint::MAX_LEN);
-    varint::write(out, len as i32);
-    varint::write(out, LEVEL_CHUNK_WITH_LIGHT_ID);
-    out.write_i32(x);
-    out.write_i32(z);
-    out.extend_from_slice(body);
+/// The start of a Chunk Data and Update Light frame, built without allocating.
+pub struct FrameHeader {
+    bytes: [u8; 16],
+    len: usize,
+}
+
+impl FrameHeader {
+    pub fn as_slice(&self) -> &[u8] {
+        &self.bytes[..self.len]
+    }
+
+    fn push_varint(&mut self, mut value: u32) {
+        loop {
+            let low = (value & 0x7F) as u8;
+            value >>= 7;
+            if value == 0 {
+                self.bytes[self.len] = low;
+                self.len += 1;
+                return;
+            }
+            self.bytes[self.len] = low | 0x80;
+            self.len += 1;
+        }
+    }
+
+    fn push_i32(&mut self, value: i32) {
+        self.bytes[self.len..self.len + 4].copy_from_slice(&value.to_be_bytes());
+        self.len += 4;
+    }
+}
+
+/// The length, packet ID and chunk coordinates that precede a chunk body of
+/// `body_len` bytes in its packet.
+pub fn frame_header(x: i32, z: i32, body_len: usize) -> FrameHeader {
+    let mut header = FrameHeader { bytes: [0; 16], len: 0 };
+    let packet_len = varint::encoded_len(LEVEL_CHUNK_WITH_LIGHT_ID) + 8 + body_len;
+    header.push_varint(packet_len as u32);
+    header.push_varint(LEVEL_CHUNK_WITH_LIGHT_ID as u32);
+    header.push_i32(x);
+    header.push_i32(z);
+    header
 }
 
 /// Smallest `n` with `2^n >= value`.
@@ -535,17 +568,19 @@ fn encode_body(sections: &[Section], biome: i32, blocks: &WorldBlocks, edges: &E
 }
 
 fn write_section(out: &mut Vec<u8>, section: &Section, biome: i32, blocks: &WorldBlocks) {
-    let non_air = match section {
-        Section::Uniform(state) if blocks.is_air(*state) => 0,
-        Section::Uniform(_) => SECTION_VOLUME,
-        Section::Blocks(b) => b.iter().filter(|s| !blocks.is_air(**s)).count(),
-    };
-    out.write_u16(non_air as u16);
-    out.write_u16(0); // fluid count: no water or lava is placeable yet
-
     match section {
-        Section::Uniform(state) => write_single_value(out, i32::from(*state)),
-        Section::Blocks(b) => write_block_palette(out, b, blocks.state_count),
+        Section::Uniform(state) => {
+            out.write_u16(if blocks.is_air(*state) { 0 } else { SECTION_VOLUME as u16 });
+            out.write_u16(0); // fluid count: no water or lava is placeable yet
+            write_single_value(out, i32::from(*state));
+        }
+        other => {
+            let dense = other.to_dense();
+            let non_air = dense.iter().filter(|s| !blocks.is_air(**s)).count();
+            out.write_u16(non_air as u16);
+            out.write_u16(0);
+            write_block_palette(out, &dense, blocks.state_count);
+        }
     }
     write_single_value(out, biome);
 }
@@ -590,12 +625,13 @@ fn write_block_palette(out: &mut Vec<u8>, states: &[u16; SECTION_VOLUME], state_
 /// How each cell of a chunk affects light, laid out as the light engine expects.
 fn light_inputs(sections: &[Section], blocks: &WorldBlocks) -> (Vec<u8>, Vec<u8>) {
     let (mut dampening, mut emission) = (vec![0u8; CELLS], vec![0u8; CELLS]);
+    let mut states = [0u16; SECTION_VOLUME];
     for (s, section) in sections.iter().enumerate() {
         let base = (s + 1) * CELLS_PER_SECTION;
-        for i in 0..CELLS_PER_SECTION {
-            let state = section.get(i);
-            dampening[base + i] = blocks.dampening(state);
-            emission[base + i] = blocks.emission(state);
+        section.read_into(&mut states);
+        for (i, state) in states.iter().enumerate() {
+            dampening[base + i] = blocks.dampening(*state);
+            emission[base + i] = blocks.emission(*state);
         }
     }
     (dampening, emission)
@@ -1185,6 +1221,70 @@ mod tests {
             w.set_block((0, 0, 0), state, |old| seen.push((old, state))).unwrap();
         }
         assert_eq!(seen, [(0, 1), (1, 2), (2, 3)]);
+    }
+
+    #[test]
+    fn the_header_matches_the_length_of_the_packet() {
+        for body_len in [0usize, 1, 100, 6_900, 13_000, 70_000, 2_000_000] {
+            let header = frame_header(-7, 1_000_000, body_len);
+            let mut r = titan_protocol::Reader::new(header.as_slice());
+            let packet_len = r.read_varint().unwrap() as usize;
+            assert_eq!(r.read_varint().unwrap(), LEVEL_CHUNK_WITH_LIGHT_ID);
+            assert_eq!((r.read_i32().unwrap(), r.read_i32().unwrap()), (-7, 1_000_000));
+            r.finish().unwrap();
+            // The length covers the ID, the coordinates and the body.
+            assert_eq!(packet_len, 1 + 8 + body_len, "body of {body_len} bytes");
+        }
+    }
+
+    #[test]
+    fn unedited_chunks_share_one_body_and_edited_ones_their_cached_one() {
+        let w = world();
+        let (a, b) = (w.chunk_body(0, 0), w.chunk_body(5, -9));
+        assert!(Arc::ptr_eq(&a, &b), "every unedited chunk is the same shared bytes");
+        w.set_block((0, 10, 0), 1, |_| {}).unwrap();
+        let (edited, again) = (w.chunk_body(0, 0), w.chunk_body(0, 0));
+        assert!(!Arc::ptr_eq(&a, &edited));
+        assert!(Arc::ptr_eq(&edited, &again), "an edited chunk is encoded once until it changes");
+    }
+
+    #[test]
+    fn caches_can_be_trimmed_and_rebuild_identically() {
+        let w = world();
+        for chunk_x in 0..10 {
+            // An interior block: edits on a chunk's border also refresh its neighbour.
+            w.set_block((chunk_x * 16 + 5, -60, 5), 1, |_| {}).unwrap();
+            w.chunk_body(chunk_x, 0);
+        }
+        let (blocks, cached) = w.memory_use();
+        assert!(cached > 10 * 4_000, "ten encoded chunks are cached: {cached}");
+        let before = w.chunk_body(3, 0);
+        w.trim_caches();
+        assert_eq!(w.memory_use(), (blocks, 0), "the blocks stay; only the encodings go");
+        let after = w.chunk_body(3, 0);
+        assert!(!Arc::ptr_eq(&before, &after) && before == after, "rebuilt, byte for byte the same");
+    }
+
+    #[test]
+    #[ignore = "a measurement: cargo test --release -p titan-server memory -- --ignored --nocapture"]
+    fn memory_of_a_built_up_world() {
+        let w = world();
+        // 100 chunks, each with a stone floor and a few different blocks on top.
+        for cx in 0..10 {
+            for cz in 0..10 {
+                for i in 0..16 {
+                    for j in 0..16 {
+                        w.set_block((cx * 16 + i, -60, cz * 16 + j), 1, |_| {}).unwrap();
+                    }
+                }
+                for k in 0..6 {
+                    w.set_block((cx * 16 + k, -59, cz * 16), 200 + k as u16, |_| {}).unwrap();
+                }
+            }
+        }
+        let (blocks, _) = w.memory_use();
+        let plain: usize = w.read().values().flat_map(|c| &c.sections).filter(|s| !matches!(s, Section::Uniform(_))).count() * 8192;
+        println!("100 built-up chunks: blocks use {blocks} bytes (a plain array per section would use {plain})");
     }
 
     #[test]

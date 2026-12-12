@@ -18,24 +18,28 @@ one line of chat. Start the server, then in another terminal:
 cargo run --release -p titan-bot -- --name Walker --chat "hello"
 ```
 
-Options: `--host`, `--port`, `--name`, `--radius` (blocks) and `--chat`.
+Options: `--host`, `--port`, `--name`, `--radius` (blocks), `--chat`,
+`--count N` (many bots from one process, named `Name1` to `NameN`), `--idle`
+(stand still instead of walking) and `--seconds N` (leave after a while).
 Join with a real client and you will see Walker in the tab list, walking
 around the spawn.
 
-To check how the server copes with a crowd, build the bot once and start
-several copies of the executable (each needs its own unique `--name`):
+To see how the server copes with a crowd, use `--count`. The server needs
+`max_players` raised in `titan.toml` first, or the extra bots are refused:
 
 ```bash
 cargo build --release -p titan-bot
+target/release/titan-bot --count 50 --idle --seconds 20
 ```
 
 ```powershell
-1..20 | ForEach-Object { Start-Process .\target\release\titan-bot.exe -ArgumentList "--name","Bot$_" -WindowStyle Hidden }
+.\target\release\titan-bot.exe --count 50 --idle --seconds 20
 ```
 
-Stop them all with `Stop-Process -Name titan-bot`.
-
-Raise `max_players` in `titan.toml` first, or the extra bots are refused.
+It prints how long it took for everyone to join. Watch the server process
+(Task Manager on Windows, `top` or `ps` on Linux) for its memory and CPU use.
+Without `--idle` the bots walk in circles and see each other, which is the
+heavier case. [PERFORMANCE.md](PERFORMANCE.md) lists what to expect.
 
 ## Checking the lighting
 

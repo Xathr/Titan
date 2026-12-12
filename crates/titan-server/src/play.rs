@@ -16,15 +16,16 @@ use tracing::{debug, info, trace};
 
 use crate::commands;
 use crate::connection::ConnectionError;
+use crate::net::write_all_vectored;
 use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
 use crate::building::{self, Hotbar};
-use crate::world::{SURFACE_Y, World};
+use crate::world::{SURFACE_Y, World, frame_header};
 
 /// Largest coordinate vanilla accepts from a client.
 const MAX_COORDINATE: f64 = 3.0e7;
-/// Chunk packets are written in groups of this many to bound buffer size.
-const WRITE_GROUP: usize = 16;
+/// Chunks are written in groups of this many, one system call per group.
+const WRITE_GROUP: usize = 8;
 /// Chat flood protection: a leaky bucket.
 ///
 /// Each message adds one to the bucket, which drains steadily. A player can
@@ -104,22 +105,47 @@ fn in_square(center: (i32, i32), radius: i32, chunk: (i32, i32)) -> bool {
 }
 
 /// Sends `chunks` as one chunk batch.
+///
+/// The chunk bytes are shared, so they go to the socket straight from where
+/// they are stored: each chunk costs a small header and no copy, and a player
+/// joining does not need a megabyte of buffers.
 async fn send_batch<W: AsyncWrite + Unpin>(
     w: &mut W,
     world: &World,
     chunks: &[(i32, i32)],
 ) -> Result<(), ConnectionError> {
-    let mut out = Vec::new();
-    encode_typed(&mut out, &ChunkBatchStart)?;
-    for group in chunks.chunks(WRITE_GROUP) {
-        for &(x, z) in group {
-            world.encode_chunk(&mut out, x, z);
-        }
-        w.write_all(&out).await.map_err(ProtocolError::from)?;
-        out.clear();
+    let mut start = Vec::new();
+    encode_typed(&mut start, &ChunkBatchStart)?;
+    let mut finish = Vec::new();
+    encode_typed(&mut finish, &ChunkBatchFinished { batch_size: chunks.len() as i32 })?;
+
+    let groups = chunks.chunks(WRITE_GROUP);
+    let last = groups.len().saturating_sub(1);
+    if chunks.is_empty() {
+        start.extend_from_slice(&finish);
+        w.write_all(&start).await.map_err(ProtocolError::from)?;
+        return Ok(());
     }
-    encode_typed(&mut out, &ChunkBatchFinished { batch_size: chunks.len() as i32 })?;
-    w.write_all(&out).await.map_err(ProtocolError::from)?;
+    for (i, group) in groups.enumerate() {
+        let bodies: Vec<_> = group.iter().map(|&(x, z)| world.chunk_body(x, z)).collect();
+        let headers: Vec<_> = group
+            .iter()
+            .zip(&bodies)
+            .map(|(&(x, z), body)| frame_header(x, z, body.len()))
+            .collect();
+        let mut parts: Vec<&[u8]> = Vec::with_capacity(2 * group.len() + 2);
+        if i == 0 {
+            parts.push(&start);
+        }
+        for (header, body) in headers.iter().zip(&bodies) {
+            parts.push(header.as_slice());
+            parts.push(body);
+        }
+        if i == last {
+            parts.push(&finish);
+        }
+        write_all_vectored(w, &parts).await.map_err(ProtocolError::from)?;
+    }
     Ok(())
 }
 
@@ -397,9 +423,39 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
+    use crate::net::testing::Dribble;
 
     fn secs(start: Instant, s: f64) -> Instant {
         start + Duration::from_secs_f64(s)
+    }
+
+    #[tokio::test]
+    async fn a_batch_is_the_same_bytes_whether_copied_or_gathered() {
+        use crate::world::WorldBlocks;
+        let world = World::new(5, WorldBlocks::load());
+        world.set_block((20, -60, 3), 1, |_| {}).unwrap(); // one edited chunk among pristine ones
+        let chunks: Vec<(i32, i32)> = (0..3).flat_map(|x| (0..2).map(move |z| (x, z))).collect();
+
+        // What the old code sent: start, every chunk copied into one buffer, finish.
+        let mut expected = Vec::new();
+        encode_typed(&mut expected, &ChunkBatchStart).unwrap();
+        for &(x, z) in &chunks {
+            world.encode_chunk(&mut expected, x, z);
+        }
+        encode_typed(&mut expected, &ChunkBatchFinished { batch_size: chunks.len() as i32 }).unwrap();
+
+        for limit in [3, 4096, usize::MAX] {
+            let mut w = Dribble { out: Vec::new(), limit, calls: 0 };
+            send_batch(&mut w, &world, &chunks).await.unwrap();
+            assert_eq!(w.out, expected, "limit {limit}");
+        }
+        // And an empty batch is just the two markers.
+        let mut w = Dribble { out: Vec::new(), limit: usize::MAX, calls: 0 };
+        send_batch(&mut w, &world, &[]).await.unwrap();
+        let mut markers = Vec::new();
+        encode_typed(&mut markers, &ChunkBatchStart).unwrap();
+        encode_typed(&mut markers, &ChunkBatchFinished { batch_size: 0 }).unwrap();
+        assert_eq!(w.out, markers);
     }
 
     #[test]
