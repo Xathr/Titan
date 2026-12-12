@@ -8,12 +8,17 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, trace};
-use titan_protocol::packets::configuration::ConfigDisconnect;
+use titan_protocol::packets::configuration::{
+    ConfigDisconnect, FeatureFlags, FinishConfiguration, FinishConfigurationAck, IGNORABLE_SERVERBOUND,
+    KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
+};
+use titan_protocol::packets::play::PlayDisconnect;
 use titan_protocol::packets::handshake::{Handshake, Intent};
 use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess};
 use titan_protocol::packets::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
 use titan_protocol::{
-    GAME_VERSION, PROTOCOL_VERSION, Packet, ProtocolError, RawPacket, read_packet, write_typed,
+    GAME_VERSION, PROTOCOL_VERSION, Packet, ProtocolError, RawPacket, encode_typed, read_packet,
+    write_typed,
 };
 use uuid::Uuid;
 
@@ -73,7 +78,7 @@ where
 
     match handshake.intent {
         Intent::Status => serve_status(r, w, shared).await,
-        Intent::Login | Intent::Transfer => serve_login(r, w, &handshake).await,
+        Intent::Login | Intent::Transfer => serve_login(r, w, &handshake, shared).await,
     }
 }
 
@@ -110,6 +115,7 @@ async fn serve_login<R, W>(
     r: &mut R,
     w: &mut W,
     handshake: &Handshake,
+    shared: &Shared,
 ) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -142,8 +148,55 @@ where
     }
     ack.decode::<LoginAcknowledged>()?;
 
-    // Now in the configuration state. Play is not implemented yet.
-    write_typed(w, &ConfigDisconnect { reason: NOT_JOINABLE.to_owned() }).await?;
+    serve_configuration(r, w, shared).await
+}
+
+/// Reads packets until one with `wanted` arrives, skipping the harmless
+/// packets a vanilla client sends in the configuration state.
+async fn expect<R: AsyncRead + Unpin>(r: &mut R, wanted: i32) -> Result<RawPacket, ConnectionError> {
+    loop {
+        let packet = recv(r).await?;
+        if packet.id == wanted {
+            return Ok(packet);
+        }
+        if !IGNORABLE_SERVERBOUND.contains(&packet.id) {
+            return Err(ConnectionError::UnexpectedPacket(packet.id));
+        }
+    }
+}
+
+async fn serve_configuration<R, W>(r: &mut R, w: &mut W, shared: &Shared) -> Result<(), ConnectionError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    // Opening burst, sent as one write.
+    let core = KnownPack::core(GAME_VERSION);
+    let mut out = Vec::with_capacity(256);
+    encode_typed(&mut out, &PluginMessage::brand("Titan"))?;
+    encode_typed(&mut out, &FeatureFlags { flags: vec!["minecraft:vanilla".to_owned()] })?;
+    encode_typed(&mut out, &KnownPacksRequest { packs: vec![core.clone()] })?;
+    w.write_all(&out).await.map_err(ProtocolError::from)?;
+
+    // Registry entries are sent by name only, so the client must already have
+    // the vanilla data pack for exactly this version.
+    let response: KnownPacksResponse = expect(r, KnownPacksResponse::ID).await?.decode()?;
+    if !response.packs.contains(&core) {
+        let message = format!("Your client does not have the data for Minecraft {GAME_VERSION}.");
+        write_typed(w, &ConfigDisconnect { reason: message }).await?;
+        return finish(r, w).await;
+    }
+
+    // Every registry and the tags, then finish: again a single write.
+    let mut out = Vec::with_capacity(shared.config_data.frames.len() + 8);
+    out.extend_from_slice(&shared.config_data.frames);
+    encode_typed(&mut out, &FinishConfiguration)?;
+    w.write_all(&out).await.map_err(ProtocolError::from)?;
+
+    expect(r, FinishConfigurationAck::ID).await?.decode::<FinishConfigurationAck>()?;
+
+    // Now in the play state, which is not implemented yet.
+    write_typed(w, &PlayDisconnect { reason: NOT_JOINABLE.to_owned() }).await?;
     finish(r, w).await
 }
 

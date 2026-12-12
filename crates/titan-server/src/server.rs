@@ -29,7 +29,12 @@ impl Server {
 
     /// Accepts connections until `shutdown` resolves.
     pub async fn run(self, shutdown: impl Future<Output = ()>) {
-        info!(addr = ?self.local_addr().ok(), motd = %self.shared.config.motd, "listening");
+        info!(
+            addr = ?self.local_addr().ok(),
+            motd = %self.shared.config.motd,
+            registries = self.shared.config_data.registry_count,
+            "listening"
+        );
         tokio::pin!(shutdown);
         loop {
             tokio::select! {
@@ -137,9 +142,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn offline_login_reaches_configuration() {
-        use titan_protocol::packets::configuration::ConfigDisconnect;
+    async fn full_login_and_configuration_reaches_play() {
+        use titan_protocol::packets::configuration::{
+            FinishConfiguration, FinishConfigurationAck, KnownPack, KnownPacksRequest,
+            KnownPacksResponse, REGISTRY_DATA_ID, UPDATE_TAGS_ID,
+        };
         use titan_protocol::packets::login::{LoginAcknowledged, LoginStart, LoginSuccess};
+        use titan_protocol::packets::play::PlayDisconnect;
 
         let (addr, _shutdown) = start().await;
         let mut s = TcpStream::connect(addr).await.unwrap();
@@ -156,9 +165,57 @@ mod tests {
         r.finish().unwrap();
 
         send(&mut s, &LoginAcknowledged).await;
+
+        // The server announces itself, then asks which data packs we know.
+        let request = loop {
+            let raw = read_packet(&mut s).await.unwrap();
+            if raw.id == KnownPacksRequest::ID {
+                break raw.decode::<KnownPacksRequest>().unwrap();
+            }
+        };
+        assert_eq!(request.packs, vec![KnownPack::core(titan_protocol::GAME_VERSION)]);
+        send(&mut s, &KnownPacksResponse { packs: request.packs }).await;
+
+        // Registries and tags arrive, terminated by Finish Configuration.
+        let (mut registries, mut tags) = (0, 0);
+        loop {
+            let raw = read_packet(&mut s).await.unwrap();
+            match raw.id {
+                REGISTRY_DATA_ID => registries += 1,
+                UPDATE_TAGS_ID => tags += 1,
+                id if id == FinishConfiguration::ID => break,
+                other => panic!("unexpected packet {other:#x}"),
+            }
+        }
+        assert_eq!(registries, 32);
+        assert_eq!(tags, 1);
+
+        send(&mut s, &FinishConfigurationAck).await;
         let raw = read_packet(&mut s).await.unwrap();
-        assert_eq!(raw.id, ConfigDisconnect::ID);
+        assert_eq!(raw.id, PlayDisconnect::ID);
         assert_eq!(raw.body[0], 8, "plain text is a String tag");
+    }
+
+    #[tokio::test]
+    async fn client_without_the_core_pack_is_told_why() {
+        use titan_protocol::packets::configuration::{
+            ConfigDisconnect, KnownPack, KnownPacksRequest, KnownPacksResponse,
+        };
+        use titan_protocol::packets::login::{LoginAcknowledged, LoginStart};
+
+        let (addr, _shutdown) = start().await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, PROTOCOL_VERSION, Intent::Login).await;
+        send(&mut s, &LoginStart { name: "Alex".into(), uuid: uuid::Uuid::nil() }).await;
+        read_packet(&mut s).await.unwrap(); // login success
+        send(&mut s, &LoginAcknowledged).await;
+        loop {
+            if read_packet(&mut s).await.unwrap().id == KnownPacksRequest::ID {
+                break;
+            }
+        }
+        send(&mut s, &KnownPacksResponse { packs: vec![KnownPack::core("1.0")] }).await;
+        assert_eq!(read_packet(&mut s).await.unwrap().id, ConfigDisconnect::ID);
     }
 
     #[tokio::test]
