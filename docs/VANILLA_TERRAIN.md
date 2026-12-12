@@ -1,0 +1,38 @@
+# Making terrain exactly like Minecraft's
+
+The goal is that a Titan world made from a seed has the same land, seas,
+mountains, rivers, caves and (eventually) trees and ores as Minecraft makes
+from the same seed. Titan's own simpler generator (`world_type = "terrain"`) is
+kept until this one is at least as good.
+
+## How it is kept honest
+
+Every piece is checked against the game, not against Titan's own reading of it:
+
+1. The game's world generation data (noise settings, density functions, biome
+   tables, surface rules) comes from its data generator, as the other data
+   does. See [DATAGEN.md](DATAGEN.md).
+2. The algorithms are read from the game's own code (decompiled for reading
+   only; none of that code is part of Titan) and rewritten in Rust.
+3. A small program run against the real game prints what it generates for a
+   given seed: random numbers, noise values, density values, biomes, and in
+   the end whole chunks. Those numbers become test fixtures in
+   `crates/titan-worldgen`, and Titan has to match them exactly, down to the
+   last bit of a 32-bit float where the game uses one.
+
+Minecraft 26.3 reworked world generation (new noise classes, 32-bit floats,
+"material rules"), so nothing is ported from memory of older versions.
+
+## Where it stands
+
+| Stage | What | State |
+|---|---|---|
+| 0 | Random numbers (Xoroshiro, seeding by name and position), Perlin noise, layered "normal" noise | **done, matches the game exactly** |
+| 1 | Density functions (the data-driven maths for continents, erosion, ridges, depth and final density), the biome map, and filling a chunk from them with sea level water | next |
+| 2 | Surface layers per biome, underground water and lava (aquifers), ore veins, deepslate | planned |
+| 3 | Caves and canyons | planned |
+| 4 | Features: trees, flowers, grass, ores, lakes, in the order the game places them | planned |
+| 5 | Structures (villages, strongholds and so on) | not planned |
+
+The crate is `crates/titan-worldgen`. It does not depend on the rest of the
+server, so it can be tested on its own.

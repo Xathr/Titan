@@ -1,12 +1,12 @@
 [workspace]
 resolver = "2"
-members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-datagen", "crates/titan-bot"]
+members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-datagen", "crates/titan-bot", "crates/titan-worldgen"]
 # A plain `cargo build` builds only the server; the dev tools are built on request
 # (`cargo build -p titan-bot`).
 default-members = ["crates/titan-server"]
 
 [workspace.package]
-version = "0.21.0"
+version = "0.22.0"
 edition = "2024"
 rust-version = "1.85"
 license = "MIT"
