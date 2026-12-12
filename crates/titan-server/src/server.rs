@@ -250,6 +250,62 @@ mod tests {
 
     /// Reads the join burst: Login (play) first, then a batch of `chunks` chunks.
     /// Returns every packet of the burst other than the chunks themselves.
+    #[tokio::test]
+    async fn compression_is_negotiated_and_works_in_both_directions() {
+        use titan_protocol::packets::configuration::{FinishConfiguration, KnownPacksRequest, KnownPacksResponse};
+        use titan_protocol::packets::login::{LoginAcknowledged, LoginStart, LoginSuccess, SetCompression};
+        use titan_protocol::{FrameReader, FrameWriter};
+        use tokio::io::AsyncWriteExt;
+
+        let config = Config { compression_threshold: 64, ..test_config() };
+        let server = Server::bind_with_timing(config, PlayTiming::default()).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+
+        let stream = TcpStream::connect(addr).await.unwrap();
+        let (read, write) = stream.into_split();
+        let mut reader = FrameReader::new(read);
+        let mut writer = FrameWriter::new(write);
+        let mut plain = Vec::new();
+        titan_protocol::encode_typed(
+            &mut plain,
+            &Handshake { protocol_version: PROTOCOL_VERSION, server_address: "localhost".into(), server_port: addr.port(), intent: Intent::Login },
+        )
+        .unwrap();
+        titan_protocol::encode_typed(&mut plain, &LoginStart { name: "Zip".into(), uuid: uuid::Uuid::nil() }).unwrap();
+        writer.write_all(&plain).await.unwrap();
+
+        let set = reader.next_packet().await.unwrap();
+        assert_eq!(set.id, SetCompression::ID);
+        assert_eq!(set.body, vec![64]);
+        reader.enable_compression(64);
+        writer.enable(64);
+        assert_eq!(reader.next_packet().await.unwrap().id, LoginSuccess::ID);
+
+        let mut ack = Vec::new();
+        titan_protocol::encode_typed(&mut ack, &LoginAcknowledged).unwrap();
+        writer.write_all(&ack).await.unwrap();
+        // The registry data is far above the threshold, so this inflates real data.
+        let mut big = 0;
+        loop {
+            let packet = reader.next_packet().await.unwrap();
+            if packet.id == KnownPacksRequest::ID {
+                let packs = packet.decode::<KnownPacksRequest>().unwrap().packs;
+                let mut reply = Vec::new();
+                titan_protocol::encode_typed(&mut reply, &KnownPacksResponse { packs }).unwrap();
+                writer.write_all(&reply).await.unwrap();
+            }
+            big += usize::from(packet.body.len() > 1000);
+            if packet.id == FinishConfiguration::ID {
+                break;
+            }
+        }
+        assert!(big > 0, "large configuration packets arrived intact");
+    }
+
     async fn join_world(s: &mut TcpStream, chunks: usize) -> Vec<titan_protocol::RawPacket> {
         use titan_protocol::packets::play::{
             ChunkBatchFinished, ChunkBatchStart, LEVEL_CHUNK_WITH_LIGHT_ID, LoginPlay,

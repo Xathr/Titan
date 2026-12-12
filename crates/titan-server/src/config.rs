@@ -40,6 +40,10 @@ pub struct Config {
     /// Seconds between automatic saves of changed chunks. 0 saves only when
     /// the server stops.
     pub autosave_seconds: u64,
+    /// Packets at least this many bytes long are compressed. -1 turns
+    /// compression off, which is best on a home network or the same machine
+    /// and uses the least CPU. Around 256 saves bandwidth over the internet.
+    pub compression_threshold: i32,
 }
 
 impl Default for Config {
@@ -53,6 +57,7 @@ impl Default for Config {
             view_distance: 8,
             world_dir: PathBuf::from("world"),
             autosave_seconds: 30,
+            compression_threshold: -1,
         }
     }
 }
@@ -86,6 +91,9 @@ impl Config {
     }
 
     fn validate(&self) -> Result<(), ConfigError> {
+        if !(-1..=1_000_000).contains(&self.compression_threshold) {
+            return Err(ConfigError::Invalid("compression_threshold must be -1 (off) or at least 0".into()));
+        }
         if self.port == 0 {
             return Err(ConfigError::Invalid("port must not be 0".into()));
         }
