@@ -2,6 +2,7 @@ mod blockdef;
 mod building;
 mod commands;
 mod config;
+mod connect;
 mod config_data;
 mod connection;
 mod light;

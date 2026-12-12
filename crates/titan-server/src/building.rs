@@ -7,6 +7,7 @@ use titan_protocol::packets::play::{
     BlockAction, BlockChangedAck, BlockUpdate, PlayerAction, UseItemOn, face_offset,
 };
 
+use crate::connect;
 use crate::placement::{self, Click};
 use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
@@ -93,6 +94,8 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
             // Creative mode breaks blocks instantly.
             if !allowed || shared.edit_block(pos, AIR).is_err() {
                 resync(shared, slot, pos);
+            } else {
+                connect::refresh(shared, pos);
             }
         }
         BlockAction::AbortDestroy | BlockAction::StopDestroy => resync(shared, slot, action.pos),
@@ -187,7 +190,11 @@ fn try_place(
             return None;
         }
     }
-    shared.edit_block(placement.pos, placement.state).is_ok().then_some(placement.pos)
+    let done = shared.edit_block(placement.pos, placement.state).is_ok();
+    if done {
+        connect::refresh(shared, placement.pos);
+    }
+    done.then_some(placement.pos)
 }
 
 #[cfg(test)]
