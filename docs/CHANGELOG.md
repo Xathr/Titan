@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.20.0
+- Biomes: deserts (sand, sandstone, cacti), snowy plains (snow-covered grass, spruce trees, frozen seas), forests, plains, rocky hills with snow-capped peaks, beaches and oceans (deep and shallow). They form large regions from temperature and humidity noise, and the client colours grass, leaves and water to match.
+- Ores: coal, iron, copper, gold, redstone, lapis and diamond in veins at vanilla-like depths, and a layer of deepslate (with its own ore versions) in the lower half of the world.
+- Seas: gravel in deeper water, sand in shallow water.
+- All 289 chunks around a new player were read back with the game's own chunk reader, biome data included.
+- Flowing water is planned next (v0.21.0): it needs its own simulation, so it is its own release.
+
 ## v0.19.1
 - Online mode is now part of a normal `cargo build --release`; no extra flag is needed. `cargo build --release --no-default-features` makes the smaller build without it.
 

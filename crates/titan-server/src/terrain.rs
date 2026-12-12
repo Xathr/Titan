@@ -39,24 +39,92 @@ impl Kind {
     }
 }
 
-/// Block states the generator places.
+/// What a place looks like: decides surface blocks, trees and the colours the
+/// client paints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Biome {
+    Ocean,
+    DeepOcean,
+    Beach,
+    Plains,
+    Forest,
+    Desert,
+    Snowy,
+    Hills,
+}
+
+/// Registry IDs of the biomes, in the order of [`Biome`].
 #[derive(Debug, Clone, Copy)]
+pub struct BiomeIds {
+    ids: [i32; 8],
+}
+
+impl BiomeIds {
+    pub fn load() -> Self {
+        let id = |name| crate::config_data::registry_entry_id("worldgen/biome", name).unwrap_or(0);
+        Self {
+            ids: [
+                id("ocean"),
+                id("deep_ocean"),
+                id("beach"),
+                id("plains"),
+                id("forest"),
+                id("desert"),
+                id("snowy_plains"),
+                id("windswept_hills"),
+            ],
+        }
+    }
+
+    pub fn of(&self, biome: Biome) -> i32 {
+        self.ids[biome as usize]
+    }
+}
+
+/// Ores: how many tries per chunk, the height range, and the size of a vein.
+const ORES: [(&str, u32, i32, i32, u32); 7] = [
+    ("coal", 14, 0, 128, 8),
+    ("iron", 10, -48, 64, 6),
+    ("copper", 7, -16, 100, 7),
+    ("gold", 3, -60, 30, 5),
+    ("redstone", 4, -60, 12, 6),
+    ("lapis", 2, -30, 30, 4),
+    ("diamond", 2, -60, 12, 4),
+];
+
+/// Block states the generator places.
+#[derive(Debug, Clone)]
 struct Palette {
     air: u16,
     bedrock: u16,
     stone: u16,
+    deepslate: u16,
     dirt: u16,
     grass: u16,
+    grass_snowy: u16,
     sand: u16,
+    sandstone: u16,
+    gravel: u16,
     water: u16,
+    ice: u16,
+    snow_layer: u16,
+    snow_block: u16,
+    cactus: u16,
     log: u16,
     leaves: u16,
+    spruce_log: u16,
+    spruce_leaves: u16,
+    /// Stone and deepslate versions of each ore, in the order of [`ORES`].
+    ores: Vec<(u16, u16)>,
 }
 
 pub struct Generator {
     kind: Kind,
     seed: u64,
     p: Palette,
+    biomes: BiomeIds,
+    /// What flat worlds are made of: one biome everywhere.
+    flat_biome: i32,
 }
 
 // --- noise ---------------------------------------------------------------
@@ -125,22 +193,41 @@ fn fbm2(seed: u64, x: f64, z: f64, octaves: u32) -> f64 {
 // --- the generator ---------------------------------------------------------
 
 const TREE_CELL: i32 = 8;
+/// The height from which ground is bare rock.
+const ROCK_LINE: i32 = 92;
+/// The height from which rock is capped with snow.
+const SNOW_LINE: i32 = 132;
 
 impl Generator {
-    pub fn new(kind: Kind, seed: u64, blocks: &WorldBlocks) -> Self {
+    pub fn new(kind: Kind, seed: u64, blocks: &WorldBlocks, flat_biome: i32) -> Self {
         let state = |spec: &str| blocks.parse_state(spec).unwrap_or_else(|e| panic!("generator block {spec}: {e}"));
+        let ores = ORES
+            .iter()
+            .map(|(name, ..)| (state(&format!("{name}_ore")), state(&format!("deepslate_{name}_ore"))))
+            .collect();
         let p = Palette {
             air: 0,
             bedrock: state("bedrock"),
             stone: state("stone"),
+            deepslate: state("deepslate[axis=y]"),
             dirt: state("dirt"),
             grass: state("grass_block"),
+            grass_snowy: state("grass_block[snowy=true]"),
             sand: state("sand"),
+            sandstone: state("sandstone"),
+            gravel: state("gravel"),
             water: state("water"),
+            ice: state("ice"),
+            snow_layer: state("snow"),
+            snow_block: state("snow_block"),
+            cactus: state("cactus"),
             log: state("oak_log[axis=y]"),
             leaves: state("oak_leaves[persistent=true]"),
+            spruce_log: state("spruce_log[axis=y]"),
+            spruce_leaves: state("spruce_leaves[persistent=true]"),
+            ores,
         };
-        Self { kind, seed, p }
+        Self { kind, seed, p, biomes: BiomeIds::load(), flat_biome }
     }
 
     pub fn kind(&self) -> Kind {
@@ -160,6 +247,51 @@ impl Generator {
         let mountain = (ridge - 0.12).max(0.0);
         let height = 68.0 + continent * 30.0 + hills * 12.0 + mountain * mountain * 120.0;
         (height.round() as i32).clamp(MIN_Y + 8, MIN_Y + HEIGHT - 40)
+    }
+
+    /// Temperature and humidity at a place, each about -0.5 to 0.5.
+    fn climate(&self, x: i32, z: i32) -> (f64, f64) {
+        let (fx, fz) = (f64::from(x), f64::from(z));
+        (
+            fbm2(self.seed ^ 0x7E3F, fx / 500.0, fz / 500.0, 2),
+            fbm2(self.seed ^ 0x4801, fx / 380.0, fz / 380.0, 2),
+        )
+    }
+
+    /// The biome of the 4x4 cell containing a column, judged at its middle.
+    pub fn biome_at(&self, x: i32, z: i32) -> Biome {
+        let (mx, mz) = ((x & !3) + 2, (z & !3) + 2);
+        let ground = self.surface(mx, mz);
+        if ground < SEA_LEVEL - 14 {
+            return Biome::DeepOcean;
+        }
+        if ground < SEA_LEVEL {
+            return Biome::Ocean;
+        }
+        if ground <= SEA_LEVEL + 1 {
+            return Biome::Beach;
+        }
+        if ground >= ROCK_LINE {
+            return Biome::Hills;
+        }
+        let (temperature, humidity) = self.climate(mx, mz);
+        if temperature > 0.16 && humidity < 0.06 {
+            Biome::Desert
+        } else if temperature < -0.26 {
+            Biome::Snowy
+        } else if humidity > 0.14 {
+            Biome::Forest
+        } else {
+            Biome::Plains
+        }
+    }
+
+    /// The biome of each 4x4 cell of a chunk, as registry IDs, row by row.
+    pub fn biomes(&self, cx: i32, cz: i32) -> [i32; 16] {
+        match self.kind {
+            Kind::Flat => [self.flat_biome; 16],
+            Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 3) * 4, cz * 16 + (i as i32 >> 2) * 4))),
+        }
     }
 
     /// The first layer above the highest block in a column, counted from the
@@ -182,14 +314,17 @@ impl Generator {
                     for step in 0..=(ring * 2).max(1) {
                         let t = step * 8 - r;
                         for (x, z) in [(t, -r), (t, r), (-r, t), (r, t)] {
-                            if self.surface(x, z) > SEA_LEVEL + 1 {
+                            let ground = self.surface(x, z);
+                            if ground > SEA_LEVEL + 1 && ground < ROCK_LINE - 10 {
                                 best = (x, z);
                                 break 'search;
                             }
                         }
                     }
                 }
-                (f64::from(best.0) + 0.5, f64::from(self.surface(best.0, best.1) + 1), f64::from(best.1) + 0.5)
+                let top = self.surface(best.0, best.1) + 1;
+                // A snow layer would cover the spot in cold places.
+                (f64::from(best.0) + 0.5, f64::from(top), f64::from(best.1) + 0.5)
             }
         }
     }
@@ -218,54 +353,86 @@ impl Generator {
     }
 
     fn terrain(&self, cx: i32, cz: i32) -> Vec<Section> {
-        let p = self.p;
+        let p = &self.p;
         let (bx, bz) = (cx * 16, cz * 16);
         let mut surface = [0i32; 256];
-        for (i, s) in surface.iter_mut().enumerate() {
-            *s = self.surface(bx + (i & 15) as i32, bz + (i >> 4) as i32);
+        let mut biome = [Biome::Plains; 256];
+        for i in 0..256 {
+            let (x, z) = (bx + (i & 15) as i32, bz + (i >> 4) as i32);
+            surface[i] = self.surface(x, z);
+            biome[i] = self.biome_at(x, z);
         }
         let tallest = surface.iter().copied().max().unwrap_or(0).max(SEA_LEVEL);
-        // Sections that can hold anything, plus room for tree tops.
+        // Sections that can hold anything, plus room for tree tops and snow.
         let used = (((tallest + 8 - MIN_Y) >> 4) as usize + 1).min(SECTIONS);
         let mut dense: Vec<[u16; SECTION_VOLUME]> = vec![[p.air; SECTION_VOLUME]; used];
-        let set = |dense: &mut Vec<[u16; SECTION_VOLUME]>, x: i32, y: i32, z: i32, state: u16| {
+        let at = |x: i32, y: i32, z: i32| -> (usize, usize) {
             let layer = y - MIN_Y;
-            dense[(layer >> 4) as usize][(((layer & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize] = state;
+            ((layer >> 4) as usize, (((layer & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize)
         };
 
         let caves = self.cave_field(bx, bz, tallest);
-        for (i, &top) in surface.iter().enumerate() {
+        for i in 0..256 {
             let (x, z) = ((i & 15) as i32, (i >> 4) as i32);
-            let beach = top <= SEA_LEVEL + 1;
+            let top = surface[i];
+            let cold = biome[i] == Biome::Snowy;
+            let low = top <= SEA_LEVEL + 1;
             for y in MIN_Y..=top.max(SEA_LEVEL) {
                 let state = if y > top {
-                    p.water
+                    // Cold seas freeze on top.
+                    if y == SEA_LEVEL && self.frozen_water(bx + x, bz + z) { p.ice } else { p.water }
                 } else if y == MIN_Y {
                     p.bedrock
                 } else if y == top {
-                    if beach { p.sand } else { p.grass }
+                    match (low, biome[i]) {
+                        (true, _) if top < SEA_LEVEL - 3 => p.gravel,
+                        (true, _) => p.sand,
+                        (_, Biome::Desert) => p.sand,
+                        (_, Biome::Hills) if y >= SNOW_LINE => p.snow_block,
+                        (_, Biome::Hills) => p.stone,
+                        (_, Biome::Snowy) => p.grass_snowy,
+                        _ => p.grass,
+                    }
                 } else if y >= top - 3 {
-                    if beach { p.sand } else { p.dirt }
+                    match (low, biome[i]) {
+                        (true, _) | (_, Biome::Desert) => {
+                            if y >= top - 2 || low { p.sand } else { p.sandstone }
+                        }
+                        (_, Biome::Hills) => p.stone,
+                        _ => p.dirt,
+                    }
+                } else if biome[i] == Biome::Desert && y >= top - 7 {
+                    p.sandstone
                 } else {
-                    p.stone
+                    self.rock(bx + x, y, bz + z)
                 };
                 // Tunnels stay well below the surface so they never drain the sea.
                 let carve = y > MIN_Y + 4 && y < top - 6 && caves.carved(x, y, z);
-                set(&mut dense, x, y, z, if carve { p.air } else { state });
+                let (section, index) = at(x, y, z);
+                dense[section][index] = if carve { p.air } else { state };
+            }
+            // A thin blanket of snow on cold ground.
+            if cold && top > SEA_LEVEL + 1 {
+                let (section, index) = at(x, top + 1, z);
+                if section < used {
+                    dense[section][index] = p.snow_layer;
+                }
             }
         }
+
+        self.place_ores(cx, cz, &mut dense);
 
         self.plant_trees(cx, cz, &surface, &mut |x, y, z, state, only_air| {
             if !(0..16).contains(&x) || !(0..16).contains(&z) || y < MIN_Y {
                 return;
             }
-            let layer = y - MIN_Y;
-            if (layer >> 4) as usize >= used {
+            let (section, index) = at(x, y, z);
+            if section >= used {
                 return;
             }
-            let index = (((layer & 15) << 8) | (z << 4) | x) as usize;
-            let cell = &mut dense[(layer >> 4) as usize][index];
-            if !only_air || *cell == p.air || *cell == p.leaves {
+            let cell = &mut dense[section][index];
+            let soft = *cell == p.air || *cell == p.leaves || *cell == p.spruce_leaves || *cell == p.snow_layer;
+            if !only_air || soft {
                 *cell = state;
             }
         });
@@ -273,6 +440,49 @@ impl Generator {
         let mut sections: Vec<Section> = dense.iter().map(Section::from_states).collect();
         sections.resize(SECTIONS, Section::Uniform(p.air));
         sections
+    }
+
+    /// Whether the sea freezes at this column.
+    fn frozen_water(&self, x: i32, z: i32) -> bool {
+        self.climate(x, z).0 < -0.2
+    }
+
+    /// Stone above the deepslate line and deepslate below it, with a ragged edge.
+    fn rock(&self, x: i32, y: i32, z: i32) -> u16 {
+        let jitter = (mix(self.seed ^ 0xD5 ^ ((x as u64) << 20) ^ ((z as u64) << 40) ^ y as u64) & 7) as i32;
+        if y < jitter - 8 { self.p.deepslate } else { self.p.stone }
+    }
+
+    /// Scatters veins of ore through the stone and deepslate of a chunk.
+    fn place_ores(&self, cx: i32, cz: i32, dense: &mut [[u16; SECTION_VOLUME]]) {
+        let p = &self.p;
+        let mut state = mix(self.seed ^ 0x0AE5 ^ ((cx as u64) << 32) ^ (cz as u32 as u64));
+        let mut next = move |bound: u32| {
+            state = mix(state.wrapping_add(0x9E37_79B9_7F4A_7C15));
+            (state % u64::from(bound)) as i32
+        };
+        for (ore, (_, tries, low, high, size)) in ORES.iter().enumerate() {
+            for _ in 0..*tries {
+                let (mut x, mut z) = (next(16), next(16));
+                let mut y = low + next((high - low) as u32);
+                for _ in 0..*size {
+                    if (0..16).contains(&x) && (0..16).contains(&z) && y >= MIN_Y + 1 {
+                        let layer = y - MIN_Y;
+                        if let Some(section) = dense.get_mut((layer >> 4) as usize) {
+                            let cell = &mut section[(((layer & 15) << 8) | (z << 4) | x) as usize];
+                            if *cell == p.stone {
+                                *cell = p.ores[ore].0;
+                            } else if *cell == p.deepslate {
+                                *cell = p.ores[ore].1;
+                            }
+                        }
+                    }
+                    x += next(3) - 1;
+                    y += next(3) - 1;
+                    z += next(3) - 1;
+                }
+            }
+        }
     }
 
     /// Tunnel noise sampled every 4 blocks and interpolated in between, which
@@ -294,10 +504,10 @@ impl Generator {
         Caves { field, layers }
     }
 
-    /// Calls `put(x, y, z, state, only_air)` for every tree block that could
-    /// land in chunk `(cx, cz)`, in chunk-relative x and z.
+    /// Calls `put(x, y, z, state, only_air)` for every tree and cactus block
+    /// that could land in chunk `(cx, cz)`, in chunk-relative x and z.
     fn plant_trees(&self, cx: i32, cz: i32, surface: &[i32; 256], put: &mut impl FnMut(i32, i32, i32, u16, bool)) {
-        let p = self.p;
+        let p = &self.p;
         let (bx, bz) = (cx * 16, cz * 16);
         let (gx0, gx1) = ((bx - 2).div_euclid(TREE_CELL), (bx + 17).div_euclid(TREE_CELL));
         let (gz0, gz1) = ((bz - 2).div_euclid(TREE_CELL), (bz + 17).div_euclid(TREE_CELL));
@@ -305,23 +515,36 @@ impl Generator {
             for gz in gz0..=gz1 {
                 let h = mix(self.seed ^ 0x7733 ^ ((gx as u64) << 32) ^ (gz as u32 as u64));
                 let (rx, rz) = (gx * TREE_CELL + (h & 7) as i32, gz * TREE_CELL + ((h >> 3) & 7) as i32);
-                let forest = fbm2(self.seed ^ 0xF0F0, f64::from(rx) / 150.0, f64::from(rz) / 150.0, 2);
-                let chance = if forest > 0.0 { 0.7 } else { 0.06 };
-                if ((h >> 8) & 0xFFFF) as f64 / 65536.0 >= chance {
-                    continue;
-                }
                 let ground = if (bx..bx + 16).contains(&rx) && (bz..bz + 16).contains(&rz) {
                     surface[((rz - bz) as usize) << 4 | (rx - bx) as usize]
                 } else {
                     self.surface(rx, rz)
                 };
-                if ground <= SEA_LEVEL + 1 || ground > 118 {
+                if ground <= SEA_LEVEL + 1 || ground >= ROCK_LINE {
                     continue;
                 }
-                let tall = 4 + ((h >> 28) % 3) as i32;
+                let biome = self.biome_at(rx, rz);
+                let chance = match biome {
+                    Biome::Forest => 0.7,
+                    Biome::Plains => 0.05,
+                    Biome::Snowy => 0.12,
+                    Biome::Desert => 0.08,
+                    _ => 0.0,
+                };
+                if ((h >> 8) & 0xFFFF) as f64 / 65536.0 >= chance {
+                    continue;
+                }
                 let (lx, lz) = (rx - bx, rz - bz);
+                if biome == Biome::Desert {
+                    for dy in 1..=(1 + ((h >> 28) % 3) as i32) {
+                        put(lx, ground + dy, lz, p.cactus, true);
+                    }
+                    continue;
+                }
+                let (log, leaves) = if biome == Biome::Snowy { (p.spruce_log, p.spruce_leaves) } else { (p.log, p.leaves) };
+                let tall = 4 + ((h >> 28) % 3) as i32;
                 for dy in 1..=tall {
-                    put(lx, ground + dy, lz, p.log, true);
+                    put(lx, ground + dy, lz, log, true);
                 }
                 for dy in (tall - 2)..=(tall + 1) {
                     let radius: i32 = if dy < tall { 2 } else { 1 };
@@ -334,7 +557,7 @@ impl Generator {
                             if dx == 0 && dz == 0 && dy <= tall {
                                 continue; // the trunk
                             }
-                            put(lx + dx, ground + dy, lz + dz, p.leaves, true);
+                            put(lx + dx, ground + dy, lz + dz, leaves, true);
                         }
                     }
                 }
@@ -367,7 +590,7 @@ mod tests {
     use super::*;
 
     fn generator(kind: Kind, seed: u64) -> Generator {
-        Generator::new(kind, seed, &WorldBlocks::load())
+        Generator::new(kind, seed, &WorldBlocks::load(), 0)
     }
 
     #[test]
@@ -403,7 +626,7 @@ mod tests {
     #[test]
     fn chunks_have_bedrock_a_surface_and_hold_trees_and_caves() {
         let blocks = WorldBlocks::load();
-        let g = Generator::new(Kind::Terrain, 99, &blocks);
+        let g = Generator::new(Kind::Terrain, 99, &blocks, 0);
         let (mut logs, mut carved, mut underground, mut water) = (0, 0, 0, 0);
         for cx in -6..6 {
             for cz in -6..6 {
@@ -475,6 +698,84 @@ mod tests {
             let near = (-3..=3).any(|dx| (-3..=3).any(|dz| (-7..=1).any(|dy| logs.contains(&(leaf.0 + dx, leaf.1 + dy, leaf.2 + dz)))));
             assert!(near, "leaf at {leaf:?} has no tree");
         }
+    }
+
+    #[test]
+    fn climates_make_every_biome_in_sensible_shares() {
+        let g = generator(Kind::Terrain, 31337);
+        let mut count = std::collections::HashMap::new();
+        for x in (-3000..3000).step_by(24) {
+            for z in (-3000..3000).step_by(24) {
+                *count.entry(g.biome_at(x, z)).or_insert(0usize) += 1;
+            }
+        }
+        let total: usize = count.values().sum();
+        let share = |b: Biome| *count.get(&b).unwrap_or(&0) as f64 / total as f64;
+        println!("{:?}", [Biome::Ocean, Biome::DeepOcean, Biome::Beach, Biome::Plains, Biome::Forest, Biome::Desert, Biome::Snowy, Biome::Hills].map(|b| (b, (share(b) * 100.0).round())));
+        for b in [Biome::Plains, Biome::Forest, Biome::Desert, Biome::Snowy, Biome::Hills, Biome::Ocean] {
+            assert!(share(b) > 0.01, "{b:?} is too rare: {}", share(b));
+        }
+        assert!(share(Biome::Desert) < 0.4 && share(Biome::Snowy) < 0.4);
+    }
+
+    #[test]
+    fn ores_hide_in_the_rock_and_deepslate_lies_below() {
+        let g = generator(Kind::Terrain, 555);
+        let mut counts = std::collections::HashMap::new();
+        let mut dense = [0u16; SECTION_VOLUME];
+        for cx in -4..4 {
+            for cz in -4..4 {
+                for section in g.chunk(cx, cz).iter().take(12) {
+                    section.read_into(&mut dense);
+                    for state in &dense {
+                        *counts.entry(*state).or_insert(0usize) += 1;
+                    }
+                }
+            }
+        }
+        for (i, (stone, deepslate)) in g.p.ores.iter().enumerate() {
+            let found = counts.get(stone).unwrap_or(&0) + counts.get(deepslate).unwrap_or(&0);
+            assert!(found > 0, "no {} ore", ORES[i].0);
+        }
+        assert!(counts[&g.p.deepslate] > 1000, "deepslate below");
+        let ore_total: usize = g.p.ores.iter().map(|(a, b)| counts.get(a).unwrap_or(&0) + counts.get(b).unwrap_or(&0)).sum();
+        let rock = counts[&g.p.stone] + counts[&g.p.deepslate];
+        let share = ore_total as f64 / rock as f64;
+        println!("ore share {share:.4}");
+        assert!((0.002..0.05).contains(&share), "ore share {share}");
+    }
+
+    #[test]
+    fn each_biome_has_its_own_ground() {
+        let g = generator(Kind::Terrain, 31337);
+        let (mut desert, mut snowy) = (None, None);
+        'find: for x in (-3000..3000).step_by(8) {
+            for z in (-3000..3000).step_by(8) {
+                match g.biome_at(x, z) {
+                    Biome::Desert if desert.is_none() => desert = Some((x, z)),
+                    Biome::Snowy if snowy.is_none() => snowy = Some((x, z)),
+                    _ => {}
+                }
+                if desert.is_some() && snowy.is_some() {
+                    break 'find;
+                }
+            }
+        }
+        let top_blocks = |(x, z): (i32, i32)| {
+            let (cx, cz) = (x >> 4, z >> 4);
+            let sections = g.chunk(cx, cz);
+            let ground = g.surface(x, z);
+            let layer = ground - MIN_Y;
+            let index = |dy: i32| (((((layer + dy) & 15) << 8) | ((z & 15) << 4) | (x & 15))) as usize;
+            let get = |dy: i32| sections[((layer + dy) >> 4) as usize].get(index(dy));
+            (get(0), get(1))
+        };
+        let (surface, above) = top_blocks(desert.expect("a desert exists"));
+        assert_eq!(surface, g.p.sand, "desert ground is sand");
+        assert_ne!(above, g.p.snow_layer);
+        let (surface, above) = top_blocks(snowy.expect("a snowy place exists"));
+        assert_eq!(surface, g.p.grass_snowy, "snowy grass");
+        assert_eq!(above, g.p.snow_layer, "with a layer of snow on it");
     }
 
     #[test]
