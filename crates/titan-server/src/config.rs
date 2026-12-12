@@ -31,6 +31,9 @@ pub struct Config {
     /// Async worker threads. 0 picks automatically (CPU count, at most 4).
     /// Lower values use less memory and CPU on small hosts.
     pub worker_threads: usize,
+    /// Chunks sent around each player, in each direction (2-32). Lower values
+    /// reduce bandwidth and CPU.
+    pub view_distance: u8,
 }
 
 impl Default for Config {
@@ -41,6 +44,7 @@ impl Default for Config {
             motd: "A Titan Minecraft Server".to_owned(),
             max_players: 20,
             worker_threads: 0,
+            view_distance: 8,
         }
     }
 }
@@ -77,6 +81,9 @@ impl Config {
         if self.port == 0 {
             return Err(ConfigError::Invalid("port must not be 0".into()));
         }
+        if !(2..=32).contains(&self.view_distance) {
+            return Err(ConfigError::Invalid("view_distance must be between 2 and 32".into()));
+        }
         if self.max_players == 0 {
             return Err(ConfigError::Invalid("max_players must be at least 1".into()));
         }
@@ -93,6 +100,16 @@ mod tests {
         let config: Config = toml::from_str("port = 30000").unwrap();
         assert_eq!(config.port, 30000);
         assert_eq!(config.max_players, 20);
+    }
+
+    #[test]
+    fn view_distance_is_bounded() {
+        for bad in [0, 1, 33] {
+            let config: Config = toml::from_str(&format!("view_distance = {bad}")).unwrap();
+            assert!(config.validate().is_err(), "{bad}");
+        }
+        let ok: Config = toml::from_str("view_distance = 12").unwrap();
+        assert!(ok.validate().is_ok());
     }
 
     #[test]

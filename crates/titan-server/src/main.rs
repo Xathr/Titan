@@ -5,6 +5,7 @@ mod login;
 mod server;
 mod state;
 mod status;
+mod world;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
