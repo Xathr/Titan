@@ -1,0 +1,176 @@
+//! Breaking and placing blocks.
+//!
+//! Players are always in creative mode, so breaking is instant and placing
+//! needs no inventory bookkeeping beyond knowing which block is in hand.
+
+use titan_protocol::packets::play::{
+    BlockAction, BlockChangedAck, BlockUpdate, PlayerAction, UseItemOn, face_offset,
+};
+
+use crate::players::{PlayerSlot, frame};
+use crate::state::Shared;
+use crate::world::World;
+
+/// The block state of air.
+const AIR: u16 = 0;
+/// Height of a player's eyes above their feet.
+const EYE_HEIGHT: f64 = 1.62;
+/// Farthest a player may reach. Vanilla allows 5 in creative; the extra covers
+/// lag between the client's view and ours.
+const MAX_REACH: f64 = 8.0;
+
+/// The nine hotbar slots, as far as the server needs to know them.
+///
+/// The server never sends inventory contents; a creative-mode client tells it
+/// what is in a slot whenever the player picks an item.
+#[derive(Debug, Default)]
+pub struct Hotbar {
+    items: [Option<i32>; 9],
+    selected: usize,
+}
+
+impl Hotbar {
+    /// Hotbar slots are inventory slots 36 to 44.
+    const FIRST_SLOT: i16 = 36;
+
+    /// Records the contents of an inventory slot; other slots are ignored.
+    pub fn set_creative_slot(&mut self, slot: i16, item: Option<i32>) {
+        if let Some(index) = slot.checked_sub(Self::FIRST_SLOT).filter(|i| (0..9).contains(i)) {
+            self.items[index as usize] = item;
+        }
+    }
+
+    /// Selects a slot; false if the number is not a hotbar slot.
+    pub fn select(&mut self, slot: i16) -> bool {
+        match usize::try_from(slot).ok().filter(|s| *s < 9) {
+            Some(slot) => {
+                self.selected = slot;
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// The item ID in the selected slot.
+    pub fn held(&self) -> Option<i32> {
+        self.items[self.selected]
+    }
+}
+
+fn within_reach(feet: (f64, f64, f64), block: (i32, i32, i32)) -> bool {
+    let dx = f64::from(block.0) + 0.5 - feet.0;
+    let dy = f64::from(block.1) + 0.5 - (feet.1 + EYE_HEIGHT);
+    let dz = f64::from(block.2) + 0.5 - feet.2;
+    dx * dx + dy * dy + dz * dz <= MAX_REACH * MAX_REACH
+}
+
+/// Tells one player what a block really is, undoing whatever their client
+/// predicted.
+fn resync(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) {
+    if let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) {
+        shared
+            .players
+            .send_to(slot.entity_id(), frame(&BlockUpdate { pos, state: i32::from(state) }));
+    }
+}
+
+fn acknowledge(shared: &Shared, slot: &PlayerSlot<'_>, sequence: i32) {
+    shared.players.send_to(slot.entity_id(), frame(&BlockChangedAck { sequence }));
+}
+
+/// Handles the digging packet.
+pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerAction) {
+    match action.action {
+        BlockAction::StartDestroy => {
+            let pos = action.pos;
+            let allowed = World::in_bounds(pos.0, pos.1, pos.2)
+                && within_reach(slot.position(), pos)
+                && shared
+                    .world
+                    .block_at(pos.0, pos.1, pos.2)
+                    .is_some_and(|s| !shared.world.blocks().is_air(s));
+            // Creative mode breaks blocks instantly.
+            if !allowed || shared.edit_block(pos, AIR).is_err() {
+                resync(shared, slot, pos);
+            }
+        }
+        BlockAction::AbortDestroy | BlockAction::StopDestroy => resync(shared, slot, action.pos),
+        // Direction changes and item drops carry no sequence to acknowledge.
+        BlockAction::ChangeDestroyDirection | BlockAction::Other(_) => return,
+    }
+    acknowledge(shared, slot, action.sequence);
+}
+
+/// Handles right-clicking a block: place the block in hand next to it.
+pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &UseItemOn) {
+    let placed = (!click.off_hand).then(|| try_place(shared, slot, hotbar, click)).flatten();
+    if placed.is_none() {
+        // Nothing was placed: make sure the client's guess is corrected.
+        resync(shared, slot, click.pos);
+        if let Some((dx, dy, dz)) = face_offset(click.face) {
+            let (x, y, z) = click.pos;
+            resync(shared, slot, (x + dx, y + dy, z + dz));
+        }
+    }
+    acknowledge(shared, slot, click.sequence);
+}
+
+/// Returns the position of the new block if one was placed.
+fn try_place(
+    shared: &Shared,
+    slot: &PlayerSlot<'_>,
+    hotbar: &Hotbar,
+    click: &UseItemOn,
+) -> Option<(i32, i32, i32)> {
+    let state = shared.world.blocks().state_for_item(hotbar.held()?)?;
+    let (cx, cy, cz) = click.pos;
+    let (dx, dy, dz) = face_offset(click.face)?;
+    let target = (cx + dx, cy + dy, cz + dz);
+
+    let blocks = shared.world.blocks();
+    let clicked = shared.world.block_at(cx, cy, cz)?;
+    let existing = shared.world.block_at(target.0, target.1, target.2)?;
+    let ok = !blocks.is_air(clicked)
+        && blocks.is_air(existing)
+        && within_reach(slot.position(), click.pos)
+        && within_reach(slot.position(), target);
+    (ok && shared.edit_block(target, state).is_ok()).then_some(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hotbar_tracks_creative_picks_and_selection() {
+        let mut bar = Hotbar::default();
+        assert_eq!(bar.held(), None);
+        bar.set_creative_slot(36, Some(1));
+        bar.set_creative_slot(38, Some(54));
+        bar.set_creative_slot(12, Some(99)); // not a hotbar slot
+        bar.set_creative_slot(-1, Some(99));
+        assert_eq!(bar.held(), Some(1));
+        assert!(bar.select(2));
+        assert_eq!(bar.held(), Some(54));
+        assert!(bar.select(8));
+        assert_eq!(bar.held(), None);
+        assert!(!bar.select(9) && !bar.select(-1), "only slots 0 to 8 exist");
+        assert_eq!(bar.held(), None, "a failed selection changes nothing");
+        bar.set_creative_slot(44, Some(7));
+        assert_eq!(bar.held(), Some(7));
+        bar.set_creative_slot(44, None);
+        assert_eq!(bar.held(), None);
+    }
+
+    #[test]
+    fn reach_is_measured_from_the_eyes() {
+        let feet = (0.5, -60.0, 0.5);
+        assert!(within_reach(feet, (0, -61, 0)));
+        assert!(within_reach(feet, (5, -60, 0)));
+        assert!(!within_reach(feet, (20, -60, 0)));
+        assert!(!within_reach(feet, (0, 40, 0)));
+        // Eight blocks straight up from the eyes is just reachable.
+        assert!(within_reach((0.5, 0.0, 0.5), (0, 8, 0)));
+        assert!(!within_reach((0.5, 0.0, 0.5), (0, 12, 0)));
+    }
+}

@@ -106,10 +106,12 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     }
 
     let tags = collect_tags(&data.join("tags"), &lookup)?;
+    let world_blocks = collect_world_blocks(input)?;
 
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     write(output.join("registry_data.txt"), &render_registries(&synced))?;
     write(output.join("tags.txt"), &render_tags(&tags))?;
+    write(output.join("world_blocks.txt"), &world_blocks)?;
     eprintln!(
         "wrote {} synchronized registries and tags for {} registries",
         synced.len(),
@@ -142,6 +144,56 @@ fn render_tags(tags: &BTreeMap<String, BTreeMap<String, Vec<i32>>>) -> String {
         }
     }
     out
+}
+
+/// Block facts the server needs to let players build: how many block states
+/// exist, which of them are air, and which block each placeable item creates.
+///
+/// An item places the default state of the block with the same name. That is
+/// right for most blocks; items with a different name from their block (such as
+/// `redstone` for `redstone_wire`) are not placeable yet.
+fn collect_world_blocks(input: &Path) -> Result<String> {
+    let blocks = read_json(&input.join("reports/blocks.json"))?;
+    let blocks = blocks.as_object().ok_or("blocks.json is not an object")?;
+    let items = read_json(&input.join("reports/registries.json"))?;
+    let items = items["minecraft:item"]["entries"].as_object().ok_or("no item registry")?;
+
+    let mut state_count = 0u64;
+    let mut default_state: HashMap<&str, u64> = HashMap::new();
+    let mut air = Vec::new();
+    for (name, block) in blocks {
+        for state in block["states"].as_array().ok_or("block without states")? {
+            state_count += 1;
+            let id = state["id"].as_u64().ok_or("state without id")?;
+            if state["default"].as_bool().unwrap_or(false) {
+                default_state.insert(name, id);
+            }
+            if name.ends_with("air") {
+                air.push(id);
+            }
+        }
+    }
+    air.sort_unstable();
+
+    let mut placeable: Vec<(u64, u64)> = Vec::new();
+    for (name, item) in items {
+        let Some(&state) = default_state.get(name.as_str()) else { continue };
+        if air.contains(&state) {
+            continue;
+        }
+        placeable.push((item["protocol_id"].as_u64().ok_or("item without id")?, state));
+    }
+    placeable.sort_unstable();
+
+    let mut out = String::new();
+    let _ = writeln!(out, "states {state_count}");
+    for id in air {
+        let _ = writeln!(out, "air {id}");
+    }
+    for (item, state) in placeable {
+        let _ = writeln!(out, "item {item} {state}");
+    }
+    Ok(out)
 }
 
 /// Walks the tags directory and resolves every tag to numeric entry IDs.

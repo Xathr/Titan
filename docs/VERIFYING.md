@@ -72,3 +72,21 @@ java -cp ".:$CP" Fixtures
 
 It prints the bytes the vanilla client would send for a chat message and a
 command. The unit tests in `titan-protocol` contain such bytes as fixtures.
+
+## Building
+
+`tools/verify/capture_building.py` places and breaks blocks in a running Titan
+through the real protocol and saves the edited chunk, one block update and one
+acknowledgement. `tools/verify/VerifyEdits.java` decodes them with the vanilla
+section reader and checks that every edit is where it should be, that the
+heightmaps match the blocks, and that sky light is bright exactly where nothing
+is above.
+
+```bash
+python3 tools/verify/capture_building.py 25565 captured-edits
+javac -cp "$CP" -d . tools/verify/VerifyEdits.java
+java -cp ".:$CP" VerifyEdits captured-edits
+```
+
+Add `stress` after the output directory to place 320 different blocks in one
+section, which is more than a palette can hold and exercises the raw encoding.

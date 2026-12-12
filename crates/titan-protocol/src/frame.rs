@@ -30,6 +30,16 @@ impl RawPacket {
     }
 }
 
+impl RawPacket {
+    /// Decodes the start of the body as `P` and ignores anything after it.
+    ///
+    /// For packets whose trailing data the server deliberately does not
+    /// interpret, such as the data components of an item stack.
+    pub fn decode_prefix<P: Decode>(&self) -> Result<P> {
+        P::decode(&mut Reader::new(&self.body))
+    }
+}
+
 /// Reads one frame from `r`.
 pub async fn read_packet<R: AsyncRead + Unpin>(r: &mut R) -> Result<RawPacket> {
     let len = varint::read_async(r, MAX_LENGTH_PREFIX_BYTES).await?;
