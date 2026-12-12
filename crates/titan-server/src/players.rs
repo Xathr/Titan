@@ -343,7 +343,7 @@ impl Players {
         );
         drop(members);
         self.wake.notify_one();
-        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id })
+        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None) })
     }
 }
 
@@ -353,9 +353,20 @@ pub struct PlayerSlot<'a> {
     uuid: Uuid,
     name: String,
     entity_id: i32,
+    joined: std::time::Instant,
+    address: Mutex<Option<std::net::SocketAddr>>,
 }
 
 impl PlayerSlot<'_> {
+    /// Remembers where the player connected from, for the console.
+    pub fn set_address(&self, address: std::net::SocketAddr) {
+        *self.address.lock().unwrap_or_else(|e| e.into_inner()) = Some(address);
+    }
+
+    pub fn address(&self) -> Option<std::net::SocketAddr> {
+        *self.address.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub fn name(&self) -> &str {
         &self.name
     }
@@ -481,7 +492,9 @@ impl Drop for PlayerSlot<'_> {
         let mut members = self.players.members();
         let announced = members.remove(&self.uuid).is_some_and(|m| m.announced);
         if announced {
-            info!("- {} left the game", self.name);
+            let secs = self.joined.elapsed().as_secs();
+            let played = if secs >= 3600 { format!("{}h {:02}m", secs / 3600, secs / 60 % 60) } else { format!("{}m {:02}s", secs / 60, secs % 60) };
+            info!("- {} left the game after {played} ({}/{} online)", self.name, members.values().filter(|m| m.announced).count(), self.players.max());
             self.players.broadcast(frame(&RemoveEntities { entity_ids: vec![self.entity_id] }));
             self.players.broadcast(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
             self.players.broadcast(frame(&SystemChat::colored(

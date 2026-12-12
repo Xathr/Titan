@@ -47,7 +47,7 @@ pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
     let mut write = FrameWriter::new(write);
     let mut read = FrameReader::new(read);
 
-    match serve(&mut read, &mut write, &shared).await {
+    match serve(&mut read, &mut write, &shared, peer).await {
         Ok(()) => trace!(%peer, "connection closed"),
         Err(ConnectionError::Protocol(err)) if err.is_disconnect() => {
             trace!(%peer, "client disconnected");
@@ -63,7 +63,7 @@ async fn recv<R: AsyncRead + Unpin>(r: &mut FrameReader<R>) -> Result<RawPacket,
     }
 }
 
-async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Shared) -> Result<(), ConnectionError>
+async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Shared, peer: SocketAddr) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -77,7 +77,7 @@ where
 
     match handshake.intent {
         Intent::Status => serve_status(r, w, shared).await,
-        Intent::Login | Intent::Transfer => serve_login(r, w, &handshake, shared).await,
+        Intent::Login | Intent::Transfer => serve_login(r, w, &handshake, shared, peer).await,
     }
 }
 
@@ -111,6 +111,7 @@ async fn serve_login<R, W>(
     w: &mut FrameWriter<W>,
     handshake: &Handshake,
     shared: &Shared,
+    peer: SocketAddr,
 ) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -145,6 +146,7 @@ where
             return finish(r, w).await;
         }
     };
+    slot.set_address(peer);
     debug!(name = %start.name, %uuid, "player logging in");
     let threshold = shared.config.compression_threshold;
     if threshold >= 0 {

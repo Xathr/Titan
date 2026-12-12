@@ -62,6 +62,8 @@ pub struct WorldBlocks {
     items: Vec<(i32, u16)>,
     /// Blocks whose placed state depends on how they are placed, by first state.
     defs: Vec<BlockDef>,
+    /// `(block name, default state)`, sorted by name.
+    names: Vec<(String, u16)>,
 }
 
 impl WorldBlocks {
@@ -73,6 +75,7 @@ impl WorldBlocks {
         let (mut state_count, mut air, mut items) = (0, Vec::new(), Vec::new());
         let (mut dampening, mut emission) = (Vec::new(), Vec::new());
         let mut defs = Vec::new();
+        let mut names = Vec::new();
         for (i, line) in text.lines().enumerate() {
             let mut parts = line.split(' ');
             let bad = || format!("world_blocks.txt:{}: bad line {line:?}", i + 1);
@@ -98,6 +101,10 @@ impl WorldBlocks {
                     let state = u16::try_from(num(parts.next())?).map_err(|_| bad())?;
                     items.push((item, state));
                 }
+                Some("name") => {
+                    let name = parts.next().ok_or_else(bad)?.to_owned();
+                    names.push((name, u16::try_from(num(parts.next())?).map_err(|_| bad())?));
+                }
                 Some("block") => defs.push(BlockDef::parse(parts).ok_or_else(bad)?),
                 Some("") | None => {}
                 Some(_) => return Err(bad()),
@@ -111,7 +118,8 @@ impl WorldBlocks {
         }
         items.sort_unstable();
         defs.sort_by_key(|d: &BlockDef| d.default_state());
-        Ok(Self { state_count, air, dampening, emission, items, defs })
+        names.sort_unstable();
+        Ok(Self { state_count, air, dampening, emission, items, defs, names })
     }
 
     #[cfg(test)]
@@ -122,6 +130,33 @@ impl WorldBlocks {
     /// The definition of the block a state belongs to, if it has one.
     pub fn def_of(&self, state: u16) -> Option<&BlockDef> {
         self.defs.iter().find(|d| d.contains(state))
+    }
+
+    /// The state for a block given as `name` or `name[property=value,...]`,
+    /// with or without the `minecraft:` prefix.
+    pub fn parse_state(&self, spec: &str) -> Result<u16, String> {
+        let (name, props) = match spec.split_once('[') {
+            Some((name, rest)) => (name, Some(rest.strip_suffix(']').ok_or("missing ] after the properties")?)),
+            None => (spec, None),
+        };
+        let name = name.strip_prefix("minecraft:").unwrap_or(name);
+        let index = self
+            .names
+            .binary_search_by(|(n, _)| n.as_str().cmp(name))
+            .map_err(|_| format!("Unknown block: {name}"))?;
+        let state = self.names[index].1;
+        let Some(props) = props.filter(|p| !p.is_empty()) else { return Ok(state) };
+        let def = self.def_of(state).ok_or_else(|| format!("{name} has no properties to set"))?;
+        let mut changes = Vec::new();
+        for pair in props.split(',') {
+            let (key, value) = pair.split_once('=').ok_or_else(|| format!("Expected property=value, got {pair:?}"))?;
+            let allowed = def.values(key).ok_or_else(|| format!("{name} has no property {key}"))?;
+            if !allowed.iter().any(|v| v == value) {
+                return Err(format!("{key} can be {}", allowed.join(", ")));
+            }
+            changes.push((key, value));
+        }
+        Ok(def.with(state, &changes))
     }
 
     pub fn def_named(&self, name: &str) -> Option<&BlockDef> {
