@@ -21,7 +21,8 @@ Each milestone is one tagged release.
 | v0.14.0 | Fences, glass panes, iron bars and walls join their neighbours | done |
 | v0.15.0 | Stairs that curve into corners; buttons that pop back out | done |
 | v0.16.0 | Packet compression (off by default; `compression_threshold`) | done |
-| v0.17.0 | Online-mode login and encryption | next |
+| v0.17.0 | Quick building (`/setblock`, `/fill`), a nicer `/help`, more console detail | done |
+| v0.18.0 | Online-mode login and encryption | next |
 | later | Online-mode auth and encryption, compression, world generation, entities, plugins | planned |
 
 ## How registry data works

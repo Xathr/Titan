@@ -189,6 +189,15 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
     let _ = writeln!(out, "states {state_count}");
     out.push_str(&light_data(input, state_count)?);
     out.push_str(&block_definitions(blocks)?);
+    let mut names: Vec<(&str, u64)> = default_state
+        .iter()
+        .filter(|(_, state)| !air.contains(state))
+        .map(|(name, state)| (name.strip_prefix("minecraft:").unwrap_or(name), *state))
+        .collect();
+    names.sort_unstable();
+    for (name, state) in names {
+        let _ = writeln!(out, "name {name} {state}");
+    }
     for id in air {
         let _ = writeln!(out, "air {id}");
     }

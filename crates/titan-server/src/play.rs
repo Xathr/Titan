@@ -13,7 +13,7 @@ use titan_protocol::{FrameReader, ProtocolError, encode_typed, write_typed};
 use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::broadcast::error::{RecvError, TryRecvError};
 use tokio::time::{MissedTickBehavior, interval_at};
-use tracing::{debug, info, trace};
+use tracing::{info, trace};
 
 use crate::commands;
 use crate::connection::ConnectionError;
@@ -249,7 +249,8 @@ where
     }
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     send_batch(w, &shared.world, &square(center, radius)).await?;
-    info!("+ {name} joined the game");
+    let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
+    info!("+ {name} joined the game{from} ({}/{} online)", shared.players.online(), shared.players.max());
 
     // Keep-alive bookkeeping. `next_packet` is cancel-safe, so it can share a
     // `select!` with the timer.
@@ -403,15 +404,24 @@ where
                             }
                             ChatVerdict::Kick => return kick(w, name, "Kicked for spamming").await,
                         }
-                        debug!(%name, command = %command.command, "command");
-                        let mut out = Vec::new();
-                        let ctx = commands::Context {
-                            players: &shared.players,
-                            world: &shared.world,
-                            position: slot.position(),
+                        info!("{name} ran /{}", clean_chat(&command.command));
+                        let lines = {
+                            let edit = |cells: &[((i32, i32, i32), u16)]| shared.edit_many(cells);
+                            let ctx = commands::Context {
+                                players: &shared.players,
+                                world: &shared.world,
+                                position: slot.position(),
+                                edit: Some(&edit),
+                            };
+                            commands::run(clean_chat(&command.command).as_str(), &ctx)
                         };
-                        for line in commands::run(clean_chat(&command.command).as_str(), &ctx) {
-                            encode_typed(&mut out, &SystemChat::new(line))?;
+                        let mut out = Vec::new();
+                        for line in lines {
+                            match (line.strip_prefix("# "), line.strip_prefix("! ")) {
+                                (Some(heading), _) => encode_typed(&mut out, &SystemChat::colored(heading, "gold"))?,
+                                (_, Some(error)) => encode_typed(&mut out, &SystemChat::colored(error, "red"))?,
+                                _ => encode_typed(&mut out, &SystemChat::new(line))?,
+                            }
                         }
                         w.write_all(&out).await.map_err(ProtocolError::from)?;
                     }

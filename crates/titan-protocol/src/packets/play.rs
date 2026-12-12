@@ -791,6 +791,33 @@ impl Encode for BlockUpdate {
     }
 }
 
+/// Clientbound, Play state, ID 0x56 (Section Blocks Update): many changed
+/// blocks inside one 16x16x16 section, in a single packet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SectionBlocksUpdate {
+    /// Section coordinates (block coordinates divided by 16, rounding down).
+    pub section: (i32, i32, i32),
+    /// `(x, y, z, state)` with x, y and z relative to the section (0 to 15).
+    pub blocks: Vec<(u8, u8, u8, i32)>,
+}
+
+impl Packet for SectionBlocksUpdate {
+    const ID: i32 = 0x56;
+}
+
+impl Encode for SectionBlocksUpdate {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let (x, y, z) = self.section;
+        let packed = ((i64::from(x) & 0x3F_FFFF) << 42) | ((i64::from(z) & 0x3F_FFFF) << 20) | (i64::from(y) & 0xF_FFFF);
+        out.write_i64(packed);
+        out.write_varint(self.blocks.len() as i32);
+        for &(bx, by, bz, state) in &self.blocks {
+            let local = (i64::from(bx & 15) << 8) | (i64::from(bz & 15) << 4) | i64::from(by & 15);
+            out.write_varlong((i64::from(state) << 12) | local);
+        }
+    }
+}
+
 /// Clientbound, Play state, ID 0x04 (Acknowledge Block Change).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BlockChangedAck {
@@ -1397,6 +1424,34 @@ mod tests {
         let input = crate::RawPacket { id: PlayerInput::ID, body: sprint }.decode::<PlayerInput>().unwrap();
         assert!(!input.sneaking());
         assert_eq!(input.flags, PlayerInput::FORWARD | PlayerInput::SPRINT);
+    }
+
+    #[test]
+    fn section_blocks_update_packs_like_vanilla() {
+        let p = SectionBlocksUpdate { section: (-1, -4, 2), blocks: vec![(3, 5, 7, 1), (15, 0, 0, 35_722)] };
+        let mut out = Vec::new();
+        p.encode(&mut out);
+        let mut r = Reader::new(&out);
+        let packed = r.read_i64().unwrap();
+        assert_eq!(packed >> 42, -1, "x is the top 22 bits, sign-extended");
+        assert_eq!((packed >> 20) & 0x3F_FFFF, 2);
+        assert_eq!(((packed << 44) >> 44), -4, "y is the low 20 bits, sign-extended");
+        assert_eq!(r.read_varint().unwrap(), 2);
+        let mut varlong = || {
+            let (mut v, mut shift) = (0i64, 0);
+            loop {
+                let b = r.read_u8().unwrap();
+                v |= i64::from(b & 0x7F) << shift;
+                shift += 7;
+                if b & 0x80 == 0 {
+                    return v;
+                }
+            }
+        };
+        let first = varlong();
+        assert_eq!((first >> 12, (first >> 8) & 15, (first >> 4) & 15, first & 15), (1, 3, 7, 5));
+        let second = varlong();
+        assert_eq!((second >> 12, (second >> 8) & 15), (35_722, 15));
     }
 
     #[test]

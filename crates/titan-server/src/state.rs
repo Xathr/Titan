@@ -33,6 +33,9 @@ impl Default for PlayTiming {
     }
 }
 
+/// One changed block inside a section: relative x, y, z and the state.
+type SectionEntry = (u8, u8, u8, i32);
+
 /// A block change waiting for a tick: `(due tick, block)`.
 type Due = (i64, (i32, i32, i32));
 
@@ -84,6 +87,26 @@ impl Shared {
     }
 
     /// Ticks the world has run, which only advances while players are online.
+    /// Changes many blocks at once, sending one packet per 16x16x16 section
+    /// instead of one per block. Returns how many actually changed.
+    pub fn edit_many(&self, edits: &[((i32, i32, i32), u16)]) -> usize {
+        let mut sections: std::collections::HashMap<(i32, i32, i32), Vec<SectionEntry>> = Default::default();
+        let mut changed = 0;
+        for &((x, y, z), state) in edits {
+            if matches!(self.world.set_block((x, y, z), state, |_| {}), Ok(true)) {
+                changed += 1;
+                sections
+                    .entry((x >> 4, y >> 4, z >> 4))
+                    .or_default()
+                    .push(((x & 15) as u8, (y & 15) as u8, (z & 15) as u8, i32::from(state)));
+            }
+        }
+        for (section, blocks) in sections {
+            self.players.broadcast(frame(&titan_protocol::packets::play::SectionBlocksUpdate { section, blocks }));
+        }
+        changed
+    }
+
     /// Asks for the block at `pos` to be looked at again after `delay` ticks.
     pub fn schedule(&self, delay: i64, pos: (i32, i32, i32)) {
         let due = self.world_ticks() + delay;

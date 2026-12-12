@@ -711,6 +711,33 @@ mod tests {
         write_packet(s, PLAYER_ACTION, &body).await.unwrap();
     }
 
+    /// Measures how long the server takes to answer a block placement.
+    /// Run with `cargo test --release -- --ignored --nocapture build_speed`.
+    #[tokio::test]
+    #[ignore = "measurement"]
+    async fn build_speed() {
+        use titan_protocol::packets::play::{BlockChangedAck, BlockUpdate};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Builder").await;
+        pick_item(&mut s, 36, 1).await;
+        select_slot(&mut s, 0).await;
+        let n = 2000;
+        let mut worst = Duration::ZERO;
+        let started = std::time::Instant::now();
+        for i in 0..n {
+            let t = std::time::Instant::now();
+            // Stone on grass, then dig it out again, in a row of cells away from the player.
+            let x = 3 + (i % 4);
+            right_click(&mut s, (x, -61, 0), 1, i).await;
+            next_of(&mut s, &[BlockChangedAck::ID]).await;
+            dig(&mut s, 0, (x, -60, 0), i).await;
+            next_of(&mut s, &[BlockChangedAck::ID]).await;
+            worst = worst.max(t.elapsed());
+        }
+        let _ = BlockUpdate::ID;
+        println!("{} place+break pairs in {:?} ({:?} each), worst {:?}", n, started.elapsed(), started.elapsed() / n as u32, worst);
+    }
+
     #[tokio::test]
     async fn players_place_and_break_blocks_that_everyone_sees() {
         use titan_protocol::packets::play::{BlockChangedAck, BlockUpdate};
@@ -1034,6 +1061,27 @@ mod tests {
         assert_eq!(burst[at + 1].id, SetEntityData::ID);
         let (_, entries) = entity_data(&burst[at + 1].body);
         assert_eq!(entries, [(0, 0b10), (6, 5), (15, 1), (16, 0x7F)], "already crouching when Bob arrives");
+    }
+
+    #[tokio::test]
+    async fn fill_reaches_everyone_as_one_packet_per_section() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::SectionBlocksUpdate;
+        use titan_protocol::packets::play::serverbound::CHAT_COMMAND;
+
+        let (addr, _shutdown) = start().await;
+        let mut alice = login_and_join(addr, "Alice").await;
+        let mut bob = login_and_join(addr, "Bob").await;
+        let mut body = Vec::new();
+        body.write_string("fill 5 -60 5 7 -58 7 stone");
+        write_packet(&mut alice, CHAT_COMMAND, &body).await.unwrap();
+        let (_, update) = next_of(&mut bob, &[SectionBlocksUpdate::ID]).await;
+        let mut r = titan_protocol::Reader::new(&update);
+        let packed = r.read_i64().unwrap();
+        assert_eq!((packed >> 42, (packed >> 20) & 0x3F_FFFF, (packed << 44) >> 44), (0, 0, -4));
+        assert_eq!(r.read_varint().unwrap(), 27, "a 3x3x3 box in one section");
+        let reply = wait_for_chat(&mut alice, "Changed").await;
+        assert!(reply.contains("27"), "{reply}");
     }
 
     #[tokio::test]
