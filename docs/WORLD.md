@@ -7,7 +7,22 @@ chunks players have **edited** are written to disk; everything else is
 generated again when needed, so a world stays tiny however far you explore.
 Player data (position, inventory) is not saved yet.
 
-## Terrain
+## Vanilla terrain
+
+New worlds use Minecraft's own world generator, rewritten in Rust and checked
+against the game block by block (see [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md)):
+the same continents, oceans, mountains, rivers, biomes, surface layers, ore
+veins, underground water and lava, and bedrock and deepslate that the real
+game makes from the same seed. Two things are still missing: caves and
+canyons are not carved yet (the large cave systems that come from the terrain
+shape itself are there), and trees, flowers, grass and other plants are not
+placed yet.
+
+It costs more than the simple generators: roughly a tenth of a second per
+chunk and core, so a player's first view takes a few seconds, spread over all
+your cores. The server uses about 20 MB.
+
+## Titan's simpler terrain
 
 New worlds are `terrain` by default: rolling hills, a few mountains, seas with
 beaches, tunnels underground (kept below the sea floor so they never drain it)

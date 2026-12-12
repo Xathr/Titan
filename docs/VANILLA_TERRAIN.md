@@ -33,7 +33,8 @@ Minecraft 26.3 reworked world generation (new noise classes, 32-bit floats,
 | 1c | Turning density into blocks: stone, air, sea level water, and the game's underground water and lava pockets (aquifers) | **done, matches the game exactly** (every block of 12 chunks over 2 seeds) |
 | 2a | The biome of a single block, smoothed between 4-block cells (what surface rules ask) | **done, matches the game exactly** |
 | 2b | Surface layers per biome (the game's material rules: grass, sand, gravel, snow, terracotta, bedrock, deepslate), ore veins, badlands pillars and frozen-sea icebergs | **done, matches the game exactly** (every block of 84 chunks over 5 seeds) |
-| 3 | Caves and canyons | planned |
+| 2c | Using it in the server (`world_type = "vanilla"`, now the default for new worlds), with the game's biome data in the chunks | **done** (every chunk packet around a new player was read back with the game's own reader) |
+| 3 | Caves and canyons (carvers) | next |
 | 4 | Features: trees, flowers, grass, ores, lakes, in the order the game places them | planned |
 | 5 | Structures (villages, strongholds and so on) | not planned |
 

@@ -107,6 +107,16 @@ fn in_square(center: (i32, i32), radius: i32, chunk: (i32, i32)) -> bool {
     (chunk.0 - center.0).abs() <= radius && (chunk.1 - center.1).abs() <= radius
 }
 
+/// Generates the chunks of a group side by side, without holding up the
+/// connections that share this thread.
+fn prepare(world: &World, group: &[(i32, i32)]) {
+    use tokio::runtime::{Handle, RuntimeFlavor};
+    match Handle::try_current().map(|h| h.runtime_flavor()) {
+        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(|| world.generate_missing(group)),
+        _ => world.generate_missing(group),
+    }
+}
+
 /// Sends `chunks` as one chunk batch.
 ///
 /// The chunk bytes are shared, so they go to the socket straight from where
@@ -130,6 +140,7 @@ async fn send_batch<W: AsyncWrite + Unpin>(
         return Ok(());
     }
     for (i, group) in groups.enumerate() {
+        prepare(world, group);
         let bodies: Vec<_> = group.iter().map(|&(x, z)| world.chunk_body(x, z)).collect();
         let headers: Vec<_> = group
             .iter()

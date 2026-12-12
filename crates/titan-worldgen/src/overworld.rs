@@ -15,7 +15,7 @@ pub const HEIGHT: i32 = 384;
 /// Which biome is where, for the surface rules.
 pub struct BiomeSource {
     climate: Climate,
-    table: std::rc::Rc<BiomeTable>,
+    table: std::sync::Arc<BiomeTable>,
     zoom_seed: i64,
 }
 
@@ -39,12 +39,12 @@ pub struct Overworld {
 
 impl Overworld {
     pub fn new(data: &Data, seed: i64) -> Self {
-        Self::with_table(data, seed, std::rc::Rc::new(BiomeTable::load()))
+        Self::with_table(data, seed, std::sync::Arc::new(BiomeTable::load()))
     }
 
     /// Like [`new`](Self::new), sharing the biome table (and so the game's
     /// habit of remembering its last lookup) with other worlds.
-    pub fn with_table(data: &Data, seed: i64, table: std::rc::Rc<BiomeTable>) -> Self {
+    pub fn with_table(data: &Data, seed: i64, table: std::sync::Arc<BiomeTable>) -> Self {
         let settings = data.settings("minecraft:overworld").expect("overworld settings");
         let mut world = World::new(data, seed);
         let router = &settings["noise_router"];
@@ -86,6 +86,42 @@ impl Overworld {
         blocks
     }
 
+    /// The biome of every 4 by 4 by 4 cell of a chunk, as numbers for
+    /// [`biome_name`](Self::biome_name): 24 sections from the bottom up, each
+    /// with its 64 cells ordered layer by layer, then row by row. The cells
+    /// are looked up in the order the game does it.
+    pub fn chunk_biomes(&self, chunk_x: i32, chunk_z: i32) -> Vec<[u16; 64]> {
+        let mut sections = vec![[0u16; 64]; 24];
+        for (section, cells) in sections.iter_mut().enumerate() {
+            let quart_y = (MIN_Y >> 2) + section as i32 * 4;
+            for x in 0..4 {
+                for y in 0..4 {
+                    for z in 0..4 {
+                        let target = self.biomes.climate.sample(chunk_x * 4 + x, quart_y + y, chunk_z * 4 + z);
+                        cells[(y * 16 + z * 4 + x) as usize] = self.biomes.table.find_index(&target) as u16;
+                    }
+                }
+            }
+        }
+        sections
+    }
+
+    pub fn biome_name(&self, index: u16) -> &str {
+        self.biomes.table.name(usize::from(index))
+    }
+
+    /// How many biomes the table knows.
+    pub fn biome_count(&self) -> usize {
+        self.biomes.table.name_count()
+    }
+
+    /// Roughly how high the ground is at a column, for spawning and for
+    /// lighting the edges of the next chunk over.
+    pub fn surface_estimate(&self, x: i32, z: i32) -> i32 {
+        let (qx, qz) = ((x >> 2) << 2, (z >> 2) << 2);
+        self.aquifer.surface_level.sample(qx, 0, qz).floor() as i32
+    }
+
     pub fn palette(&self) -> &crate::surface::Palette {
         self.surface.palette()
     }
@@ -121,7 +157,7 @@ mod tests {
     fn check_finished_chunks(fixtures: &str) -> usize {
         let data = Data::load();
         let mut worlds = std::collections::HashMap::new();
-        let table = std::rc::Rc::new(BiomeTable::load());
+        let table = std::sync::Arc::new(BiomeTable::load());
         let mut checked = 0;
         let mut wrong: Vec<String> = Vec::new();
         for line in fixtures.lines() {
@@ -250,5 +286,15 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 12);
+    }
+}
+
+#[cfg(test)]
+mod thread_safety {
+    /// Chunks are generated on several threads at once.
+    #[test]
+    fn the_overworld_can_be_shared_between_threads() {
+        fn needs_send_sync<T: Send + Sync>() {}
+        needs_send_sync::<super::Overworld>();
     }
 }
