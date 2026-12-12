@@ -1273,6 +1273,22 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn server_health_commands_answer() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::serverbound::CHAT_COMMAND;
+
+        let (addr, _shutdown) = start().await;
+        let mut alice = login_and_join(addr, "Alice").await;
+        for (command, expect) in [("tps", "Last 1m, 5m, 15m"), ("mspt", "Last 5s"), ("lag", "Server health"), ("version", "Titan"), ("ping", "ping")] {
+            let mut body = Vec::new();
+            body.write_string(command);
+            write_packet(&mut alice, CHAT_COMMAND, &body).await.unwrap();
+            let reply = wait_for_chat(&mut alice, expect).await;
+            assert!(reply.contains(expect), "/{command}: {reply}");
+        }
+    }
+
+    #[tokio::test]
     async fn fill_reaches_everyone_as_one_packet_per_section() {
         use titan_protocol::WriteExt;
         use titan_protocol::packets::play::SectionBlocksUpdate;

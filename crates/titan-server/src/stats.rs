@@ -1,0 +1,164 @@
+//! How the server is doing: tick rate, how long ticks take, memory.
+
+use std::collections::VecDeque;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+/// Fifteen minutes of ticks at 20 per second.
+const KEPT: usize = 20 * 60 * 15;
+/// A pause this long between ticks means the server was idle, not slow.
+const IDLE_GAP: Duration = Duration::from_secs(2);
+
+pub struct Stats {
+    started: Instant,
+    ticks: Mutex<VecDeque<(Instant, Duration)>>,
+}
+
+/// Average, shortest and longest tick, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TickTimes {
+    pub average: f64,
+    pub min: f64,
+    pub max: f64,
+}
+
+impl Stats {
+    pub fn new() -> Self {
+        Self { started: Instant::now(), ticks: Mutex::new(VecDeque::new()) }
+    }
+
+    /// Notes a finished tick that began at `start` and took `took`.
+    pub fn record(&self, start: Instant, took: Duration) {
+        let mut ticks = self.ticks.lock().unwrap_or_else(|e| e.into_inner());
+        if ticks.len() == KEPT {
+            ticks.pop_front();
+        }
+        ticks.push_back((start, took));
+    }
+
+    pub fn uptime(&self) -> Duration {
+        self.started.elapsed()
+    }
+
+    /// Ticks per second over the last `window` of the time the world was
+    /// running (stretches with nobody online do not count), at most 20.
+    pub fn tps(&self, window: Duration) -> f64 {
+        let ticks = self.ticks.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let mut run: Vec<Instant> = Vec::new();
+        for (start, _) in ticks.iter().filter(|(s, _)| now.duration_since(*s) <= window) {
+            if run.last().is_some_and(|last| start.duration_since(*last) > IDLE_GAP) {
+                run.clear();
+            }
+            run.push(*start);
+        }
+        match (run.first(), run.last()) {
+            (Some(first), Some(last)) if run.len() > 1 && last > first => {
+                ((run.len() - 1) as f64 / last.duration_since(*first).as_secs_f64()).min(20.0)
+            }
+            _ => 20.0,
+        }
+    }
+
+    /// How long ticks took over the last `window`, if there were any.
+    pub fn tick_times(&self, window: Duration) -> Option<TickTimes> {
+        let ticks = self.ticks.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let millis: Vec<f64> = ticks.iter().filter(|(s, _)| now.duration_since(*s) <= window).map(|(_, d)| d.as_secs_f64() * 1000.0).collect();
+        if millis.is_empty() {
+            return None;
+        }
+        Some(TickTimes {
+            average: millis.iter().sum::<f64>() / millis.len() as f64,
+            min: millis.iter().copied().fold(f64::INFINITY, f64::min),
+            max: millis.iter().copied().fold(0.0, f64::max),
+        })
+    }
+}
+
+/// Memory the server process is using right now and at most, in bytes, if the
+/// system says.
+pub fn process_memory() -> Option<(u64, u64)> {
+    #[cfg(target_os = "linux")]
+    {
+        let status = std::fs::read_to_string("/proc/self/status").ok()?;
+        let kilobytes = |key: &str| -> Option<u64> {
+            status.lines().find(|l| l.starts_with(key))?.split_whitespace().nth(1)?.parse::<u64>().ok().map(|kb| kb * 1024)
+        };
+        Some((kilobytes("VmRSS:")?, kilobytes("VmHWM:")?))
+    }
+    #[cfg(windows)]
+    {
+        #[repr(C)]
+        #[derive(Default)]
+        struct Counters {
+            size: u32,
+            page_faults: u32,
+            peak_working_set: usize,
+            working_set: usize,
+            quota_peak_paged: usize,
+            quota_paged: usize,
+            quota_peak_non_paged: usize,
+            quota_non_paged: usize,
+            pagefile: usize,
+            peak_pagefile: usize,
+        }
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentProcess() -> isize;
+            fn K32GetProcessMemoryInfo(process: isize, counters: *mut Counters, size: u32) -> i32;
+        }
+        let mut counters = Counters { size: std::mem::size_of::<Counters>() as u32, ..Counters::default() };
+        // SAFETY: `counters` is a valid, correctly sized structure, and the
+        // pseudo-handle from GetCurrentProcess is always valid.
+        let ok = unsafe { K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.size) };
+        (ok != 0).then_some((counters.working_set as u64, counters.peak_working_set as u64))
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
+    {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_steady_twenty_ticks_a_second_is_twenty() {
+        let stats = Stats::new();
+        let now = Instant::now();
+        for i in 0..100u32 {
+            stats.record(now - Duration::from_millis(50) * (100 - i), Duration::from_millis(3));
+        }
+        let tps = stats.tps(Duration::from_secs(60));
+        assert!((tps - 20.0).abs() < 0.5, "{tps}");
+        let times = stats.tick_times(Duration::from_secs(60)).unwrap();
+        assert_eq!((times.average, times.min, times.max), (3.0, 3.0, 3.0));
+    }
+
+    #[test]
+    fn a_slow_server_shows_a_lower_rate_and_idle_time_does_not_count() {
+        let stats = Stats::new();
+        let now = Instant::now();
+        // An old busy stretch, a long idle gap, then ten ticks a second.
+        for i in 0..40u32 {
+            stats.record(now - Duration::from_secs(100) + Duration::from_millis(50) * i, Duration::from_millis(1));
+        }
+        for i in 0..50u32 {
+            stats.record(now - Duration::from_millis(100) * (50 - i), Duration::from_millis(80));
+        }
+        let tps = stats.tps(Duration::from_secs(300));
+        assert!((tps - 10.0).abs() < 0.5, "{tps}");
+        assert_eq!(Stats::new().tps(Duration::from_secs(60)), 20.0, "no ticks yet");
+        assert!(Stats::new().tick_times(Duration::from_secs(60)).is_none());
+    }
+
+    #[test]
+    fn memory_use_is_reported_here() {
+        if cfg!(any(target_os = "linux", windows)) {
+            let (now, peak) = process_memory().expect("the system reports memory");
+            assert!(now > 100_000 && peak >= now / 2);
+        }
+    }
+}

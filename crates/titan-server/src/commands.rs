@@ -17,22 +17,33 @@ pub struct Context<'a> {
     pub position: (f64, f64, f64),
     /// Changes blocks (and tells everyone); returns how many changed.
     pub edit: Option<&'a Editor<'a>>,
+    /// How the server is running, when the command runs on a live server.
+    pub stats: Option<&'a crate::stats::Stats>,
+    /// The keep-alive round trip of whoever ran the command, in milliseconds.
+    pub latency: Option<u32>,
 }
 
 /// The most blocks one `/fill` may change.
 const FILL_LIMIT: i64 = 32_768;
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 6] = ["help", "list", "light", "seed", "setblock", "fill"];
+pub const NAMES: [&str; 13] = ["help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "setblock", "fill"];
 
 /// What `/help` prints. A leading `# ` marks a heading and `! ` an error;
 /// the chat code colours them.
-const HELP: [&str; 9] = [
+const HELP: [&str; 16] = [
     "# Titan commands",
     "/help - show this list",
     "/list - who is online",
     "/light - the light level where you stand",
     "/seed - the number this world was generated from",
+    "/tps - ticks per second over the last minute, 5 minutes and 15 minutes",
+    "/mspt - how long server ticks take (a tick must stay under 50 ms)",
+    "/lag - a summary: tick rate, tick time, memory and how long the server has run",
+    "/memory - how much memory the server is using",
+    "/uptime - how long the server has been running",
+    "/ping - your connection delay to the server",
+    "/version - which Titan and which Minecraft version this is",
     "/setblock <x> <y> <z> <block> - change one block",
     "/fill <x1> <y1> <z1> <x2> <y2> <z2> <block> - fill a box (up to 32768 blocks)",
     "Coordinates can be relative: ~ is here, ~5 is five blocks away.",
@@ -67,11 +78,91 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 None => vec!["You are outside the world.".to_owned()],
             }
         }
+        "tps" => tps(ctx),
+        "mspt" => mspt(ctx),
+        "lag" => lag(ctx),
+        "memory" | "mem" => memory(ctx),
+        "uptime" => uptime(ctx),
+        "ping" => match ctx.latency {
+            Some(ms) => vec![format!("Your ping is {ms} ms.")],
+            None => vec!["Your ping has not been measured yet; try again in a few seconds.".to_owned()],
+        },
+        "version" | "about" | "ver" => vec![format!("Titan {} for Minecraft {}", env!("CARGO_PKG_VERSION"), titan_protocol::GAME_VERSION)],
         "seed" => vec![format!("Seed: {} ({} world)", ctx.world.seed() as i64, ctx.world.kind().name())],
         "setblock" | "fill" => build(command, ctx),
         "" => vec!["Type /help for a list of commands.".to_owned()],
         other => vec![format!("! Unknown command: /{other}. Type /help for a list of commands.")],
     }
+}
+
+fn needs_server() -> Vec<String> {
+    vec!["! That is only available on a running server.".to_owned()]
+}
+
+/// Colours a rate: 20 is perfect.
+fn rate(value: f64) -> String {
+    let mark = if value >= 19.0 { "" } else if value >= 15.0 { "~" } else { "!" };
+    format!("{mark}{value:.1}")
+}
+
+fn tps(ctx: &Context<'_>) -> Vec<String> {
+    let Some(stats) = ctx.stats else { return needs_server() };
+    use std::time::Duration;
+    let [a, b, c] = [60, 300, 900].map(|s| rate(stats.tps(Duration::from_secs(s))));
+    vec!["# Ticks per second".to_owned(), format!("Last 1m, 5m, 15m: {a}, {b}, {c}   (20.0 is perfect)")]
+}
+
+fn mspt(ctx: &Context<'_>) -> Vec<String> {
+    let Some(stats) = ctx.stats else { return needs_server() };
+    use std::time::Duration;
+    let show = |label: &str, seconds: u64| match stats.tick_times(Duration::from_secs(seconds)) {
+        Some(t) => format!("{label}: {:.1} / {:.1} / {:.1} ms", t.average, t.min, t.max),
+        None => format!("{label}: no ticks yet"),
+    };
+    vec!["# Tick times (average / shortest / longest)".to_owned(), show("Last 5s", 5), show("Last 10s", 10), show("Last 1m", 60), "A tick has 50 ms to finish; slower ticks make the server lag.".to_owned()]
+}
+
+fn format_bytes(bytes: u64) -> String {
+    format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+}
+
+fn memory(_: &Context<'_>) -> Vec<String> {
+    match crate::stats::process_memory() {
+        Some((now, peak)) => vec!["# Memory".to_owned(), format!("In use: {} (highest so far {})", format_bytes(now), format_bytes(peak))],
+        None => vec!["! Memory use cannot be read on this system.".to_owned()],
+    }
+}
+
+fn format_duration(d: std::time::Duration) -> String {
+    let s = d.as_secs();
+    if s >= 86_400 {
+        format!("{}d {}h {:02}m", s / 86_400, s / 3600 % 24, s / 60 % 60)
+    } else if s >= 3600 {
+        format!("{}h {:02}m {:02}s", s / 3600, s / 60 % 60, s % 60)
+    } else {
+        format!("{}m {:02}s", s / 60, s % 60)
+    }
+}
+
+fn uptime(ctx: &Context<'_>) -> Vec<String> {
+    match ctx.stats {
+        Some(stats) => vec![format!("The server has been running for {}.", format_duration(stats.uptime()))],
+        None => needs_server(),
+    }
+}
+
+fn lag(ctx: &Context<'_>) -> Vec<String> {
+    let Some(stats) = ctx.stats else { return needs_server() };
+    let mut lines = vec!["# Server health".to_owned()];
+    lines.extend(tps(ctx).into_iter().skip(1));
+    if let Some(t) = stats.tick_times(std::time::Duration::from_secs(60)) {
+        let load = t.average / 50.0 * 100.0;
+        lines.push(format!("Tick time (1m): {:.1} ms average, {:.1} ms longest, {load:.0}% of the 50 ms budget", t.average, t.max));
+    }
+    lines.extend(memory(ctx).into_iter().skip(1));
+    lines.push(format!("Players online: {}, changed chunks kept: {}", ctx.players.online(), ctx.world.edited_chunks()));
+    lines.push(format!("Uptime: {}", format_duration(stats.uptime())));
+    lines
 }
 
 /// One coordinate: a number, or `~` / `~n` relative to where the player stands.
@@ -135,7 +226,7 @@ mod tests {
     fn list_and_help_and_unknown() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let ctx = Context { players: &players, world: &world, position: (0.5, -60.0, 0.5), edit: None };
+        let ctx = Context { players: &players, world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None };
         let a = players.reserve(Uuid::from_u128(1), "Zed", 1).unwrap();
         let b = players.reserve(Uuid::from_u128(2), "Amy", 2).unwrap();
         let _rx = players.subscribe();
@@ -155,7 +246,7 @@ mod tests {
     fn light_reports_the_light_at_the_players_feet() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let at = |position| Context { players: &players, world: &world, position, edit: None };
+        let at = |position| Context { players: &players, world: &world, position, edit: None, stats: None, latency: None };
         let outside = run("light", &at((0.5, -60.0, 0.5)));
         assert!(outside[0].contains("-60") && outside[0].contains("sky 15, block 0"), "{outside:?}");
         let buried = run("light", &at((0.5, -62.5, 0.5)));
@@ -172,7 +263,7 @@ mod tests {
             log.borrow_mut().extend_from_slice(cells);
             cells.len()
         };
-        let ctx = Context { players: &players, world: &world, position: (10.5, -60.0, 20.5), edit: Some(&edit) };
+        let ctx = Context { players: &players, world: &world, position: (10.5, -60.0, 20.5), edit: Some(&edit), stats: None, latency: None };
         assert_eq!(run("setblock ~ ~1 ~-2 stone", &ctx), ["Changed 1 blocks."]);
         assert_eq!(log.borrow().as_slice(), [((10, -59, 18), 1)]);
         log.borrow_mut().clear();
