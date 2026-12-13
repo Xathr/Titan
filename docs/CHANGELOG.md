@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.30.3
+- Game mode commands: `/gamemode` or `/gm` with `creative` or `c`, `survival` or `s`, `spectator` or `sp`, `adventure` or `a`; and the shortcuts `/gmc`, `/gms`, `/gmsp` and `/gma`. Each takes an optional player's name to change someone else's mode, for example `/gm sp Alex` or `/gmc Alex`. The numbers 0 to 3 are no longer accepted.
+- Tab completion: the game mode words and online players' names complete after `/gm`, `/gamemode` and the shortcuts, as command names already did.
+- Commands can be typed in any letter case (`/GM C`, `/Help`).
+
 ## v0.30.2
 - Less memory and less work: chunks that no feature touches are no longer copied, a chunk's features are noted as the blocks they wrote instead of being found by comparing whole chunks, the height maps of a terrain chunk are worked out once instead of once for each of the nine regions that use it, and the biome look-up cache is a fifth of the size.
 - The kept terrain and feature changes are let go of when no chunk has been made for 20 seconds, and when the last player leaves memory is handed back to the system (on Linux the server dropped from about 95 MB to 17 MB in testing).
