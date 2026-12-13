@@ -48,3 +48,30 @@ looked up just before, in the game as in Titan.
 
 The crate is `crates/titan-worldgen`. It does not depend on the rest of the
 server, so it can be tested on its own.
+
+## Trees: what the game does and what is left
+
+Trees are the biggest piece of stage 4c. Counting what the overworld biomes
+use (the game's own data), the work is:
+
+- **The tree feature itself**: pick the height, check there is room, place the
+  trunk and the leaves, give every leaf its distance to the nearest log, then
+  run the decorators. 25 different tree definitions are in use.
+- **Trunk placers**: straight (oak, birch, spruce, pine), fancy (big oak),
+  forking (acacia), dark oak, giant and mega jungle, bending, upwards
+  branching and cherry.
+- **Foliage placers**: blob, spruce, pine, fancy, acacia, dark oak, mega
+  pine, random spread, bush, jungle and cherry.
+- **Decorators**: beehives (they take random numbers even when no hive
+  appears, so they must be ported for later trees to come out right),
+  vines, ground replacement and leaf litter.
+- **Wrappers**: the weighted choice between tree kinds in each biome's tree
+  feature (`random_selector`), the weighted counts (`weighted_list`), the water
+  depth filter, saplings as a "would survive" test, and fallen trees (logs
+  lying down, with their own mushroom and vine decorators).
+
+The first slice to build is the straight trunk with blob, spruce and pine
+foliage, the beehive decorator, the selectors and fallen trees, which gives
+the plains, birch, taiga, forest and flower forest trees. Each piece is
+checked against the game the same way grass and ores were: the game's own
+code places the trees in a test world and every block must match.
