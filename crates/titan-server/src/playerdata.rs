@@ -1,13 +1,20 @@
 //! What is kept about a player between visits: where they stood, which way they
 //! looked, their game mode and what is in their inventory.
 //!
-//! One small file per player in `<world>/playerdata/<uuid>`. The inventory is
-//! kept as the bytes the client wrote for each stack, so names, enchantments and
-//! the like come back as they were without the server having to know them.
+//! One file per player in `<world>/playerdata/<uuid>.dat`, in the game's NBT
+//! format, so Paper and the game read it too. Items are saved by name and
+//! count; the bytes the client wrote for a stack (enchantments, names and the
+//! like) are kept alongside in a `titan_stack` field, so they come back as they
+//! were without the server having to understand them.
+//!
+//! Files from older Titan versions (`<uuid>` without an extension) are still read.
 
 use std::path::Path;
 
 use uuid::Uuid;
+
+use crate::anvil::DATA_VERSION;
+use crate::nbt::{self, Tag, compound};
 
 const MAGIC: &[u8; 4] = b"TPD1";
 
@@ -22,6 +29,7 @@ pub struct PlayerData {
 }
 
 impl PlayerData {
+    #[cfg(test)]
     pub fn encode(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(64);
         out.extend_from_slice(MAGIC);
@@ -70,18 +78,144 @@ impl PlayerData {
         Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, slots })
     }
 
+    /// The player as the game saves one.
+    pub fn to_nbt(&self, uuid: Uuid) -> Tag {
+        let inventory = self
+            .slots
+            .iter()
+            .filter_map(|(slot, stack)| {
+                let (id, count) = parse_stack(stack)?;
+                let name = item_names().get(id as usize)?;
+                Some(compound([
+                    ("Slot", Tag::Byte(inventory_slot(*slot)? as i8)),
+                    ("id", Tag::String(format!("minecraft:{name}"))),
+                    ("count", Tag::Int(count)),
+                    ("titan_stack", Tag::ByteArray(stack.clone())),
+                ]))
+            })
+            .collect();
+        let (a, b) = (uuid.as_u128() >> 64, uuid.as_u128());
+        compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("Pos", Tag::List(vec![Tag::Double(self.position.0), Tag::Double(self.position.1), Tag::Double(self.position.2)])),
+            ("Rotation", Tag::List(vec![Tag::Float(self.yaw), Tag::Float(self.pitch)])),
+            ("playerGameType", Tag::Int(self.game_mode)),
+            ("Dimension", Tag::String("minecraft:overworld".into())),
+            ("UUID", Tag::IntArray(vec![(a >> 32) as i32, a as i32, (b >> 32) as i32, b as i32])),
+            ("Inventory", Tag::List(inventory)),
+        ])
+    }
+
+    pub fn from_nbt(tag: &Tag) -> Option<Self> {
+        let doubles: Vec<f64> = tag.get("Pos")?.as_list()?.iter().filter_map(|t| if let Tag::Double(v) = t { Some(*v) } else { None }).collect();
+        let floats: Vec<f32> = tag.get("Rotation")?.as_list()?.iter().filter_map(|t| if let Tag::Float(v) = t { Some(*v) } else { None }).collect();
+        let (&[x, y, z], &[yaw, pitch]) = (doubles.as_slice(), floats.as_slice()) else { return None };
+        let game_mode = tag.get("playerGameType").and_then(Tag::as_int).unwrap_or(1);
+        let mut slots = Vec::new();
+        for item in tag.get("Inventory").and_then(Tag::as_list).unwrap_or(&[]) {
+            let Some(slot) = item.get("Slot").and_then(Tag::as_int).and_then(network_slot) else { continue };
+            let stack = match item.get("titan_stack") {
+                Some(Tag::ByteArray(raw)) => raw.clone(),
+                _ => {
+                    let name = item.get("id").and_then(Tag::as_str)?;
+                    let id = item_names().iter().position(|n| name.strip_prefix("minecraft:").unwrap_or(name) == *n)?;
+                    build_stack(id as u32, item.get("count").and_then(Tag::as_int).unwrap_or(1))
+                }
+            };
+            slots.push((slot, stack));
+        }
+        if ![x, y, z].iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
+            return None;
+        }
+        Some(Self { position: (x, y, z), yaw, pitch, game_mode, slots })
+    }
+
     pub fn load(dir: &Path, uuid: Uuid) -> Option<Self> {
+        if let Ok(bytes) = std::fs::read(dir.join(format!("{uuid}.dat"))) {
+            return nbt::ungzip(&bytes).ok().and_then(|raw| nbt::read_root(&raw).ok()).and_then(|t| Self::from_nbt(&t));
+        }
         Self::decode(&std::fs::read(dir.join(uuid.to_string())).ok()?)
     }
 
     /// Writes the file whole, through a temporary one so a crash cannot leave half of it.
     pub fn save(&self, dir: &Path, uuid: Uuid) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
-        let target = dir.join(uuid.to_string());
-        let temp = dir.join(format!("{uuid}.tmp"));
-        std::fs::write(&temp, self.encode())?;
-        std::fs::rename(temp, target)
+        let target = dir.join(format!("{uuid}.dat"));
+        let temp = dir.join(format!("{uuid}.dat.tmp"));
+        std::fs::write(&temp, nbt::gzip(&nbt::write_root(&self.to_nbt(uuid))))?;
+        std::fs::rename(temp, target)?;
+        // The older file is now out of date.
+        let _ = std::fs::remove_file(dir.join(uuid.to_string()));
+        Ok(())
     }
+}
+
+fn item_names() -> &'static [&'static str] {
+    static NAMES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| include_str!("../data/items.txt").lines().collect())
+}
+
+/// Where the game keeps a slot of the player's inventory window.
+fn inventory_slot(network: u8) -> Option<u8> {
+    Some(match network {
+        36..=44 => network - 36,
+        9..=35 => network,
+        5..=8 => 108 - network, // head 103 .. boots 100
+        45 => 150,              // off hand, -106
+        _ => return None,
+    })
+}
+
+fn network_slot(inventory: i32) -> Option<u8> {
+    Some(match inventory {
+        0..=8 => inventory as u8 + 36,
+        9..=35 => inventory as u8,
+        100..=103 => (108 - inventory) as u8,
+        -106 => 45,
+        _ => return None,
+    })
+}
+
+fn read_varint(bytes: &[u8], at: &mut usize) -> Option<i32> {
+    let (mut value, mut shift) = (0u32, 0);
+    loop {
+        let b = *bytes.get(*at)?;
+        *at += 1;
+        value |= u32::from(b & 0x7F) << shift;
+        if b & 0x80 == 0 {
+            return Some(value as i32);
+        }
+        shift += 7;
+        if shift > 28 {
+            return None;
+        }
+    }
+}
+
+fn write_varint(out: &mut Vec<u8>, mut v: u32) {
+    while v >= 0x80 {
+        out.push((v & 0x7F) as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+/// The item id and count of a stack as the client writes it.
+fn parse_stack(stack: &[u8]) -> Option<(u32, i32)> {
+    let mut at = 0;
+    let count = read_varint(stack, &mut at)?;
+    if count <= 0 {
+        return None;
+    }
+    Some((read_varint(stack, &mut at)? as u32, count))
+}
+
+fn build_stack(id: u32, count: i32) -> Vec<u8> {
+    let mut out = Vec::new();
+    write_varint(&mut out, count.max(1) as u32);
+    write_varint(&mut out, id);
+    out.extend_from_slice(&[0, 0]);
+    out
 }
 
 #[cfg(test)]
@@ -109,6 +243,37 @@ mod tests {
     }
 
     #[test]
+    fn the_game_format_round_trips_with_names_and_counts() {
+        // Stone (id 1) x 1 in hotbar slot 0, and a stack with components kept as written.
+        let mut data = sample();
+        data.slots = vec![(36, build_stack(1, 1)), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF]), (5, build_stack(1, 1)), (45, build_stack(2, 7))];
+        let tag = data.to_nbt(Uuid::from_u128(7));
+        let item = &tag.get("Inventory").unwrap().as_list().unwrap()[0];
+        assert_eq!(item.get("id").and_then(Tag::as_str), Some("minecraft:stone"));
+        assert_eq!(item.get("Slot"), Some(&Tag::Byte(0)));
+        let back = PlayerData::from_nbt(&nbt::read_root(&nbt::write_root(&tag)).unwrap()).unwrap();
+        assert_eq!(back, data);
+        // A file written by another server has no raw bytes; the stack is rebuilt from name and count.
+        let mut plain = tag.clone();
+        if let Tag::Compound(items) = &mut plain {
+            for (k, v) in items.iter_mut() {
+                if k == "Inventory" {
+                    if let Tag::List(list) = v {
+                        for entry in list {
+                            if let Tag::Compound(fields) = entry {
+                                fields.retain(|(k, _)| k != "titan_stack");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let rebuilt = PlayerData::from_nbt(&plain).unwrap();
+        assert_eq!(rebuilt.slots[0], (36, build_stack(1, 1)));
+        assert_eq!(rebuilt.slots[3], (45, build_stack(2, 7)));
+    }
+
+    #[test]
     fn saving_and_loading_use_the_players_file() {
         let dir = std::env::temp_dir().join(format!("titan-pd-{}", std::process::id()));
         let id = Uuid::from_u128(7);
@@ -116,5 +281,15 @@ mod tests {
         assert_eq!(PlayerData::load(&dir, id), Some(sample()));
         assert_eq!(PlayerData::load(&dir, Uuid::from_u128(8)), None);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Writes a sample for the game's own reader to check.
+    #[test]
+    #[ignore = "writes /tmp/mca/player.dat for an external check"]
+    fn write_sample_for_the_game() {
+        let mut data = sample();
+        data.slots = vec![(36, build_stack(1, 1)), (37, build_stack(2, 5)), (5, build_stack(3, 1)), (45, build_stack(4, 7)), (20, build_stack(100, 64))];
+        std::fs::create_dir_all("/tmp/mca").unwrap();
+        std::fs::write("/tmp/mca/player.dat", nbt::gzip(&nbt::write_root(&data.to_nbt(Uuid::from_u128(7))))).unwrap();
     }
 }

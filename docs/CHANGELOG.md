@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.56.0
+- Player data is saved as `playerdata/<uuid>.dat` in the game's NBT format (position, rotation, game mode, inventory by item name, count and slot), so Paper and the game can read it. Items keep their extra data (names, enchantments) in a Titan-only field. Older Titan player files are still read and replaced on the next save. Item names and slot numbers are checked against the game's own registry.
+
 ## v0.55.0
 - `level.dat` and `data/minecraft/world_gen_settings.dat` (seed and dimensions) are written for worlds made with the game's generator, so Paper and the game open a Titan world with the same seed. A world that already has them (a Paper world) is never overwritten, and Titan uses the seed in it. The level data is checked with the game's own parser.
 

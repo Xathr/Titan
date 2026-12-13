@@ -180,6 +180,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("registry_data.txt"), &render_registries(&synced))?;
     write(output.join("tags.txt"), &render_tags(&tags))?;
     write(output.join("world_blocks.txt"), &world_blocks)?;
+    write(output.join("items.txt"), &item_names(&reports)?)?;
     write(output.join("block_states.txt"), &block_states(&read_json(&input.join("reports/blocks.json"))?)?)?;
     eprintln!(
         "wrote {} synchronized registries and tags for {} registries",
@@ -355,6 +356,20 @@ fn block_definitions(blocks: &serde_json::Map<String, Value>) -> Result<String> 
         out.push('\n');
     }
     Ok(out)
+}
+
+/// Item names in protocol id order, one per line.
+fn item_names(reports: &Value) -> Result<String> {
+    let items = reports["minecraft:item"]["entries"].as_object().ok_or("no item registry")?;
+    let mut by_id: Vec<(u64, &str)> = Vec::new();
+    for (name, item) in items {
+        by_id.push((item["protocol_id"].as_u64().ok_or("item without id")?, name.strip_prefix("minecraft:").unwrap_or(name)));
+    }
+    by_id.sort_unstable();
+    if by_id.iter().enumerate().any(|(i, (id, _))| *id != i as u64) {
+        return Err("item ids are not consecutive".into());
+    }
+    Ok(by_id.iter().map(|(_, n)| format!("{n}\n")).collect())
 }
 
 /// Every block state by name and properties, so saved worlds in the game's own

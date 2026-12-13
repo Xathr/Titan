@@ -101,7 +101,7 @@ world/
     r.0.0.mca          region covering chunks 0..31 in x and z
     r.-1.0.mca         chunks -32..-1 in x, 0..31 in z
     r.0.0.mca.corrupt  a file Titan could not read, kept for inspection
-  playerdata/          one file per player
+  playerdata/          one <uuid>.dat per player (game NBT format)
   blockentities.json   sign text
 ```
 
@@ -115,7 +115,7 @@ What works today: a Paper or vanilla `region` folder placed in the world folder
 loads (finished chunks only; blocks Titan does not know become air). Titan saves
 its changed chunks back in the same format, with blocks only: biomes are saved
 as plains, and the game recalculates light and height maps when it loads them.
-Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Not yet shared with Paper: `playerdata/*.dat`, entities, other
+Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too (items keep their extra data in a Titan-only field; Paper ignores it, so enchantments and names are lost if Paper saves the player). Not yet shared with Paper: entities, other
 dimensions (`world_nether`, `world_the_end`) and block entities other than signs.
 
 A region file covers 32 by 32 chunks. Each save rewrites only the regions that
