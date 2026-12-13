@@ -72,8 +72,35 @@ pub struct Aquifer<'a> {
     random: PositionalFactory,
     global: GlobalFluid,
     skip_above_y: i32,
-    surface_cache: HashMap<(i32, i32), i32>,
+    surface_cache: FxMap<(i32, i32), i32>,
+    /// Where each aquifer's centre is, and what it holds, by grid cell: both are
+    /// fixed by the world, and every block near a cell asks for them again.
+    locations: FxMap<(i32, i32, i32), (i32, i32, i32)>,
+    statuses: FxMap<(i32, i32, i32), FluidStatus>,
 }
+
+/// A fast hash for the small integer keys used here.
+#[derive(Default, Clone, Copy)]
+pub struct Fx(u64);
+
+impl std::hash::Hasher for Fx {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.write_u64(u64::from(b));
+        }
+    }
+    fn write_i32(&mut self, n: i32) {
+        self.write_u64(n as u32 as u64);
+    }
+    fn write_u64(&mut self, n: u64) {
+        self.0 = (self.0.rotate_left(5) ^ n).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+pub type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<Fx>>;
 
 fn grid_xz(block: i32) -> i32 {
     block >> 4
@@ -119,7 +146,7 @@ fn map(value: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f6
 
 impl<'a> Aquifer<'a> {
     pub fn new(config: &'a AquiferConfig, random: PositionalFactory, global: GlobalFluid, volume: &Volume) -> Self {
-        let mut aquifer = Self { config, random, global, skip_above_y: 0, surface_cache: HashMap::new() };
+        let mut aquifer = Self { config, random, global, skip_above_y: 0, surface_cache: FxMap::default(), locations: FxMap::default(), statuses: FxMap::default() };
         let min_grid_x = grid_xz(volume.min[0] - 5);
         let max_grid_x = grid_xz(volume.max_block(0) - 5) + 1;
         let min_grid_z = grid_xz(volume.min[2] - 5);
@@ -157,7 +184,16 @@ impl<'a> Aquifer<'a> {
         level
     }
 
-    fn location(&self, gx: i32, gy: i32, gz: i32) -> (i32, i32, i32) {
+    fn location(&mut self, gx: i32, gy: i32, gz: i32) -> (i32, i32, i32) {
+        if let Some(found) = self.locations.get(&(gx, gy, gz)) {
+            return *found;
+        }
+        let found = self.make_location(gx, gy, gz);
+        self.locations.insert((gx, gy, gz), found);
+        found
+    }
+
+    fn make_location(&self, gx: i32, gy: i32, gz: i32) -> (i32, i32, i32) {
         let mut random = self.random.at(gx, gy, gz);
         let x = from_grid_xz(gx, random.next_int_bounded(10));
         let y = from_grid_y(gy, random.next_int_bounded(9));
@@ -266,7 +302,16 @@ impl<'a> Aquifer<'a> {
         2.0 * (noise + gradient)
     }
 
-    fn status_at(&mut self, (x, y, z): (i32, i32, i32)) -> FluidStatus {
+    fn status_at(&mut self, at: (i32, i32, i32)) -> FluidStatus {
+        if let Some(found) = self.statuses.get(&at) {
+            return *found;
+        }
+        let found = self.make_status(at);
+        self.statuses.insert(at, found);
+        found
+    }
+
+    fn make_status(&mut self, (x, y, z): (i32, i32, i32)) -> FluidStatus {
         let global = self.global.at(y);
         let mut lowest_surface = i32::MAX;
         let (top, bottom) = (y + 12, y - 12);
