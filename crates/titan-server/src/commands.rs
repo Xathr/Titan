@@ -28,12 +28,29 @@ pub struct Context<'a> {
 /// The most blocks one `/fill` may change.
 const FILL_LIMIT: i64 = 32_768;
 
+/// What each command takes, for tab completion.
+pub fn tree() -> Vec<(&'static str, titan_protocol::packets::play::CommandArgs)> {
+    use titan_protocol::packets::play::CommandArgs;
+    const MODES: &[&str] = &["creative", "survival", "spectator", "adventure", "c", "s", "sp", "a"];
+    NAMES
+        .iter()
+        .map(|&name| {
+            let args = match name {
+                "gamemode" | "gm" => CommandArgs::Choices(MODES),
+                "gmc" | "gms" | "gmsp" | "gma" => CommandArgs::Player,
+                _ => CommandArgs::None,
+            };
+            (name, args)
+        })
+        .collect()
+}
+
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 14] = ["help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "setblock", "fill"];
+pub const NAMES: [&str; 19] = ["help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
 
 /// What `/help` prints. A leading `# ` marks a heading and `! ` an error;
 /// the chat code colours them.
-const HELP: [&str; 17] = [
+const HELP: [&str; 22] = [
     "# Titan commands",
     "/help - show this list",
     "/list - who is online",
@@ -46,7 +63,12 @@ const HELP: [&str; 17] = [
     "/uptime - how long the server has been running",
     "/ping - your connection delay to the server",
     "/version - which Titan and which Minecraft version this is",
-    "/gamemode <survival|creative|adventure|spectator> [player] - change a game mode (/gm works too)",
+    "/gamemode <creative|survival|spectator|adventure> [player] - change a game mode",
+    "/gm <c|s|sp|a> [player] - the same, shorter",
+    "/gmc [player] - creative mode",
+    "/gms [player] - survival mode",
+    "/gmsp [player] - spectator mode",
+    "/gma [player] - adventure mode",
     "/setblock <x> <y> <z> <block> - change one block",
     "/fill <x1> <y1> <z1> <x2> <y2> <z2> <block> - fill a box (up to 32768 blocks)",
     "Coordinates can be relative: ~ is here, ~5 is five blocks away.",
@@ -62,18 +84,27 @@ fn help_line(line: &str) -> String {
     }
 }
 
-/// `/gamemode <mode> [player]`.
+/// `/gamemode <mode> [player]`, `/gm <mode> [player]` and the shortcuts
+/// `/gmc`, `/gms`, `/gmsp` and `/gma` (which take just a player).
 fn gamemode(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let mut words = command.split_whitespace().skip(1);
-    let Some(wanted) = words.next() else {
-        return vec!["! Usage: /gamemode <survival|creative|adventure|spectator> [player]".to_owned()];
+    let mut words = command.split_whitespace();
+    let used = words.next().unwrap_or_default().to_ascii_lowercase();
+    let wanted = match used.as_str() {
+        "gmc" => "c",
+        "gms" => "s",
+        "gmsp" => "sp",
+        "gma" => "a",
+        _ => match words.next() {
+            Some(word) => word,
+            None => return vec!["! Usage: /gamemode <creative|survival|spectator|adventure> [player], or /gm c|s|sp|a".to_owned()],
+        },
     };
     let (mode, label) = match wanted.to_ascii_lowercase().as_str() {
-        "survival" | "s" | "0" => (0, "Survival"),
-        "creative" | "c" | "1" => (1, "Creative"),
-        "adventure" | "a" | "2" => (2, "Adventure"),
-        "spectator" | "sp" | "3" => (3, "Spectator"),
-        other => return vec![format!("! Unknown game mode: {other}")],
+        "creative" | "c" => (1, "Creative"),
+        "survival" | "s" => (0, "Survival"),
+        "spectator" | "sp" => (3, "Spectator"),
+        "adventure" | "a" => (2, "Adventure"),
+        other => return vec![format!("! Unknown game mode: {other} (use creative or c, survival or s, spectator or sp, adventure or a)")],
     };
     let target = words.next().unwrap_or(ctx.name);
     match ctx.players.set_game_mode(target, mode) {
@@ -84,8 +115,9 @@ fn gamemode(command: &str, ctx: &Context<'_>) -> Vec<String> {
 
 /// Runs `/command` (given without the slash) and returns the reply lines.
 pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let name = command.split_whitespace().next().unwrap_or_default();
-    match name {
+    // Commands may be typed in any letter case.
+    let name = command.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    match name.as_str() {
         "help" | "?" => HELP.iter().map(|l| help_line(l)).collect(),
         "list" => {
             let names = ctx.players.names();
@@ -120,7 +152,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             None => vec!["Your ping has not been measured yet; try again in a few seconds.".to_owned()],
         },
         "version" | "about" | "ver" => vec![format!("§6Titan §f{}§r for Minecraft §f{}", env!("CARGO_PKG_VERSION"), titan_protocol::GAME_VERSION)],
-        "gamemode" | "gm" => gamemode(command, ctx),
+        "gamemode" | "gm" | "gmc" | "gms" | "gmsp" | "gma" => gamemode(command, ctx),
         "seed" => vec![format!("Seed: §a{}§r (§7{} world§r)", ctx.world.seed() as i64, ctx.world.kind().name())],
         "setblock" | "fill" => build(command, ctx),
         "" => vec!["Type /help for a list of commands.".to_owned()],
@@ -329,7 +361,14 @@ mod tests {
         let world = World::new(0, WorldBlocks::load());
         let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None };
         assert!(run("gamemode", &ctx)[0].starts_with("! Usage"));
+        assert!(run("GAMEMODE C", &ctx)[0].contains("No player called Tester"), "any letter case");
+        assert!(run("GmSp", &ctx)[0].contains("No player called Tester"));
+        assert!(run("HELP", &ctx).len() > 4);
         assert!(run("gm banana", &ctx)[0].starts_with("! Unknown game mode: banana"));
+        assert!(run("gm 1", &ctx)[0].starts_with("! Unknown game mode: 1"), "only the names and letters");
+        for shortcut in ["gmc", "gms", "gmsp", "gma"] {
+            assert!(run(shortcut, &ctx)[0].contains("No player called Tester"), "{shortcut} is a command");
+        }
         assert!(run("gamemode creative", &ctx)[0].contains("No player called Tester"), "the runner must be online");
     }
 }

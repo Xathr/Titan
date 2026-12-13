@@ -887,38 +887,86 @@ impl Encode for BlockChangedAck {
     }
 }
 
-/// Clientbound, Play state, ID 0x10 (Commands).
-///
-/// Declares the commands the server understands so the client sends them and
-/// offers tab completion. Titan's commands take no arguments, so the tree is
-/// just a root with one executable literal per command.
+/// What a command takes after its name, for tab completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommandArgs {
+    /// Nothing the client needs to suggest.
+    None,
+    /// A player's name (the client suggests the names in the player list).
+    Player,
+    /// One of these words, each optionally followed by a player's name.
+    Choices(&'static [&'static str]),
+}
+
+/// Clientbound, Play state, ID 0x10 (Commands): the command tree, which makes
+/// the client complete command names and the words and names after them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commands {
-    pub names: Vec<&'static str>,
+    pub commands: Vec<(&'static str, CommandArgs)>,
 }
 
 impl Commands {
     const LITERAL: u8 = 0b01;
+    const ARGUMENT: u8 = 0b10;
     const EXECUTABLE: u8 = 0b100;
+    /// `minecraft:game_profile` in the game's list of argument types.
+    const GAME_PROFILE: i32 = 7;
 }
 
 impl Packet for Commands {
     const ID: i32 = 0x10;
 }
 
+/// One node of the tree before it is written.
+struct Node {
+    flags: u8,
+    children: Vec<usize>,
+    name: &'static str,
+}
+
 impl Encode for Commands {
     fn encode(&self, out: &mut Vec<u8>) {
-        // Node 0 is the root; nodes 1..=n are the commands.
-        out.write_varint(self.names.len() as i32 + 1);
-        out.write_u8(0); // root
-        out.write_varint(self.names.len() as i32);
-        for i in 1..=self.names.len() {
-            out.write_varint(i as i32);
+        // Node 0 is the root.
+        let mut nodes = vec![Node { flags: 0, children: Vec::new(), name: "" }];
+        let add = |nodes: &mut Vec<Node>, flags: u8, name: &'static str| {
+            nodes.push(Node { flags, children: Vec::new(), name });
+            nodes.len() - 1
+        };
+        for (name, args) in &self.commands {
+            let literal = match args {
+                CommandArgs::None => add(&mut nodes, Self::LITERAL | Self::EXECUTABLE, name),
+                CommandArgs::Player => {
+                    let literal = add(&mut nodes, Self::LITERAL | Self::EXECUTABLE, name);
+                    let player = add(&mut nodes, Self::ARGUMENT | Self::EXECUTABLE, "player");
+                    nodes[literal].children.push(player);
+                    literal
+                }
+                CommandArgs::Choices(words) => {
+                    let literal = add(&mut nodes, Self::LITERAL, name);
+                    for word in *words {
+                        let choice = add(&mut nodes, Self::LITERAL | Self::EXECUTABLE, word);
+                        let player = add(&mut nodes, Self::ARGUMENT | Self::EXECUTABLE, "player");
+                        nodes[choice].children.push(player);
+                        nodes[literal].children.push(choice);
+                    }
+                    literal
+                }
+            };
+            nodes[0].children.push(literal);
         }
-        for name in &self.names {
-            out.write_u8(Self::LITERAL | Self::EXECUTABLE);
-            out.write_varint(0); // no children
-            out.write_string(name);
+        out.write_varint(nodes.len() as i32);
+        for node in &nodes {
+            out.write_u8(node.flags);
+            out.write_varint(node.children.len() as i32);
+            for &child in &node.children {
+                out.write_varint(child as i32);
+            }
+            if node.flags & 0b11 != 0 {
+                out.write_string(node.name);
+            }
+            if node.flags & Self::ARGUMENT != 0 {
+                out.write_varint(Self::GAME_PROFILE);
+            }
         }
         out.write_varint(0); // root index
     }
@@ -1272,17 +1320,24 @@ mod tests {
     #[test]
     fn command_tree_layout() {
         let mut out = Vec::new();
-        Commands { names: vec!["help", "list"] }.encode(&mut out);
-        assert_eq!(
-            out,
-            [
-                3, // three nodes
-                0, 2, 1, 2, // root: no flags, children 1 and 2
-                5, 0, 4, b'h', b'e', b'l', b'p', // literal + executable, "help"
-                5, 0, 4, b'l', b'i', b's', b't', // literal + executable, "list"
-                0, // root is node 0
-            ]
-        );
+        Commands { commands: vec![("help", CommandArgs::None), ("gmc", CommandArgs::Player), ("gm", CommandArgs::Choices(&["c"]))] }.encode(&mut out);
+        let mut want: Vec<u8> = vec![7, 0, 3, 1, 2, 4]; // seven nodes; the root has children 1, 2 and 4
+        want.extend([5, 0, 4]); // 1: literal and executable
+        want.extend(b"help");
+        want.extend([5, 1, 3, 3]); // 2: literal and executable, child 3
+        want.extend(b"gmc");
+        want.extend([6, 0, 6]); // 3: executable argument
+        want.extend(b"player");
+        want.push(7); // game profile
+        want.extend([1, 1, 5, 2]); // 4: literal, child 5
+        want.extend(b"gm");
+        want.extend([5, 1, 6, 1]); // 5: literal and executable, child 6
+        want.extend(b"c");
+        want.extend([6, 0, 6]); // 6: executable argument
+        want.extend(b"player");
+        want.push(7);
+        want.push(0); // the root is node 0
+        assert_eq!(out, want);
     }
 
     fn unhex(s: &str) -> Vec<u8> {
