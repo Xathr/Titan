@@ -53,6 +53,7 @@ enum Foliage {
     Blob { radius: IntProvider, offset: IntProvider, height: i32 },
     Spruce { radius: IntProvider, offset: IntProvider, trunk_height: IntProvider },
     Pine { radius: IntProvider, offset: IntProvider, height: IntProvider },
+    Fancy { radius: IntProvider, offset: IntProvider, height: i32 },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -65,7 +66,9 @@ struct Size {
 
 #[derive(Debug)]
 pub(super) struct Tree {
-    log: u16,
+    /// The log standing up, and lying along the x and z axes.
+    log: [u16; 3],
+    fancy: bool,
     leaves: Leaves,
     base_height: i32,
     rand_a: i32,
@@ -92,9 +95,11 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
         return None;
     }
     let trunk = &config["trunk_placer"];
-    if type_of(trunk) != "straight_trunk_placer" {
-        return None;
-    }
+    let fancy = match type_of(trunk) {
+        "straight_trunk_placer" => false,
+        "fancy_trunk_placer" => true,
+        _ => return None,
+    };
     let placer = &config["foliage_placer"];
     let radius = provider(placer, "radius")?;
     let offset = provider(placer, "offset")?;
@@ -102,6 +107,7 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
         "blob_foliage_placer" => Foliage::Blob { radius, offset, height: int(placer, "height", 0) },
         "spruce_foliage_placer" => Foliage::Spruce { radius, offset, trunk_height: provider(placer, "trunk_height")? },
         "pine_foliage_placer" => Foliage::Pine { radius, offset, height: provider(placer, "height")? },
+        "fancy_foliage_placer" => Foliage::Fancy { radius, offset, height: int(placer, "height", 0) },
         _ => return None,
     };
     let size = &config["minimum_size"];
@@ -120,10 +126,12 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
         None => None,
         _ => return None,
     };
-    let log = palette.id(&super::state_spec(&config["trunk_provider"])?);
+    let log_name = super::block_name(&config["trunk_provider"])?.to_owned();
+    let log = [palette.id(&format!("{log_name}[axis=y]")), palette.id(&format!("{log_name}[axis=x]")), palette.id(&format!("{log_name}[axis=z]"))];
     let leaves = Leaves::register(&config["foliage_provider"], palette)?;
     Some(Tree {
         log,
+        fancy,
         leaves,
         base_height: int(trunk, "base_height", 0),
         rand_a: int(trunk, "height_rand_a", 0),
@@ -140,7 +148,7 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
 impl Foliage {
     fn height(&self, random: &mut Wg, tree_height: i32) -> i32 {
         match self {
-            Self::Blob { height, .. } => *height,
+            Self::Blob { height, .. } | Self::Fancy { height, .. } => *height,
             Self::Spruce { trunk_height, .. } => 4.max(tree_height - trunk_height.sample(random)),
             Self::Pine { height, .. } => height.sample(random),
         }
@@ -148,7 +156,7 @@ impl Foliage {
 
     fn radius(&self, random: &mut Wg, trunk_height: i32) -> i32 {
         match self {
-            Self::Blob { radius, .. } | Self::Spruce { radius, .. } => radius.sample(random),
+            Self::Blob { radius, .. } | Self::Spruce { radius, .. } | Self::Fancy { radius, .. } => radius.sample(random),
             Self::Pine { radius, .. } => {
                 let base = radius.sample(random);
                 base + random.next_int_bounded((trunk_height + 1).max(1))
@@ -158,7 +166,7 @@ impl Foliage {
 
     fn offset(&self, random: &mut Wg) -> i32 {
         match self {
-            Self::Blob { offset, .. } | Self::Spruce { offset, .. } | Self::Pine { offset, .. } => offset.sample(random),
+            Self::Blob { offset, .. } | Self::Spruce { offset, .. } | Self::Pine { offset, .. } | Self::Fancy { offset, .. } => offset.sample(random),
         }
     }
 
@@ -166,6 +174,7 @@ impl Foliage {
         match self {
             Self::Blob { .. } => dx == radius && dz == radius && (random.next_int_bounded(2) == 0 || y == 0),
             Self::Spruce { .. } | Self::Pine { .. } => dx == radius && dz == radius && radius > 0,
+            Self::Fancy { .. } => ((dx as f32 + 0.5) * (dx as f32 + 0.5) + (dz as f32 + 0.5) * (dz as f32 + 0.5)) > (radius * radius) as f32,
         }
     }
 }
@@ -262,7 +271,8 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
     if clipped < tree_height && tree.size.min_clipped.is_none_or(|min| clipped < min) {
         return false;
     }
-    // The trunk: soil under it, then the logs.
+    // The trunk: soil under it, then the logs; each trunk ends in one or more
+    // places where leaves are made.
     if let Some(dirt) = tree.soil {
         let below = (origin.0, origin.1 - 1, origin.2);
         let current = p.region.get(below.0, below.1, below.2);
@@ -270,44 +280,56 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
             p.set_trunk(below, dirt);
         }
     }
-    for y in 0..clipped {
-        let pos = (origin.0, origin.1 + y, origin.2);
-        if p.valid_tree_pos(pos) {
-            p.set_trunk(pos, tree.log);
-        }
-    }
-    // The leaves, around the top of the trunk.
-    let top = (origin.0, origin.1 + clipped, origin.2);
-    let offset = tree.foliage.offset(random);
-    match &tree.foliage {
-        Foliage::Blob { .. } => {
-            for yo in (offset - foliage_height..=offset).rev() {
-                let radius = (leaf_radius - 1 - yo / 2).max(0);
-                p.leaves_row(tree, random, top, radius, yo, false);
+    let attachments: Vec<Pos> = if tree.fancy {
+        fancy_trunk(tree, &mut p, random, clipped, origin)
+    } else {
+        for y in 0..clipped {
+            let pos = (origin.0, origin.1 + y, origin.2);
+            if p.valid_tree_pos(pos) {
+                p.set_trunk(pos, tree.log[0]);
             }
         }
-        Foliage::Spruce { .. } => {
-            let mut radius = random.next_int_bounded(2);
-            let (mut max_radius, mut min_radius) = (1, 0);
-            for yo in (-foliage_height..=offset).rev() {
-                p.leaves_row(tree, random, top, radius, yo, false);
-                if radius >= max_radius {
-                    radius = min_radius;
-                    min_radius = 1;
-                    max_radius = (max_radius + 1).min(leaf_radius);
-                } else {
-                    radius += 1;
+        vec![(origin.0, origin.1 + clipped, origin.2)]
+    };
+    // The leaves, around each place the trunk ends.
+    for top in attachments {
+        let offset = tree.foliage.offset(random);
+        match &tree.foliage {
+            Foliage::Blob { .. } => {
+                for yo in (offset - foliage_height..=offset).rev() {
+                    let radius = (leaf_radius - 1 - yo / 2).max(0);
+                    p.leaves_row(tree, random, top, radius, yo, false);
                 }
             }
-        }
-        Foliage::Pine { .. } => {
-            let mut radius = 0;
-            for yo in (offset - foliage_height..=offset).rev() {
-                p.leaves_row(tree, random, top, radius, yo, false);
-                if radius >= 1 && yo == offset - foliage_height + 1 {
-                    radius -= 1;
-                } else if radius < leaf_radius {
-                    radius += 1;
+            Foliage::Fancy { .. } => {
+                for yo in (offset - foliage_height..=offset).rev() {
+                    let radius = leaf_radius + i32::from(!(yo == offset || yo == offset - foliage_height));
+                    p.leaves_row(tree, random, top, radius, yo, false);
+                }
+            }
+            Foliage::Spruce { .. } => {
+                let mut radius = random.next_int_bounded(2);
+                let (mut max_radius, mut min_radius) = (1, 0);
+                for yo in (-foliage_height..=offset).rev() {
+                    p.leaves_row(tree, random, top, radius, yo, false);
+                    if radius >= max_radius {
+                        radius = min_radius;
+                        min_radius = 1;
+                        max_radius = (max_radius + 1).min(leaf_radius);
+                    } else {
+                        radius += 1;
+                    }
+                }
+            }
+            Foliage::Pine { .. } => {
+                let mut radius = 0;
+                for yo in (offset - foliage_height..=offset).rev() {
+                    p.leaves_row(tree, random, top, radius, yo, false);
+                    if radius >= 1 && yo == offset - foliage_height + 1 {
+                        radius -= 1;
+                    } else if radius < leaf_radius {
+                        radius += 1;
+                    }
                 }
             }
         }
@@ -325,9 +347,17 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
 /// The game's `BeehiveDecorator`: sometimes a bee nest on the side of a log.
 fn beehive(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, probability: f32) {
     // The game sorts logs and leaves by height; the first and last are what it looks at.
-    let mut logs = p.trunks.clone();
+    let mut log_set = JavaSet::default();
+    for &log in &p.trunks {
+        log_set.insert(log);
+    }
+    let mut logs = log_set.in_order();
     logs.sort_by_key(|pos| pos.1);
-    let mut leaves = p.foliage.clone();
+    let mut leaf_set = JavaSet::default();
+    for &leaf in &p.foliage {
+        leaf_set.insert(leaf);
+    }
+    let mut leaves = leaf_set.in_order();
     leaves.sort_by_key(|pos| pos.1);
     if logs.is_empty() {
         return;
@@ -470,6 +500,100 @@ fn update_leaves(p: &mut Placement<'_>) {
             }
         }
     }
+}
+
+// --- the big oak's trunk -----------------------------------------------------------
+
+/// `Mth.floor` for a 32-bit float.
+fn floor_f32(v: f32) -> i32 {
+    let i = v as i32;
+    if v < i as f32 { i - 1 } else { i }
+}
+
+/// How wide the big oak's crown is at a height.
+fn tree_shape(height: i32, y: i32) -> f32 {
+    if (y as f32) < (height as f32) * 0.3 {
+        return -1.0;
+    }
+    let radius = height as f32 / 2.0;
+    let adjacent = radius - y as f32;
+    let mut distance = ((radius * radius - adjacent * adjacent) as f64).sqrt() as f32;
+    if adjacent == 0.0 {
+        distance = radius;
+    } else if adjacent.abs() >= radius {
+        return 0.0;
+    }
+    distance * 0.5
+}
+
+/// A line of logs (or, with `place` off, a check that the way is free).
+fn make_limb(tree: &Tree, p: &mut Placement<'_>, start: Pos, end: Pos, place: bool) -> bool {
+    if !place && start == end {
+        return true;
+    }
+    let delta = (end.0 - start.0, end.1 - start.1, end.2 - start.2);
+    let steps = delta.0.abs().max(delta.1.abs().max(delta.2.abs()));
+    let (dx, dy, dz) = (delta.0 as f32 / steps as f32, delta.1 as f32 / steps as f32, delta.2 as f32 / steps as f32);
+    for i in 0..=steps {
+        let pos = (start.0 + floor_f32(0.5 + i as f32 * dx), start.1 + floor_f32(0.5 + i as f32 * dy), start.2 + floor_f32(0.5 + i as f32 * dz));
+        if place {
+            if p.valid_tree_pos(pos) {
+                let (xd, zd) = ((pos.0 - start.0).abs(), (pos.2 - start.2).abs());
+                let most = xd.max(zd);
+                let axis = if most > 0 { if xd == most { 1 } else { 2 } } else { 0 };
+                p.set_trunk(pos, tree.log[axis]);
+            }
+        } else if !p.is_free(pos) {
+            return false;
+        }
+    }
+    true
+}
+
+/// The game's `FancyTrunkPlacer`: a trunk with branches ending in clumps of leaves.
+fn fancy_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_height: i32, origin: Pos) -> Vec<Pos> {
+    let height = tree_height + 2;
+    let trunk_height = (f64::from(height) * 0.618).floor() as i32;
+    let clusters = ((1.382 + (f64::from(height) / 13.0).powi(2)).floor() as i32).min(1);
+    let trunk_top = origin.1 + trunk_height;
+    // Where leaves go, and the height of the branch under each.
+    // (The first clump is at the height the branch loop starts from, not at the trunk's top.)
+    let mut coords: Vec<(Pos, i32)> = vec![((origin.0, origin.1 + height - 5, origin.2), trunk_top)];
+    for relative_y in (0..=height - 5).rev() {
+        let shape = tree_shape(height, relative_y);
+        if shape < 0.0 {
+            continue;
+        }
+        for _ in 0..clusters {
+            let radius = f64::from(shape) * (f64::from(random.next_float()) + 0.328);
+            let angle = f64::from(random.next_float() * 2.0) * std::f64::consts::PI;
+            let x = radius * angle.sin() + 0.5;
+            let z = radius * angle.cos() + 0.5;
+            let check_start = (origin.0 + x.floor() as i32, origin.1 + relative_y - 1, origin.2 + z.floor() as i32);
+            let check_end = (check_start.0, check_start.1 + 5, check_start.2);
+            if !make_limb(tree, p, check_start, check_end, false) {
+                continue;
+            }
+            let (dx, dz) = (origin.0 - check_start.0, origin.2 - check_start.2);
+            let branch_height = f64::from(check_start.1) - f64::from(dx * dx + dz * dz).sqrt() * 0.381;
+            let branch_top = if branch_height > f64::from(trunk_top) { trunk_top } else { branch_height as i32 };
+            let base = (origin.0, branch_top, origin.2);
+            if !make_limb(tree, p, base, check_start, false) {
+                continue;
+            }
+            coords.push((check_start, base.1));
+        }
+    }
+    make_limb(tree, p, origin, (origin.0, origin.1 + trunk_height, origin.2), true);
+    let long_enough = |local_y: i32| f64::from(local_y) >= f64::from(height) * 0.2;
+    for &(end, branch_base) in &coords {
+        let base = (origin.0, branch_base, origin.2);
+        if base == end || !long_enough(branch_base - origin.1) {
+            continue;
+        }
+        make_limb(tree, p, base, end, true);
+    }
+    coords.iter().filter(|(_, branch_base)| long_enough(branch_base - origin.1)).map(|(pos, _)| *pos).collect()
 }
 
 // --- fallen trees ---------------------------------------------------------------
