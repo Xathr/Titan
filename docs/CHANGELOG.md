@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.31.1
+- Water and lava made by the world generator now flow where the game lets them. The game marks the fluid blocks where two underground water or lava pockets meet, and ticks them once the chunk exists so they settle (water spills down a bank, lava runs into a cave). Titan marks the same blocks (worked out with the game's own rules) and ticks them as chunks are made.
+- Chunk generation is faster again: about 31 ms of one core for a chunk with its caves (from about 460 ms in v0.28). The biome of each cell is looked up once and shared, the ore vein noise is only worked out for the layers veins exist in, and a block's biome is no longer copied for every rule test.
+
 ## v0.31.0
 - Trees, first part: the birch and taiga trees of the game. Birch forests, taiga, snowy taiga and old growth birch forests now grow their trees in the game's places, with the game's heights, leaf shapes and leaf distances, the logs lying on the ground with mushrooms on them, and vines on the stumps. Bee nests are placed and take the random numbers the game gives them, so the trees that come after are right too. Checked against the game's own tree code: 62 whole forests in a flat test world and 40 areas (nine chunks each) of real terrain matched block for block.
 - Not yet: the trees of plains, forests, flower forests, jungles, savannas, swamps, dark forests, badlands, windswept hills and cherry groves (big oak, acacia, dark oak, jungle and mega trees, fancy trunks, vines on leaves and so on) and mushrooms, lilies, melons, lakes, springs, snow and ice. Those biomes still have their grass and flowers but no trees yet.

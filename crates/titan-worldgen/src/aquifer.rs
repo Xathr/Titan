@@ -63,6 +63,9 @@ pub struct AquiferConfig {
     pub surface_level: Arc<Node>,
 }
 
+/// How alike two aquifer distances must be for fluids between them to be left to flow.
+const FLOWING_UPDATE_SIMILARITY: f64 = -0.76;
+
 const WAY_BELOW_MIN_Y: i32 = -4064;
 const SURFACE_OFFSETS: [(i32, i32); 13] = [(0, 0), (-2, -1), (-1, -1), (0, -1), (1, -1), (-3, 0), (-2, 0), (-1, 0), (1, 0), (-2, 1), (-1, 1), (0, 1), (1, 1)];
 
@@ -77,6 +80,8 @@ pub struct Aquifer<'a> {
     /// fixed by the world, and every block near a cell asks for them again.
     locations: FxMap<(i32, i32, i32), (i32, i32, i32)>,
     statuses: FxMap<(i32, i32, i32), FluidStatus>,
+    /// Whether the last block asked about should have its fluid ticked once the chunk is made.
+    schedule: bool,
 }
 
 /// A fast hash for the small integer keys used here.
@@ -146,7 +151,7 @@ fn map(value: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f6
 
 impl<'a> Aquifer<'a> {
     pub fn new(config: &'a AquiferConfig, random: PositionalFactory, global: GlobalFluid, volume: &Volume) -> Self {
-        let mut aquifer = Self { config, random, global, skip_above_y: 0, surface_cache: FxMap::default(), locations: FxMap::default(), statuses: FxMap::default() };
+        let mut aquifer = Self { config, random, global, skip_above_y: 0, surface_cache: FxMap::default(), locations: FxMap::default(), statuses: FxMap::default(), schedule: false };
         let min_grid_x = grid_xz(volume.min[0] - 5);
         let max_grid_x = grid_xz(volume.max_block(0) - 5) + 1;
         let min_grid_z = grid_xz(volume.min[2] - 5);
@@ -202,7 +207,14 @@ impl<'a> Aquifer<'a> {
     }
 
     /// What block this is, given its density: `None` means the usual rock.
+    /// Whether the fluid just returned by [`compute_substance`](Self::compute_substance)
+    /// sits where two aquifers meet, so it may need to flow once the chunk exists.
+    pub fn should_schedule(&self) -> bool {
+        self.schedule
+    }
+
     pub fn compute_substance(&mut self, x: i32, y: i32, z: i32, density: f64) -> Option<Fill> {
+        self.schedule = false;
         if density > 0.0 {
             return None;
         }
@@ -242,9 +254,11 @@ impl<'a> Aquifer<'a> {
         let similarity12 = similarity(best[0].0, best[1].0);
         let fluid_here = status1.at(y);
         if similarity12 <= 0.0 {
+            self.schedule = similarity12 >= FLOWING_UPDATE_SIMILARITY && status1 != self.status_at(best[1].1);
             return Some(fill_of(fluid_here));
         }
         if fluid_here == Fluid::Water && self.global.at(y - 1).at(y - 1) == Fluid::Lava {
+            self.schedule = true;
             return Some(fill_of(fluid_here));
         }
         let mut barrier_noise = f64::NAN;
@@ -268,6 +282,14 @@ impl<'a> Aquifer<'a> {
                 return None;
             }
         }
+        let may_flow12 = status1 != status2;
+        let may_flow23 = similarity23 >= FLOWING_UPDATE_SIMILARITY && status2 != status3;
+        let may_flow13 = similarity13 >= FLOWING_UPDATE_SIMILARITY && status1 != status3;
+        self.schedule = if may_flow12 || may_flow23 || may_flow13 {
+            true
+        } else {
+            similarity13 >= FLOWING_UPDATE_SIMILARITY && similarity(best[0].0, best[3].0) >= FLOWING_UPDATE_SIMILARITY && status1 != self.status_at(best[3].1)
+        };
         Some(fill_of(fluid_here))
     }
 
