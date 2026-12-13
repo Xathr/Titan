@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.40.0
+- Old growth taigas: giant spruces and pines (a 2 by 2 trunk, tall layered crowns) with the podzol the game spreads round their feet. Checked block for block against the game: 28 whole giant trees in flat test worlds and 666 chunks of real terrain over 3 seeds.
+- Tall plants (large ferns, tall grass, flowers) lose their other half when a tree grows through them, as in the game.
+- `/speed` no longer stops you flying (the server now knows when you are flying), and without `walk` or `fly` it changes the speed you are using right now. The field of view change at high speeds comes from the game client reacting to the speed value.
+
 ## v0.39.0
 - Springs: the trickles of water and lava that run out of cliffs and cave walls are placed as the game does, and they start to flow.
 - Sugar cane (by water, in swamps, deserts and badlands), cacti in deserts and badlands, small brown and red mushrooms, lily pads, melons and firefly bushes.

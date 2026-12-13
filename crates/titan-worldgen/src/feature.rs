@@ -1090,7 +1090,7 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
             };
             Feature::Disk(Disk { rules, fallback, target: Pred::parse(data, &configured["target"])?, radius: IntProvider::parse(&configured["radius"])?, half_height: configured["half_height"].as_i64()? as i32 })
         }
-        "tree" => Feature::Tree(tree::parse_tree(configured, palette)?),
+        "tree" => Feature::Tree(tree::parse_tree(data, configured, palette)?),
         "huge_brown_mushroom" | "huge_red_mushroom" => Feature::Mushroom(mushroom::parse(data, configured, palette)?),
         "fallen_tree" => Feature::Fallen(tree::parse_fallen(configured, palette)?),
         "random_selector" => {

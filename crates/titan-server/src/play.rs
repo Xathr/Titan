@@ -403,6 +403,10 @@ where
                         let set: SetCreativeModeSlot = packet.decode_prefix()?;
                         hotbar.set_creative_slot(set.slot, set.item);
                     }
+                    serverbound::PLAYER_ABILITIES => {
+                        let abilities: titan_protocol::packets::play::ClientAbilities = packet.decode()?;
+                        slot.set_flying(abilities.flying);
+                    }
                     serverbound::PLAYER_INPUT => {
                         let input: PlayerInput = packet.decode()?;
                         slot.set_sneaking(input.sneaking());

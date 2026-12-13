@@ -35,6 +35,7 @@ pub mod serverbound {
     pub const MOVE_PLAYER_STATUS_ONLY: i32 = 0x21;
     pub const SET_CARRIED_ITEM: i32 = 0x36;
     pub const CLIENT_INFORMATION: i32 = 0x0E;
+    pub const PLAYER_ABILITIES: i32 = 0x28;
     pub const PLAYER_COMMAND: i32 = 0x2A;
     pub const PLAYER_INPUT: i32 = 0x2B;
     pub const PUNCH: i32 = 0x2E;
@@ -1089,6 +1090,22 @@ impl Decode for PlayerCommand {
             other => CommandAction::Other(other),
         };
         Ok(Self { entity_id, action, data: r.read_varint()? })
+    }
+}
+
+/// Serverbound, Play state, ID 0x28 (Player Abilities): the player started or stopped flying.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientAbilities {
+    pub flying: bool,
+}
+
+impl Packet for ClientAbilities {
+    const ID: i32 = serverbound::PLAYER_ABILITIES;
+}
+
+impl Decode for ClientAbilities {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { flying: r.read_u8()? & 0x02 != 0 })
     }
 }
 

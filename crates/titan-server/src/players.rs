@@ -226,6 +226,8 @@ struct Member {
     /// How many times the usual walking and flying speed `/speed` gave them.
     walk_speed: f32,
     fly_speed: f32,
+    /// Whether the player is flying right now (as their client last said).
+    flying: bool,
 }
 
 /// Where players first appear.
@@ -291,6 +293,7 @@ impl Players {
             let (uuid, member) = members.iter_mut().find(|(_, m)| m.announced && m.name.eq_ignore_ascii_case(name))?;
             let old = member.look;
             member.game_mode = mode;
+            member.flying = mode == 3;
             member.look.invisible = mode == 3;
             let entries = member.look.changes_from(&old);
             let entry = PlayerListEntry { uuid: *uuid, name: member.name.clone(), game_mode: mode, properties: member.properties.clone() };
@@ -312,6 +315,7 @@ impl Players {
             let members = self.members();
             let Some(member) = members.values().find(|m| m.entity_id == entity_id) else { return };
             let mut a = PlayerAbilities::for_game_mode(member.game_mode);
+            a.flying = a.may_fly && member.flying;
             a.walking_speed *= member.walk_speed;
             a.flying_speed *= member.fly_speed;
             a
@@ -321,10 +325,16 @@ impl Players {
 
     /// Sets how fast a player walks and/or flies (1 is the usual speed).
     /// Returns their name as spelt, or `None` if nobody is called that.
-    pub fn set_speed(&self, name: &str, walk: Option<f32>, fly: Option<f32>) -> Option<String> {
+    /// With neither kind given, `either` goes to the one the player is using now.
+    pub fn set_speed(&self, name: &str, walk: Option<f32>, fly: Option<f32>, either: Option<f32>) -> Option<String> {
         let (entity_id, real) = {
             let mut members = self.members();
             let member = members.values_mut().find(|m| m.announced && m.name.eq_ignore_ascii_case(name))?;
+            let (walk, fly) = match either {
+                Some(v) if member.flying => (walk, fly.or(Some(v))),
+                Some(v) => (walk.or(Some(v)), fly),
+                None => (walk, fly),
+            };
             if let Some(w) = walk {
                 member.walk_speed = w;
             }
@@ -442,6 +452,7 @@ impl Players {
                 latency: None,
                 walk_speed: 1.0,
                 fly_speed: 1.0,
+                flying: false,
             },
         );
         drop(members);
@@ -507,6 +518,13 @@ impl PlayerSlot<'_> {
     }
 
     /// The player started or stopped sprinting.
+    /// The player started or stopped flying (double-tapping jump in creative).
+    pub fn set_flying(&self, flying: bool) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.flying = flying;
+        }
+    }
+
     pub fn set_sprinting(&self, sprinting: bool) {
         self.update_look(|look| look.sprinting = sprinting);
     }

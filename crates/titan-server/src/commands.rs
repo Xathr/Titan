@@ -250,13 +250,13 @@ fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
         return vec![SPEED_USAGE.to_owned()];
     }
     let target = target.unwrap_or(ctx.name);
-    let (walk, fly) = match kind.as_deref() {
-        Some("walk") => (Some(value), None),
-        Some("fly") => (None, Some(value)),
-        _ => (Some(value), Some(value)),
+    let (walk, fly, either) = match kind.as_deref() {
+        Some("walk") => (Some(value), None, None),
+        Some("fly") => (None, Some(value), None),
+        _ => (None, None, Some(value)),
     };
-    match ctx.players.set_speed(target, walk, fly) {
-        Some(name) => vec![format!("Set §f{name}§r's {} speed to §a{value}", kind.as_deref().unwrap_or("walk and fly"))],
+    match ctx.players.set_speed(target, walk, fly, either) {
+        Some(name) => vec![format!("Set §f{name}§r's {} speed to §a{value}§r (§7walk or fly: say which with /speed <n> walk|fly§r)", kind.as_deref().unwrap_or("current"))],
         None => vec![format!("! No player called {target} is online")],
     }
 }
