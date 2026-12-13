@@ -30,6 +30,19 @@ thread_local! {
     static LAST_LOOKUP: std::cell::Cell<Option<(i64, Cell3, usize)>> = const { std::cell::Cell::new(None) };
 }
 
+impl BiomeSource {
+    /// The climate at a cell, from the thread's cache when it is there.
+    fn cached_climate(&self, x: i32, y: i32, z: i32) -> crate::biome::Target {
+        CLIMATE_CACHE.with_borrow_mut(|(seed, cache)| {
+            if *seed != self.zoom_seed || cache.len() > 8_000 {
+                cache.clear();
+                *seed = self.zoom_seed;
+            }
+            cache.entry((x, y, z)).or_insert_with(|| self.climate.sample(x, y, z)).to_owned()
+        })
+    }
+}
+
 impl BiomeAt for BiomeSource {
     fn biome_at(&self, x: i32, y: i32, z: i32) -> &str {
         let cell = zoom::cell_for_block(self.zoom_seed, x, y, z);
@@ -88,6 +101,8 @@ pub struct Terrain {
     blocks: Arc<Vec<u16>>,
     biomes: Arc<Vec<[u16; 64]>>,
     heights: crate::feature::Heights,
+    /// Fluid blocks the game ticks once the chunk exists (where aquifers meet).
+    fluids: Vec<(i32, i32, i32)>,
 }
 
 /// The most terrain chunks kept: each finished chunk needs the 5 by 5 around it.
@@ -143,7 +158,13 @@ impl Overworld {
     /// The blocks of a finished chunk (shape, fluids and surface layers) as
     /// numbers into [`Overworld::palette`], in the game's order.
     pub fn generate_chunk(&self, chunk_x: i32, chunk_z: i32) -> Vec<u16> {
-        let (fills, mut aquifer, volume) = self.shape_chunk(chunk_x, chunk_z);
+        self.generate_chunk_marked(chunk_x, chunk_z).0
+    }
+
+    /// Like [`generate_chunk`](Self::generate_chunk), also giving the fluid
+    /// blocks the game would tick once the chunk exists.
+    pub fn generate_chunk_marked(&self, chunk_x: i32, chunk_z: i32) -> (Vec<u16>, Vec<(i32, i32, i32)>) {
+        let (fills, mut aquifer, volume, mut marked) = self.shape_chunk(chunk_x, chunk_z);
         let mut blocks: Vec<u16> = fills
             .into_iter()
             .map(|fill| match fill {
@@ -154,13 +175,14 @@ impl Overworld {
             })
             .collect();
         let info = self.surface.build(chunk_x, chunk_z, &mut blocks, &self.biomes);
-        self.carve(chunk_x, chunk_z, &mut blocks, &volume, &mut aquifer, &info);
-        blocks
+        self.carve(chunk_x, chunk_z, &mut blocks, &volume, &mut aquifer, &info, &mut marked);
+        (blocks, marked)
     }
 
     /// Digs the caves and canyons into a chunk that has its surface, filling
     /// what they open with air, water or lava the way the game's aquifers say.
-    fn carve(&self, chunk_x: i32, chunk_z: i32, blocks: &mut [u16], volume: &Volume, aquifer: &mut Aquifer<'_>, info: &SurfaceInfo) {
+    #[allow(clippy::too_many_arguments)]
+    fn carve(&self, chunk_x: i32, chunk_z: i32, blocks: &mut [u16], volume: &Volume, aquifer: &mut Aquifer<'_>, info: &SurfaceInfo, marked: &mut Vec<(i32, i32, i32)>) {
         if !self.caves {
             return;
         }
@@ -198,6 +220,9 @@ impl Overworld {
                     Fill::Lava => LAVA,
                 };
                 blocks[at] = state;
+                if aquifer.should_schedule() && (state == WATER || state == LAVA) {
+                    marked.push((world_x, y, world_z));
+                }
                 let column = (z * 16 + x) as usize;
                 if state != AIR {
                     heights[column] = heights[column].max(y + 1);
@@ -225,9 +250,9 @@ impl Overworld {
         if let Some(found) = self.terrain.lock().unwrap_or_else(|e| e.into_inner()).map.get(&(cx, cz)) {
             return found.clone();
         }
-        let blocks = self.generate_chunk(cx, cz);
+        let (blocks, fluids) = self.generate_chunk_marked(cx, cz);
         let heights = crate::feature::Region::heights_of(&blocks, &self.decorator.flags());
-        let made = Arc::new(Terrain { blocks: Arc::new(blocks), biomes: Arc::new(self.chunk_biomes(cx, cz)), heights });
+        let made = Arc::new(Terrain { blocks: Arc::new(blocks), biomes: Arc::new(self.chunk_biomes(cx, cz)), heights, fluids });
         let mut cache = self.terrain.lock().unwrap_or_else(|e| e.into_inner());
         if cache.map.insert((cx, cz), made.clone()).is_none() {
             cache.order.push_back((cx, cz));
@@ -310,6 +335,12 @@ impl Overworld {
         *self.decorations.lock().unwrap_or_else(|e| e.into_inner()) = DecorationCache::default();
     }
 
+    /// The fluid blocks of chunk `(cx, cz)` that should be ticked once it exists, as
+    /// the game does for the places where aquifers meet.
+    pub fn fluid_updates(&self, cx: i32, cz: i32) -> Vec<(i32, i32, i32)> {
+        self.terrain(cx, cz).fluids.clone()
+    }
+
     /// How many terrain chunks and feature changes are being kept (for measuring memory).
     pub fn cache_stats(&self) -> (usize, usize, usize) {
         let terrain = self.terrain.lock().unwrap_or_else(|e| e.into_inner()).map.len();
@@ -334,7 +365,7 @@ impl Overworld {
             for x in 0..4 {
                 for y in 0..4 {
                     for z in 0..4 {
-                        let target = self.biomes.climate.sample(chunk_x * 4 + x, quart_y + y, chunk_z * 4 + z);
+                        let target = self.biomes.cached_climate(chunk_x * 4 + x, quart_y + y, chunk_z * 4 + z);
                         cells[(y * 16 + z * 4 + x) as usize] = self.biomes.table.find_index(&target) as u16;
                     }
                 }
@@ -370,21 +401,26 @@ impl Overworld {
         self.shape_chunk(chunk_x, chunk_z).0
     }
 
-    fn shape_chunk(&self, chunk_x: i32, chunk_z: i32) -> (Vec<Fill>, Aquifer<'_>, Volume) {
+    #[allow(clippy::type_complexity)]
+    fn shape_chunk(&self, chunk_x: i32, chunk_z: i32) -> (Vec<Fill>, Aquifer<'_>, Volume, Vec<(i32, i32, i32)>) {
         let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
         let density = self.final_density.sample_volume(&volume);
         let mut aquifer = Aquifer::new(&self.aquifer, self.aquifer_random, self.global, &volume);
         let mut blocks = vec![Fill::Air; volume.len()];
+        let mut marked = Vec::new();
         for z in 0..16 {
             for x in 0..16 {
                 for y in (0..HEIGHT).rev() {
                     let index = volume.index(x, y, z);
                     let fill = aquifer.compute_substance(volume.block(0, x), volume.block(1, y), volume.block(2, z), f64::from(density[index]));
                     blocks[index] = fill.unwrap_or(Fill::Stone);
+                    if aquifer.should_schedule() && matches!(fill, Some(Fill::Water | Fill::Lava)) {
+                        marked.push((volume.block(0, x), volume.block(1, y), volume.block(2, z)));
+                    }
                 }
             }
         }
-        (blocks, aquifer, volume)
+        (blocks, aquifer, volume, marked)
     }
 }
 

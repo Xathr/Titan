@@ -32,6 +32,9 @@ pub async fn run(shared: Arc<Shared>) {
 
         let started = Instant::now();
         let ticks = shared.advance_world();
+        for pos in shared.world.take_pending_fluids() {
+            crate::fluid::touch(&shared, pos);
+        }
         shared.run_scheduled(ticks);
         shared.players.sync_entities();
         if ticks % CLOCK_SYNC_TICKS == 0 {

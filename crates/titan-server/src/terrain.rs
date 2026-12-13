@@ -142,6 +142,8 @@ struct Vanilla {
     biome_ids: Vec<i32>,
     /// Where players stand when they arrive, worked out once.
     spawn: std::sync::OnceLock<i32>,
+    /// Fluid blocks of newly made chunks that should be ticked (see [`Generator::take_pending_fluids`]).
+    pending_fluids: std::sync::Mutex<Vec<(i32, i32, i32)>>,
 }
 
 impl Vanilla {
@@ -160,7 +162,7 @@ impl Vanilla {
         let biome_ids = (0..overworld.biome_count())
             .map(|i| crate::config_data::registry_entry_id("worldgen/biome", overworld.biome_name(i as u16)).unwrap_or(0))
             .collect();
-        Self { overworld, states, biome_ids, spawn: std::sync::OnceLock::new() }
+        Self { overworld, states, biome_ids, spawn: std::sync::OnceLock::new(), pending_fluids: std::sync::Mutex::new(Vec::new()) }
     }
 
     /// The y of the first free block above the highest solid one in a column,
@@ -177,6 +179,7 @@ impl Vanilla {
 
     fn sections(&self, cx: i32, cz: i32) -> Vec<Section> {
         let blocks = self.overworld.finished_chunk(cx, cz);
+        self.pending_fluids.lock().unwrap_or_else(|e| e.into_inner()).extend(self.overworld.fluid_updates(cx, cz));
         let volume = titan_worldgen::noise::Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
         (0..SECTIONS)
             .map(|s| {
@@ -383,6 +386,12 @@ impl Generator {
     }
 
     /// Where new players appear: a standing place on land near the origin.
+    /// The fluid blocks of chunks made since the last call, to be ticked so
+    /// water and lava that meet at the edge of aquifers settle.
+    pub fn take_pending_fluids(&self) -> Vec<(i32, i32, i32)> {
+        self.vanilla.as_ref().map(|v| std::mem::take(&mut *v.pending_fluids.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default()
+    }
+
     /// Lets go of the generator's kept chunks when nothing was generated for `idle`.
     pub fn trim_if_idle(&self, idle: std::time::Duration) {
         if let Some(vanilla) = &self.vanilla {
