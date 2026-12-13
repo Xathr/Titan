@@ -371,7 +371,7 @@ pub fn set_generation_threads(n: usize) {
 
 fn generation_threads() -> usize {
     match GENERATION_THREADS.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => (std::thread::available_parallelism().map_or(2, |n| n.get()) / 2).max(1),
+        0 => (std::thread::available_parallelism().map_or(2, |n| n.get()) * 3).div_ceil(4).max(1),
         n => n,
     }
 }

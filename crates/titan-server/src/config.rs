@@ -44,8 +44,8 @@ pub struct Config {
     /// one, or "flat" for a superflat.
     /// Only used when a world is first made; after that the world remembers.
     pub world_type: String,
-    /// Threads that make new terrain. 0 uses half the cores, so the server
-    /// keeps a steady 20 TPS while the world loads.
+    /// Threads that make new terrain. 0 uses three quarters of the cores, so the
+    /// server keeps a steady 20 TPS while the world loads.
     pub generation_threads: usize,
     /// Seed for terrain. 0 picks a random one when the world is made.
     pub seed: i64,
@@ -172,8 +172,8 @@ autosave_seconds = {autosave}
 #   "flat"    = an endless flat grass plain
 world_type = "{world_type}"
 
-# How many threads make new terrain. 0 = half of the cores (at least 1), which
-# keeps ticks steady while the world loads. More loads chunks faster but can
+# How many threads make new terrain. 0 = three quarters of the cores (at least 1),
+# which loads quickly and keeps ticks steady. More loads chunks faster but can
 # make the server lag while players explore.
 generation_threads = {gen_threads}
 

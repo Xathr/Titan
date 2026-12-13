@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.32.2
+- Chunks load faster: terrain is now made on three quarters of the cores (was half), now that block changes no longer wait for chunk making. `generation_threads` in `titan.toml` still sets it by hand (0 = automatic).
+
 ## v0.32.1
 - Fixes the long pauses (ticks of a second or more, 5 ticks per second) after joining a vanilla world. Causes: (1) making a chunk happened while a lock on the world was held, so any block change had to wait for it; making chunks, saving and light look-ups no longer hold it. (2) Fluid updates could make chunks again in the middle of a tick; they now only look at chunks already in memory, only the generator's fluid blocks that have air beside or under them are ticked, the queue of due updates is a heap instead of a list scanned every tick, and a tick spends at most 12 ms on them. The chunk memory of 96 recent chunks (was 24) keeps more of the view at hand.
 
