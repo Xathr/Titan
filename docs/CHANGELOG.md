@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.47.0
+- Players now come back where they left: position, the way they were looking, game mode and inventory are saved when they leave (in `world/playerdata`) and restored when they join. The inventory is kept exactly as the client sent each stack, so names and enchantments survive too.
+
 ## v0.46.4
 - Fix: the 26.4 client crashed reading the first chunk ("No value with id 80"). 26.4 sends a biome for every block of a chunk (4096 per section), not one per 4x4x4 cells. Titan now works out and sends the game's per-block biomes, smoothed between cells as the game does.
 

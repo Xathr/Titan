@@ -5,7 +5,7 @@
 **Minecraft, minus the weight:** a lean Java Edition server in Rust that does
 almost nothing when nobody is online.
 
-**Status: early development.** Titan currently speaks protocol **777
+**Status: early development.** Titan currently speaks protocol **778
 (Minecraft 26.4)** and supports:
 
 | Feature | State |
@@ -22,6 +22,7 @@ almost nothing when nobody is online.
 | Breaking and placing blocks (creative mode), seen by everyone, with sky and block light | working |
 | Saving the world to disk (autosave and on shutdown) | working |
 | Terrain: hills, mountains, seas, beaches, caves and trees, from a seed | working |
+| Players come back where they left, with their game mode and inventory | working |
 | Held items and armour on other players, mobs, survival | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 You join a generated world (or a flat one, if you choose) in creative mode. You can

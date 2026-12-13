@@ -809,12 +809,14 @@ impl Decode for SetCarriedItem {
 /// Only the start of the item stack is read: how many, and which item. The
 /// optional data components that may follow (names, enchantments, ...) are
 /// ignored, because they have no bearing on what block the item places.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetCreativeModeSlot {
     /// Inventory slot; the hotbar is slots 36 to 44.
     pub slot: i16,
     /// The item's ID in the `minecraft:item` registry, or `None` for an empty slot.
     pub item: Option<i32>,
+    /// The whole item stack as the client wrote it, kept to give it back later.
+    pub stack: Vec<u8>,
 }
 
 impl Packet for SetCreativeModeSlot {
@@ -824,9 +826,37 @@ impl Packet for SetCreativeModeSlot {
 impl Decode for SetCreativeModeSlot {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let slot = r.read_i16()?;
-        let count = r.read_varint()?;
-        let item = if count > 0 { Some(r.read_varint()?) } else { None };
-        Ok(Self { slot, item })
+        let stack = r.read_bytes(r.remaining())?.to_vec();
+        let mut inner = Reader::new(&stack);
+        let count = inner.read_varint()?;
+        let item = if count > 0 { Some(inner.read_varint()?) } else { None };
+        Ok(Self { slot, item, stack })
+    }
+}
+
+/// Clientbound, Play state, ID 0x13 (Set Container Content): everything in a
+/// window at once. Each stack is given as the bytes the client wrote.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerSetContent {
+    pub window: i32,
+    pub state_id: i32,
+    pub stacks: Vec<Vec<u8>>,
+    pub carried: Vec<u8>,
+}
+
+impl Packet for ContainerSetContent {
+    const ID: i32 = 0x13;
+}
+
+impl Encode for ContainerSetContent {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.window);
+        out.write_varint(self.state_id);
+        out.write_varint(self.stacks.len() as i32);
+        for stack in &self.stacks {
+            out.extend_from_slice(stack);
+        }
+        out.extend_from_slice(&self.carried);
     }
 }
 
@@ -1515,11 +1545,11 @@ mod tests {
                 .unwrap()
         };
         // slot 36, count 1, item 1 (stone), no components added or removed
-        assert_eq!(decode(&[0, 36, 1, 1, 0, 0]), SetCreativeModeSlot { slot: 36, item: Some(1) });
+        assert_eq!(decode(&[0, 36, 1, 1, 0, 0]), SetCreativeModeSlot { slot: 36, item: Some(1), stack: vec![1, 1, 0, 0] });
         // a stack with components: the patch after the item is ignored
         assert_eq!(decode(&[0, 40, 64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF]).item, Some(178));
         // an empty slot is a single zero count
-        assert_eq!(decode(&[0, 36, 0]), SetCreativeModeSlot { slot: 36, item: None });
+        assert_eq!(decode(&[0, 36, 0]), SetCreativeModeSlot { slot: 36, item: None, stack: vec![0] });
         // negative slots (such as -1 for "dropped") decode too
         assert_eq!(decode(&[0xFF, 0xFF, 0]).slot, -1);
     }

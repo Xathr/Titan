@@ -184,7 +184,11 @@ where
     }
     let radius = i32::from(shared.config.view_distance);
     let (spawn_x, spawn_y, spawn_z) = shared.world.spawn();
-    let mut center = ((spawn_x.floor() as i32) >> 4, (spawn_z.floor() as i32) >> 4);
+    // A returning player comes back where they left; a new one starts at the spawn.
+    let (start_x, start_y, start_z) = slot.position();
+    let (start_yaw, start_pitch) = slot.rotation();
+    let game_mode = slot.game_mode();
+    let mut center = ((start_x.floor() as i32) >> 4, (start_z.floor() as i32) >> 4);
 
     // The join burst: world info first, then the loading screen and chunks.
     let mut out = Vec::with_capacity(512);
@@ -202,21 +206,14 @@ where
             limited_crafting: false,
             dimension_type: shared.overworld_type,
             dimension: "minecraft:overworld".to_owned(),
-            game_mode: 1, // creative
+            game_mode,
             is_flat: shared.world.kind() == crate::terrain::Kind::Flat,
             sea_level: 63,
         },
     )?;
     encode_typed(
         &mut out,
-        &PlayerAbilities {
-            invulnerable: true,
-            flying: false,
-            may_fly: true,
-            instant_build: true,
-            flying_speed: 0.05,
-            walking_speed: 0.1,
-        },
+        &PlayerAbilities::for_game_mode(game_mode),
     )?;
     encode_typed(&mut out, &Commands { commands: commands::tree() })?;
     encode_typed(
@@ -234,13 +231,16 @@ where
         &mut out,
         &SyncPlayerPosition {
             teleport_id: 1,
-            x: spawn_x,
-            y: spawn_y,
-            z: spawn_z,
-            yaw: 0.0,
-            pitch: 0.0,
+            x: start_x,
+            y: start_y,
+            z: start_z,
+            yaw: start_yaw,
+            pitch: start_pitch,
         },
     )?;
+    if let Some(stacks) = slot.inventory() {
+        encode_typed(&mut out, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks, carried: vec![0] })?;
+    }
     encode_typed(
         &mut out,
         &GameEvent { event: GameEvent::LEVEL_CHUNKS_LOAD_START, value: 0.0 },
@@ -288,6 +288,14 @@ where
     let mut ready = 0usize;
     let mut ahead: Option<(usize, tokio::task::JoinHandle<()>)> = None;
     let mut hotbar = Hotbar::default();
+    if let Some(stacks) = slot.inventory() {
+        for (index, stack) in stacks.iter().enumerate().skip(36).take(9) {
+            let mut r = titan_protocol::reader::Reader::new(stack);
+            if r.read_varint().is_ok_and(|count| count > 0) {
+                hotbar.set_creative_slot(index as i16, r.read_varint().ok());
+            }
+        }
+    }
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
 
     loop {
@@ -401,6 +409,7 @@ where
                         // Only the start of the stack matters; see the packet's docs.
                         let set: SetCreativeModeSlot = packet.decode_prefix()?;
                         hotbar.set_creative_slot(set.slot, set.item);
+                        slot.record_stack(set.slot, &set.stack);
                     }
                     serverbound::PLAYER_ABILITIES => {
                         let abilities: titan_protocol::packets::play::ClientAbilities = packet.decode()?;

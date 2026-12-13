@@ -15,7 +15,7 @@ use titan_protocol::packets::play::{
 use titan_protocol::packets::login::Property;
 use titan_protocol::{Encode, Packet, encode_typed};
 use tokio::sync::{Notify, broadcast};
-use tracing::info;
+use tracing::{info, warn};
 use uuid::Uuid;
 
 /// A complete, ready-to-send packet frame shared between connections.
@@ -229,6 +229,8 @@ struct Member {
     fly_speed: f32,
     /// Whether the player is flying right now (as their client last said).
     flying: bool,
+    /// What the player's inventory holds: slot and the stack as the client wrote it.
+    slots: std::collections::BTreeMap<u8, Vec<u8>>,
 }
 
 /// Where players first appear.
@@ -250,6 +252,8 @@ pub struct Players {
     wake: Notify,
     max: usize,
     spawn: (f64, f64, f64),
+    /// Where each player's data is kept, if the world is saved.
+    data_dir: Mutex<Option<std::path::PathBuf>>,
 }
 
 impl Players {
@@ -259,7 +263,16 @@ impl Players {
     }
 
     pub fn with_spawn(max: usize, spawn: (f64, f64, f64)) -> Self {
-        Self { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, spawn }
+        Self { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, spawn, data_dir: Mutex::new(None) }
+    }
+
+    /// Players' positions and inventories are kept in this folder from now on.
+    pub fn set_data_dir(&self, dir: std::path::PathBuf) {
+        *self.data_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+    }
+
+    fn data_dir(&self) -> Option<std::path::PathBuf> {
+        self.data_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     fn members(&self) -> MutexGuard<'_, HashMap<Uuid, Member>> {
@@ -440,20 +453,33 @@ impl Players {
         if members.len() >= self.max {
             return Err(JoinError::Full(self.max));
         }
+        let saved = self.data_dir().and_then(|dir| crate::playerdata::PlayerData::load(&dir, uuid));
+        let mut motion = Motion::at(self.spawn.0, self.spawn.1, self.spawn.2);
+        let (mut game_mode, mut slots) = (1, std::collections::BTreeMap::new());
+        if let Some(data) = saved {
+            motion = Motion::at(data.position.0, data.position.1, data.position.2);
+            motion.yaw = data.yaw;
+            motion.pitch = data.pitch;
+            motion.base_yaw = data.yaw;
+            motion.base_pitch = data.pitch;
+            game_mode = data.game_mode;
+            slots = data.slots.into_iter().collect();
+        }
         members.insert(
             uuid,
             Member {
                 name: name.to_owned(),
-                game_mode: 1,
+                game_mode,
                 entity_id,
                 announced: false,
-                motion: Motion::at(self.spawn.0, self.spawn.1, self.spawn.2),
+                motion,
                 look: Look::default(),
                 properties: Arc::from([]),
                 latency: None,
                 walk_speed: 1.0,
                 fly_speed: 1.0,
                 flying: false,
+                slots,
             },
         );
         drop(members);
@@ -565,6 +591,32 @@ impl PlayerSlot<'_> {
             .map_or(self.players.spawn, |m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
+    /// Remembers what the client says is in an inventory slot.
+    pub fn record_stack(&self, slot: i16, stack: &[u8]) {
+        let Ok(slot) = u8::try_from(slot) else { return };
+        if slot > 45 {
+            return;
+        }
+        if let Some(member) = self.players.members().get_mut(&self.uuid) {
+            if stack.first().is_none_or(|count| *count == 0) {
+                member.slots.remove(&slot);
+            } else {
+                member.slots.insert(slot, stack.to_vec());
+            }
+        }
+    }
+
+    /// The 46 slots of the player's inventory window, each as the bytes of a
+    /// stack (a single zero for an empty slot), if anything is in it.
+    pub fn inventory(&self) -> Option<Vec<Vec<u8>>> {
+        let members = self.players.members();
+        let member = members.get(&self.uuid)?;
+        if member.slots.is_empty() {
+            return None;
+        }
+        Some((0..46u8).map(|i| member.slots.get(&i).cloned().unwrap_or_else(|| vec![0])).collect())
+    }
+
     pub fn is_sneaking(&self) -> bool {
         self.players.members().get(&self.uuid).is_some_and(|m| m.look.sneaking)
     }
@@ -635,7 +687,16 @@ impl PlayerSlot<'_> {
 impl Drop for PlayerSlot<'_> {
     fn drop(&mut self) {
         let mut members = self.players.members();
-        let announced = members.remove(&self.uuid).is_some_and(|m| m.announced);
+        let gone = members.remove(&self.uuid);
+        let announced = gone.as_ref().is_some_and(|m| m.announced);
+        if let (Some(m), Some(dir)) = (&gone, self.players.data_dir()) {
+            if m.announced {
+                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect() };
+                if let Err(e) = data.save(&dir, self.uuid) {
+                    warn!("could not save the data of {}: {e}", self.name);
+                }
+            }
+        }
         if announced {
             let secs = self.joined.elapsed().as_secs();
             let played = if secs >= 3600 { format!("{}h {:02}m", secs / 3600, secs / 60 % 60) } else { format!("{}m {:02}s", secs / 60, secs % 60) };
@@ -656,6 +717,36 @@ mod tests {
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)
+    }
+
+    #[test]
+    fn a_returning_player_gets_their_place_and_inventory_back() {
+        let dir = std::env::temp_dir().join(format!("titan-return-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let players = Players::new(2);
+        players.set_data_dir(dir.clone());
+        {
+            let a = players.reserve(id(5), "Ann", 1).unwrap();
+            let _rx = players.subscribe();
+            a.announce();
+            a.apply_move(&PlayerMove { position: Some((100.5, 70.0, -20.5)), rotation: Some((45.0, 10.0)), on_ground: true });
+            a.record_stack(36, &[1, 1, 0, 0]);
+            a.record_stack(40, &[3, 5, 0, 0]);
+            a.record_stack(40, &[0]); // taken out again
+            assert!(players.set_game_mode("Ann", 0).is_some());
+        }
+        let back = players.reserve(id(5), "Ann", 2).unwrap();
+        assert_eq!(back.position(), (100.5, 70.0, -20.5));
+        assert_eq!(back.rotation(), (45.0, 10.0));
+        assert_eq!(back.game_mode(), 0);
+        let inventory = back.inventory().expect("something is in it");
+        assert_eq!(inventory.len(), 46);
+        assert_eq!(inventory[36], vec![1, 1, 0, 0]);
+        assert_eq!(inventory[40], vec![0]);
+        let stranger = players.reserve(id(6), "Bo", 3).unwrap();
+        assert_eq!(stranger.position(), players.spawn);
+        assert!(stranger.inventory().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

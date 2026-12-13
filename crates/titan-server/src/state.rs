@@ -118,10 +118,14 @@ impl Shared {
                 "online_mode is on, but this build does not include it. Rebuild without --no-default-features: cargo build --release",
             ));
         }
+        let players = Players::with_spawn(config.max_players as usize, world.spawn());
+        if !config.world_dir.as_os_str().is_empty() {
+            players.set_data_dir(config.world_dir.join("playerdata"));
+        }
         Ok(Self {
             #[cfg(feature = "online")]
             auth,
-            players: Players::with_spawn(config.max_players as usize, world.spawn()),
+            players,
             config,
             config_data,
             world,

@@ -14,6 +14,7 @@ mod net;
 mod online;
 mod play;
 mod placement;
+mod playerdata;
 mod players;
 mod section;
 mod server;
