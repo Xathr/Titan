@@ -22,14 +22,31 @@ const WORLD_DEPTH: usize = 384;
 const RANGE: i32 = 4;
 
 /// The game's table for sine and cosine, in 32-bit floats.
-static SIN: LazyLock<Vec<f32>> = LazyLock::new(|| (0..65536).map(|i| (f64::from(i) / 10430.378350470453).sin() as f32).collect());
+static SIN: LazyLock<Vec<f32>> = LazyLock::new(|| {
+    let mut table: Vec<f32> = (0..65536).map(|i| (f64::from(i) / 10430.378350470453).sin() as f32).collect();
+    // 26.4 makes the four quarter turns exact.
+    table[0] = 0.0;
+    table[16384] = 1.0;
+    table[32768] = 0.0;
+    table[49152] = -1.0;
+    table
+});
 
+/// The game's table-based sine (26.4 rounds to the nearest entry and is odd).
 pub(crate) fn sin(x: f64) -> f32 {
-    SIN[(((x * 10430.378350470453) as i64) & 0xFFFF) as usize]
+    if x >= 0.0 {
+        SIN[(((x * 10430.378350470453 + 0.5) as i64) & 0xFFFF) as usize]
+    } else {
+        -SIN[(((-x * 10430.378350470453 + 0.5) as i64) & 0xFFFF) as usize]
+    }
 }
 
 pub(crate) fn cos(x: f64) -> f32 {
-    SIN[(((x * 10430.378350470453 + 16384.0) as i64) & 0xFFFF) as usize]
+    if x >= 0.0 {
+        SIN[(((x * 10430.378350470453 + 16384.0 + 0.5) as i64) & 0xFFFF) as usize]
+    } else {
+        SIN[(((-x * 10430.378350470453 + 16384.0 + 0.5) as i64) & 0xFFFF) as usize]
+    }
 }
 
 const PI: f32 = std::f32::consts::PI;

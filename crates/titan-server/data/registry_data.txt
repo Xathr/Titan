@@ -26,6 +26,7 @@ frozen_ocean
 frozen_peaks
 frozen_river
 grove
+ice_caves
 ice_spikes
 jagged_peaks
 jungle
@@ -221,6 +222,7 @@ wind
 wither
 [sulfur_cube_archetype]
 bouncy
+cold
 explosive
 fast_flat
 fast_sliding
@@ -388,6 +390,7 @@ chirp
 creator
 creator_music_box
 far
+flurry
 lava_chicken
 mall
 mellohi
@@ -452,6 +455,7 @@ snort
 [block_transformer]
 axe
 hoe
+honeycomb
 shovel
 [worldgen/block_state_provider]
 cave_vines_body

@@ -23,8 +23,6 @@ titan-protocol.workspace = true
 titan-worldgen.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 md-5.workspace = true
-rsa = { version = "0.9", optional = true }
-sha1 = { version = "0.10", optional = true }
 ureq = { version = "2", default-features = false, features = ["tls"], optional = true }
 rand_core = { version = "0.6", features = ["getrandom"], optional = true }
 
@@ -33,4 +31,4 @@ rand_core = { version = "0.6", features = ["getrandom"], optional = true }
 # normal build. For a smaller, quicker build without it:
 #   cargo build --release --no-default-features
 default = ["online"]
-online = ["dep:rsa", "dep:sha1", "dep:ureq", "dep:rand_core"]
+online = ["dep:ureq", "dep:rand_core"]

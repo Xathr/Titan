@@ -776,6 +776,16 @@ impl<'a> World<'a> {
                 cell_xz: json["cell_size_xz"].as_i64().expect("cell_size_xz") as i32,
                 cell_y: json["cell_size_y"].as_i64().expect("cell_size_y") as i32,
             },
+            // 26.4 writes the same thing as `upscale` with a size and mode per axis.
+            "upscale" => {
+                let axis = |name: &str| {
+                    assert_eq!(json[name]["mode"], "interpolate_linear", "only linear upscaling is supported");
+                    json[name]["cell_size"].as_i64().expect("cell_size") as i32
+                };
+                let (x, y, z) = (axis("x"), axis("y"), axis("z"));
+                assert_eq!(x, z, "upscaling cells must be square");
+                Node::Interpolated { input: self.child(json, "input"), cell_xz: x, cell_y: y }
+            }
             "interval_select" => Node::IntervalSelect {
                 input: self.child(json, "input"),
                 thresholds: json["thresholds"].as_array().expect("thresholds").iter().map(|t| t.as_f64().expect("number") as f32).collect(),

@@ -20,7 +20,7 @@ Every piece is checked against the game, not against Titan's own reading of it:
    `crates/titan-worldgen`, and Titan has to match them exactly, down to the
    last bit of a 32-bit float where the game uses one.
 
-Minecraft 26.3 reworked world generation (new noise classes, 32-bit floats,
+Minecraft 26.4 reworked world generation (new noise classes, 32-bit floats,
 "material rules"), so nothing is ported from memory of older versions.
 
 ## Where it stands

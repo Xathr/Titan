@@ -227,6 +227,7 @@ mod tests {
         assert_eq!(r.read_string(16).unwrap(), "Notch");
         assert_eq!(r.read_varint().unwrap(), 0);
         r.read_uuid().unwrap();
+        assert_eq!(r.read_u8().unwrap(), 0, "no options without compression or encryption");
         r.finish().unwrap();
 
         send(&mut s, &LoginAcknowledged).await;
@@ -292,13 +293,17 @@ mod tests {
         let set = reader.next_packet().await.unwrap();
         assert_eq!(set.id, SetCompression::ID);
         assert_eq!(set.body, vec![64]);
-        reader.enable_compression(64);
-        writer.enable(64);
-        assert_eq!(reader.next_packet().await.unwrap().id, LoginSuccess::ID);
+        // The threshold only takes effect once the login is acknowledged.
+        let success = reader.next_packet().await.unwrap();
+        assert_eq!(success.id, LoginSuccess::ID);
+        assert_eq!(*success.body.last().unwrap(), 2, "the options ask for compression");
 
         let mut ack = Vec::new();
         titan_protocol::encode_typed(&mut ack, &LoginAcknowledged).unwrap();
         writer.write_all(&ack).await.unwrap();
+        writer.flush().await.unwrap();
+        reader.enable_compression(64);
+        writer.enable(64);
         // The registry data is far above the threshold, so this inflates real data.
         let mut big = 0;
         loop {
@@ -948,6 +953,7 @@ mod tests {
     async fn a_world_that_will_not_load_does_not_stop_the_server() {
         let dir = temp_world("damaged");
         std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("titan.game"), titan_protocol::GAME_VERSION).unwrap();
         std::fs::write(dir.join("r.0.0.titan"), b"this is not a region file").unwrap();
         let (_addr, shared, stop, finished) = start_saving(&dir, 0).await;
         assert_eq!(shared.world.edited_chunks(), 0, "the damaged file is ignored");
@@ -1106,13 +1112,13 @@ mod tests {
     }
 
     /// Plays the client's side of online login up to the server's answer.
-    /// Returns the secret used and the first packet read after encryption started.
+    /// Returns the digest Mojang is asked about and the first packet read after
+    /// the exchange (encrypted when the server accepted the player).
     #[cfg(feature = "online")]
-    async fn online_client(addr: SocketAddr, name: &str) -> ([u8; 16], Vec<u8>, titan_protocol::RawPacket) {
-        use rsa::pkcs8::DecodePublicKey;
-        use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
+    async fn online_client(addr: SocketAddr, name: &str, tamper: bool) -> (String, titan_protocol::RawPacket) {
         use titan_protocol::crypto::ciphers;
-        use titan_protocol::packets::login::{EncryptionResponse, LoginStart};
+        use titan_protocol::packets::login::{EncryptionResponse, LoginStart, OptionsApplied};
+        use titan_protocol::session::{Common, Exchange, decode_public_key, encode_public_key, stream_ivs};
         use titan_protocol::{FrameReader, FrameWriter};
         use tokio::io::AsyncWriteExt;
 
@@ -1129,30 +1135,42 @@ mod tests {
         writer.write_all(&out).await.unwrap();
 
         let request = reader.next_packet().await.unwrap();
-        assert_eq!(request.id, 1, "an encryption request");
+        assert_eq!(request.id, 1, "a key request");
         let mut r = titan_protocol::Reader::new(&request.body);
-        assert_eq!(r.read_string(20).unwrap(), "");
+        let salt = r.read_i64().unwrap();
+        assert_eq!(r.read_string(20).unwrap(), "server");
         let key_len = r.read_varint().unwrap() as usize;
-        let der = r.read_bytes(key_len).unwrap().to_vec();
-        let challenge_len = r.read_varint().unwrap() as usize;
-        let challenge = r.read_bytes(challenge_len).unwrap().to_vec();
+        let server_key = decode_public_key(r.read_bytes(key_len).unwrap()).expect("an X25519 key");
         assert!(r.read_bool().unwrap(), "the client is asked to authenticate");
 
-        let public = RsaPublicKey::from_public_key_der(&der).unwrap();
-        let secret = [0x5a; 16];
-        let response = EncryptionResponse {
-            shared_secret: public.encrypt(&mut rand_core::OsRng, Pkcs1v15Encrypt, &secret).unwrap(),
-            challenge: public.encrypt(&mut rand_core::OsRng, Pkcs1v15Encrypt, &challenge).unwrap(),
-        };
+        let common = Common { protocol: PROTOCOL_VERSION, salt, authentication_requested: true };
+        let exchange = Exchange::new([0x42; 32], name, false, common);
+        let keys = exchange.derive(&server_key, "server");
+        let mut signature = keys.integrity_digest();
+        if tamper {
+            signature[0] ^= 1;
+        }
+        let response = EncryptionResponse { public_key: encode_public_key(&exchange.public_key()), signature };
         let mut out = Vec::new();
         titan_protocol::encode_typed(&mut out, &response).unwrap();
         writer.write_all(&out).await.unwrap();
         writer.flush().await.unwrap();
-        let (encrypt, decrypt) = ciphers(&secret);
+
+        let next = reader.next_packet().await.unwrap();
+        if next.id != 6 {
+            return (keys.authentication_digest(), next);
+        }
+        assert_eq!(next.body, [1], "encryption is to be switched on");
+        let mut out = Vec::new();
+        titan_protocol::encode_typed(&mut out, &OptionsApplied).unwrap();
+        writer.write_all(&out).await.unwrap();
+        writer.flush().await.unwrap();
+        let (to_client, to_server) = stream_ivs(&keys.integrity_digest());
+        let (encrypt, decrypt) = ciphers(&keys.b_to_a, &to_server, &keys.a_to_b, &to_client);
         writer.enable_encryption(encrypt);
         reader.enable_encryption(decrypt);
         let answer = reader.next_packet().await.unwrap();
-        (secret, der, answer)
+        (keys.authentication_digest(), answer)
     }
 
     #[cfg(feature = "online")]
@@ -1172,7 +1190,7 @@ mod tests {
         ))
         .await;
         let addr = start_online(url).await;
-        let (secret, der, answer) = online_client(addr, "notch").await;
+        let (digest, answer) = online_client(addr, "notch", false).await;
         assert_eq!(answer.id, 2, "login success, readable only through the cipher");
         let mut r = titan_protocol::Reader::new(&answer.body);
         assert_eq!(r.read_uuid().unwrap().to_string(), "069a79f4-44e9-4726-a5be-fca90e38aaf5");
@@ -1182,11 +1200,12 @@ mod tests {
         assert_eq!(r.read_string(32767).unwrap(), "VEVYVFVSRVM=");
         assert!(r.read_bool().unwrap());
         assert_eq!(r.read_string(1024).unwrap(), "c2ln");
+        r.read_uuid().unwrap();
+        assert_eq!(r.read_u8().unwrap(), 0, "compression is off in this test server");
 
-        let hash = crate::online::server_hash("", &secret, &der);
         let line = seen.lock().unwrap()[0].clone();
         assert!(line.starts_with("GET /session/minecraft/hasJoined?username=notch&serverId="), "{line}");
-        assert!(line.contains(&format!("serverId={hash} ")), "{line} should carry {hash}");
+        assert!(line.contains(&format!("serverId={digest} ")), "{line} should carry {digest}");
     }
 
     #[cfg(feature = "online")]
@@ -1194,7 +1213,7 @@ mod tests {
     async fn online_login_refuses_players_mojang_does_not_know() {
         let (url, _) = fake_session_server(None).await;
         let addr = start_online(url).await;
-        let (_, _, answer) = online_client(addr, "Impostor").await;
+        let (_, answer) = online_client(addr, "Impostor", false).await;
         assert_eq!(answer.id, 0, "a login disconnect");
         let text = String::from_utf8_lossy(&answer.body).into_owned();
         assert!(text.contains("verify"), "{text}");
@@ -1202,26 +1221,10 @@ mod tests {
 
     #[cfg(feature = "online")]
     #[tokio::test]
-    async fn online_login_refuses_a_wrong_challenge() {
-        use rsa::pkcs8::DecodePublicKey;
-        use rsa::{Pkcs1v15Encrypt, RsaPublicKey};
-        use titan_protocol::packets::login::{EncryptionResponse, LoginStart};
+    async fn online_login_refuses_a_bad_signature() {
         let (url, seen) = fake_session_server(None).await;
         let addr = start_online(url).await;
-        let mut s = TcpStream::connect(addr).await.unwrap();
-        handshake(&mut s, addr, PROTOCOL_VERSION, Intent::Login).await;
-        send(&mut s, &LoginStart { name: "Cheat".into(), uuid: uuid::Uuid::nil() }).await;
-        let request = read_packet(&mut s).await.unwrap();
-        let mut r = titan_protocol::Reader::new(&request.body);
-        r.read_string(20).unwrap();
-        let n = r.read_varint().unwrap() as usize;
-        let public = RsaPublicKey::from_public_key_der(r.read_bytes(n).unwrap()).unwrap();
-        let wrong = EncryptionResponse {
-            shared_secret: public.encrypt(&mut rand_core::OsRng, Pkcs1v15Encrypt, &[1u8; 16]).unwrap(),
-            challenge: public.encrypt(&mut rand_core::OsRng, Pkcs1v15Encrypt, b"nope").unwrap(),
-        };
-        send(&mut s, &wrong).await;
-        let answer = read_packet(&mut s).await.unwrap();
+        let (_, answer) = online_client(addr, "Cheat", true).await;
         assert_eq!(answer.id, 0, "refused before Mojang is even asked");
         assert!(seen.lock().unwrap().is_empty());
     }
@@ -1242,7 +1245,7 @@ mod tests {
 
         let (addr, _shutdown) = start().await;
         let mut alice = login_and_join(addr, "Alice").await;
-        pick_item(&mut alice, 36, 1129).await; // water bucket
+        pick_item(&mut alice, 36, 1152).await; // water bucket
         select_slot(&mut alice, 0).await;
         // Straight down from the spawn point: the water lands in the player's own cell.
         let mut body = Vec::new();

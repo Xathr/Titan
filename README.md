@@ -6,7 +6,7 @@
 almost nothing when nobody is online.
 
 **Status: early development.** Titan currently speaks protocol **777
-(Minecraft 26.3)** and supports:
+(Minecraft 26.4)** and supports:
 
 | Feature | State |
 |---|---|
@@ -36,7 +36,7 @@ cd titan
 cargo run --release
 ```
 
-Add `localhost` as a server in a Minecraft 26.3 client and you will see
+Add `localhost` as a server in a Minecraft 26.4 client and you will see
 Titan's MOTD and player count. Full instructions for Linux, macOS, Windows
 and systemd are in [docs/INSTALL.md](docs/INSTALL.md).
 

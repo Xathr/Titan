@@ -35,7 +35,8 @@ fn fiddled_distance(seed: i64, x: i32, y: i32, z: i32, dx: f64, dy: f64, dz: f64
     v = lcg_next(v, seed);
     let fz = fiddle(v);
     let square = |a: f64| a * a;
-    square(dz + fz) + square(dy + fy) + square(dx + fx)
+    // 26.4 adds the three terms in this order (26.3 added z first); it matters in rare ties.
+    square(dx + fx) + square(dy + fy) + square(dz + fz)
 }
 
 /// The 4-block cell whose biome a block takes.

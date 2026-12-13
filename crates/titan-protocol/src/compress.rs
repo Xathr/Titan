@@ -227,8 +227,8 @@ mod tests {
 
     #[tokio::test]
     async fn encryption_and_compression_stack() {
-        let (enc, _) = crate::crypto::ciphers(&[3; 16]);
-        let (_, dec) = crate::crypto::ciphers(&[3; 16]);
+        let (enc, _) = crate::crypto::ciphers(&[3; 16], &[3; 16], &[3; 16], &[3; 16]);
+        let (_, dec) = crate::crypto::ciphers(&[3; 16], &[3; 16], &[3; 16], &[3; 16]);
         let mut writer = FrameWriter::new(Vec::new());
         writer.enable(32);
         writer.enable_encryption(enc);
@@ -249,8 +249,8 @@ mod tests {
 
     #[tokio::test]
     async fn encryption_alone_covers_plain_frames() {
-        let (enc, _) = crate::crypto::ciphers(&[4; 16]);
-        let (_, dec) = crate::crypto::ciphers(&[4; 16]);
+        let (enc, _) = crate::crypto::ciphers(&[4; 16], &[4; 16], &[4; 16], &[4; 16]);
+        let (_, dec) = crate::crypto::ciphers(&[4; 16], &[4; 16], &[4; 16], &[4; 16]);
         let mut writer = FrameWriter::new(Vec::new());
         writer.enable_encryption(enc);
         let mut plain = Vec::new();

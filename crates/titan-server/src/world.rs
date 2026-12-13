@@ -22,7 +22,7 @@ use crate::terrain::{Generator, Kind};
 
 const BLOCK_DATA: &str = include_str!("../data/world_blocks.txt");
 
-/// Block state IDs, taken from `reports/blocks.json` of the 26.3 server jar
+/// Block state IDs, taken from `reports/blocks.json` of the 26.4 server jar
 /// (the default state of each block). Refresh them when upgrading versions.
 #[cfg(test)]
 mod block {
@@ -430,6 +430,7 @@ impl World {
     /// terrain it was made with. A folder that has saved chunks but no record
     /// is an older superflat world and stays flat.
     pub fn open_with(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64) -> io::Result<Self> {
+        set_aside_old_world(dir)?;
         let storage = Storage::open(dir)?;
         let loaded = storage.load_all(blocks.state_count)?;
         let meta = dir.join("titan.world");
@@ -1036,6 +1037,51 @@ fn write_light(
     }
 }
 
+/// The game version a saved world was made with is kept in the folder. Block
+/// numbers change between game versions, so a world from another version
+/// (or from before this record existed) is moved aside, not misread.
+fn set_aside_old_world(dir: &Path) -> io::Result<()> {
+    let marker = dir.join("titan.game");
+    let current = titan_protocol::GAME_VERSION;
+    let has_content = std::fs::read_dir(dir).map(|mut entries| entries.next().is_some()).unwrap_or(false);
+    if has_content {
+        let found = std::fs::read_to_string(&marker).unwrap_or_default();
+        if found.trim() != current {
+            let old = if found.trim().is_empty() { "old".to_owned() } else { found.trim().to_owned() };
+            let mut target = dir.with_file_name(format!("{}-{old}", dir.file_name().map_or("world".into(), |n| n.to_string_lossy().into_owned())));
+            let mut n = 1;
+            while target.exists() {
+                n += 1;
+                target = dir.with_file_name(format!("{}-{old}-{n}", dir.file_name().map_or("world".into(), |n| n.to_string_lossy().into_owned())));
+            }
+            std::fs::rename(dir, &target)?;
+            eprintln!("The saved world was made with another Minecraft version; it was moved to {} and a new {current} world will be made.", target.display());
+        }
+    }
+    std::fs::create_dir_all(dir)?;
+    std::fs::write(&marker, current)
+}
+
+#[cfg(test)]
+mod version_tests {
+    use super::*;
+
+    #[test]
+    fn a_world_from_another_version_is_moved_aside() {
+        let base = std::env::temp_dir().join(format!("titan-ver-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("world");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("r.0.0.titan"), b"x").unwrap();
+        set_aside_old_world(&dir).unwrap();
+        assert!(base.join("world-old").join("r.0.0.titan").exists());
+        assert!(!dir.join("r.0.0.titan").exists());
+        set_aside_old_world(&dir).unwrap();
+        assert!(!base.join("world-old-2").exists(), "a world of this version stays");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1044,7 +1090,7 @@ mod tests {
     // Block states (default state of each block) from `reports/blocks.json`.
     const GLASS: u16 = 661;
     const TORCH: u16 = 4926;
-    const GLOWSTONE: u16 = 8686;
+    const GLOWSTONE: u16 = 9099;
     const LEAVES: u16 = 294;
 
     fn world() -> World {
@@ -1181,7 +1227,7 @@ mod tests {
     #[test]
     fn block_data_parses_and_maps_items() {
         let b = WorldBlocks::load();
-        assert_eq!(b.state_count(), 35_723);
+        assert_eq!(b.state_count(), 37_840);
         assert!(b.is_air(0) && !b.is_air(1));
         assert_eq!((b.dampening(1), b.emission(1)), (15, 0), "stone is opaque and dark");
         assert_eq!((b.dampening(GLASS), b.emission(GLASS)), (0, 0), "glass is clear");
@@ -1189,7 +1235,7 @@ mod tests {
         assert_eq!((b.dampening(TORCH), b.emission(TORCH)), (0, 14), "a torch glows");
         assert_eq!((b.dampening(GLOWSTONE), b.emission(GLOWSTONE)), (15, 15), "glowstone is solid and glows");
         assert_eq!(b.state_for_item(1), Some(1), "stone");
-        assert_eq!(b.state_for_item(54), Some(block::GRASS_BLOCK), "grass block");
+        assert_eq!(b.state_for_item(66), Some(block::GRASS_BLOCK), "grass block");
         assert_eq!(b.state_for_item(1_000_000), None);
         assert!(WorldBlocks::parse("states 5\nitem x 1\n").is_err());
         assert!(WorldBlocks::parse("air 0\n").is_err(), "state count is required");
@@ -1252,7 +1298,7 @@ mod tests {
         assert_eq!(w.set_block((0, 320, 0), 1, |_| {}), Err(EditError::OutOfWorld));
         assert_eq!(w.set_block((0, -65, 0), 1, |_| {}), Err(EditError::OutOfWorld));
         assert_eq!(w.set_block((MAX_HORIZONTAL + 1, 0, 0), 1, |_| {}), Err(EditError::OutOfWorld));
-        assert_eq!(w.set_block((0, 0, 0), 35_723, |_| {}), Err(EditError::UnknownState));
+        assert_eq!(w.set_block((0, 0, 0), 37_840, |_| {}), Err(EditError::UnknownState));
         assert!(w.read().is_empty(), "failed edits allocate nothing");
     }
 
@@ -1488,6 +1534,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap(); // the disk "goes away"
         assert!(w.save().is_err(), "writing into a missing directory fails");
         std::fs::create_dir_all(&dir).unwrap(); // and comes back
+        std::fs::write(dir.join("titan.game"), titan_protocol::GAME_VERSION).unwrap();
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 1, regions: 1 }, "the change was still pending");
         assert_eq!(open(&dir).block_at(0, 10, 0), Some(1));
         std::fs::remove_dir_all(&dir).unwrap();

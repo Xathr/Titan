@@ -943,16 +943,6 @@ impl JavaSet {
         true
     }
 
-    fn is_empty(&self) -> bool {
-        self.items.is_empty()
-    }
-
-    /// Takes the first position in iteration order.
-    fn take_first(&mut self) -> Option<Pos> {
-        let index = (0..self.items.len()).min_by_key(|&i| (self.bucket(&self.items[i].0), self.items[i].1))?;
-        Some(self.items.remove(index).0)
-    }
-
     /// All positions in iteration order.
     fn in_order(&self) -> Vec<Pos> {
         let mut all: Vec<&(Pos, u64)> = self.items.iter().collect();
@@ -961,9 +951,9 @@ impl JavaSet {
     }
 }
 
-/// Gives each leaf its distance to the nearest log (the game's `updateLeaves`),
-/// including its quirk: a position queued for a larger distance is still
-/// processed later and writes that larger distance over a smaller one.
+/// Gives each leaf its distance to the nearest log (the game's `updateLeaves`, as
+/// rewritten in 26.4: a breadth-first walk out from the logs, taken from the end of
+/// a list), and returns the blocks of the tree with the box round them.
 fn update_leaves(p: &mut Placement<'_>) -> (HashSet<Pos>, Pos, Pos) {
     let all: Vec<Pos> = p.trunks.iter().chain(&p.foliage).chain(&p.decorations).copied().collect();
     let (mut min, mut max) = ((i32::MAX, i32::MAX, i32::MAX), (i32::MIN, i32::MIN, i32::MIN));
@@ -972,53 +962,45 @@ fn update_leaves(p: &mut Placement<'_>) -> (HashSet<Pos>, Pos, Pos) {
         max = (max.0.max(x), max.1.max(y), max.2.max(z));
     }
     let inside = |(x, y, z): Pos| x >= min.0 && x <= max.0 && y >= min.1 && y <= max.1 && z >= min.2 && z <= max.2;
-    let mut filled: HashSet<Pos> = p.decorations.iter().copied().filter(|&pos| inside(pos)).collect();
-    let mut to_check: Vec<JavaSet> = (0..7).map(|_| JavaSet::default()).collect();
-    // The logs are added in the order the game's set of logs iterates in.
+    let mut filled: HashSet<Pos> = p.decorations.iter().copied().collect();
+    filled.extend(p.trunks.iter().copied());
+    // The logs come in the order the game's set of logs iterates in.
     let mut trunk_set = JavaSet::default();
     for &log in &p.trunks {
         trunk_set.insert(log);
     }
-    for log in trunk_set.in_order() {
-        to_check[0].insert(log);
-    }
-    let mut smallest = 0;
-    loop {
-        while smallest < 7 && to_check[smallest].is_empty() {
-            smallest += 1;
+    let mut current: Vec<Pos> = trunk_set.in_order();
+    let mut next: Vec<Pos> = Vec::new();
+    let mut distance = 0usize;
+    while !current.is_empty() || !next.is_empty() {
+        if current.is_empty() {
+            current.append(&mut next);
+            distance += 1;
         }
-        if smallest >= 7 {
-            break;
-        }
-        let Some(pos) = to_check[smallest].take_first() else { continue };
-        if !inside(pos) {
-            continue;
-        }
-        if smallest != 0 {
-            let current = p.region.get(pos.0, pos.1, pos.2);
-            if let Some(&(_, water, leaves)) = p.ctx.leaf_info.get(&current) {
-                p.region.set(pos.0, pos.1, pos.2, leaves.state(smallest, water));
-            }
-        }
-        filled.insert(pos);
+        let Some(pos) = current.pop() else { continue };
+        let neighbor_distance = distance + 1;
         for (dx, dy, dz) in [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)] {
-            let next = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
-            if !inside(next) || filled.contains(&next) {
+            let neighbor = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
+            if !inside(neighbor) || filled.contains(&neighbor) {
                 continue;
             }
-            let current = p.region.get(next.0, next.1, next.2);
-            let distance = if p.ctx.logs.contains(p.ctx.name(current)) {
-                Some(0)
-            } else {
-                p.ctx.leaf_info.get(&current).map(|&(d, _, _)| d)
-            };
-            let Some(distance) = distance else { continue };
-            let new_distance = distance.min(smallest + 1);
-            if new_distance < 7 {
-                to_check[new_distance].insert(next);
-                smallest = smallest.min(new_distance);
+            let state = p.region.get(neighbor.0, neighbor.1, neighbor.2);
+            let existing = if p.ctx.logs.contains(p.ctx.name(state)) { Some(0) } else { p.ctx.leaf_info.get(&state).map(|&(d, _, _)| d) };
+            let Some(existing) = existing else { continue };
+            if existing < neighbor_distance {
+                continue;
+            }
+            if let Some(&(_, water, leaves)) = p.ctx.leaf_info.get(&state) {
+                p.region.set(neighbor.0, neighbor.1, neighbor.2, leaves.state(neighbor_distance, water));
+            }
+            filled.insert(neighbor);
+            if neighbor_distance + 1 < 7 {
+                next.push(neighbor);
             }
         }
+    }
+    for &leaf in &p.foliage {
+        filled.insert(leaf);
     }
     (filled, min, max)
 }

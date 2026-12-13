@@ -61,7 +61,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let hs = Handshake {
-            protocol_version: 777,
+            protocol_version: 778,
             server_address: "play.example.com".into(),
             server_port: 25565,
             intent: Intent::Login,
@@ -75,7 +75,7 @@ mod tests {
     #[test]
     fn unknown_intent_is_rejected() {
         let mut body = Vec::new();
-        body.write_varint(777);
+        body.write_varint(778);
         body.write_string("localhost");
         body.write_u16(25565);
         body.write_varint(9);

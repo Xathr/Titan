@@ -13,7 +13,7 @@ use titan_protocol::packets::configuration::{
     KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
 };
 use titan_protocol::packets::handshake::{Handshake, Intent};
-use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess, SetCompression};
+use titan_protocol::packets::login::{LoginAcknowledged, LoginDisconnect, LoginStart, LoginSuccess, OPTION_COMPRESSION, SetCompression};
 use titan_protocol::packets::status::{PingRequest, PongResponse, StatusRequest, StatusResponse};
 use titan_protocol::{
     FrameReader, FrameWriter, GAME_VERSION, PROTOCOL_VERSION, Packet, ProtocolError, RawPacket, encode_typed,
@@ -163,26 +163,31 @@ where
     slot.set_address(peer);
     slot.set_properties(properties.clone());
     debug!(%name, %uuid, "player logging in");
+    // The threshold is announced now but only takes effect once the player has
+    // confirmed the login (the options byte of the login packet says so).
     let threshold = shared.config.compression_threshold;
+    let options = if threshold >= 0 { OPTION_COMPRESSION } else { 0 };
     if threshold >= 0 {
         write_typed(w, &SetCompression { threshold }).await?;
-        w.flush().await.map_err(ProtocolError::from)?;
-        w.enable(threshold);
-        r.enable_compression(threshold);
     }
-    write_typed(w, &LoginSuccess { uuid, name, properties, session_id: Uuid::new_v4() }).await?;
+    write_typed(w, &LoginSuccess { uuid, name, properties, session_id: Uuid::new_v4(), options }).await?;
+    w.flush().await.map_err(ProtocolError::from)?;
 
     let ack = recv(r).await?;
     if ack.id != LoginAcknowledged::ID {
         return Err(ConnectionError::UnexpectedPacket(ack.id));
     }
     ack.decode::<LoginAcknowledged>()?;
+    if threshold >= 0 {
+        w.enable(threshold);
+        r.enable_compression(threshold);
+    }
 
     serve_configuration(r, w, shared, &slot).await
 }
 
-/// Encrypts the connection and asks Mojang who the player is. `None` means the
-/// player was refused and has been told why.
+/// Does the key exchange, asks Mojang who the player is and then encrypts the
+/// connection. `None` means the player was refused and has been told why.
 #[cfg(feature = "online")]
 async fn verify_online<R, W>(
     r: &mut FrameReader<R>,
@@ -196,18 +201,18 @@ where
 {
     use rand_core::{OsRng, RngCore};
     use titan_protocol::crypto::ciphers;
-    use titan_protocol::packets::login::{EncryptionRequest, EncryptionResponse};
+    use titan_protocol::packets::login::{ApplyOptions, EncryptionRequest, EncryptionResponse, OPTION_ENCRYPTION, OptionsApplied};
+    use titan_protocol::session::{Common, Exchange, decode_public_key, encode_public_key, stream_ivs};
 
-    let mut challenge = [0u8; 4];
-    OsRng.fill_bytes(&mut challenge);
+    const SERVER_NAME: &str = "server";
+    let mut secret = [0u8; 32];
+    OsRng.fill_bytes(&mut secret);
+    let salt = OsRng.next_u64() as i64;
+    let common = Common { protocol: PROTOCOL_VERSION, salt, authentication_requested: true };
+    let exchange = Exchange::new(secret, SERVER_NAME, true, common);
     write_typed(
         w,
-        &EncryptionRequest {
-            server_id: String::new(),
-            public_key: auth.public_der().to_vec(),
-            challenge: challenge.to_vec(),
-            should_authenticate: true,
-        },
+        &EncryptionRequest { salt, server_id: SERVER_NAME.to_owned(), public_key: encode_public_key(&exchange.public_key()), should_authenticate: true },
     )
     .await?;
     w.flush().await.map_err(ProtocolError::from)?;
@@ -217,20 +222,23 @@ where
         return Err(ConnectionError::UnexpectedPacket(packet.id));
     }
     let reply: EncryptionResponse = packet.decode()?;
-    let secret = auth.decrypt(&reply.shared_secret).and_then(|s| <[u8; 16]>::try_from(s).ok());
-    let proved = auth.decrypt(&reply.challenge).is_some_and(|c| c == challenge);
-    let (Some(secret), true) = (secret, proved) else {
+    let Some(client_key) = decode_public_key(&reply.public_key) else {
         write_typed(w, &LoginDisconnect::plain("Encryption failed.")).await?;
         finish(r, w).await?;
         return Ok(None);
     };
-    let (encrypt, decrypt) = ciphers(&secret);
-    w.enable_encryption(encrypt);
-    r.enable_encryption(decrypt);
+    let keys = exchange.derive(&client_key, name);
+    let integrity = keys.integrity_digest();
+    // Compared in constant time, since it is a signature.
+    let matches = integrity.iter().zip(&reply.signature).fold(0u8, |acc, (a, b)| acc | (a ^ b)) == 0;
+    if !matches {
+        write_typed(w, &LoginDisconnect::plain("Encryption failed.")).await?;
+        finish(r, w).await?;
+        return Ok(None);
+    }
 
-    let hash = crate::online::server_hash("", &secret, auth.public_der());
-    match auth.verify(name, &hash).await {
-        Ok(profile) => Ok(Some(profile)),
+    let profile = match auth.verify(name, &keys.authentication_digest()).await {
+        Ok(profile) => profile,
         Err(err) => {
             debug!(%name, %err, "login refused");
             let message = match err {
@@ -239,9 +247,23 @@ where
             };
             write_typed(w, &LoginDisconnect::plain(message)).await?;
             finish(r, w).await?;
-            Ok(None)
+            return Ok(None);
         }
+    };
+
+    // Both sides switch encryption on at the same point: the client confirms
+    // (still in the clear) and everything after it is encrypted.
+    write_typed(w, &ApplyOptions { options: OPTION_ENCRYPTION }).await?;
+    w.flush().await.map_err(ProtocolError::from)?;
+    let packet = recv(r).await?;
+    if packet.id != OptionsApplied::ID {
+        return Err(ConnectionError::UnexpectedPacket(packet.id));
     }
+    let (to_client, to_server) = stream_ivs(&integrity);
+    let (encrypt, decrypt) = ciphers(&keys.a_to_b, &to_client, &keys.b_to_a, &to_server);
+    w.enable_encryption(encrypt);
+    r.enable_encryption(decrypt);
+    Ok(Some(profile))
 }
 
 /// Reads packets until one with `wanted` arrives, skipping the harmless

@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::aquifer::{Aquifer, AquiferConfig, Fill, GlobalFluid};
 use crate::biome::{BiomeTable, Climate};
 use crate::carver;
-use crate::surface::{AIR, BiomeAt, LAVA, STONE, SurfaceBuilder, SurfaceInfo, WATER};
+use crate::surface::{BiomeAt, SurfaceBuilder};
 use crate::zoom;
 use crate::density::{Data, Node, World};
 use crate::noise::Volume;
@@ -79,6 +79,7 @@ pub struct Overworld {
     caves: bool,
     decorator: crate::feature::Decorator,
     terrain: std::sync::Mutex<TerrainCache>,
+    noise_biomes: std::sync::Mutex<NoiseBiomeCache>,
     decorations: std::sync::Mutex<DecorationCache>,
     /// When chunks were last made (for letting go of the caches when idle).
     last_used: std::sync::Mutex<std::time::Instant>,
@@ -107,6 +108,34 @@ pub struct Terrain {
 
 /// The most terrain chunks kept: each finished chunk needs the 5 by 5 around it.
 const TERRAIN_CACHE: usize = 128;
+
+#[derive(Default)]
+struct NoiseBiomeCache {
+    map: std::collections::HashMap<(i32, i32), Arc<Vec<[u16; 64]>>>,
+    order: std::collections::VecDeque<(i32, i32)>,
+}
+
+/// The most chunks' biome cells kept (each chunk's surface needs its eight neighbours').
+const NOISE_BIOME_CACHE: usize = 600;
+
+/// What the surface rules ask about biomes: the stored 4 by 4 by 4 cells of
+/// the nine chunks around one, with the game's per-block smoothing between them.
+struct StoredBiomes<'a> {
+    zoom_seed: i64,
+    chunk: (i32, i32),
+    cells: [Arc<Vec<[u16; 64]>>; 9],
+    table: &'a BiomeTable,
+}
+
+impl BiomeAt for StoredBiomes<'_> {
+    fn biome_at(&self, x: i32, y: i32, z: i32) -> &str {
+        let (qx, qy, qz) = zoom::cell_for_block(self.zoom_seed, x, y, z);
+        let slot = (((qz >> 2) - self.chunk.1 + 1).clamp(0, 2) * 3 + ((qx >> 2) - self.chunk.0 + 1).clamp(0, 2)) as usize;
+        let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
+        let index = self.cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize];
+        self.table.name(usize::from(index))
+    }
+}
 
 #[derive(Default)]
 struct TerrainCache {
@@ -145,7 +174,7 @@ impl Overworld {
         let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, terrain: std::sync::Mutex::new(TerrainCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
@@ -164,84 +193,50 @@ impl Overworld {
     /// Like [`generate_chunk`](Self::generate_chunk), also giving the fluid
     /// blocks the game would tick once the chunk exists.
     pub fn generate_chunk_marked(&self, chunk_x: i32, chunk_z: i32) -> (Vec<u16>, Vec<(i32, i32, i32)>) {
-        let (fills, mut aquifer, volume, mut marked) = self.shape_chunk(chunk_x, chunk_z);
-        let mut blocks: Vec<u16> = fills
-            .into_iter()
-            .map(|fill| match fill {
-                Fill::Air => AIR,
-                Fill::Stone => STONE,
-                Fill::Water => WATER,
-                Fill::Lava => LAVA,
+        let (fills, mut aquifer, _, mut marked) = self.shape_chunk(chunk_x, chunk_z);
+        // The caves and canyons are worked out first; the layers are then made
+        // in one pass that knows which blocks were dug.
+        let carved = if self.caves {
+            let mask = carver::carve_chunk(self.seed, chunk_x, chunk_z);
+            (!mask.is_empty()).then(|| {
+                let mut bits = vec![false; 256 * HEIGHT as usize];
+                for (x, z, bottom, top) in mask.runs() {
+                    for y in bottom..=top {
+                        bits[((z * 16 + x) * HEIGHT + (y - MIN_Y)) as usize] = true;
+                    }
+                }
+                bits
             })
-            .collect();
-        let info = self.surface.build(chunk_x, chunk_z, &mut blocks, &self.biomes);
-        self.carve(chunk_x, chunk_z, &mut blocks, &volume, &mut aquifer, &info, &mut marked);
+        } else {
+            None
+        };
+        let stored = StoredBiomes {
+            zoom_seed: self.biomes.zoom_seed,
+            chunk: (chunk_x, chunk_z),
+            cells: std::array::from_fn(|i| self.noise_biomes(chunk_x + (i % 3) as i32 - 1, chunk_z + (i / 3) as i32 - 1)),
+            table: &self.biomes.table,
+        };
+        let blocks = self.surface.fill_chunk(chunk_x, chunk_z, &fills, carved.as_deref(), &mut aquifer, &mut marked, &stored);
         (blocks, marked)
     }
 
-    /// Digs the caves and canyons into a chunk that has its surface, filling
-    /// what they open with air, water or lava the way the game's aquifers say.
-    #[allow(clippy::too_many_arguments)]
-    fn carve(&self, chunk_x: i32, chunk_z: i32, blocks: &mut [u16], volume: &Volume, aquifer: &mut Aquifer<'_>, info: &SurfaceInfo, marked: &mut Vec<(i32, i32, i32)>) {
-        if !self.caves {
-            return;
+    /// The biome of each 4 by 4 by 4 cell of a chunk (see [`chunk_biomes`](Self::chunk_biomes)),
+    /// kept: a chunk's surface needs its neighbours' cells too.
+    fn noise_biomes(&self, cx: i32, cz: i32) -> Arc<Vec<[u16; 64]>> {
+        if let Some(found) = self.noise_biomes.lock().unwrap_or_else(|e| e.into_inner()).map.get(&(cx, cz)) {
+            return found.clone();
         }
-        let mask = carver::carve_chunk(self.seed, chunk_x, chunk_z);
-        if mask.is_empty() {
-            return;
-        }
-        let special = self.surface.carve_blocks();
-        // One above the highest block of each column (the game's heightmap).
-        let mut heights = [MIN_Y; 256];
-        for z in 0..16 {
-            for x in 0..16 {
-                if let Some(top) = (0..HEIGHT).rev().find(|&y| blocks[volume.index(x, y, z)] != AIR) {
-                    heights[(z * 16 + x) as usize] = MIN_Y + top + 1;
+        let made = Arc::new(self.chunk_biomes(cx, cz));
+        let mut cache = self.noise_biomes.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.map.insert((cx, cz), made.clone()).is_none() {
+            cache.order.push_back((cx, cz));
+            while cache.order.len() > NOISE_BIOME_CACHE {
+                if let Some(old) = cache.order.pop_front() {
+                    cache.map.remove(&old);
                 }
             }
         }
-        for (x, z, bottom, top) in mask.runs() {
-            let (world_x, world_z) = (chunk_x * 16 + x, chunk_z * 16 + z);
-            let mut has_grass = false;
-            for y in (bottom..=top).rev() {
-                let at = volume.index(x, y - MIN_Y, z);
-                let block = blocks[at];
-                if block == special.bedrock {
-                    continue;
-                }
-                if block == special.grass || block == special.mycelium {
-                    has_grass = true;
-                }
-                let Some(fill) = aquifer.compute_substance(world_x, y, world_z, 0.0) else { continue };
-                let state = match fill {
-                    Fill::Air => AIR,
-                    Fill::Stone => STONE,
-                    Fill::Water => WATER,
-                    Fill::Lava => LAVA,
-                };
-                blocks[at] = state;
-                if aquifer.should_schedule() && (state == WATER || state == LAVA) {
-                    marked.push((world_x, y, world_z));
-                }
-                let column = (z * 16 + x) as usize;
-                if state != AIR {
-                    heights[column] = heights[column].max(y + 1);
-                } else if heights[column] - 1 == y {
-                    heights[column] = (MIN_Y..y).rev().find(|&below| blocks[volume.index(x, below - MIN_Y, z)] != AIR).map_or(MIN_Y, |below| below + 1);
-                }
-                if !has_grass || y <= MIN_Y {
-                    continue;
-                }
-                let below = volume.index(x, y - 1 - MIN_Y, z);
-                if blocks[below] != special.dirt {
-                    continue;
-                }
-                let under_fluid = state == WATER || state == LAVA;
-                if let Some(top_material) = self.surface.top_material(info, chunk_x, chunk_z, &heights, world_x, y - 1, world_z, under_fluid, &self.biomes) {
-                    blocks[below] = top_material;
-                }
-            }
-        }
+        made
     }
 
     /// A chunk's terrain, from the cache when it is there.
@@ -252,7 +247,7 @@ impl Overworld {
         }
         let (blocks, fluids) = self.generate_chunk_marked(cx, cz);
         let heights = crate::feature::Region::heights_of(&blocks, &self.decorator.flags());
-        let made = Arc::new(Terrain { blocks: Arc::new(blocks), biomes: Arc::new(self.chunk_biomes(cx, cz)), heights, fluids });
+        let made = Arc::new(Terrain { blocks: Arc::new(blocks), biomes: self.noise_biomes(cx, cz), heights, fluids });
         let mut cache = self.terrain.lock().unwrap_or_else(|e| e.into_inner());
         if cache.map.insert((cx, cz), made.clone()).is_none() {
             cache.order.push_back((cx, cz));
@@ -332,6 +327,7 @@ impl Overworld {
             return false;
         }
         *self.terrain.lock().unwrap_or_else(|e| e.into_inner()) = TerrainCache::default();
+        *self.noise_biomes.lock().unwrap_or_else(|e| e.into_inner()) = NoiseBiomeCache::default();
         let mut decorations = self.decorations.lock().unwrap_or_else(|e| e.into_inner());
         let kept = decorations.map.len();
         *decorations = DecorationCache::default();
@@ -632,6 +628,51 @@ mod tests {
         }
     }
 
+    /// Prints the climate at one cell, rounded and not (for finding differences).
+    #[test]
+    #[ignore = "debugging aid"]
+    fn dump_climate() {
+        let data = Data::load();
+        let world = Overworld::with_table(&data, std::env::var("SEED").unwrap().parse().unwrap(), std::sync::Arc::new(BiomeTable::load()));
+        let q: Vec<i32> = std::env::var("Q").unwrap().split(',').map(|v| v.parse().unwrap()).collect();
+        println!("RAW {:?}", world.biomes.climate.sample_raw(q[0], q[1], q[2]));
+        println!("TARGET {:?}", world.biomes.climate.sample(q[0], q[1], q[2]));
+    }
+
+    /// Prints the dug stretches of one column (for finding differences).
+    #[test]
+    #[ignore = "debugging aid"]
+    fn dump_mask() {
+        let (seed, cx, cz): (i64, i32, i32) = (std::env::var("SEED").unwrap().parse().unwrap(), std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
+        let (lx, lz): (i32, i32) = (std::env::var("LX").unwrap().parse().unwrap(), std::env::var("LZ").unwrap().parse().unwrap());
+        let mask = carver::carve_chunk(seed, cx, cz);
+        for (x, z, bottom, top) in mask.runs() {
+            if x == lx && z == lz {
+                println!("RUN {bottom} {top}");
+            }
+        }
+    }
+
+    /// Writes the final density of a chunk as the game's oracle does (for finding differences).
+    #[test]
+    #[ignore = "debugging aid"]
+    fn dump_density() {
+        let data = Data::load();
+        let world = Overworld::with_table(&data, std::env::var("SEED").unwrap().parse().unwrap(), std::sync::Arc::new(BiomeTable::load()));
+        let (cx, cz): (i32, i32) = (std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
+        let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        let density = world.final_density.sample_volume(&volume);
+        let mut out = Vec::new();
+        for z in 0..16 {
+            for x in 0..16 {
+                for y in 0..HEIGHT {
+                    out.extend_from_slice(&density[volume.index(x, y, z)].to_le_bytes());
+                }
+            }
+        }
+        std::fs::write(std::env::var("OUT").unwrap(), out).unwrap();
+    }
+
     /// Prints where the logs of birch and spruce trees are in a decorated chunk (for finding differences).
     #[test]
     #[ignore = "debugging aid"]
@@ -644,6 +685,25 @@ mod tests {
             world.decorate(&mut region);
         }
         if std::env::var("BIOMEDUMP").is_ok() {
+            if std::env::var("CELLS").is_ok() {
+                let cells = world.chunk_biomes(cx, cz);
+                for qy in 16..20i32 {
+                    let rel = qy - (MIN_Y >> 2);
+                    for qz in 0..4 {
+                        for qx in 0..4 {
+                            println!("CELL {} {qy} {} {}", cx * 4 + qx, cz * 4 + qz, world.biome_name(cells[(rel >> 2) as usize][((rel & 3) * 16 + qz * 4 + qx) as usize]));
+                        }
+                    }
+                }
+            }
+            if let Ok(by) = std::env::var("BIOMES") {
+                let by: i32 = by.parse().unwrap();
+                for zz in 0..16 {
+                    for xx in 0..16 {
+                        println!("BIO {} {by} {} {}", cx * 16 + xx, cz * 16 + zz, world.biome_name(region.biome_at(cx * 16 + xx, by, cz * 16 + zz)));
+                    }
+                }
+            }
             let bx0: i32 = std::env::var("BX").ok().and_then(|v| v.parse().ok()).unwrap_or(4288);
             let bz0: i32 = std::env::var("BZ").ok().and_then(|v| v.parse().ok()).unwrap_or(6672);
             for yy in 62..=64 {
@@ -664,7 +724,7 @@ mod tests {
                     let name = palette.name(blocks[slot][volume.index(x, y, z)]);
                     if std::env::var("ALL").is_ok() {
                         let base = name.split('[').next().unwrap_or(name);
-                        if MIN_Y + y >= 55 && MIN_Y + y < 120 && !matches!(base, "air" | "stone" | "water" | "deepslate") {
+                        if MIN_Y + y >= std::env::var("YMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(55) && MIN_Y + y < std::env::var("YMAX").ok().and_then(|v| v.parse().ok()).unwrap_or(120) && (std::env::var("DUMPALL").is_ok() && base != "air" || !matches!(base, "air" | "stone" | "water" | "deepslate")) {
                             println!("BL {} {} {} {base}", cx * 16 + x + 16 * (slot as i32 % 3 - 1), MIN_Y + y, cz * 16 + z + 16 * (slot as i32 / 3 - 1));
                         }
                     }

@@ -1,16 +1,13 @@
 //! Online mode: proving that a player owns the account they claim.
 //!
-//! The client and server agree on an AES key using the server's RSA key, then
-//! the server asks Mojang's session server whether that client has just
-//! "joined" under that name with a hash of the shared secret. If it has, the
-//! reply names the account and carries its skin.
+//! The client and server swap X25519 keys and derive the stream keys and a
+//! digest that identifies the connection (see `titan_protocol::session`).
+//! The server asks Mojang's session server whether that client has just
+//! "joined" under that name with that digest. If it has, the reply names the
+//! account and carries its skin.
 
 use std::time::Duration;
 
-use rand_core::OsRng;
-use rsa::pkcs8::EncodePublicKey;
-use rsa::{Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey};
-use sha1::{Digest, Sha1};
 use titan_protocol::packets::login::Property;
 use uuid::Uuid;
 
@@ -34,29 +31,14 @@ pub enum AuthError {
 }
 
 pub struct Authenticator {
-    key: RsaPrivateKey,
-    public_der: Vec<u8>,
     session_url: String,
     agent: ureq::Agent,
 }
 
 impl Authenticator {
-    /// Makes the server's key pair (1024-bit RSA, as vanilla does).
     pub fn new(session_url: &str) -> Result<Self, String> {
-        let key = RsaPrivateKey::new(&mut OsRng, 1024).map_err(|e| e.to_string())?;
-        let public_der = RsaPublicKey::from(&key).to_public_key_der().map_err(|e| e.to_string())?.as_bytes().to_vec();
         let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(10)).build();
-        Ok(Self { key, public_der, session_url: session_url.trim_end_matches('/').to_owned(), agent })
-    }
-
-    /// The public key in the form the client expects.
-    pub fn public_der(&self) -> &[u8] {
-        &self.public_der
-    }
-
-    /// Decrypts something the client encrypted with our public key.
-    pub fn decrypt(&self, data: &[u8]) -> Option<Vec<u8>> {
-        self.key.decrypt(Pkcs1v15Encrypt, data).ok()
+        Ok(Self { session_url: session_url.trim_end_matches('/').to_owned(), agent })
     }
 
     /// Asks the session server whether `name` has joined with this `hash`.
@@ -97,50 +79,9 @@ pub fn parse_profile(json: &str) -> Result<Profile, AuthError> {
     Ok(Profile { uuid, name, properties })
 }
 
-/// Minecraft's odd "hex digest": SHA-1 read as a signed number, so a leading
-/// bit set gives a minus sign and the digits are not zero-padded.
-pub fn server_hash(server_id: &str, secret: &[u8], public_der: &[u8]) -> String {
-    let mut sha = Sha1::new();
-    sha.update(server_id.as_bytes());
-    sha.update(secret);
-    sha.update(public_der);
-    signed_hex(sha.finalize().into())
-}
-
-fn signed_hex(mut digest: [u8; 20]) -> String {
-    let negative = digest[0] & 0x80 != 0;
-    if negative {
-        // Two's complement: invert, then add one.
-        let mut carry = true;
-        for byte in digest.iter_mut().rev() {
-            *byte = !*byte;
-            if carry {
-                let (sum, overflow) = byte.overflowing_add(1);
-                *byte = sum;
-                carry = overflow;
-            }
-        }
-    }
-    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
-    let trimmed = hex.trim_start_matches('0');
-    format!("{}{}", if negative { "-" } else { "" }, if trimmed.is_empty() { "0" } else { trimmed })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn sha1_hex(text: &str) -> String {
-        signed_hex(Sha1::digest(text.as_bytes()).into())
-    }
-
-    #[test]
-    fn matches_the_published_examples() {
-        // From the protocol documentation.
-        assert_eq!(sha1_hex("Notch"), "4ed1f46bbe04bc756bcb17c0c7ce3e4632f06a48");
-        assert_eq!(sha1_hex("jeb_"), "-7c9d5b0044c130109a5d7b5fb5c317c02b4e28c1");
-        assert_eq!(sha1_hex("simon"), "88e16a1019277b15d58faf0541e11910eb756f6");
-    }
 
     #[test]
     fn reads_a_profile_with_skin_properties() {

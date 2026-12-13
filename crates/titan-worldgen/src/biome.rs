@@ -24,7 +24,8 @@ struct Entry {
 }
 
 fn dimension_distance((min, max): (i64, i64), target: i64) -> i64 {
-    let above = target - max;
+    // 26.4 counts the top of a range as one step outside it.
+    let above = target - max + 1;
     if above > 0 { above } else { (min - target).max(0) }
 }
 
@@ -305,6 +306,12 @@ impl Climate {
             depth: get("depth"),
             weirdness: get("ridges"),
         }
+    }
+
+    /// The six climate values before they are rounded (for finding differences).
+    pub fn sample_raw(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> [f32; 6] {
+        let (x, y, z) = (quart_x << 2, quart_y << 2, quart_z << 2);
+        [self.temperature.sample(x, y, z), self.humidity.sample(x, y, z), self.continentalness.sample(x, y, z), self.erosion.sample(x, y, z), self.depth.sample(x, y, z), self.weirdness.sample(x, y, z)]
     }
 
     pub fn sample(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Target {

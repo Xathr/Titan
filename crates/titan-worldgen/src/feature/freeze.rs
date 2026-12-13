@@ -41,7 +41,7 @@ impl Climate {
 /// Whether snow can lie on top of the block (a full top face, and not ice).
 fn carries_snow(ctx: &Ctx, id: u16) -> bool {
     let name = base_name(ctx.name(id));
-    if matches!(name, "ice" | "packed_ice" | "barrier") {
+    if matches!(name, "ice" | "barrier") {
         return false;
     }
     name.ends_with("leaves") || super::tree::solid_render(ctx, id)

@@ -9,7 +9,7 @@ almost nothing when nobody is online.
 
 Longer version, for a store page or the GitHub "About" box:
 
-> Titan is a Minecraft: Java Edition server for version 26.3, written in
+> Titan is a Minecraft: Java Edition server for version 26.4, written in
 > Rust. It is built to be light: it uses about 5 MB of memory with nobody
 > online and about 12 MB with thirty players, spends no CPU while the world
 > is empty, and starts in a blink. It generates worlds, saves only what

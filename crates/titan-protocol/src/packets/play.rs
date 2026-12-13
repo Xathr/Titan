@@ -52,7 +52,7 @@ pub struct PlayDisconnect {
 }
 
 impl Packet for PlayDisconnect {
-    const ID: i32 = 0x20;
+    const ID: i32 = 0x21;
 }
 
 impl Encode for PlayDisconnect {
@@ -83,7 +83,7 @@ pub struct LoginPlay {
 }
 
 impl Packet for LoginPlay {
-    const ID: i32 = 0x32;
+    const ID: i32 = 0x33;
 }
 
 impl Encode for LoginPlay {
@@ -135,7 +135,7 @@ impl GameEvent {
 }
 
 impl Packet for GameEvent {
-    const ID: i32 = 0x27;
+    const ID: i32 = 0x28;
 }
 
 impl Encode for GameEvent {
@@ -153,7 +153,7 @@ pub struct SetCenterChunk {
 }
 
 impl Packet for SetCenterChunk {
-    const ID: i32 = 0x60;
+    const ID: i32 = 0x61;
 }
 
 impl Encode for SetCenterChunk {
@@ -175,7 +175,7 @@ pub struct SetDefaultSpawnPosition {
 }
 
 impl Packet for SetDefaultSpawnPosition {
-    const ID: i32 = 0x63;
+    const ID: i32 = 0x64;
 }
 
 impl Encode for SetDefaultSpawnPosition {
@@ -199,7 +199,7 @@ pub struct SyncPlayerPosition {
 }
 
 impl Packet for SyncPlayerPosition {
-    const ID: i32 = 0x49;
+    const ID: i32 = 0x4A;
 }
 
 impl Encode for SyncPlayerPosition {
@@ -222,7 +222,7 @@ impl Encode for SyncPlayerPosition {
 pub struct ChunkBatchStart;
 
 impl Packet for ChunkBatchStart {
-    const ID: i32 = 0x0C;
+    const ID: i32 = 0x0D;
 }
 
 impl Encode for ChunkBatchStart {
@@ -236,7 +236,7 @@ pub struct ChunkBatchFinished {
 }
 
 impl Packet for ChunkBatchFinished {
-    const ID: i32 = 0x0B;
+    const ID: i32 = 0x0C;
 }
 
 impl Encode for ChunkBatchFinished {
@@ -246,7 +246,7 @@ impl Encode for ChunkBatchFinished {
 }
 
 /// Clientbound, Play state, ID 0x2E (Chunk Data and Update Light).
-pub const LEVEL_CHUNK_WITH_LIGHT_ID: i32 = 0x2E;
+pub const LEVEL_CHUNK_WITH_LIGHT_ID: i32 = 0x2F;
 
 /// Clientbound, Play state, ID 0x41 (Player Abilities).
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -274,7 +274,7 @@ impl PlayerAbilities {
 }
 
 impl Packet for PlayerAbilities {
-    const ID: i32 = 0x41;
+    const ID: i32 = 0x42;
 }
 
 impl Encode for PlayerAbilities {
@@ -296,7 +296,7 @@ pub struct KeepAlive {
 }
 
 impl Packet for KeepAlive {
-    const ID: i32 = 0x2D;
+    const ID: i32 = 0x2E;
 }
 
 impl Encode for KeepAlive {
@@ -353,7 +353,7 @@ impl PlayerInfoUpdate {
 }
 
 impl Packet for PlayerInfoUpdate {
-    const ID: i32 = 0x47;
+    const ID: i32 = 0x48;
 }
 
 impl Encode for PlayerInfoUpdate {
@@ -379,7 +379,7 @@ pub struct PlayerInfoRemove {
 }
 
 impl Packet for PlayerInfoRemove {
-    const ID: i32 = 0x46;
+    const ID: i32 = 0x47;
 }
 
 impl Encode for PlayerInfoRemove {
@@ -421,7 +421,7 @@ impl SystemChat {
 const STYLED: &str = "\u{0}styled";
 
 impl Packet for SystemChat {
-    const ID: i32 = 0x7C;
+    const ID: i32 = 0x7D;
 }
 
 impl Encode for SystemChat {
@@ -452,7 +452,7 @@ pub struct SetTime {
 }
 
 impl Packet for SetTime {
-    const ID: i32 = 0x73;
+    const ID: i32 = 0x74;
 }
 
 impl Encode for SetTime {
@@ -467,7 +467,7 @@ impl Encode for SetTime {
 }
 
 /// The entity type ID of a player in the `minecraft:entity_type` registry.
-pub const PLAYER_ENTITY_TYPE: i32 = 159;
+pub const PLAYER_ENTITY_TYPE: i32 = 161;
 
 /// Clientbound, Play state, ID 0x01 (Spawn Entity), for a player entity.
 #[derive(Debug, Clone, PartialEq)]
@@ -508,7 +508,7 @@ pub struct RemoveEntities {
 }
 
 impl Packet for RemoveEntities {
-    const ID: i32 = 0x4E;
+    const ID: i32 = 0x4F;
 }
 
 impl Encode for RemoveEntities {
@@ -538,7 +538,7 @@ pub struct MoveEntityPos {
 }
 
 impl Packet for MoveEntityPos {
-    const ID: i32 = 0x36;
+    const ID: i32 = 0x37;
 }
 
 impl Encode for MoveEntityPos {
@@ -562,7 +562,7 @@ pub struct MoveEntityPosRot {
 }
 
 impl Packet for MoveEntityPosRot {
-    const ID: i32 = 0x37;
+    const ID: i32 = 0x38;
 }
 
 impl Encode for MoveEntityPosRot {
@@ -587,7 +587,7 @@ pub struct MoveEntityRot {
 }
 
 impl Packet for MoveEntityRot {
-    const ID: i32 = 0x39;
+    const ID: i32 = 0x3A;
 }
 
 impl Encode for MoveEntityRot {
@@ -607,7 +607,7 @@ pub struct RotateHead {
 }
 
 impl Packet for RotateHead {
-    const ID: i32 = 0x55;
+    const ID: i32 = 0x56;
 }
 
 impl Encode for RotateHead {
@@ -633,7 +633,7 @@ pub struct EntityPositionSync {
 }
 
 impl Packet for EntityPositionSync {
-    const ID: i32 = 0x23;
+    const ID: i32 = 0x24;
 }
 
 impl Encode for EntityPositionSync {
@@ -839,7 +839,7 @@ pub struct BlockUpdate {
 }
 
 impl Packet for BlockUpdate {
-    const ID: i32 = 0x08;
+    const ID: i32 = 0x09;
 }
 
 impl Encode for BlockUpdate {
@@ -860,7 +860,7 @@ pub struct SectionBlocksUpdate {
 }
 
 impl Packet for SectionBlocksUpdate {
-    const ID: i32 = 0x56;
+    const ID: i32 = 0x57;
 }
 
 impl Encode for SectionBlocksUpdate {
@@ -883,7 +883,7 @@ pub struct BlockChangedAck {
 }
 
 impl Packet for BlockChangedAck {
-    const ID: i32 = 0x04;
+    const ID: i32 = 0x05;
 }
 
 impl Encode for BlockChangedAck {
@@ -972,7 +972,7 @@ impl Commands {
 }
 
 impl Packet for Commands {
-    const ID: i32 = 0x10;
+    const ID: i32 = 0x11;
 }
 
 /// One node of the tree before it is written.
@@ -1184,7 +1184,7 @@ pub struct SwingAnimation {
 }
 
 impl Packet for SwingAnimation {
-    const ID: i32 = 0x7B;
+    const ID: i32 = 0x7C;
 }
 
 impl Encode for SwingAnimation {
@@ -1239,7 +1239,7 @@ pub struct SetEntityData {
 }
 
 impl Packet for SetEntityData {
-    const ID: i32 = 0x65;
+    const ID: i32 = 0x66;
 }
 
 impl Encode for SetEntityData {
@@ -1300,42 +1300,42 @@ mod tests {
     #[test]
     fn ids_match_the_26_3_protocol() {
         // Cross-checked against `reports/packets.json` from the server jar.
-        assert_eq!(LoginPlay::ID, 50);
-        assert_eq!(KeepAlive::ID, 45);
-        assert_eq!(LEVEL_CHUNK_WITH_LIGHT_ID, 46);
-        assert_eq!(GameEvent::ID, 39);
-        assert_eq!(SetCenterChunk::ID, 96);
-        assert_eq!(SetDefaultSpawnPosition::ID, 99);
-        assert_eq!(SyncPlayerPosition::ID, 73);
-        assert_eq!(ChunkBatchStart::ID, 12);
-        assert_eq!(ChunkBatchFinished::ID, 11);
-        assert_eq!(PlayerAbilities::ID, 65);
-        assert_eq!(PlayDisconnect::ID, 32);
+        assert_eq!(LoginPlay::ID, 51);
+        assert_eq!(KeepAlive::ID, 46);
+        assert_eq!(LEVEL_CHUNK_WITH_LIGHT_ID, 47);
+        assert_eq!(GameEvent::ID, 40);
+        assert_eq!(SetCenterChunk::ID, 97);
+        assert_eq!(SetDefaultSpawnPosition::ID, 100);
+        assert_eq!(SyncPlayerPosition::ID, 74);
+        assert_eq!(ChunkBatchStart::ID, 13);
+        assert_eq!(ChunkBatchFinished::ID, 12);
+        assert_eq!(PlayerAbilities::ID, 66);
+        assert_eq!(PlayDisconnect::ID, 33);
         assert_eq!(KeepAliveResponse::ID, 28);
-        assert_eq!(PlayerInfoUpdate::ID, 71);
-        assert_eq!(PlayerInfoRemove::ID, 70);
-        assert_eq!(SystemChat::ID, 124);
-        assert_eq!(SetTime::ID, 115);
-        assert_eq!(Commands::ID, 16);
+        assert_eq!(PlayerInfoUpdate::ID, 72);
+        assert_eq!(PlayerInfoRemove::ID, 71);
+        assert_eq!(SystemChat::ID, 125);
+        assert_eq!(SetTime::ID, 116);
+        assert_eq!(Commands::ID, 17);
         assert_eq!(SpawnPlayer::ID, 1);
-        assert_eq!(RemoveEntities::ID, 78);
-        assert_eq!(MoveEntityPos::ID, 54);
-        assert_eq!(MoveEntityPosRot::ID, 55);
-        assert_eq!(MoveEntityRot::ID, 57);
-        assert_eq!(RotateHead::ID, 85);
-        assert_eq!(EntityPositionSync::ID, 35);
+        assert_eq!(RemoveEntities::ID, 79);
+        assert_eq!(MoveEntityPos::ID, 55);
+        assert_eq!(MoveEntityPosRot::ID, 56);
+        assert_eq!(MoveEntityRot::ID, 58);
+        assert_eq!(RotateHead::ID, 86);
+        assert_eq!(EntityPositionSync::ID, 36);
         assert_eq!(serverbound::MOVE_PLAYER_ROT, 32);
         assert_eq!(PlayerAction::ID, 41);
         assert_eq!(UseItemOn::ID, 66);
         assert_eq!(SetCarriedItem::ID, 54);
         assert_eq!(SetCreativeModeSlot::ID, 57);
-        assert_eq!(BlockUpdate::ID, 8);
-        assert_eq!(BlockChangedAck::ID, 4);
+        assert_eq!(BlockUpdate::ID, 9);
+        assert_eq!(BlockChangedAck::ID, 5);
         assert_eq!(PlayerInput::ID, 43);
         assert_eq!(PlayerCommand::ID, 42);
         assert_eq!(Punch::ID, 46);
-        assert_eq!(SwingAnimation::ID, 123);
-        assert_eq!(SetEntityData::ID, 101);
+        assert_eq!(SwingAnimation::ID, 124);
+        assert_eq!(SetEntityData::ID, 102);
         assert_eq!(serverbound::CLIENT_INFORMATION, 14);
         assert_eq!(serverbound::MOVE_PLAYER_STATUS_ONLY, 33);
         assert_eq!(ChatMessage::ID, 9);

@@ -1489,17 +1489,6 @@ fn place_disk(disk: &Disk, region: &mut Region, random: &mut Wg, origin: (i32, i
     placed_any
 }
 
-fn can_place_ore(ore: &Ore, region: &Region, palette_names: &dyn Fn(u16) -> String, random: &mut Wg, state: u16, target: &Rule, x: i32, y: i32, z: i32) -> bool {
-    if !target.test(&palette_names(state), y) {
-        return false;
-    }
-    let chance = ore.discard_chance_on_air_exposure;
-    if chance <= 0.0 || (chance < 1.0 && random.next_float() >= chance) {
-        return true;
-    }
-    ![(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().any(|(dx, dy, dz)| region.get(x + dx, y + dy, z + dz) == AIR)
-}
-
 fn place_ore(ore: &Ore, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {
     let name_of = |id: u16| base_name(ctx.names.get(usize::from(id)).map_or("", String::as_str)).to_owned();
     let size = ore.size;
@@ -1515,27 +1504,29 @@ fn place_ore(ore: &Ore, region: &mut Region, random: &mut Wg, origin: (i32, i32,
     let y1 = f64::from(origin.1 + random.next_int_bounded(3) - 2);
     let spread_ceil = f64::from(spread_xy).ceil() as i32;
     let x_start = origin.0 - spread_ceil - max_radius;
-    let y_start = origin.1 - 2 - max_radius;
     let z_start = origin.2 - spread_ceil - max_radius;
     let size_xz = 2 * (spread_ceil + max_radius);
-    let size_y = 2 * (2 + max_radius);
-    for xprobe in x_start..=x_start + size_xz {
-        for zprobe in z_start..=z_start + size_xz {
-            if y_start > region.height(Heightmap::OceanFloorWg, xprobe, zprobe) {
-                continue;
+    let mut any = false;
+    'probe: for xprobe in x_start..x_start + size_xz {
+        for zprobe in z_start..z_start + size_xz {
+            if origin.1 - 2 - max_radius <= region.height(Heightmap::OceanFloorWg, xprobe, zprobe) {
+                any = true;
+                break 'probe;
             }
-            return do_place_ore(ore, region, random, &name_of, [x0, x1, z0, z1, y0, y1], (x_start, y_start, z_start), (size_xz, size_y));
         }
     }
-    false
+    if !any {
+        return false;
+    }
+    do_place_ore(ore, region, random, &name_of, [x0, x1, z0, z1, y0, y1], (x_start, z_start), size_xz)
 }
 
 #[allow(clippy::too_many_arguments)]
-fn do_place_ore(ore: &Ore, region: &mut Region, random: &mut Wg, name_of: &dyn Fn(u16) -> String, [x0, x1, z0, z1, y0, y1]: [f64; 6], (x_start, y_start, z_start): (i32, i32, i32), (size_xz, size_y): (i32, i32)) -> bool {
+fn do_place_ore(ore: &Ore, region: &mut Region, random: &mut Wg, name_of: &dyn Fn(u16) -> String, [x0, x1, z0, z1, y0, y1]: [f64; 6], (x_start, z_start): (i32, i32), size_xz: i32) -> bool {
     let size = ore.size as usize;
     let mut placed = 0;
-    let mut tested = vec![false; (size_xz * size_y * size_xz).max(0) as usize + 1];
     let mut data = vec![0.0f64; size * 4];
+    let mut max_radius = 0.0f64;
     for i in 0..size {
         let step = i as f32 / size as f32;
         let t = f64::from(step);
@@ -1546,77 +1537,112 @@ fn do_place_ore(ore: &Ore, region: &mut Region, random: &mut Wg, name_of: &dyn F
         data[i * 4 + 1] = yy;
         data[i * 4 + 2] = zz;
         data[i * 4 + 3] = r;
+        max_radius = max_radius.max(r);
     }
-    for i1 in 0..size.saturating_sub(1) {
-        if data[i1 * 4 + 3] <= 0.0 {
+    let step_dist = ((x1 - x0).powi(2) + (y1 - y0).powi(2) + (z1 - z0).powi(2)).sqrt() / size as f64;
+    'outer: for i in 0..size.saturating_sub(1) {
+        if data[i * 4 + 3] <= 0.0 {
             continue;
         }
-        for i2 in i1 + 1..size {
-            if data[i2 * 4 + 3] <= 0.0 {
+        let radius = data[i * 4 + 3];
+        for j in i + 1..size {
+            let other = data[j * 4 + 3];
+            if other <= 0.0 {
                 continue;
             }
-            let dr = data[i1 * 4 + 3] - data[i2 * 4 + 3];
-            let dx = data[i1 * 4] - data[i2 * 4];
-            let dy = data[i1 * 4 + 1] - data[i2 * 4 + 1];
-            let dz = data[i1 * 4 + 2] - data[i2 * 4 + 2];
-            if !(dr * dr > dx * dx + dy * dy + dz * dz) {
-                continue;
+            let dr = radius - other;
+            let dist = (j - i) as f64 * step_dist;
+            if dr * dr > dist * dist {
+                if dr > 0.0 {
+                    data[j * 4 + 3] = -1.0;
+                } else {
+                    data[i * 4 + 3] = -1.0;
+                    continue 'outer;
+                }
             }
-            if dr > 0.0 {
-                data[i2 * 4 + 3] = -1.0;
-            } else {
-                data[i1 * 4 + 3] = -1.0;
+            if dist > max_radius {
+                continue 'outer;
             }
         }
     }
+    let (grid_max_x, grid_max_z) = (x_start + size_xz - 1, z_start + size_xz - 1);
+    let n = (size_xz * size_xz).max(0) as usize;
+    let mut col_min = vec![i32::MAX; n];
+    let mut col_max = vec![i32::MIN; n];
+    let (mut tx0, mut tx1, mut tz0, mut tz1) = (size_xz, -1, size_xz, -1);
     for i in 0..size {
         let r = data[i * 4 + 3];
         if r < 0.0 {
             continue;
         }
+        let r_sq = r * r;
         let (xx, yy, zz) = (data[i * 4], data[i * 4 + 1], data[i * 4 + 2]);
         let x_min = ((xx - r).floor() as i32).max(x_start);
-        let y_min = ((yy - r).floor() as i32).max(y_start);
         let z_min = ((zz - r).floor() as i32).max(z_start);
-        let x_max = ((xx + r).floor() as i32).max(x_min);
-        let y_max = ((yy + r).floor() as i32).max(y_min);
-        let z_max = ((zz + r).floor() as i32).max(z_min);
+        let x_max = (((xx + r).floor() as i64).clamp(i64::from(x_min), i64::from(grid_max_x.max(x_min)))) as i32;
+        let z_max = (((zz + r).floor() as i64).clamp(i64::from(z_min), i64::from(grid_max_z.max(z_min)))) as i32;
+        tx0 = tx0.min(x_min - x_start);
+        tx1 = tx1.max(x_max - x_start);
+        tz0 = tz0.min(z_min - z_start);
+        tz1 = tz1.max(z_max - z_start);
         for x in x_min..=x_max {
-            let xd = (f64::from(x) + 0.5 - xx) / r;
-            if !(xd * xd < 1.0) {
+            let dx = f64::from(x) + 0.5 - xx;
+            let after_x = r_sq - dx * dx;
+            if after_x <= 0.0 {
                 continue;
             }
-            for y in y_min..=y_max {
-                let yd = (f64::from(y) + 0.5 - yy) / r;
-                if !(xd * xd + yd * yd < 1.0) {
+            for z in z_min..=z_max {
+                let dz = f64::from(z) + 0.5 - zz;
+                let remaining = after_x - dz * dz;
+                if remaining <= 0.0 {
                     continue;
                 }
-                for z in z_min..=z_max {
-                    let zd = (f64::from(z) + 0.5 - zz) / r;
-                    if !(xd * xd + yd * yd + zd * zd < 1.0) || !(MIN_Y..=MAX_GEN_Y).contains(&y) {
+                let half = remaining.sqrt();
+                let y_low = ((yy - 0.5 - half).floor() as i32 + 1).max(MIN_Y);
+                let y_high = ((yy - 0.5 + half).ceil() as i32 - 1).min(MAX_GEN_Y);
+                if y_low > y_high {
+                    continue;
+                }
+                let idx = ((x - x_start) * size_xz + (z - z_start)) as usize;
+                col_min[idx] = col_min[idx].min(y_low);
+                col_max[idx] = col_max[idx].max(y_high);
+            }
+        }
+    }
+    for gx in tx0..=tx1 {
+        for gz in tz0..=tz1 {
+            let idx = (gx * size_xz + gz) as usize;
+            if col_min[idx] == i32::MAX {
+                continue;
+            }
+            let (x, z) = (x_start + gx, z_start + gz);
+            for y in col_min[idx]..=col_max[idx] {
+                if !region.can_write(x, y, z) {
+                    continue;
+                }
+                let state = region.get(x, y, z);
+                for (rule, block) in &ore.targets {
+                    if !rule.test(&name_of(state), y) {
                         continue;
                     }
-                    let bit = (x - x_start + (y - y_start) * size_xz + (z - z_start) * size_xz * size_y) as usize;
-                    if tested[bit] {
-                        continue;
+                    if air_exposure_ok(ore, region, random, x, y, z) {
+                        region.set_in_section(x, y, z, *block);
+                        placed += 1;
                     }
-                    tested[bit] = true;
-                    if !region.can_write(x, y, z) {
-                        continue;
-                    }
-                    let state = region.get(x, y, z);
-                    for (rule, block) in &ore.targets {
-                        if can_place_ore(ore, region, name_of, random, state, rule, x, y, z) {
-                            region.set_in_section(x, y, z, *block);
-                            placed += 1;
-                            break;
-                        }
-                    }
+                    break;
                 }
             }
         }
     }
     placed > 0
+}
+
+fn air_exposure_ok(ore: &Ore, region: &Region, random: &mut Wg, x: i32, y: i32, z: i32) -> bool {
+    let chance = ore.discard_chance_on_air_exposure;
+    if chance <= 0.0 || (chance < 1.0 && random.next_float() >= chance) {
+        return true;
+    }
+    ![(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)].iter().any(|(dx, dy, dz)| region.get(x + dx, y + dy, z + dz) == AIR)
 }
 
 fn place_scattered_ore(ore: &Ore, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {
@@ -1629,8 +1655,10 @@ fn place_scattered_ore(ore: &Ore, region: &mut Region, random: &mut Wg, origin: 
         let (x, y, z) = (origin.0 + dx, origin.1 + dy, origin.2 + dz);
         let state = region.get(x, y, z);
         for (rule, block) in &ore.targets {
-            if can_place_ore(ore, region, &name_of, random, state, rule, x, y, z) {
-                region.set(x, y, z, *block);
+            if rule.test(&name_of(state), y) {
+                if air_exposure_ok(ore, region, random, x, y, z) {
+                    region.set(x, y, z, *block);
+                }
                 break;
             }
         }

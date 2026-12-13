@@ -15,6 +15,10 @@ flate2.workspace = true
 aes = "0.8"
 cfb8 = "0.8"
 cipher = "0.4"
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+hkdf = "0.12"
+hmac = "0.12"
+sha2 = "0.10"
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["rt", "macros"] }

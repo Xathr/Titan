@@ -3,7 +3,7 @@
 Titan is built from source with Rust. The result is a single self-contained
 binary named `titan` (about 1.6 MB), with no runtime dependencies.
 
-**Requirements:** Rust 1.85 or newer, and a Minecraft: Java Edition **26.3**
+**Requirements:** Rust 1.85 or newer, and a Minecraft: Java Edition **26.4**
 client (protocol 777).
 
 ## 1. Install Rust
@@ -68,7 +68,7 @@ You should see a `listening` log line. Stop the server with `Ctrl+C`.
 
 ## 4. Connect
 
-In Minecraft 26.3, choose **Multiplayer → Add Server** and enter:
+In Minecraft 26.4, choose **Multiplayer → Add Server** and enter:
 
 * `localhost` if the client runs on the same machine,
 * the machine's LAN IP for other computers on your network,
@@ -154,6 +154,6 @@ Restart the server afterwards.
 |---|---|
 | `could not bind listen socket: Address already in use` | Another program uses the port. Change `port` in `titan.toml`. |
 | `Permission denied` binding the port | Ports below 1024 need elevated rights. Use a port above 1024. |
-| Client shows "Incompatible client" or an old version | The client must be exactly Minecraft 26.3. |
+| Client shows "Incompatible client" or an old version | The client must be exactly Minecraft 26.4. |
 | Others cannot connect but you can | Firewall or port forwarding, see above. |
 | `error: package ... requires rustc 1.85` | Run `rustup update`. |

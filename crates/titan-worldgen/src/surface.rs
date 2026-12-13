@@ -10,6 +10,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 
+use crate::aquifer::{Aquifer, Fill};
 use crate::density::{Data, Node, World};
 use crate::noise::{NoiseStack, Volume};
 use crate::random::{PositionalFactory, Random};
@@ -385,42 +386,47 @@ impl SurfaceBuilder {
         self.clay_bands[((y + offset + len) % len) as usize]
     }
 
-    /// Replaces the stone and water of a freshly shaped chunk with the layers
-    /// the game puts there. `blocks` is in the order of [`Volume::index`].
-    pub fn build(&self, chunk_x: i32, chunk_z: i32, blocks: &mut [u16], biomes: &dyn BiomeAt) -> SurfaceInfo {
+    /// Builds a chunk's blocks from its shape (what the density and the aquifers
+    /// decided: air, stone to be given its layers, or a fluid), the way 26.4
+    /// does it in one pass over each column: the layers come from the surface
+    /// rules, and where a cave or canyon was dug (`carved`, one flag per block
+    /// of each column) the aquifers say what fills the hole.
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_chunk(&self, chunk_x: i32, chunk_z: i32, fills: &[Fill], carved: Option<&[bool]>, aquifer: &mut Aquifer<'_>, marked: &mut Vec<(i32, i32, i32)>, biomes: &dyn BiomeAt) -> Vec<u16> {
         let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
         let (min_x, min_z) = (chunk_x * 16, chunk_z * 16);
-        let get = |blocks: &[u16], x: i32, y: i32, z: i32| -> u16 {
-            if !(MIN_Y..=MAX_GEN_Y).contains(&y) { AIR } else { blocks[volume.index(x - min_x, y - MIN_Y, z - min_z)] }
-        };
-        // The highest block of each column, before any layers are added.
-        let mut heights = [MIN_Y - 1; 256];
+        let mut blocks = vec![AIR; volume.len()];
+        // The highest shaped block of each column (an index from the bottom).
+        let mut tops = [-1i32; 256];
         for z in 0..16 {
             for x in 0..16 {
                 for y in (0..HEIGHT).rev() {
-                    if blocks[volume.index(x, y, z)] != AIR {
-                        heights[(z * 16 + x) as usize] = MIN_Y + y;
+                    if fills[volume.index(x, y, z)] != Fill::Air {
+                        tops[(z * 16 + x) as usize] = y;
                         break;
                     }
                 }
             }
         }
-        let height_at = |x: i32, z: i32| heights[(z * 16 + x) as usize];
+        let top_at = |x: i32, z: i32| tops[(z * 16 + x) as usize];
         let preliminary_volume = Volume::new([16, 1, 16], [min_x, 0, min_z], [1, 1, 1]);
         let preliminary = self.preliminary.sample_volume(&preliminary_volume);
         let ore_volume = Volume::new([16, ORE_LAYERS, 16], [min_x, MIN_Y, min_z], [1, 1, 1]);
         let ore_density: Vec<(usize, Vec<f32>)> = self.ore_veins.iter().map(|n| (Arc::as_ptr(n) as usize, n.sample_volume(&ore_volume))).collect();
+        let fluid = |fill: Fill| if fill == Fill::Water { WATER } else { LAVA };
         for x in 0..16 {
             for z in 0..16 {
                 let (block_x, block_z) = (min_x + x, min_z + z);
-                let starting = height_at(x, z) + 1;
-                let surface_biome = biomes.biome_at(block_x, starting, block_z).to_owned();
+                let mut column: Vec<Fill> = (0..HEIGHT).map(|y| fills[volume.index(x, y, z)]).collect();
+                let mut top = top_at(x, z);
+                let gradient_x = top_at((x + 1).min(15), z) - top_at((x - 1).max(0), z);
+                let gradient_z = top_at(x, (z + 1).min(15)) - top_at(x, (z - 1).max(0));
+                let initial_height = MIN_Y + top + 1;
+                let surface_biome = biomes.biome_at(block_x, initial_height, block_z).to_owned();
                 if surface_biome == "eroded_badlands" {
-                    self.eroded_badlands_extension(blocks, &volume, block_x, block_z, starting);
+                    self.eroded_badlands_extension(&mut column, &mut top, block_x, block_z);
                 }
-                let height = height_at(x, z) + 1;
-                let gradient_x = height_at((x + 1).min(15), z) - height_at((x - 1).max(0), z);
-                let gradient_z = height_at(x, (z + 1).min(15)) - height_at(x, (z - 1).max(0));
+                let carved_column = carved.map(|c| &c[((z * 16 + x) * HEIGHT) as usize..][..HEIGHT as usize]);
                 let mut context = Context {
                     x: block_x,
                     z: block_z,
@@ -440,50 +446,85 @@ impl SurfaceBuilder {
                     biomes,
                     ore_density: &ore_density,
                 };
-                let (mut stone_above, mut water_height, mut next_ceiling) = (0, i32::MIN, i32::MAX);
-                for y in (MIN_Y..=height).rev() {
-                    let old = get(blocks, block_x, y, block_z);
-                    if old == AIR {
-                        stone_above = 0;
-                        water_height = i32::MIN;
-                        continue;
-                    }
-                    if old == WATER || old == LAVA {
-                        if water_height == i32::MIN {
-                            water_height = y + 1;
+                let (mut solid_above, mut fluid_height, mut next_ceiling) = (0, i32::MIN, i32::MAX);
+                let mut carved_top = false;
+                for yi in (0..=top).rev() {
+                    let block_y = MIN_Y + yi;
+                    let at = volume.index(x, yi, z);
+                    let is_carved = carved_column.is_some_and(|c| c[yi as usize]);
+                    match column[yi as usize] {
+                        Fill::Air => {
+                            solid_above = 0;
+                            fluid_height = i32::MIN;
+                            carved_top &= is_carved;
+                            continue;
                         }
-                        continue;
+                        fill @ (Fill::Water | Fill::Lava) => {
+                            if fluid_height == i32::MIN {
+                                fluid_height = block_y + 1;
+                            }
+                            blocks[at] = fluid(fill);
+                            carved_top &= is_carved;
+                            continue;
+                        }
+                        Fill::Stone => {}
                     }
-                    if next_ceiling >= y {
+                    if yi <= next_ceiling {
                         next_ceiling = WAY_BELOW_MIN_Y;
-                        for look in (MIN_Y - 1..y).rev() {
-                            let next = get(blocks, block_x, look, block_z);
-                            if next != AIR && next != WATER && next != LAVA {
+                        for probe in (0..yi).rev() {
+                            if column[probe as usize] != Fill::Stone {
+                                next_ceiling = probe + 1;
+                                break;
+                            }
+                        }
+                    }
+                    solid_above += 1;
+                    let solid_below = yi - next_ceiling + 1;
+                    context.y = block_y;
+                    context.biome = None;
+                    context.stone_above = solid_above;
+                    context.stone_below = solid_below;
+                    context.water_height = fluid_height;
+                    let mut block = self.apply(&self.rule, &mut context, block_x, block_y, block_z);
+                    if is_carved && block != Some(self.carve_blocks.bedrock) {
+                        match aquifer.compute_substance(block_x, block_y, block_z, 0.0) {
+                            Some(Fill::Air) => {
+                                carved_top |= solid_above == 1;
                                 continue;
                             }
-                            next_ceiling = look + 1;
-                            break;
+                            Some(fill @ (Fill::Water | Fill::Lava)) => {
+                                carved_top |= solid_above == 1;
+                                blocks[at] = fluid(fill);
+                                if aquifer.should_schedule() {
+                                    marked.push((block_x, block_y, block_z));
+                                }
+                                continue;
+                            }
+                            _ => {}
                         }
                     }
-                    let stone_below = y - next_ceiling + 1;
-                    stone_above += 1;
-                    context.y = y;
-                    context.biome = None;
-                    context.stone_above = stone_above;
-                    context.stone_below = stone_below;
-                    context.water_height = water_height;
-                    if let Some(state) = self.apply(&self.rule, &mut context, block_x, y, block_z) {
-                        blocks[volume.index(x, y - MIN_Y, z)] = state;
+                    if carved_top {
+                        if block == Some(self.carve_blocks.dirt) {
+                            context.stone_above = 1;
+                            context.stone_below = solid_below;
+                            context.water_height = fluid_height;
+                            context.biome = None;
+                            block = self.apply(&self.rule, &mut context, block_x, block_y, block_z);
+                        }
+                        carved_top = false;
+                    }
+                    if let Some(state) = block {
+                        blocks[at] = state;
                     }
                 }
                 if let Some((_, base)) = self.frozen_oceans.iter().find(|(name, _)| *name == surface_biome) {
                     let depth = context.surface_depth;
                     let floor = context.min_surface_level(depth);
-                    self.frozen_ocean_extension(blocks, &volume, floor, *base, block_x, block_z, starting);
+                    self.frozen_ocean_extension(&mut blocks, &volume, carved_column, floor, *base, block_x, block_z, initial_height);
                 }
             }
         }
-        SurfaceInfo { preliminary: preliminary.to_vec(), ore_density }
+        blocks
     }
 
     fn apply(&self, rule: &Rule, ctx: &mut Context<'_>, x: i32, y: i32, z: i32) -> Option<u16> {
@@ -576,7 +617,7 @@ impl SurfaceBuilder {
 
     /// Icebergs: columns of packed ice and snow rising from frozen seas.
     #[allow(clippy::too_many_arguments)]
-    fn frozen_ocean_extension(&self, blocks: &mut [u16], volume: &Volume, min_surface_level: i32, base_temperature: f32, x: i32, z: i32, height: i32) {
+    fn frozen_ocean_extension(&self, blocks: &mut [u16], volume: &Volume, carved: Option<&[bool]>, min_surface_level: i32, base_temperature: f32, x: i32, z: i32, height: i32) {
         let (fx, fz) = (f64::from(x), f64::from(z));
         let surface = (f64::from(self.iceberg_surface.get(fx, 0.0, fz)) * 8.25).abs();
         let pillar = f64::from(self.iceberg_pillar.get(fx * 1.28, 0.0, fz * 1.28) * 15.0_f32);
@@ -606,9 +647,10 @@ impl SurfaceBuilder {
             if (MIN_Y..=MAX_GEN_Y).contains(&y) {
                 let index = volume.index(x - min_x, y - MIN_Y, z - min_z);
                 let block = blocks[index];
+                let is_carved = carved.is_some_and(|c| c[(y - MIN_Y) as usize]);
                 let melt_air = block == AIR && y < top && random.next_double() > 0.01;
                 let grow = melt_air || (block == WATER && y > bottom && y < self.sea_level && random.next_double() > 0.15);
-                if grow {
+                if grow && !is_carved {
                     if snow_depth <= max_snow_depth && y > min_snow_height {
                         blocks[index] = self.snow_block;
                         snow_depth += 1;
@@ -621,7 +663,8 @@ impl SurfaceBuilder {
         }
     }
 
-    fn eroded_badlands_extension(&self, blocks: &mut [u16], volume: &Volume, x: i32, z: i32, height: i32) {
+    /// Pillars of stone rising from eroded badlands, added to the shaped column.
+    fn eroded_badlands_extension(&self, column: &mut [Fill], top_index: &mut i32, x: i32, z: i32) {
         let (fx, fz) = (f64::from(x), f64::from(z));
         let surface = (f64::from(self.badlands_surface.get(fx, 0.0, fz)) * 8.25).abs();
         let pillar = f64::from(self.badlands_pillar.get(fx * 0.2, 0.0, fz * 0.2) * 15.0_f32);
@@ -631,22 +674,21 @@ impl SurfaceBuilder {
         }
         let floor = (f64::from(self.badlands_roof.get(fx * 0.75, 0.0, fz * 0.75)) * 1.5).abs();
         let top = 64.0 + (buffer * buffer * 2.5).min((floor * 50.0).ceil() + 24.0);
-        let start = top.floor() as i32;
-        if height > start {
+        let start = (top.floor() as i32).min(MAX_GEN_Y);
+        if MIN_Y + *top_index + 1 > start {
             return;
         }
-        let (min_x, min_z) = (volume.min[0], volume.min[2]);
-        let index = |y: i32| volume.index(x - min_x, y - MIN_Y, z - min_z);
         let mut y = start;
-        while y >= MIN_Y && blocks[index(y)] != STONE {
-            if blocks[index(y)] == WATER {
+        while y >= MIN_Y && column[(y - MIN_Y) as usize] != Fill::Stone {
+            if column[(y - MIN_Y) as usize] == Fill::Water {
                 return;
             }
             y -= 1;
         }
         let mut y = start;
-        while y >= MIN_Y && blocks[index(y)] == AIR {
-            blocks[index(y)] = STONE;
+        while y >= MIN_Y && column[(y - MIN_Y) as usize] == Fill::Air {
+            column[(y - MIN_Y) as usize] = Fill::Stone;
+            *top_index = (*top_index).max(y - MIN_Y);
             y -= 1;
         }
     }

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.42.0
+- Titan now runs Minecraft **26.4** (protocol 778): the new login (key exchange instead of RSA, with the options step), the shifted packet and block numbers, and the new terrain code (stored per-block biomes, the combined terrain fill, the changed ore placement, snow on packed ice, and the rewritten leaf-distance update). Checked against the 26.4 game: carvers, surface, aquifers and 675 chunks of decorated terrain all match.
+- Worlds saved by an older version are moved aside (`world-old`) and a fresh world is made, because block numbers changed.
+
 ## v0.41.0
 - Tab completion now uses the game's own argument types: `/time set` suggests day, noon, night and midnight, `/tp` and `/fill` complete coordinates (`~ ~ ~`, and the block you look at), `/setblock` and `/fill` complete block names with their properties, `/speed` completes a number then walk or fly then a player, `/weather`, `/gamemode`, `/help <page>` and `/say` all complete their parts.
 - `/help` has pages (five commands each, `/help 2`), each command with how to type it and, below, what it does.

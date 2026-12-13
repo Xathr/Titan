@@ -257,7 +257,7 @@ mod tests {
 
     #[test]
     fn known_packs_round_trip() {
-        let resp = KnownPacksResponse { packs: vec![KnownPack::core("26.3")] };
+        let resp = KnownPacksResponse { packs: vec![KnownPack::core("26.4")] };
         let mut body = Vec::new();
         resp.encode(&mut body);
         let raw = RawPacket { id: KnownPacksResponse::ID, body };

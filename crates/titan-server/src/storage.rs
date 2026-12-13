@@ -314,7 +314,7 @@ mod tests {
         let a = sample_sections();
         let b = vec![Section::Uniform(3); SECTIONS];
         let bytes = encode_region(&[(-3, 40, &a), (7, 0, &b)]);
-        let chunks = decode_region(&bytes, 35_723).unwrap();
+        let chunks = decode_region(&bytes, 37_840).unwrap();
         assert_eq!(chunks.len(), 2);
         assert_eq!(chunks[0].0, (-3, 40));
         assert_eq!(chunks[1].0, (7, 0));
@@ -342,18 +342,18 @@ mod tests {
     fn damaged_files_are_rejected_not_trusted() {
         let sections = sample_sections();
         let good = encode_region(&[(0, 0, &sections)]);
-        assert!(decode_region(&good, 35_723).is_ok());
+        assert!(decode_region(&good, 37_840).is_ok());
 
         // Any flipped bit fails the checksum.
         for position in [0, 9, 100, good.len() / 2, good.len() - 1] {
             let mut bad = good.clone();
             bad[position] ^= 1;
-            assert!(decode_region(&bad, 35_723).is_err(), "bit flip at {position}");
+            assert!(decode_region(&bad, 37_840).is_err(), "bit flip at {position}");
         }
         // Truncation, and nonsense, too.
-        assert!(decode_region(&good[..good.len() - 20], 35_723).is_err());
-        assert!(decode_region(&[], 35_723).is_err());
-        assert!(decode_region(b"not a region file at all, just text", 35_723).is_err());
+        assert!(decode_region(&good[..good.len() - 20], 37_840).is_err());
+        assert!(decode_region(&[], 37_840).is_err());
+        assert!(decode_region(b"not a region file at all, just text", 37_840).is_err());
 
         // A well-formed file that names a block state that does not exist.
         let unknown = encode_region(&[(0, 0, &sample_sections())]);
@@ -367,7 +367,7 @@ mod tests {
         let len = bytes.len();
         let checksum = fnv1a(&bytes[..len - 8]);
         bytes[len - 8..].copy_from_slice(&checksum.to_le_bytes());
-        let err = decode_region(&bytes, 35_723).unwrap_err();
+        let err = decode_region(&bytes, 37_840).unwrap_err();
         assert!(err.0.contains("version"), "{err}");
     }
 
@@ -395,7 +395,7 @@ mod tests {
         assert_eq!(names, ["r.0.0.titan"]);
         // A temporary file from a crashed save is removed on the next load.
         fs::write(dir.join("r.0.0.titan.tmp"), b"half a file").unwrap();
-        let chunks = storage.load_all(35_723).unwrap();
+        let chunks = storage.load_all(37_840).unwrap();
         assert_eq!(chunks.len(), 2);
         assert!(!dir.join("r.0.0.titan.tmp").exists());
         fs::remove_dir_all(&dir).unwrap();
@@ -414,7 +414,7 @@ mod tests {
         // A file whose chunks do not belong to its region is just as bad.
         storage.write((5, 5), &encode_region(&[(1, 2, &sections)])).unwrap();
 
-        let chunks = storage.load_all(35_723).unwrap();
+        let chunks = storage.load_all(37_840).unwrap();
         assert_eq!(chunks.len(), 1, "only the intact region loads");
         assert_eq!(chunks[0].0, (1, 2));
         assert!(dir.join("r.1.0.titan.corrupt").exists(), "the damaged file is kept for inspection");

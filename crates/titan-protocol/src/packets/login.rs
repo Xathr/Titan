@@ -75,15 +75,23 @@ pub fn write_properties(out: &mut Vec<u8>, properties: &[Property]) {
     }
 }
 
-/// Carries the game profile (with skin properties when the player was
-/// verified online) followed by the session ID.
+/// Clientbound, Login state, ID 0x02: the player is let in. Carries the game
+/// profile (with skin properties when the player was verified online), the
+/// session ID and the connection options to switch on once the player confirms.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoginSuccess {
     pub uuid: Uuid,
     pub name: String,
     pub properties: Vec<Property>,
     pub session_id: Uuid,
+    /// [`OPTION_ENCRYPTION`] and [`OPTION_COMPRESSION`] bits.
+    pub options: u8,
 }
+
+/// Connection option: the stream is encrypted.
+pub const OPTION_ENCRYPTION: u8 = 1;
+/// Connection option: frames over the threshold are compressed.
+pub const OPTION_COMPRESSION: u8 = 2;
 
 impl Packet for LoginSuccess {
     const ID: i32 = 0x02;
@@ -95,18 +103,18 @@ impl Encode for LoginSuccess {
         out.write_string(&self.name);
         write_properties(out, &self.properties);
         out.write_uuid(self.session_id);
+        out.write_u8(self.options);
     }
 }
 
-/// Clientbound, Login state, ID 0x01 (Hello): asks the client to encrypt the
-/// connection with the server's RSA public key.
+/// Clientbound, Login state, ID 0x01 (Key): starts the key exchange that
+/// encrypts the connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncryptionRequest {
+    pub salt: i64,
     pub server_id: String,
-    /// The public key in X.509 DER form.
+    /// The server's X25519 public key in X.509 form.
     pub public_key: Vec<u8>,
-    /// Random bytes the client must send back, encrypted, to prove it holds the key.
-    pub challenge: Vec<u8>,
     /// Whether the client should vouch for itself with Mojang's session server.
     pub should_authenticate: bool,
 }
@@ -117,21 +125,20 @@ impl Packet for EncryptionRequest {
 
 impl Encode for EncryptionRequest {
     fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(self.salt);
         out.write_string(&self.server_id);
         out.write_varint(self.public_key.len() as i32);
         out.write_bytes(&self.public_key);
-        out.write_varint(self.challenge.len() as i32);
-        out.write_bytes(&self.challenge);
         out.write_bool(self.should_authenticate);
     }
 }
 
-/// Serverbound, Login state, ID 0x01 (Key): the shared secret and the
-/// challenge, both encrypted with the server's public key.
+/// Serverbound, Login state, ID 0x01 (Key): the player's public key and the
+/// signature that proves the exchange was not tampered with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EncryptionResponse {
-    pub shared_secret: Vec<u8>,
-    pub challenge: Vec<u8>,
+    pub public_key: Vec<u8>,
+    pub signature: [u8; 32],
 }
 
 impl Packet for EncryptionResponse {
@@ -140,29 +147,63 @@ impl Packet for EncryptionResponse {
 
 impl Decode for EncryptionResponse {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
-        let mut bytes = |max: usize| -> Result<Vec<u8>> {
-            let len = r.read_varint()?;
-            let len = usize::try_from(len).map_err(|_| crate::ProtocolError::NegativeLength(len))?;
-            if len > max {
-                return Err(crate::ProtocolError::PacketTooLarge { len, max });
-            }
-            Ok(r.read_bytes(len)?.to_vec())
-        };
-        Ok(Self { shared_secret: bytes(512)?, challenge: bytes(512)? })
+        let len = r.read_varint()?;
+        let len = usize::try_from(len).map_err(|_| crate::ProtocolError::NegativeLength(len))?;
+        if len > 128 {
+            return Err(crate::ProtocolError::PacketTooLarge { len, max: 128 });
+        }
+        let public_key = r.read_bytes(len)?.to_vec();
+        let signature = <[u8; 32]>::try_from(r.read_bytes(32)?).expect("32 bytes were read");
+        Ok(Self { public_key, signature })
     }
 }
 
 impl Encode for EncryptionResponse {
     fn encode(&self, out: &mut Vec<u8>) {
-        out.write_varint(self.shared_secret.len() as i32);
-        out.write_bytes(&self.shared_secret);
-        out.write_varint(self.challenge.len() as i32);
-        out.write_bytes(&self.challenge);
+        out.write_varint(self.public_key.len() as i32);
+        out.write_bytes(&self.public_key);
+        out.write_bytes(&self.signature);
     }
 }
 
-/// Clientbound, Login state, ID 0x03: from the next packet on, frames use the
-/// compressed layout when they are at least `threshold` bytes.
+/// Clientbound, Login state, ID 0x06: switch on the connection options now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ApplyOptions {
+    pub options: u8,
+}
+
+impl Packet for ApplyOptions {
+    const ID: i32 = 0x06;
+}
+
+impl Encode for ApplyOptions {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_u8(self.options);
+    }
+}
+
+/// Serverbound, Login state, ID 0x05: the options are switched on (sent just
+/// before the client's own encryption starts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OptionsApplied;
+
+impl Packet for OptionsApplied {
+    const ID: i32 = 0x05;
+}
+
+impl Decode for OptionsApplied {
+    fn decode(_: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self)
+    }
+}
+
+impl Encode for OptionsApplied {
+    fn encode(&self, _: &mut Vec<u8>) {}
+}
+
+/// Clientbound, Login state, ID 0x03: tells the client the compression threshold.
+/// Compression starts once the client has acknowledged the login (the login
+/// success packet carries [`OPTION_COMPRESSION`]).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SetCompression {
     pub threshold: i32,
