@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn embedded_data_loads() {
         let data = ConfigData::load().unwrap();
-        assert_eq!(data.registry_count, 32);
+        assert_eq!(data.registry_count, 34);
         assert!(data.frames.len() > 50_000, "tags should make this large");
     }
 

@@ -49,6 +49,8 @@ const SYNCHRONIZED: &[&str] = &[
     "decorated_pot_pattern",
     "block_transformer",
     "worldgen/block_state_provider",
+    "block_sound_set",
+    "dispense_behavior",
 ];
 
 type Result<T> = std::result::Result<T, String>;

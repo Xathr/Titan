@@ -253,7 +253,7 @@ mod tests {
                 other => panic!("unexpected packet {other:#x}"),
             }
         }
-        assert_eq!(registries, 32);
+        assert_eq!(registries, 34);
         assert_eq!(tags, 1);
 
         send(&mut s, &FinishConfigurationAck).await;

@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.46.1
+- Fix: the 26.4 client crashed while joining ("Missing element dispense_behavior / default"). The server now sends the two registries 26.4 added to the join (block sound sets and dispense behaviours).
+
 ## v0.46.0
 - Terrain checked and written up: `docs/TERRAIN_TODO.md` lists what the game generates that Titan does not yet (cherry, mangrove, pale oak and poplar trees, coral reefs, lush caves, sculk, crevasses, fossils, desert wells and all structures).
 
