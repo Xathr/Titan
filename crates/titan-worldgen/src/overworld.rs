@@ -341,7 +341,22 @@ impl Overworld {
     /// The fluid blocks of chunk `(cx, cz)` that should be ticked once it exists, as
     /// the game does for the places where aquifers meet.
     pub fn fluid_updates(&self, cx: i32, cz: i32) -> Vec<(i32, i32, i32)> {
-        self.terrain(cx, cz).fluids.clone()
+        let mut out = self.terrain(cx, cz).fluids.clone();
+        // Springs the features made (a falling source of water or lava) start to flow.
+        let palette = self.palette();
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let slot = ((1 - dz) * 3 + (1 - dx)) as u8;
+                for &(at, index, block) in self.decoration(cx + dx, cz + dz).iter() {
+                    if at == slot && palette.name(block).ends_with("[level=8]") {
+                        let (column, y) = (index as i32 / HEIGHT, index as i32 % HEIGHT);
+                        let (x, z) = (column % 16, column / 16);
+                        out.push((cx * 16 + x, MIN_Y + y, cz * 16 + z));
+                    }
+                }
+            }
+        }
+        out
     }
 
     /// How many terrain chunks and feature changes are being kept (for measuring memory).
@@ -629,9 +644,11 @@ mod tests {
             world.decorate(&mut region);
         }
         if std::env::var("BIOMEDUMP").is_ok() {
-            for yy in 58..=66 {
-                for zz in 6672..=6673 {
-                    for xx in 4287..=4289 {
+            let bx0: i32 = std::env::var("BX").ok().and_then(|v| v.parse().ok()).unwrap_or(4288);
+            let bz0: i32 = std::env::var("BZ").ok().and_then(|v| v.parse().ok()).unwrap_or(6672);
+            for yy in 62..=64 {
+                for zz in bz0 - 1..=bz0 + 1 {
+                    for xx in bx0 - 1..=bx0 + 1 {
                         println!("BIOME {xx},{yy},{zz}={}", world.biome_name(region.biome_at(xx, yy, zz)));
                     }
                 }
@@ -671,7 +688,7 @@ mod tests {
         let world = Overworld::with_table(&data, 1, std::sync::Arc::new(BiomeTable::load()));
         let palette = world.palette();
         let id = |name: &str| (0..palette.len()).find(|&i| palette.name(i as u16) == name).unwrap() as u16;
-        let (stone, grass) = (id("stone"), id("grass_block"));
+        let (stone, grass) = (id("stone"), id(&std::env::var("TOP").unwrap_or_else(|_| "grass_block".to_owned())));
         let wanted = std::env::var("BIOME").unwrap_or_else(|_| "birch_forest".to_owned());
         let birch = (0..world.biome_count()).find(|&i| world.biome_name(i as u16) == wanted).unwrap() as u16;
         let flags = world.decorator().flags();

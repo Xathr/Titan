@@ -586,6 +586,15 @@ enum Needs {
     Sturdy,
     /// Nothing.
     Nothing,
+    /// Sugar cane: a soil with water beside it, or more cane.
+    Cane,
+    /// Cactus: sand, with nothing solid beside it.
+    Cactus,
+    /// A lily pad: on water with nothing on top of it.
+    LilyPad,
+    /// A mushroom: on a full block (the game also wants it dark, which
+    /// it always is while the world is made).
+    Mushroom,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -605,6 +614,11 @@ fn plant_named(base: &str) -> Option<Plant> {
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => single(Needs::Dry),
         "leaf_litter" => single(Needs::Sturdy),
         "melon" | "pumpkin" => single(Needs::Nothing),
+        "sugar_cane" => single(Needs::Cane),
+        "cactus" => single(Needs::Cactus),
+        "lily_pad" => single(Needs::LilyPad),
+        "brown_mushroom" | "red_mushroom" => single(Needs::Mushroom),
+        "firefly_bush" => single(Needs::Vegetation),
         sapling if sapling.ends_with("_sapling") => single(Needs::Vegetation),
         _ => None,
     }
@@ -625,6 +639,8 @@ struct Ctx {
     supports_vegetation: HashSet<String>,
     supports_dry_vegetation: HashSet<String>,
     replaceable: HashSet<String>,
+    supports_sugar_cane: HashSet<String>,
+    supports_cactus: HashSet<String>,
     replaceable_by_trees: HashSet<String>,
     logs: HashSet<String>,
     leaves: HashSet<String>,
@@ -651,6 +667,29 @@ impl Ctx {
             Needs::Dry => self.supports_dry_vegetation.contains(self.name(below)),
             Needs::Sturdy => self.flags[usize::from(below)] & FLAG_GROUND != 0,
             Needs::Nothing => true,
+            Needs::Cane => {
+                let name = self.name(below);
+                name == "sugar_cane"
+                    || (self.supports_sugar_cane.contains(name)
+                        && [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| {
+                            let side = self.name(region.get(x + dx, y - 1, z + dz));
+                            side == "water" || side == "frosted_ice"
+                        }))
+            }
+            Needs::Cactus => {
+                let solid = |id: u16| self.flags[usize::from(id)] & FLAG_GROUND != 0;
+                let beside = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().all(|(dx, dz)| {
+                    let id = region.get(x + dx, y, z + dz);
+                    !solid(id) && self.name(id) != "lava"
+                });
+                let name = self.name(below);
+                beside && (name == "cactus" || self.supports_cactus.contains(name)) && !self.is_fluid(region.get(x, y + 1, z))
+            }
+            Needs::LilyPad => {
+                let name = self.name(below);
+                matches!(name, "water" | "ice" | "frosted_ice") && !self.is_fluid(region.get(x, y, z))
+            }
+            Needs::Mushroom => matches!(self.name(below), "podzol" | "mycelium") || tree::solid_render(self, below),
         }
     }
 }
@@ -693,6 +732,8 @@ enum Pred {
     WouldSurvive(Plant, Offset),
     /// A block that stops movement.
     Solid(Offset),
+    /// Air or a block that gives way (plants, snow, water).
+    Replaceable(HashSet<String>, Offset),
 }
 
 fn offset_of(v: &Value) -> Offset {
@@ -734,6 +775,11 @@ impl Pred {
             "all_of" => Self::AllOf(list("predicates")?),
             "any_of" => Self::AnyOf(list("predicates")?),
             "solid" => Self::Solid(offset),
+            "replaceable" => {
+                let mut set = HashSet::new();
+                tag_members(data, "replaceable", &mut set);
+                Self::Replaceable(set, offset)
+            }
             "would_survive" => Self::WouldSurvive(plant_named(bare(block_name(&v["state"])?))?, offset),
             _ => return None,
         })
@@ -751,6 +797,10 @@ impl Pred {
             Self::Not(inner) => !inner.test(ctx, region, x, y, z),
             Self::AllOf(all) => all.iter().all(|p| p.test(ctx, region, x, y, z)),
             Self::AnyOf(any) => any.iter().any(|p| p.test(ctx, region, x, y, z)),
+            Self::Replaceable(set, o) => {
+                let id = region.get(x + o.0, y + o.1, z + o.2);
+                id == AIR || set.contains(ctx.name(id))
+            }
             Self::Solid(o) => ctx.flags[usize::from(region.get(x + o.0, y + o.1, z + o.2))] & FLAG_GROUND != 0,
             Self::WouldSurvive(plant, o) => ctx.survives(*plant, region, x + o.0, y + o.1, z + o.2),
         }
@@ -795,7 +845,25 @@ struct Disk {
     half_height: i32,
 }
 
+/// The game's `BlockColumnFeature`: a column of blocks growing upwards.
+struct Column {
+    layers: Vec<(IntProvider, u16)>,
+    allowed: Pred,
+    prioritize_tip: bool,
+}
+
+/// The game's `SpringFeature`: a trickle of water or lava from a rock face.
+struct Spring {
+    block: u16,
+    requires_block_below: bool,
+    rock_count: i32,
+    hole_count: i32,
+    valid: HashSet<String>,
+}
+
 enum Feature {
+    Column(Column),
+    Spring(Spring),
     FreezeTop,
     Disk(Disk),
     Ore(Ore),
@@ -977,6 +1045,38 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "scattered_ore" => Feature::ScatteredOre(parse_ore(data, configured, palette)?),
         "simple_block" => Feature::Simple(parse_simple_block(data, configured, palette)?),
         "freeze_top_layer" => Feature::FreezeTop,
+        "block_column" => {
+            if configured["direction"] != "up" {
+                return None;
+            }
+            let mut layers = Vec::new();
+            for layer in configured["layers"].as_array()? {
+                layers.push((IntProvider::parse(&layer["height"])?, palette.id(&state_spec(&layer["provider"])?)));
+            }
+            Feature::Column(Column { layers, allowed: Pred::parse(data, &configured["allowed_placement"])?, prioritize_tip: configured["prioritize_tip"].as_bool()? })
+        }
+        "spring_feature" => {
+            let state = &configured["state"];
+            let fluid = block_name(state)?;
+            let mut valid = HashSet::new();
+            for name in configured["valid_blocks"].as_array()? {
+                let name = name.as_str()?;
+                match name.strip_prefix('#') {
+                    Some(tag) => tag_members(data, tag, &mut valid),
+                    None => {
+                        valid.insert(bare(name).to_owned());
+                    }
+                }
+            }
+            Feature::Spring(Spring {
+                // A falling source is the fluid block at level 8.
+                block: palette.id(&format!("{fluid}[level=8]")),
+                requires_block_below: configured.get("requires_block_below").and_then(Value::as_bool).unwrap_or(true),
+                rock_count: configured.get("rock_count").and_then(Value::as_i64).unwrap_or(4) as i32,
+                hole_count: configured.get("hole_count").and_then(Value::as_i64).unwrap_or(1) as i32,
+                valid,
+            })
+        }
         "disk" => {
             let provider = &configured["state_provider"];
             let (rules, fallback) = if type_of(provider) == "rule_based" {
@@ -1134,6 +1234,8 @@ impl Decorator {
             supports_vegetation: tag("supports_vegetation"),
             supports_dry_vegetation: tag("supports_dry_vegetation"),
             replaceable: tag("replaceable"),
+            supports_sugar_cane: tag("supports_sugar_cane"),
+            supports_cactus: tag("supports_cactus"),
             replaceable_by_trees: tag("replaceable_by_trees"),
             logs: tag("logs"),
             leaves: tag("leaves"),
@@ -1294,6 +1396,8 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Tree(t) => tree::place_tree(t, region, random, origin, ctx),
         Feature::Fallen(t) => tree::place_fallen(t, region, random, origin, ctx),
         Feature::Mushroom(m) => mushroom::place(m, region, random, origin, ctx),
+        Feature::Column(c) => place_column(c, region, random, origin, ctx),
+        Feature::Spring(sp) => place_spring(sp, region, origin, ctx),
         Feature::FreezeTop => freeze::place(region, origin, ctx),
         Feature::Disk(d) => place_disk(d, region, random, origin, ctx),
         Feature::Selector { .. } => unreachable!("selectors are placed by the decorator"),
@@ -1301,6 +1405,57 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::ScatteredOre(ore) => place_scattered_ore(ore, region, random, origin, ctx),
         Feature::Simple(block) => place_simple_block(block, region, random, origin, ctx),
     }
+}
+
+fn place_column(column: &Column, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {
+    let mut heights: Vec<i32> = column.layers.iter().map(|(h, _)| h.sample(random)).collect();
+    let total: i32 = heights.iter().sum();
+    if total == 0 {
+        return false;
+    }
+    for y in 0..total {
+        if !column.allowed.test(ctx, region, origin.0, origin.1 + 1 + y, origin.2) {
+            // Cut the column short, from the top (or from the tip first).
+            let mut remove = total - y;
+            let order: Vec<usize> = if column.prioritize_tip { (0..heights.len()).collect() } else { (0..heights.len()).rev().collect() };
+            for i in order {
+                if remove <= 0 {
+                    break;
+                }
+                let take = heights[i].min(remove);
+                heights[i] -= take;
+                remove -= take;
+            }
+            break;
+        }
+    }
+    let mut at = origin.1;
+    for (i, &count) in heights.iter().enumerate() {
+        for _ in 0..count {
+            region.set(origin.0, at, origin.2, column.layers[i].1);
+            at += 1;
+        }
+    }
+    true
+}
+
+fn place_spring(spring: &Spring, region: &mut Region, origin: (i32, i32, i32), ctx: &Ctx) -> bool {
+    let (x, y, z) = origin;
+    let valid = |dx: i32, dy: i32, dz: i32| spring.valid.contains(ctx.name(region.get(x + dx, y + dy, z + dz)));
+    if !valid(0, 1, 0) || (spring.requires_block_below && !valid(0, -1, 0)) {
+        return false;
+    }
+    let here = region.get(x, y, z);
+    if here != AIR && !spring.valid.contains(ctx.name(here)) {
+        return false;
+    }
+    let rocks = [(-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1), (0, -1, 0)].iter().filter(|d| valid(d.0, d.1, d.2)).count() as i32;
+    let holes = [(-1, 0, 0), (1, 0, 0), (0, 0, -1), (0, 0, 1), (0, -1, 0)].iter().filter(|d| region.get(x + d.0, y + d.1, z + d.2) == AIR).count() as i32;
+    if rocks == spring.rock_count && holes == spring.hole_count {
+        region.set(x, y, z, spring.block);
+        return true;
+    }
+    false
 }
 
 fn place_disk(disk: &Disk, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {

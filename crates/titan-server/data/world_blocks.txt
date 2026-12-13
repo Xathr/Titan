@@ -285,6 +285,7 @@ block ladder 7307 7308 facing=north,south,west,east waterlogged=true,false
 block lantern 24194 24197 hanging=true,false waterlogged=true,false
 block large_amethyst_bud 26773 26782 facing=north,east,south,west,up,down waterlogged=true,false
 block large_fern 14772 14773 half=upper,lower
+block lava 105 105 level=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 block leaf_litter 33696 33696 facing=north,south,west,east segment_amount=1,2,3,4
 block lectern 24141 24144 facing=north,south,west,east has_book=true,false powered=true,false
 block lever 8439 8448 face=floor,wall,ceiling facing=north,south,west,east powered=true,false
@@ -632,6 +633,7 @@ block warped_stem 24302 24303 axis=x,y,z
 block warped_trapdoor 24535 24550 facing=north,south,west,east half=top,bottom open=true,false powered=true,false waterlogged=true,false
 block warped_wall_hanging_sign 8423 8424 facing=north,south,west,east waterlogged=true,false
 block warped_wall_sign 25071 25072 facing=north,south,west,east waterlogged=true,false
+block water 89 89 level=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 block waxed_copper_bars 9852 9883 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block waxed_copper_chain 10010 10013 axis=x,y,z waterlogged=true,false
 block waxed_copper_chest 33021 33022 facing=north,south,west,east type=single,left,right waterlogged=true,false

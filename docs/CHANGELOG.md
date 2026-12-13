@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.39.0
+- Springs: the trickles of water and lava that run out of cliffs and cave walls are placed as the game does, and they start to flow.
+- Sugar cane (by water, in swamps, deserts and badlands), cacti in deserts and badlands, small brown and red mushrooms, lily pads, melons and firefly bushes.
+- Checked block for block against the game on 645 chunks of real terrain over 3 seeds, and against its own cactus code in flat test worlds.
+- Not yet: the game's lava lakes, fossils, geodes, vines on jungle trees' neighbours, bamboo, and the remaining tree kinds.
+
 ## v0.38.0
 - New commands: `/time` (set day, noon, night, midnight or ticks; add; query) with `/day`, `/noon`, `/night` and `/midnight`; `/weather` (clear, rain, thunder) with `/sun`, `/rain` and `/thunder`; `/speed <0-10> [walk|fly] [player]`; `/tp` (to coordinates, to a player, or send a player somewhere; `~` works); `/say` and `/me`.
 - New players are told the current weather when they join. The weather stays as set (there is no natural weather cycle yet).
