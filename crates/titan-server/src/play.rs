@@ -248,6 +248,9 @@ where
     )?;
     encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
     out.extend_from_slice(&shared.time_frame());
+    for weather in shared.weather_frames() {
+        out.extend_from_slice(&weather);
+    }
 
     // Listen before announcing, so our own join message reaches us too, then
     // learn who is already here.
@@ -463,6 +466,7 @@ where
                                 edit: Some(&edit),
                                 stats: Some(&shared.stats),
                                 latency: slot.latency(),
+                                server: Some(&**shared),
                             };
                             commands::run(clean_chat(&command.command).as_str(), &ctx)
                         };

@@ -223,6 +223,9 @@ struct Member {
     properties: Arc<[Property]>,
     /// Milliseconds a keep-alive took to come back, once one has.
     latency: Option<u32>,
+    /// How many times the usual walking and flying speed `/speed` gave them.
+    walk_speed: f32,
+    fly_speed: f32,
 }
 
 /// Where players first appear.
@@ -282,7 +285,7 @@ impl Players {
     /// tells them what they may now do and everyone's player list. Returns
     /// their name as it is spelt, or `None` if nobody is called that.
     pub fn set_game_mode(&self, name: &str, mode: i32) -> Option<String> {
-        use titan_protocol::packets::play::{GameEvent, PlayerAbilities};
+        use titan_protocol::packets::play::GameEvent;
         let (entity_id, real_name, entry, data) = {
             let mut members = self.members();
             let (uuid, member) = members.iter_mut().find(|(_, m)| m.announced && m.name.eq_ignore_ascii_case(name))?;
@@ -295,11 +298,67 @@ impl Players {
         };
         self.broadcast(frame(&PlayerInfoUpdate { players: vec![entry] }));
         self.send_to(entity_id, frame(&GameEvent { event: GameEvent::CHANGE_GAME_MODE, value: mode as f32 }));
-        self.send_to(entity_id, frame(&PlayerAbilities::for_game_mode(mode)));
+        self.send_abilities(entity_id);
         if let Some(data) = data {
             self.broadcast_except(frame(&data), entity_id);
         }
         Some(real_name)
+    }
+
+    /// Tells a player what they may do, at the speeds `/speed` gave them.
+    fn send_abilities(&self, entity_id: i32) {
+        use titan_protocol::packets::play::PlayerAbilities;
+        let abilities = {
+            let members = self.members();
+            let Some(member) = members.values().find(|m| m.entity_id == entity_id) else { return };
+            let mut a = PlayerAbilities::for_game_mode(member.game_mode);
+            a.walking_speed *= member.walk_speed;
+            a.flying_speed *= member.fly_speed;
+            a
+        };
+        self.send_to(entity_id, frame(&abilities));
+    }
+
+    /// Sets how fast a player walks and/or flies (1 is the usual speed).
+    /// Returns their name as spelt, or `None` if nobody is called that.
+    pub fn set_speed(&self, name: &str, walk: Option<f32>, fly: Option<f32>) -> Option<String> {
+        let (entity_id, real) = {
+            let mut members = self.members();
+            let member = members.values_mut().find(|m| m.announced && m.name.eq_ignore_ascii_case(name))?;
+            if let Some(w) = walk {
+                member.walk_speed = w;
+            }
+            if let Some(f) = fly {
+                member.fly_speed = f;
+            }
+            (member.entity_id, member.name.clone())
+        };
+        self.send_abilities(entity_id);
+        Some(real)
+    }
+
+    /// Where a player is, with their name as spelt.
+    pub fn position_of(&self, name: &str) -> Option<(String, (f64, f64, f64))> {
+        let members = self.members();
+        let m = members.values().find(|m| m.announced && m.name.eq_ignore_ascii_case(name))?;
+        Some((m.name.clone(), (m.motion.x, m.motion.y, m.motion.z)))
+    }
+
+    /// Moves a player. Returns their name as spelt, or `None` if nobody is called that.
+    pub fn teleport(&self, name: &str, (x, y, z): (f64, f64, f64)) -> Option<String> {
+        use titan_protocol::packets::play::SyncPlayerPosition;
+        static NEXT_TELEPORT: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(1000);
+        let (entity_id, real) = {
+            let mut members = self.members();
+            let member = members.values_mut().find(|m| m.announced && m.name.eq_ignore_ascii_case(name))?;
+            member.motion.x = x;
+            member.motion.y = y;
+            member.motion.z = z;
+            (member.entity_id, member.name.clone())
+        };
+        let teleport_id = NEXT_TELEPORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        self.send_to(entity_id, frame(&SyncPlayerPosition { teleport_id, x, y, z, yaw: 0.0, pitch: 0.0 }));
+        Some(real)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -381,6 +440,8 @@ impl Players {
                 look: Look::default(),
                 properties: Arc::from([]),
                 latency: None,
+                walk_speed: 1.0,
+                fly_speed: 1.0,
             },
         );
         drop(members);

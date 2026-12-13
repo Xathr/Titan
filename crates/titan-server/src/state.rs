@@ -1,6 +1,6 @@
 //! State shared by every connection.
 
-use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::time::Duration;
 
 use crate::config::Config;
@@ -71,6 +71,10 @@ pub struct Shared {
     overworld_clock: i32,
     pub players: Players,
     world_ticks: AtomicI64,
+    /// Ticks the clock has been moved by `/time`.
+    time_offset: AtomicI64,
+    /// 0 clear, 1 rain, 2 thunder.
+    weather: AtomicU8,
     next_entity_id: AtomicI32,
     pub stats: crate::stats::Stats,
     /// Present when `online_mode` is on.
@@ -125,6 +129,8 @@ impl Shared {
             overworld_type,
             overworld_clock,
             world_ticks: AtomicI64::new(0),
+            time_offset: AtomicI64::new(0),
+            weather: AtomicU8::new(0),
             scheduled: std::sync::Mutex::default(),
             stats: crate::stats::Stats::new(),
             next_entity_id: AtomicI32::new(1),
@@ -238,8 +244,53 @@ impl Shared {
         frame(&SetTime {
             game_time: ticks,
             clock: self.overworld_clock,
-            clock_ticks: START_CLOCK_TICKS + ticks,
+            clock_ticks: START_CLOCK_TICKS + ticks + self.time_offset.load(Ordering::Relaxed),
             rate: 1.0,
         })
+    }
+
+    /// The time of day, 0 to 23999.
+    pub fn day_time(&self) -> i64 {
+        (START_CLOCK_TICKS + self.world_ticks() + self.time_offset.load(Ordering::Relaxed)).rem_euclid(24_000)
+    }
+
+    /// Moves the clock (to a time of day, or forward) and tells every player.
+    pub fn set_day_time(&self, time: i64) {
+        let now = self.day_time();
+        self.time_offset.fetch_add(time.rem_euclid(24_000) - now, Ordering::Relaxed);
+        self.players.broadcast(self.time_frame());
+    }
+
+    pub fn add_day_time(&self, ticks: i64) {
+        self.time_offset.fetch_add(ticks, Ordering::Relaxed);
+        self.players.broadcast(self.time_frame());
+    }
+
+    pub fn weather(&self) -> u8 {
+        self.weather.load(Ordering::Relaxed)
+    }
+
+    /// What a client must be told to show the weather: 0 clear, 1 rain, 2 thunder.
+    pub fn weather_frames(&self) -> Vec<Frame> {
+        use titan_protocol::packets::play::GameEvent;
+        let weather = self.weather();
+        let mut frames = Vec::new();
+        if weather > 0 {
+            frames.push(frame(&GameEvent { event: GameEvent::BEGIN_RAINING, value: 0.0 }));
+        }
+        frames.push(frame(&GameEvent { event: GameEvent::RAIN_LEVEL, value: if weather > 0 { 1.0 } else { 0.0 } }));
+        frames.push(frame(&GameEvent { event: GameEvent::THUNDER_LEVEL, value: if weather > 1 { 1.0 } else { 0.0 } }));
+        frames
+    }
+
+    pub fn set_weather(&self, weather: u8) {
+        use titan_protocol::packets::play::GameEvent;
+        let before = self.weather.swap(weather, Ordering::Relaxed);
+        if before > 0 && weather == 0 {
+            self.players.broadcast(frame(&GameEvent { event: GameEvent::END_RAINING, value: 0.0 }));
+        }
+        for f in self.weather_frames() {
+            self.players.broadcast(f);
+        }
     }
 }

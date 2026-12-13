@@ -127,6 +127,10 @@ impl GameEvent {
     pub const LEVEL_CHUNKS_LOAD_START: u8 = 13;
     /// Changes the player's game mode (the value is 0 survival, 1 creative, 2 adventure, 3 spectator).
     pub const CHANGE_GAME_MODE: u8 = 3;
+    pub const BEGIN_RAINING: u8 = 1;
+    pub const END_RAINING: u8 = 2;
+    pub const RAIN_LEVEL: u8 = 7;
+    pub const THUNDER_LEVEL: u8 = 8;
 }
 
 impl Packet for GameEvent {

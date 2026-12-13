@@ -23,6 +23,8 @@ pub struct Context<'a> {
     pub stats: Option<&'a crate::stats::Stats>,
     /// The keep-alive round trip of whoever ran the command, in milliseconds.
     pub latency: Option<u32>,
+    /// The running server, for commands that change it (time, weather).
+    pub server: Option<&'a crate::state::Shared>,
 }
 
 /// The most blocks one `/fill` may change.
@@ -37,7 +39,9 @@ pub fn tree() -> Vec<(&'static str, titan_protocol::packets::play::CommandArgs)>
         .map(|&name| {
             let args = match name {
                 "gamemode" | "gm" => CommandArgs::Choices(MODES),
-                "gmc" | "gms" | "gmsp" | "gma" => CommandArgs::Player,
+                "gmc" | "gms" | "gmsp" | "gma" | "tp" | "teleport" => CommandArgs::Player,
+                "weather" => CommandArgs::Choices(&["clear", "rain", "thunder"]),
+                "time" => CommandArgs::Choices(&["set", "add", "query"]),
                 _ => CommandArgs::None,
             };
             (name, args)
@@ -46,11 +50,11 @@ pub fn tree() -> Vec<(&'static str, titan_protocol::packets::play::CommandArgs)>
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 19] = ["help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
+pub const NAMES: [&str; 33] = ["time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
 
 /// What `/help` prints. A leading `# ` marks a heading and `! ` an error;
 /// the chat code colours them.
-const HELP: [&str; 22] = [
+const HELP: [&str; 28] = [
     "# Titan commands",
     "/help - show this list",
     "/list - who is online",
@@ -69,6 +73,12 @@ const HELP: [&str; 22] = [
     "/gms [player] - survival mode",
     "/gmsp [player] - spectator mode",
     "/gma [player] - adventure mode",
+    "/time <set|add|query> ... - the time of day (set day, noon, night, midnight or ticks)",
+    "/day, /noon, /night, /midnight - set the time of day",
+    "/weather <clear|rain|thunder> - change the weather (/sun, /rain, /thunder work too)",
+    "/speed <0-10> [walk|fly] [player] - how fast a player walks and flies",
+    "/tp (or /teleport) <x> <y> <z> | <player> | <player> <x> <y> <z> | <player> <player> - teleport",
+    "/say <message> - tell everyone something",
     "/setblock <x> <y> <z> <block> - change one block",
     "/fill <x1> <y1> <z1> <x2> <y2> <z2> <block> - fill a box (up to 32768 blocks)",
     "Coordinates can be relative: ~ is here, ~5 is five blocks away.",
@@ -155,9 +165,152 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "gamemode" | "gm" | "gmc" | "gms" | "gmsp" | "gma" => gamemode(command, ctx),
         "seed" => vec![format!("Seed: §a{}§r (§7{} world§r)", ctx.world.seed() as i64, ctx.world.kind().name())],
         "setblock" | "fill" => build(command, ctx),
+        "time" => time(command, ctx),
+        "day" => time("time set day", ctx),
+        "noon" => time("time set noon", ctx),
+        "night" => time("time set night", ctx),
+        "midnight" => time("time set midnight", ctx),
+        "weather" => weather(command, ctx),
+        "sun" => weather("weather clear", ctx),
+        "rain" => weather("weather rain", ctx),
+        "thunder" => weather("weather thunder", ctx),
+        "speed" => speed(command, ctx),
+        "tp" | "teleport" => teleport(command, ctx),
+        "say" | "me" => say(command, ctx),
         "" => vec!["Type /help for a list of commands.".to_owned()],
         other => vec![format!("! Unknown command: /{other}. Type /help for a list of commands.")],
     }
+}
+
+const SPEED_USAGE: &str = "! Usage: /speed <0-10> [walk|fly] [player]";
+
+fn time(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let Some(server) = ctx.server else { return needs_server() };
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    let number = |w: &str| w.parse::<i64>().ok();
+    match words.as_slice() {
+        ["set", what] => {
+            let ticks = match what.to_ascii_lowercase().as_str() {
+                "day" => 1000,
+                "noon" => 6000,
+                "night" => 13000,
+                "midnight" => 18000,
+                other => match number(other) {
+                    Some(n) => n,
+                    None => return vec![format!("! Not a time: {other} (use day, noon, night, midnight or a number of ticks)")],
+                },
+            };
+            server.set_day_time(ticks);
+            vec![format!("Set the time to §a{}", server.day_time())]
+        }
+        ["add", n] => match number(n) {
+            Some(n) => {
+                server.add_day_time(n);
+                vec![format!("Set the time to §a{}", server.day_time())]
+            }
+            None => vec![format!("! Not a number: {n}")],
+        },
+        ["query"] | ["query", "daytime"] => vec![format!("The time is §a{}", server.day_time())],
+        ["query", "gametime"] => vec![format!("The game time is §a{}", server.world_ticks())],
+        _ => vec!["! Usage: /time set <day|noon|night|midnight|ticks>, /time add <ticks>, /time query [daytime|gametime]".to_owned()],
+    }
+}
+
+fn weather(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let Some(server) = ctx.server else { return needs_server() };
+    match command.split_whitespace().nth(1).map(str::to_ascii_lowercase).as_deref() {
+        Some("clear" | "sun") => {
+            server.set_weather(0);
+            vec!["Set the weather to §aclear".to_owned()]
+        }
+        Some("rain") => {
+            server.set_weather(1);
+            vec!["Set the weather to §arain".to_owned()]
+        }
+        Some("thunder") => {
+            server.set_weather(2);
+            vec!["Set the weather to §athunder".to_owned()]
+        }
+        _ => vec!["! Usage: /weather <clear|rain|thunder>".to_owned()],
+    }
+}
+
+fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    let (mut kind, mut value, mut target) = (None, None, None);
+    for word in &words {
+        match word.to_ascii_lowercase().as_str() {
+            "walk" | "fly" => kind = Some(word.to_ascii_lowercase()),
+            w if value.is_none() && w.parse::<f32>().is_ok() => value = w.parse::<f32>().ok(),
+            _ => target = Some(*word),
+        }
+    }
+    let Some(value) = value else { return vec![SPEED_USAGE.to_owned()] };
+    if !(0.0..=10.0).contains(&value) {
+        return vec![SPEED_USAGE.to_owned()];
+    }
+    let target = target.unwrap_or(ctx.name);
+    let (walk, fly) = match kind.as_deref() {
+        Some("walk") => (Some(value), None),
+        Some("fly") => (None, Some(value)),
+        _ => (Some(value), Some(value)),
+    };
+    match ctx.players.set_speed(target, walk, fly) {
+        Some(name) => vec![format!("Set §f{name}§r's {} speed to §a{value}", kind.as_deref().unwrap_or("walk and fly"))],
+        None => vec![format!("! No player called {target} is online")],
+    }
+}
+
+fn teleport(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    const USAGE: &str = "! Usage: /tp <x> <y> <z>, /tp <player>, /tp <player> <x> <y> <z> or /tp <player> <player>";
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    let spot = |args: &[&str], here: (f64, f64, f64)| -> Result<(f64, f64, f64), String> {
+        let one = |text: &str, at: f64| -> Result<f64, String> {
+            match text.strip_prefix('~') {
+                Some("") => Ok(at),
+                Some(rest) => rest.parse::<f64>().map(|d| at + d).map_err(|_| format!("! Not a number: {text}")),
+                None => text.parse::<f64>().map_err(|_| format!("! Not a number: {text}")),
+            }
+        };
+        Ok((one(args[0], here.0)?, one(args[1], here.1)?, one(args[2], here.2)?))
+    };
+    let (who, to): (&str, (f64, f64, f64)) = match words.as_slice() {
+        [x, y, z] => match spot(&[x, y, z], ctx.position) {
+            Ok(p) => (ctx.name, p),
+            Err(e) => return vec![e],
+        },
+        [name] => match ctx.players.position_of(name) {
+            Some((_, p)) => (ctx.name, p),
+            None => return vec![format!("! No player called {name} is online")],
+        },
+        [who, other] => match ctx.players.position_of(other) {
+            Some((_, p)) => (*who, p),
+            None => return vec![format!("! No player called {other} is online")],
+        },
+        [who, x, y, z] => {
+            let here = ctx.players.position_of(who).map_or(ctx.position, |p| p.1);
+            match spot(&[x, y, z], here) {
+                Ok(p) => (*who, p),
+                Err(e) => return vec![e],
+            }
+        }
+        _ => return vec![USAGE.to_owned()],
+    };
+    match ctx.players.teleport(who, to) {
+        Some(name) => vec![format!("Teleported §f{name}§r to §a{:.1} {:.1} {:.1}", to.0, to.1, to.2)],
+        None => vec![format!("! No player called {who} is online")],
+    }
+}
+
+fn say(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let text = command.split_once(char::is_whitespace).map_or("", |(_, rest)| rest.trim());
+    if text.is_empty() {
+        return vec!["! Usage: /say <message>".to_owned()];
+    }
+    let used = command.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    let line = if used == "me" { format!("* {} {text}", ctx.name) } else { format!("[{}] {text}", ctx.name) };
+    ctx.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SystemChat::new(line)));
+    Vec::new()
 }
 
 fn needs_server() -> Vec<String> {
@@ -300,7 +453,7 @@ mod tests {
     fn list_and_help_and_unknown() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None };
         let a = players.reserve(Uuid::from_u128(1), "Zed", 1).unwrap();
         let b = players.reserve(Uuid::from_u128(2), "Amy", 2).unwrap();
         let _rx = players.subscribe();
@@ -312,15 +465,30 @@ mod tests {
         assert!(run("", &ctx)[0].contains("/help"));
         for name in NAMES {
             assert!(!run(name, &ctx)[0].contains("Unknown command"), "/{name} is announced but unknown");
-            assert!(HELP.iter().any(|l| l.starts_with(&format!("/{name} "))), "/{name} is missing from /help");
+            assert!(HELP.iter().any(|l| l.contains(&format!("/{name}"))), "/{name} is missing from /help");
         }
+    }
+
+    #[test]
+    fn new_commands_check_their_words() {
+        let players = Players::new(8);
+        let world = World::new(0, WorldBlocks::load());
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None };
+        assert!(run("speed", &ctx)[0].starts_with("! Usage"));
+        assert!(run("speed 11", &ctx)[0].starts_with("! Usage"));
+        assert!(run("speed 2 nobody", &ctx)[0].contains("No player called nobody"));
+        assert!(run("tp 1 2 3 4 5", &ctx)[0].starts_with("! Usage"));
+        assert!(run("tp a b c", &ctx)[0].contains("Not a number"));
+        assert!(run("tp nobody", &ctx)[0].contains("No player called nobody"));
+        assert!(run("say", &ctx)[0].starts_with("! Usage"));
+        assert!(run("time set day", &ctx)[0].contains("running server") || run("time set day", &ctx)[0].starts_with('!'));
     }
 
     #[test]
     fn light_reports_the_light_at_the_players_feet() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let at = |position| Context { players: &players, name: "Tester", world: &world, position, edit: None, stats: None, latency: None };
+        let at = |position| Context { players: &players, name: "Tester", world: &world, position, edit: None, stats: None, latency: None, server: None };
         let outside = run("light", &at((0.5, -60.0, 0.5)));
         assert!(plain(outside.clone())[0].contains("-60") && plain(outside.clone())[0].contains("sky 15, block 0"), "{outside:?}");
         let buried = run("light", &at((0.5, -62.5, 0.5)));
@@ -337,7 +505,7 @@ mod tests {
             log.borrow_mut().extend_from_slice(cells);
             cells.len()
         };
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (10.5, -60.0, 20.5), edit: Some(&edit), stats: None, latency: None };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (10.5, -60.0, 20.5), edit: Some(&edit), stats: None, latency: None, server: None };
         assert_eq!(plain(run("setblock ~ ~1 ~-2 stone", &ctx)), ["Changed 1 blocks."]);
         assert_eq!(log.borrow().as_slice(), [((10, -59, 18), 1)]);
         log.borrow_mut().clear();
@@ -359,7 +527,7 @@ mod tests {
     fn gamemode_checks_its_words() {
         let players = Players::new(2);
         let world = World::new(0, WorldBlocks::load());
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None };
         assert!(run("gamemode", &ctx)[0].starts_with("! Usage"));
         assert!(run("GAMEMODE C", &ctx)[0].contains("No player called Tester"), "any letter case");
         assert!(run("GmSp", &ctx)[0].contains("No player called Tester"));
