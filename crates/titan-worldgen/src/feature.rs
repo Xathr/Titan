@@ -12,6 +12,8 @@
 
 #![allow(clippy::needless_range_loop, clippy::int_plus_one, clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
 
+mod tree;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use serde_json::Value;
@@ -111,6 +113,8 @@ enum IntProvider {
     Uniform(i32, i32),
     BiasedToBottom(i32, i32),
     Trapezoid(i32, i32, i32),
+    /// Picks one of the providers by weight, then samples it.
+    Weighted(Vec<(IntProvider, u32)>, u32),
 }
 
 impl IntProvider {
@@ -120,6 +124,15 @@ impl IntProvider {
         }
         match type_of(v) {
             "constant" => return Some(Self::Constant(v["value"].as_i64()? as i32)),
+            "weighted_list" => {
+                let list = v["distribution"]
+                    .as_array()?
+                    .iter()
+                    .map(|e| Some((IntProvider::parse(&e["data"])?, e["weight"].as_u64()? as u32)))
+                    .collect::<Option<Vec<_>>>()?;
+                let total = list.iter().map(|e| e.1).sum();
+                return (total > 0).then_some(Self::Weighted(list, total));
+            }
             "trapezoid" => return Some(Self::Trapezoid(v["min"].as_i64()? as i32, v["max"].as_i64()? as i32, v.get("plateau").and_then(Value::as_i64).unwrap_or(0) as i32)),
             _ => {}
         }
@@ -132,6 +145,16 @@ impl IntProvider {
     }
 
     fn sample(&self, random: &mut Wg) -> i32 {
+        if let Self::Weighted(list, total) = self {
+            let mut pick = random.next_int_bounded(*total as i32);
+            for (provider, weight) in list {
+                pick -= *weight as i32;
+                if pick < 0 {
+                    return provider.sample(random);
+                }
+            }
+            return list[0].0.sample(random);
+        }
         match *self {
             Self::Constant(n) => n,
             Self::Uniform(min, max) => random.next_int_bounded(max - min + 1) + min,
@@ -139,6 +162,7 @@ impl IntProvider {
                 let inner = random.next_int_bounded(max - min + 1) + 1;
                 min + random.next_int_bounded(inner)
             }
+            Self::Weighted(..) => unreachable!("handled above"),
             Self::Trapezoid(min, max, plateau) => {
                 if plateau == 0 && max == -min {
                     let first = random.next_int_bounded(max + 1);
@@ -302,10 +326,14 @@ const FLAG_NOT_AIR: u8 = 1;
 const FLAG_GROUND: u8 = 2;
 /// Stops movement or holds a fluid.
 const FLAG_MOTION: u8 = 4;
+/// Stops movement, not counting leaves.
+const FLAG_GROUND_NO_LEAVES: u8 = 8;
+/// Stops movement or holds a fluid, not counting leaves.
+const FLAG_MOTION_NO_LEAVES: u8 = 16;
 
-/// A chunk's heights: one above the highest block each height map counts, per
-/// column (`z * 16 + x`), for [`Heightmap`] in order.
-pub type Heights = [[i32; 256]; 3];
+/// A chunk's live heights: one above the highest block each of the two height
+/// maps world generation keeps up to date counts, per column (`z * 16 + x`).
+pub type Heights = [[i32; 256]; 2];
 
 /// A chunk as a region takes it. The blocks are shared until a feature writes
 /// into them, so chunks no feature touches are never copied.
@@ -320,43 +348,70 @@ struct Chunk {
     blocks: std::sync::Arc<Vec<u16>>,
     biomes: std::sync::Arc<Vec<[u16; 64]>>,
     heights: Heights,
+    /// The other height maps are worked out the first time something asks and
+    /// then not kept up to date, as in the game while a chunk is generated.
+    snapshots: [std::cell::OnceCell<[i32; 256]>; 4],
 }
 
 /// Which heights a feature may ask about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Heightmap {
-    /// The highest ground (blocks that stop movement; not water, not plants).
+    /// `OCEAN_FLOOR_WG`: the highest ground (blocks that stop movement; not water, not plants). Kept up to date.
+    OceanFloorWg,
+    /// `WORLD_SURFACE_WG`: the highest block that is not air. Kept up to date.
+    SurfaceWg,
+    /// `OCEAN_FLOOR`, as it was when first asked for.
     OceanFloor,
-    /// The highest block that is not air.
+    /// `WORLD_SURFACE`, as it was when first asked for.
     Surface,
-    /// The highest block that stops movement or holds a fluid.
+    /// `MOTION_BLOCKING`: ground or fluid, as it was when first asked for.
     MotionBlocking,
+    /// `MOTION_BLOCKING_NO_LEAVES`, as it was when first asked for.
+    MotionBlockingNoLeaves,
 }
 
 impl Heightmap {
-    fn index(self) -> usize {
-        self as usize
-    }
-
     fn flag(self) -> u8 {
         match self {
-            Self::OceanFloor => FLAG_GROUND,
-            Self::Surface => FLAG_NOT_AIR,
+            Self::OceanFloorWg | Self::OceanFloor => FLAG_GROUND,
+            Self::SurfaceWg | Self::Surface => FLAG_NOT_AIR,
             Self::MotionBlocking => FLAG_MOTION,
+            Self::MotionBlockingNoLeaves => FLAG_MOTION_NO_LEAVES,
+        }
+    }
+
+    /// Where the live heights are, for the two the game keeps current.
+    fn live(self) -> Option<usize> {
+        match self {
+            Self::OceanFloorWg => Some(0),
+            Self::SurfaceWg => Some(1),
+            _ => None,
+        }
+    }
+
+    fn snapshot_index(self) -> usize {
+        match self {
+            Self::OceanFloor => 0,
+            Self::Surface => 1,
+            Self::MotionBlocking => 2,
+            _ => 3,
         }
     }
 
     fn parse(name: &str) -> Option<Self> {
         Some(match name {
-            "OCEAN_FLOOR" | "OCEAN_FLOOR_WG" => Self::OceanFloor,
-            "WORLD_SURFACE" | "WORLD_SURFACE_WG" => Self::Surface,
-            "MOTION_BLOCKING" | "MOTION_BLOCKING_NO_LEAVES" => Self::MotionBlocking,
+            "OCEAN_FLOOR_WG" => Self::OceanFloorWg,
+            "WORLD_SURFACE_WG" => Self::SurfaceWg,
+            "OCEAN_FLOOR" => Self::OceanFloor,
+            "WORLD_SURFACE" => Self::Surface,
+            "MOTION_BLOCKING" => Self::MotionBlocking,
+            "MOTION_BLOCKING_NO_LEAVES" => Self::MotionBlockingNoLeaves,
             _ => return None,
         })
     }
 }
 
-const MAPS: [Heightmap; 3] = [Heightmap::OceanFloor, Heightmap::Surface, Heightmap::MotionBlocking];
+const MAPS: [Heightmap; 2] = [Heightmap::OceanFloorWg, Heightmap::SurfaceWg];
 
 /// Three by three chunks of finished terrain, the part of the world a chunk's
 /// features can read and change.
@@ -377,13 +432,13 @@ fn column_index(x: i32, y: i32, z: i32) -> usize {
 impl Region {
     /// The height maps of a chunk's blocks.
     pub fn heights_of(blocks: &[u16], flags: &[u8]) -> Heights {
-        let mut heights = [[MIN_Y; 256]; 3];
+        let mut heights = [[MIN_Y; 256]; 2];
         for col in 0..256 {
             let base = col * HEIGHT as usize;
             let column = &blocks[base..base + HEIGHT as usize];
             for map in MAPS {
                 if let Some(top) = column.iter().rposition(|&b| flags[usize::from(b)] & map.flag() != 0) {
-                    heights[map.index()][col] = MIN_Y + top as i32 + 1;
+                    heights[map.live().unwrap_or(0)][col] = MIN_Y + top as i32 + 1;
                 }
             }
         }
@@ -394,7 +449,7 @@ impl Region {
     /// around chunk `center`.
     pub fn new(center: (i32, i32), chunks: Vec<ChunkInput>, zoom_seed: i64, flags: std::sync::Arc<Vec<u8>>) -> Self {
         assert_eq!(chunks.len(), 9);
-        let chunks = chunks.into_iter().map(|c| Chunk { blocks: c.blocks, biomes: c.biomes, heights: c.heights }).collect();
+        let chunks = chunks.into_iter().map(|c| Chunk { blocks: c.blocks, biomes: c.biomes, heights: c.heights, snapshots: Default::default() }).collect();
         Self { center, chunks, zoom_seed, flags, changes: Vec::new() }
     }
 
@@ -441,7 +496,7 @@ impl Region {
         self.changes.push((slot as u8, index as u32, block));
         let col = (lz * 16 + lx) as usize;
         for map in MAPS {
-            let current = self.chunks[slot].heights[map.index()][col];
+            let current = self.chunks[slot].heights[map.live().unwrap_or(0)][col];
             if y <= current - 2 {
                 continue;
             }
@@ -457,7 +512,7 @@ impl Region {
             } else {
                 current
             };
-            self.chunks[slot].heights[map.index()][col] = next;
+            self.chunks[slot].heights[map.live().unwrap_or(0)][col] = next;
         }
         true
     }
@@ -465,10 +520,23 @@ impl Region {
     /// The first free layer above the highest block the map counts (what the
     /// game's world generation region answers), `MIN_Y` for an empty column.
     pub fn height(&self, map: Heightmap, x: i32, z: i32) -> i32 {
-        match self.slot(x, z) {
-            Some(slot) => self.chunks[slot].heights[map.index()][((z & 15) * 16 + (x & 15)) as usize],
-            None => MIN_Y,
+        let Some(slot) = self.slot(x, z) else { return MIN_Y };
+        let col = ((z & 15) * 16 + (x & 15)) as usize;
+        let chunk = &self.chunks[slot];
+        if let Some(live) = map.live() {
+            return chunk.heights[live][col];
         }
+        chunk.snapshots[map.snapshot_index()].get_or_init(|| {
+            let mut heights = [MIN_Y; 256];
+            for (c, height) in heights.iter_mut().enumerate() {
+                let base = c * HEIGHT as usize;
+                let column = &chunk.blocks[base..base + HEIGHT as usize];
+                if let Some(top) = column.iter().rposition(|&b| self.flags[usize::from(b)] & map.flag() != 0) {
+                    *height = MIN_Y + top as i32 + 1;
+                }
+            }
+            heights
+        })[col]
     }
 
     /// The biome (as a number) of a block, smoothed between the stored 4-block cells.
@@ -531,6 +599,7 @@ fn plant_named(base: &str) -> Option<Plant> {
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => single(Needs::Dry),
         "leaf_litter" => single(Needs::Sturdy),
         "melon" | "pumpkin" => single(Needs::Nothing),
+        sapling if sapling.ends_with("_sapling") => single(Needs::Vegetation),
         _ => None,
     }
 }
@@ -548,6 +617,11 @@ struct Ctx {
     supports_vegetation: HashSet<String>,
     supports_dry_vegetation: HashSet<String>,
     replaceable: HashSet<String>,
+    replaceable_by_trees: HashSet<String>,
+    logs: HashSet<String>,
+    cannot_replace_below: HashSet<String>,
+    /// The leaf blocks trees make, by palette entry.
+    leaf_info: tree::LeafInfo,
 }
 
 impl Ctx {
@@ -573,7 +647,7 @@ impl Ctx {
 
 /// What each palette entry is, for the height maps: `ground` holds the names of
 /// the blocks that count as stopping movement.
-fn palette_flags(palette: &Palette, ground: &HashSet<String>) -> Vec<u8> {
+fn palette_flags(palette: &Palette, ground: &HashSet<String>, no_leaves: &HashSet<String>) -> Vec<u8> {
     (0..palette.len())
         .map(|i| {
             let base = base_name(palette.name(i as u16));
@@ -584,8 +658,11 @@ fn palette_flags(palette: &Palette, ground: &HashSet<String>) -> Vec<u8> {
             if ground.contains(base) {
                 flags |= FLAG_GROUND | FLAG_MOTION;
             }
+            if no_leaves.contains(base) {
+                flags |= FLAG_GROUND_NO_LEAVES | FLAG_MOTION_NO_LEAVES;
+            }
             if matches!(base, "water" | "lava") {
-                flags |= FLAG_MOTION;
+                flags |= FLAG_MOTION | FLAG_MOTION_NO_LEAVES;
             }
             flags
         })
@@ -699,6 +776,10 @@ enum Feature {
     Ore(Ore),
     ScatteredOre(Ore),
     Simple(SimpleBlock),
+    Tree(tree::Tree),
+    Fallen(tree::Fallen),
+    /// Tries each entry's chance in turn; otherwise places the default.
+    Selector { entries: Vec<(f32, Placed)>, default: Box<Placed> },
 }
 
 enum Modifier {
@@ -710,6 +791,8 @@ enum Modifier {
     Heightmap(Heightmap),
     Offset(IntProvider, IntProvider, IntProvider),
     Filter(Pred),
+    /// Only where the water above the sea floor is at most this deep.
+    SurfaceWater(i32),
     /// Count depending on a slow noise over the world: below the level one
     /// count, above it another.
     NoiseCount { level: f64, below: i32, above: i32 },
@@ -821,6 +904,22 @@ fn parse_simple_block(data: &Data, config: &Value, palette: &mut Palette) -> Opt
 
 fn parse_placed(data: &Data, name: &str, palette: &mut Palette) -> Option<Placed> {
     let def = data.placed_feature(name)?;
+    parse_placed_def(data, name, def, palette)
+}
+
+/// A feature named in another feature's list: a placed feature by name, a
+/// placed feature written out, or a plain feature with no placement.
+fn parse_reference(data: &Data, value: &Value, palette: &mut Palette) -> Option<Placed> {
+    match value {
+        Value::String(name) => match data.placed_feature(name) {
+            Some(def) => parse_placed_def(data, bare(name), def, palette),
+            None => parse_placed_def(data, bare(name), &serde_json::json!({ "feature": name, "placement": [] }), palette),
+        },
+        inline => parse_placed_def(data, "", inline, palette),
+    }
+}
+
+fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette) -> Option<Placed> {
     let modifiers = def["placement"]
         .as_array()?
         .iter()
@@ -831,6 +930,7 @@ fn parse_placed(data: &Data, name: &str, palette: &mut Palette) -> Option<Placed
                 "count" => Modifier::Count(IntProvider::parse(&m["count"])?),
                 "height_range" => Modifier::HeightRange(HeightProvider::parse(&m["height"])?),
                 "rarity_filter" => Modifier::Rarity(m["chance"].as_i64()? as i32),
+                "surface_water_depth_filter" => Modifier::SurfaceWater(m["max_water_depth"].as_i64()? as i32),
                 "heightmap" => Modifier::Heightmap(Heightmap::parse(m["heightmap"].as_str()?)?),
                 "offset" => {
                     let axis = |key: &str| m.get(key).map_or(Some(IntProvider::Constant(0)), IntProvider::parse);
@@ -850,6 +950,16 @@ fn parse_placed(data: &Data, name: &str, palette: &mut Palette) -> Option<Placed
         "ore" => Feature::Ore(parse_ore(data, configured, palette)?),
         "scattered_ore" => Feature::ScatteredOre(parse_ore(data, configured, palette)?),
         "simple_block" => Feature::Simple(parse_simple_block(data, configured, palette)?),
+        "tree" => Feature::Tree(tree::parse_tree(configured, palette)?),
+        "fallen_tree" => Feature::Fallen(tree::parse_fallen(configured, palette)?),
+        "random_selector" => {
+            let entries = configured["features"]
+                .as_array()?
+                .iter()
+                .map(|e| Some((e["chance"].as_f64()? as f32, parse_reference(data, &e["feature"], palette)?)))
+                .collect::<Option<Vec<_>>>()?;
+            Feature::Selector { entries, default: Box::new(parse_reference(data, &configured["default"], palette)?) }
+        }
         _ => return None,
     };
     Some(Placed { name: name.to_owned(), modifiers, feature })
@@ -950,13 +1060,24 @@ impl Decorator {
             tag_members(data, name, &mut set);
             set
         };
+        let mut leaf_info = tree::LeafInfo::new();
+        let leaf_bases: BTreeSet<String> = (0..palette.len()).filter_map(|i| palette.name(i as u16).split_once("[distance=").map(|(base, _)| base.to_owned())).collect();
+        for base in leaf_bases {
+            if let Some(leaves) = tree::Leaves::register(&Value::String(base), palette) {
+                tree::register_leaf_info(&mut leaf_info, leaves);
+            }
+        }
         let ctx = Ctx {
             names: (0..palette.len()).map(|i| palette.name(i as u16).to_owned()).collect(),
-            flags: std::sync::Arc::new(palette_flags(palette, &tag("blocks_motion_in_heightmap"))),
+            flags: std::sync::Arc::new(palette_flags(palette, &tag("blocks_motion_in_heightmap"), &tag("blocks_motion_in_heightmap_no_leaves"))),
             plants: (0..palette.len()).map(|i| plant_named(base_name(palette.name(i as u16)))).collect(),
             supports_vegetation: tag("supports_vegetation"),
             supports_dry_vegetation: tag("supports_dry_vegetation"),
             replaceable: tag("replaceable"),
+            replaceable_by_trees: tag("replaceable_by_trees"),
+            logs: tag("logs"),
+            cannot_replace_below: tag("cannot_replace_below_tree_trunk"),
+            leaf_info,
         };
         let info_noise = crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(2345));
         Self { seed, steps, biome_steps, biome_features, zoom_seed, ctx, info_noise }
@@ -983,6 +1104,14 @@ impl Decorator {
 
     pub fn step_count(&self) -> usize {
         self.steps.len()
+    }
+
+    /// Places one feature by name at `origin`, with the generator seeded by
+    /// `seed` (for checking features one at a time).
+    pub fn place_named(&self, name: &str, region: &mut Region, seed: i64, origin: (i32, i32, i32)) -> bool {
+        let Some(placed) = self.steps.iter().flatten().find(|(n, _)| n == name).and_then(|(_, p)| p.as_ref()) else { return false };
+        let mut random = Wg::seeded(seed);
+        self.run(placed, 0, region, &mut random, origin)
     }
 
     /// Adds the features of the chunk at the middle of `region`.
@@ -1016,7 +1145,17 @@ impl Decorator {
 
     fn run(&self, placed: &Placed, at: usize, region: &mut Region, random: &mut Wg, pos: (i32, i32, i32)) -> bool {
         if at == placed.modifiers.len() {
-            return place_feature(&placed.feature, region, random, pos, &self.ctx);
+            return match &placed.feature {
+                Feature::Selector { entries, default } => {
+                    for (chance, entry) in entries {
+                        if random.next_float() < *chance {
+                            return self.run(entry, 0, region, random, pos);
+                        }
+                    }
+                    self.run(default, 0, region, random, pos)
+                }
+                other => place_plain_feature(other, region, random, pos, &self.ctx),
+            };
         }
         let mut any = false;
         let next = |region: &mut Region, random: &mut Wg, spot: (i32, i32, i32), any: &mut bool| {
@@ -1063,6 +1202,13 @@ impl Decorator {
                     next(region, random, pos, &mut any);
                 }
             }
+            Modifier::SurfaceWater(max_depth) => {
+                let floor = region.height(Heightmap::OceanFloor, pos.0, pos.2);
+                let surface = region.height(Heightmap::Surface, pos.0, pos.2);
+                if surface - floor <= *max_depth {
+                    next(region, random, pos, &mut any);
+                }
+            }
             Modifier::NoiseCount { level, below, above } => {
                 let noise = f64::from(self.info_noise.get_2d(f64::from(pos.0) / 200.0, f64::from(pos.2) / 200.0));
                 let count = if noise < *level { *below } else { *above };
@@ -1075,8 +1221,11 @@ impl Decorator {
     }
 }
 
-fn place_feature(feature: &Feature, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {
+fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {
     match feature {
+        Feature::Tree(t) => tree::place_tree(t, region, random, origin, ctx),
+        Feature::Fallen(t) => tree::place_fallen(t, region, random, origin, ctx),
+        Feature::Selector { .. } => unreachable!("selectors are placed by the decorator"),
         Feature::Ore(ore) => place_ore(ore, region, random, origin, ctx),
         Feature::ScatteredOre(ore) => place_scattered_ore(ore, region, random, origin, ctx),
         Feature::Simple(block) => place_simple_block(block, region, random, origin, ctx),
@@ -1115,7 +1264,7 @@ fn place_ore(ore: &Ore, region: &mut Region, random: &mut Wg, origin: (i32, i32,
     let size_y = 2 * (2 + max_radius);
     for xprobe in x_start..=x_start + size_xz {
         for zprobe in z_start..=z_start + size_xz {
-            if y_start > region.height(Heightmap::OceanFloor, xprobe, zprobe) {
+            if y_start > region.height(Heightmap::OceanFloorWg, xprobe, zprobe) {
                 continue;
             }
             return do_place_ore(ore, region, random, &name_of, [x0, x1, z0, z1, y0, y1], (x_start, y_start, z_start), (size_xz, size_y));

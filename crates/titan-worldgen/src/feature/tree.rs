@@ -1,0 +1,625 @@
+//! Trees: straight trunks with blob, spruce and pine foliage, the beehive
+//! decorator, and fallen logs. These follow the game's `TreeFeature` step by
+//! step, including every random number it draws.
+
+use std::collections::{HashMap, HashSet};
+
+use serde_json::Value;
+
+use super::{Ctx, HEIGHT, IntProvider, MAX_GEN_Y, MIN_Y, Region, Wg, base_name, bare, type_of};
+use crate::density::Data;
+use crate::surface::{AIR, Palette};
+
+type Pos = (i32, i32, i32);
+
+/// Leaves in all the states trees need: by distance to a log (1 to 7) and
+/// whether they hold water.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Leaves {
+    /// `[waterlogged as usize][distance]` (distance 0 is unused).
+    states: [[u16; 8]; 2],
+}
+
+impl Leaves {
+    pub(super) fn register(spec: &Value, palette: &mut Palette) -> Option<Self> {
+        let name = super::block_name(spec)?;
+        let mut states = [[0u16; 8]; 2];
+        for (water, row) in states.iter_mut().enumerate() {
+            for (distance, slot) in row.iter_mut().enumerate().skip(1) {
+                *slot = palette.id(&format!("{name}[distance={distance},persistent=false,waterlogged={}]", water == 1));
+            }
+        }
+        Some(Self { states })
+    }
+
+    fn state(&self, distance: usize, waterlogged: bool) -> u16 {
+        self.states[usize::from(waterlogged)][distance]
+    }
+}
+
+/// What leaves a palette entry is, if it is one of the tree leaves: its distance and whether it is waterlogged.
+pub(super) type LeafInfo = HashMap<u16, (usize, bool, Leaves)>;
+
+pub(super) fn register_leaf_info(info: &mut LeafInfo, leaves: Leaves) {
+    for (water, row) in leaves.states.iter().enumerate() {
+        for (distance, &id) in row.iter().enumerate().skip(1) {
+            info.insert(id, (distance, water == 1, leaves));
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum Foliage {
+    Blob { radius: IntProvider, offset: IntProvider, height: i32 },
+    Spruce { radius: IntProvider, offset: IntProvider, trunk_height: IntProvider },
+    Pine { radius: IntProvider, offset: IntProvider, height: IntProvider },
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Size {
+    limit: i32,
+    lower: i32,
+    upper: i32,
+    min_clipped: Option<i32>,
+}
+
+#[derive(Debug)]
+pub(super) struct Tree {
+    log: u16,
+    leaves: Leaves,
+    base_height: i32,
+    rand_a: i32,
+    rand_b: i32,
+    foliage: Foliage,
+    size: Size,
+    beehive: Option<f32>,
+    ignore_vines: bool,
+    /// Whether a block of dirt goes under the trunk (the `soil_beneath_tree` provider).
+    soil: Option<u16>,
+    bee_nest: u16,
+}
+
+fn int(v: &Value, key: &str, default: i32) -> i32 {
+    v.get(key).and_then(Value::as_i64).map_or(default, |n| n as i32)
+}
+
+fn provider(v: &Value, key: &str) -> Option<IntProvider> {
+    IntProvider::parse(v.get(key)?)
+}
+
+pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> {
+    if config.get("root_placer").is_some() {
+        return None;
+    }
+    let trunk = &config["trunk_placer"];
+    if type_of(trunk) != "straight_trunk_placer" {
+        return None;
+    }
+    let placer = &config["foliage_placer"];
+    let radius = provider(placer, "radius")?;
+    let offset = provider(placer, "offset")?;
+    let foliage = match type_of(placer) {
+        "blob_foliage_placer" => Foliage::Blob { radius, offset, height: int(placer, "height", 0) },
+        "spruce_foliage_placer" => Foliage::Spruce { radius, offset, trunk_height: provider(placer, "trunk_height")? },
+        "pine_foliage_placer" => Foliage::Pine { radius, offset, height: provider(placer, "height")? },
+        _ => return None,
+    };
+    let size = &config["minimum_size"];
+    if type_of(size) != "two_layers_feature_size" {
+        return None;
+    }
+    let mut beehive = None;
+    for decorator in config["decorators"].as_array()? {
+        match type_of(decorator) {
+            "beehive" => beehive = Some(decorator["probability"].as_f64()? as f32),
+            _ => return None,
+        }
+    }
+    let soil = match config.get("below_trunk_provider") {
+        Some(Value::String(name)) if bare(name) == "soil_beneath_tree" => Some(palette.id("dirt")),
+        None => None,
+        _ => return None,
+    };
+    let log = palette.id(&super::state_spec(&config["trunk_provider"])?);
+    let leaves = Leaves::register(&config["foliage_provider"], palette)?;
+    Some(Tree {
+        log,
+        leaves,
+        base_height: int(trunk, "base_height", 0),
+        rand_a: int(trunk, "height_rand_a", 0),
+        rand_b: int(trunk, "height_rand_b", 0),
+        foliage,
+        size: Size { limit: int(size, "limit", 1), lower: int(size, "lower_size", 0), upper: int(size, "upper_size", 1), min_clipped: size.get("min_clipped_height").and_then(Value::as_i64).map(|n| n as i32) },
+        beehive,
+        ignore_vines: config["ignore_vines"].as_bool().unwrap_or(false),
+        soil,
+        bee_nest: palette.id("bee_nest[facing=south]"),
+    })
+}
+
+impl Foliage {
+    fn height(&self, random: &mut Wg, tree_height: i32) -> i32 {
+        match self {
+            Self::Blob { height, .. } => *height,
+            Self::Spruce { trunk_height, .. } => 4.max(tree_height - trunk_height.sample(random)),
+            Self::Pine { height, .. } => height.sample(random),
+        }
+    }
+
+    fn radius(&self, random: &mut Wg, trunk_height: i32) -> i32 {
+        match self {
+            Self::Blob { radius, .. } | Self::Spruce { radius, .. } => radius.sample(random),
+            Self::Pine { radius, .. } => {
+                let base = radius.sample(random);
+                base + random.next_int_bounded((trunk_height + 1).max(1))
+            }
+        }
+    }
+
+    fn offset(&self, random: &mut Wg) -> i32 {
+        match self {
+            Self::Blob { offset, .. } | Self::Spruce { offset, .. } | Self::Pine { offset, .. } => offset.sample(random),
+        }
+    }
+
+    fn skip(&self, random: &mut Wg, dx: i32, y: i32, dz: i32, radius: i32) -> bool {
+        match self {
+            Self::Blob { .. } => dx == radius && dz == radius && (random.next_int_bounded(2) == 0 || y == 0),
+            Self::Spruce { .. } | Self::Pine { .. } => dx == radius && dz == radius && radius > 0,
+        }
+    }
+}
+
+/// What a tree has placed so far, in the order the game places it.
+struct Placement<'a> {
+    region: &'a mut Region,
+    ctx: &'a Ctx,
+    trunks: Vec<Pos>,
+    foliage: Vec<Pos>,
+    foliage_set: HashSet<Pos>,
+    decorations: Vec<Pos>,
+}
+
+impl Placement<'_> {
+    fn valid_tree_pos(&self, (x, y, z): Pos) -> bool {
+        let id = self.region.get(x, y, z);
+        id == AIR || self.ctx.replaceable_by_trees.contains(self.ctx.name(id))
+    }
+
+    fn is_log(&self, (x, y, z): Pos) -> bool {
+        self.ctx.logs.contains(self.ctx.name(self.region.get(x, y, z)))
+    }
+
+    fn is_free(&self, pos: Pos) -> bool {
+        self.valid_tree_pos(pos) || self.is_log(pos)
+    }
+
+    fn is_vine(&self, (x, y, z): Pos) -> bool {
+        self.ctx.name(self.region.get(x, y, z)) == "vine"
+    }
+
+    fn set_trunk(&mut self, pos: Pos, block: u16) {
+        self.trunks.push(pos);
+        self.region.set(pos.0, pos.1, pos.2, block);
+    }
+
+    fn set_leaf(&mut self, pos: Pos, block: u16) {
+        self.foliage.push(pos);
+        self.foliage_set.insert(pos);
+        self.region.set(pos.0, pos.1, pos.2, block);
+    }
+
+    fn try_place_leaf(&mut self, tree: &Tree, pos: Pos) -> bool {
+        if !self.valid_tree_pos(pos) {
+            return false;
+        }
+        let water = self.ctx.name(self.region.get(pos.0, pos.1, pos.2)) == "water";
+        self.set_leaf(pos, tree.leaves.state(7, water));
+        true
+    }
+
+    fn leaves_row(&mut self, tree: &Tree, random: &mut Wg, origin: Pos, radius: i32, y: i32, double_trunk: bool) {
+        let extra = i32::from(double_trunk);
+        for dx in -radius..=radius + extra {
+            for dz in -radius..=radius + extra {
+                let (min_dx, min_dz) = if double_trunk { (dx.abs().min((dx - 1).abs()), dz.abs().min((dz - 1).abs())) } else { (dx.abs(), dz.abs()) };
+                if tree.foliage.skip(random, min_dx, y, min_dz, radius) {
+                    continue;
+                }
+                self.try_place_leaf(tree, (origin.0 + dx, origin.1 + y, origin.2 + dz));
+            }
+        }
+    }
+
+    fn max_free_height(&self, tree: &Tree, max_tree_height: i32, at: Pos) -> i32 {
+        for y in 0..=max_tree_height + 1 {
+            let r = if y < tree.size.limit { tree.size.lower } else { tree.size.upper };
+            for x in -r..=r {
+                for z in -r..=r {
+                    let pos = (at.0 + x, at.1 + y, at.2 + z);
+                    if !(self.is_free(pos) && (tree.ignore_vines || !self.is_vine(pos))) {
+                        return y - 2;
+                    }
+                }
+            }
+        }
+        max_tree_height
+    }
+}
+
+/// The game's `TreeFeature.place` for a straight-trunked tree.
+pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, origin: Pos, ctx: &Ctx) -> bool {
+    let tree_height = tree.base_height + random.next_int_bounded(tree.rand_a + 1) + random.next_int_bounded(tree.rand_b + 1);
+    let foliage_height = tree.foliage.height(random, tree_height);
+    let trunk_height = tree_height - foliage_height;
+    let leaf_radius = tree.foliage.radius(random, trunk_height);
+    let (min_y, max_y) = (origin.1, origin.1 + tree_height + 1);
+    if min_y < MIN_Y + 1 || max_y > MAX_GEN_Y + 1 {
+        return false;
+    }
+    let mut p = Placement { region, ctx, trunks: Vec::new(), foliage: Vec::new(), foliage_set: HashSet::new(), decorations: Vec::new() };
+    let clipped = p.max_free_height(tree, tree_height, origin);
+    if clipped < tree_height && tree.size.min_clipped.is_none_or(|min| clipped < min) {
+        return false;
+    }
+    // The trunk: soil under it, then the logs.
+    if let Some(dirt) = tree.soil {
+        let below = (origin.0, origin.1 - 1, origin.2);
+        let current = p.region.get(below.0, below.1, below.2);
+        if !p.ctx.cannot_replace_below.contains(p.ctx.name(current)) {
+            p.set_trunk(below, dirt);
+        }
+    }
+    for y in 0..clipped {
+        let pos = (origin.0, origin.1 + y, origin.2);
+        if p.valid_tree_pos(pos) {
+            p.set_trunk(pos, tree.log);
+        }
+    }
+    // The leaves, around the top of the trunk.
+    let top = (origin.0, origin.1 + clipped, origin.2);
+    let offset = tree.foliage.offset(random);
+    match &tree.foliage {
+        Foliage::Blob { .. } => {
+            for yo in (offset - foliage_height..=offset).rev() {
+                let radius = (leaf_radius - 1 - yo / 2).max(0);
+                p.leaves_row(tree, random, top, radius, yo, false);
+            }
+        }
+        Foliage::Spruce { .. } => {
+            let mut radius = random.next_int_bounded(2);
+            let (mut max_radius, mut min_radius) = (1, 0);
+            for yo in (-foliage_height..=offset).rev() {
+                p.leaves_row(tree, random, top, radius, yo, false);
+                if radius >= max_radius {
+                    radius = min_radius;
+                    min_radius = 1;
+                    max_radius = (max_radius + 1).min(leaf_radius);
+                } else {
+                    radius += 1;
+                }
+            }
+        }
+        Foliage::Pine { .. } => {
+            let mut radius = 0;
+            for yo in (offset - foliage_height..=offset).rev() {
+                p.leaves_row(tree, random, top, radius, yo, false);
+                if radius >= 1 && yo == offset - foliage_height + 1 {
+                    radius -= 1;
+                } else if radius < leaf_radius {
+                    radius += 1;
+                }
+            }
+        }
+    }
+    if p.trunks.is_empty() && p.foliage.is_empty() {
+        return false;
+    }
+    if let Some(probability) = tree.beehive {
+        beehive(tree, &mut p, random, probability);
+    }
+    update_leaves(&mut p);
+    true
+}
+
+/// The game's `BeehiveDecorator`: sometimes a bee nest on the side of a log.
+fn beehive(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, probability: f32) {
+    // The game sorts logs and leaves by height; the first and last are what it looks at.
+    let mut logs = p.trunks.clone();
+    logs.sort_by_key(|pos| pos.1);
+    let mut leaves = p.foliage.clone();
+    leaves.sort_by_key(|pos| pos.1);
+    if logs.is_empty() {
+        return;
+    }
+    if random.next_float() >= probability {
+        return;
+    }
+    let hive_y = if let Some(first_leaf) = leaves.first() {
+        (first_leaf.1 - 1).max(logs[0].1 + 1)
+    } else {
+        (logs[0].1 + 1 + random.next_int_bounded(3)).min(logs[logs.len() - 1].1)
+    };
+    // East, south and west of each log at that height.
+    let mut places: Vec<Pos> = logs.iter().filter(|pos| pos.1 == hive_y).flat_map(|&(x, y, z)| [(x + 1, y, z), (x, y, z + 1), (x - 1, y, z)]).collect();
+    if places.is_empty() {
+        return;
+    }
+    for i in (2..=places.len()).rev() {
+        let swap_to = random.next_int_bounded(i as i32) as usize;
+        places.swap(i - 1, swap_to);
+    }
+    let free = |p: &Placement<'_>, (x, y, z): Pos| p.region.get(x, y, z) == AIR;
+    let Some(&hive) = places.iter().find(|&&pos| free(p, pos) && free(p, (pos.0, pos.1, pos.2 + 1))) else { return };
+    p.decorations.push(hive);
+    p.region.set(hive.0, hive.1, hive.2, tree.bee_nest);
+    // The nest is given its bees: 2 or 3, each with a random number.
+    let bees = 2 + random.next_int_bounded(2);
+    for _ in 0..bees {
+        random.next_int_bounded(599);
+    }
+}
+
+/// A set of positions that iterates in the order Java's `HashSet` would: by
+/// bucket of the hash table (which grows as the set does and never shrinks),
+/// then by when each position was added. The game's leaf update depends on
+/// this order, so it has to be the same.
+#[derive(Default)]
+struct JavaSet {
+    capacity: usize,
+    items: Vec<(Pos, u64)>,
+    next: u64,
+}
+
+impl JavaSet {
+    fn bucket(&self, &(x, y, z): &Pos) -> usize {
+        let hash = y.wrapping_add(z.wrapping_mul(31)).wrapping_mul(31).wrapping_add(x);
+        let spread = hash ^ ((hash as u32) >> 16) as i32;
+        (spread as u32 as usize) & (self.capacity - 1)
+    }
+
+    fn insert(&mut self, pos: Pos) -> bool {
+        if self.items.iter().any(|(p, _)| *p == pos) {
+            return false;
+        }
+        if self.capacity == 0 {
+            self.capacity = 16;
+        }
+        self.items.push((pos, self.next));
+        self.next += 1;
+        if self.items.len() > self.capacity * 3 / 4 {
+            self.capacity *= 2;
+        }
+        true
+    }
+
+    fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+
+    /// Takes the first position in iteration order.
+    fn take_first(&mut self) -> Option<Pos> {
+        let index = (0..self.items.len()).min_by_key(|&i| (self.bucket(&self.items[i].0), self.items[i].1))?;
+        Some(self.items.remove(index).0)
+    }
+
+    /// All positions in iteration order.
+    fn in_order(&self) -> Vec<Pos> {
+        let mut all: Vec<&(Pos, u64)> = self.items.iter().collect();
+        all.sort_by_key(|(p, seq)| (self.bucket(p), *seq));
+        all.into_iter().map(|(p, _)| *p).collect()
+    }
+}
+
+/// Gives each leaf its distance to the nearest log (the game's `updateLeaves`),
+/// including its quirk: a position queued for a larger distance is still
+/// processed later and writes that larger distance over a smaller one.
+fn update_leaves(p: &mut Placement<'_>) {
+    let all: Vec<Pos> = p.trunks.iter().chain(&p.foliage).chain(&p.decorations).copied().collect();
+    let (mut min, mut max) = ((i32::MAX, i32::MAX, i32::MAX), (i32::MIN, i32::MIN, i32::MIN));
+    for &(x, y, z) in &all {
+        min = (min.0.min(x), min.1.min(y), min.2.min(z));
+        max = (max.0.max(x), max.1.max(y), max.2.max(z));
+    }
+    let inside = |(x, y, z): Pos| x >= min.0 && x <= max.0 && y >= min.1 && y <= max.1 && z >= min.2 && z <= max.2;
+    let mut filled: HashSet<Pos> = p.decorations.iter().copied().filter(|&pos| inside(pos)).collect();
+    let mut to_check: Vec<JavaSet> = (0..7).map(|_| JavaSet::default()).collect();
+    // The logs are added in the order the game's set of logs iterates in.
+    let mut trunk_set = JavaSet::default();
+    for &log in &p.trunks {
+        trunk_set.insert(log);
+    }
+    for log in trunk_set.in_order() {
+        to_check[0].insert(log);
+    }
+    let mut smallest = 0;
+    loop {
+        while smallest < 7 && to_check[smallest].is_empty() {
+            smallest += 1;
+        }
+        if smallest >= 7 {
+            break;
+        }
+        let Some(pos) = to_check[smallest].take_first() else { continue };
+        if !inside(pos) {
+            continue;
+        }
+        if smallest != 0 {
+            let current = p.region.get(pos.0, pos.1, pos.2);
+            if let Some(&(_, water, leaves)) = p.ctx.leaf_info.get(&current) {
+                p.region.set(pos.0, pos.1, pos.2, leaves.state(smallest, water));
+            }
+        }
+        filled.insert(pos);
+        for (dx, dy, dz) in [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)] {
+            let next = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
+            if !inside(next) || filled.contains(&next) {
+                continue;
+            }
+            let current = p.region.get(next.0, next.1, next.2);
+            let distance = if p.ctx.logs.contains(p.ctx.name(current)) {
+                Some(0)
+            } else {
+                p.ctx.leaf_info.get(&current).map(|&(d, _, _)| d)
+            };
+            let Some(distance) = distance else { continue };
+            let new_distance = distance.min(smallest + 1);
+            if new_distance < 7 {
+                to_check[new_distance].insert(next);
+                smallest = smallest.min(new_distance);
+            }
+        }
+    }
+}
+
+// --- fallen trees ---------------------------------------------------------------
+
+#[derive(Debug)]
+pub(super) struct Fallen {
+    /// The log standing upright, and lying along the x and z axes.
+    log: [u16; 3],
+    length: IntProvider,
+    trunk_vine: bool,
+    /// `(probability, mushrooms with weights)` for the logs.
+    mushrooms: Option<(f32, Vec<(u16, u32)>)>,
+    vines: [u16; 4],
+}
+
+pub(super) fn parse_fallen(config: &Value, palette: &mut Palette) -> Option<Fallen> {
+    let log_spec = config["trunk_provider"].clone();
+    let name = super::block_name(&log_spec)?.to_owned();
+    let log = [palette.id(&format!("{name}[axis=y]")), palette.id(&format!("{name}[axis=x]")), palette.id(&format!("{name}[axis=z]"))];
+    let mut trunk_vine = false;
+    for decorator in config["stump_decorators"].as_array()? {
+        match type_of(decorator) {
+            "trunk_vine" => trunk_vine = true,
+            _ => return None,
+        }
+    }
+    let mut mushrooms = None;
+    for decorator in config["log_decorators"].as_array()? {
+        if type_of(decorator) != "attached_to_logs" || decorator["directions"].as_array()?.iter().any(|d| d != "up") {
+            return None;
+        }
+        let provider = &decorator["block_provider"];
+        if type_of(provider) != "weighted" {
+            return None;
+        }
+        let entries = provider["entries"]
+            .as_array()?
+            .iter()
+            .map(|e| Some((palette.id(&super::state_spec(&e["data"])?), e["weight"].as_u64()? as u32)))
+            .collect::<Option<Vec<_>>>()?;
+        mushrooms = Some((decorator["probability"].as_f64()? as f32, entries));
+    }
+    let vine = |dir: &str, palette: &mut Palette| {
+        let flags: Vec<String> = ["east", "north", "south", "up", "west"].iter().map(|d| format!("{d}={}", *d == dir)).collect();
+        palette.id(&format!("vine[{}]", flags.join(",")))
+    };
+    let vines = [vine("east", palette), vine("west", palette), vine("south", palette), vine("north", palette)];
+    Some(Fallen { log, length: IntProvider::parse(&config["log_length"])?, trunk_vine, mushrooms, vines })
+}
+
+/// Java's `HashSet` order for block positions: by bucket of the hash table,
+/// then by when each was added (the order the game's decorators see logs in).
+fn hash_set_order(positions: &[Pos]) -> Vec<Pos> {
+    let mut size = 16usize;
+    while positions.len() * 4 > size * 3 {
+        size *= 2;
+    }
+    let bucket = |&(x, y, z): &Pos| {
+        let hash = y.wrapping_add(z.wrapping_mul(31)).wrapping_mul(31).wrapping_add(x);
+        let spread = hash ^ ((hash as u32) >> 16) as i32;
+        (spread as u32 as usize) & (size - 1)
+    };
+    let mut ordered: Vec<(usize, usize, Pos)> = positions.iter().enumerate().map(|(i, p)| (bucket(p), i, *p)).collect();
+    ordered.sort_by_key(|&(b, i, _)| (b, i));
+    ordered.into_iter().map(|(_, _, p)| p).collect()
+}
+
+/// The game's `FallenTreeFeature`: a stump, and a log lying beside it.
+pub(super) fn place_fallen(tree: &Fallen, region: &mut Region, random: &mut Wg, origin: Pos, ctx: &Ctx) -> bool {
+    let valid = |region: &Region, (x, y, z): Pos| {
+        let id = region.get(x, y, z);
+        id == AIR || ctx.replaceable_by_trees.contains(ctx.name(id))
+    };
+    let over_solid = |region: &Region, (x, y, z): Pos| ctx.flags[usize::from(region.get(x, y - 1, z))] & super::FLAG_GROUND != 0;
+    // The stump.
+    region.set(origin.0, origin.1, origin.2, tree.log[0]);
+    if tree.trunk_vine {
+        let (x, y, z) = origin;
+        for (spot, vine) in [((x - 1, y, z), tree.vines[0]), ((x + 1, y, z), tree.vines[1]), ((x, y, z - 1), tree.vines[2]), ((x, y, z + 1), tree.vines[3])] {
+            if random.next_int_bounded(3) > 0 && region.get(spot.0, spot.1, spot.2) == AIR {
+                region.set(spot.0, spot.1, spot.2, vine);
+            }
+        }
+    }
+    // The log: a random side, a bit away from the stump.
+    let (dx, dz) = [(0, -1), (1, 0), (0, 1), (-1, 0)][random.next_int_bounded(4) as usize];
+    let length = tree.length.sample(random) - 2;
+    let away = 2 + random.next_int_bounded(2);
+    let mut start = (origin.0 + dx * away, origin.1 + 1, origin.2 + dz * away);
+    for _ in 0..6 {
+        if valid(region, start) && over_solid(region, start) {
+            break;
+        }
+        start.1 -= 1;
+    }
+    // Is there room for the whole log, with at most two gaps under it?
+    let mut gap = 0;
+    let mut at = start;
+    for _ in 0..length {
+        if !valid(region, at) {
+            return true;
+        }
+        if over_solid(region, at) {
+            gap = 0;
+        } else {
+            gap += 1;
+            if gap > 2 {
+                return true;
+            }
+        }
+        at = (at.0 + dx, at.1, at.2 + dz);
+    }
+    let axis_log = if dx != 0 { tree.log[1] } else { tree.log[2] };
+    let mut logs = Vec::new();
+    let mut at = start;
+    for _ in 0..length {
+        region.set(at.0, at.1, at.2, axis_log);
+        logs.push(at);
+        at = (at.0 + dx, at.1, at.2 + dz);
+    }
+    if let Some((probability, mushrooms)) = &tree.mushrooms {
+        let mut list = hash_set_order(&logs);
+        list.sort_by_key(|pos| pos.1);
+        for i in (2..=list.len()).rev() {
+            let swap_to = random.next_int_bounded(i as i32) as usize;
+            list.swap(i - 1, swap_to);
+        }
+        for pos in list {
+            // Util.getRandom over the single direction "up" still draws a number.
+            random.next_int_bounded(1);
+            let above = (pos.0, pos.1 + 1, pos.2);
+            if random.next_float() <= *probability && region.get(above.0, above.1, above.2) == AIR {
+                let total: u32 = mushrooms.iter().map(|m| m.1).sum();
+                let mut pick = random.next_int_bounded(total as i32);
+                let chosen = mushrooms.iter().find(|m| {
+                    pick -= m.1 as i32;
+                    pick < 0
+                });
+                if let Some(&(block, _)) = chosen {
+                    region.set(above.0, above.1, above.2, block);
+                }
+            }
+        }
+    }
+    true
+}
+
+#[allow(dead_code)]
+const _: (i32, i32) = (HEIGHT, 0);
+#[allow(dead_code)]
+fn _unused(_: &Data) -> &str {
+    base_name("")
+}

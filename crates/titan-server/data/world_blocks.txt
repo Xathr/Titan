@@ -521,6 +521,7 @@ block rose_bush 14766 14767 half=upper,lower
 block sandstone_slab 15255 15258 type=top,bottom,double waterlogged=true,false
 block sandstone_stairs 11235 11246 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block sandstone_wall 23091 23094 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
+block scaffolding 24063 24094 bottom=true,false distance=0,1,2,3,4,5,6,7 waterlogged=true,false
 block shelf_mushroom 11227 11227 age=0,1 facing=north,south,west,east
 block shulker_box 16845 16849 facing=north,east,south,west,up,down
 block skeleton_wall_skull 12714 12715 facing=north,south,west,east powered=true,false
@@ -612,6 +613,7 @@ block tuff_wall 26896 26899 east=none,low,tall north=none,low,tall south=none,lo
 block twisting_vines 24361 24361 age=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25
 block vault 35519 35523 facing=north,south,west,east ominous=true,false vault_state=inactive,active,unlocking,ejecting
 block verdant_froglight 35435 35436 axis=x,y,z
+block vine 10092 10123 east=true,false north=true,false south=true,false up=true,false west=true,false
 block wall_torch 4927 4927 facing=north,south,west,east
 block warped_button 24847 24856 face=floor,wall,ceiling facing=north,south,west,east powered=true,false
 block warped_door 24935 24946 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
