@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.33.0
+- Acacia trees: savannas and windswept savannas now grow acacias (leaning trunks, a second branch, flat crowns) among their oaks, as the game does. Checked against the game's own tree code: 34 whole savannas in a flat test world and 42 areas (nine chunks each) of real terrain matched block for block.
+- Still to come: dark oak, jungle and mega trees (jungle, dark forest, badlands, old growth taiga, swamp, cherry grove, mangrove), mushrooms, lilies, melons, lakes, springs, snow and ice.
+
 ## v0.32.3
 - Removes the last tick spikes after joining (up to a quarter of a second): the first flow of a freshly made chunk's fluids looked at the chunks next to it and made them again in the middle of a tick. It now only looks at chunks already in memory. Memory is also handed back to the system only when something was actually let go of.
 

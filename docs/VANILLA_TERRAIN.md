@@ -37,7 +37,7 @@ Minecraft 26.3 reworked world generation (new noise classes, 32-bit floats,
 | 3 | Caves and canyons (carvers): ordinary caves, deep caves, canyons, the water and lava that fill them, grass and dirt reopened by them | **done, matches the game exactly** (every block of 72 chunks over 3 seeds, with the game's own carving code run on the same chunks) |
 | 4a | Features: the game's order of features, where each goes, and ore veins | **done, matches the game exactly** (every block of 33 areas of 9 chunks over 3 seeds) |
 | 4b | Features: grass, flowers, bushes and other plants that are one block (or two tall) | **done, matches the game exactly** (same areas, chosen to cover plains, forests, flower fields, meadows, deserts, badlands, jungle, savanna, taiga, swamp) |
-| 4c | Features: trees (oak, big oak, birch, spruce, pine and fallen logs so far), mushrooms, water lilies, lakes, springs, snow and ice | **partly done**: birch and taiga trees match the game exactly; the other tree kinds are next |
+| 4c | Features: trees (oak, big oak, birch, spruce, pine, acacia and fallen logs so far), mushrooms, water lilies, lakes, springs, snow and ice | **partly done**: birch and taiga trees match the game exactly; the other tree kinds are next |
 | 5 | Structures (villages, strongholds and so on) | not planned |
 
 A note on ties: where two biomes are equally near a measured climate, the

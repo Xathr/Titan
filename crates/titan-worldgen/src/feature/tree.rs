@@ -48,12 +48,20 @@ pub(super) fn register_leaf_info(info: &mut LeafInfo, leaves: Leaves) {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Trunk {
+    Straight,
+    Fancy,
+    Forking,
+}
+
 #[derive(Debug, Clone)]
 enum Foliage {
     Blob { radius: IntProvider, offset: IntProvider, height: i32 },
     Spruce { radius: IntProvider, offset: IntProvider, trunk_height: IntProvider },
     Pine { radius: IntProvider, offset: IntProvider, height: IntProvider },
     Fancy { radius: IntProvider, offset: IntProvider, height: i32 },
+    Acacia { radius: IntProvider, offset: IntProvider },
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -68,7 +76,7 @@ struct Size {
 pub(super) struct Tree {
     /// The log standing up, and lying along the x and z axes.
     log: [u16; 3],
-    fancy: bool,
+    trunk: Trunk,
     leaves: Leaves,
     base_height: i32,
     rand_a: i32,
@@ -95,9 +103,10 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
         return None;
     }
     let trunk = &config["trunk_placer"];
-    let fancy = match type_of(trunk) {
-        "straight_trunk_placer" => false,
-        "fancy_trunk_placer" => true,
+    let trunk_kind = match type_of(trunk) {
+        "straight_trunk_placer" => Trunk::Straight,
+        "fancy_trunk_placer" => Trunk::Fancy,
+        "forking_trunk_placer" => Trunk::Forking,
         _ => return None,
     };
     let placer = &config["foliage_placer"];
@@ -107,6 +116,7 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
         "blob_foliage_placer" => Foliage::Blob { radius, offset, height: int(placer, "height", 0) },
         "spruce_foliage_placer" => Foliage::Spruce { radius, offset, trunk_height: provider(placer, "trunk_height")? },
         "pine_foliage_placer" => Foliage::Pine { radius, offset, height: provider(placer, "height")? },
+        "acacia_foliage_placer" => Foliage::Acacia { radius, offset },
         "fancy_foliage_placer" => Foliage::Fancy { radius, offset, height: int(placer, "height", 0) },
         _ => return None,
     };
@@ -131,7 +141,7 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
     let leaves = Leaves::register(&config["foliage_provider"], palette)?;
     Some(Tree {
         log,
-        fancy,
+        trunk: trunk_kind,
         leaves,
         base_height: int(trunk, "base_height", 0),
         rand_a: int(trunk, "height_rand_a", 0),
@@ -149,6 +159,7 @@ impl Foliage {
     fn height(&self, random: &mut Wg, tree_height: i32) -> i32 {
         match self {
             Self::Blob { height, .. } | Self::Fancy { height, .. } => *height,
+            Self::Acacia { .. } => 0,
             Self::Spruce { trunk_height, .. } => 4.max(tree_height - trunk_height.sample(random)),
             Self::Pine { height, .. } => height.sample(random),
         }
@@ -156,7 +167,7 @@ impl Foliage {
 
     fn radius(&self, random: &mut Wg, trunk_height: i32) -> i32 {
         match self {
-            Self::Blob { radius, .. } | Self::Spruce { radius, .. } | Self::Fancy { radius, .. } => radius.sample(random),
+            Self::Blob { radius, .. } | Self::Spruce { radius, .. } | Self::Fancy { radius, .. } | Self::Acacia { radius, .. } => radius.sample(random),
             Self::Pine { radius, .. } => {
                 let base = radius.sample(random);
                 base + random.next_int_bounded((trunk_height + 1).max(1))
@@ -166,7 +177,7 @@ impl Foliage {
 
     fn offset(&self, random: &mut Wg) -> i32 {
         match self {
-            Self::Blob { offset, .. } | Self::Spruce { offset, .. } | Self::Pine { offset, .. } | Self::Fancy { offset, .. } => offset.sample(random),
+            Self::Blob { offset, .. } | Self::Spruce { offset, .. } | Self::Pine { offset, .. } | Self::Fancy { offset, .. } | Self::Acacia { offset, .. } => offset.sample(random),
         }
     }
 
@@ -174,6 +185,13 @@ impl Foliage {
         match self {
             Self::Blob { .. } => dx == radius && dz == radius && (random.next_int_bounded(2) == 0 || y == 0),
             Self::Spruce { .. } | Self::Pine { .. } => dx == radius && dz == radius && radius > 0,
+            Self::Acacia { .. } => {
+                if y == 0 {
+                    (dx > 1 || dz > 1) && dx != 0 && dz != 0
+                } else {
+                    dx == radius && dz == radius && radius > 0
+                }
+            }
             Self::Fancy { .. } => ((dx as f32 + 0.5) * (dx as f32 + 0.5) + (dz as f32 + 0.5) * (dz as f32 + 0.5)) > (radius * radius) as f32,
         }
     }
@@ -280,8 +298,10 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
             p.set_trunk(below, dirt);
         }
     }
-    let attachments: Vec<Pos> = if tree.fancy {
-        fancy_trunk(tree, &mut p, random, clipped, origin)
+    let attachments: Vec<(Pos, i32)> = if tree.trunk == Trunk::Fancy {
+        fancy_trunk(tree, &mut p, random, clipped, origin).into_iter().map(|pos| (pos, 0)).collect()
+    } else if tree.trunk == Trunk::Forking {
+        forking_trunk(tree, &mut p, random, clipped, origin)
     } else {
         for y in 0..clipped {
             let pos = (origin.0, origin.1 + y, origin.2);
@@ -289,15 +309,15 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
                 p.set_trunk(pos, tree.log[0]);
             }
         }
-        vec![(origin.0, origin.1 + clipped, origin.2)]
+        vec![((origin.0, origin.1 + clipped, origin.2), 0)]
     };
     // The leaves, around each place the trunk ends.
-    for top in attachments {
+    for (top, radius_offset) in attachments {
         let offset = tree.foliage.offset(random);
         match &tree.foliage {
             Foliage::Blob { .. } => {
                 for yo in (offset - foliage_height..=offset).rev() {
-                    let radius = (leaf_radius - 1 - yo / 2).max(0);
+                    let radius = (leaf_radius + radius_offset - 1 - yo / 2).max(0);
                     p.leaves_row(tree, random, top, radius, yo, false);
                 }
             }
@@ -307,6 +327,12 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
                     p.leaves_row(tree, random, top, radius, yo, false);
                 }
             }
+            Foliage::Acacia { .. } => {
+                let at = (top.0, top.1 + offset, top.2);
+                p.leaves_row(tree, random, at, leaf_radius + radius_offset, -1 - foliage_height, false);
+                p.leaves_row(tree, random, at, leaf_radius - 1, -foliage_height, false);
+                p.leaves_row(tree, random, at, leaf_radius + radius_offset - 1, 0, false);
+            }
             Foliage::Spruce { .. } => {
                 let mut radius = random.next_int_bounded(2);
                 let (mut max_radius, mut min_radius) = (1, 0);
@@ -315,7 +341,7 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
                     if radius >= max_radius {
                         radius = min_radius;
                         min_radius = 1;
-                        max_radius = (max_radius + 1).min(leaf_radius);
+                        max_radius = (max_radius + 1).min(leaf_radius + radius_offset);
                     } else {
                         radius += 1;
                     }
@@ -327,7 +353,7 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
                     p.leaves_row(tree, random, top, radius, yo, false);
                     if radius >= 1 && yo == offset - foliage_height + 1 {
                         radius -= 1;
-                    } else if radius < leaf_radius {
+                    } else if radius < leaf_radius + radius_offset {
                         radius += 1;
                     }
                 }
@@ -500,6 +526,57 @@ fn update_leaves(p: &mut Placement<'_>) {
             }
         }
     }
+}
+
+/// The game's `ForkingTrunkPlacer` (acacia): a trunk that leans, and often a branch.
+fn forking_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_height: i32, origin: Pos) -> Vec<(Pos, i32)> {
+    const SIDES: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+    let mut attachments = Vec::new();
+    let lean = random.next_int_bounded(4) as usize;
+    let lean_height = tree_height - random.next_int_bounded(4) - 1;
+    let mut lean_steps = 3 - random.next_int_bounded(3);
+    let (mut tx, mut tz) = (origin.0, origin.2);
+    let mut end_y: Option<i32> = None;
+    for yo in 0..tree_height {
+        let yy = origin.1 + yo;
+        if yo >= lean_height && lean_steps > 0 {
+            tx += SIDES[lean].0;
+            tz += SIDES[lean].1;
+            lean_steps -= 1;
+        }
+        if p.valid_tree_pos((tx, yy, tz)) {
+            p.set_trunk((tx, yy, tz), tree.log[0]);
+            end_y = Some(yy + 1);
+        }
+    }
+    if let Some(y) = end_y {
+        attachments.push(((tx, y, tz), 1));
+    }
+    let (mut tx, mut tz) = (origin.0, origin.2);
+    let branch = random.next_int_bounded(4) as usize;
+    if branch != lean {
+        let branch_pos = lean_height - random.next_int_bounded(2) - 1;
+        let mut branch_steps = 1 + random.next_int_bounded(3);
+        let mut end_y: Option<i32> = None;
+        let mut yo = branch_pos;
+        while yo < tree_height && branch_steps > 0 {
+            if yo >= 1 {
+                let yy = origin.1 + yo;
+                tx += SIDES[branch].0;
+                tz += SIDES[branch].1;
+                if p.valid_tree_pos((tx, yy, tz)) {
+                    p.set_trunk((tx, yy, tz), tree.log[0]);
+                    end_y = Some(yy + 1);
+                }
+            }
+            yo += 1;
+            branch_steps -= 1;
+        }
+        if let Some(y) = end_y {
+            attachments.push(((tx, y, tz), 0));
+        }
+    }
+    attachments
 }
 
 // --- the big oak's trunk -----------------------------------------------------------
