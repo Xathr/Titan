@@ -120,6 +120,21 @@ pub fn process_memory() -> Option<(u64, u64)> {
     }
 }
 
+/// Hands memory the server has freed back to the operating system (on Linux
+/// with glibc, which keeps freed memory otherwise; elsewhere it already does).
+pub fn give_back_memory() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn malloc_trim(pad: usize) -> i32;
+        }
+        // SAFETY: `malloc_trim` is glibc's documented, thread-safe call and takes no pointers.
+        unsafe {
+            malloc_trim(0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -159,21 +174,6 @@ mod tests {
         if cfg!(any(target_os = "linux", windows)) {
             let (now, peak) = process_memory().expect("the system reports memory");
             assert!(now > 100_000 && peak >= now / 2);
-        }
-    }
-}
-
-/// Hands memory the server has freed back to the operating system (on Linux
-/// with glibc, which keeps freed memory otherwise; elsewhere it already does).
-pub fn give_back_memory() {
-    #[cfg(all(target_os = "linux", target_env = "gnu"))]
-    {
-        unsafe extern "C" {
-            fn malloc_trim(pad: usize) -> i32;
-        }
-        // SAFETY: `malloc_trim` is glibc's documented, thread-safe call and takes no pointers.
-        unsafe {
-            malloc_trim(0);
         }
     }
 }
