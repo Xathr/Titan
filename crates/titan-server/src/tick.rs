@@ -14,6 +14,9 @@ use crate::state::Shared;
 /// Ticks between clock updates sent to clients: once per second.
 const CLOCK_SYNC_TICKS: i64 = 20;
 
+/// Ticks between checks for whether the world generator can let go of its caches.
+const IDLE_CHECK_TICKS: i64 = 200;
+
 pub async fn run(shared: Arc<Shared>) {
     let mut ticker = interval(shared.timing.tick_interval);
     // If the server falls behind, skip ticks instead of bursting to catch up.
@@ -33,6 +36,9 @@ pub async fn run(shared: Arc<Shared>) {
         shared.players.sync_entities();
         if ticks % CLOCK_SYNC_TICKS == 0 {
             shared.players.broadcast(shared.time_frame());
+        }
+        if ticks % IDLE_CHECK_TICKS == 0 {
+            shared.world.trim_idle_generation();
         }
         let took = started.elapsed();
         shared.stats.record(started, took);

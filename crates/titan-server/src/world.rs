@@ -473,12 +473,20 @@ impl World {
         made
     }
 
+    /// Lets go of what the terrain generator keeps once nothing was made for a while.
+    pub fn trim_idle_generation(&self) {
+        self.generator.trim_if_idle(std::time::Duration::from_secs(20));
+        crate::stats::give_back_memory();
+    }
+
     /// Forgets the cached encodings of edited chunks, freeing their memory.
     ///
     /// They are rebuilt on demand, so this costs a few milliseconds per chunk
     /// the next time a player needs it. Called when nobody is online.
     pub fn trim_caches(&self) {
+        self.generator.trim_if_idle(std::time::Duration::ZERO);
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        crate::stats::give_back_memory();
         for chunk in self.read().values() {
             *chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }

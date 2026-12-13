@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.30.2
+- Less memory and less work: chunks that no feature touches are no longer copied, a chunk's features are noted as the blocks they wrote instead of being found by comparing whole chunks, the height maps of a terrain chunk are worked out once instead of once for each of the nine regions that use it, and the biome look-up cache is a fifth of the size.
+- The kept terrain and feature changes are let go of when no chunk has been made for 20 seconds, and when the last player leaves memory is handed back to the system (on Linux the server dropped from about 95 MB to 17 MB in testing).
+
 ## v0.30.1
 - Game modes: `/gamemode <survival|creative|adventure|spectator> [player]` (`/gm` works too, and so do the short forms `s`, `c`, `a`, `sp` and the numbers 0 to 3). Spectators fly through blocks and cannot be seen by other players; adventure and spectator players cannot break or place blocks; survival players break blocks when their digging finishes; creative players break them at once. New players still start in creative. The tab list shows everyone's mode.
 - Chunk generation is twice as fast again (about 50 ms of one core for a finished chunk with caves, down from about 100 ms): the underground water and lava rules looked up the same aquifer centres and fluid levels again for every block; they are now worked out once per chunk. Results are identical.
