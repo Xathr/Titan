@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.31.0
+- Trees, first part: the birch and taiga trees of the game. Birch forests, taiga, snowy taiga and old growth birch forests now grow their trees in the game's places, with the game's heights, leaf shapes and leaf distances, the logs lying on the ground with mushrooms on them, and vines on the stumps. Bee nests are placed and take the random numbers the game gives them, so the trees that come after are right too. Checked against the game's own tree code: 62 whole forests in a flat test world and 40 areas (nine chunks each) of real terrain matched block for block.
+- Not yet: the trees of plains, forests, flower forests, jungles, savannas, swamps, dark forests, badlands, windswept hills and cherry groves (big oak, acacia, dark oak, jungle and mega trees, fancy trunks, vines on leaves and so on) and mushrooms, lilies, melons, lakes, springs, snow and ice. Those biomes still have their grass and flowers but no trees yet.
+- Height maps now follow the game more closely: the ones world generation keeps up to date change as blocks are placed, the others are read once and then left alone, as the game does while a chunk is made.
+
 ## v0.30.3
 - Game mode commands: `/gamemode` or `/gm` with `creative` or `c`, `survival` or `s`, `spectator` or `sp`, `adventure` or `a`; and the shortcuts `/gmc`, `/gms`, `/gmsp` and `/gma`. Each takes an optional player's name to change someone else's mode, for example `/gm sp Alex` or `/gmc Alex`. The numbers 0 to 3 are no longer accepted.
 - Tab completion: the game mode words and online players' names complete after `/gm`, `/gamemode` and the shortcuts, as command names already did.
