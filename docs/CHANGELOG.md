@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.32.3
+- Removes the last tick spikes after joining (up to a quarter of a second): the first flow of a freshly made chunk's fluids looked at the chunks next to it and made them again in the middle of a tick. It now only looks at chunks already in memory. Memory is also handed back to the system only when something was actually let go of.
+
 ## v0.32.2
 - Chunks load faster: terrain is now made on three quarters of the cores (was half), now that block changes no longer wait for chunk making. `generation_threads` in `titan.toml` still sets it by hand (0 = automatic).
 

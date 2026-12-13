@@ -480,6 +480,12 @@ impl World {
         self.generator.kind() != Kind::Vanilla || self.read().contains_key(&(cx, cz)) || self.cache.lock().unwrap_or_else(|e| e.into_inner()).section((cx, cz)).is_some()
     }
 
+    /// The block at a place if its chunk is in memory; `None` otherwise (the
+    /// chunk is not made just to look).
+    pub fn block_at_resident(&self, x: i32, y: i32, z: i32) -> Option<u16> {
+        if self.is_resident(x >> 4, z >> 4) { self.block_at(x, y, z) } else { None }
+    }
+
     /// Fluid blocks of newly generated chunks that should be ticked.
     pub fn take_pending_fluids(&self) -> Vec<(i32, i32, i32)> {
         self.generator.take_pending_fluids()
@@ -487,8 +493,9 @@ impl World {
 
     /// Lets go of what the terrain generator keeps once nothing was made for a while.
     pub fn trim_idle_generation(&self) {
-        self.generator.trim_if_idle(std::time::Duration::from_secs(20));
-        crate::stats::give_back_memory();
+        if self.generator.trim_if_idle(std::time::Duration::from_secs(20)) {
+            crate::stats::give_back_memory();
+        }
     }
 
     /// Forgets the cached encodings of edited chunks, freeing their memory.
@@ -496,7 +503,7 @@ impl World {
     /// They are rebuilt on demand, so this costs a few milliseconds per chunk
     /// the next time a player needs it. Called when nobody is online.
     pub fn trim_caches(&self) {
-        self.generator.trim_if_idle(std::time::Duration::ZERO);
+        let _ = self.generator.trim_if_idle(std::time::Duration::ZERO);
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
         crate::stats::give_back_memory();
         for chunk in self.read().values() {

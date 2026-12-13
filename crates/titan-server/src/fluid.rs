@@ -53,7 +53,7 @@ pub fn touch(shared: &Shared, pos: Pos) {
     let blocks = shared.world.blocks();
     for d in [(0, 0, 0), (0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
         let at = add(pos, d);
-        if let Some((fluid, _)) = shared.world.block_at(at.0, at.1, at.2).and_then(|s| blocks.fluid_of(s)) {
+        if let Some((fluid, _)) = shared.world.block_at_resident(at.0, at.1, at.2).and_then(|s| blocks.fluid_of(s)) {
             shared.schedule(fluid.delay(), at);
         }
     }

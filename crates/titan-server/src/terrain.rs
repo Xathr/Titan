@@ -393,10 +393,8 @@ impl Generator {
     }
 
     /// Lets go of the generator's kept chunks when nothing was generated for `idle`.
-    pub fn trim_if_idle(&self, idle: std::time::Duration) {
-        if let Some(vanilla) = &self.vanilla {
-            vanilla.overworld.trim_if_idle(idle);
-        }
+    pub fn trim_if_idle(&self, idle: std::time::Duration) -> bool {
+        self.vanilla.as_ref().is_some_and(|vanilla| vanilla.overworld.trim_if_idle(idle))
     }
 
     pub fn spawn_point(&self) -> (f64, f64, f64) {

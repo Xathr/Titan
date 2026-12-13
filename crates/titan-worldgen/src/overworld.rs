@@ -327,12 +327,15 @@ impl Overworld {
 
     /// Lets go of the kept terrain and feature changes if no chunk was made for
     /// `idle` (they are only worth keeping while chunks are being made).
-    pub fn trim_if_idle(&self, idle: std::time::Duration) {
+    pub fn trim_if_idle(&self, idle: std::time::Duration) -> bool {
         if self.last_used.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < idle {
-            return;
+            return false;
         }
         *self.terrain.lock().unwrap_or_else(|e| e.into_inner()) = TerrainCache::default();
-        *self.decorations.lock().unwrap_or_else(|e| e.into_inner()) = DecorationCache::default();
+        let mut decorations = self.decorations.lock().unwrap_or_else(|e| e.into_inner());
+        let kept = decorations.map.len();
+        *decorations = DecorationCache::default();
+        kept > 0
     }
 
     /// The fluid blocks of chunk `(cx, cz)` that should be ticked once it exists, as
