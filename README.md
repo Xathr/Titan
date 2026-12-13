@@ -5,30 +5,43 @@
 **Minecraft, minus the weight:** a lean Java Edition server in Rust that does
 almost nothing when nobody is online.
 
-**Status: early development.** Titan currently speaks protocol **778
-(Minecraft 26.4)** and supports:
+<p align="center">
+  <b>A lean Minecraft: Java Edition server in Rust.</b><br>
+  Fast, tiny, and almost silent when nobody is online.
+</p>
 
-| Feature | State |
+<p align="center">
+  <img alt="Minecraft 26.4" src="https://img.shields.io/badge/Minecraft-26.4-62b47a">
+  <img alt="Protocol 778" src="https://img.shields.io/badge/protocol-778-blue">
+  <img alt="Rust 2024" src="https://img.shields.io/badge/Rust-2024-orange">
+  <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-lightgrey">
+</p>
+
+**Status: early development.** Titan speaks protocol **778 (Minecraft 26.4)**.
+You can join, explore terrain, build, chat and see other players. Mobs and survival are not done yet.
+
+## Highlights
+
+- **Light:** about 5 MB of RAM and no CPU when idle; a 1.9 MB binary with no runtime dependencies.
+- **Vanilla terrain, ported:** biomes, caves, ores, trees, geodes, dripstone, lakes and more are checked chunk by chunk against the real game for the same seed. What is left is listed in [docs/TERRAIN_TODO.md](docs/TERRAIN_TODO.md).
+- **Real play:** chat, tab list, other players with held items and armour, block building with light, signs, and `/help`, `/gamemode`, `/tp`, `/time`, `/weather`, `/fill`, `/setblock` and more.
+- **Safe saving:** world, signs and player data (position, game mode, inventory) are saved every `autosave_seconds` and on shutdown.
+- **Editable text:** `lang.toml` holds the player-facing messages, so you can translate or reword them.
+- **Online or offline accounts:** `online_mode` checks logins with Mojang.
+
+## What works
+
+| Area | State |
 |---|---|
-| Server list ping (MOTD, player count, version) | working |
-| Offline-mode login with vanilla-compatible UUIDs | working |
-| Configuration state: known packs, all synchronized registries, tags | working |
-| Joining a creative flat world, walking around, chunks streaming in | working |
-| Keep-alive and timeouts | working |
-| Chat, join/leave messages, tab list, `/help`, `/list` and `/light` | working |
-| World clock and a 20 TPS tick loop that sleeps when nobody is online | working |
-| Seeing other players in the world, with smooth movement and head turning | working |
-| Other players' sneaking, sprinting, arm swings and skin layers (cape, jacket, sleeves, hat) | working |
-| Breaking and placing blocks (creative mode), seen by everyone, with sky and block light | working |
-| Saving the world to disk (autosave and on shutdown) | working |
-| Terrain: hills, mountains, seas, beaches, caves and trees, from a seed | working |
-| Players come back where they left, with their game mode and inventory | working |
-| Held items and armour shown on other players | working |
-| Mobs, survival | not yet (see the [roadmap](docs/ROADMAP.md)) |
-
-You join a generated world (or a flat one, if you choose) in creative mode. You can
-walk, fly and chat, and you see other players in the world. You can build and
-break blocks, and your changes are saved in the `world` folder.
+| Server list, login (online and offline), configuration, keep-alive | working |
+| Generated overworld (and a flat world option), chunks streaming in | working |
+| Building and breaking blocks, sky and block light, fluids | working |
+| Signs (text kept across restarts) | working |
+| Chat, tab list, commands | working |
+| Other players: movement, sneaking, held items, armour | working |
+| Saving: world, player data | working |
+| Chests, banners, hanging signs | not yet |
+| Mobs, survival, structures | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 ## Quick start
 
@@ -59,6 +72,8 @@ compression_threshold = -1  # -1 = off; 256 compresses packets over 256 bytes (s
 online_mode = false       # true = check accounts with Mojang (included in the normal build)
 ```
 
+Titan also writes `lang.toml` (messages) next to it on first run. Delete a line in it to get the English text back.
+
 Set the `RUST_LOG` environment variable (for example `RUST_LOG=debug`) to
 change log verbosity.
 
@@ -69,6 +84,7 @@ change log verbosity.
 | `crates/titan-protocol` | Wire format: VarInt, framing, packet definitions. No sockets or logging. |
 | `crates/titan-server` | The `titan` binary: config, networking, connection handling. |
 | `crates/titan-bot` | Test tool: a fake player that joins and walks in circles ([docs/TESTING.md](docs/TESTING.md)). |
+| `crates/titan-worldgen` | Vanilla terrain generation, ported and verified against the game. |
 | `crates/titan-datagen` | Developer tool that builds the embedded registry and tag data ([docs/DATAGEN.md](docs/DATAGEN.md)). |
 
 ## Development
