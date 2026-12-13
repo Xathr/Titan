@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.54.0
+- Faster terrain: the noise code no longer calls the maths library for every floor (about 8% less time per new chunk, identical output). Profiling shows the rest is mostly the game's own noise sums; a speed test (`vanilla_speed`) is included.
+
 ## v0.53.0
 - `online_mode` now defaults to `true`: players are checked with Mojang. Existing `titan.toml` files keep their setting; set `online_mode = false` for LAN play or the test bot.
 - Saved chunks now carry their real biomes, so Paper and the game show the right colours in edited areas.

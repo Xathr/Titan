@@ -40,6 +40,13 @@ fn lerp3(a1: f32, a2: f32, a3: f32, x000: f32, x100: f32, x010: f32, x110: f32, 
 
 /// Brings a coordinate back into range the way the game does, so that very
 /// large distances keep working.
+/// `x.floor() as i32` without a call to the maths library.
+#[inline(always)]
+fn floor_i32(x: f64) -> i32 {
+    let i = x as i32;
+    i - i32::from(f64::from(i) > x)
+}
+
 fn wrap(x: f64) -> f64 {
     let half_round_off = f64::from_bits(16_777_216.0_f64.to_bits() - 1);
     if (-half_round_off..half_round_off).contains(&x) {
@@ -129,7 +136,7 @@ impl Perlin {
     pub fn get(&self, x: f64, y: f64, z: f64) -> f32 {
         let (original_y, wrapped_y) = (y, wrap(y));
         let (x, y, z) = (wrap(x) + self.offset.0, wrapped_y + self.offset.1, wrap(z) + self.offset.2);
-        let (fx, fy, fz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+        let (fx, fy, fz) = (floor_i32(x), floor_i32(y), floor_i32(z));
         let (rx, rz) = ((x - f64::from(fx)) as f32, (z - f64::from(fz)) as f32);
         match self.smear {
             None => self.sample(fx, fy, fz, rx, (y - f64::from(fy)) as f32, rz),
@@ -177,19 +184,19 @@ impl Perlin {
         let mut index = 0;
         for iz in 0..volume.size[2] {
             let z = wrap(f64::from(volume.block(2, iz)) * xz_scale) + self.offset.2;
-            let floor_z = z.floor() as i32;
+            let floor_z = floor_i32(z);
             let rel_z = (z - f64::from(floor_z)) as f32;
             let alpha_z = smoothstep(rel_z);
             for ix in 0..volume.size[0] {
                 let x = wrap(f64::from(volume.block(0, ix)) * xz_scale) + self.offset.0;
-                let floor_x = x.floor() as i32;
+                let floor_x = floor_i32(x);
                 let rel_x = (x - f64::from(floor_x)) as f32;
                 let (x0, x1) = (self.permute(floor_x), self.permute(floor_x + 1));
                 let alpha_x = smoothstep(rel_x);
                 for iy in 0..volume.size[1] {
                     let original_y = f64::from(volume.block(1, iy)) * y_scale;
                     let y = wrap(original_y) + self.offset.1;
-                    let floor_y = y.floor() as i32;
+                    let floor_y = floor_i32(y);
                     let rel_y = y - f64::from(floor_y);
                     let alpha_y = smoothstep(rel_y as f32);
                     let fudged = match self.smear {

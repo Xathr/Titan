@@ -904,4 +904,21 @@ mod tests {
         assert_eq!([layer(-64), layer(-63), layer(-62), layer(-61), layer(-60)], [88, 10, 10, 9, 0]);
         assert_eq!(g.spawn_point(), (0.5, -60.0, 0.5));
     }
+
+    /// Run with `cargo test --release -- --ignored --nocapture vanilla_speed`.
+    #[test]
+    #[ignore = "measurement"]
+    fn vanilla_speed() {
+        let blocks = WorldBlocks::load();
+        let g = Generator::new(Kind::Vanilla, 1234, &blocks, 0);
+        let n: i32 = std::env::var("N").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
+        let started = std::time::Instant::now();
+        for x in 0..n {
+            for z in 0..n {
+                std::hint::black_box(g.chunk(x, z));
+            }
+        }
+        let took = started.elapsed();
+        println!("{} chunks in {took:?} ({:?} each)", n * n, took / (n * n) as u32);
+    }
 }
