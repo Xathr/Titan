@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.46.0
+- Terrain checked and written up: `docs/TERRAIN_TODO.md` lists what the game generates that Titan does not yet (cherry, mangrove, pale oak and poplar trees, coral reefs, lush caves, sculk, crevasses, fossils, desert wells and all structures).
+
 ## v0.45.0
 - Dripstone caves, icicles in the ice caves and sulfur spikes (pointed ones, clusters and the large columns), cave vines. The game's habit of carrying a half-used random number from one feature to the next is now followed, and "solid" uses the game's own list of solid blocks. Checked against the game over the same 4,700 chunks.
 
