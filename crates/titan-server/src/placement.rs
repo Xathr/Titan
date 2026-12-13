@@ -89,6 +89,22 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
         });
     }
 
+    // Signs stand on the ground (turned like the player) or hang on a wall.
+    if def.name.ends_with("_sign") && !def.name.contains("wall") && !def.name.contains("hanging") {
+        return match click.face {
+            0 => None,
+            1 => {
+                let rotation = (((180.0 + click.yaw) * 16.0 / 360.0 + 0.5).floor() as i64 & 15).to_string();
+                Some(Placement { pos: target, state: def.with(held, &[("rotation", rotation.as_str())]), extra: None })
+            }
+            _ => {
+                let wall = blocks.def_named(&def.name.replace("_sign", "_wall_sign"))?;
+                let state = wall.with(wall.default_state(), &[("facing", face_name(click.face))]);
+                Some(Placement { pos: target, state, extra: None })
+            }
+        };
+    }
+
     // Torches turn into their wall form on a side face and need a floor otherwise.
     if def.name.ends_with("torch") && !def.name.contains("wall") && def.values("facing").is_none() {
         return match click.face {
@@ -195,6 +211,12 @@ pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
             _ if def.has("hinge") => vec![Need::Solid((0, -1, 0)), Need::Part((0, 1, 0))],
             _ => vec![Need::Solid((0, -1, 0)), Need::Part((0, 1, 0))],
         };
+    }
+    if name.ends_with("wall_sign") {
+        return vec![Need::Solid(step(opposite(facing.unwrap_or("north"))))];
+    }
+    if name.ends_with("_sign") && !name.contains("hanging") {
+        return vec![Need::Solid((0, -1, 0))];
     }
     if name.ends_with("wall_torch") || name.ends_with("ladder") {
         return vec![Need::Solid(step(opposite(facing.unwrap_or("north"))))];
@@ -310,6 +332,17 @@ mod tests {
         let (p, _) = place("ladder", &click((0, 0, 0), 3, 0.5, 0.0, 0.0), 1).unwrap();
         assert_eq!(prop(p.state, "facing"), "south");
         assert!(place("ladder", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).is_none());
+    }
+
+    #[test]
+    fn signs_stand_turned_like_the_player_or_hang_on_walls() {
+        let (top, name) = place("oak_sign", &click((0, 64, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(name, "oak_sign");
+        assert_eq!(prop(top.state, "rotation"), "8", "facing south (yaw 0) turns the sign half way round");
+        let (side, name) = place("oak_sign", &click((0, 64, 0), 5, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(name, "oak_wall_sign");
+        assert_eq!(prop(side.state, "facing"), "east");
+        assert!(place("oak_sign", &click((0, 64, 0), 0, 0.5, 0.0, 0.0), 1).is_none(), "not under a block");
     }
 
     #[test]

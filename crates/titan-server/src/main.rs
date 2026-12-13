@@ -1,4 +1,5 @@
 mod blockdef;
+mod blockentity;
 mod building;
 mod commands;
 mod config;

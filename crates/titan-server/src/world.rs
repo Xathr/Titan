@@ -389,6 +389,9 @@ pub struct World {
     storage: Option<Storage>,
     /// Regions with changes not yet written to disk.
     dirty: Mutex<HashSet<(i32, i32)>>,
+    /// Signs and the like.
+    entities: crate::blockentity::BlockEntities,
+    entities_path: Option<std::path::PathBuf>,
 }
 
 impl World {
@@ -403,7 +406,7 @@ impl World {
         let (mut flat_body, mut flat_sections) = (None, None);
         if kind == Kind::Flat {
             let sections = generator.chunk(0, 0);
-            flat_body = Some(encode_body(&sections, &generator.biomes(0, 0), &blocks, &Edges::uniform(4)).into());
+            flat_body = Some(encode_body(&sections, &generator.biomes(0, 0), &blocks, &Edges::uniform(4), &[]).into());
             flat_sections = Some(Arc::new(sections));
         }
         Self {
@@ -415,6 +418,8 @@ impl World {
             chunks: RwLock::default(),
             storage: None,
             dirty: Mutex::default(),
+            entities: crate::blockentity::BlockEntities::default(),
+            entities_path: None,
         }
     }
 
@@ -445,6 +450,9 @@ impl World {
         let mut world = Self::with_generator(biome, blocks, kind, seed);
         world.chunks = RwLock::new(loaded.into_iter().map(|(key, sections)| (key, Chunk::from_sections(sections))).collect());
         world.storage = Some(storage);
+        let path = dir.join("blockentities.json");
+        world.entities = crate::blockentity::BlockEntities::load(&path);
+        world.entities_path = Some(path);
         Ok(world)
     }
 
@@ -533,6 +541,11 @@ impl World {
     /// time; changes made while it runs are picked up by the next save.
     pub fn save(&self) -> io::Result<SaveStats> {
         let Some(storage) = &self.storage else { return Ok(SaveStats::default()) };
+        if let Some(path) = &self.entities_path {
+            if let Err(err) = self.entities.save(path) {
+                tracing::warn!(%err, "could not save the signs");
+            }
+        }
         let regions: Vec<_> = {
             let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *dirty).into_iter().collect()
@@ -702,6 +715,18 @@ impl World {
         }
     }
 
+    /// Signs and other blocks with data.
+    pub fn entities(&self) -> &crate::blockentity::BlockEntities {
+        &self.entities
+    }
+
+    /// Makes the chunk's packet be made again (its block entities changed).
+    pub fn forget_encoding(&self, chunk: (i32, i32)) {
+        if let Some(c) = self.read().get(&chunk) {
+            *c.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+
     /// The encoded chunk at `(x, z)`: everything in its packet after the
     /// header and coordinates. Shared, not copied: all unedited chunks are the
     /// same bytes, and an edited chunk's encoding is kept until its next edit.
@@ -715,7 +740,7 @@ impl World {
                 return cache
                     .get_or_insert_with(|| {
                         let edges = self.edges(&chunks, x, z);
-                        encode_body(&chunk.sections, &self.generator.biomes(x, z), &self.blocks, &edges).into()
+                        encode_body(&chunk.sections, &self.generator.biomes(x, z), &self.blocks, &edges, &self.entities.in_chunk((x, z))).into()
                     })
                     .clone();
             }
@@ -728,7 +753,7 @@ impl World {
         }
         let edges = self.edges(&self.read(), x, z);
         let sections = self.generated((x, z));
-        let body: Arc<[u8]> = encode_body(&sections, &self.generator.biomes(x, z), &self.blocks, &edges).into();
+        let body: Arc<[u8]> = encode_body(&sections, &self.generator.biomes(x, z), &self.blocks, &edges, &[]).into();
         // If the chunk was edited while it was being made, this is out of date.
         if self.read().contains_key(&(x, z)) {
             return self.chunk_body(x, z);
@@ -861,7 +886,7 @@ fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP
 }
 
 /// Everything in a chunk packet after the chunk's X and Z.
-fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, edges: &Edges) -> Vec<u8> {
+fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, edges: &Edges, entities: &[((i32, i32, i32), i32, Vec<u8>)]) -> Vec<u8> {
     let heights = column_heights(sections, blocks);
     let mut out = Vec::with_capacity(8 * 1024);
 
@@ -881,7 +906,13 @@ fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, 
     }
     out.write_varint(data.len() as i32);
     out.write_bytes(&data);
-    out.write_varint(0); // block entities
+    out.write_varint(entities.len() as i32);
+    for ((x, y, z), kind, nbt) in entities {
+        out.write_u8((((x & 15) << 4) | (z & 15)) as u8);
+        out.write_i16(*y as i16);
+        out.write_varint(*kind);
+        out.write_bytes(nbt);
+    }
 
     write_light(&mut out, sections, &heights, blocks, edges);
     out

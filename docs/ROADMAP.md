@@ -62,7 +62,7 @@ refresh rather than a code change.
   other orientation-dependent blocks do not face the way the player does.
 * Only items that share a name with their block can be placed. Redstone, signs,
   buckets, seeds and similar are not placeable yet.
-* Blocks with extra data (chests, signs, banners) have no block entities.
+* Only signs have block entities (text, kept in `blockentities.json`). Chests, banners and the rest do not yet.
 * Light spreads like vanilla within a chunk: sky light falls through clear
   blocks and spreads sideways, leaves and water dim it, and torches, glowstone
   and other glowing blocks light their surroundings. Across chunk borders only

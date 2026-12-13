@@ -238,6 +238,11 @@ impl Shared {
         })?;
         if changed {
             crate::fluid::touch(self, pos);
+            // A sign that is no longer there loses its text.
+            if self.world.entities().get(pos).is_some() && !self.world.blocks().def_of(state).is_some_and(|d| d.name.ends_with("_sign")) {
+                self.world.entities().remove(pos);
+                self.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));
+            }
         }
         Ok(changed)
     }

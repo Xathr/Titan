@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.49.0
+- Signs: they can be placed (standing, turned the way you face, or on a wall), the editor opens when you place one or right-click it, the text is shown to everyone and kept when the server restarts (`blockentities.json` in the world folder), and breaking a sign removes its text. Hanging signs are not placeable yet.
+
 ## v0.48.0
 - Other players now show what they hold and wear: the item in their hand (following their hotbar selection), the off hand, and helmet, chest plate, leggings and boots. New arrivals see what everyone already wears.
 - Player data (position, game mode, inventory) is now also saved every autosave (`autosave_seconds`), not only when a player leaves, so a crash costs at most one interval.

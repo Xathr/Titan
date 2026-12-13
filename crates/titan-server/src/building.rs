@@ -3,7 +3,7 @@
 //! Players are always in creative mode, so breaking is instant and placing
 //! needs no inventory bookkeeping beyond knowing which block is in hand.
 
-use titan_protocol::packets::play::{
+use titan_protocol::packets::play::{BlockEntityData, OpenSignEditor, UpdateSign,
     BlockAction, BlockChangedAck, BlockUpdate, PlayerAction, UseItem, UseItemOn, face_offset,
 };
 
@@ -247,6 +247,10 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
     let (x, y, z) = click.pos;
     let Some(state) = shared.world.block_at(x, y, z) else { return false };
     let Some(def) = blocks.def_of(state) else { return false };
+    if is_sign(blocks, state) && shared.world.entities().get(click.pos).is_some_and(|s| !s.waxed) && within_reach(slot.position(), click.pos) {
+        shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: click.pos, front: true }));
+        return true;
+    }
     let property = if def.has("open") && !def.name.starts_with("iron_") {
         "open"
     } else if def.name == "lever" {
@@ -319,8 +323,34 @@ fn try_place(
     let done = shared.edit_block(placement.pos, placement.state).is_ok();
     if done {
         connect::refresh(shared, placement.pos);
+        // A new sign gets its (blank) text and the player writes on it.
+        if is_sign(blocks, placement.state) {
+            shared.world.entities().create(placement.pos);
+            shared.world.forget_encoding((placement.pos.0 >> 4, placement.pos.2 >> 4));
+            shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: placement.pos, front: true }));
+        }
     }
     done.then_some(placement.pos)
+}
+
+/// Whether the state is a standing or wall sign.
+fn is_sign(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
+    blocks.def_of(state).is_some_and(|d| d.name.ends_with("_sign") && !d.name.contains("hanging"))
+}
+
+/// The player finished writing on a sign.
+pub fn handle_sign_update(shared: &Shared, slot: &PlayerSlot<'_>, update: &UpdateSign) {
+    if slot.game_mode() >= 2 || !within_reach(slot.position(), update.pos) {
+        return;
+    }
+    let lines: [String; 4] = std::array::from_fn(|i| update.lines[i].chars().filter(|c| !c.is_control()).take(crate::blockentity::MAX_LINE).collect());
+    if shared.world.entities().edit(update.pos, update.front, lines) {
+        let chunk = (update.pos.0 >> 4, update.pos.2 >> 4);
+        shared.world.forget_encoding(chunk);
+        if let Some(sign) = shared.world.entities().get(update.pos) {
+            shared.players.broadcast(frame(&BlockEntityData { pos: update.pos, kind: crate::blockentity::SIGN_TYPE, nbt: sign.nbt() }));
+        }
+    }
 }
 
 #[cfg(test)]

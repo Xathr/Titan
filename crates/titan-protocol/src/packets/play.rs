@@ -43,6 +43,7 @@ pub mod serverbound {
     pub const PLAYER_ACTION: i32 = 0x29;
     pub const USE_ITEM_ON: i32 = 0x42;
     pub const USE_ITEM: i32 = 0x43;
+    pub const SIGN_UPDATE: i32 = 0x3E;
 }
 
 /// Clientbound, Play state, ID 0x20.
@@ -1258,6 +1259,66 @@ impl DataEntry {
     const BYTE: i32 = 0;
     const POSE: i32 = 20;
     const HUMANOID_ARM: i32 = 42;
+}
+
+/// Clientbound, Play state, ID 0x07 (Block Entity Data): the data of one block entity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BlockEntityData {
+    pub pos: (i32, i32, i32),
+    /// The id in the `minecraft:block_entity_type` registry.
+    pub kind: i32,
+    /// The data as an unnamed network compound tag.
+    pub nbt: Vec<u8>,
+}
+
+impl Packet for BlockEntityData {
+    const ID: i32 = 0x07;
+}
+
+impl Encode for BlockEntityData {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(pack_position(self.pos.0, self.pos.1, self.pos.2));
+        out.write_varint(self.kind);
+        out.extend_from_slice(&self.nbt);
+    }
+}
+
+/// Clientbound, Play state, ID 0x3E (Open Sign Editor).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct OpenSignEditor {
+    pub pos: (i32, i32, i32),
+    pub front: bool,
+}
+
+impl Packet for OpenSignEditor {
+    const ID: i32 = 0x3E;
+}
+
+impl Encode for OpenSignEditor {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(pack_position(self.pos.0, self.pos.1, self.pos.2));
+        out.write_bool(self.front);
+    }
+}
+
+/// Serverbound, Play state, ID 0x3E (Update Sign): the player finished editing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateSign {
+    pub pos: (i32, i32, i32),
+    pub front: bool,
+    pub lines: [String; 4],
+}
+
+impl Packet for UpdateSign {
+    const ID: i32 = serverbound::SIGN_UPDATE;
+}
+
+impl Decode for UpdateSign {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let pos = unpack_position(r.read_i64()?);
+        let front = r.read_bool()?;
+        Ok(Self { pos, front, lines: [r.read_string(384)?, r.read_string(384)?, r.read_string(384)?, r.read_string(384)?] })
+    }
 }
 
 /// Clientbound, Play state, ID 0x69 (Set Equipment): what an entity holds and wears.

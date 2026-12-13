@@ -409,6 +409,9 @@ where
                         }
                         slot.select_hotbar(selected.slot as u8);
                     }
+                    serverbound::SIGN_UPDATE => {
+                        building::handle_sign_update(shared, slot, &packet.decode::<titan_protocol::packets::play::UpdateSign>()?);
+                    }
                     serverbound::SET_CREATIVE_MODE_SLOT => {
                         // Only the start of the stack matters; see the packet's docs.
                         let set: SetCreativeModeSlot = packet.decode_prefix()?;
