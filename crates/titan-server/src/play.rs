@@ -219,7 +219,7 @@ where
             walking_speed: 0.1,
         },
     )?;
-    encode_typed(&mut out, &Commands { names: commands::NAMES.to_vec() })?;
+    encode_typed(&mut out, &Commands { commands: commands::tree() })?;
     encode_typed(
         &mut out,
         &SetDefaultSpawnPosition {
