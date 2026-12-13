@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.46.4
+- Fix: the 26.4 client crashed reading the first chunk ("No value with id 80"). 26.4 sends a biome for every block of a chunk (4096 per section), not one per 4x4x4 cells. Titan now works out and sends the game's per-block biomes, smoothed between cells as the game does.
+
 ## v0.46.3
 - Fix: the 26.4 client crashed reading the command list ("No value with id 103"). 26.4 positions (`~ ~ ~` arguments) carry one more byte. The command packet was now checked by decoding it with the game's own decoder: it reads cleanly to the last byte.
 

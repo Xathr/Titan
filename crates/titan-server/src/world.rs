@@ -861,7 +861,7 @@ fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP
 }
 
 /// Everything in a chunk packet after the chunk's X and Z.
-fn encode_body(sections: &[Section], biomes: &[[i32; 64]], blocks: &WorldBlocks, edges: &Edges) -> Vec<u8> {
+fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, edges: &Edges) -> Vec<u8> {
     let heights = column_heights(sections, blocks);
     let mut out = Vec::with_capacity(8 * 1024);
 
@@ -887,7 +887,7 @@ fn encode_body(sections: &[Section], biomes: &[[i32; 64]], blocks: &WorldBlocks,
     out
 }
 
-fn write_section(out: &mut Vec<u8>, section: &Section, biomes: &[i32; 64], blocks: &WorldBlocks) {
+fn write_section(out: &mut Vec<u8>, section: &Section, biomes: &[i32], blocks: &WorldBlocks) {
     match section {
         Section::Uniform(state) => {
             out.write_u16(if blocks.is_air(*state) { 0 } else { SECTION_VOLUME as u16 });
@@ -905,9 +905,8 @@ fn write_section(out: &mut Vec<u8>, section: &Section, biomes: &[i32; 64], block
     write_biomes(out, biomes);
 }
 
-/// The biome container of a section: 4x4x4 cells, with every layer of cells
-/// the same as the chunk's 4x4 grid.
-fn write_biomes(out: &mut Vec<u8>, biomes: &[i32; 64]) {
+/// The biome container of a section: one biome per block (4096), since 26.4.
+fn write_biomes(out: &mut Vec<u8>, biomes: &[i32]) {
     let mut palette: Vec<i32> = Vec::new();
     for id in biomes {
         if !palette.contains(id) {
@@ -917,18 +916,17 @@ fn write_biomes(out: &mut Vec<u8>, biomes: &[i32; 64]) {
     if palette.len() == 1 {
         return write_single_value(out, palette[0]);
     }
-    // A section holds at most 64 cells; with more than eight distinct biomes
-    // the container would need global IDs, which Titan does not write.
-    assert!(palette.len() <= 8, "too many biomes in one section");
+    // Up to 256 biomes fit a palette (one to four bits are listed, five to eight
+    // are looked up); a section never holds more than a few.
+    assert!(palette.len() <= 256, "too many biomes in one section");
     let bits = ceil_log2(palette.len() as u32).max(1);
     out.write_u8(bits as u8);
     out.write_varint(palette.len() as i32);
     for id in &palette {
         out.write_varint(*id);
     }
-    let index_of = |id: &i32| palette.iter().position(|p| p == id).unwrap_or(0) as u64;
-    // Cells are numbered layer by layer, then row by row.
-    write_packed(out, biomes.iter().map(index_of), bits);
+    let index_of: HashMap<i32, u64> = palette.iter().enumerate().map(|(i, id)| (*id, i as u64)).collect();
+    write_packed(out, biomes.iter().map(|id| index_of[id]), bits);
 }
 
 /// A paletted container holding one value: 0 bits, the value, no data.

@@ -389,6 +389,30 @@ impl Overworld {
         sections
     }
 
+    /// The biome of every block of a chunk, as the game stores them since 26.4: for
+    /// each of the 24 sections, 4096 numbers ordered layer by layer, then row by row.
+    pub fn chunk_block_biomes(&self, chunk_x: i32, chunk_z: i32) -> Vec<Vec<u16>> {
+        let cells: [Arc<Vec<[u16; 64]>>; 9] = std::array::from_fn(|slot| self.noise_biomes(chunk_x + (slot as i32 % 3) - 1, chunk_z + (slot as i32 / 3) - 1));
+        let zoom_seed = self.biomes.zoom_seed;
+        (0..24)
+            .map(|section| {
+                let mut out = Vec::with_capacity(4096);
+                for ly in 0..16 {
+                    for lz in 0..16 {
+                        for lx in 0..16 {
+                            let (x, y, z) = (chunk_x * 16 + lx, MIN_Y + section * 16 + ly, chunk_z * 16 + lz);
+                            let (qx, qy, qz) = zoom::cell_for_block(zoom_seed, x, y, z);
+                            let slot = (((qz >> 2) - chunk_z + 1).clamp(0, 2) * 3 + ((qx >> 2) - chunk_x + 1).clamp(0, 2)) as usize;
+                            let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
+                            out.push(cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize]);
+                        }
+                    }
+                }
+                out
+            })
+            .collect()
+    }
+
     pub fn biome_name(&self, index: u16) -> &str {
         self.biomes.table.name(usize::from(index))
     }

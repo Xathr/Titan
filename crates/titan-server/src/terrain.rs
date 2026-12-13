@@ -358,18 +358,18 @@ impl Generator {
         }
     }
 
-    /// The biome of each 4x4x4 cell of a chunk, as registry IDs: for each of
-    /// the 24 sections, 64 cells layer by layer, then row by row.
-    pub fn biomes(&self, cx: i32, cz: i32) -> Vec<[i32; 64]> {
-        let columns: [i32; 16] = match self.kind {
-            Kind::Flat => [self.flat_biome; 16],
-            Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 3) * 4, cz * 16 + (i as i32 >> 2) * 4))),
+    /// The biome of every block of a chunk, as registry IDs: for each of the 24
+    /// sections, 4096 blocks layer by layer, then row by row (as 26.4 stores them).
+    pub fn biomes(&self, cx: i32, cz: i32) -> Vec<Vec<i32>> {
+        let columns: [i32; 256] = match self.kind {
+            Kind::Flat => [self.flat_biome; 256],
+            Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4)))),
             Kind::Vanilla => {
                 let vanilla = self.vanilla.as_ref().expect("vanilla generator");
-                return vanilla.overworld.chunk_biomes(cx, cz).iter().map(|section| std::array::from_fn(|i| vanilla.biome_ids[usize::from(section[i])])).collect();
+                return vanilla.overworld.chunk_block_biomes(cx, cz).iter().map(|section| section.iter().map(|&i| vanilla.biome_ids[usize::from(i)]).collect()).collect();
             }
         };
-        vec![std::array::from_fn(|cell| columns[cell & 15]); SECTIONS]
+        vec![(0..4096).map(|i| columns[i & 255]).collect(); SECTIONS]
     }
 
     /// The first layer above the highest block in a column, counted from the
