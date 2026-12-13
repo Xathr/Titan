@@ -557,16 +557,17 @@ impl World {
             // Make the unedited versions first, without the lock: that can take a while.
             let keys: Vec<(i32, i32)> = self.read().keys().filter(|key| region_of(key.0, key.1) == region).copied().collect();
             let grounds: HashMap<(i32, i32), Arc<Vec<Section>>> = keys.iter().map(|&key| (key, self.generated(key))).collect();
+            let biomes: HashMap<(i32, i32), Vec<Vec<i32>>> = keys.iter().map(|&(x, z)| ((x, z), self.generator.biomes(x, z))).collect();
             let (bytes, count) = {
                 let chunks = self.read();
-                let mut selected: Vec<(i32, i32, &[Section])> = chunks
+                let mut selected: Vec<crate::anvil::ChunkOut> = chunks
                     .iter()
                     .filter(|(key, _)| region_of(key.0, key.1) == region)
                     // A chunk that was edited back to how it started needs no space.
                     .filter(|(key, chunk)| grounds.get(*key).is_none_or(|ground| !chunk.matches(ground)))
-                    .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice()))
+                    .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice(), biomes.get(key).map_or(&[][..], |b| b.as_slice())))
                     .collect();
-                selected.sort_unstable_by_key(|(x, z, _)| (*x, *z));
+                selected.sort_unstable_by_key(|(x, z, _, _)| (*x, *z));
                 (encode_region(&selected), selected.len())
             };
             let written = if count == 0 { storage.remove(region) } else { storage.write(region, &bytes) };

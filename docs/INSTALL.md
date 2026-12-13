@@ -120,7 +120,8 @@ online mode so that only real Minecraft accounts can join, with their own skins:
 1. Build as usual: online mode is included in a normal `cargo build --release`.
    (For a build without it, about 2 MB smaller, add `--no-default-features`.)
 
-2. In `titan.toml`, set `online_mode = true`.
+2. Online mode is the default (`online_mode = true` in `titan.toml`). To let anyone join
+   with any name, for example on a LAN or for testing with the bot, set it to `false`.
 
 3. Restart. Players are checked with Mojang when they join, and the connection
    is encrypted. The server needs to be able to reach `sessionserver.mojang.com`.

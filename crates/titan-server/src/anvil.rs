@@ -136,6 +136,36 @@ fn container(palette: Vec<Tag>, indices: &[u32], min_bits: u32) -> Tag {
     Tag::Compound(out)
 }
 
+fn biome_names() -> &'static [String] {
+    static NAMES: OnceLock<Vec<String>> = OnceLock::new();
+    NAMES.get_or_init(|| {
+        include_str!("../data/registry_data.txt")
+            .lines()
+            .skip_while(|l| *l != "[worldgen/biome]")
+            .skip(1)
+            .take_while(|l| !l.starts_with('['))
+            .filter(|l| !l.is_empty())
+            .map(|l| format!("minecraft:{l}"))
+            .collect()
+    })
+}
+
+fn biome_container(ids: &[i32]) -> Tag {
+    let names = biome_names();
+    let mut palette: Vec<&str> = Vec::new();
+    let mut seen: HashMap<i32, u32> = HashMap::new();
+    let indices: Vec<u32> = ids
+        .iter()
+        .map(|id| {
+            *seen.entry(*id).or_insert_with(|| {
+                palette.push(names.get(*id as usize).map_or("minecraft:plains", |n| n.as_str()));
+                palette.len() as u32 - 1
+            })
+        })
+        .collect();
+    container(palette.into_iter().map(|n| Tag::String(n.to_owned())).collect(), &indices, 1)
+}
+
 fn block_container(states: &States, section: &Section) -> Tag {
     let dense = section.to_dense();
     let mut palette: Vec<u16> = Vec::new();
@@ -154,9 +184,8 @@ fn block_container(states: &States, section: &Section) -> Tag {
 
 /// One chunk as the game saves it. Chunks are marked fully generated; the
 /// game works out light and height maps again when it loads them.
-pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section]) -> Tag {
+pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>]) -> Tag {
     let states = States::get();
-    let plains = Tag::Compound(vec![("palette".into(), Tag::List(vec![Tag::String("minecraft:plains".into())]))]);
     let list = sections
         .iter()
         .enumerate()
@@ -164,7 +193,7 @@ pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section]) -> Tag {
             compound([
                 ("Y", Tag::Byte((i as i32 + MIN_SECTION) as i8)),
                 ("block_states", block_container(states, s)),
-                ("biomes", plains.clone()),
+                ("biomes", biome_container(biomes.get(i).map_or(&[0; 4096][..], |b| b.as_slice()))),
             ])
         })
         .collect();
@@ -213,12 +242,15 @@ pub fn chunk_from_nbt(root: &Tag) -> Option<LoadedChunk> {
     Some(((x, z), out))
 }
 
+/// A chunk to save: coordinates, blocks, and the biome of every block.
+pub type ChunkOut<'a> = (i32, i32, &'a [Section], &'a [Vec<i32>]);
+
 /// Builds a `.mca` file from chunks given as `(x, z, sections)`.
-pub fn encode_region(chunks: &[(i32, i32, &[Section])]) -> Vec<u8> {
+pub fn encode_region(chunks: &[ChunkOut]) -> Vec<u8> {
     let mut header = vec![0u8; SECTOR * 2];
     let mut body = Vec::new();
-    for (x, z, sections) in chunks {
-        let data = nbt::zlib(&nbt::write_root(&chunk_to_nbt(*x, *z, sections)));
+    for (x, z, sections, biomes) in chunks {
+        let data = nbt::zlib(&nbt::write_root(&chunk_to_nbt(*x, *z, sections, biomes)));
         let sector = 2 + body.len() / SECTOR;
         let length = data.len() as u32 + 1;
         body.extend_from_slice(&length.to_be_bytes());
@@ -284,7 +316,7 @@ mod tests {
             a[5].set(i * 97 % 4096, (i + 1) as u16 * 13);
         }
         let b = vec![Section::Uniform(9); SECTIONS];
-        let bytes = encode_region(&[(33, -1, &a), (40, 5, &b)]);
+        let bytes = encode_region(&[(33, -1, &a, &[]), (40, 5, &b, &[])]);
         assert_eq!(bytes.len() % 4096, 0);
         let mut back = decode_region(&bytes).unwrap();
         back.sort_by_key(|c| c.0);
@@ -308,6 +340,10 @@ mod tests {
         a[5] = Section::from_states(&dense);
         a[7] = Section::Uniform(10);
         std::fs::create_dir_all("/tmp/mca").unwrap();
-        std::fs::write("/tmp/mca/r.0.0.mca", encode_region(&[(3, 4, &a)])).unwrap();
+        let mut biomes = vec![vec![0i32; 4096]; SECTIONS];
+        for (i, b) in biomes[5].iter_mut().enumerate() {
+            *b = [1, 5, 8][i % 3];
+        }
+        std::fs::write("/tmp/mca/r.0.0.mca", encode_region(&[(3, 4, &a, &biomes)])).unwrap();
     }
 }

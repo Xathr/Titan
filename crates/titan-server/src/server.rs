@@ -125,6 +125,7 @@ mod tests {
             view_distance: 2,
             world_dir: std::path::PathBuf::new(),
             autosave_seconds: 0,
+            online_mode: false,
             world_type: "flat".to_owned(),
             ..Config::default()
         }

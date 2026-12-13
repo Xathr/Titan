@@ -72,3 +72,5 @@ to a torch or glowstone the block light rises toward 14 or 15.
 ## Checking packets against Mojang's code
 
 See [VERIFYING.md](VERIFYING.md).
+
+Note: the bot joins without an account, so set `online_mode = false` in `titan.toml` before testing with it.

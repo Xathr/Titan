@@ -425,9 +425,9 @@ mod tests {
         let dir = temp_dir("atomic");
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
-        storage.write((0, 0), &mca(&[(1, 2, &sections)])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[])])).unwrap();
         // Rewriting replaces the file and leaves no temporary behind.
-        storage.write((0, 0), &mca(&[(1, 2, &sections), (3, 4, &sections)])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[]), (3, 4, &sections, &[])])).unwrap();
         let names: Vec<_> = fs::read_dir(dir.join("region")).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["r.0.0.mca"]);
         // A temporary file from a crashed save is removed on the next load.
@@ -444,7 +444,7 @@ mod tests {
         let dir = temp_dir("corrupt");
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
-        storage.write((0, 0), &mca(&[(1, 2, &sections)])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[])])).unwrap();
         fs::write(dir.join("region").join("r.1.0.mca"), b"not a region file").unwrap();
         let chunks = storage.load_all(37_840).unwrap();
         assert_eq!(chunks.len(), 1, "only the intact region loads");
@@ -461,7 +461,7 @@ mod tests {
         let sections = sample_sections();
         fs::write(dir.join("r.0.0.titan"), encode_region(&[(1, 2, &sections)])).unwrap();
         assert_eq!(storage.load_all(37_840).unwrap().len(), 1);
-        storage.write((0, 0), &crate::anvil::encode_region(&[(1, 2, &sections)])).unwrap();
+        storage.write((0, 0), &crate::anvil::encode_region(&[(1, 2, &sections, &[])])).unwrap();
         assert!(!dir.join("r.0.0.titan").exists());
         assert_eq!(storage.load_all(37_840).unwrap().len(), 1);
         fs::remove_dir_all(&dir).unwrap();

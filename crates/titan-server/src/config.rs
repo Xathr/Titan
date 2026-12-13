@@ -77,7 +77,7 @@ impl Default for Config {
             generation_threads: 0,
             seed: 0,
             compression_threshold: -1,
-            online_mode: false,
+            online_mode: true,
             whitelist: false,
             session_server: "https://sessionserver.mojang.com".to_owned(),
         }
