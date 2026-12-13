@@ -157,6 +157,8 @@ impl Motion {
 struct Look {
     sneaking: bool,
     sprinting: bool,
+    /// Spectators cannot be seen by other players.
+    invisible: bool,
     /// Which parts of the skin to show (cape, jacket, sleeves, legs, hat).
     skin_parts: u8,
     /// 0 for the left hand, 1 for the right.
@@ -165,7 +167,7 @@ struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { sneaking: false, sprinting: false, skin_parts: 0, main_hand: 1 }
+        Self { sneaking: false, sprinting: false, invisible: false, skin_parts: 0, main_hand: 1 }
     }
 }
 
@@ -173,6 +175,7 @@ impl Look {
     fn flags(&self) -> u8 {
         (if self.sneaking { entity_data::SNEAKING } else { 0 })
             | (if self.sprinting { entity_data::SPRINTING } else { 0 })
+            | (if self.invisible { entity_data::INVISIBLE } else { 0 })
     }
 
     fn pose(&self) -> i32 {
@@ -273,6 +276,30 @@ impl Players {
 
     pub fn max(&self) -> usize {
         self.max
+    }
+
+    /// Changes the game mode of the player called `name` (any letter case):
+    /// tells them what they may now do and everyone's player list. Returns
+    /// their name as it is spelt, or `None` if nobody is called that.
+    pub fn set_game_mode(&self, name: &str, mode: i32) -> Option<String> {
+        use titan_protocol::packets::play::{GameEvent, PlayerAbilities};
+        let (entity_id, real_name, entry, data) = {
+            let mut members = self.members();
+            let (uuid, member) = members.iter_mut().find(|(_, m)| m.announced && m.name.eq_ignore_ascii_case(name))?;
+            let old = member.look;
+            member.game_mode = mode;
+            member.look.invisible = mode == 3;
+            let entries = member.look.changes_from(&old);
+            let entry = PlayerListEntry { uuid: *uuid, name: member.name.clone(), game_mode: mode, properties: member.properties.clone() };
+            (member.entity_id, member.name.clone(), entry, (!entries.is_empty()).then_some(SetEntityData { entity_id: member.entity_id, entries }))
+        };
+        self.broadcast(frame(&PlayerInfoUpdate { players: vec![entry] }));
+        self.send_to(entity_id, frame(&GameEvent { event: GameEvent::CHANGE_GAME_MODE, value: mode as f32 }));
+        self.send_to(entity_id, frame(&PlayerAbilities::for_game_mode(mode)));
+        if let Some(data) = data {
+            self.broadcast_except(frame(&data), entity_id);
+        }
+        Some(real_name)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -387,6 +414,11 @@ impl PlayerSlot<'_> {
 
     pub fn latency(&self) -> Option<u32> {
         self.players.members().get(&self.uuid).and_then(|m| m.latency)
+    }
+
+    /// 0 survival, 1 creative, 2 adventure, 3 spectator.
+    pub fn game_mode(&self) -> i32 {
+        self.players.members().get(&self.uuid).map_or(1, |m| m.game_mode)
     }
 
     /// Sets the skin textures other players will see.
@@ -721,6 +753,27 @@ mod tests {
         assert_eq!(kinds[3].frame[1], SystemChat::ID as u8);
         drop(a);
         assert_eq!(rx.recv().await.unwrap().frame[1], RemoveEntities::ID as u8);
+    }
+
+    #[tokio::test]
+    async fn changing_a_game_mode_tells_the_player_the_list_and_hides_spectators() {
+        use titan_protocol::packets::play::{GameEvent, PlayerAbilities};
+        let players = Players::new(4);
+        let mut rx = players.subscribe();
+        let a = players.reserve(id(1), "Alex", 11).unwrap();
+        a.announce();
+        while rx.try_recv().is_ok() {}
+        assert_eq!(a.game_mode(), 1, "new players are in creative");
+        assert_eq!(players.set_game_mode("alex", 3).as_deref(), Some("Alex"), "any letter case");
+        assert_eq!(a.game_mode(), 3);
+        let got: Vec<_> = (0..4).map(|_| rx.try_recv().unwrap()).collect();
+        assert_eq!(got[0].frame[1], PlayerInfoUpdate::ID as u8, "everyone's list");
+        assert_eq!((got[1].frame[1], got[1].only), (GameEvent::ID as u8, Some(11)), "the player is told");
+        assert_eq!((got[2].frame[1], got[2].only), (PlayerAbilities::ID as u8, Some(11)));
+        assert_eq!((got[3].frame[1], got[3].except), (SetEntityData::ID as u8, Some(11)), "others stop seeing a spectator");
+        assert!(players.set_game_mode("nobody", 0).is_none());
+        assert!(PlayerAbilities::for_game_mode(3).flying && PlayerAbilities::for_game_mode(3).may_fly);
+        assert!(!PlayerAbilities::for_game_mode(0).may_fly);
     }
 
     #[test]

@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.30.1
+- Game modes: `/gamemode <survival|creative|adventure|spectator> [player]` (`/gm` works too, and so do the short forms `s`, `c`, `a`, `sp` and the numbers 0 to 3). Spectators fly through blocks and cannot be seen by other players; adventure and spectator players cannot break or place blocks; survival players break blocks when their digging finishes; creative players break them at once. New players still start in creative. The tab list shows everyone's mode.
+- Chunk generation is twice as fast again (about 50 ms of one core for a finished chunk with caves, down from about 100 ms): the underground water and lava rules looked up the same aquifer centres and fluid levels again for every block; they are now worked out once per chunk. Results are identical.
+
 ## v0.30.0
 - Grass and flowers, placed the way the game places them: short and tall grass, ferns, large ferns, sunflowers, poppies, dandelions, tulips, alliums and the other flowers (the plains, flower forest and meadow flower fields included), dead bushes and dry grass in deserts and badlands, bushes, sweet berry bushes, wildflowers, leaf litter, pumpkins, and the ores (coal, iron, copper, gold, redstone, lapis, diamond, emerald, and the granite, diorite, andesite, tuff, gravel, dirt and clay pockets). Each feature uses the game's own random numbers, so for the same seed the same patches grow in the same places. Every block of 33 areas of nine chunks each, over three seeds and every kind of biome, was compared with the game and matched.
 - A chunk is now finished from its own terrain plus what its eight neighbours' features reach into it, so a chunk comes out the same whichever order chunks are made in.

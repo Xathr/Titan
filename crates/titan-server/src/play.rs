@@ -457,6 +457,7 @@ where
                             let edit = |cells: &[((i32, i32, i32), u16)]| shared.edit_many(cells);
                             let ctx = commands::Context {
                                 players: &shared.players,
+                                name,
                                 world: &shared.world,
                                 position: slot.position(),
                                 edit: Some(&edit),
