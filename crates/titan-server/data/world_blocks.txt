@@ -273,6 +273,7 @@ block hay_block 15153 15154 axis=x,y,z
 block hopper 13493 13493 enabled=true,false facing=down,north,south,west,east
 block horn_coral_wall_fan 19445 19445 facing=north,south,west,east waterlogged=true,false
 block ice_crystal 27589 27598 facing=north,east,south,west,up,down waterlogged=true,false
+block icicle 35643 35668 attached=true,false thickness=tip_merge,tip,frustum,middle,base vertical_direction=up,down waterlogged=true,false
 block infested_deepslate 37540 37541 axis=x,y,z
 block iron_bars 10105 10136 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block iron_chain 10393 10396 axis=x,y,z waterlogged=true,false

@@ -14,8 +14,10 @@
 
 mod blobs;
 mod freeze;
+mod geode;
 mod growth;
 mod mushroom;
+mod rooms;
 mod tree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -652,6 +654,12 @@ enum Needs {
     Cactus,
     /// A lily pad: on water with nothing on top of it.
     LilyPad,
+    /// Snow: on anything with a full top but ice and barriers.
+    Snow,
+    /// Hangs from a sturdy block, not in water.
+    Ceiling,
+    /// On a sturdy block below.
+    SturdyBelow,
     /// Seagrass: on a sturdy block that is not magma, in water.
     Seagrass,
     /// Tall seagrass: like seagrass, with a source of water at the spot.
@@ -676,7 +684,7 @@ fn plant_named(base: &str) -> Option<Plant> {
     let double = Some(Plant { needs: Needs::Vegetation, double: true });
     match base {
         "tall_grass" | "large_fern" | "sunflower" | "lilac" | "rose_bush" | "peony" => double,
-        "short_grass" | "fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "bush" | "sweet_berry_bush" | "wildflowers" => single(Needs::Vegetation),
+        "short_grass" | "fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "bush" | "sweet_berry_bush" | "wildflowers" | "red_shrub" | "closed_eyeblossom" | "open_eyeblossom" | "pink_petals" => single(Needs::Vegetation),
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => single(Needs::Dry),
         "leaf_litter" => single(Needs::Sturdy),
         "melon" | "pumpkin" => single(Needs::Nothing),
@@ -686,6 +694,9 @@ fn plant_named(base: &str) -> Option<Plant> {
         "brown_mushroom" | "red_mushroom" => single(Needs::Mushroom),
         "firefly_bush" => single(Needs::Vegetation),
         "seagrass" => single(Needs::Seagrass),
+        "snow" => single(Needs::Snow),
+        "spore_blossom" => single(Needs::Ceiling),
+        "ice_crystal" => single(Needs::SturdyBelow),
         "tall_seagrass" => Some(Plant { needs: Needs::TallSeagrass, double: true }),
         "sea_pickle" => single(Needs::SeaPickle),
         sapling if sapling.ends_with("_sapling") => single(Needs::Vegetation),
@@ -699,6 +710,8 @@ fn base_name(name: &str) -> &str {
 
 /// What the features need to know about blocks, by palette entry.
 struct Ctx {
+    /// The world's seed.
+    seed: i64,
     climate: freeze::Climate,
     freeze_blocks: freeze::Blocks,
     /// The full name of each palette entry, with properties.
@@ -806,6 +819,9 @@ impl Ctx {
                 let source_water = name == "water" && self.is_source(below);
                 (source_water || matches!(name, "ice" | "frosted_ice")) && !self.is_fluid(region.get(x, y, z))
             }
+            Needs::Snow => !matches!(self.name(below), "ice" | "barrier") && (self.sturdy(below) || self.name(below) == "snow_block" || matches!(self.name(below), "honey_block" | "soul_sand" | "mud") || (self.name(below) == "snow" && self.names.get(usize::from(below)).is_some_and(|n| n.contains("layers=8")))),
+            Needs::Ceiling => self.sturdy(region.get(x, y + 1, z)) && self.name(region.get(x, y, z)) != "water",
+            Needs::SturdyBelow => self.sturdy(below),
             Needs::Seagrass => self.sturdy(below) && !self.cannot_support_seagrass.contains(self.name(below)),
             Needs::TallSeagrass => self.sturdy(below) && !self.cannot_support_seagrass.contains(self.name(below)) && self.is_source_water(region.get(x, y, z)),
             Needs::SeaPickle => self.flags[usize::from(below)] & FLAG_GROUND != 0 && !self.name(below).ends_with("leaves") || self.sturdy(below),
@@ -1073,6 +1089,8 @@ enum Feature {
     Selector { entries: Vec<(f32, Placed)>, default: Box<Placed> },
     /// Places each feature in turn at the same spot; stops at the first that does not place.
     Sequence(Vec<Placed>),
+    Geode(Box<geode::Geode>),
+    Room(rooms::MonsterRoom),
     Bamboo(growth::Bamboo),
     Lake(blobs::Lake),
     Blob(blobs::Blob),
@@ -1351,6 +1369,8 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "spike" => Feature::Spike(blobs::parse_spike(data, configured, palette)?),
         "blue_ice" => Feature::BlueIce(blobs::parse_blue_ice(palette)),
         "iceberg" => Feature::Iceberg(blobs::parse_iceberg(configured, palette)?),
+        "monster_room" => Feature::Room(rooms::parse_room(data, palette)),
+        "geode" => Feature::Geode(Box::new(geode::parse_geode(data, configured, palette)?)),
         "bamboo" => Feature::Bamboo(growth::parse_bamboo(data, configured, palette)?),
         "vines" => Feature::Vines(growth::parse_vines(palette)),
         "multiface_growth" if bare(configured["block"].as_str().unwrap_or("")) == "glow_lichen" => Feature::Multiface(growth::parse_multiface(configured, palette)?),
@@ -1509,6 +1529,7 @@ impl Decorator {
             }
         }
         let ctx = Ctx {
+            seed,
             names: (0..palette.len()).map(|i| palette.name(i as u16).to_owned()).collect(),
             flags: std::sync::Arc::new(palette_flags(palette, &tag("blocks_motion_in_heightmap"), &tag("blocks_motion_in_heightmap_no_leaves"))),
             plants: (0..palette.len()).map(|i| plant_named(base_name(palette.name(i as u16)))).collect(),
@@ -1818,6 +1839,8 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Spike(sp) => blobs::place_spike(sp, region, random, origin, ctx),
         Feature::BlueIce(b) => blobs::place_blue_ice(b, region, random, origin, ctx),
         Feature::Iceberg(b) => blobs::place_iceberg(b, region, random, origin, ctx),
+        Feature::Room(m) => rooms::place_room(m, region, random, origin, ctx),
+        Feature::Geode(g) => geode::place_geode(g, region, random, origin, ctx),
         Feature::Bamboo(b) => growth::place_bamboo(b, region, random, origin, ctx),
         Feature::Vines(v) => growth::place_vines(v, region, origin, ctx),
         Feature::Multiface(m) => growth::place_multiface(m, region, random, origin, ctx),

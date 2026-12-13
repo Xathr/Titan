@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.44.0
+- Amethyst geodes, monster rooms (chests and spawners are placed; their contents are not yet), snow layers, ice crystals, spore blossoms, red shrubs, pale garden and cherry flowers. Each is checked against the game's own code over the same 4,700 chunks.
+
 ## v0.43.0
 - More of the game's terrain features, each checked against the game's own code on about 4,700 chunks of real terrain over 5 seeds (including every biome): ice cave ores, lava lakes, forest rocks, ice spikes, icebergs, blue ice, glow lichen, vines, bamboo, kelp, seagrass, sea pickles, underwater magma and the 26.4 changes to ores, clay disks, lily pads and snow on packed ice.
 - Fixed biome lookups below the world floor and made the biome search per thread, as the game does.
