@@ -261,6 +261,9 @@ where
         for peer in &others {
             encode_typed(&mut out, &peer.spawn)?;
             encode_typed(&mut out, &peer.data)?;
+            if let Some(equipment) = &peer.equipment {
+                encode_typed(&mut out, equipment)?;
+            }
         }
     }
     w.write_all(&out).await.map_err(ProtocolError::from)?;
@@ -404,6 +407,7 @@ where
                         if !hotbar.select(selected.slot) {
                             return kick(w, name, "Invalid hotbar selection").await;
                         }
+                        slot.select_hotbar(selected.slot as u8);
                     }
                     serverbound::SET_CREATIVE_MODE_SLOT => {
                         // Only the start of the stack matters; see the packet's docs.

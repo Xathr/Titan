@@ -92,6 +92,8 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
 
 /// Writes changed chunks to disk without holding up the async threads.
 async fn save_world(shared: &Arc<Shared>) {
+    let players = shared.clone();
+    let _ = tokio::task::spawn_blocking(move || players.players.save_all()).await;
     let world = shared.clone();
     match tokio::task::spawn_blocking(move || world.world.save()).await {
         Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {

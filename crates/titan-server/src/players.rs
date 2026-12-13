@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use titan_protocol::packets::play::{
     DataEntry, EntityPositionSync, SetEntityData, SwingAnimation, entity_data, MAX_DELTA, MoveEntityPos, MoveEntityPosRot, MoveEntityRot, PlayerInfoRemove,
-    PlayerInfoUpdate, PlayerListEntry, PlayerMove, RemoveEntities, RotateHead, SpawnPlayer,
+    PlayerInfoUpdate, PlayerListEntry, PlayerMove, RemoveEntities, RotateHead, SetEquipment, SpawnPlayer,
     SystemChat, pack_angle, quantize,
 };
 use titan_protocol::packets::login::Property;
@@ -231,6 +231,18 @@ struct Member {
     flying: bool,
     /// What the player's inventory holds: slot and the stack as the client wrote it.
     slots: std::collections::BTreeMap<u8, Vec<u8>>,
+    /// The hotbar slot (0 to 8) the player holds.
+    selected: u8,
+}
+
+impl Member {
+    /// What they hold and wear, if anything.
+    fn equipment(&self) -> Option<SetEquipment> {
+        // Inventory slot for each equipment slot: main hand, off hand, feet, legs, chest, head.
+        let places = [36 + self.selected, 45, 8, 7, 6, 5];
+        let entries: Vec<(u8, Vec<u8>)> = places.iter().enumerate().map(|(equip, place)| (equip as u8, self.slots.get(place).cloned().unwrap_or_else(|| vec![0]))).collect();
+        entries.iter().any(|(_, stack)| stack[0] != 0).then_some(SetEquipment { entity_id: self.entity_id, entries })
+    }
 }
 
 /// Where players first appear.
@@ -244,6 +256,8 @@ pub struct Peer {
     pub spawn: SpawnPlayer,
     /// Their sneaking, skin layers and so on.
     pub data: SetEntityData,
+    /// What they hold and wear.
+    pub equipment: Option<SetEquipment>,
 }
 
 pub struct Players {
@@ -273,6 +287,26 @@ impl Players {
 
     fn data_dir(&self) -> Option<std::path::PathBuf> {
         self.data_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Writes the data of everyone in the world to their files (what a player
+    /// leaving does), so a crash costs little. Returns how many were written.
+    pub fn save_all(&self) -> usize {
+        let Some(dir) = self.data_dir() else { return 0 };
+        let all: Vec<(Uuid, crate::playerdata::PlayerData)> = self
+            .members()
+            .iter()
+            .filter(|(_, m)| m.announced)
+            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect() }))
+            .collect();
+        let mut written = 0;
+        for (id, data) in &all {
+            match data.save(&dir, *id) {
+                Ok(()) => written += 1,
+                Err(e) => warn!("could not save the data of player {id}: {e}"),
+            }
+        }
+        written
     }
 
     fn members(&self) -> MutexGuard<'_, HashMap<Uuid, Member>> {
@@ -480,6 +514,7 @@ impl Players {
                 fly_speed: 1.0,
                 flying: false,
                 slots,
+                selected: 0,
             },
         );
         drop(members);
@@ -603,6 +638,24 @@ impl PlayerSlot<'_> {
             } else {
                 member.slots.insert(slot, stack.to_vec());
             }
+            // Others see it if it is in a hand or on the body.
+            if member.announced && (matches!(slot, 5..=8 | 45) || slot == 36 + member.selected) {
+                let equipment = member.equipment().unwrap_or(SetEquipment { entity_id: member.entity_id, entries: (0..6).map(|i| (i, vec![0])).collect() });
+                self.players.broadcast_except(frame(&equipment), self.entity_id);
+            }
+        }
+    }
+
+    /// The player moved their selection to another hotbar slot.
+    pub fn select_hotbar(&self, selected: u8) {
+        if let Some(member) = self.players.members().get_mut(&self.uuid) {
+            if member.selected != selected {
+                member.selected = selected;
+                if member.announced {
+                    let equipment = member.equipment().unwrap_or(SetEquipment { entity_id: member.entity_id, entries: (0..6).map(|i| (i, vec![0])).collect() });
+                    self.players.broadcast_except(frame(&equipment), self.entity_id);
+                }
+            }
         }
     }
 
@@ -656,6 +709,7 @@ impl PlayerSlot<'_> {
                     pitch: m.motion.base_pitch,
                 },
                 data: SetEntityData { entity_id: m.entity_id, entries: m.look.entries() },
+                equipment: m.equipment(),
             })
             .collect();
         let me = members.get_mut(&self.uuid).expect("slot is reserved");
@@ -676,6 +730,9 @@ impl PlayerSlot<'_> {
         self.players.broadcast_except(frame(&spawn), self.entity_id);
         let data = SetEntityData { entity_id: me.entity_id, entries: me.look.entries() };
         self.players.broadcast_except(frame(&data), self.entity_id);
+        if let Some(equipment) = me.equipment() {
+            self.players.broadcast_except(frame(&equipment), self.entity_id);
+        }
         self.players.broadcast(frame(&SystemChat::colored(
             format!("{} joined the game", self.name),
             "yellow",
@@ -719,6 +776,31 @@ mod tests {
         Uuid::from_u128(n)
     }
 
+    #[tokio::test]
+    async fn what_a_player_holds_is_shown_to_others() {
+        let players = Players::new(4);
+        let mut rx = players.subscribe();
+        let a = players.reserve(id(1), "Ann", 1).unwrap();
+        a.announce();
+        let b = players.reserve(id(2), "Bob", 2).unwrap();
+        b.record_stack(36, &[1, 1, 0, 0]); // not announced yet: nobody is told
+        let peers = b.announce();
+        assert!(peers[0].equipment.is_none(), "Ann holds nothing");
+        a.record_stack(36, &[1, 1, 0, 0]);
+        a.select_hotbar(2); // now holding an empty slot
+        a.record_stack(5, &[1, 2, 0, 0]); // a helmet
+        let mut seen = Vec::new();
+        while let Ok(m) = rx.try_recv() {
+            if m.frame[1] == SetEquipment::ID as u8 {
+                seen.push(m);
+            }
+        }
+        // Bob joined holding stone, then Ann's three changes.
+        assert_eq!(seen.len(), 4);
+        assert_eq!(seen[0].except, Some(2));
+        assert_eq!(seen[3].except, Some(1));
+    }
+
     #[test]
     fn a_returning_player_gets_their_place_and_inventory_back() {
         let dir = std::env::temp_dir().join(format!("titan-return-{}", std::process::id()));
@@ -743,6 +825,7 @@ mod tests {
         assert_eq!(inventory.len(), 46);
         assert_eq!(inventory[36], vec![1, 1, 0, 0]);
         assert_eq!(inventory[40], vec![0]);
+        assert_eq!(players.save_all(), 0, "nobody is announced now");
         let stranger = players.reserve(id(6), "Bo", 3).unwrap();
         assert_eq!(stranger.position(), players.spawn);
         assert!(stranger.inventory().is_none());

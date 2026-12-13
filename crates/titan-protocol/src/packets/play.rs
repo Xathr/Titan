@@ -1260,6 +1260,29 @@ impl DataEntry {
     const HUMANOID_ARM: i32 = 42;
 }
 
+/// Clientbound, Play state, ID 0x69 (Set Equipment): what an entity holds and wears.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetEquipment {
+    pub entity_id: i32,
+    /// Equipment slot (0 main hand, 1 off hand, 2 feet, 3 legs, 4 chest, 5 head)
+    /// and the stack as the client wrote it.
+    pub entries: Vec<(u8, Vec<u8>)>,
+}
+
+impl Packet for SetEquipment {
+    const ID: i32 = 0x69;
+}
+
+impl Encode for SetEquipment {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        for (i, (slot, stack)) in self.entries.iter().enumerate() {
+            out.write_u8(if i + 1 < self.entries.len() { slot | 0x80 } else { *slot });
+            out.extend_from_slice(stack);
+        }
+    }
+}
+
 /// Clientbound, Play state, ID 0x65 (Set Entity Metadata).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetEntityData {
@@ -1427,6 +1450,13 @@ mod tests {
         let mut out = Vec::new();
         Commands { commands: vec![Spec::word("help", vec![Spec::arg("page", ArgType::Integer, vec![])]), Spec::word("gmc", vec![Spec::arg("player", ArgType::Player, vec![])]), Spec::word_then("time", vec![Spec::arg("ticks", ArgType::Integer, vec![]), Spec::arg("v", ArgType::Position, vec![]), Spec::arg("f", ArgType::Float, vec![]), Spec::arg("t", ArgType::Text, vec![]), Spec::arg("b", ArgType::BlockPos, vec![Spec::arg("s", ArgType::BlockState, vec![])]), Spec::arg("w", ArgType::Word, vec![])])] }.encode(&mut out);
         println!("HEX {}", out.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    }
+
+    #[test]
+    fn equipment_marks_all_but_the_last_slot() {
+        let mut out = Vec::new();
+        SetEquipment { entity_id: 3, entries: vec![(0, vec![1, 1, 0, 0]), (5, vec![0])] }.encode(&mut out);
+        assert_eq!(out, vec![3, 0x80, 1, 1, 0, 0, 5, 0]);
     }
 
     #[test]

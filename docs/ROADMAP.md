@@ -75,8 +75,6 @@ refresh rather than a code change.
 
 ## Known gaps in poses
 
-* Items held in the hands and armour worn are not shown on other players:
-  the server does not track equipment yet.
 * Only sneaking and sprinting are shown. Swimming, gliding, sleeping and
   riding are not, so other players stay upright in water.
 * Only the main-hand swing is relayed; the off hand is not.
@@ -88,8 +86,7 @@ refresh rather than a code change.
   grows with the number of edited chunks. Chunks nobody has touched cost nothing.
 * A save rewrites each changed region file (up to 32 by 32 chunks) in full.
 * The blocks are saved in region files; each player's position, game mode and
-  inventory are saved in `playerdata/` when they leave (not while they play, so a
-  crash loses the current visit).
+  inventory are saved in `playerdata/` when they leave and at every autosave.
 * The world has no seed or settings file yet; it is always the flat world.
 
 ## Resource goals

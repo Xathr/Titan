@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.48.0
+- Other players now show what they hold and wear: the item in their hand (following their hotbar selection), the off hand, and helmet, chest plate, leggings and boots. New arrivals see what everyone already wears.
+- Player data (position, game mode, inventory) is now also saved every autosave (`autosave_seconds`), not only when a player leaves, so a crash costs at most one interval.
+
 ## v0.47.0
 - Players now come back where they left: position, the way they were looking, game mode and inventory are saved when they leave (in `world/playerdata`) and restored when they join. The inventory is kept exactly as the client sent each stack, so names and enchantments survive too.
 

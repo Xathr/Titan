@@ -23,7 +23,8 @@ almost nothing when nobody is online.
 | Saving the world to disk (autosave and on shutdown) | working |
 | Terrain: hills, mountains, seas, beaches, caves and trees, from a seed | working |
 | Players come back where they left, with their game mode and inventory | working |
-| Held items and armour on other players, mobs, survival | not yet (see the [roadmap](docs/ROADMAP.md)) |
+| Held items and armour shown on other players | working |
+| Mobs, survival | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 You join a generated world (or a flat one, if you choose) in creative mode. You can
 walk, fly and chat, and you see other players in the world. You can build and
