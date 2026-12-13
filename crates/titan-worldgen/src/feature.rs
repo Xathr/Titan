@@ -688,6 +688,8 @@ enum Pred {
     AllOf(Vec<Pred>),
     AnyOf(Vec<Pred>),
     WouldSurvive(Plant, Offset),
+    /// A block that stops movement.
+    Solid(Offset),
 }
 
 fn offset_of(v: &Value) -> Offset {
@@ -728,6 +730,7 @@ impl Pred {
             "not" => Self::Not(Box::new(Pred::parse(data, &v["predicate"])?)),
             "all_of" => Self::AllOf(list("predicates")?),
             "any_of" => Self::AnyOf(list("predicates")?),
+            "solid" => Self::Solid(offset),
             "would_survive" => Self::WouldSurvive(plant_named(bare(block_name(&v["state"])?))?, offset),
             _ => return None,
         })
@@ -745,6 +748,7 @@ impl Pred {
             Self::Not(inner) => !inner.test(ctx, region, x, y, z),
             Self::AllOf(all) => all.iter().all(|p| p.test(ctx, region, x, y, z)),
             Self::AnyOf(any) => any.iter().any(|p| p.test(ctx, region, x, y, z)),
+            Self::Solid(o) => ctx.flags[usize::from(region.get(x + o.0, y + o.1, z + o.2))] & FLAG_GROUND != 0,
             Self::WouldSurvive(plant, o) => ctx.survives(*plant, region, x + o.0, y + o.1, z + o.2),
         }
     }
@@ -779,7 +783,17 @@ struct SimpleBlock {
     source: Source,
 }
 
+/// A flat patch of one block replacing others (sand, clay, gravel on shores).
+struct Disk {
+    rules: Vec<(Pred, u16)>,
+    fallback: Option<u16>,
+    target: Pred,
+    radius: IntProvider,
+    half_height: i32,
+}
+
 enum Feature {
+    Disk(Disk),
     Ore(Ore),
     ScatteredOre(Ore),
     Simple(SimpleBlock),
@@ -958,6 +972,19 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "ore" => Feature::Ore(parse_ore(data, configured, palette)?),
         "scattered_ore" => Feature::ScatteredOre(parse_ore(data, configured, palette)?),
         "simple_block" => Feature::Simple(parse_simple_block(data, configured, palette)?),
+        "disk" => {
+            let provider = &configured["state_provider"];
+            let (rules, fallback) = if type_of(provider) == "rule_based" {
+                let mut rules = Vec::new();
+                for rule in provider["rules"].as_array()? {
+                    rules.push((Pred::parse(data, &rule["if_true"])?, palette.id(&state_spec(&rule["then"])?)));
+                }
+                (rules, match provider.get("fallback") { Some(v) => Some(palette.id(&state_spec(v)?)), None => None })
+            } else {
+                (Vec::new(), Some(palette.id(&state_spec(provider)?)))
+            };
+            Feature::Disk(Disk { rules, fallback, target: Pred::parse(data, &configured["target"])?, radius: IntProvider::parse(&configured["radius"])?, half_height: configured["half_height"].as_i64()? as i32 })
+        }
         "tree" => Feature::Tree(tree::parse_tree(configured, palette)?),
         "huge_brown_mushroom" | "huge_red_mushroom" => Feature::Mushroom(mushroom::parse(data, configured, palette)?),
         "fallen_tree" => Feature::Fallen(tree::parse_fallen(configured, palette)?),
@@ -1246,11 +1273,38 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Tree(t) => tree::place_tree(t, region, random, origin, ctx),
         Feature::Fallen(t) => tree::place_fallen(t, region, random, origin, ctx),
         Feature::Mushroom(m) => mushroom::place(m, region, random, origin, ctx),
+        Feature::Disk(d) => place_disk(d, region, random, origin, ctx),
         Feature::Selector { .. } => unreachable!("selectors are placed by the decorator"),
         Feature::Ore(ore) => place_ore(ore, region, random, origin, ctx),
         Feature::ScatteredOre(ore) => place_scattered_ore(ore, region, random, origin, ctx),
         Feature::Simple(block) => place_simple_block(block, region, random, origin, ctx),
     }
+}
+
+fn place_disk(disk: &Disk, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {
+    let top = origin.1 + disk.half_height;
+    let bottom = origin.1 - disk.half_height - 1;
+    let r = disk.radius.sample(random);
+    let mut placed_any = false;
+    for z in origin.2 - r..=origin.2 + r {
+        for x in origin.0 - r..=origin.0 + r {
+            let (xd, zd) = (x - origin.0, z - origin.2);
+            if xd * xd + zd * zd > r * r {
+                continue;
+            }
+            for y in (bottom + 1..=top).rev() {
+                if !disk.target.test(ctx, region, x, y, z) {
+                    continue;
+                }
+                let block = disk.rules.iter().find(|(p, _)| p.test(ctx, region, x, y, z)).map(|r| r.1).or(disk.fallback);
+                if let Some(block) = block {
+                    region.set(x, y, z, block);
+                    placed_any = true;
+                }
+            }
+        }
+    }
+    placed_any
 }
 
 fn can_place_ore(ore: &Ore, region: &Region, palette_names: &dyn Fn(u16) -> String, random: &mut Wg, state: u16, target: &Rule, x: i32, y: i32, z: i32) -> bool {

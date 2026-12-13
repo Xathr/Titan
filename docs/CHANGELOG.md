@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.36.0
+- Shores: the sand, clay and gravel patches the game lays where land meets water (beaches, rivers, lakes), and the grass patches on mud. Checked block for block against the game on 24 areas of real terrain across 3 seeds.
+- Still to come: badlands, old growth taiga, swamp, cherry grove and mangrove trees, lilies, melons, sugar cane, small mushrooms, lakes, springs, snow and ice.
+
 ## v0.35.0
 - Dark forests: dark oak trees (a 2 by 2 trunk that can lean, with branches under a wide flat crown), the huge brown and red mushrooms, and the leaf litter the game scatters on the ground around oaks, birches and dark oaks. The dark forest's own mix (a chance of a huge mushroom, a dark oak, a fallen log or a birch or oak before a plain oak) is placed exactly as the game does. Checked against the game's own code: 30 dark oaks, 24 trees with leaf litter and 100 whole dark forest areas in a flat test world matched block for block, and 8 more areas (nine chunks each) of real terrain matched exactly.
 - The block data now covers the mushroom blocks and the leaf litter block.
