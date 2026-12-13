@@ -235,6 +235,12 @@ pub fn zlib(data: &[u8]) -> Vec<u8> {
     enc.finish().expect("writing to memory")
 }
 
+pub fn gzip(data: &[u8]) -> Vec<u8> {
+    let mut enc = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(data).expect("writing to memory");
+    enc.finish().expect("writing to memory")
+}
+
 pub fn unzlib(data: &[u8]) -> Result<Vec<u8>, NbtError> {
     let mut out = Vec::new();
     flate2::read::ZlibDecoder::new(data).read_to_end(&mut out).map_err(|e| NbtError(e.to_string()))?;

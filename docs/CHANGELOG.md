@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.55.0
+- `level.dat` and `data/minecraft/world_gen_settings.dat` (seed and dimensions) are written for worlds made with the game's generator, so Paper and the game open a Titan world with the same seed. A world that already has them (a Paper world) is never overwritten, and Titan uses the seed in it. The level data is checked with the game's own parser.
+
 ## v0.54.0
 - Faster terrain: the noise code no longer calls the maths library for every floor (about 8% less time per new chunk, identical output). Profiling shows the rest is mostly the game's own noise sums; a speed test (`vanilla_speed`) is included.
 

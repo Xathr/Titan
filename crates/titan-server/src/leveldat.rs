@@ -1,0 +1,127 @@
+//! The two files that describe a world to the game and to Paper:
+//! `level.dat` and, since 26.x, `data/minecraft/world_gen_settings.dat`
+//! (where the seed lives).
+//!
+//! Titan writes them for worlds made by the game's own generator, when they are
+//! missing, so other servers open the world with the same seed. Existing files
+//! (from a Paper world, say) are never overwritten; the seed in them is used.
+
+use std::io;
+use std::path::Path;
+
+use crate::anvil::DATA_VERSION;
+use crate::nbt::{self, Tag, compound};
+
+const SETTINGS: &str = "data/minecraft/world_gen_settings.dat";
+
+fn now_millis() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64)
+}
+
+fn dimension(dim_type: &str, settings: &str, biome_source: Tag) -> Tag {
+    compound([
+        ("type", Tag::String(format!("minecraft:{dim_type}"))),
+        ("generator", compound([("type", Tag::String("minecraft:noise".into())), ("settings", Tag::String(format!("minecraft:{settings}"))), ("biome_source", biome_source)])),
+    ])
+}
+
+fn preset(name: &str) -> Tag {
+    compound([("type", Tag::String("minecraft:multi_noise".into())), ("preset", Tag::String(format!("minecraft:{name}")))])
+}
+
+/// `level.dat` as the game writes it for a new world, minus the optional parts.
+pub fn level_tag(name: &str, game_type: i32, spawn: (i32, i32, i32)) -> Tag {
+    compound([(
+        "Data",
+        compound([
+            ("DataVersion", Tag::Int(DATA_VERSION)),
+            ("GameType", Tag::Int(game_type)),
+            ("LastPlayed", Tag::Long(now_millis())),
+            ("LevelName", Tag::String(name.to_owned())),
+            ("ServerBrands", Tag::List(vec![Tag::String("titan".into())])),
+            ("Time", Tag::Long(0)),
+            ("Version", compound([("Id", Tag::Int(DATA_VERSION)), ("Name", Tag::String(titan_protocol::GAME_VERSION.into())), ("Series", Tag::String("main".into())), ("Snapshot", Tag::Byte(0))])),
+            ("WasModded", Tag::Byte(1)),
+            ("allowCommands", Tag::Byte(1)),
+            ("difficulty_settings", compound([("difficulty", Tag::String("normal".into())), ("hardcore", Tag::Byte(0)), ("locked", Tag::Byte(0))])),
+            ("initialized", Tag::Byte(1)),
+            ("spawn", compound([("dimension", Tag::String("minecraft:overworld".into())), ("pitch", Tag::Float(0.0)), ("pos", Tag::IntArray(vec![spawn.0, spawn.1, spawn.2])), ("yaw", Tag::Float(0.0))])),
+            ("version", Tag::Int(19133)),
+            ("version_history", Tag::List(vec![Tag::Int(DATA_VERSION)])),
+        ]),
+    )])
+}
+
+/// The world generation settings: the seed and the three standard dimensions.
+pub fn settings_tag(seed: i64) -> Tag {
+    compound([
+        ("DataVersion", Tag::Int(DATA_VERSION)),
+        (
+            "data",
+            compound([
+                ("seed", Tag::Long(seed)),
+                ("generate_structures", Tag::Byte(1)),
+                ("bonus_chest", Tag::Byte(0)),
+                (
+                    "dimensions",
+                    compound([
+                        ("minecraft:overworld", dimension("overworld", "overworld", preset("overworld"))),
+                        ("minecraft:the_nether", dimension("the_nether", "nether", preset("nether"))),
+                        ("minecraft:the_end", dimension("the_end", "end", compound([("type", Tag::String("minecraft:the_end".into()))]))),
+                    ]),
+                ),
+            ]),
+        ),
+    ])
+}
+
+fn write_new(path: &Path, tag: &Tag) -> io::Result<()> {
+    if path.exists() {
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(path, nbt::gzip(&nbt::write_root(tag)))
+}
+
+/// Writes whichever of the two files is missing.
+pub fn write_missing(dir: &Path, seed: u64, spawn: (i32, i32, i32)) -> io::Result<()> {
+    write_new(&dir.join("level.dat"), &level_tag("Titan", 1, spawn))?;
+    write_new(&dir.join(SETTINGS), &settings_tag(seed as i64))
+}
+
+/// The seed recorded by the game or Paper, if the world has one.
+pub fn read_seed(dir: &Path) -> Option<u64> {
+    let bytes = std::fs::read(dir.join(SETTINGS)).ok()?;
+    let tag = nbt::read_root(&nbt::ungzip(&bytes).ok()?).ok()?;
+    match tag.get("data")?.get("seed")? {
+        Tag::Long(seed) => Some(*seed as u64),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_seed_survives_a_round_trip_and_existing_files_are_kept() {
+        let dir = std::env::temp_dir().join(format!("titan-level-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        write_missing(&dir, (-5i64) as u64, (0, 70, 0)).unwrap();
+        assert_eq!(read_seed(&dir), Some((-5i64) as u64));
+        write_missing(&dir, 9, (0, 70, 0)).unwrap();
+        assert_eq!(read_seed(&dir), Some((-5i64) as u64), "an existing file is not overwritten");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Writes a sample world folder for the game's own reader to check.
+    #[test]
+    #[ignore = "writes /tmp/mca/lvl for an external check"]
+    fn write_sample_for_the_game() {
+        let dir = std::path::Path::new("/tmp/mca/lvl");
+        let _ = std::fs::remove_dir_all(dir);
+        write_missing(dir, 1234, (0, 70, 0)).unwrap();
+    }
+}

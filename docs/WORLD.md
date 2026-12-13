@@ -115,7 +115,7 @@ What works today: a Paper or vanilla `region` folder placed in the world folder
 loads (finished chunks only; blocks Titan does not know become air). Titan saves
 its changed chunks back in the same format, with blocks only: biomes are saved
 as plains, and the game recalculates light and height maps when it loads them.
-Not yet shared with Paper: `level.dat`, `playerdata/*.dat`, entities, other
+Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Not yet shared with Paper: `playerdata/*.dat`, entities, other
 dimensions (`world_nether`, `world_the_end`) and block entities other than signs.
 
 A region file covers 32 by 32 chunks. Each save rewrites only the regions that

@@ -443,7 +443,12 @@ impl World {
         let (kind, seed) = match std::fs::read_to_string(&meta).ok().and_then(|t| parse_meta(&t)) {
             Some(found) => found,
             None => {
-                let chosen = if loaded.is_empty() { (wanted, seed) } else { (Kind::Flat, 0) };
+                // A world from the game or Paper carries its seed; use it.
+                let chosen = match crate::leveldat::read_seed(dir) {
+                    Some(found) => (Kind::Vanilla, found),
+                    None if loaded.is_empty() => (wanted, seed),
+                    None => (Kind::Flat, 0),
+                };
                 std::fs::write(&meta, format!("generator = {}\nseed = {}\n", chosen.0.name(), chosen.1))?;
                 chosen
             }
@@ -451,6 +456,12 @@ impl World {
         let mut world = Self::with_generator(biome, blocks, kind, seed);
         world.chunks = RwLock::new(loaded.into_iter().map(|(key, sections)| (key, Chunk::from_sections(sections))).collect());
         world.storage = Some(storage);
+        if kind == Kind::Vanilla {
+            let (x, y, z) = world.spawn();
+            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32)) {
+                tracing::warn!(%err, "could not write level.dat");
+            }
+        }
         let path = dir.join("blockentities.json");
         world.entities = crate::blockentity::BlockEntities::load(&path);
         world.entities_path = Some(path);
