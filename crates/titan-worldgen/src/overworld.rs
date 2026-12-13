@@ -42,7 +42,7 @@ impl BiomeAt for BiomeSource {
         // are equally near, its answer depends on the lookup before.
         // The climate of a cell never changes, and the columns around share it.
         let target = CLIMATE_CACHE.with_borrow_mut(|(seed, cache)| {
-            if *seed != self.zoom_seed || cache.len() > 40_000 {
+            if *seed != self.zoom_seed || cache.len() > 8_000 {
                 cache.clear();
                 *seed = self.zoom_seed;
             }
@@ -67,13 +67,15 @@ pub struct Overworld {
     decorator: crate::feature::Decorator,
     terrain: std::sync::Mutex<TerrainCache>,
     decorations: std::sync::Mutex<DecorationCache>,
+    /// When chunks were last made (for letting go of the caches when idle).
+    last_used: std::sync::Mutex<std::time::Instant>,
 }
 
 /// What one chunk's features changed: `(chunk of the nine, block index, block)`.
 type Changes = Vec<(u8, u32, u16)>;
 
 /// The most chunks whose feature changes are kept.
-const DECORATION_CACHE: usize = 1024;
+const DECORATION_CACHE: usize = 512;
 
 #[derive(Default)]
 struct DecorationCache {
@@ -83,8 +85,9 @@ struct DecorationCache {
 
 /// A chunk's shape, surface and caves, with the biome of each of its cells.
 pub struct Terrain {
-    blocks: Vec<u16>,
-    biomes: Vec<[u16; 64]>,
+    blocks: Arc<Vec<u16>>,
+    biomes: Arc<Vec<[u16; 64]>>,
+    heights: crate::feature::Heights,
 }
 
 /// The most terrain chunks kept: each finished chunk needs the 5 by 5 around it.
@@ -127,7 +130,7 @@ impl Overworld {
         let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, terrain: std::sync::Mutex::new(TerrainCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()) }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, terrain: std::sync::Mutex::new(TerrainCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
@@ -218,10 +221,13 @@ impl Overworld {
 
     /// A chunk's terrain, from the cache when it is there.
     fn terrain(&self, cx: i32, cz: i32) -> Arc<Terrain> {
+        *self.last_used.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
         if let Some(found) = self.terrain.lock().unwrap_or_else(|e| e.into_inner()).map.get(&(cx, cz)) {
             return found.clone();
         }
-        let made = Arc::new(Terrain { blocks: self.generate_chunk(cx, cz), biomes: self.chunk_biomes(cx, cz) });
+        let blocks = self.generate_chunk(cx, cz);
+        let heights = crate::feature::Region::heights_of(&blocks, &self.decorator.flags());
+        let made = Arc::new(Terrain { blocks: Arc::new(blocks), biomes: Arc::new(self.chunk_biomes(cx, cz)), heights });
         let mut cache = self.terrain.lock().unwrap_or_else(|e| e.into_inner());
         if cache.map.insert((cx, cz), made.clone()).is_none() {
             cache.order.push_back((cx, cz));
@@ -240,7 +246,7 @@ impl Overworld {
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let terrain = self.terrain(cx + dx, cz + dz);
-                chunks.push((terrain.blocks.clone(), terrain.biomes.clone()));
+                chunks.push(crate::feature::ChunkInput { blocks: terrain.blocks.clone(), biomes: terrain.biomes.clone(), heights: terrain.heights });
             }
         }
         crate::feature::Region::new((cx, cz), chunks, self.decorator.zoom_seed(), self.decorator.flags())
@@ -254,16 +260,8 @@ impl Overworld {
             return found.clone();
         }
         let mut region = self.region_around(cx, cz);
-        let before: Vec<Vec<u16>> = (0..9).map(|slot| region.blocks_of(slot).to_vec()).collect();
         self.decorator.decorate(&mut region);
-        let mut changes = Changes::new();
-        for (slot, old) in before.iter().enumerate() {
-            for (index, (&now, &was)) in region.blocks_of(slot).iter().zip(old).enumerate() {
-                if now != was {
-                    changes.push((slot as u8, index as u32, now));
-                }
-            }
-        }
+        let changes: Changes = region.into_changes();
         let made = Arc::new(changes);
         let mut cache = self.decorations.lock().unwrap_or_else(|e| e.into_inner());
         if cache.map.insert((cx, cz), made.clone()).is_none() {
@@ -282,7 +280,7 @@ impl Overworld {
     /// neighbour's features are placed on the plain terrain, so the result
     /// does not depend on the order chunks are made in.
     pub fn finished_chunk(&self, cx: i32, cz: i32) -> Vec<u16> {
-        let mut out = self.terrain(cx, cz).blocks.clone();
+        let mut out = self.terrain(cx, cz).blocks.to_vec();
         for dz in -1..=1 {
             for dx in -1..=1 {
                 // This chunk, as seen from the neighbour that placed the features.
@@ -300,6 +298,23 @@ impl Overworld {
     /// Adds the features of the middle chunk of a region.
     pub fn decorate(&self, region: &mut crate::feature::Region) {
         self.decorator.decorate(region);
+    }
+
+    /// Lets go of the kept terrain and feature changes if no chunk was made for
+    /// `idle` (they are only worth keeping while chunks are being made).
+    pub fn trim_if_idle(&self, idle: std::time::Duration) {
+        if self.last_used.lock().unwrap_or_else(|e| e.into_inner()).elapsed() < idle {
+            return;
+        }
+        *self.terrain.lock().unwrap_or_else(|e| e.into_inner()) = TerrainCache::default();
+        *self.decorations.lock().unwrap_or_else(|e| e.into_inner()) = DecorationCache::default();
+    }
+
+    /// How many terrain chunks and feature changes are being kept (for measuring memory).
+    pub fn cache_stats(&self) -> (usize, usize, usize) {
+        let terrain = self.terrain.lock().unwrap_or_else(|e| e.into_inner()).map.len();
+        let cache = self.decorations.lock().unwrap_or_else(|e| e.into_inner());
+        (terrain, cache.map.len(), cache.map.values().map(|c| c.len()).sum())
     }
 
     pub fn decorator(&self) -> &crate::feature::Decorator {

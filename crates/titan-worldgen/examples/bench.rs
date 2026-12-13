@@ -33,6 +33,19 @@ fn main() {
         let _ = world.finished_chunk(60 + i, 61);
     }
     println!("finished chunk (next row) avg {:?}", t.elapsed() / 6);
+    {
+        let t = Instant::now();
+        for i in 0..6 {
+            let _ = world.region_around(70 + i, 70);
+        }
+        println!("region_around (cached terrain after first) avg {:?}", t.elapsed() / 6);
+        let t = Instant::now();
+        for i in 0..6 {
+            let mut region = world.region_around(70 + i, 70);
+            world.decorate(&mut region);
+        }
+        println!("region + decorate avg {:?}", t.elapsed() / 6);
+    }
     let plain = Overworld::new(&data, 1234).without_caves();
     let t = Instant::now();
     for i in 0..8 {
@@ -67,5 +80,6 @@ pub fn join_test() {
             });
         }
     });
+    println!("cache (terrain chunks, decorated chunks, changes): {:?}", world.cache_stats());
     println!("join 289 chunks on {threads} threads: {:?}", t.elapsed());
 }

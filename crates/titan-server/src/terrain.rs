@@ -383,6 +383,13 @@ impl Generator {
     }
 
     /// Where new players appear: a standing place on land near the origin.
+    /// Lets go of the generator's kept chunks when nothing was generated for `idle`.
+    pub fn trim_if_idle(&self, idle: std::time::Duration) {
+        if let Some(vanilla) = &self.vanilla {
+            vanilla.overworld.trim_if_idle(idle);
+        }
+    }
+
     pub fn spawn_point(&self) -> (f64, f64, f64) {
         match self.kind {
             Kind::Flat => (0.5, f64::from(MIN_Y + 4), 0.5),

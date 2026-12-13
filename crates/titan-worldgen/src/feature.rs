@@ -303,12 +303,23 @@ const FLAG_GROUND: u8 = 2;
 /// Stops movement or holds a fluid.
 const FLAG_MOTION: u8 = 4;
 
+/// A chunk's heights: one above the highest block each height map counts, per
+/// column (`z * 16 + x`), for [`Heightmap`] in order.
+pub type Heights = [[i32; 256]; 3];
+
+/// A chunk as a region takes it. The blocks are shared until a feature writes
+/// into them, so chunks no feature touches are never copied.
+#[derive(Clone)]
+pub struct ChunkInput {
+    pub blocks: std::sync::Arc<Vec<u16>>,
+    pub biomes: std::sync::Arc<Vec<[u16; 64]>>,
+    pub heights: Heights,
+}
+
 struct Chunk {
-    blocks: Vec<u16>,
-    biomes: Vec<[u16; 64]>,
-    /// One above the highest block each height map counts, per column
-    /// (`z * 16 + x`), for [`Heightmap`] in order.
-    heights: [[i32; 256]; 3],
+    blocks: std::sync::Arc<Vec<u16>>,
+    biomes: std::sync::Arc<Vec<[u16; 64]>>,
+    heights: Heights,
 }
 
 /// Which heights a feature may ask about.
@@ -355,6 +366,8 @@ pub struct Region {
     zoom_seed: i64,
     /// Per palette entry: what kind of block it is.
     flags: std::sync::Arc<Vec<u8>>,
+    /// Every block written: `(chunk of the nine, index in the chunk, block)`, in order.
+    changes: Vec<(u8, u32, u16)>,
 }
 
 fn column_index(x: i32, y: i32, z: i32) -> usize {
@@ -362,27 +375,27 @@ fn column_index(x: i32, y: i32, z: i32) -> usize {
 }
 
 impl Region {
-    /// `chunks` are the nine chunks' blocks (and the biome cells of each), row by
-    /// row from the north west one, around chunk `center`.
-    pub fn new(center: (i32, i32), chunks: Vec<(Vec<u16>, Vec<[u16; 64]>)>, zoom_seed: i64, flags: std::sync::Arc<Vec<u8>>) -> Self {
-        assert_eq!(chunks.len(), 9);
-        let chunks = chunks
-            .into_iter()
-            .map(|(blocks, biomes)| {
-                let mut heights = [[MIN_Y; 256]; 3];
-                for col in 0..256 {
-                    let base = col * HEIGHT as usize;
-                    let column = &blocks[base..base + HEIGHT as usize];
-                    for map in MAPS {
-                        if let Some(top) = column.iter().rposition(|&b| flags[usize::from(b)] & map.flag() != 0) {
-                            heights[map.index()][col] = MIN_Y + top as i32 + 1;
-                        }
-                    }
+    /// The height maps of a chunk's blocks.
+    pub fn heights_of(blocks: &[u16], flags: &[u8]) -> Heights {
+        let mut heights = [[MIN_Y; 256]; 3];
+        for col in 0..256 {
+            let base = col * HEIGHT as usize;
+            let column = &blocks[base..base + HEIGHT as usize];
+            for map in MAPS {
+                if let Some(top) = column.iter().rposition(|&b| flags[usize::from(b)] & map.flag() != 0) {
+                    heights[map.index()][col] = MIN_Y + top as i32 + 1;
                 }
-                Chunk { blocks, biomes, heights }
-            })
-            .collect();
-        Self { center, chunks, zoom_seed, flags }
+            }
+        }
+        heights
+    }
+
+    /// `chunks` are the nine chunks, row by row from the north west one,
+    /// around chunk `center`.
+    pub fn new(center: (i32, i32), chunks: Vec<ChunkInput>, zoom_seed: i64, flags: std::sync::Arc<Vec<u8>>) -> Self {
+        assert_eq!(chunks.len(), 9);
+        let chunks = chunks.into_iter().map(|c| Chunk { blocks: c.blocks, biomes: c.biomes, heights: c.heights }).collect();
+        Self { center, chunks, zoom_seed, flags, changes: Vec::new() }
     }
 
     fn slot(&self, x: i32, z: i32) -> Option<usize> {
@@ -410,7 +423,9 @@ impl Region {
     /// when a feature writes straight into a chunk section).
     pub fn set_in_section(&mut self, x: i32, y: i32, z: i32, block: u16) {
         if let Some(slot) = self.slot(x, z) {
-            self.chunks[slot].blocks[column_index(x & 15, y, z & 15)] = block;
+            let index = column_index(x & 15, y, z & 15);
+            std::sync::Arc::make_mut(&mut self.chunks[slot].blocks)[index] = block;
+            self.changes.push((slot as u8, index as u32, block));
         }
     }
 
@@ -421,7 +436,9 @@ impl Region {
         }
         let Some(slot) = self.slot(x, z) else { return false };
         let (lx, lz) = (x & 15, z & 15);
-        self.chunks[slot].blocks[column_index(lx, y, lz)] = block;
+        let index = column_index(lx, y, lz);
+        std::sync::Arc::make_mut(&mut self.chunks[slot].blocks)[index] = block;
+        self.changes.push((slot as u8, index as u32, block));
         let col = (lz * 16 + lx) as usize;
         for map in MAPS {
             let current = self.chunks[slot].heights[map.index()][col];
@@ -473,7 +490,12 @@ impl Region {
     }
 
     pub fn into_blocks(self) -> Vec<Vec<u16>> {
-        self.chunks.into_iter().map(|c| c.blocks).collect()
+        self.chunks.into_iter().map(|c| std::sync::Arc::try_unwrap(c.blocks).unwrap_or_else(|shared| (*shared).clone())).collect()
+    }
+
+    /// Every block the features wrote, in order (a later write wins).
+    pub fn into_changes(self) -> Vec<(u8, u32, u16)> {
+        self.changes
     }
 }
 
