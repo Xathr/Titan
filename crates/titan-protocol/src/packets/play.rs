@@ -892,30 +892,83 @@ impl Encode for BlockChangedAck {
     }
 }
 
-/// What a command takes after its name, for tab completion.
+/// The kinds of word a command argument can be, as the client completes them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum CommandArgs {
-    /// Nothing the client needs to suggest.
-    None,
+pub enum ArgType {
     /// A player's name (the client suggests the names in the player list).
     Player,
-    /// One of these words, each optionally followed by a player's name.
-    Choices(&'static [&'static str]),
+    Integer,
+    Float,
+    /// Three coordinates; `~` works and the client suggests the block you look at.
+    BlockPos,
+    /// Three coordinates that may have decimals.
+    Position,
+    /// A block with optional properties.
+    BlockState,
+    /// One word.
+    Word,
+    /// The rest of the line.
+    Text,
+}
+
+/// One node of a command's tree: a word to type, or an argument.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Spec {
+    pub name: &'static str,
+    /// `None` for a word to type exactly, otherwise the kind of argument.
+    pub arg: Option<ArgType>,
+    /// Whether the command may end here.
+    pub run: bool,
+    pub next: Vec<Spec>,
+}
+
+impl Spec {
+    /// A word to type, after which the command may end.
+    pub fn word(name: &'static str, next: Vec<Spec>) -> Self {
+        Self { name, arg: None, run: true, next }
+    }
+
+    /// A word to type that needs something after it.
+    pub fn word_then(name: &'static str, next: Vec<Spec>) -> Self {
+        Self { name, arg: None, run: false, next }
+    }
+
+    /// An argument after which the command may end.
+    pub fn arg(name: &'static str, kind: ArgType, next: Vec<Spec>) -> Self {
+        Self { name, arg: Some(kind), run: true, next }
+    }
+
+    /// An argument that needs something after it.
+    pub fn arg_then(name: &'static str, kind: ArgType, next: Vec<Spec>) -> Self {
+        Self { name, arg: Some(kind), run: false, next }
+    }
 }
 
 /// Clientbound, Play state, ID 0x10 (Commands): the command tree, which makes
 /// the client complete command names and the words and names after them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Commands {
-    pub commands: Vec<(&'static str, CommandArgs)>,
+    pub commands: Vec<Spec>,
 }
 
 impl Commands {
     const LITERAL: u8 = 0b01;
     const ARGUMENT: u8 = 0b10;
     const EXECUTABLE: u8 = 0b100;
-    /// `minecraft:game_profile` in the game's list of argument types.
-    const GAME_PROFILE: i32 = 7;
+
+    fn write_node(spec: &Spec, nodes: &mut Vec<Node>) -> usize {
+        let mut flags = if spec.arg.is_some() { Self::ARGUMENT } else { Self::LITERAL };
+        if spec.run {
+            flags |= Self::EXECUTABLE;
+        }
+        let index = nodes.len();
+        nodes.push(Node { flags, children: Vec::new(), name: spec.name, arg: spec.arg });
+        for child in &spec.next {
+            let child = Self::write_node(child, nodes);
+            nodes[index].children.push(child);
+        }
+        index
+    }
 }
 
 impl Packet for Commands {
@@ -927,37 +980,16 @@ struct Node {
     flags: u8,
     children: Vec<usize>,
     name: &'static str,
+    arg: Option<ArgType>,
 }
 
 impl Encode for Commands {
     fn encode(&self, out: &mut Vec<u8>) {
         // Node 0 is the root.
-        let mut nodes = vec![Node { flags: 0, children: Vec::new(), name: "" }];
-        let add = |nodes: &mut Vec<Node>, flags: u8, name: &'static str| {
-            nodes.push(Node { flags, children: Vec::new(), name });
-            nodes.len() - 1
-        };
-        for (name, args) in &self.commands {
-            let literal = match args {
-                CommandArgs::None => add(&mut nodes, Self::LITERAL | Self::EXECUTABLE, name),
-                CommandArgs::Player => {
-                    let literal = add(&mut nodes, Self::LITERAL | Self::EXECUTABLE, name);
-                    let player = add(&mut nodes, Self::ARGUMENT | Self::EXECUTABLE, "player");
-                    nodes[literal].children.push(player);
-                    literal
-                }
-                CommandArgs::Choices(words) => {
-                    let literal = add(&mut nodes, Self::LITERAL, name);
-                    for word in *words {
-                        let choice = add(&mut nodes, Self::LITERAL | Self::EXECUTABLE, word);
-                        let player = add(&mut nodes, Self::ARGUMENT | Self::EXECUTABLE, "player");
-                        nodes[choice].children.push(player);
-                        nodes[literal].children.push(choice);
-                    }
-                    literal
-                }
-            };
-            nodes[0].children.push(literal);
+        let mut nodes = vec![Node { flags: 0, children: Vec::new(), name: "", arg: None }];
+        for command in &self.commands {
+            let index = Self::write_node(command, &mut nodes);
+            nodes[0].children.push(index);
         }
         out.write_varint(nodes.len() as i32);
         for node in &nodes {
@@ -969,8 +1001,29 @@ impl Encode for Commands {
             if node.flags & 0b11 != 0 {
                 out.write_string(node.name);
             }
-            if node.flags & Self::ARGUMENT != 0 {
-                out.write_varint(Self::GAME_PROFILE);
+            if let Some(kind) = node.arg {
+                match kind {
+                    ArgType::Word => {
+                        out.write_varint(5);
+                        out.write_varint(0);
+                    }
+                    ArgType::Text => {
+                        out.write_varint(5);
+                        out.write_varint(2);
+                    }
+                    ArgType::Integer => {
+                        out.write_varint(3);
+                        out.write_u8(0);
+                    }
+                    ArgType::Float => {
+                        out.write_varint(1);
+                        out.write_u8(0);
+                    }
+                    ArgType::Player => out.write_varint(7),
+                    ArgType::BlockPos => out.write_varint(8),
+                    ArgType::Position => out.write_varint(10),
+                    ArgType::BlockState => out.write_varint(12),
+                }
             }
         }
         out.write_varint(0); // root index
@@ -1341,8 +1394,8 @@ mod tests {
     #[test]
     fn command_tree_layout() {
         let mut out = Vec::new();
-        Commands { commands: vec![("help", CommandArgs::None), ("gmc", CommandArgs::Player), ("gm", CommandArgs::Choices(&["c"]))] }.encode(&mut out);
-        let mut want: Vec<u8> = vec![7, 0, 3, 1, 2, 4]; // seven nodes; the root has children 1, 2 and 4
+        Commands { commands: vec![Spec::word("help", vec![]), Spec::word("gmc", vec![Spec::arg("player", ArgType::Player, vec![])]), Spec::word_then("time", vec![Spec::arg("ticks", ArgType::Integer, vec![])])] }.encode(&mut out);
+        let mut want: Vec<u8> = vec![6, 0, 3, 1, 2, 4]; // six nodes; the root has children 1, 2 and 4
         want.extend([5, 0, 4]); // 1: literal and executable
         want.extend(b"help");
         want.extend([5, 1, 3, 3]); // 2: literal and executable, child 3
@@ -1350,13 +1403,11 @@ mod tests {
         want.extend([6, 0, 6]); // 3: executable argument
         want.extend(b"player");
         want.push(7); // game profile
-        want.extend([1, 1, 5, 2]); // 4: literal, child 5
-        want.extend(b"gm");
-        want.extend([5, 1, 6, 1]); // 5: literal and executable, child 6
-        want.extend(b"c");
-        want.extend([6, 0, 6]); // 6: executable argument
-        want.extend(b"player");
-        want.push(7);
+        want.extend([1, 1, 5, 4]); // 4: literal, child 5
+        want.extend(b"time");
+        want.extend([6, 0, 5]); // 5: executable argument
+        want.extend(b"ticks");
+        want.extend([3, 0]); // integer without limits
         want.push(0); // the root is node 0
         assert_eq!(out, want);
     }

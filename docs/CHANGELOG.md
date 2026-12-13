@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.41.0
+- Tab completion now uses the game's own argument types: `/time set` suggests day, noon, night and midnight, `/tp` and `/fill` complete coordinates (`~ ~ ~`, and the block you look at), `/setblock` and `/fill` complete block names with their properties, `/speed` completes a number then walk or fly then a player, `/weather`, `/gamemode`, `/help <page>` and `/say` all complete their parts.
+- `/help` has pages (five commands each, `/help 2`), each command with how to type it and, below, what it does.
+
 ## v0.40.0
 - Old growth taigas: giant spruces and pines (a 2 by 2 trunk, tall layered crowns) with the podzol the game spreads round their feet. Checked block for block against the game: 28 whole giant trees in flat test worlds and 666 chunks of real terrain over 3 seeds.
 - Tall plants (large ferns, tall grass, flowers) lose their other half when a tree grows through them, as in the game.

@@ -36,7 +36,12 @@ impl Wg {
     }
 
     fn bits(&mut self, bits: u32) -> i32 {
-        ((self.0.next_long() as u64) >> (64 - bits)) as i32
+        let value = ((self.0.next_long() as u64) >> (64 - bits)) as i32;
+        #[cfg(test)]
+        if std::env::var("DBGDRAWS").is_ok() {
+            eprintln!("DRAW {bits} {value}");
+        }
+        value
     }
 
     fn next_int_bounded(&mut self, bound: i32) -> i32 {
@@ -869,7 +874,7 @@ enum Feature {
     Ore(Ore),
     ScatteredOre(Ore),
     Simple(SimpleBlock),
-    Tree(tree::Tree),
+    Tree(Box<tree::Tree>),
     Mushroom(mushroom::Mushroom),
     Fallen(tree::Fallen),
     /// Tries each entry's chance in turn; otherwise places the default.
@@ -1090,7 +1095,7 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
             };
             Feature::Disk(Disk { rules, fallback, target: Pred::parse(data, &configured["target"])?, radius: IntProvider::parse(&configured["radius"])?, half_height: configured["half_height"].as_i64()? as i32 })
         }
-        "tree" => Feature::Tree(tree::parse_tree(data, configured, palette)?),
+        "tree" => Feature::Tree(Box::new(tree::parse_tree(data, configured, palette)?)),
         "huge_brown_mushroom" | "huge_red_mushroom" => Feature::Mushroom(mushroom::parse(data, configured, palette)?),
         "fallen_tree" => Feature::Fallen(tree::parse_fallen(configured, palette)?),
         "random_selector" => {

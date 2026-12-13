@@ -1,6 +1,7 @@
 //! The few built-in chat commands.
 
 use crate::players::Players;
+use titan_protocol::packets::play::{ArgType, Spec};
 use crate::world::World;
 
 /// One block change: where, and the new state.
@@ -30,21 +31,64 @@ pub struct Context<'a> {
 /// The most blocks one `/fill` may change.
 const FILL_LIMIT: i64 = 32_768;
 
-/// What each command takes, for tab completion.
-pub fn tree() -> Vec<(&'static str, titan_protocol::packets::play::CommandArgs)> {
-    use titan_protocol::packets::play::CommandArgs;
-    const MODES: &[&str] = &["creative", "survival", "spectator", "adventure", "c", "s", "sp", "a"];
+/// What each command takes, for tab completion: the client suggests the words
+/// and the kind of value that comes next.
+pub fn tree() -> Vec<Spec> {
+    let player = || Spec::arg("player", ArgType::Player, vec![]);
+    let modes = || {
+        ["creative", "survival", "spectator", "adventure", "c", "s", "sp", "a"]
+            .into_iter()
+            .map(|m| Spec::word(m, vec![player()]))
+            .collect::<Vec<_>>()
+    };
+    let times = || {
+        let mut words: Vec<Spec> = ["day", "noon", "night", "midnight"].into_iter().map(|w| Spec::word(w, vec![])).collect();
+        words.push(Spec::arg("ticks", ArgType::Integer, vec![]));
+        words
+    };
+    let speed_kinds = |tail: bool| -> Vec<Spec> {
+        let mut next = vec![Spec::word("walk", vec![player()]), Spec::word("fly", vec![player()])];
+        if tail {
+            next.push(player());
+        }
+        next
+    };
+    let position = |name| Spec::arg(name, ArgType::Position, vec![]);
+    let simple = |name| Spec::word(name, vec![]);
     NAMES
         .iter()
-        .map(|&name| {
-            let args = match name {
-                "gamemode" | "gm" => CommandArgs::Choices(MODES),
-                "gmc" | "gms" | "gmsp" | "gma" | "tp" | "teleport" => CommandArgs::Player,
-                "weather" => CommandArgs::Choices(&["clear", "rain", "thunder"]),
-                "time" => CommandArgs::Choices(&["set", "add", "query"]),
-                _ => CommandArgs::None,
-            };
-            (name, args)
+        .map(|&name| match name {
+            "help" => Spec::word(name, vec![Spec::arg("page", ArgType::Integer, vec![])]),
+            "gamemode" | "gm" => Spec::word_then(name, modes()),
+            "gmc" | "gms" | "gmsp" | "gma" => Spec::word(name, vec![player()]),
+            "time" => Spec::word_then(
+                name,
+                vec![
+                    Spec::word_then("set", times()),
+                    Spec::word_then("add", vec![Spec::arg("ticks", ArgType::Integer, vec![])]),
+                    Spec::word_then("query", vec![simple("daytime"), simple("gametime")]),
+                ],
+            ),
+            "weather" => Spec::word_then(name, vec![simple("clear"), simple("rain"), simple("thunder")]),
+            "speed" => Spec::word_then(name, {
+                let mut next = speed_kinds(false);
+                next.push(Spec::arg("speed", ArgType::Float, speed_kinds(true)));
+                next
+            }),
+            "tp" | "teleport" => Spec::word_then(
+                name,
+                vec![
+                    position("x y z"),
+                    Spec::arg("target", ArgType::Player, vec![position("x y z"), Spec::arg("destination", ArgType::Player, vec![])]),
+                ],
+            ),
+            "say" | "me" => Spec::word_then(name, vec![Spec::arg("message", ArgType::Text, vec![])]),
+            "setblock" => Spec::word_then(name, vec![Spec::arg_then("pos", ArgType::BlockPos, vec![Spec::arg("block", ArgType::BlockState, vec![])])]),
+            "fill" => Spec::word_then(
+                name,
+                vec![Spec::arg_then("from", ArgType::BlockPos, vec![Spec::arg_then("to", ArgType::BlockPos, vec![Spec::arg("block", ArgType::BlockState, vec![])])])],
+            ),
+            _ => Spec::word(name, vec![]),
         })
         .collect()
 }
@@ -52,46 +96,53 @@ pub fn tree() -> Vec<(&'static str, titan_protocol::packets::play::CommandArgs)>
 /// The commands announced to clients; keep in sync with [`run`].
 pub const NAMES: [&str; 33] = ["time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
 
-/// What `/help` prints. A leading `# ` marks a heading and `! ` an error;
-/// the chat code colours them.
-const HELP: [&str; 28] = [
-    "# Titan commands",
-    "/help - show this list",
-    "/list - who is online",
-    "/light - the light level where you stand",
-    "/seed - the number this world was generated from",
-    "/tps - ticks per second over the last minute, 5 minutes and 15 minutes",
-    "/mspt - how long server ticks take (a tick must stay under 50 ms)",
-    "/lag - a summary: tick rate, tick time, memory and how long the server has run",
-    "/memory - how much memory the server is using",
-    "/uptime - how long the server has been running",
-    "/ping - your connection delay to the server",
-    "/version - which Titan and which Minecraft version this is",
-    "/gamemode <creative|survival|spectator|adventure> [player] - change a game mode",
-    "/gm <c|s|sp|a> [player] - the same, shorter",
-    "/gmc [player] - creative mode",
-    "/gms [player] - survival mode",
-    "/gmsp [player] - spectator mode",
-    "/gma [player] - adventure mode",
-    "/time <set|add|query> ... - the time of day (set day, noon, night, midnight or ticks)",
-    "/day, /noon, /night, /midnight - set the time of day",
-    "/weather <clear|rain|thunder> - change the weather (/sun, /rain, /thunder work too)",
-    "/speed <0-10> [walk|fly] [player] - how fast a player walks and flies",
-    "/tp (or /teleport) <x> <y> <z> | <player> | <player> <x> <y> <z> | <player> <player> - teleport",
-    "/say <message> - tell everyone something",
-    "/setblock <x> <y> <z> <block> - change one block",
-    "/fill <x1> <y1> <z1> <x2> <y2> <z2> <block> - fill a box (up to 32768 blocks)",
-    "Coordinates can be relative: ~ is here, ~5 is five blocks away.",
-    "Blocks take properties: oak_stairs[facing=east,half=top]",
+/// What `/help` lists, in order: how to type it and what it does.
+const HELP: [(&str, &str); 22] = [
+    ("/help [page]", "this list, a few commands at a time"),
+    ("/list", "who is online"),
+    ("/gamemode <mode> [player]", "change a game mode: creative, survival, spectator or adventure (/gm does the same)"),
+    ("/gmc, /gms, /gmsp, /gma [player]", "shortcuts for creative, survival, spectator and adventure"),
+    ("/tp <x y z | player> | <player> <x y z | player>", "teleport yourself or another player (/teleport works too; ~ means here)"),
+    ("/speed <0-10> [walk|fly] [player]", "how fast a player walks or flies (1 is normal)"),
+    ("/time <set|add|query> ...", "set day, noon, night, midnight or a number of ticks; add ticks; query"),
+    ("/day, /noon, /night, /midnight", "set the time of day"),
+    ("/weather <clear|rain|thunder>", "change the weather (/sun, /rain and /thunder do the same)"),
+    ("/say <message>", "tell everyone something (/me does it as an action)"),
+    ("/setblock <x y z> <block>", "change one block, for example oak_stairs[facing=east]"),
+    ("/fill <x1 y1 z1> <x2 y2 z2> <block>", "fill a box with a block (up to 32768 blocks; ~ means here)"),
+    ("/seed", "the number this world was made from"),
+    ("/light", "the light level where you stand"),
+    ("/tps", "ticks per second over the last 1, 5 and 15 minutes (20 is perfect)"),
+    ("/mspt", "how long server ticks take (they must stay under 50 ms)"),
+    ("/lag", "a summary: tick rate, tick time, memory and uptime"),
+    ("/memory", "how much memory the server is using"),
+    ("/uptime", "how long the server has been running"),
+    ("/ping", "your connection delay to the server"),
+    ("/version", "which Titan and which Minecraft version this is"),
+    ("/me <action>", "say something about yourself"),
 ];
 
-/// Colours a line of `/help`: the command in yellow, what it does in grey.
-fn help_line(line: &str) -> String {
-    match line.split_once(" - ") {
-        Some((command, what)) if command.starts_with('/') => format!("§e{command}§7 - {what}"),
-        _ if line.starts_with("# ") => line.to_owned(),
-        _ => format!("§7{line}"),
+/// How many commands one page of `/help` shows.
+const HELP_PAGE: usize = 5;
+
+/// `/help [page]`: a page of the command list, each command with its use on one
+/// line and what it does on the next.
+fn help(command: &str) -> Vec<String> {
+    let pages = HELP.len().div_ceil(HELP_PAGE);
+    let page = match command.split_whitespace().nth(1) {
+        None => 1,
+        Some(word) => match word.parse::<usize>() {
+            Ok(n) if (1..=pages).contains(&n) => n,
+            _ => return vec![format!("! There are pages 1 to {pages}: /help <page>")],
+        },
+    };
+    let mut lines = vec![format!("# Titan help, page {page} of {pages}")];
+    for (usage, what) in HELP.iter().skip((page - 1) * HELP_PAGE).take(HELP_PAGE) {
+        lines.push(format!("§e{usage}"));
+        lines.push(format!("  §7{what}"));
     }
+    lines.push(if page < pages { format!("§8Type §7/help {}§8 for the next page. <> is needed, [] is optional.", page + 1) } else { "§8That is the last page. <> is needed, [] is optional.".to_owned() });
+    lines
 }
 
 /// `/gamemode <mode> [player]`, `/gm <mode> [player]` and the shortcuts
@@ -128,7 +179,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
     // Commands may be typed in any letter case.
     let name = command.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
     match name.as_str() {
-        "help" | "?" => HELP.iter().map(|l| help_line(l)).collect(),
+        "help" | "?" => help(command),
         "list" => {
             let names = ctx.players.names();
             vec![format!(
@@ -460,12 +511,14 @@ mod tests {
         a.announce();
         b.announce();
         assert_eq!(plain(run("list", &ctx)), ["There are 2 of a max of 8 players online: Amy, Zed"]);
-        assert!(run("help", &ctx)[0].contains("commands") && run("help", &ctx).len() > 4);
+        assert!(run("help", &ctx)[0].contains("help") && run("help", &ctx).len() > 4);
+        assert!(run("help 99", &ctx)[0].starts_with("! There are pages"));
+        assert!(run("help 2", &ctx)[0].contains("page 2"));
         assert!(run("fly now", &ctx)[0].starts_with("! Unknown command: /fly"));
         assert!(run("", &ctx)[0].contains("/help"));
         for name in NAMES {
             assert!(!run(name, &ctx)[0].contains("Unknown command"), "/{name} is announced but unknown");
-            assert!(HELP.iter().any(|l| l.contains(&format!("/{name}"))), "/{name} is missing from /help");
+            assert!(HELP.iter().any(|(u, d)| u.contains(&format!("/{name}")) || d.contains(&format!("/{name}"))), "/{name} is missing from /help");
         }
     }
 
