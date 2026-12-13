@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.45.0
+- Dripstone caves, icicles in the ice caves and sulfur spikes (pointed ones, clusters and the large columns), cave vines. The game's habit of carrying a half-used random number from one feature to the next is now followed, and "solid" uses the game's own list of solid blocks. Checked against the game over the same 4,700 chunks.
+
 ## v0.44.0
 - Amethyst geodes, monster rooms (chests and spawners are placed; their contents are not yet), snow layers, ice crystals, spore blossoms, red shrubs, pale garden and cherry flowers. Each is checked against the game's own code over the same 4,700 chunks.
 

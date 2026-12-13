@@ -42,6 +42,11 @@ impl Data {
         Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider") }
     }
 
+    /// The blocks the game calls solid (`BlockState.isSolid`: a big enough collision box).
+    pub fn solid_blocks(&self) -> std::collections::HashSet<String> {
+        include_str!("../data/solid.txt").lines().map(str::to_owned).collect()
+    }
+
     pub fn settings(&self, name: &str) -> Option<&Value> {
         self.settings.get(name)
     }

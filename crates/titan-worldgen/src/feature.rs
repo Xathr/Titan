@@ -18,6 +18,7 @@ mod geode;
 mod growth;
 mod mushroom;
 mod rooms;
+mod speleothem;
 mod tree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -37,6 +38,12 @@ struct Wg(Random, Option<f64>);
 impl Wg {
     fn seeded(seed: i64) -> Self {
         Self(Random::from_world_seed(seed), None)
+    }
+
+    /// Starts over from a seed, as the game's `setSeed` does: a half-used pair of
+    /// gaussians is kept, as it is there.
+    fn reseed(&mut self, seed: i64) {
+        self.0 = Random::from_world_seed(seed);
     }
 
     fn bits(&mut self, bits: u32) -> i32 {
@@ -180,6 +187,17 @@ impl IntProvider {
             "biased_to_bottom" => Some(Self::BiasedToBottom(min, max)),
             "very_biased_to_bottom" => Some(Self::VeryBiasedToBottom(min, max)),
             _ => None,
+        }
+    }
+
+    /// The range of numbers it gives (a clamped one is cut to its limits).
+    fn range(&self) -> Option<(i32, i32)> {
+        match self {
+            Self::Clamped(source, min, max) => {
+                let (lo, hi) = source.range()?;
+                Some(((*min).max(lo), (*max).min(hi)))
+            }
+            other => other.bounds(),
         }
     }
 
@@ -555,6 +573,10 @@ impl Region {
         if !self.can_write(x, y, z) {
             return false;
         }
+        #[cfg(test)]
+        if std::env::var("DBGWRITES").is_ok() {
+            println!("RS W {x} {y} {z} {block}");
+        }
         let Some(slot) = self.slot(x, z) else { return false };
         let (lx, lz) = (x & 15, z & 15);
         let index = column_index(lx, y, lz);
@@ -710,6 +732,10 @@ fn base_name(name: &str) -> &str {
 
 /// What the features need to know about blocks, by palette entry.
 struct Ctx {
+    /// Per palette entry: whether the game calls the block solid.
+    solid: Vec<bool>,
+    /// The block number of water.
+    water: u16,
     /// The world's seed.
     seed: i64,
     climate: freeze::Climate,
@@ -740,7 +766,7 @@ impl Ctx {
 
     /// The game's `isSolid`: a block with a big collision box.
     fn is_solid(&self, id: u16) -> bool {
-        self.flags[usize::from(id)] & FLAG_GROUND != 0
+        self.solid.get(usize::from(id)).copied().unwrap_or(false)
     }
 
     /// A block with a full collision box (growths cling to it).
@@ -961,7 +987,7 @@ impl Pred {
                 let id = region.get(x + o.0, y + o.1, z + o.2);
                 id == AIR || set.contains(ctx.name(id))
             }
-            Self::Solid(o) => ctx.flags[usize::from(region.get(x + o.0, y + o.1, z + o.2))] & FLAG_GROUND != 0,
+            Self::Solid(o) => ctx.is_solid(region.get(x + o.0, y + o.1, z + o.2)),
             Self::BelowHeightmap(map) => y < region.height(*map, x, z),
             Self::HasSturdyFace(o) => ctx.sturdy(region.get(x + o.0, y + o.1, z + o.2)),
             Self::InsideWorldBounds(o) => (MIN_Y..=MAX_GEN_Y).contains(&(y + o.1)),
@@ -1023,43 +1049,90 @@ struct Disk {
     half_height: i32,
 }
 
-/// A block, or one whose property is rolled each time it is placed.
+/// A block, a weighted choice of blocks, or one whose property is rolled each time it is placed.
 enum StateSource {
     One(u16),
-    /// `randomized_int`: the blocks for the values `first..`, and how to roll.
-    Rolled { first: i32, states: Vec<u16>, values: IntProvider },
+    Weighted(Vec<(u16, u32)>, u32),
+    /// `randomized_int`: for each possible source block (by weight), the blocks for the values `first..`.
+    Rolled { first: i32, entries: Vec<(Vec<u16>, u32)>, total: u32, weighted: bool, values: IntProvider },
 }
 
 impl StateSource {
-    fn parse(v: &Value, palette: &mut Palette) -> Option<Self> {
-        if type_of(v) != "randomized_int" {
-            return Some(Self::One(palette.id(&state_spec(v)?)));
+    fn parse(data: &Data, v: &Value, palette: &mut Palette) -> Option<Self> {
+        if let Some(name) = v.as_str() {
+            if let Some(provider) = data.state_provider(name) {
+                return Self::parse(data, &provider.clone(), palette);
+            }
         }
-        let property = v["property"].as_str()?;
-        let source = &v["source"];
-        let name = block_name(source)?;
-        let values = IntProvider::parse(&v["values"])?;
-        let (first, last) = values.bounds()?;
-        let mut props: BTreeMap<String, String> = source.get("Properties").or_else(|| source.get("properties")).and_then(Value::as_object).map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect()).unwrap_or_default();
-        let mut states = Vec::new();
-        for value in first..=last {
-            props.insert(property.to_owned(), value.to_string());
-            let list: Vec<String> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
-            states.push(palette.id(&format!("{name}[{}]", list.join(","))));
+        match type_of(v) {
+            "randomized_int" => {
+                let property = v["property"].as_str()?;
+                let values = IntProvider::parse(&v["values"])?;
+                let (first, last) = values.bounds()?;
+                let source = &v["source"];
+                let (list, weighted): (Vec<(&Value, u32)>, bool) = if type_of(source) == "weighted" {
+                    (source["entries"].as_array()?.iter().map(|e| Some((&e["data"], e["weight"].as_u64()? as u32))).collect::<Option<Vec<_>>>()?, true)
+                } else {
+                    (vec![(source, 1)], false)
+                };
+                let mut entries = Vec::new();
+                for (entry, weight) in list {
+                    let name = block_name(entry)?;
+                    let mut props: BTreeMap<String, String> = entry.get("Properties").or_else(|| entry.get("properties")).and_then(Value::as_object).map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect()).unwrap_or_default();
+                    let mut states = Vec::new();
+                    for value in first..=last {
+                        props.insert(property.to_owned(), value.to_string());
+                        let list: Vec<String> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                        states.push(palette.id(&format!("{name}[{}]", list.join(","))));
+                    }
+                    entries.push((states, weight));
+                }
+                let total = entries.iter().map(|e| e.1).sum();
+                Some(Self::Rolled { first, entries, total, weighted, values })
+            }
+            "weighted" => {
+                let entries = v["entries"].as_array()?.iter().map(|e| Some((palette.id(&state_spec(&e["data"])?), e["weight"].as_u64()? as u32))).collect::<Option<Vec<_>>>()?;
+                let total = entries.iter().map(|e| e.1).sum();
+                Some(Self::Weighted(entries, total))
+            }
+            _ => Some(Self::One(palette.id(&state_spec(v)?))),
         }
-        Some(Self::Rolled { first, states, values })
     }
 
     fn get(&self, random: &mut Wg) -> u16 {
         match self {
             Self::One(id) => *id,
-            Self::Rolled { first, states, values } => states[(values.sample(random) - first) as usize],
+            Self::Weighted(entries, total) => {
+                let mut pick = random.next_int_bounded(*total as i32);
+                for (id, weight) in entries {
+                    pick -= *weight as i32;
+                    if pick < 0 {
+                        return *id;
+                    }
+                }
+                entries[0].0
+            }
+            Self::Rolled { first, entries, total, weighted, values } => {
+                let mut chosen = &entries[0].0;
+                if *weighted {
+                    let mut pick = random.next_int_bounded(*total as i32);
+                    for (states, weight) in entries {
+                        pick -= *weight as i32;
+                        if pick < 0 {
+                            chosen = states;
+                            break;
+                        }
+                    }
+                }
+                chosen[(values.sample(random) - first) as usize]
+            }
         }
     }
 }
 
 /// The game's `BlockColumnFeature`: a column of blocks growing upwards.
 struct Column {
+    down: bool,
     layers: Vec<(IntProvider, StateSource)>,
     allowed: Pred,
     prioritize_tip: bool,
@@ -1090,6 +1163,9 @@ enum Feature {
     /// Places each feature in turn at the same spot; stops at the first that does not place.
     Sequence(Vec<Placed>),
     Geode(Box<geode::Geode>),
+    Speleothem(speleothem::Single),
+    SpeleothemCluster(Box<speleothem::Cluster>),
+    LargeSpeleothem(Box<speleothem::Large>),
     Room(rooms::MonsterRoom),
     Bamboo(growth::Bamboo),
     Lake(blobs::Lake),
@@ -1219,7 +1295,7 @@ fn parse_simple_block(data: &Data, config: &Value, palette: &mut Palette) -> Opt
             low: parse_list(&provider["low_states"], palette)?,
             high: parse_list(&provider["high_states"], palette)?,
         },
-        "randomized_int" => Source::Rolled(StateSource::parse(provider, palette)?),
+        "randomized_int" => Source::Rolled(StateSource::parse(data, provider, palette)?),
         "noise" => Source::Noise { noise: legacy_noise(provider, "noise", seed), scale: scale()?, states: parse_list(&provider["states"], palette)? },
         "dual_noise" => {
             let range = provider["variety"].as_array()?;
@@ -1309,14 +1385,16 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "simple_block" => Feature::Simple(parse_simple_block(data, configured, palette)?),
         "freeze_top_layer" => Feature::FreezeTop,
         "block_column" => {
-            if configured["direction"] != "up" {
-                return None;
-            }
+            let down = match configured["direction"].as_str()? {
+                "up" => false,
+                "down" => true,
+                _ => return None,
+            };
             let mut layers = Vec::new();
             for layer in configured["layers"].as_array()? {
-                layers.push((IntProvider::parse(&layer["height"])?, StateSource::parse(&layer["provider"], palette)?));
+                layers.push((IntProvider::parse(&layer["height"])?, StateSource::parse(data, &layer["provider"], palette)?));
             }
-            Feature::Column(Column { layers, allowed: Pred::parse(data, &configured["allowed_placement"])?, prioritize_tip: configured["prioritize_tip"].as_bool()? })
+            Feature::Column(Column { down, layers, allowed: Pred::parse(data, &configured["allowed_placement"])?, prioritize_tip: configured["prioritize_tip"].as_bool()? })
         }
         "spring_feature" => {
             let state = &configured["state"];
@@ -1370,6 +1448,9 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "blue_ice" => Feature::BlueIce(blobs::parse_blue_ice(palette)),
         "iceberg" => Feature::Iceberg(blobs::parse_iceberg(configured, palette)?),
         "monster_room" => Feature::Room(rooms::parse_room(data, palette)),
+        "speleothem" => Feature::Speleothem(speleothem::parse_single(data, configured, palette)?),
+        "speleothem_cluster" => Feature::SpeleothemCluster(Box::new(speleothem::parse_cluster(data, configured, palette)?)),
+        "large_speleothem" => Feature::LargeSpeleothem(Box::new(speleothem::parse_large(data, configured, palette)?)),
         "geode" => Feature::Geode(Box::new(geode::parse_geode(data, configured, palette)?)),
         "bamboo" => Feature::Bamboo(growth::parse_bamboo(data, configured, palette)?),
         "vines" => Feature::Vines(growth::parse_vines(palette)),
@@ -1528,7 +1609,11 @@ impl Decorator {
                 tree::register_leaf_info(&mut leaf_info, leaves);
             }
         }
+        let water = palette.id("water");
+        let solid_names = data.solid_blocks();
         let ctx = Ctx {
+            solid: (0..palette.len()).map(|i| solid_names.contains(base_name(palette.name(i as u16)))).collect(),
+            water,
             seed,
             names: (0..palette.len()).map(|i| palette.name(i as u16).to_owned()).collect(),
             flags: std::sync::Arc::new(palette_flags(palette, &tag("blocks_motion_in_heightmap"), &tag("blocks_motion_in_heightmap_no_leaves"))),
@@ -1605,7 +1690,7 @@ impl Decorator {
             for index in indices {
                 let (_, placed) = &self.steps[step][index];
                 let Some(placed) = placed else { continue };
-                random = Wg::seeded(decoration_seed.wrapping_add(index as i64).wrapping_add(10_000 * step as i64));
+                random.reseed(decoration_seed.wrapping_add(index as i64).wrapping_add(10_000 * step as i64));
                 #[cfg(test)]
                 {
                     let ok = self.place(placed, region, &mut random, (origin_x, MIN_Y, origin_z));
@@ -1757,6 +1842,10 @@ impl Decorator {
                 }
             }
             Modifier::EnvScan { dir, target, allowed, steps } => {
+                #[cfg(test)]
+                if std::env::var("DBGSCAN").is_ok() {
+                    println!("RS SCAN {} {} {} dir={} allowed={}", pos.0, pos.1, pos.2, dir, allowed.test(&self.ctx, region, pos.0, pos.1, pos.2));
+                }
                 let mut at = pos;
                 if allowed.test(&self.ctx, region, at.0, at.1, at.2) {
                     let mut found = None;
@@ -1840,6 +1929,9 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::BlueIce(b) => blobs::place_blue_ice(b, region, random, origin, ctx),
         Feature::Iceberg(b) => blobs::place_iceberg(b, region, random, origin, ctx),
         Feature::Room(m) => rooms::place_room(m, region, random, origin, ctx),
+        Feature::Speleothem(sp) => speleothem::place_single(sp, region, random, origin, ctx),
+        Feature::SpeleothemCluster(cl) => speleothem::place_cluster(cl, region, random, origin, ctx),
+        Feature::LargeSpeleothem(l) => speleothem::place_large(l, region, random, origin, ctx),
         Feature::Geode(g) => geode::place_geode(g, region, random, origin, ctx),
         Feature::Bamboo(b) => growth::place_bamboo(b, region, random, origin, ctx),
         Feature::Vines(v) => growth::place_vines(v, region, origin, ctx),
@@ -1853,13 +1945,14 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
 }
 
 fn place_column(column: &Column, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {
+    let step = if column.down { -1 } else { 1 };
     let mut heights: Vec<i32> = column.layers.iter().map(|(h, _)| h.sample(random)).collect();
     let total: i32 = heights.iter().sum();
     if total == 0 {
         return false;
     }
     for y in 0..total {
-        if !column.allowed.test(ctx, region, origin.0, origin.1 + 1 + y, origin.2) {
+        if !column.allowed.test(ctx, region, origin.0, origin.1 + step * (1 + y), origin.2) {
             // Cut the column short, from the top (or from the tip first).
             let mut remove = total - y;
             let order: Vec<usize> = if column.prioritize_tip { (0..heights.len()).collect() } else { (0..heights.len()).rev().collect() };
@@ -1878,7 +1971,7 @@ fn place_column(column: &Column, region: &mut Region, random: &mut Wg, origin: (
     for (i, &count) in heights.iter().enumerate() {
         for _ in 0..count {
             region.set(origin.0, at, origin.2, column.layers[i].1.get(random));
-            at += 1;
+            at += step;
         }
     }
     true

@@ -130,6 +130,7 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     std::fs::write(output.join("worldgen.json"), text).map_err(|e| e.to_string())?;
     std::fs::copy(input.join("biome_params.txt"), output.join("biome_params.txt"))
         .map_err(|e| format!("biome_params.txt is missing from the generator output: {e}"))?;
+    std::fs::copy(input.join("solid.txt"), output.join("solid.txt")).map_err(|e| format!("solid.txt is missing from the generator output: {e}"))?;
     Ok(())
 }
 
@@ -281,7 +282,7 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
 const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall", "age", "distance", "snowy"];
 
 /// Blocks world generation sets properties on that no other rule lists.
-const EXTRA_BLOCKS: &[&str] = &["vine", "ice_crystal", "icicle", "snow", "glow_lichen", "sculk_vein", "bamboo", "kelp", "tall_seagrass", "sea_pickle", "pointed_dripstone", "bamboo_sapling", "cave_vines", "cave_vines_plant", "big_dripleaf", "small_dripleaf", "spore_blossom", "moss_carpet", "pale_moss_carpet", "hanging_roots", "azalea", "cherry_leaves", "mangrove_roots", "mangrove_propagule", "pink_petals", "sculk_catalyst", "sculk_shrieker", "sculk_sensor", "amethyst_cluster", "small_amethyst_bud", "medium_amethyst_bud", "large_amethyst_bud", "budding_amethyst", "chest", "spawner", "water", "lava", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem"];
+const EXTRA_BLOCKS: &[&str] = &["vine", "sulfur_spike", "ice_crystal", "icicle", "snow", "glow_lichen", "sculk_vein", "bamboo", "kelp", "tall_seagrass", "sea_pickle", "pointed_dripstone", "bamboo_sapling", "cave_vines", "cave_vines_plant", "big_dripleaf", "small_dripleaf", "spore_blossom", "moss_carpet", "pale_moss_carpet", "hanging_roots", "azalea", "cherry_leaves", "mangrove_roots", "mangrove_propagule", "pink_petals", "sculk_catalyst", "sculk_shrieker", "sculk_sensor", "amethyst_cluster", "small_amethyst_bud", "medium_amethyst_bud", "large_amethyst_bud", "budding_amethyst", "chest", "spawner", "water", "lava", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem"];
 
 /// One `block` line for each block whose placed state depends on how it is
 /// placed: its name, its first and default state IDs, and its properties with

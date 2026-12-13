@@ -634,6 +634,7 @@ block sulfur_brick_slab 29713 29716 type=top,bottom,double waterlogged=true,fals
 block sulfur_brick_stairs 29719 29730 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block sulfur_brick_wall 29799 29802 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
 block sulfur_slab 28891 28894 type=top,bottom,double waterlogged=true,false
+block sulfur_spike 35703 35708 thickness=tip_merge,tip,frustum,middle,base vertical_direction=up,down waterlogged=true,false
 block sulfur_stairs 28897 28908 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block sulfur_wall 28977 28980 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
 block sunflower 15587 15588 half=upper,lower
