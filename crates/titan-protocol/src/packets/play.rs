@@ -125,6 +125,8 @@ pub struct GameEvent {
 impl GameEvent {
     /// Tells the client to show the loading screen until chunks arrive.
     pub const LEVEL_CHUNKS_LOAD_START: u8 = 13;
+    /// Changes the player's game mode (the value is 0 survival, 1 creative, 2 adventure, 3 spectator).
+    pub const CHANGE_GAME_MODE: u8 = 3;
 }
 
 impl Packet for GameEvent {
@@ -250,6 +252,20 @@ pub struct PlayerAbilities {
     pub instant_build: bool,
     pub flying_speed: f32,
     pub walking_speed: f32,
+}
+
+impl PlayerAbilities {
+    /// What a game mode lets the player do.
+    pub fn for_game_mode(mode: i32) -> Self {
+        Self {
+            invulnerable: mode == 1 || mode == 3,
+            flying: mode == 3,
+            may_fly: mode == 1 || mode == 3,
+            instant_build: mode == 1,
+            flying_speed: 0.05,
+            walking_speed: 0.1,
+        }
+    }
 }
 
 impl Packet for PlayerAbilities {
@@ -1071,6 +1087,7 @@ pub mod entity_data {
 
     pub const SNEAKING: u8 = 1 << 1;
     pub const SPRINTING: u8 = 1 << 3;
+    pub const INVISIBLE: u8 = 1 << 5;
 
     pub const POSE_STANDING: i32 = 0;
     pub const POSE_CROUCHING: i32 = 5;

@@ -82,8 +82,21 @@ fn acknowledge(shared: &Shared, slot: &PlayerSlot<'_>, sequence: i32) {
 
 /// Handles the digging packet.
 pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerAction) {
+    // Adventure and spectator players cannot break blocks; survival players
+    // break them when their own digging finishes, creative players at once.
+    let mode = slot.game_mode();
+    let breaks_now = match action.action {
+        BlockAction::StartDestroy => mode == 1,
+        BlockAction::StopDestroy => mode == 0,
+        _ => false,
+    };
+    if matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) && !breaks_now {
+        resync(shared, slot, action.pos);
+        acknowledge(shared, slot, action.sequence);
+        return;
+    }
     match action.action {
-        BlockAction::StartDestroy => {
+        BlockAction::StartDestroy | BlockAction::StopDestroy => {
             let pos = action.pos;
             let allowed = World::in_bounds(pos.0, pos.1, pos.2)
                 && within_reach(slot.position(), pos)
@@ -99,7 +112,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 settle(shared, pos);
             }
         }
-        BlockAction::AbortDestroy | BlockAction::StopDestroy => resync(shared, slot, action.pos),
+        BlockAction::AbortDestroy => resync(shared, slot, action.pos),
         // Direction changes and item drops carry no sequence to acknowledge.
         BlockAction::ChangeDestroyDirection | BlockAction::Other(_) => return,
     }
@@ -149,6 +162,12 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, 
 
 /// Handles right-clicking a block: place the block in hand next to it.
 pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &UseItemOn) {
+    // Adventure and spectator players neither build nor use blocks.
+    if slot.game_mode() >= 2 {
+        resync(shared, slot, click.pos);
+        acknowledge(shared, slot, click.sequence);
+        return;
+    }
     let used = !click.off_hand && !slot.is_sneaking() && interact(shared, slot, click);
     let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, hotbar, click)).flatten();
     if used {

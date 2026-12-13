@@ -12,6 +12,8 @@ pub type Editor<'a> = dyn Fn(&[Edit]) -> usize + 'a;
 /// What a command may look at.
 pub struct Context<'a> {
     pub players: &'a Players,
+    /// Who ran the command.
+    pub name: &'a str,
     pub world: &'a World,
     /// Where the player who ran the command is standing.
     pub position: (f64, f64, f64),
@@ -27,11 +29,11 @@ pub struct Context<'a> {
 const FILL_LIMIT: i64 = 32_768;
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 13] = ["help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "setblock", "fill"];
+pub const NAMES: [&str; 14] = ["help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "setblock", "fill"];
 
 /// What `/help` prints. A leading `# ` marks a heading and `! ` an error;
 /// the chat code colours them.
-const HELP: [&str; 16] = [
+const HELP: [&str; 17] = [
     "# Titan commands",
     "/help - show this list",
     "/list - who is online",
@@ -44,6 +46,7 @@ const HELP: [&str; 16] = [
     "/uptime - how long the server has been running",
     "/ping - your connection delay to the server",
     "/version - which Titan and which Minecraft version this is",
+    "/gamemode <survival|creative|adventure|spectator> [player] - change a game mode (/gm works too)",
     "/setblock <x> <y> <z> <block> - change one block",
     "/fill <x1> <y1> <z1> <x2> <y2> <z2> <block> - fill a box (up to 32768 blocks)",
     "Coordinates can be relative: ~ is here, ~5 is five blocks away.",
@@ -56,6 +59,26 @@ fn help_line(line: &str) -> String {
         Some((command, what)) if command.starts_with('/') => format!("§e{command}§7 - {what}"),
         _ if line.starts_with("# ") => line.to_owned(),
         _ => format!("§7{line}"),
+    }
+}
+
+/// `/gamemode <mode> [player]`.
+fn gamemode(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let mut words = command.split_whitespace().skip(1);
+    let Some(wanted) = words.next() else {
+        return vec!["! Usage: /gamemode <survival|creative|adventure|spectator> [player]".to_owned()];
+    };
+    let (mode, label) = match wanted.to_ascii_lowercase().as_str() {
+        "survival" | "s" | "0" => (0, "Survival"),
+        "creative" | "c" | "1" => (1, "Creative"),
+        "adventure" | "a" | "2" => (2, "Adventure"),
+        "spectator" | "sp" | "3" => (3, "Spectator"),
+        other => return vec![format!("! Unknown game mode: {other}")],
+    };
+    let target = words.next().unwrap_or(ctx.name);
+    match ctx.players.set_game_mode(target, mode) {
+        Some(name) => vec![format!("Set §f{name}§r's game mode to §a{label}§r")],
+        None => vec![format!("! No player called {target} is online")],
     }
 }
 
@@ -97,6 +120,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             None => vec!["Your ping has not been measured yet; try again in a few seconds.".to_owned()],
         },
         "version" | "about" | "ver" => vec![format!("§6Titan §f{}§r for Minecraft §f{}", env!("CARGO_PKG_VERSION"), titan_protocol::GAME_VERSION)],
+        "gamemode" | "gm" => gamemode(command, ctx),
         "seed" => vec![format!("Seed: §a{}§r (§7{} world§r)", ctx.world.seed() as i64, ctx.world.kind().name())],
         "setblock" | "fill" => build(command, ctx),
         "" => vec!["Type /help for a list of commands.".to_owned()],
@@ -244,7 +268,7 @@ mod tests {
     fn list_and_help_and_unknown() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let ctx = Context { players: &players, world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None };
         let a = players.reserve(Uuid::from_u128(1), "Zed", 1).unwrap();
         let b = players.reserve(Uuid::from_u128(2), "Amy", 2).unwrap();
         let _rx = players.subscribe();
@@ -264,7 +288,7 @@ mod tests {
     fn light_reports_the_light_at_the_players_feet() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let at = |position| Context { players: &players, world: &world, position, edit: None, stats: None, latency: None };
+        let at = |position| Context { players: &players, name: "Tester", world: &world, position, edit: None, stats: None, latency: None };
         let outside = run("light", &at((0.5, -60.0, 0.5)));
         assert!(plain(outside.clone())[0].contains("-60") && plain(outside.clone())[0].contains("sky 15, block 0"), "{outside:?}");
         let buried = run("light", &at((0.5, -62.5, 0.5)));
@@ -281,7 +305,7 @@ mod tests {
             log.borrow_mut().extend_from_slice(cells);
             cells.len()
         };
-        let ctx = Context { players: &players, world: &world, position: (10.5, -60.0, 20.5), edit: Some(&edit), stats: None, latency: None };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (10.5, -60.0, 20.5), edit: Some(&edit), stats: None, latency: None };
         assert_eq!(plain(run("setblock ~ ~1 ~-2 stone", &ctx)), ["Changed 1 blocks."]);
         assert_eq!(log.borrow().as_slice(), [((10, -59, 18), 1)]);
         log.borrow_mut().clear();
@@ -297,5 +321,15 @@ mod tests {
         assert_eq!(b.def_of(state).unwrap().get(state, "facing"), Some("east"));
         assert!(run("setblock 0 0 0 oak_stairs[facing=up]", &ctx)[0].contains("can be"));
         assert!(run("setblock 0 0 0 stone[a=b]", &ctx)[0].contains("no properties"));
+    }
+
+    #[test]
+    fn gamemode_checks_its_words() {
+        let players = Players::new(2);
+        let world = World::new(0, WorldBlocks::load());
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None };
+        assert!(run("gamemode", &ctx)[0].starts_with("! Usage"));
+        assert!(run("gm banana", &ctx)[0].starts_with("! Unknown game mode: banana"));
+        assert!(run("gamemode creative", &ctx)[0].contains("No player called Tester"), "the runner must be online");
     }
 }
