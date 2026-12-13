@@ -119,6 +119,7 @@ impl Motion {
                 z: now[2],
                 yaw,
                 pitch,
+                head_yaw: yaw,
                 on_ground,
             }));
         } else {

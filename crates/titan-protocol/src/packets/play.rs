@@ -76,7 +76,6 @@ pub struct LoginPlay {
     /// Index of the dimension type in the `minecraft:dimension_type` registry.
     pub dimension_type: i32,
     pub dimension: String,
-    pub hashed_seed: i64,
     pub game_mode: i32,
     pub is_flat: bool,
     pub sea_level: i32,
@@ -103,10 +102,8 @@ impl Encode for LoginPlay {
         // Common player spawn info.
         out.write_varint(self.dimension_type);
         out.write_string(&self.dimension);
-        out.write_i64(self.hashed_seed);
         out.write_varint(self.game_mode);
         out.write_varint(0); // previous game mode: none
-        out.write_bool(false); // is debug world
         out.write_bool(self.is_flat);
         out.write_bool(false); // no last death location
         out.write_varint(0); // portal cooldown
@@ -629,6 +626,8 @@ pub struct EntityPositionSync {
     pub z: f64,
     pub yaw: f32,
     pub pitch: f32,
+    /// Where the head points (new in 26.4).
+    pub head_yaw: f32,
     pub on_ground: bool,
 }
 
@@ -645,6 +644,7 @@ impl Encode for EntityPositionSync {
         out.write_f64(self.z);
         out.write_f32(self.yaw);
         out.write_f32(self.pitch);
+        out.write_f32(self.head_yaw);
         out.write_bool(self.on_ground);
     }
 }
@@ -1003,26 +1003,22 @@ impl Encode for Commands {
             }
             if let Some(kind) = node.arg {
                 match kind {
-                    ArgType::Word => {
-                        out.write_varint(5);
-                        out.write_varint(0);
-                    }
-                    ArgType::Text => {
-                        out.write_varint(5);
-                        out.write_varint(2);
-                    }
+                    // The ids are positions in the game's argument type registry
+                    // (26.4 sorts it by name); words and text carry nothing more.
+                    ArgType::Word => out.write_varint(62),
+                    ArgType::Text => out.write_varint(20),
                     ArgType::Integer => {
-                        out.write_varint(3);
+                        out.write_varint(24);
                         out.write_u8(0);
                     }
                     ArgType::Float => {
-                        out.write_varint(1);
+                        out.write_varint(15);
                         out.write_u8(0);
                     }
-                    ArgType::Player => out.write_varint(7),
-                    ArgType::BlockPos => out.write_varint(8),
-                    ArgType::Position => out.write_varint(10),
-                    ArgType::BlockState => out.write_varint(12),
+                    ArgType::Player => out.write_varint(18),
+                    ArgType::BlockPos => out.write_varint(1),
+                    ArgType::Position => out.write_varint(61),
+                    ArgType::BlockState => out.write_varint(3),
                 }
             }
         }
@@ -1402,12 +1398,12 @@ mod tests {
         want.extend(b"gmc");
         want.extend([6, 0, 6]); // 3: executable argument
         want.extend(b"player");
-        want.push(7); // game profile
+        want.push(18); // game profile (26.4 numbering)
         want.extend([1, 1, 5, 4]); // 4: literal, child 5
         want.extend(b"time");
         want.extend([6, 0, 5]); // 5: executable argument
         want.extend(b"ticks");
-        want.extend([3, 0]); // integer without limits
+        want.extend([24, 0]); // integer without limits
         want.push(0); // the root is node 0
         assert_eq!(out, want);
     }

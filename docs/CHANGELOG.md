@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.46.2
+- Fix: joining crashed the 26.4 client ("Login packet was larger than expected, 9 bytes extra"). 26.4 dropped the world seed and the debug-world flag from the spawn info; Titan no longer sends them.
+- The command list now uses 26.4's argument type numbers (they were renumbered), and other players' position updates carry the new head direction.
+
 ## v0.46.1
 - Fix: the 26.4 client crashed while joining ("Missing element dispense_behavior / default"). The server now sends the two registries 26.4 added to the join (block sound sets and dispense behaviours).
 

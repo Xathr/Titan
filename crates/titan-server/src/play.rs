@@ -202,7 +202,6 @@ where
             limited_crafting: false,
             dimension_type: shared.overworld_type,
             dimension: "minecraft:overworld".to_owned(),
-            hashed_seed: 0,
             game_mode: 1, // creative
             is_flat: shared.world.kind() == crate::terrain::Kind::Flat,
             sea_level: 63,
