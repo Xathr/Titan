@@ -133,6 +133,11 @@ where
         return finish(r, w).await;
     }
 
+    if let Some(reason) = crate::access::refusal(&start.name) {
+        write_typed(w, &LoginDisconnect::plain(&reason)).await?;
+        return finish(r, w).await;
+    }
+
     // Online mode proves the account with Mojang. Offline mode trusts the
     // claimed name and derives the UUID from it.
     #[cfg(feature = "online")]

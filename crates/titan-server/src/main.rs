@@ -1,3 +1,4 @@
+mod access;
 mod blockdef;
 mod blockentity;
 mod building;
@@ -57,6 +58,11 @@ fn main() -> ExitCode {
     };
 
     if let Err(err) = lang::load_or_create(&PathBuf::from("lang.toml")) {
+        error!("{err}");
+        return ExitCode::FAILURE;
+    }
+
+    if let Err(err) = access::load(config.whitelist) {
         error!("{err}");
         return ExitCode::FAILURE;
     }

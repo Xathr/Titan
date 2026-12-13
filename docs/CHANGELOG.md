@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.51.0
+- Access files: `whitelist.txt` (used when `whitelist = true` in `titan.toml`) and `banned.txt`, one player name per line, written on first start. Refusal messages are in `lang.toml`.
+
 ## v0.50.0
 - Language file: `lang.toml` is written next to `titan.toml` on first start. Join and leave messages, the server-full and already-online messages, kick reasons, the chat slow-down notice and the common command errors can be translated or reworded there. Missing lines fall back to English, so old files keep working.
 

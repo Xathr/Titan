@@ -56,6 +56,8 @@ pub struct Config {
     /// Check every player's account with Mojang and encrypt connections.
     /// Included in a normal build.
     pub online_mode: bool,
+    /// Only players listed in `whitelist.txt` may join.
+    pub whitelist: bool,
     /// The session server used to check accounts in online mode.
     pub session_server: String,
 }
@@ -76,6 +78,7 @@ impl Default for Config {
             seed: 0,
             compression_threshold: -1,
             online_mode: false,
+            whitelist: false,
             session_server: "https://sessionserver.mojang.com".to_owned(),
         }
     }
@@ -149,6 +152,10 @@ compression_threshold = {compression}
 #         encrypted. A normal build includes this.
 online_mode = {online}
 
+# true = only names listed in whitelist.txt may join (one per line).
+# Names in banned.txt can never join. Restart after editing either file.
+whitelist = {whitelist}
+
 # Where accounts are checked in online mode. Leave this alone unless you
 # know why you are changing it.
 session_server = {session}
@@ -189,6 +196,7 @@ seed = {seed}
             worker_threads = self.worker_threads,
             compression = self.compression_threshold,
             online = self.online_mode,
+            whitelist = self.whitelist,
             session = toml::Value::String(self.session_server.clone()),
             world = world,
             autosave = self.autosave_seconds,
