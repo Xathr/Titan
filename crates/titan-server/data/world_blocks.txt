@@ -359,6 +359,7 @@ block mud_brick_stairs 10572 10583 facing=north,south,west,east half=top,bottom 
 block mud_brick_wall 21795 21798 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
 block muddy_mangrove_roots 171 172 axis=x,y,z
 block mushroom_stem 9628 9628 down=true,false east=true,false north=true,false south=true,false up=true,false west=true,false
+block mycelium 10652 10653 snowy=true,false
 block nether_brick_fence 11069 11100 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block nether_brick_slab 15297 15300 type=top,bottom,double waterlogged=true,false
 block nether_brick_stairs 11101 11112 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
@@ -434,6 +435,7 @@ block piston_head 2385 2387 facing=north,east,south,west,up,down short=true,fals
 block pitcher_crop 16780 16781 age=0,1,2,3,4 half=upper,lower
 block pitcher_plant 16790 16791 half=upper,lower
 block player_wall_head 12834 12835 facing=north,south,west,east powered=true,false
+block podzol 12 13 snowy=true,false
 block polished_andesite_slab 19839 19842 type=top,bottom,double waterlogged=true,false
 block polished_andesite_stairs 19613 19624 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block polished_basalt 8673 8674 axis=x,y,z

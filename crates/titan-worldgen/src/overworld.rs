@@ -600,7 +600,7 @@ mod tests {
     fn find_chunks_in_biomes() {
         let data = Data::load();
         let world = Overworld::with_table(&data, std::env::var("SEED").unwrap().parse().unwrap(), std::sync::Arc::new(BiomeTable::load()));
-        let wanted = ["plains", "sunflower_plains", "flower_forest", "meadow", "forest", "birch_forest", "desert", "badlands", "savanna", "taiga", "jungle", "swamp", "dark_forest", "old_growth_birch_forest", "cherry_grove", "snowy_plains", "windswept_hills"];
+        let wanted = ["plains", "sunflower_plains", "flower_forest", "meadow", "forest", "birch_forest", "desert", "badlands", "savanna", "taiga", "jungle", "swamp", "dark_forest", "old_growth_birch_forest", "cherry_grove", "snowy_plains", "windswept_hills", "snowy_taiga", "frozen_ocean", "ice_spikes", "grove", "snowy_slopes", "frozen_river", "old_growth_pine_taiga", "frozen_peaks", "snowy_beach"];
         let mut found = std::collections::BTreeMap::new();
         let mut rng = 12345u64;
         for _ in 0..6000 {

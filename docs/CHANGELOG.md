@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.37.0
+- Snow and ice: cold biomes now get their top layer, as the game makes it: ice on still water, snow on the ground and on leaves, and snowy grass, podzol and mycelium under it. How cold a place is follows the biome, the height above the snow line and (for frozen seas) the game's own patchy ice noise. Checked block for block against the game on 504 chunks of real terrain over 3 seeds, including snowy plains, taigas, groves, slopes, peaks, ice spikes and frozen seas and rivers.
+- Still to come: badlands, old growth taiga, swamp, cherry grove and mangrove trees, lilies, melons, sugar cane, small mushrooms, lakes and springs.
+
 ## v0.36.0
 - Shores: the sand, clay and gravel patches the game lays where land meets water (beaches, rivers, lakes), and the grass patches on mud. Checked block for block against the game on 24 areas of real terrain across 3 seeds.
 - Still to come: badlands, old growth taiga, swamp, cherry grove and mangrove trees, lilies, melons, sugar cane, small mushrooms, lakes, springs, snow and ice.

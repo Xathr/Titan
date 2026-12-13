@@ -1246,7 +1246,7 @@ fn place_on_ground(p: &mut Placement<'_>, random: &mut Wg, tries: i32, radius: i
 
 /// Whether a block is a full, opaque cube (the game's `isSolidRender`), near enough
 /// for what grows on the ground.
-fn solid_render(ctx: &Ctx, id: u16) -> bool {
+pub(super) fn solid_render(ctx: &Ctx, id: u16) -> bool {
     let name = base_name(ctx.name(id));
     !(id == AIR
         || matches!(name, "water" | "lava" | "vine" | "snow" | "leaf_litter" | "cocoa" | "bamboo" | "red_mushroom" | "brown_mushroom")

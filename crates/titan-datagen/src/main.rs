@@ -278,7 +278,7 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
 
 /// Properties that decide how a block is oriented when placed, plus `age`, which
 /// world generation sets on plants.
-const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall", "age", "distance"];
+const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall", "age", "distance", "snowy"];
 
 /// Blocks world generation sets properties on that no other rule lists.
 const EXTRA_BLOCKS: &[&str] = &["vine", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem"];

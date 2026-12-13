@@ -12,6 +12,7 @@
 
 #![allow(clippy::needless_range_loop, clippy::int_plus_one, clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
 
+mod freeze;
 mod mushroom;
 mod tree;
 
@@ -615,6 +616,8 @@ fn base_name(name: &str) -> &str {
 
 /// What the features need to know about blocks, by palette entry.
 struct Ctx {
+    climate: freeze::Climate,
+    freeze_blocks: freeze::Blocks,
     /// The full name of each palette entry, with properties.
     names: Vec<String>,
     flags: std::sync::Arc<Vec<u8>>,
@@ -793,6 +796,7 @@ struct Disk {
 }
 
 enum Feature {
+    FreezeTop,
     Disk(Disk),
     Ore(Ore),
     ScatteredOre(Ore),
@@ -972,6 +976,7 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "ore" => Feature::Ore(parse_ore(data, configured, palette)?),
         "scattered_ore" => Feature::ScatteredOre(parse_ore(data, configured, palette)?),
         "simple_block" => Feature::Simple(parse_simple_block(data, configured, palette)?),
+        "freeze_top_layer" => Feature::FreezeTop,
         "disk" => {
             let provider = &configured["state_provider"];
             let (rules, fallback) = if type_of(provider) == "rule_based" {
@@ -1101,6 +1106,20 @@ impl Decorator {
             tag_members(data, name, &mut set);
             set
         };
+        let freeze_blocks = {
+            let ice = palette.id("ice");
+            let snow = palette.id("snow[layers=1]");
+            let mut snowy = HashMap::new();
+            for base in ["grass_block", "podzol", "mycelium"] {
+                let twin = palette.id(&format!("{base}[snowy=true]"));
+                for i in 0..palette.len() {
+                    if base_name(palette.name(i as u16)) == base && i as u16 != twin {
+                        snowy.insert(i as u16, twin);
+                    }
+                }
+            }
+            freeze::Blocks { ice, snow, snowy }
+        };
         let mut leaf_info = tree::LeafInfo::new();
         let leaf_bases: BTreeSet<String> = (0..palette.len()).filter_map(|i| palette.name(i as u16).split_once("[distance=").map(|(base, _)| base.to_owned())).collect();
         for base in leaf_bases {
@@ -1121,6 +1140,8 @@ impl Decorator {
             replaceable_by_mushrooms: tag("replaceable_by_mushrooms"),
             cannot_replace_below: tag("cannot_replace_below_tree_trunk"),
             leaf_info,
+            climate: freeze::Climate { temps: biomes.iter().map(|b| data.biome_temperature(b).unwrap_or((0.8, false))).collect(), noise: crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(1234)), frozen: crate::legacy_noise::FrozenTemperature::new() },
+            freeze_blocks,
         };
         let info_noise = crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(2345));
         Self { seed, steps, biome_steps, biome_features, zoom_seed, ctx, info_noise, #[cfg(test)] extra }
@@ -1273,6 +1294,7 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Tree(t) => tree::place_tree(t, region, random, origin, ctx),
         Feature::Fallen(t) => tree::place_fallen(t, region, random, origin, ctx),
         Feature::Mushroom(m) => mushroom::place(m, region, random, origin, ctx),
+        Feature::FreezeTop => freeze::place(region, origin, ctx),
         Feature::Disk(d) => place_disk(d, region, random, origin, ctx),
         Feature::Selector { .. } => unreachable!("selectors are placed by the decorator"),
         Feature::Ore(ore) => place_ore(ore, region, random, origin, ctx),
