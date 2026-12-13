@@ -578,6 +578,89 @@ mod tests {
         }
     }
 
+    /// Prints where the logs of birch and spruce trees are in a decorated chunk (for finding differences).
+    #[test]
+    #[ignore = "debugging aid"]
+    fn dump_log_positions() {
+        let data = Data::load();
+        let world = Overworld::with_table(&data, std::env::var("SEED").unwrap().parse().unwrap(), std::sync::Arc::new(BiomeTable::load()));
+        let (cx, cz): (i32, i32) = (std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
+        let mut region = world.region_around(cx, cz);
+        world.decorate(&mut region);
+        let blocks = region.into_blocks();
+        let volume = Volume::new([16, HEIGHT, 16], [0, MIN_Y, 0], [1, 1, 1]);
+        let palette = world.palette();
+        for z in 0..16 {
+            for x in 0..16 {
+                for y in 0..HEIGHT {
+                    let name = palette.name(blocks[4][volume.index(x, y, z)]);
+                    if name.starts_with("birch_leaves") {
+                        let d = name.split("distance=").nth(1).and_then(|r| r.split(',').next()).unwrap_or("?");
+                        println!("LEAF {} {} {} d{d}", cx * 16 + x, MIN_Y + y, cz * 16 + z);
+                    }
+                    if name.starts_with("birch_log") || name.starts_with("spruce_log") {
+                        println!("LOG {} {} {}", cx * 16 + x, MIN_Y + y, cz * 16 + z);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Places a feature in a flat grass world (for checking against the game's own code).
+    #[test]
+    #[ignore = "debugging aid"]
+    fn flat_feature() {
+        let data = Data::load();
+        let world = Overworld::with_table(&data, 1, std::sync::Arc::new(BiomeTable::load()));
+        let palette = world.palette();
+        let id = |name: &str| (0..palette.len()).find(|&i| palette.name(i as u16) == name).unwrap() as u16;
+        let (stone, grass) = (id("stone"), id("grass_block"));
+        let wanted = std::env::var("BIOME").unwrap_or_else(|_| "birch_forest".to_owned());
+        let birch = (0..world.biome_count()).find(|&i| world.biome_name(i as u16) == wanted).unwrap() as u16;
+        let flags = world.decorator().flags();
+        let mut chunks = Vec::new();
+        for _ in 0..9 {
+            let mut blocks = vec![0u16; (16 * 16 * HEIGHT) as usize];
+            let volume = Volume::new([16, HEIGHT, 16], [0, MIN_Y, 0], [1, 1, 1]);
+            for z in 0..16 {
+                for x in 0..16 {
+                    for y in MIN_Y..64 {
+                        blocks[volume.index(x, y - MIN_Y, z)] = if y == 63 { grass } else { stone };
+                    }
+                }
+            }
+            let heights = crate::feature::Region::heights_of(&blocks, &flags);
+            chunks.push(crate::feature::ChunkInput { blocks: Arc::new(blocks), biomes: Arc::new(vec![[birch; 64]; 24]), heights });
+        }
+        let mut region = crate::feature::Region::new((0, 0), chunks, 0, flags);
+        let name = std::env::var("FEATURE").unwrap();
+        let seed: i64 = std::env::var("SEED").unwrap().parse().unwrap();
+        assert!(world.decorator().place_named(&name, &mut region, seed, (0, MIN_Y, 0)) || true);
+        let blocks = region.into_blocks();
+        let volume = Volume::new([16, HEIGHT, 16], [0, MIN_Y, 0], [1, 1, 1]);
+        let mut out = Vec::new();
+        for z in -16..32i32 {
+            for x in -16..32i32 {
+                for y in 64..100 {
+                    let slot = ((z.div_euclid(16) + 1) * 3 + x.div_euclid(16) + 1) as usize;
+                    if !(0..9).contains(&slot) || !(-16..32).contains(&x) {
+                        continue;
+                    }
+                    let full = palette.name(blocks[slot][volume.index(x.rem_euclid(16), y - MIN_Y, z.rem_euclid(16))]);
+                    if full == "air" {
+                        continue;
+                    }
+                    let base = full.split('[').next().unwrap_or(full);
+                    let extra = if base.ends_with("leaves") { format!(" d{}", full.split("distance=").nth(1).and_then(|r| r.split(',').next()).unwrap_or("?")) } else { String::new() };
+                    out.push(format!("B {x} {y} {z} {base}{extra}"));
+                }
+            }
+        }
+        for line in out {
+            println!("{line}");
+        }
+    }
+
     #[test]
     fn ore_features_match_the_game() {
         let data = Data::load();
@@ -627,7 +710,7 @@ mod tests {
             checked += 1;
         }
         assert!(wrong.is_empty(), "{} of {checked} chunks differ:\n{}", wrong.len(), wrong.join("\n"));
-        assert_eq!(checked, 297);
+        assert_eq!(checked, include_str!("../tests/feature_fixtures.txt").lines().filter(|l| l.starts_with('D')).count());
     }
 }
 

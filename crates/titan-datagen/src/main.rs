@@ -278,7 +278,10 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
 
 /// Properties that decide how a block is oriented when placed, plus `age`, which
 /// world generation sets on plants.
-const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall", "age"];
+const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall", "age", "distance"];
+
+/// Blocks world generation sets properties on that no other rule lists.
+const EXTRA_BLOCKS: &[&str] = &["vine"];
 
 /// One `block` line for each block whose placed state depends on how it is
 /// placed: its name, its first and default state IDs, and its properties with
@@ -301,7 +304,7 @@ fn block_definitions(blocks: &serde_json::Map<String, Value>) -> Result<String> 
         let torch = name.ends_with("torch");
         // Fences, panes, bars and walls join their neighbours.
         let joining = name == "minecraft:grass_block" || name == "minecraft:snow" || name.ends_with("_leaves") || name.ends_with("stairs") || name.ends_with("_button") || ["fence", "_pane", "bars", "_wall"].iter().any(|e| name.ends_with(e)) || name.contains("glass");
-        if !torch && !joining && !properties.keys().any(|k| PLACEMENT_PROPERTIES.contains(&k.as_str())) {
+        if !torch && !joining && !EXTRA_BLOCKS.iter().any(|e| name == &format!("minecraft:{e}")) && !properties.keys().any(|k| PLACEMENT_PROPERTIES.contains(&k.as_str())) {
             continue;
         }
         let states = block["states"].as_array().ok_or("block without states")?;
