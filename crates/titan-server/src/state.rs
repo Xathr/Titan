@@ -42,13 +42,17 @@ type Due = (i64, (i32, i32, i32));
 /// Blocks waiting to be looked at, each at most once.
 #[derive(Default)]
 struct Schedule {
-    queue: Vec<Due>,
+    /// Earliest first.
+    queue: std::collections::BinaryHeap<std::cmp::Reverse<Due>>,
     pending: std::collections::HashSet<(i32, i32, i32)>,
 }
 
 /// The most fluid and button updates run in one tick, so a huge flood spreads
 /// over several ticks instead of stalling the server.
 const UPDATES_PER_TICK: usize = 1500;
+
+/// The longest one tick spends on those updates.
+const UPDATE_BUDGET: std::time::Duration = std::time::Duration::from_millis(12);
 
 /// A seed for a new world: not secret, just different each time.
 fn random_seed() -> u64 {
@@ -166,33 +170,34 @@ impl Shared {
         let due = self.world_ticks() + delay;
         let mut schedule = self.scheduled.lock().unwrap_or_else(|e| e.into_inner());
         if schedule.pending.insert(pos) {
-            schedule.queue.push((due, pos));
+            schedule.queue.push(std::cmp::Reverse((due, pos)));
         }
     }
 
     /// Runs everything that has come due: buttons pop back out and fluids flow.
     pub fn run_scheduled(&self, now: i64) {
-        let due: Vec<_> = {
-            let mut schedule = self.scheduled.lock().unwrap_or_else(|e| e.into_inner());
-            if schedule.queue.iter().all(|(t, _)| *t > now) {
-                return;
-            }
-            let mut due = Vec::new();
-            let mut later = Vec::with_capacity(schedule.queue.len());
-            for entry in std::mem::take(&mut schedule.queue) {
-                if entry.0 <= now && due.len() < UPDATES_PER_TICK {
-                    schedule.pending.remove(&entry.1);
-                    due.push(entry.1);
-                } else {
-                    later.push(entry);
-                }
-            }
-            schedule.queue = later;
-            due
-        };
         let blocks = self.world.blocks();
         let mut changed = Vec::new();
-        for pos in due {
+        // Work through what is due for a few milliseconds at most, so a flood
+        // spreads over several ticks instead of stalling the server.
+        let started = std::time::Instant::now();
+        for _ in 0..UPDATES_PER_TICK {
+            if started.elapsed() > UPDATE_BUDGET {
+                break;
+            }
+            let pos = {
+                let mut schedule = self.scheduled.lock().unwrap_or_else(|e| e.into_inner());
+                if !schedule.queue.peek().is_some_and(|e| e.0.0 <= now) {
+                    break;
+                }
+                let Some(std::cmp::Reverse((_, pos))) = schedule.queue.pop() else { break };
+                schedule.pending.remove(&pos);
+                pos
+            };
+            // Chunks already let go of are left alone: reading them would mean making them again.
+            if !self.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
+                continue;
+            }
             let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) else { continue };
             if let Some(def) = blocks.def_of(state)
                 && def.name.ends_with("_button")

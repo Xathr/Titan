@@ -63,9 +63,12 @@ pub fn touch(shared: &Shared, pos: Pos) {
 pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
     let world = &shared.world;
     let blocks = world.blocks();
-    let fluid_at = |p: Pos| world.block_at(p.0, p.1, p.2).and_then(|s| blocks.fluid_of(s));
+    // Only chunks in memory are looked at or changed: reading others would mean
+    // making them again in the middle of a tick.
+    let block_at = |x: i32, y: i32, z: i32| if world.is_resident(x >> 4, z >> 4) { world.block_at(x, y, z) } else { None };
+    let fluid_at = |p: Pos| block_at(p.0, p.1, p.2).and_then(|s| blocks.fluid_of(s));
     let mut set = |p: Pos, state: u16| {
-        if matches!(world.set_block(p, state, |_| {}), Ok(true)) {
+        if world.is_resident(p.0 >> 4, p.2 >> 4) && matches!(world.set_block(p, state, |_| {}), Ok(true)) {
             changed.push((p, state));
         }
     };
@@ -95,7 +98,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
                 }
             }
         }
-        let below = world.block_at(pos.0, pos.1 - 1, pos.2).unwrap_or(0);
+        let below = block_at(pos.0, pos.1 - 1, pos.2).unwrap_or(0);
         let rests_on_something = matches!(fluid_at(add(pos, (0, -1, 0))), Some((_, 0))) || (!blocks.is_air(below) && blocks.fluid_of(below).is_none());
         let wanted = if fed_from_above {
             Some(8)
@@ -131,7 +134,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
 
     // Push: down if there is room, otherwise sideways.
     let down = add(pos, (0, -1, 0));
-    let below = world.block_at(down.0, down.1, down.2);
+    let below = block_at(down.0, down.1, down.2);
     let falling = blocks.fluid_state(kind, 8);
     match below {
         Some(state) if blocks.is_air(state) => {
@@ -163,7 +166,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
     let flowing = blocks.fluid_state(kind, (8 - reach) as u8);
     for (dx, dz) in SIDES {
         let side = add(pos, (dx, 0, dz));
-        let Some(state) = world.block_at(side.0, side.1, side.2) else { continue };
+        let Some(state) = block_at(side.0, side.1, side.2) else { continue };
         if blocks.is_air(state) {
             set(side, flowing);
             wake(side, kind);

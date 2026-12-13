@@ -32,8 +32,24 @@ pub async fn run(shared: Arc<Shared>) {
 
         let started = Instant::now();
         let ticks = shared.advance_world();
-        for pos in shared.world.take_pending_fluids() {
-            crate::fluid::touch(&shared, pos);
+        // Fluids of chunks made just now settle. Only those with air beside or
+        // under them can move, and chunks already let go of are skipped, as reading
+        // them would mean making them again in the middle of a tick.
+        let pending = shared.world.take_pending_fluids();
+        if !pending.is_empty() {
+            let blocks = shared.world.blocks();
+            for pos in pending {
+                if !shared.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
+                    continue;
+                }
+                let open = [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)].iter().any(|d| {
+                    let (x, y, z) = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
+                    shared.world.is_resident(x >> 4, z >> 4) && shared.world.block_at(x, y, z).is_some_and(|s| blocks.is_air(s))
+                });
+                if open {
+                    crate::fluid::touch(&shared, pos);
+                }
+            }
         }
         shared.run_scheduled(ticks);
         shared.players.sync_entities();

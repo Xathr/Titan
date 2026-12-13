@@ -291,7 +291,7 @@ struct GenCache {
 
 /// How many encoded chunks and block lists are kept.
 const BODY_CACHE: usize = 384;
-const SECTION_CACHE: usize = 24;
+const SECTION_CACHE: usize = 96;
 
 fn evict<V>(map: &mut Recent<V>, limit: usize) {
     while map.len() > limit {
@@ -473,6 +473,13 @@ impl World {
         made
     }
 
+    /// Whether a chunk's blocks are in memory (edited, or recently made), so
+    /// looking at them costs nothing.
+    pub fn is_resident(&self, cx: i32, cz: i32) -> bool {
+        // Only the game's own generator is slow enough for this to matter.
+        self.generator.kind() != Kind::Vanilla || self.read().contains_key(&(cx, cz)) || self.cache.lock().unwrap_or_else(|e| e.into_inner()).section((cx, cz)).is_some()
+    }
+
     /// Fluid blocks of newly generated chunks that should be ticked.
     pub fn take_pending_fluids(&self) -> Vec<(i32, i32, i32)> {
         self.generator.take_pending_fluids()
@@ -525,13 +532,16 @@ impl World {
         let (mut stats, mut first_error) = (SaveStats::default(), None);
         for region in regions {
             // Serialise while holding the lock (CPU only), write after letting go of it.
+            // Make the unedited versions first, without the lock: that can take a while.
+            let keys: Vec<(i32, i32)> = self.read().keys().filter(|key| region_of(key.0, key.1) == region).copied().collect();
+            let grounds: HashMap<(i32, i32), Arc<Vec<Section>>> = keys.iter().map(|&key| (key, self.generated(key))).collect();
             let (bytes, count) = {
                 let chunks = self.read();
                 let mut selected: Vec<(i32, i32, &[Section])> = chunks
                     .iter()
                     .filter(|(key, _)| region_of(key.0, key.1) == region)
                     // A chunk that was edited back to how it started needs no space.
-                    .filter(|(key, chunk)| !chunk.matches(&self.generated(**key)))
+                    .filter(|(key, chunk)| grounds.get(*key).is_none_or(|ground| !chunk.matches(ground)))
                     .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice()))
                     .collect();
                 selected.sort_unstable_by_key(|(x, z, _)| (*x, *z));
@@ -575,8 +585,10 @@ impl World {
         if !Self::in_bounds(x, y, z) {
             return None;
         }
-        Some(match self.read().get(&(x >> 4, z >> 4)) {
-            Some(chunk) => chunk.sections[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)),
+        // Look at the edited chunks only briefly: making a chunk must not happen under the lock.
+        let edited = self.read().get(&(x >> 4, z >> 4)).map(|chunk| chunk.sections[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)));
+        Some(match edited {
+            Some(state) => state,
             None => self.generated((x >> 4, z >> 4))[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)),
         })
     }
@@ -647,14 +659,16 @@ impl World {
         if !Self::in_bounds(x, y, z) {
             return None;
         }
-        let chunks = self.read();
         let key = (x >> 4, z >> 4);
-        let generated;
+        // Making a chunk must not happen under the lock.
+        let made = if self.read().contains_key(&key) { None } else { Some(self.generated(key)) };
+        let chunks = self.read();
+        let late;
         let sections = match chunks.get(&key) {
             Some(chunk) => &chunk.sections,
             None => {
-                generated = self.generated(key);
-                &generated[..]
+                late = made.unwrap_or_else(|| self.generated(key));
+                &late[..]
             }
         };
         let (dampening, emission) = light_inputs(sections, &self.blocks);
@@ -684,19 +698,35 @@ impl World {
     /// header and coordinates. Shared, not copied: all unedited chunks are the
     /// same bytes, and an edited chunk's encoding is kept until its next edit.
     pub fn chunk_body(&self, x: i32, z: i32) -> Arc<[u8]> {
-        let chunks = self.read();
-        match chunks.get(&(x, z)) {
-            None => self.generated_body(&chunks, x, z),
-            Some(chunk) => {
+        // The lock on the edited chunks is only held for quick looks: making a
+        // chunk takes long enough that holding it would stall every edit.
+        {
+            let chunks = self.read();
+            if let Some(chunk) = chunks.get(&(x, z)) {
                 let mut cache = chunk.encoded.lock().unwrap_or_else(|e| e.into_inner());
-                cache
+                return cache
                     .get_or_insert_with(|| {
                         let edges = self.edges(&chunks, x, z);
                         encode_body(&chunk.sections, &self.generator.biomes(x, z), &self.blocks, &edges).into()
                     })
-                    .clone()
+                    .clone();
             }
         }
+        if let Some(flat) = &self.flat_body {
+            return flat.clone();
+        }
+        if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).body((x, z)) {
+            return found;
+        }
+        let edges = self.edges(&self.read(), x, z);
+        let sections = self.generated((x, z));
+        let body: Arc<[u8]> = encode_body(&sections, &self.generator.biomes(x, z), &self.blocks, &edges).into();
+        // If the chunk was edited while it was being made, this is out of date.
+        if self.read().contains_key(&(x, z)) {
+            return self.chunk_body(x, z);
+        }
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_body((x, z), body.clone());
+        body
     }
 
     /// Makes ready the chunks in `keys` that would otherwise have to be
@@ -725,19 +755,6 @@ impl World {
                 });
             }
         });
-    }
-
-    fn generated_body(&self, chunks: &HashMap<(i32, i32), Chunk>, x: i32, z: i32) -> Arc<[u8]> {
-        if let Some(flat) = &self.flat_body {
-            return flat.clone();
-        }
-        if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).body((x, z)) {
-            return found;
-        }
-        let sections = self.generated((x, z));
-        let body: Arc<[u8]> = encode_body(&sections, &self.generator.biomes(x, z), &self.blocks, &self.edges(chunks, x, z)).into();
-        self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_body((x, z), body.clone());
-        body
     }
 
     /// Appends a complete Chunk Data and Update Light frame for `(x, z)`.

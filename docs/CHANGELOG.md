@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.32.1
+- Fixes the long pauses (ticks of a second or more, 5 ticks per second) after joining a vanilla world. Causes: (1) making a chunk happened while a lock on the world was held, so any block change had to wait for it; making chunks, saving and light look-ups no longer hold it. (2) Fluid updates could make chunks again in the middle of a tick; they now only look at chunks already in memory, only the generator's fluid blocks that have air beside or under them are ticked, the queue of due updates is a heap instead of a list scanned every tick, and a tick spends at most 12 ms on them. The chunk memory of 96 recent chunks (was 24) keeps more of the view at hand.
+
 ## v0.32.0
 - Big oaks and the trees of plains and forests: the big oak (with its branches and clumps of leaves), mixed with ordinary oaks, now grows in plains, flower forests, meadows, windswept hills and the other biomes whose trees use them, with the game's heights, shapes, bee nests and fallen logs. Checked against the game's own tree code: 164 whole forests in a flat test world (plains, flower forest, meadow, windswept hills, birch) and 41 areas (nine chunks each) of real terrain matched block for block.
 - Still to come: acacia, dark oak, jungle and mega trees (jungle, savanna, dark forest, badlands, old growth taiga, swamp, cherry grove), mushrooms, lilies, melons, lakes, springs, snow and ice.
