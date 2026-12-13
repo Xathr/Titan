@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.32.0
+- Big oaks and the trees of plains and forests: the big oak (with its branches and clumps of leaves), mixed with ordinary oaks, now grows in plains, flower forests, meadows, windswept hills and the other biomes whose trees use them, with the game's heights, shapes, bee nests and fallen logs. Checked against the game's own tree code: 164 whole forests in a flat test world (plains, flower forest, meadow, windswept hills, birch) and 41 areas (nine chunks each) of real terrain matched block for block.
+- Still to come: acacia, dark oak, jungle and mega trees (jungle, savanna, dark forest, badlands, old growth taiga, swamp, cherry grove), mushrooms, lilies, melons, lakes, springs, snow and ice.
+
 ## v0.31.1
 - Water and lava made by the world generator now flow where the game lets them. The game marks the fluid blocks where two underground water or lava pockets meet, and ticks them once the chunk exists so they settle (water spills down a bank, lava runs into a cave). Titan marks the same blocks (worked out with the game's own rules) and ticks them as chunks are made.
 - Chunk generation is faster again: about 31 ms of one core for a chunk with its caves (from about 460 ms in v0.28). The biome of each cell is looked up once and shared, the ore vein noise is only worked out for the layers veins exist in, and a block's biome is no longer copied for every rule test.
