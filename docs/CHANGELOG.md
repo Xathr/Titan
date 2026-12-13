@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.34.0
+- Jungle trees: jungles and sparse jungles now grow their trees: the jungle tree with cocoa pods, trunk vines and vines hanging from the leaves, the big mega jungle tree (a 2 by 2 trunk with branches), the jungle bush, big oaks and fallen jungle logs. Vines that have nothing to hang on are removed afterwards, as the game does. Checked against the game's own tree code: 42 whole jungles in a flat test world matched block for block except one leaf's distance number in one of them (a rare ordering detail), and 43 areas (nine chunks each) of real terrain matched exactly.
+- Still to come: dark oak (and so dark forests, which also need huge mushrooms), badlands, old growth taiga, swamp, cherry grove and mangrove trees, mushrooms, lilies, melons, lakes, springs, snow and ice.
+
 ## v0.33.0
 - Acacia trees: savannas and windswept savannas now grow acacias (leaning trunks, a second branch, flat crowns) among their oaks, as the game does. Checked against the game's own tree code: 34 whole savannas in a flat test world and 42 areas (nine chunks each) of real terrain matched block for block.
 - Still to come: dark oak, jungle and mega trees (jungle, dark forest, badlands, old growth taiga, swamp, cherry grove, mangrove), mushrooms, lilies, melons, lakes, springs, snow and ice.

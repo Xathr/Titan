@@ -28,7 +28,7 @@ pub(crate) fn sin(x: f64) -> f32 {
     SIN[(((x * 10430.378350470453) as i64) & 0xFFFF) as usize]
 }
 
-fn cos(x: f64) -> f32 {
+pub(crate) fn cos(x: f64) -> f32 {
     SIN[(((x * 10430.378350470453 + 16384.0) as i64) & 0xFFFF) as usize]
 }
 
