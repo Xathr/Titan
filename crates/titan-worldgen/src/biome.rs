@@ -220,9 +220,17 @@ pub struct BiomeTable {
     names: Vec<String>,
     entries: Vec<Entry>,
     tree: RTree,
-    /// The entry the last search found: the game starts the next one there.
-    last: std::sync::atomic::AtomicUsize,
+    /// Tells this table's memory apart from other tables' in the thread's list.
+    id: usize,
 }
+
+thread_local! {
+    /// Per table, the entry the thread's last search found: the game starts the
+    /// next one there (it keeps this per thread).
+    static LAST_FOUND: std::cell::RefCell<Vec<(usize, usize)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+static NEXT_TABLE_ID: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 impl BiomeTable {
     pub fn load() -> Self {
@@ -246,7 +254,7 @@ impl BiomeTable {
         }
         let entries: Vec<Entry> = entries.into_iter().map(|(_, e)| e).collect();
         let tree = RTree::new(&entries);
-        Self { names, entries, tree, last: std::sync::atomic::AtomicUsize::new(NONE) }
+        Self { names, entries, tree, id: NEXT_TABLE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
 
     /// The biome whose climate is nearest to `target`. Where several are
@@ -264,15 +272,18 @@ impl BiomeTable {
     /// The table entry nearest to `target`.
     pub fn find_entry(&self, target: &Target) -> usize {
         let full = [target[0], target[1], target[2], target[3], target[4], target[5], 0];
-        let last = self.last.load(std::sync::atomic::Ordering::Relaxed);
-        let found = self.tree.search(&full, (last != NONE).then_some(last), &self.entries);
-        self.last.store(found, std::sync::atomic::Ordering::Relaxed);
+        let last = LAST_FOUND.with_borrow(|list| list.iter().find(|(id, _)| *id == self.id).map(|(_, last)| *last));
+        let found = self.tree.search(&full, last.filter(|&l| l != NONE), &self.entries);
+        LAST_FOUND.with_borrow_mut(|list| match list.iter_mut().find(|(id, _)| *id == self.id) {
+            Some(entry) => entry.1 = found,
+            None => list.push((self.id, found)),
+        });
         found
     }
 
     /// Forgets the previous search, as a new thread would have.
     pub fn reset(&self) {
-        self.last.store(NONE, std::sync::atomic::Ordering::Relaxed);
+        LAST_FOUND.with_borrow_mut(|list| list.retain(|(id, _)| *id != self.id));
     }
 
     pub fn name(&self, index: usize) -> &str {

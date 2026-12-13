@@ -21,6 +21,7 @@ block andesite_wall 23272 23275 east=none,low,tall north=none,low,tall south=non
 block anvil 13375 13375 facing=north,south,west,east
 block attached_melon_stem 10485 10485 facing=north,south,west,east
 block attached_pumpkin_stem 10481 10481 facing=north,south,west,east
+block azalea 35778 35778
 block azalea_leaves 603 630 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block bamboo 19465 19465 age=0,1 leaves=none,small,large stage=0,1
 block bamboo_block 174 175 axis=x,y,z
@@ -30,6 +31,7 @@ block bamboo_fence 16764 16795 east=true,false north=true,false south=true,false
 block bamboo_fence_gate 16444 16451 facing=north,south,west,east in_wall=true,false open=true,false powered=true,false
 block bamboo_mosaic_slab 16068 16071 type=top,bottom,double waterlogged=true,false
 block bamboo_mosaic_stairs 14712 14723 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
+block bamboo_sapling 19464 19464
 block bamboo_shelf 4156 4165 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
 block bamboo_slab 16062 16065 type=top,bottom,double waterlogged=true,false
 block bamboo_stairs 14632 14643 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
@@ -99,6 +101,7 @@ block brown_wall_banner 15903 15903 facing=north,south,west,east
 block brown_wool_slab 3777 3780 type=top,bottom,double waterlogged=true,false
 block brown_wool_stairs 3385 3396 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block bubble_coral_wall_fan 19429 19429 facing=north,south,west,east waterlogged=true,false
+block budding_amethyst 27601 27601
 block cactus 9010 9010 age=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
 block calcite_pillar 31359 31360 axis=x,y,z
 block calcite_slab 31362 31365 type=top,bottom,double waterlogged=true,false
@@ -109,6 +112,7 @@ block campfire 25063 25066 facing=north,south,west,east lit=true,false signal_fi
 block carrots 12815 12815 age=0,1,2,3,4,5,6,7
 block carved_pumpkin 9102 9102 facing=north,south,west,east
 block cave_vines 35723 35724 age=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25 berries=true,false
+block cave_vines_plant 35775 35776 berries=true,false
 block chain_command_block 17635 17641 conditional=true,false facing=north,east,south,west,up,down
 block cherry_button 12951 12960 face=floor,wall,ceiling facing=north,south,west,east powered=true,false
 block cherry_door 17052 17063 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
@@ -238,6 +242,7 @@ block frosted_ice 17647 17647 age=0,1,2,3
 block furnace 6883 6884 facing=north,south,west,east lit=true,false
 block glass 661 661
 block glass_pane 10447 10478 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
+block glow_lichen 10537 10664 down=true,false east=true,false north=true,false south=true,false up=true,false waterlogged=true,false west=true,false
 block granite_slab 20650 20653 type=top,bottom,double waterlogged=true,false
 block granite_stairs 20202 20213 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block granite_wall 21976 21979 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
@@ -263,6 +268,7 @@ block green_wall_banner 15907 15907 facing=north,south,west,east
 block green_wool_slab 3783 3786 type=top,bottom,double waterlogged=true,false
 block green_wool_stairs 3465 3476 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block grindstone 24958 24962 face=floor,wall,ceiling facing=north,south,west,east
+block hanging_roots 35886 35887 waterlogged=true,false
 block hay_block 15153 15154 axis=x,y,z
 block hopper 13493 13493 enabled=true,false facing=down,north,south,west,east
 block horn_coral_wall_fan 19445 19445 facing=north,south,west,east waterlogged=true,false
@@ -345,6 +351,7 @@ block mangrove_fence_gate 16380 16387 facing=north,south,west,east in_wall=true,
 block mangrove_leaves 491 518 distance=1,2,3,4,5,6,7 persistent=true,false waterlogged=true,false
 block mangrove_log 163 164 axis=x,y,z
 block mangrove_propagule 46 51 age=0,1,2,3,4 hanging=true,false stage=0,1 waterlogged=true,false
+block mangrove_roots 169 170 waterlogged=true,false
 block mangrove_shelf 4540 4549 facing=north,south,west,east powered=true,false side_chain=unconnected,right,center,left waterlogged=true,false
 block mangrove_slab 16050 16053 type=top,bottom,double waterlogged=true,false
 block mangrove_stairs 14472 14483 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
@@ -354,6 +361,7 @@ block mangrove_wall_sign 7479 7480 facing=north,south,west,east waterlogged=true
 block mangrove_wood 231 232 axis=x,y,z
 block medium_amethyst_bud 27626 27635 facing=north,east,south,west,up,down waterlogged=true,false
 block melon_stem 10497 10497 age=0,1,2,3,4,5,6,7
+block moss_carpet 35780 35780
 block mossy_cobblestone_slab 20626 20629 type=top,bottom,double waterlogged=true,false
 block mossy_cobblestone_stairs 19802 19813 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block mossy_cobblestone_wall 12460 12463 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
@@ -412,6 +420,7 @@ block oxidized_lightning_rod 35522 35541 facing=north,east,south,west,up,down po
 block packed_ice_brick_slab 15176 15179 type=top,bottom,double waterlogged=true,false
 block packed_ice_brick_stairs 15182 15193 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block packed_ice_brick_wall 15262 15265 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
+block pale_moss_carpet 37671 37671 bottom=true,false east=none,low,tall north=none,low,tall south=none,low,tall west=none,low,tall
 block pale_oak_button 12999 13008 face=floor,wall,ceiling facing=north,south,west,east powered=true,false
 block pale_oak_door 17180 17191 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block pale_oak_fence 16668 16699 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
@@ -446,6 +455,7 @@ block pitcher_crop 17605 17606 age=0,1,2,3,4 half=upper,lower
 block pitcher_plant 17615 17616 half=upper,lower
 block player_wall_head 13247 13248 facing=north,south,west,east powered=true,false
 block podzol 12 13 snowy=true,false
+block pointed_dripstone 35683 35688 thickness=tip_merge,tip,frustum,middle,base vertical_direction=up,down waterlogged=true,false
 block polished_andesite_slab 20668 20671 type=top,bottom,double waterlogged=true,false
 block polished_andesite_stairs 20442 20453 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block polished_basalt 9086 9087 axis=x,y,z
@@ -543,6 +553,11 @@ block sandstone_slab 16080 16083 type=top,bottom,double waterlogged=true,false
 block sandstone_stairs 11648 11659 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block sandstone_wall 23920 23923 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
 block scaffolding 24892 24923 bottom=true,false distance=0,1,2,3,4,5,6,7 waterlogged=true,false
+block sculk_catalyst 33205 33206 bloom=true,false
+block sculk_sensor 32596 32597 power=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15 sculk_sensor_phase=inactive,active,cooldown waterlogged=true,false
+block sculk_shrieker 33207 33214 can_summon=true,false shrieking=true,false waterlogged=true,false
+block sculk_vein 33077 33204 down=true,false east=true,false north=true,false south=true,false up=true,false waterlogged=true,false west=true,false
+block sea_pickle 19453 19453 pickles=1,2,3,4 waterlogged=true,false
 block shelf_mushroom 11640 11640 age=0,1 facing=north,south,west,east
 block shulker_box 17674 17678 facing=north,east,south,west,up,down
 block skeleton_wall_skull 13127 13128 facing=north,south,west,east powered=true,false
@@ -564,6 +579,8 @@ block soul_campfire 25095 25098 facing=north,south,west,east lit=true,false sign
 block soul_lantern 25027 25030 hanging=true,false waterlogged=true,false
 block soul_torch 9089 9089
 block soul_wall_torch 9090 9090 facing=north,south,west,east
+block spawner 5444 5444
+block spore_blossom 35777 35777
 block spruce_button 12855 12864 face=floor,wall,ceiling facing=north,south,west,east powered=true,false
 block spruce_door 16796 16807 facing=north,south,west,east half=upper,lower hinge=left,right open=true,false powered=true,false
 block spruce_fence 16476 16507 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false

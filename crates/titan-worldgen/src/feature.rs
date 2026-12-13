@@ -12,7 +12,9 @@
 
 #![allow(clippy::needless_range_loop, clippy::int_plus_one, clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
 
+mod blobs;
 mod freeze;
+mod growth;
 mod mushroom;
 mod tree;
 
@@ -28,11 +30,11 @@ use crate::random::{LegacyRandom, Random};
 /// The game's `WorldgenRandom` over a Xoroshiro generator: it builds the
 /// older generator's numbers (`nextInt`, `nextFloat` and so on) from the top
 /// bits of each Xoroshiro number.
-struct Wg(Random);
+struct Wg(Random, Option<f64>);
 
 impl Wg {
     fn seeded(seed: i64) -> Self {
-        Self(Random::from_world_seed(seed))
+        Self(Random::from_world_seed(seed), None)
     }
 
     fn bits(&mut self, bits: u32) -> i32 {
@@ -70,6 +72,24 @@ impl Wg {
         let high = i64::from(self.bits(26));
         let low = i64::from(self.bits(27));
         ((high << 27) + low) as f64 * 1.110_223_024_625_156_5e-16
+    }
+
+    /// A normally distributed number (the polar method; the second number of each
+    /// pair is kept for the next call).
+    fn next_gaussian(&mut self) -> f64 {
+        if let Some(next) = self.1.take() {
+            return next;
+        }
+        loop {
+            let v1 = 2.0 * self.next_double() - 1.0;
+            let v2 = 2.0 * self.next_double() - 1.0;
+            let s = v1 * v1 + v2 * v2;
+            if s < 1.0 && s != 0.0 {
+                let multiplier = (-2.0 * s.ln() / s).sqrt();
+                self.1 = Some(v2 * multiplier);
+                return v1 * multiplier;
+            }
+        }
     }
 
     fn next_long(&mut self) -> i64 {
@@ -124,6 +144,9 @@ enum IntProvider {
     Uniform(i32, i32),
     BiasedToBottom(i32, i32),
     Trapezoid(i32, i32, i32),
+    VeryBiasedToBottom(i32, i32),
+    Clamped(Box<IntProvider>, i32, i32),
+    ClampedNormal(f32, f32, f32, f32),
     /// Picks one of the providers by weight, then samples it.
     Weighted(Vec<(IntProvider, u32)>, u32),
 }
@@ -144,6 +167,8 @@ impl IntProvider {
                 let total = list.iter().map(|e| e.1).sum();
                 return (total > 0).then_some(Self::Weighted(list, total));
             }
+            "clamped" => return Some(Self::Clamped(Box::new(IntProvider::parse(&v["source"])?), v["min_inclusive"].as_i64()? as i32, v["max_inclusive"].as_i64()? as i32)),
+            "clamped_normal" => return Some(Self::ClampedNormal(v["mean"].as_f64()? as f32, v["deviation"].as_f64()? as f32, v["min_inclusive"].as_f64()? as f32, v["max_inclusive"].as_f64()? as f32)),
             "trapezoid" => return Some(Self::Trapezoid(v["min"].as_i64()? as i32, v["max"].as_i64()? as i32, v.get("plateau").and_then(Value::as_i64).unwrap_or(0) as i32)),
             _ => {}
         }
@@ -151,6 +176,16 @@ impl IntProvider {
         match type_of(v) {
             "uniform" => Some(Self::Uniform(min, max)),
             "biased_to_bottom" => Some(Self::BiasedToBottom(min, max)),
+            "very_biased_to_bottom" => Some(Self::VeryBiasedToBottom(min, max)),
+            _ => None,
+        }
+    }
+
+    /// The smallest and largest number it can give, for the simple kinds.
+    fn bounds(&self) -> Option<(i32, i32)> {
+        match self {
+            Self::Constant(n) => Some((*n, *n)),
+            Self::Uniform(a, b) | Self::BiasedToBottom(a, b) | Self::VeryBiasedToBottom(a, b) => Some((*a, *b)),
             _ => None,
         }
     }
@@ -166,8 +201,22 @@ impl IntProvider {
             }
             return list[0].0.sample(random);
         }
+        match self {
+            Self::Clamped(source, min, max) => return i64::from(source.sample(random)).clamp(i64::from(*min), i64::from(*max)) as i32,
+            Self::ClampedNormal(mean, deviation, min, max) => {
+                let value = mean + random.next_gaussian() as f32 * deviation;
+                return value.clamp(*min, *max) as i32;
+            }
+            _ => {}
+        }
         match *self {
             Self::Constant(n) => n,
+            Self::Clamped(..) | Self::ClampedNormal(..) => unreachable!("handled above"),
+            Self::VeryBiasedToBottom(min, max) => {
+                let a = random.next_int_bounded(max - min + 1) + 1;
+                let b = random.next_int_bounded(a) + 1;
+                min + random.next_int_bounded(b)
+            }
             Self::Uniform(min, max) => random.next_int_bounded(max - min + 1) + min,
             Self::BiasedToBottom(min, max) => {
                 let inner = random.next_int_bounded(max - min + 1) + 1;
@@ -488,6 +537,10 @@ impl Region {
     /// Writes a block without touching the height maps (what the game does
     /// when a feature writes straight into a chunk section).
     pub fn set_in_section(&mut self, x: i32, y: i32, z: i32, block: u16) {
+        #[cfg(test)]
+        if std::env::var("DBGSET").is_ok_and(|v| v == format!("{x},{y},{z}")) {
+            println!("RS SET {x} {y} {z} {block}");
+        }
         if let Some(slot) = self.slot(x, z) {
             let index = column_index(x & 15, y, z & 15);
             std::sync::Arc::make_mut(&mut self.chunks[slot].blocks)[index] = block;
@@ -553,6 +606,8 @@ impl Region {
     /// The biome (as a number) of a block, smoothed between the stored 4-block cells.
     pub fn biome_at(&self, x: i32, y: i32, z: i32) -> u16 {
         let (qx, qy, qz) = zoom::cell_for_block(self.zoom_seed, x, y, z);
+        // The game clamps the height of the cell to the world.
+        let qy = qy.clamp(MIN_Y >> 2, ((MIN_Y + HEIGHT) >> 2) - 1);
         let slot = self.slot(qx * 4, qz * 4).unwrap_or(4);
         let section = (((qy - (MIN_Y >> 2)) >> 2).clamp(0, 23)) as usize;
         let local_y = (qy - (MIN_Y >> 2)).rem_euclid(4);
@@ -597,6 +652,12 @@ enum Needs {
     Cactus,
     /// A lily pad: on water with nothing on top of it.
     LilyPad,
+    /// Seagrass: on a sturdy block that is not magma, in water.
+    Seagrass,
+    /// Tall seagrass: like seagrass, with a source of water at the spot.
+    TallSeagrass,
+    /// A sea pickle: on anything with a top face.
+    SeaPickle,
     /// A mushroom: on a full block (the game also wants it dark, which
     /// it always is while the world is made).
     Mushroom,
@@ -624,6 +685,9 @@ fn plant_named(base: &str) -> Option<Plant> {
         "lily_pad" => single(Needs::LilyPad),
         "brown_mushroom" | "red_mushroom" => single(Needs::Mushroom),
         "firefly_bush" => single(Needs::Vegetation),
+        "seagrass" => single(Needs::Seagrass),
+        "tall_seagrass" => Some(Plant { needs: Needs::TallSeagrass, double: true }),
+        "sea_pickle" => single(Needs::SeaPickle),
         sapling if sapling.ends_with("_sapling") => single(Needs::Vegetation),
         _ => None,
     }
@@ -650,6 +714,7 @@ struct Ctx {
     logs: HashSet<String>,
     leaves: HashSet<String>,
     replaceable_by_mushrooms: HashSet<String>,
+    cannot_support_seagrass: HashSet<String>,
     cannot_replace_below: HashSet<String>,
     /// The leaf blocks trees make, by palette entry.
     leaf_info: tree::LeafInfo,
@@ -658,6 +723,52 @@ struct Ctx {
 impl Ctx {
     fn name(&self, id: u16) -> &str {
         self.names.get(usize::from(id)).map_or("", |n| base_name(n))
+    }
+
+    /// The game's `isSolid`: a block with a big collision box.
+    fn is_solid(&self, id: u16) -> bool {
+        self.flags[usize::from(id)] & FLAG_GROUND != 0
+    }
+
+    /// A block with a full collision box (growths cling to it).
+    fn full_collision(&self, id: u16) -> bool {
+        if self.flags[usize::from(id)] & FLAG_GROUND == 0 {
+            return false;
+        }
+        let name = self.name(id);
+        !(name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_fence") || name.ends_with("_wall") || name == "cactus" || name == "bamboo" || name == "snow" || name == "pointed_dripstone" || name == "sea_pickle" || name == "lily_pad")
+    }
+
+    /// A block with a full top face (kelp, seagrass and the like stand on it).
+    fn sturdy(&self, id: u16) -> bool {
+        if self.flags[usize::from(id)] & FLAG_GROUND == 0 {
+            return false;
+        }
+        let name = self.name(id);
+        !(name.ends_with("leaves") || name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_fence") || name.ends_with("_wall") || name.contains("glass") || name == "cactus" || name == "bamboo")
+    }
+
+    /// Water that is a full block of it (a source or falling).
+    fn is_source_water(&self, id: u16) -> bool {
+        self.name(id) == "water" && self.names.get(usize::from(id)).is_some_and(|n| !n.contains('[') || n.contains("level=0") || n.contains("level=8"))
+    }
+
+    /// What fluid a block holds: 0 none, 1 water source, 2 other water, 3 lava.
+    fn fluid_of(&self, id: u16) -> u8 {
+        let name = self.name(id);
+        let full = self.names.get(usize::from(id)).map_or("", String::as_str);
+        match name {
+            "water" => if self.is_source_water(id) { 1 } else { 2 },
+            "lava" => 3,
+            "seagrass" | "tall_seagrass" | "kelp" | "kelp_plant" | "bubble_column" => 1,
+            _ if full.contains("waterlogged=true") => 1,
+            _ => 0,
+        }
+    }
+
+    /// A water or lava block that is a source (the plain block, or level 0).
+    fn is_source(&self, id: u16) -> bool {
+        self.names.get(usize::from(id)).is_some_and(|n| !n.contains('[') || n.contains("level=0"))
     }
 
     fn is_fluid(&self, id: u16) -> bool {
@@ -692,8 +803,12 @@ impl Ctx {
             }
             Needs::LilyPad => {
                 let name = self.name(below);
-                matches!(name, "water" | "ice" | "frosted_ice") && !self.is_fluid(region.get(x, y, z))
+                let source_water = name == "water" && self.is_source(below);
+                (source_water || matches!(name, "ice" | "frosted_ice")) && !self.is_fluid(region.get(x, y, z))
             }
+            Needs::Seagrass => self.sturdy(below) && !self.cannot_support_seagrass.contains(self.name(below)),
+            Needs::TallSeagrass => self.sturdy(below) && !self.cannot_support_seagrass.contains(self.name(below)) && self.is_source_water(region.get(x, y, z)),
+            Needs::SeaPickle => self.flags[usize::from(below)] & FLAG_GROUND != 0 && !self.name(below).ends_with("leaves") || self.sturdy(below),
             Needs::Mushroom => matches!(self.name(below), "podzol" | "mycelium") || tree::solid_render(self, below),
         }
     }
@@ -715,7 +830,7 @@ fn palette_flags(palette: &Palette, ground: &HashSet<String>, no_leaves: &HashSe
             if no_leaves.contains(base) {
                 flags |= FLAG_GROUND_NO_LEAVES | FLAG_MOTION_NO_LEAVES;
             }
-            if matches!(base, "water" | "lava") {
+            if matches!(base, "water" | "lava" | "seagrass" | "tall_seagrass" | "kelp" | "kelp_plant" | "bubble_column") || palette.name(i as u16).contains("waterlogged=true") {
                 flags |= FLAG_MOTION | FLAG_MOTION_NO_LEAVES;
             }
             flags
@@ -730,7 +845,7 @@ type Offset = (i32, i32, i32);
 enum Pred {
     Tag(HashSet<String>, Offset),
     Blocks(HashSet<String>, Offset),
-    Fluids { water: bool, lava: bool, empty: bool, offset: Offset },
+    Fluids { water: bool, lava: bool, empty: bool, source: bool, offset: Offset },
     Not(Box<Pred>),
     AllOf(Vec<Pred>),
     AnyOf(Vec<Pred>),
@@ -739,6 +854,14 @@ enum Pred {
     Solid(Offset),
     /// Air or a block that gives way (plants, snow, water).
     Replaceable(HashSet<String>, Offset),
+    /// Lower than the highest block the height map counts.
+    BelowHeightmap(Heightmap),
+    /// A block with a full face on top (what plants and growths stand on).
+    HasSturdyFace(Offset),
+    /// Every block of a box (offsets from the spot) matches.
+    VolumeMatch(Offset, Offset, Box<Pred>),
+    InsideWorldBounds(Offset),
+    AlwaysTrue,
 }
 
 fn offset_of(v: &Value) -> Offset {
@@ -773,6 +896,7 @@ impl Pred {
                     water: fluids.iter().any(|f| f == "water" || f == "flowing_water"),
                     lava: fluids.iter().any(|f| f == "lava" || f == "flowing_lava"),
                     empty: fluids.iter().any(|f| f == "empty"),
+                    source: v.get("state").and_then(|s| s.get("source")).is_some_and(|s| s == "true" || s == &Value::Bool(true)),
                     offset,
                 }
             }
@@ -785,6 +909,17 @@ impl Pred {
                 tag_members(data, "replaceable", &mut set);
                 Self::Replaceable(set, offset)
             }
+            "has_sturdy_face" => Self::HasSturdyFace(offset),
+            "inside_world_bounds" => Self::InsideWorldBounds(offset),
+            "true" => Self::AlwaysTrue,
+            "volume_match" => {
+                let corner = |key: &str| -> Option<Offset> {
+                    let a = v[key].as_array()?;
+                    Some((a.first()?.as_i64()? as i32, a.get(1)?.as_i64()? as i32, a.get(2)?.as_i64()? as i32))
+                };
+                Self::VolumeMatch(corner("min")?, corner("max")?, Box::new(Pred::parse(data, &v["match"])?))
+            }
+            "below_heightmap" => Self::BelowHeightmap(Heightmap::parse(v["heightmap"].as_str()?)?),
             "would_survive" => Self::WouldSurvive(plant_named(bare(block_name(&v["state"])?))?, offset),
             _ => return None,
         })
@@ -794,11 +929,15 @@ impl Pred {
         match self {
             Self::Tag(set, o) => set.contains(ctx.name(region.get(x + o.0, y + o.1, z + o.2))),
             Self::Blocks(set, o) => set.contains(ctx.name(region.get(x + o.0, y + o.1, z + o.2))),
-            Self::Fluids { water, lava, empty, offset: o } => match ctx.name(region.get(x + o.0, y + o.1, z + o.2)) {
-                "water" => *water,
-                "lava" => *lava,
-                _ => *empty,
-            },
+            Self::Fluids { water, lava, empty, source, offset: o } => {
+                let id = region.get(x + o.0, y + o.1, z + o.2);
+                let is_source = || ctx.is_source(id);
+                match ctx.name(id) {
+                    "water" => *water && (!*source || is_source()),
+                    "lava" => *lava && (!*source || is_source()),
+                    _ => *empty && !*source,
+                }
+            }
             Self::Not(inner) => !inner.test(ctx, region, x, y, z),
             Self::AllOf(all) => all.iter().all(|p| p.test(ctx, region, x, y, z)),
             Self::AnyOf(any) => any.iter().any(|p| p.test(ctx, region, x, y, z)),
@@ -807,6 +946,22 @@ impl Pred {
                 id == AIR || set.contains(ctx.name(id))
             }
             Self::Solid(o) => ctx.flags[usize::from(region.get(x + o.0, y + o.1, z + o.2))] & FLAG_GROUND != 0,
+            Self::BelowHeightmap(map) => y < region.height(*map, x, z),
+            Self::HasSturdyFace(o) => ctx.sturdy(region.get(x + o.0, y + o.1, z + o.2)),
+            Self::InsideWorldBounds(o) => (MIN_Y..=MAX_GEN_Y).contains(&(y + o.1)),
+            Self::AlwaysTrue => true,
+            Self::VolumeMatch(min, max, inner) => {
+                for dx in min.0..=max.0 {
+                    for dz in min.2..=max.2 {
+                        for dy in min.1..=max.1 {
+                            if !inner.test(ctx, region, x + dx, y + dy, z + dz) {
+                                return false;
+                            }
+                        }
+                    }
+                }
+                true
+            }
             Self::WouldSurvive(plant, o) => ctx.survives(*plant, region, x + o.0, y + o.1, z + o.2),
         }
     }
@@ -835,6 +990,8 @@ enum Source {
     /// Like `Noise`, but a second, slower noise decides how many of the plants of
     /// the list are in use around the spot.
     Dual { noise: NoiseStack, slow: NoiseStack, scale: f32, slow_scale: f32, variety: (i32, i32), states: Vec<Pick> },
+    /// A block with a property rolled each time.
+    Rolled(StateSource),
 }
 
 struct SimpleBlock {
@@ -850,9 +1007,44 @@ struct Disk {
     half_height: i32,
 }
 
+/// A block, or one whose property is rolled each time it is placed.
+enum StateSource {
+    One(u16),
+    /// `randomized_int`: the blocks for the values `first..`, and how to roll.
+    Rolled { first: i32, states: Vec<u16>, values: IntProvider },
+}
+
+impl StateSource {
+    fn parse(v: &Value, palette: &mut Palette) -> Option<Self> {
+        if type_of(v) != "randomized_int" {
+            return Some(Self::One(palette.id(&state_spec(v)?)));
+        }
+        let property = v["property"].as_str()?;
+        let source = &v["source"];
+        let name = block_name(source)?;
+        let values = IntProvider::parse(&v["values"])?;
+        let (first, last) = values.bounds()?;
+        let mut props: BTreeMap<String, String> = source.get("Properties").or_else(|| source.get("properties")).and_then(Value::as_object).map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect()).unwrap_or_default();
+        let mut states = Vec::new();
+        for value in first..=last {
+            props.insert(property.to_owned(), value.to_string());
+            let list: Vec<String> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
+            states.push(palette.id(&format!("{name}[{}]", list.join(","))));
+        }
+        Some(Self::Rolled { first, states, values })
+    }
+
+    fn get(&self, random: &mut Wg) -> u16 {
+        match self {
+            Self::One(id) => *id,
+            Self::Rolled { first, states, values } => states[(values.sample(random) - first) as usize],
+        }
+    }
+}
+
 /// The game's `BlockColumnFeature`: a column of blocks growing upwards.
 struct Column {
-    layers: Vec<(IntProvider, u16)>,
+    layers: Vec<(IntProvider, StateSource)>,
     allowed: Pred,
     prioritize_tip: bool,
 }
@@ -879,6 +1071,23 @@ enum Feature {
     Fallen(tree::Fallen),
     /// Tries each entry's chance in turn; otherwise places the default.
     Selector { entries: Vec<(f32, Placed)>, default: Box<Placed> },
+    /// Places each feature in turn at the same spot; stops at the first that does not place.
+    Sequence(Vec<Placed>),
+    Bamboo(growth::Bamboo),
+    Lake(blobs::Lake),
+    Blob(blobs::Blob),
+    Spike(blobs::Spike),
+    BlueIce(blobs::BlueIce),
+    Iceberg(blobs::Iceberg),
+    Vines(growth::Vines),
+    Multiface(growth::Multiface),
+    UnderwaterMagma(growth::UnderwaterMagma),
+    /// One of the features, at random.
+    Random(Vec<Placed>),
+    /// One of two features, by a coin toss.
+    Boolean(Box<(Placed, Placed)>),
+    /// One of the features, by weight.
+    Weighted(Vec<(Placed, u32)>, u32),
 }
 
 enum Modifier {
@@ -895,6 +1104,15 @@ enum Modifier {
     /// Count depending on a slow noise over the world: below the level one
     /// count, above it another.
     NoiseCount { level: f64, below: i32, above: i32 },
+    /// Count from the slow noise over the world: `ceil((noise + offset) * ratio)`.
+    NoiseBasedCount { ratio: i32, factor: f64, offset: f64 },
+    /// Only between the given heights above or below the height map.
+    SurfaceRelative(Heightmap, i32, i32),
+    /// Walks up or down from the spot to the first block that matches.
+    EnvScan { dir: i32, target: Pred, allowed: Pred, steps: i32 },
+    /// On every layer of solid ground and open space, from the top down.
+    CountOnEveryLayer(IntProvider),
+    RandomChance(f32),
 }
 
 struct Placed {
@@ -983,6 +1201,7 @@ fn parse_simple_block(data: &Data, config: &Value, palette: &mut Palette) -> Opt
             low: parse_list(&provider["low_states"], palette)?,
             high: parse_list(&provider["high_states"], palette)?,
         },
+        "randomized_int" => Source::Rolled(StateSource::parse(provider, palette)?),
         "noise" => Source::Noise { noise: legacy_noise(provider, "noise", seed), scale: scale()?, states: parse_list(&provider["states"], palette)? },
         "dual_noise" => {
             let range = provider["variety"].as_array()?;
@@ -1036,6 +1255,27 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
                     Modifier::Offset(axis("x")?, axis("y")?, axis("z")?)
                 }
                 "block_predicate_filter" => Modifier::Filter(Pred::parse(data, &m["predicate"])?),
+                "noise_based_count" => Modifier::NoiseBasedCount { ratio: m["noise_to_count_ratio"].as_i64()? as i32, factor: m["noise_factor"].as_f64()?, offset: m.get("noise_offset").and_then(Value::as_f64).unwrap_or(0.0) },
+                "surface_relative_threshold_filter" => Modifier::SurfaceRelative(
+                    Heightmap::parse(m["heightmap"].as_str()?)?,
+                    m.get("min_inclusive").and_then(Value::as_i64).unwrap_or(i64::from(i32::MIN)) as i32,
+                    m.get("max_inclusive").and_then(Value::as_i64).unwrap_or(i64::from(i32::MAX)) as i32,
+                ),
+                "environment_scan" => Modifier::EnvScan {
+                    dir: match m["direction_of_search"].as_str()? {
+                        "up" => 1,
+                        "down" => -1,
+                        _ => return None,
+                    },
+                    target: Pred::parse(data, &m["target_condition"])?,
+                    allowed: match m.get("allowed_search_condition") {
+                        Some(a) => Pred::parse(data, a)?,
+                        None => Pred::AlwaysTrue,
+                    },
+                    steps: m["max_steps"].as_i64()? as i32,
+                },
+                "count_on_every_layer" => Modifier::CountOnEveryLayer(IntProvider::parse(&m["count"])?),
+                "random_chance" => Modifier::RandomChance(m["chance"].as_f64()? as f32),
                 "noise_threshold_count" => Modifier::NoiseCount { level: m["noise_level"].as_f64()?, below: m["below_noise"].as_i64()? as i32, above: m["above_noise"].as_i64()? as i32 },
                 _ => return None,
             })
@@ -1056,7 +1296,7 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
             }
             let mut layers = Vec::new();
             for layer in configured["layers"].as_array()? {
-                layers.push((IntProvider::parse(&layer["height"])?, palette.id(&state_spec(&layer["provider"])?)));
+                layers.push((IntProvider::parse(&layer["height"])?, StateSource::parse(&layer["provider"], palette)?));
             }
             Feature::Column(Column { layers, allowed: Pred::parse(data, &configured["allowed_placement"])?, prioritize_tip: configured["prioritize_tip"].as_bool()? })
         }
@@ -1105,6 +1345,35 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
                 .map(|e| Some((e["chance"].as_f64()? as f32, parse_reference(data, &e["feature"], palette)?)))
                 .collect::<Option<Vec<_>>>()?;
             Feature::Selector { entries, default: Box::new(parse_reference(data, &configured["default"], palette)?) }
+        }
+        "lake" => Feature::Lake(blobs::parse_lake(data, configured, palette)?),
+        "block_blob" => Feature::Blob(blobs::parse_blob(data, configured, palette)?),
+        "spike" => Feature::Spike(blobs::parse_spike(data, configured, palette)?),
+        "blue_ice" => Feature::BlueIce(blobs::parse_blue_ice(palette)),
+        "iceberg" => Feature::Iceberg(blobs::parse_iceberg(configured, palette)?),
+        "bamboo" => Feature::Bamboo(growth::parse_bamboo(data, configured, palette)?),
+        "vines" => Feature::Vines(growth::parse_vines(palette)),
+        "multiface_growth" if bare(configured["block"].as_str().unwrap_or("")) == "glow_lichen" => Feature::Multiface(growth::parse_multiface(configured, palette)?),
+        "underwater_magma" => Feature::UnderwaterMagma(growth::parse_underwater_magma(configured, palette)?),
+        "simple_random_selector" => {
+            let list = configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?;
+            if list.is_empty() {
+                return None;
+            }
+            Feature::Random(list)
+        }
+        "random_boolean_selector" => Feature::Boolean(Box::new((parse_reference(data, &configured["feature_true"], palette)?, parse_reference(data, &configured["feature_false"], palette)?))),
+        "weighted_random_selector" => {
+            let list = configured["features"].as_array()?.iter().map(|e| Some((parse_reference(data, &e["data"], palette)?, e["weight"].as_u64()? as u32))).collect::<Option<Vec<_>>>()?;
+            let total = list.iter().map(|e| e.1).sum();
+            if total == 0 {
+                return None;
+            }
+            Feature::Weighted(list, total)
+        }
+        "sequence" => {
+            let list = configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?;
+            Feature::Sequence(list)
         }
         _ => return None,
     };
@@ -1192,7 +1461,14 @@ impl Decorator {
             })
             .collect();
         let order = sort_features(&lists);
-        let steps: Vec<Vec<(String, Option<Placed>)>> = order.iter().map(|names| names.iter().map(|n| (n.clone(), parse_placed(data, n, palette))).collect()).collect();
+        #[cfg(test)]
+        let only: Option<Vec<String>> = std::env::var("ALLOWONLY").ok().map(|v| v.split(',').map(str::to_owned).collect());
+        #[cfg(not(test))]
+        let only: Option<Vec<String>> = None;
+        let steps: Vec<Vec<(String, Option<Placed>)>> = order
+            .iter()
+            .map(|names| names.iter().map(|n| (n.clone(), if only.as_ref().is_none_or(|o| o.contains(n)) { parse_placed(data, n, palette) } else { None })).collect())
+            .collect();
         #[cfg(test)]
         let extra: Vec<(String, Option<Placed>)> = std::env::var("EXTRA_FEATURES").unwrap_or_default().split(',').filter(|n| !n.is_empty()).map(|n| (n.to_owned(), parse_placed(data, n, palette))).collect();
         let biome_steps = lists
@@ -1245,6 +1521,7 @@ impl Decorator {
             logs: tag("logs"),
             leaves: tag("leaves"),
             replaceable_by_mushrooms: tag("replaceable_by_mushrooms"),
+            cannot_support_seagrass: tag("cannot_support_seagrass"),
             cannot_replace_below: tag("cannot_replace_below_tree_trunk"),
             leaf_info,
             climate: freeze::Climate { temps: biomes.iter().map(|b| data.biome_temperature(b).unwrap_or((0.8, false))).collect(), noise: crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(1234)), frozen: crate::legacy_noise::FrozenTemperature::new() },
@@ -1308,6 +1585,14 @@ impl Decorator {
                 let (_, placed) = &self.steps[step][index];
                 let Some(placed) = placed else { continue };
                 random = Wg::seeded(decoration_seed.wrapping_add(index as i64).wrapping_add(10_000 * step as i64));
+                #[cfg(test)]
+                {
+                    let ok = self.place(placed, region, &mut random, (origin_x, MIN_Y, origin_z));
+                    if std::env::var("DBGPLACED").is_ok() {
+                        println!("RS PLACED {step} {index} {ok} {}", placed.name);
+                    }
+                }
+                #[cfg(not(test))]
                 self.place(placed, region, &mut random, (origin_x, MIN_Y, origin_z));
             }
         }
@@ -1316,6 +1601,26 @@ impl Decorator {
     /// Runs a placed feature's modifiers depth first, placing it at each spot left.
     fn place(&self, placed: &Placed, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32)) -> bool {
         self.run(placed, 0, region, random, origin)
+    }
+
+    /// The game's `CountOnEveryLayerPlacement.findOnGroundYPosition`.
+    fn ground_on_layer(&self, region: &Region, x: i32, y_start: i32, z: i32, layer_to_place_on: i32) -> i32 {
+        let empty = |id: u16| id == AIR || matches!(self.ctx.name(id), "water" | "lava");
+        let mut current_layer = 0;
+        let mut current = region.get(x, y_start, z);
+        let mut y = y_start;
+        while y >= MIN_Y + 1 {
+            let below = region.get(x, y - 1, z);
+            if !empty(below) && empty(current) && self.ctx.name(below) != "bedrock" {
+                if current_layer == layer_to_place_on {
+                    return y;
+                }
+                current_layer += 1;
+            }
+            current = below;
+            y -= 1;
+        }
+        i32::MAX
     }
 
     fn run(&self, placed: &Placed, at: usize, region: &mut Region, random: &mut Wg, pos: (i32, i32, i32)) -> bool {
@@ -1329,6 +1634,35 @@ impl Decorator {
                     }
                     self.run(default, 0, region, random, pos)
                 }
+                Feature::Random(list) => {
+                    let index = random.next_int_bounded(list.len() as i32) as usize;
+                    self.run(&list[index], 0, region, random, pos)
+                }
+                Feature::Boolean(pair) => {
+                    if random.next_boolean() {
+                        self.run(&pair.0, 0, region, random, pos)
+                    } else {
+                        self.run(&pair.1, 0, region, random, pos)
+                    }
+                }
+                Feature::Weighted(list, total) => {
+                    let mut pick = random.next_int_bounded(*total as i32);
+                    for (entry, weight) in list {
+                        pick -= *weight as i32;
+                        if pick < 0 {
+                            return self.run(entry, 0, region, random, pos);
+                        }
+                    }
+                    false
+                }
+                Feature::Sequence(list) => {
+                    for entry in list {
+                        if !self.run(entry, 0, region, random, pos) {
+                            return false;
+                        }
+                    }
+                    true
+                }
                 other => place_plain_feature(other, region, random, pos, &self.ctx),
             };
         }
@@ -1339,6 +1673,10 @@ impl Decorator {
         match &placed.modifiers[at] {
             Modifier::Biome => {
                 let biome = region.biome_at(pos.0, pos.1, pos.2);
+                #[cfg(test)]
+                if std::env::var("DBGNAME").is_ok_and(|n| n == placed.name) {
+                    println!("RS BIOME {} {} {} {}", pos.0, pos.1, pos.2, self.biome_features.get(usize::from(biome)).is_some_and(|f| f.contains(&placed.name)));
+                }
                 if self.biome_features.get(usize::from(biome)).is_some_and(|f| f.contains(&placed.name)) {
                     next(region, random, pos, &mut any);
                 }
@@ -1384,6 +1722,76 @@ impl Decorator {
                     next(region, random, pos, &mut any);
                 }
             }
+            Modifier::NoiseBasedCount { ratio, factor, offset } => {
+                let noise = f64::from(self.info_noise.get_2d(f64::from(pos.0) / factor, f64::from(pos.2) / factor));
+                let count = ((noise + offset) * f64::from(*ratio)).ceil() as i32;
+                for _ in 0..count {
+                    next(region, random, pos, &mut any);
+                }
+            }
+            Modifier::SurfaceRelative(map, min, max) => {
+                let surface = i64::from(region.height(*map, pos.0, pos.2));
+                if surface + i64::from(*min) <= i64::from(pos.1) && i64::from(pos.1) <= surface + i64::from(*max) {
+                    next(region, random, pos, &mut any);
+                }
+            }
+            Modifier::EnvScan { dir, target, allowed, steps } => {
+                let mut at = pos;
+                if allowed.test(&self.ctx, region, at.0, at.1, at.2) {
+                    let mut found = None;
+                    for _ in 0..*steps {
+                        if target.test(&self.ctx, region, at.0, at.1, at.2) {
+                            found = Some(at);
+                            break;
+                        }
+                        at.1 += dir;
+                        if !(MIN_Y..=MAX_GEN_Y).contains(&at.1) {
+                            break;
+                        }
+                        if !allowed.test(&self.ctx, region, at.0, at.1, at.2) {
+                            if target.test(&self.ctx, region, at.0, at.1, at.2) {
+                                found = Some(at);
+                            }
+                            break;
+                        }
+                    }
+                    // The game's last check, after the loop ended on the step count.
+                    if found.is_none() && (MIN_Y..=MAX_GEN_Y).contains(&at.1) && target.test(&self.ctx, region, at.0, at.1, at.2) {
+                        found = Some(at);
+                    }
+                    if let Some(spot) = found {
+                        next(region, random, spot, &mut any);
+                    }
+                }
+            }
+            Modifier::CountOnEveryLayer(count) => {
+                let mut layer = 0;
+                loop {
+                    let mut found_any = false;
+                    let mut i = 0;
+                    while i < count.sample(random) {
+                        i += 1;
+                        let x = random.next_int_bounded(16) + pos.0;
+                        let z = random.next_int_bounded(16) + pos.2;
+                        let start_y = region.height(Heightmap::MotionBlocking, x, z);
+                        let y = self.ground_on_layer(region, x, start_y, z, layer);
+                        if y == i32::MAX {
+                            continue;
+                        }
+                        next(region, random, (x, y, z), &mut any);
+                        found_any = true;
+                    }
+                    layer += 1;
+                    if !found_any {
+                        break;
+                    }
+                }
+            }
+            Modifier::RandomChance(chance) => {
+                if random.next_float() < *chance {
+                    next(region, random, pos, &mut any);
+                }
+            }
             Modifier::NoiseCount { level, below, above } => {
                 let noise = f64::from(self.info_noise.get_2d(f64::from(pos.0) / 200.0, f64::from(pos.2) / 200.0));
                 let count = if noise < *level { *below } else { *above };
@@ -1405,7 +1813,16 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Spring(sp) => place_spring(sp, region, origin, ctx),
         Feature::FreezeTop => freeze::place(region, origin, ctx),
         Feature::Disk(d) => place_disk(d, region, random, origin, ctx),
-        Feature::Selector { .. } => unreachable!("selectors are placed by the decorator"),
+        Feature::Lake(l) => blobs::place_lake(l, region, random, origin, ctx),
+        Feature::Blob(b) => blobs::place_blob(b, region, random, origin, ctx),
+        Feature::Spike(sp) => blobs::place_spike(sp, region, random, origin, ctx),
+        Feature::BlueIce(b) => blobs::place_blue_ice(b, region, random, origin, ctx),
+        Feature::Iceberg(b) => blobs::place_iceberg(b, region, random, origin, ctx),
+        Feature::Bamboo(b) => growth::place_bamboo(b, region, random, origin, ctx),
+        Feature::Vines(v) => growth::place_vines(v, region, origin, ctx),
+        Feature::Multiface(m) => growth::place_multiface(m, region, random, origin, ctx),
+        Feature::UnderwaterMagma(m) => growth::place_underwater_magma(m, region, random, origin, ctx),
+        Feature::Selector { .. } | Feature::Sequence(_) | Feature::Random(_) | Feature::Boolean(_) | Feature::Weighted(..) => unreachable!("selectors and sequences are placed by the decorator"),
         Feature::Ore(ore) => place_ore(ore, region, random, origin, ctx),
         Feature::ScatteredOre(ore) => place_scattered_ore(ore, region, random, origin, ctx),
         Feature::Simple(block) => place_simple_block(block, region, random, origin, ctx),
@@ -1437,7 +1854,7 @@ fn place_column(column: &Column, region: &mut Region, random: &mut Wg, origin: (
     let mut at = origin.1;
     for (i, &count) in heights.iter().enumerate() {
         for _ in 0..count {
-            region.set(origin.0, at, origin.2, column.layers[i].1);
+            region.set(origin.0, at, origin.2, column.layers[i].1.get(random));
             at += 1;
         }
     }
@@ -1704,6 +2121,7 @@ fn choose(source: &Source, random: &mut Wg, (x, y, z): (i32, i32, i32)) -> Pick 
             *default
         }
         Source::Noise { noise, scale, states } => pick_by_noise(states, noise_at(noise, *scale)),
+        Source::Rolled(state) => (state.get(random), None),
         Source::Dual { noise, slow, scale, slow_scale, variety, states } => {
             let slow_at = |dx: i32, dz: i32| slow.get(f64::from((x + dx) as f32 * slow_scale), f64::from(y as f32 * slow_scale), f64::from((z + dz) as f32 * slow_scale));
             let factor = (f64::from(slow_at(0, 0)) + 1.0) / 2.0;
@@ -1725,7 +2143,7 @@ fn place_simple_block(block: &SimpleBlock, region: &mut Region, random: &mut Wg,
     match upper {
         Some(upper) => {
             let above = region.get(x, y + 1, z);
-            if above != AIR && (ctx.is_fluid(above) || !ctx.replaceable.contains(ctx.name(above))) {
+            if above != AIR && (ctx.fluid_of(above) != ctx.fluid_of(lower) || !(ctx.replaceable.contains(ctx.name(above)) || ctx.is_fluid(above))) {
                 return false;
             }
             region.set(x, y, z, lower);

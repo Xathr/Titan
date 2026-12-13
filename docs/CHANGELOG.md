@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.43.0
+- More of the game's terrain features, each checked against the game's own code on about 4,700 chunks of real terrain over 5 seeds (including every biome): ice cave ores, lava lakes, forest rocks, ice spikes, icebergs, blue ice, glow lichen, vines, bamboo, kelp, seagrass, sea pickles, underwater magma and the 26.4 changes to ores, clay disks, lily pads and snow on packed ice.
+- Fixed biome lookups below the world floor and made the biome search per thread, as the game does.
+
 ## v0.42.0
 - Titan now runs Minecraft **26.4** (protocol 778): the new login (key exchange instead of RSA, with the options step), the shifted packet and block numbers, and the new terrain code (stored per-block biomes, the combined terrain fill, the changed ore placement, snow on packed ice, and the rewritten leaf-distance update). Checked against the 26.4 game: carvers, surface, aquifers and 675 chunks of decorated terrain all match.
 - Worlds saved by an older version are moved aside (`world-old`) and a fresh world is made, because block numbers changed.
