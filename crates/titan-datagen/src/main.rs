@@ -180,6 +180,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("registry_data.txt"), &render_registries(&synced))?;
     write(output.join("tags.txt"), &render_tags(&tags))?;
     write(output.join("world_blocks.txt"), &world_blocks)?;
+    write(output.join("block_states.txt"), &block_states(&read_json(&input.join("reports/blocks.json"))?)?)?;
     eprintln!(
         "wrote {} synchronized registries and tags for {} registries",
         synced.len(),
@@ -352,6 +353,66 @@ fn block_definitions(blocks: &serde_json::Map<String, Value>) -> Result<String> 
             let _ = write!(out, " {key}={}", values(key)?.join(","));
         }
         out.push('\n');
+    }
+    Ok(out)
+}
+
+/// Every block state by name and properties, so saved worlds in the game's own
+/// format can be read and written. A block whose states follow the usual
+/// numbering (the last property changing fastest) is one `b name first
+/// prop=v1,v2,..` line; any other block lists each state as `x id name
+/// prop=value ...`. `d` lines give each block's default state.
+fn block_states(blocks: &Value) -> Result<String> {
+    let blocks = blocks.as_object().ok_or("blocks.json is not an object")?;
+    let mut names: Vec<&String> = blocks.keys().collect();
+    names.sort();
+    let mut out = String::new();
+    for name in names {
+        let block = &blocks[name];
+        let none = serde_json::Map::new();
+        let properties = block["properties"].as_object().unwrap_or(&none);
+        let keys: Vec<&String> = properties.keys().collect();
+        let mut vals: Vec<Vec<&str>> = Vec::new();
+        for k in &keys {
+            vals.push(properties[k.as_str()].as_array().ok_or("property without values")?.iter().filter_map(|v| v.as_str()).collect());
+        }
+        let states = block["states"].as_array().ok_or("block without states")?;
+        let first = states.iter().filter_map(|s| s["id"].as_u64()).min().ok_or("no states")?;
+        let short = name.strip_prefix("minecraft:").unwrap_or(name);
+        let mut regular = true;
+        let mut default = first;
+        for state in states {
+            let id = state["id"].as_u64().ok_or("state without id")?;
+            if state["default"].as_bool().unwrap_or(false) {
+                default = id;
+            }
+            let (mut expected, mut stride) = (first, 1u64);
+            for (i, k) in keys.iter().enumerate().rev() {
+                let chosen = state["properties"][k.as_str()].as_str().unwrap_or("");
+                match vals[i].iter().position(|v| *v == chosen) {
+                    Some(index) => expected += index as u64 * stride,
+                    None => regular = false,
+                }
+                stride *= vals[i].len() as u64;
+            }
+            regular &= expected == id;
+        }
+        if regular {
+            let _ = write!(out, "b {short} {first} {default}");
+            for (i, k) in keys.iter().enumerate() {
+                let _ = write!(out, " {k}={}", vals[i].join(","));
+            }
+            out.push('\n');
+        } else {
+            for state in states {
+                let id = state["id"].as_u64().ok_or("state without id")?;
+                let _ = write!(out, "x {id} {short} {}", u8::from(state["default"].as_bool().unwrap_or(false)));
+                for k in &keys {
+                    let _ = write!(out, " {k}={}", state["properties"][k.as_str()].as_str().unwrap_or(""));
+                }
+                out.push('\n');
+            }
+        }
     }
     Ok(out)
 }

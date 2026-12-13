@@ -97,10 +97,26 @@ changes is lost.
 
 ```text
 world/
-  r.0.0.titan          region covering chunks 0..31 in x and z
-  r.-1.0.titan         chunks -32..-1 in x, 0..31 in z
-  r.0.0.titan.corrupt  a file Titan could not read, kept for inspection
+  region/
+    r.0.0.mca          region covering chunks 0..31 in x and z
+    r.-1.0.mca         chunks -32..-1 in x, 0..31 in z
+    r.0.0.mca.corrupt  a file Titan could not read, kept for inspection
+  playerdata/          one file per player
+  blockentities.json   sign text
 ```
+
+Chunks are saved in the game's own Anvil format (`.mca`, NBT, data version
+5136 for Minecraft 26.4), the same as vanilla and Paper. Block states are saved
+by name and properties. The format is checked against the game's own region
+reader. Worlds from older Titan versions (`r.X.Z.titan` in the world folder)
+are read and converted when their region is next saved.
+
+What works today: a Paper or vanilla `region` folder placed in the world folder
+loads (finished chunks only; blocks Titan does not know become air). Titan saves
+its changed chunks back in the same format, with blocks only: biomes are saved
+as plains, and the game recalculates light and height maps when it loads them.
+Not yet shared with Paper: `level.dat`, `playerdata/*.dat`, entities, other
+dimensions (`world_nether`, `world_the_end`) and block entities other than signs.
 
 A region file covers 32 by 32 chunks. Each save rewrites only the regions that
 changed, and a region that has been edited back to the generated world is
@@ -111,8 +127,7 @@ deleted.
 * **Atomic writes.** A region is written to a temporary file, flushed to disk
   and then renamed into place, so a crash leaves either the old file or the new
   one, never half of each. Leftover temporary files are removed at startup.
-* **Checksums.** Every file ends with a checksum. A file that fails it, is
-  truncated, or contains anything unexpected is renamed to `*.corrupt` and
+* **Unreadable files.** A file that is truncated or is not a region file is renamed to `*.corrupt` and
   ignored: the server still starts, that area reverts to the generated world,
   and the bad file is never overwritten.
 * **Failed saves are retried.** If the disk is full or unavailable the error is

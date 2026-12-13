@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.52.0
+- Worlds are saved in the game's own format: `world/region/r.X.Z.mca` (Anvil, data version 5136), so vanilla and Paper region files load in Titan and Titan's saves load in them. Older `.titan` region files are read and converted. Checked against the game's own region reader. Not shared yet: `level.dat`, player data, entities, other dimensions, biomes in saved chunks (see docs/WORLD.md).
+
 ## v0.51.0
 - Access files: `whitelist.txt` (used when `whitelist = true` in `titan.toml`) and `banned.txt`, one player name per line, written on first start. Refusal messages are in `lang.toml`.
 

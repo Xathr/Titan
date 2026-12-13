@@ -17,7 +17,8 @@ use titan_protocol::{WriteExt, varint};
 use crate::blockdef::BlockDef;
 use crate::section::{SECTION_VOLUME, Section};
 use crate::light::{self, CELLS, CELLS_PER_SECTION, Edges, LIGHT_SECTIONS};
-use crate::storage::{Storage, encode_region, region_of};
+use crate::anvil::encode_region;
+use crate::storage::{Storage, region_of};
 use crate::terrain::{Generator, Kind};
 
 const BLOCK_DATA: &str = include_str!("../data/world_blocks.txt");
@@ -1531,12 +1532,12 @@ mod tests {
         w.set_block((0, 10, 0), 1, |_| {}).unwrap(); // region (0, 0)
         w.set_block((16 * 40, 10, 0), 1, |_| {}).unwrap(); // region (1, 0)
         assert_eq!(w.save().unwrap().regions, 2);
-        let first = std::fs::metadata(dir.join("r.0.0.titan")).unwrap().modified().unwrap();
+        let first = std::fs::metadata(dir.join("region").join("r.0.0.mca")).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
 
         w.set_block((16 * 40, 11, 0), 1, |_| {}).unwrap();
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 1, regions: 1 });
-        assert_eq!(std::fs::metadata(dir.join("r.0.0.titan")).unwrap().modified().unwrap(), first, "untouched");
+        assert_eq!(std::fs::metadata(dir.join("region").join("r.0.0.mca")).unwrap().modified().unwrap(), first, "untouched");
         assert_eq!(w.save().unwrap(), SaveStats::default(), "and now there is nothing to do again");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1547,10 +1548,10 @@ mod tests {
         let w = open(&dir);
         w.set_block((0, 10, 0), 1, |_| {}).unwrap();
         w.save().unwrap();
-        assert!(dir.join("r.0.0.titan").exists());
+        assert!(dir.join("region").join("r.0.0.mca").exists());
         w.set_block((0, 10, 0), 0, |_| {}).unwrap(); // put it back
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 0, regions: 1 });
-        assert!(!dir.join("r.0.0.titan").exists(), "the now-empty region file is removed");
+        assert!(!dir.join("region").join("r.0.0.mca").exists(), "the now-empty region file is removed");
         assert!(open(&dir).edited_chunks() == 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1561,7 +1562,9 @@ mod tests {
         let w = open(&dir);
         w.set_block((0, 10, 0), 1, |_| {}).unwrap();
         std::fs::remove_dir_all(&dir).unwrap(); // the disk "goes away"
-        assert!(w.save().is_err(), "writing into a missing directory fails");
+        std::fs::write(&dir, b"in the way").unwrap();
+        assert!(w.save().is_err(), "writing where a file is in the way fails");
+        std::fs::remove_file(&dir).unwrap();
         std::fs::create_dir_all(&dir).unwrap(); // and comes back
         std::fs::write(dir.join("titan.game"), titan_protocol::GAME_VERSION).unwrap();
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 1, regions: 1 }, "the change was still pending");
@@ -1583,15 +1586,12 @@ mod tests {
         w.set_block((0, 10, 0), 1, |_| {}).unwrap();
         w.save().unwrap();
         drop(w);
-        let file = dir.join("r.0.0.titan");
-        let mut bytes = std::fs::read(&file).unwrap();
-        let middle = bytes.len() / 2;
-        bytes[middle] ^= 0xFF;
-        std::fs::write(&file, bytes).unwrap();
+        let file = dir.join("region").join("r.0.0.mca");
+        std::fs::write(&file, b"cut short").unwrap();
 
         let w = open(&dir);
         assert_eq!(w.edited_chunks(), 0, "the unreadable region is not loaded");
-        assert!(dir.join("r.0.0.titan.corrupt").exists());
+        assert!(dir.join("region").join("r.0.0.mca.corrupt").exists());
         assert_eq!(w.block_at(0, 10, 0), Some(0), "that area is back to the flat world");
         std::fs::remove_dir_all(&dir).unwrap();
     }

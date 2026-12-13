@@ -217,6 +217,7 @@ impl Section {
 
     /// The same blocks in their most compact form: unused palette entries
     /// dropped, the narrowest bit width, a single value where possible.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn compacted(&self) -> Self {
         match self {
             Self::Uniform(_) => self.clone(),
@@ -226,6 +227,7 @@ impl Section {
 
     /// For saving: `(bits, palette, packed data)` of a section that
     /// [`compacted`](Self::compacted) to a palette, `None` otherwise.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn palette_parts(&self) -> Option<(u8, &[u16], Vec<u8>)> {
         match self {
             Self::Packed(p) => {

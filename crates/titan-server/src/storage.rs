@@ -55,7 +55,8 @@ impl std::fmt::Display for FormatError {
 /// A chunk read from disk: its coordinates and its 24 sections.
 pub type LoadedChunk = ((i32, i32), Vec<Section>);
 
-/// Serialises chunks, given as `(x, z, sections)`.
+/// Titan's older region format, kept to test reading it.
+#[cfg(test)]
 pub fn encode_region(chunks: &[(i32, i32, &[Section])]) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + chunks.len() * 256);
     out.extend_from_slice(MAGIC);
@@ -72,6 +73,7 @@ pub fn encode_region(chunks: &[(i32, i32, &[Section])]) -> Vec<u8> {
     out
 }
 
+#[cfg(test)]
 fn encode_section(out: &mut Vec<u8>, section: &Section) {
     // Unused palette entries are dropped and the narrowest width chosen first.
     let section = section.compacted();
@@ -198,23 +200,27 @@ pub struct Storage {
 }
 
 fn file_name((rx, rz): (i32, i32)) -> String {
-    format!("r.{rx}.{rz}.titan")
+    format!("r.{rx}.{rz}.mca")
 }
 
-fn parse_file_name(name: &str) -> Option<(i32, i32)> {
-    let rest = name.strip_prefix("r.")?.strip_suffix(".titan")?;
+fn parse_name(name: &str, extension: &str) -> Option<(i32, i32)> {
+    let rest = name.strip_prefix("r.")?.strip_suffix(extension)?;
     let (rx, rz) = rest.split_once('.')?;
     Some((rx.parse().ok()?, rz.parse().ok()?))
 }
 
 impl Storage {
-    /// Opens (creating if needed) a world directory.
+    /// Opens (creating if needed) a world directory. Chunks live in
+    /// `region/r.X.Z.mca`, the game's own layout, so the world can be
+    /// shared with other servers.
     pub fn open(dir: &Path) -> io::Result<Self> {
-        fs::create_dir_all(dir)?;
+        fs::create_dir_all(dir.join("region"))?;
         Ok(Self { dir: dir.to_owned() })
     }
 
-    /// Loads every saved chunk.
+    /// Loads every saved chunk, including those in Titan's older region files
+    /// (`r.X.Z.titan` in the world folder), which are replaced by `.mca`
+    /// files the next time their region is saved.
     ///
     /// A region file that cannot be read is renamed with a `.corrupt` suffix
     /// and skipped, so that one bad file never stops the server or gets
@@ -225,11 +231,14 @@ impl Storage {
             let path = entry?.path();
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
             if name.ends_with(".tmp") {
-                // Left behind by a crash in the middle of a save; the real file is intact.
                 let _ = fs::remove_file(&path);
                 continue;
             }
-            let Some((rx, rz)) = parse_file_name(name) else { continue };
+            let Some((rx, rz)) = parse_name(name, ".titan") else { continue };
+            // A newer `.mca` for the same region wins over the old file.
+            if self.dir.join("region").join(file_name((rx, rz))).exists() {
+                continue;
+            }
             let loaded = fs::read(&path).map_err(|e| FormatError(e.to_string())).and_then(|bytes| {
                 let chunks = decode_region(&bytes, state_count)?;
                 match chunks.iter().find(|((x, z), _)| region_of(*x, *z) != (rx, rz)) {
@@ -246,6 +255,23 @@ impl Storage {
                 }
             }
         }
+        for entry in fs::read_dir(self.dir.join("region"))? {
+            let path = entry?.path();
+            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+            if name.ends_with(".tmp") {
+                let _ = fs::remove_file(&path);
+                continue;
+            }
+            let Some((rx, rz)) = parse_name(name, ".mca") else { continue };
+            match fs::read(&path).map_err(|e| FormatError(e.to_string())).and_then(|bytes| crate::anvil::decode_region(&bytes)) {
+                Ok(found) => chunks.extend(found.into_iter().filter(|((x, z), _)| region_of(*x, *z) == (rx, rz))),
+                Err(err) => {
+                    let aside = path.with_extension("mca.corrupt");
+                    warn!(file = %path.display(), %err, aside = %aside.display(), "cannot read region file; setting it aside");
+                    fs::rename(&path, &aside)?;
+                }
+            }
+        }
         Ok(chunks)
     }
 
@@ -253,20 +279,30 @@ impl Storage {
     /// then renamed over the old one, so a crash leaves either the old or the
     /// new file, never half of one.
     pub fn write(&self, region: (i32, i32), bytes: &[u8]) -> io::Result<()> {
-        let path = self.dir.join(file_name(region));
-        let tmp = path.with_extension("titan.tmp");
+        fs::create_dir_all(self.dir.join("region"))?;
+        let path = self.dir.join("region").join(file_name(region));
+        let tmp = path.with_extension("mca.tmp");
         let mut file = fs::File::create(&tmp)?;
         file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&tmp, &path)
+        fs::rename(&tmp, &path)?;
+        self.remove_legacy(region)
     }
 
     /// Deletes a region file, if it exists.
     pub fn remove(&self, region: (i32, i32)) -> io::Result<()> {
-        match fs::remove_file(self.dir.join(file_name(region))) {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-            other => other,
+        match fs::remove_file(self.dir.join("region").join(file_name(region))) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+            _ => {}
+        }
+        self.remove_legacy(region)
+    }
+
+    fn remove_legacy(&self, (rx, rz): (i32, i32)) -> io::Result<()> {
+        match fs::remove_file(self.dir.join(format!("r.{rx}.{rz}.titan"))) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
         }
     }
 }
@@ -378,51 +414,56 @@ mod tests {
         assert_eq!(region_of(32, -1), (1, -1));
         assert_eq!(region_of(-1, -32), (-1, -1));
         assert_eq!(region_of(-33, 64), (-2, 2));
-        assert_eq!(parse_file_name(&file_name((-2, 5))), Some((-2, 5)));
-        assert_eq!(parse_file_name("level.dat"), None);
-        assert_eq!(parse_file_name("r.1.titan"), None);
+        assert_eq!(parse_name(&file_name((-2, 5)), ".mca"), Some((-2, 5)));
+        assert_eq!(parse_name("level.dat", ".mca"), None);
+        assert_eq!(parse_name("r.1.mca", ".mca"), None);
     }
 
     #[test]
     fn writes_are_atomic_and_leftovers_are_cleaned() {
+        use crate::anvil::encode_region as mca;
         let dir = temp_dir("atomic");
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
-        storage.write((0, 0), &encode_region(&[(1, 2, &sections)])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections)])).unwrap();
         // Rewriting replaces the file and leaves no temporary behind.
-        storage.write((0, 0), &encode_region(&[(1, 2, &sections), (3, 4, &sections)])).unwrap();
-        let names: Vec<_> = fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(names, ["r.0.0.titan"]);
+        storage.write((0, 0), &mca(&[(1, 2, &sections), (3, 4, &sections)])).unwrap();
+        let names: Vec<_> = fs::read_dir(dir.join("region")).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["r.0.0.mca"]);
         // A temporary file from a crashed save is removed on the next load.
-        fs::write(dir.join("r.0.0.titan.tmp"), b"half a file").unwrap();
+        fs::write(dir.join("region").join("r.0.0.mca.tmp"), b"half a file").unwrap();
         let chunks = storage.load_all(37_840).unwrap();
         assert_eq!(chunks.len(), 2);
-        assert!(!dir.join("r.0.0.titan.tmp").exists());
+        assert!(!dir.join("region").join("r.0.0.mca.tmp").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_corrupt_file_is_set_aside_and_the_rest_still_load() {
+        use crate::anvil::encode_region as mca;
         let dir = temp_dir("corrupt");
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
-        storage.write((0, 0), &encode_region(&[(1, 2, &sections)])).unwrap();
-        storage.write((1, 0), &encode_region(&[(33, 2, &sections)])).unwrap();
-        let mut bytes = fs::read(dir.join("r.1.0.titan")).unwrap();
-        bytes[20] ^= 0xFF;
-        fs::write(dir.join("r.1.0.titan"), bytes).unwrap();
-        // A file whose chunks do not belong to its region is just as bad.
-        storage.write((5, 5), &encode_region(&[(1, 2, &sections)])).unwrap();
-
+        storage.write((0, 0), &mca(&[(1, 2, &sections)])).unwrap();
+        fs::write(dir.join("region").join("r.1.0.mca"), b"not a region file").unwrap();
         let chunks = storage.load_all(37_840).unwrap();
         assert_eq!(chunks.len(), 1, "only the intact region loads");
         assert_eq!(chunks[0].0, (1, 2));
-        assert!(dir.join("r.1.0.titan.corrupt").exists(), "the damaged file is kept for inspection");
-        assert!(dir.join("r.5.5.titan.corrupt").exists());
-        assert!(!dir.join("r.1.0.titan").exists());
-        // Saving the region again does not clobber the evidence.
-        storage.write((1, 0), &encode_region(&[(33, 2, &sections)])).unwrap();
-        assert!(dir.join("r.1.0.titan.corrupt").exists());
+        assert!(dir.join("region").join("r.1.0.mca.corrupt").exists(), "the damaged file is kept for inspection");
+        assert!(!dir.join("region").join("r.1.0.mca").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn titans_older_files_load_and_are_replaced_on_save() {
+        let dir = temp_dir("legacy");
+        let storage = Storage::open(&dir).unwrap();
+        let sections = sample_sections();
+        fs::write(dir.join("r.0.0.titan"), encode_region(&[(1, 2, &sections)])).unwrap();
+        assert_eq!(storage.load_all(37_840).unwrap().len(), 1);
+        storage.write((0, 0), &crate::anvil::encode_region(&[(1, 2, &sections)])).unwrap();
+        assert!(!dir.join("r.0.0.titan").exists());
+        assert_eq!(storage.load_all(37_840).unwrap().len(), 1);
         fs::remove_dir_all(&dir).unwrap();
     }
 

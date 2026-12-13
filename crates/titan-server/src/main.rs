@@ -1,4 +1,5 @@
 mod access;
+mod anvil;
 mod blockdef;
 mod blockentity;
 mod building;
@@ -12,6 +13,7 @@ mod lang;
 mod light;
 mod logging;
 mod login;
+mod nbt;
 mod net;
 #[cfg(feature = "online")]
 mod online;

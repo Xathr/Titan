@@ -908,10 +908,10 @@ mod tests {
         dig(&mut s, 0, (1, -61, 0), 2).await;
         updates_until_ack(&mut s).await;
         assert_eq!(shared.world.block_at(3, -60, 0), Some(1));
-        assert!(!dir.join("r.0.0.titan").exists(), "nothing is written until a save");
+        assert!(!dir.join("region").join("r.0.0.mca").exists(), "nothing is written until a save");
         stop.send(()).unwrap();
         finished.await.unwrap(); // shutting down saves
-        assert!(dir.join("r.0.0.titan").exists());
+        assert!(dir.join("region").join("r.0.0.mca").exists());
 
         // Second run, same directory: the changes are still there.
         let (addr, shared, stop, finished) = start_saving(&dir, 0).await;
@@ -939,7 +939,7 @@ mod tests {
         assert_eq!(shared.world.edited_chunks(), 1);
 
         // Within a couple of seconds the autosave has written it, with the server still running.
-        let region = dir.join("r.0.0.titan");
+        let region = dir.join("region").join("r.0.0.mca");
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         while !region.exists() && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -956,10 +956,11 @@ mod tests {
         let dir = temp_world("damaged");
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("titan.game"), titan_protocol::GAME_VERSION).unwrap();
-        std::fs::write(dir.join("r.0.0.titan"), b"this is not a region file").unwrap();
+        std::fs::create_dir_all(dir.join("region")).unwrap();
+        std::fs::write(dir.join("region").join("r.0.0.mca"), b"this is not a region file").unwrap();
         let (_addr, shared, stop, finished) = start_saving(&dir, 0).await;
         assert_eq!(shared.world.edited_chunks(), 0, "the damaged file is ignored");
-        assert!(dir.join("r.0.0.titan.corrupt").exists(), "and kept aside for inspection");
+        assert!(dir.join("region").join("r.0.0.mca.corrupt").exists(), "and kept aside for inspection");
         stop.send(()).unwrap();
         finished.await.unwrap();
         std::fs::remove_dir_all(&dir).unwrap();

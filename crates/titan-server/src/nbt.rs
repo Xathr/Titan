@@ -1,0 +1,281 @@
+//! Named Binary Tag, the format the game saves worlds in.
+//!
+//! Only what chunk files need: reading and writing every tag type, with
+//! compounds kept in file order. Strings are used as UTF-8 (the game's
+//! "modified UTF-8" is identical for everything but NUL and emoji).
+
+use std::io::{Read, Write};
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Tag {
+    Byte(i8),
+    Short(i16),
+    Int(i32),
+    Long(i64),
+    Float(f32),
+    Double(f64),
+    ByteArray(Vec<u8>),
+    String(String),
+    List(Vec<Tag>),
+    Compound(Vec<(String, Tag)>),
+    IntArray(Vec<i32>),
+    LongArray(Vec<i64>),
+}
+
+#[derive(Debug)]
+pub struct NbtError(pub String);
+
+impl std::fmt::Display for NbtError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "bad NBT: {}", self.0)
+    }
+}
+
+impl Tag {
+    fn id(&self) -> u8 {
+        match self {
+            Tag::Byte(_) => 1,
+            Tag::Short(_) => 2,
+            Tag::Int(_) => 3,
+            Tag::Long(_) => 4,
+            Tag::Float(_) => 5,
+            Tag::Double(_) => 6,
+            Tag::ByteArray(_) => 7,
+            Tag::String(_) => 8,
+            Tag::List(_) => 9,
+            Tag::Compound(_) => 10,
+            Tag::IntArray(_) => 11,
+            Tag::LongArray(_) => 12,
+        }
+    }
+
+    pub fn get(&self, key: &str) -> Option<&Tag> {
+        match self {
+            Tag::Compound(items) => items.iter().find(|(k, _)| k == key).map(|(_, v)| v),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(&self) -> Option<&str> {
+        if let Tag::String(s) = self { Some(s) } else { None }
+    }
+
+    pub fn as_int(&self) -> Option<i32> {
+        match self {
+            Tag::Int(v) => Some(*v),
+            Tag::Byte(v) => Some(i32::from(*v)),
+            Tag::Short(v) => Some(i32::from(*v)),
+            _ => None,
+        }
+    }
+
+    pub fn as_list(&self) -> Option<&[Tag]> {
+        if let Tag::List(v) = self { Some(v) } else { None }
+    }
+
+    pub fn as_longs(&self) -> Option<&[i64]> {
+        if let Tag::LongArray(v) = self { Some(v) } else { None }
+    }
+}
+
+/// Builds a compound from `(name, tag)` pairs.
+pub fn compound<const N: usize>(items: [(&str, Tag); N]) -> Tag {
+    Tag::Compound(items.into_iter().map(|(k, v)| (k.to_owned(), v)).collect())
+}
+
+fn put_str(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u16).to_be_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn put_payload(out: &mut Vec<u8>, tag: &Tag) {
+    match tag {
+        Tag::Byte(v) => out.push(*v as u8),
+        Tag::Short(v) => out.extend_from_slice(&v.to_be_bytes()),
+        Tag::Int(v) => out.extend_from_slice(&v.to_be_bytes()),
+        Tag::Long(v) => out.extend_from_slice(&v.to_be_bytes()),
+        Tag::Float(v) => out.extend_from_slice(&v.to_be_bytes()),
+        Tag::Double(v) => out.extend_from_slice(&v.to_be_bytes()),
+        Tag::ByteArray(v) => {
+            out.extend_from_slice(&(v.len() as i32).to_be_bytes());
+            out.extend_from_slice(v);
+        }
+        Tag::String(s) => put_str(out, s),
+        Tag::List(items) => {
+            out.push(items.first().map_or(0, Tag::id));
+            out.extend_from_slice(&(items.len() as i32).to_be_bytes());
+            for item in items {
+                put_payload(out, item);
+            }
+        }
+        Tag::Compound(items) => {
+            for (key, value) in items {
+                out.push(value.id());
+                put_str(out, key);
+                put_payload(out, value);
+            }
+            out.push(0);
+        }
+        Tag::IntArray(v) => {
+            out.extend_from_slice(&(v.len() as i32).to_be_bytes());
+            for x in v {
+                out.extend_from_slice(&x.to_be_bytes());
+            }
+        }
+        Tag::LongArray(v) => {
+            out.extend_from_slice(&(v.len() as i32).to_be_bytes());
+            for x in v {
+                out.extend_from_slice(&x.to_be_bytes());
+            }
+        }
+    }
+}
+
+/// Serialises a root compound the way chunk files store it (an empty root name).
+pub fn write_root(tag: &Tag) -> Vec<u8> {
+    let mut out = vec![tag.id()];
+    put_str(&mut out, "");
+    put_payload(&mut out, tag);
+    out
+}
+
+struct Cur<'a>(&'a [u8]);
+
+impl<'a> Cur<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8], NbtError> {
+        if self.0.len() < n {
+            return Err(NbtError("unexpected end".into()));
+        }
+        let (a, b) = self.0.split_at(n);
+        self.0 = b;
+        Ok(a)
+    }
+    fn arr<const N: usize>(&mut self) -> Result<[u8; N], NbtError> {
+        Ok(self.take(N)?.try_into().expect("length checked"))
+    }
+    fn len(&mut self) -> Result<usize, NbtError> {
+        let n = i32::from_be_bytes(self.arr()?);
+        usize::try_from(n).map_err(|_| NbtError("negative length".into()))
+    }
+    fn string(&mut self) -> Result<String, NbtError> {
+        let n = u16::from_be_bytes(self.arr()?) as usize;
+        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| NbtError("string is not UTF-8".into()))
+    }
+}
+
+fn read_payload(c: &mut Cur, id: u8, depth: u32) -> Result<Tag, NbtError> {
+    if depth > 512 {
+        return Err(NbtError("nested too deeply".into()));
+    }
+    Ok(match id {
+        1 => Tag::Byte(c.arr::<1>()?[0] as i8),
+        2 => Tag::Short(i16::from_be_bytes(c.arr()?)),
+        3 => Tag::Int(i32::from_be_bytes(c.arr()?)),
+        4 => Tag::Long(i64::from_be_bytes(c.arr()?)),
+        5 => Tag::Float(f32::from_be_bytes(c.arr()?)),
+        6 => Tag::Double(f64::from_be_bytes(c.arr()?)),
+        7 => {
+            let n = c.len()?;
+            Tag::ByteArray(c.take(n)?.to_vec())
+        }
+        8 => Tag::String(c.string()?),
+        9 => {
+            let kind = c.arr::<1>()?[0];
+            let n = c.len()?;
+            if kind == 0 && n > 0 {
+                return Err(NbtError("list of nothing".into()));
+            }
+            let mut items = Vec::with_capacity(n.min(4096));
+            for _ in 0..n {
+                items.push(read_payload(c, kind, depth + 1)?);
+            }
+            Tag::List(items)
+        }
+        10 => {
+            let mut items = Vec::new();
+            loop {
+                let kind = c.arr::<1>()?[0];
+                if kind == 0 {
+                    break;
+                }
+                let key = c.string()?;
+                items.push((key, read_payload(c, kind, depth + 1)?));
+            }
+            Tag::Compound(items)
+        }
+        11 => {
+            let n = c.len()?;
+            let raw = c.take(n.checked_mul(4).ok_or_else(|| NbtError("too long".into()))?)?;
+            Tag::IntArray(raw.chunks_exact(4).map(|b| i32::from_be_bytes(b.try_into().expect("four"))).collect())
+        }
+        12 => {
+            let n = c.len()?;
+            let raw = c.take(n.checked_mul(8).ok_or_else(|| NbtError("too long".into()))?)?;
+            Tag::LongArray(raw.chunks_exact(8).map(|b| i64::from_be_bytes(b.try_into().expect("eight"))).collect())
+        }
+        other => return Err(NbtError(format!("unknown tag type {other}"))),
+    })
+}
+
+/// Parses a root compound (any root name).
+pub fn read_root(bytes: &[u8]) -> Result<Tag, NbtError> {
+    let mut c = Cur(bytes);
+    let id = c.arr::<1>()?[0];
+    if id != 10 {
+        return Err(NbtError("root is not a compound".into()));
+    }
+    c.string()?;
+    read_payload(&mut c, id, 0)
+}
+
+/// Compresses with zlib, which is what region files use.
+pub fn zlib(data: &[u8]) -> Vec<u8> {
+    let mut enc = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    enc.write_all(data).expect("writing to memory");
+    enc.finish().expect("writing to memory")
+}
+
+pub fn unzlib(data: &[u8]) -> Result<Vec<u8>, NbtError> {
+    let mut out = Vec::new();
+    flate2::read::ZlibDecoder::new(data).read_to_end(&mut out).map_err(|e| NbtError(e.to_string()))?;
+    Ok(out)
+}
+
+pub fn ungzip(data: &[u8]) -> Result<Vec<u8>, NbtError> {
+    let mut out = Vec::new();
+    flate2::read::GzDecoder::new(data).read_to_end(&mut out).map_err(|e| NbtError(e.to_string()))?;
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_tag_type_round_trips() {
+        let tag = compound([
+            ("b", Tag::Byte(-3)),
+            ("s", Tag::Short(300)),
+            ("i", Tag::Int(-70000)),
+            ("l", Tag::Long(1 << 40)),
+            ("f", Tag::Float(1.5)),
+            ("d", Tag::Double(-2.25)),
+            ("ba", Tag::ByteArray(vec![1, 2, 3])),
+            ("str", Tag::String("héllo".into())),
+            ("list", Tag::List(vec![Tag::Int(1), Tag::Int(2)])),
+            ("empty", Tag::List(vec![])),
+            ("nest", compound([("x", Tag::Byte(1))])),
+            ("ia", Tag::IntArray(vec![-1, 5])),
+            ("la", Tag::LongArray(vec![i64::MIN, 7])),
+        ]);
+        assert_eq!(read_root(&write_root(&tag)).unwrap(), tag);
+        assert_eq!(unzlib(&zlib(&write_root(&tag))).unwrap(), write_root(&tag));
+    }
+
+    #[test]
+    fn garbage_is_rejected_not_trusted() {
+        assert!(read_root(&[10, 0, 0, 3, 0, 1, b'x']).is_err());
+        assert!(read_root(&[9, 0, 0]).is_err());
+        
+    }
+}
