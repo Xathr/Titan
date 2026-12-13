@@ -473,6 +473,11 @@ impl World {
         made
     }
 
+    /// Fluid blocks of newly generated chunks that should be ticked.
+    pub fn take_pending_fluids(&self) -> Vec<(i32, i32, i32)> {
+        self.generator.take_pending_fluids()
+    }
+
     /// Lets go of what the terrain generator keeps once nothing was made for a while.
     pub fn trim_idle_generation(&self) {
         self.generator.trim_if_idle(std::time::Duration::from_secs(20));

@@ -25,6 +25,9 @@ pub const WATER: u16 = 2;
 pub const LAVA: u16 = 3;
 
 /// The names of the blocks a chunk uses; a block is its number here.
+/// How many layers from the bottom of the world the ore veins' noise is worked out for.
+const ORE_LAYERS: i32 = 128;
+
 #[derive(Debug, Clone)]
 pub struct Palette {
     names: Vec<Arc<str>>,
@@ -114,12 +117,12 @@ struct Context<'a> {
     stone_above: i32,
     stone_below: i32,
     water_height: i32,
-    biome: Option<String>,
+    biome: Option<&'a str>,
     chunk_x: i32,
     chunk_z: i32,
     preliminary: &'a [f32],
     biomes: &'a dyn BiomeAt,
-    ore_density: &'a HashMap<usize, Vec<f32>>,
+    ore_density: &'a [(usize, Vec<f32>)],
 }
 
 /// Builds the surface of chunks for one world.
@@ -161,7 +164,7 @@ pub struct CarveBlocks {
 /// material of a block later (when a cave opens the ground).
 pub struct SurfaceInfo {
     preliminary: Vec<f32>,
-    ore_density: HashMap<usize, Vec<f32>>,
+    ore_density: Vec<(usize, Vec<f32>)>,
 }
 
 struct Compiler<'a, 'w> {
@@ -279,11 +282,11 @@ impl<'a> Context<'a> {
         })
     }
 
-    fn biome(&mut self) -> &str {
+    fn biome(&mut self) -> &'a str {
         if self.biome.is_none() {
-            self.biome = Some(self.biomes.biome_at(self.x, self.y, self.z).to_owned());
+            self.biome = Some(self.biomes.biome_at(self.x, self.y, self.z));
         }
-        self.biome.as_deref().unwrap_or("")
+        self.biome.unwrap_or("")
     }
 }
 
@@ -405,7 +408,8 @@ impl SurfaceBuilder {
         let height_at = |x: i32, z: i32| heights[(z * 16 + x) as usize];
         let preliminary_volume = Volume::new([16, 1, 16], [min_x, 0, min_z], [1, 1, 1]);
         let preliminary = self.preliminary.sample_volume(&preliminary_volume);
-        let ore_density: HashMap<usize, Vec<f32>> = self.ore_veins.iter().map(|n| (Arc::as_ptr(n) as usize, n.sample_volume(&volume))).collect();
+        let ore_volume = Volume::new([16, ORE_LAYERS, 16], [min_x, MIN_Y, min_z], [1, 1, 1]);
+        let ore_density: Vec<(usize, Vec<f32>)> = self.ore_veins.iter().map(|n| (Arc::as_ptr(n) as usize, n.sample_volume(&ore_volume))).collect();
         for x in 0..16 {
             for z in 0..16 {
                 let (block_x, block_z) = (min_x + x, min_z + z);
@@ -495,11 +499,17 @@ impl SurfaceBuilder {
                 }
             }
             Rule::OreVein(vein) => {
-                let index = ((z - ctx.chunk_z * 16) * 16 + (x - ctx.chunk_x * 16)) as usize * HEIGHT as usize + (y - MIN_Y) as usize;
-                let _ = index;
-                let volume = Volume::new([16, HEIGHT, 16], [ctx.chunk_x * 16, MIN_Y, ctx.chunk_z * 16], [1, 1, 1]);
+                // Veins only exist below y = 51, so only the lower part is worked out.
+                if y - MIN_Y >= ORE_LAYERS {
+                    return None;
+                }
+                let volume = Volume::new([16, ORE_LAYERS, 16], [ctx.chunk_x * 16, MIN_Y, ctx.chunk_z * 16], [1, 1, 1]);
                 let at = volume.index(x - ctx.chunk_x * 16, y - MIN_Y, z - ctx.chunk_z * 16);
-                let density = ctx.ore_density[&(Arc::as_ptr(&vein.density) as usize)][at];
+                let lookup = |node: &Arc<Node>| -> &[f32] {
+                    let key = Arc::as_ptr(node) as usize;
+                    ctx.ore_density.iter().find(|(k, _)| *k == key).map_or(&[][..], |(_, v)| v.as_slice())
+                };
+                let density = lookup(&vein.density)[at];
                 if density <= 0.0 {
                     return None;
                 }
@@ -507,7 +517,7 @@ impl SurfaceBuilder {
                 if random.next_float() > density {
                     return None;
                 }
-                let richness = ctx.ore_density[&(Arc::as_ptr(&vein.richness) as usize)][at];
+                let richness = lookup(&vein.richness)[at];
                 if random.next_float() < richness && vein.filler_gap.sample(x, y, z) < 0.0 {
                     return Some(if random.next_float() < vein.raw_chance { vein.raw } else { vein.ore });
                 }
@@ -522,7 +532,10 @@ impl SurfaceBuilder {
 
     fn test(&self, condition: &Cond, ctx: &mut Context<'_>) -> bool {
         match condition {
-            Cond::Biome(names) => ctx.biome().to_owned().as_str() != "" && names.iter().any(|n| n == ctx.biome()),
+            Cond::Biome(names) => {
+                let biome = ctx.biome();
+                !biome.is_empty() && names.iter().any(|n| n == biome)
+            }
             Cond::NoiseThreshold { noise, min, max, is_3d } => {
                 let y = if *is_3d { f64::from(ctx.y) } else { 0.0 };
                 let value = f64::from(noise.get(f64::from(ctx.x), y, f64::from(ctx.z)));
