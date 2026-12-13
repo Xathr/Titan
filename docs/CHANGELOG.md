@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.46.3
+- Fix: the 26.4 client crashed reading the command list ("No value with id 103"). 26.4 positions (`~ ~ ~` arguments) carry one more byte. The command packet was now checked by decoding it with the game's own decoder: it reads cleanly to the last byte.
+
 ## v0.46.2
 - Fix: joining crashed the 26.4 client ("Login packet was larger than expected, 9 bytes extra"). 26.4 dropped the world seed and the debug-world flag from the spawn info; Titan no longer sends them.
 - The command list now uses 26.4's argument type numbers (they were renumbered), and other players' position updates carry the new head direction.

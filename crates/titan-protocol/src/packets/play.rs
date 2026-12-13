@@ -1017,7 +1017,10 @@ impl Encode for Commands {
                     }
                     ArgType::Player => out.write_varint(18),
                     ArgType::BlockPos => out.write_varint(1),
-                    ArgType::Position => out.write_varint(61),
+                    ArgType::Position => {
+                        out.write_varint(61);
+                        out.write_bool(true); // centre the block coordinates
+                    }
                     ArgType::BlockState => out.write_varint(3),
                 }
             }
@@ -1385,6 +1388,15 @@ mod tests {
         // Trailing bytes and truncation are rejected.
         assert!(PlayerMove::decode(serverbound::MOVE_PLAYER_STATUS_ONLY, &[0, 0]).is_err());
         assert!(PlayerMove::decode(serverbound::MOVE_PLAYER_POS, &pos_rot[..10]).is_err());
+    }
+
+    /// Prints the command packet in hex, for checking against the game's own decoder.
+    #[test]
+    #[ignore = "debugging aid"]
+    fn dump_command_packet() {
+        let mut out = Vec::new();
+        Commands { commands: vec![Spec::word("help", vec![Spec::arg("page", ArgType::Integer, vec![])]), Spec::word("gmc", vec![Spec::arg("player", ArgType::Player, vec![])]), Spec::word_then("time", vec![Spec::arg("ticks", ArgType::Integer, vec![]), Spec::arg("v", ArgType::Position, vec![]), Spec::arg("f", ArgType::Float, vec![]), Spec::arg("t", ArgType::Text, vec![]), Spec::arg("b", ArgType::BlockPos, vec![Spec::arg("s", ArgType::BlockState, vec![])]), Spec::arg("w", ArgType::Word, vec![])])] }.encode(&mut out);
+        println!("HEX {}", out.iter().map(|b| format!("{b:02x}")).collect::<String>());
     }
 
     #[test]
