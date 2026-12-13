@@ -1,0 +1,18 @@
+# Titan language file. Edit the text after each "=" to translate or reword it.
+# {name}-style words are filled in by the server; keep them in your text.
+# Colour codes use the section sign (§a green, §c red, §e yellow, §7 grey, §r reset).
+# Delete a line to get the built-in English text back.
+
+player_joined = "{name} joined the game"
+player_left = "{name} left the game"
+server_full = "The server is full ({max}/{max} players)."
+already_online = "A player with that name is already online."
+slow_down = "You are sending messages too quickly. Please slow down."
+kick_spam = "Kicked for spamming"
+kick_timeout = "Timed out"
+kick_too_far_behind = "Disconnected: too far behind the server"
+kick_bad_move = "Invalid move player packet received"
+kick_bad_hotbar = "Invalid hotbar selection"
+no_player = "! No player called {name} is online"
+unknown_command = "! Unknown command: /{name}. Type /help for a list of commands."
+type_help = "Type /help for a list of commands."

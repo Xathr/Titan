@@ -7,6 +7,7 @@ mod connect;
 mod config_data;
 mod connection;
 mod fluid;
+mod lang;
 mod light;
 mod logging;
 mod login;
@@ -54,6 +55,11 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+
+    if let Err(err) = lang::load_or_create(&PathBuf::from("lang.toml")) {
+        error!("{err}");
+        return ExitCode::FAILURE;
+    }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(config.effective_worker_threads())

@@ -734,7 +734,7 @@ impl PlayerSlot<'_> {
             self.players.broadcast_except(frame(&equipment), self.entity_id);
         }
         self.players.broadcast(frame(&SystemChat::colored(
-            format!("{} joined the game", self.name),
+            crate::lang::tr_with("player_joined", &[("name", &self.name)]),
             "yellow",
         )));
         others
@@ -761,7 +761,7 @@ impl Drop for PlayerSlot<'_> {
             self.players.broadcast(frame(&RemoveEntities { entity_ids: vec![self.entity_id] }));
             self.players.broadcast(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
             self.players.broadcast(frame(&SystemChat::colored(
-                format!("{} left the game", self.name),
+                crate::lang::tr_with("player_left", &[("name", &self.name)]),
                 "yellow",
             )));
         }

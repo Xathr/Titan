@@ -153,8 +153,8 @@ where
         Ok(slot) => slot,
         Err(err) => {
             let message = match err {
-                JoinError::Full(max) => format!("The server is full ({max}/{max} players)."),
-                JoinError::AlreadyOnline => "A player with that name is already online.".to_owned(),
+                JoinError::Full(max) => crate::lang::tr_with("server_full", &[("max", &max.to_string())]),
+                JoinError::AlreadyOnline => crate::lang::tr("already_online"),
             };
             write_typed(w, &LoginDisconnect::plain(&message)).await?;
             return finish(r, w).await;

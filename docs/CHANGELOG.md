@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.50.0
+- Language file: `lang.toml` is written next to `titan.toml` on first start. Join and leave messages, the server-full and already-online messages, kick reasons, the chat slow-down notice and the common command errors can be translated or reworded there. Missing lines fall back to English, so old files keep working.
+
 ## v0.49.0
 - Signs: they can be placed (standing, turned the way you face, or on a wall), the editor opens when you place one or right-click it, the text is shown to everyone and kept when the server restarts (`blockentities.json` in the world folder), and breaking a sign removes its text. Hanging signs are not placeable yet.
 

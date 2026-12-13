@@ -336,7 +336,7 @@ where
                             }
                         }
                         Err(RecvError::Lagged(_)) => {
-                            return kick(w, name, "Disconnected: too far behind the server").await;
+                            return kick(w, name, &crate::lang::tr("kick_too_far_behind")).await;
                         }
                         Err(RecvError::Closed) => return Ok(()),
                     }
@@ -369,7 +369,7 @@ where
                     | serverbound::MOVE_PLAYER_STATUS_ONLY => {
                         let mv = PlayerMove::decode(packet.id, &packet.body)?;
                         if !is_sane(&mv) {
-                            return kick(w, name, "Invalid move player packet received").await;
+                            return kick(w, name, &crate::lang::tr("kick_bad_move")).await;
                         }
                         slot.apply_move(&mv);
                         if let Some((x, _, z)) = mv.position {
@@ -405,7 +405,7 @@ where
                     serverbound::SET_CARRIED_ITEM => {
                         let selected: SetCarriedItem = packet.decode()?;
                         if !hotbar.select(selected.slot) {
-                            return kick(w, name, "Invalid hotbar selection").await;
+                            return kick(w, name, &crate::lang::tr("kick_bad_hotbar")).await;
                         }
                         slot.select_hotbar(selected.slot as u8);
                     }
@@ -453,10 +453,10 @@ where
                         match chat_limit.check(Instant::now()) {
                             ChatVerdict::Allow => {}
                             ChatVerdict::Drop => {
-                                send_notice(w, SLOW_DOWN).await?;
+                                send_notice(w, &crate::lang::tr("slow_down")).await?;
                                 continue;
                             }
-                            ChatVerdict::Kick => return kick(w, name, "Kicked for spamming").await,
+                            ChatVerdict::Kick => return kick(w, name, &crate::lang::tr("kick_spam")).await,
                         }
                         let text = clean_chat(&chat.message);
                         if !text.is_empty() {
@@ -469,10 +469,10 @@ where
                         match chat_limit.check(Instant::now()) {
                             ChatVerdict::Allow => {}
                             ChatVerdict::Drop => {
-                                send_notice(w, SLOW_DOWN).await?;
+                                send_notice(w, &crate::lang::tr("slow_down")).await?;
                                 continue;
                             }
-                            ChatVerdict::Kick => return kick(w, name, "Kicked for spamming").await,
+                            ChatVerdict::Kick => return kick(w, name, &crate::lang::tr("kick_spam")).await,
                         }
                         info!("§e{name}§r ran §b/{}", clean_chat(&command.command));
                         let lines = {
@@ -507,7 +507,7 @@ where
             _ = ticker.tick() => {
                 if let Some((_, sent)) = pending {
                     if sent.elapsed() >= timing.keep_alive_timeout {
-                        return kick(w, name, "Timed out").await;
+                        return kick(w, name, &crate::lang::tr("kick_timeout")).await;
                     }
                 } else {
                     let id = started.elapsed().as_millis() as i64;
@@ -518,8 +518,6 @@ where
         }
     }
 }
-
-const SLOW_DOWN: &str = "You are sending messages too quickly. Please slow down.";
 
 /// Tells one player something, in red, without involving anyone else.
 async fn send_notice<W: AsyncWrite + Unpin>(w: &mut W, text: &str) -> Result<(), ConnectionError> {

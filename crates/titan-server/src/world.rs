@@ -886,7 +886,7 @@ fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP
 }
 
 /// Everything in a chunk packet after the chunk's X and Z.
-fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, edges: &Edges, entities: &[((i32, i32, i32), i32, Vec<u8>)]) -> Vec<u8> {
+fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, edges: &Edges, entities: &[crate::blockentity::Entry]) -> Vec<u8> {
     let heights = column_heights(sections, blocks);
     let mut out = Vec::with_capacity(8 * 1024);
 

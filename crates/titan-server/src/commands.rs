@@ -170,7 +170,7 @@ fn gamemode(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let target = words.next().unwrap_or(ctx.name);
     match ctx.players.set_game_mode(target, mode) {
         Some(name) => vec![format!("Set §f{name}§r's game mode to §a{label}§r")],
-        None => vec![format!("! No player called {target} is online")],
+        None => vec![crate::lang::tr_with("no_player", &[("name", target)])],
     }
 }
 
@@ -228,8 +228,8 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "speed" => speed(command, ctx),
         "tp" | "teleport" => teleport(command, ctx),
         "say" | "me" => say(command, ctx),
-        "" => vec!["Type /help for a list of commands.".to_owned()],
-        other => vec![format!("! Unknown command: /{other}. Type /help for a list of commands.")],
+        "" => vec![crate::lang::tr("type_help")],
+        other => vec![crate::lang::tr_with("unknown_command", &[("name", other)])],
     }
 }
 
@@ -308,7 +308,7 @@ fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
     };
     match ctx.players.set_speed(target, walk, fly, either) {
         Some(name) => vec![format!("Set §f{name}§r's {} speed to §a{value}§r (§7walk or fly: say which with /speed <n> walk|fly§r)", kind.as_deref().unwrap_or("current"))],
-        None => vec![format!("! No player called {target} is online")],
+        None => vec![crate::lang::tr_with("no_player", &[("name", target)])],
     }
 }
 
@@ -332,11 +332,11 @@ fn teleport(command: &str, ctx: &Context<'_>) -> Vec<String> {
         },
         [name] => match ctx.players.position_of(name) {
             Some((_, p)) => (ctx.name, p),
-            None => return vec![format!("! No player called {name} is online")],
+            None => return vec![crate::lang::tr_with("no_player", &[("name", name)])],
         },
         [who, other] => match ctx.players.position_of(other) {
             Some((_, p)) => (*who, p),
-            None => return vec![format!("! No player called {other} is online")],
+            None => return vec![crate::lang::tr_with("no_player", &[("name", other)])],
         },
         [who, x, y, z] => {
             let here = ctx.players.position_of(who).map_or(ctx.position, |p| p.1);
@@ -349,7 +349,7 @@ fn teleport(command: &str, ctx: &Context<'_>) -> Vec<String> {
     };
     match ctx.players.teleport(who, to) {
         Some(name) => vec![format!("Teleported §f{name}§r to §a{:.1} {:.1} {:.1}", to.0, to.1, to.2)],
-        None => vec![format!("! No player called {who} is online")],
+        None => vec![crate::lang::tr_with("no_player", &[("name", who)])],
     }
 }
 

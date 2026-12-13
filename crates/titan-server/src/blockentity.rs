@@ -16,6 +16,9 @@ pub const MAX_LINE: usize = 384;
 
 type Pos = (i32, i32, i32);
 
+/// A block entity as a chunk packet needs it: where, which kind, its tag.
+pub type Entry = (Pos, i32, Vec<u8>);
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Sign {
     pub front: [String; 4],
@@ -101,7 +104,7 @@ impl BlockEntities {
     }
 
     /// What goes with the chunk's packet: each entity's position and tag.
-    pub fn in_chunk(&self, chunk: (i32, i32)) -> Vec<(Pos, i32, Vec<u8>)> {
+    pub fn in_chunk(&self, chunk: (i32, i32)) -> Vec<Entry> {
         let signs = self.signs();
         let low = (chunk.0 * 16, i32::MIN, chunk.1 * 16);
         let high = (chunk.0 * 16 + 15, i32::MAX, chunk.1 * 16 + 15);
