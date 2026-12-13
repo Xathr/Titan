@@ -12,6 +12,7 @@
 
 #![allow(clippy::needless_range_loop, clippy::int_plus_one, clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
 
+mod mushroom;
 mod tree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -49,6 +50,10 @@ impl Wg {
                 return value;
             }
         }
+    }
+
+    fn next_boolean(&mut self) -> bool {
+        self.bits(1) != 0
     }
 
     fn next_float(&mut self) -> f32 {
@@ -619,6 +624,8 @@ struct Ctx {
     replaceable: HashSet<String>,
     replaceable_by_trees: HashSet<String>,
     logs: HashSet<String>,
+    leaves: HashSet<String>,
+    replaceable_by_mushrooms: HashSet<String>,
     cannot_replace_below: HashSet<String>,
     /// The leaf blocks trees make, by palette entry.
     leaf_info: tree::LeafInfo,
@@ -777,6 +784,7 @@ enum Feature {
     ScatteredOre(Ore),
     Simple(SimpleBlock),
     Tree(tree::Tree),
+    Mushroom(mushroom::Mushroom),
     Fallen(tree::Fallen),
     /// Tries each entry's chance in turn; otherwise places the default.
     Selector { entries: Vec<(f32, Placed)>, default: Box<Placed> },
@@ -951,6 +959,7 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "scattered_ore" => Feature::ScatteredOre(parse_ore(data, configured, palette)?),
         "simple_block" => Feature::Simple(parse_simple_block(data, configured, palette)?),
         "tree" => Feature::Tree(tree::parse_tree(configured, palette)?),
+        "huge_brown_mushroom" | "huge_red_mushroom" => Feature::Mushroom(mushroom::parse(data, configured, palette)?),
         "fallen_tree" => Feature::Fallen(tree::parse_fallen(configured, palette)?),
         "random_selector" => {
             let entries = configured["features"]
@@ -1027,6 +1036,9 @@ pub struct Decorator {
     ctx: Ctx,
     /// The slow noise the game uses to vary counts over the world.
     info_noise: crate::legacy_noise::Simplex,
+    /// Features outside any biome's list, made only for the comparison tests.
+    #[cfg(test)]
+    extra: Vec<(String, Option<Placed>)>,
 }
 
 impl Decorator {
@@ -1044,6 +1056,8 @@ impl Decorator {
             .collect();
         let order = sort_features(&lists);
         let steps: Vec<Vec<(String, Option<Placed>)>> = order.iter().map(|names| names.iter().map(|n| (n.clone(), parse_placed(data, n, palette))).collect()).collect();
+        #[cfg(test)]
+        let extra: Vec<(String, Option<Placed>)> = std::env::var("EXTRA_FEATURES").unwrap_or_default().split(',').filter(|n| !n.is_empty()).map(|n| (n.to_owned(), parse_placed(data, n, palette))).collect();
         let biome_steps = lists
             .iter()
             .map(|per_step| {
@@ -1076,11 +1090,13 @@ impl Decorator {
             replaceable: tag("replaceable"),
             replaceable_by_trees: tag("replaceable_by_trees"),
             logs: tag("logs"),
+            leaves: tag("leaves"),
+            replaceable_by_mushrooms: tag("replaceable_by_mushrooms"),
             cannot_replace_below: tag("cannot_replace_below_tree_trunk"),
             leaf_info,
         };
         let info_noise = crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(2345));
-        Self { seed, steps, biome_steps, biome_features, zoom_seed, ctx, info_noise }
+        Self { seed, steps, biome_steps, biome_features, zoom_seed, ctx, info_noise, #[cfg(test)] extra }
     }
 
     pub fn zoom_seed(&self) -> i64 {
@@ -1109,7 +1125,11 @@ impl Decorator {
     /// Places one feature by name at `origin`, with the generator seeded by
     /// `seed` (for checking features one at a time).
     pub fn place_named(&self, name: &str, region: &mut Region, seed: i64, origin: (i32, i32, i32)) -> bool {
-        let Some(placed) = self.steps.iter().flatten().find(|(n, _)| n == name).and_then(|(_, p)| p.as_ref()) else { return false };
+        #[cfg(test)]
+        let found = self.steps.iter().flatten().chain(self.extra.iter()).find(|(n, _)| n == name);
+        #[cfg(not(test))]
+        let found = self.steps.iter().flatten().find(|(n, _)| n == name);
+        let Some(placed) = found.and_then(|(_, p)| p.as_ref()) else { return false };
         let mut random = Wg::seeded(seed);
         self.run(placed, 0, region, &mut random, origin)
     }
@@ -1225,6 +1245,7 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
     match feature {
         Feature::Tree(t) => tree::place_tree(t, region, random, origin, ctx),
         Feature::Fallen(t) => tree::place_fallen(t, region, random, origin, ctx),
+        Feature::Mushroom(m) => mushroom::place(m, region, random, origin, ctx),
         Feature::Selector { .. } => unreachable!("selectors are placed by the decorator"),
         Feature::Ore(ore) => place_ore(ore, region, random, origin, ctx),
         Feature::ScatteredOre(ore) => place_scattered_ore(ore, region, random, origin, ctx),

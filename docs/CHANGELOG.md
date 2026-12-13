@@ -1,5 +1,10 @@
 # Changelog
 
+## v0.35.0
+- Dark forests: dark oak trees (a 2 by 2 trunk that can lean, with branches under a wide flat crown), the huge brown and red mushrooms, and the leaf litter the game scatters on the ground around oaks, birches and dark oaks. The dark forest's own mix (a chance of a huge mushroom, a dark oak, a fallen log or a birch or oak before a plain oak) is placed exactly as the game does. Checked against the game's own code: 30 dark oaks, 24 trees with leaf litter and 100 whole dark forest areas in a flat test world matched block for block, and 8 more areas (nine chunks each) of real terrain matched exactly.
+- The block data now covers the mushroom blocks and the leaf litter block.
+- Still to come: badlands, old growth taiga, swamp, cherry grove and mangrove trees, lilies, melons, lakes, springs, snow and ice.
+
 ## v0.34.0
 - Jungle trees: jungles and sparse jungles now grow their trees: the jungle tree with cocoa pods, trunk vines and vines hanging from the leaves, the big mega jungle tree (a 2 by 2 trunk with branches), the jungle bush, big oaks and fallen jungle logs. Vines that have nothing to hang on are removed afterwards, as the game does. Checked against the game's own tree code: 42 whole jungles in a flat test world matched block for block except one leaf's distance number in one of them (a rare ordering detail), and 43 areas (nine chunks each) of real terrain matched exactly.
 - Still to come: dark oak (and so dark forests, which also need huge mushrooms), badlands, old growth taiga, swamp, cherry grove and mangrove trees, mushrooms, lilies, melons, lakes, springs, snow and ice.

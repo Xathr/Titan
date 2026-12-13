@@ -625,14 +625,32 @@ mod tests {
         let world = Overworld::with_table(&data, std::env::var("SEED").unwrap().parse().unwrap(), std::sync::Arc::new(BiomeTable::load()));
         let (cx, cz): (i32, i32) = (std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
         let mut region = world.region_around(cx, cz);
-        world.decorate(&mut region);
+        if std::env::var("NODECOR").is_err() {
+            world.decorate(&mut region);
+        }
+        if std::env::var("BIOMEDUMP").is_ok() {
+            for yy in 58..=66 {
+                for zz in 6672..=6673 {
+                    for xx in 4287..=4289 {
+                        println!("BIOME {xx},{yy},{zz}={}", world.biome_name(region.biome_at(xx, yy, zz)));
+                    }
+                }
+            }
+        }
         let blocks = region.into_blocks();
         let volume = Volume::new([16, HEIGHT, 16], [0, MIN_Y, 0], [1, 1, 1]);
         let palette = world.palette();
         for z in 0..16 {
             for x in 0..16 {
                 for y in 0..HEIGHT {
-                    let name = palette.name(blocks[4][volume.index(x, y, z)]);
+                    let slot: usize = std::env::var("SLOT").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
+                    let name = palette.name(blocks[slot][volume.index(x, y, z)]);
+                    if std::env::var("ALL").is_ok() {
+                        let base = name.split('[').next().unwrap_or(name);
+                        if MIN_Y + y >= 55 && MIN_Y + y < 120 && !matches!(base, "air" | "stone" | "water" | "deepslate") {
+                            println!("BL {} {} {} {base}", cx * 16 + x + 16 * (slot as i32 % 3 - 1), MIN_Y + y, cz * 16 + z + 16 * (slot as i32 / 3 - 1));
+                        }
+                    }
                     if name.starts_with("birch_leaves") {
                         let d = name.split("distance=").nth(1).and_then(|r| r.split(',').next()).unwrap_or("?");
                         println!("LEAF {} {} {} d{d}", cx * 16 + x, MIN_Y + y, cz * 16 + z);
@@ -674,7 +692,7 @@ mod tests {
         let mut region = crate::feature::Region::new((0, 0), chunks, 0, flags);
         let name = std::env::var("FEATURE").unwrap();
         let seed: i64 = std::env::var("SEED").unwrap().parse().unwrap();
-        assert!(world.decorator().place_named(&name, &mut region, seed, (0, MIN_Y, 0)) || true);
+        assert!(world.decorator().place_named(&name, &mut region, seed, (0, std::env::var("POS_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(MIN_Y), 0)) || true);
         let blocks = region.into_blocks();
         let volume = Volume::new([16, HEIGHT, 16], [0, MIN_Y, 0], [1, 1, 1]);
         let mut out = Vec::new();
@@ -690,7 +708,11 @@ mod tests {
                         continue;
                     }
                     let base = full.split('[').next().unwrap_or(full);
-                    let extra = if base.ends_with("leaves") { format!(" d{}", full.split("distance=").nth(1).and_then(|r| r.split(',').next()).unwrap_or("?")) } else { String::new() };
+                    let extra = if base.contains("mushroom_block") || base == "mushroom_stem" {
+                        format!(" {}", &full[full.find('[').unwrap()..])
+                    } else if base == "leaf_litter" {
+                        if full.contains('[') { format!(" {}", &full[full.find('[').unwrap()..]) } else { " [facing=north,segment_amount=1]".to_owned() }
+                    } else if base.ends_with("leaves") { format!(" d{}", full.split("distance=").nth(1).and_then(|r| r.split(',').next()).unwrap_or("?")) } else { String::new() };
                     out.push(format!("B {x} {y} {z} {base}{extra}"));
                 }
             }

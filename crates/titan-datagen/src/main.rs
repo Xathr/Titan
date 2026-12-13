@@ -281,7 +281,7 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
 const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall", "age", "distance"];
 
 /// Blocks world generation sets properties on that no other rule lists.
-const EXTRA_BLOCKS: &[&str] = &["vine"];
+const EXTRA_BLOCKS: &[&str] = &["vine", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem"];
 
 /// One `block` line for each block whose placed state depends on how it is
 /// placed: its name, its first and default state IDs, and its properties with

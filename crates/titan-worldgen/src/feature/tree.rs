@@ -49,12 +49,14 @@ pub(super) fn register_leaf_info(info: &mut LeafInfo, leaves: Leaves) {
 }
 
 /// What runs after the tree is made.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 enum Decor {
     Beehive(f32),
     Cocoa(f32),
     TrunkVine,
     LeaveVine(f32),
+    /// Blocks scattered on the ground around the trunk, picked by weight.
+    PlaceOnGround { tries: i32, radius: i32, height: i32, states: Vec<(u16, u32)>, total: u32 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -63,6 +65,7 @@ enum Trunk {
     Fancy,
     Forking,
     MegaJungle,
+    DarkOak,
 }
 
 #[derive(Debug, Clone)]
@@ -74,12 +77,15 @@ enum Foliage {
     Acacia { radius: IntProvider, offset: IntProvider },
     MegaJungle { radius: IntProvider, offset: IntProvider, height: i32 },
     Bush { radius: IntProvider, offset: IntProvider, height: i32 },
+    DarkOak { radius: IntProvider, offset: IntProvider },
 }
 
 #[derive(Debug, Clone, Copy)]
 struct Size {
     limit: i32,
+    upper_limit: i32,
     lower: i32,
+    middle: i32,
     upper: i32,
     min_clipped: Option<i32>,
 }
@@ -129,6 +135,7 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
         "fancy_trunk_placer" => Trunk::Fancy,
         "forking_trunk_placer" => Trunk::Forking,
         "mega_jungle_trunk_placer" => Trunk::MegaJungle,
+        "dark_oak_trunk_placer" => Trunk::DarkOak,
         _ => return None,
     };
     let placer = &config["foliage_placer"];
@@ -140,14 +147,17 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
         "pine_foliage_placer" => Foliage::Pine { radius, offset, height: provider(placer, "height")? },
         "acacia_foliage_placer" => Foliage::Acacia { radius, offset },
         "jungle_foliage_placer" | "mega_jungle_foliage_placer" => Foliage::MegaJungle { radius, offset, height: int(placer, "height", 0) },
+        "dark_oak_foliage_placer" => Foliage::DarkOak { radius, offset },
         "bush_foliage_placer" => Foliage::Bush { radius, offset, height: int(placer, "height", 0) },
         "fancy_foliage_placer" => Foliage::Fancy { radius, offset, height: int(placer, "height", 0) },
         _ => return None,
     };
     let size = &config["minimum_size"];
-    if type_of(size) != "two_layers_feature_size" {
-        return None;
-    }
+    let three = match type_of(size) {
+        "two_layers_feature_size" => false,
+        "three_layers_feature_size" => true,
+        _ => return None,
+    };
     let mut decorators = Vec::new();
     for decorator in config["decorators"].as_array()? {
         decorators.push(match type_of(decorator) {
@@ -155,6 +165,19 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
             "cocoa" => Decor::Cocoa(decorator["probability"].as_f64()? as f32),
             "trunk_vine" => Decor::TrunkVine,
             "leave_vine" => Decor::LeaveVine(decorator["probability"].as_f64()? as f32),
+            "place_on_ground" => {
+                let provider = &decorator["block_state_provider"];
+                if type_of(provider) != "weighted" {
+                    return None;
+                }
+                let states = provider["entries"]
+                    .as_array()?
+                    .iter()
+                    .map(|e| Some((palette.id(&super::state_spec(&e["data"])?), e["weight"].as_u64()? as u32)))
+                    .collect::<Option<Vec<_>>>()?;
+                let total = states.iter().map(|s| s.1).sum();
+                Decor::PlaceOnGround { tries: int(decorator, "tries", 128), radius: int(decorator, "radius", 2), height: int(decorator, "height", 1), states, total }
+            }
             _ => return None,
         });
     }
@@ -174,7 +197,17 @@ pub(super) fn parse_tree(config: &Value, palette: &mut Palette) -> Option<Tree> 
         rand_a: int(trunk, "height_rand_a", 0),
         rand_b: int(trunk, "height_rand_b", 0),
         foliage,
-        size: Size { limit: int(size, "limit", 1), lower: int(size, "lower_size", 0), upper: int(size, "upper_size", 1), min_clipped: size.get("min_clipped_height").and_then(Value::as_i64).map(|n| n as i32) },
+        size: {
+            let upper = int(size, "upper_size", 1);
+            Size {
+                limit: int(size, "limit", 1),
+                upper_limit: if three { int(size, "upper_limit", 1) } else { 0 },
+                lower: int(size, "lower_size", 0),
+                middle: if three { int(size, "middle_size", 1) } else { upper },
+                upper,
+                min_clipped: size.get("min_clipped_height").and_then(Value::as_i64).map(|n| n as i32),
+            }
+        },
         decorators,
         vines: [vine("east", palette), vine("west", palette), vine("south", palette), vine("north", palette)],
         cocoa: std::array::from_fn(|i| palette.id(&format!("cocoa[age={},facing={}]", i / 4, ["north", "east", "south", "west"][i % 4]))),
@@ -189,6 +222,7 @@ impl Foliage {
         match self {
             Self::Blob { height, .. } | Self::Fancy { height, .. } => *height,
             Self::Acacia { .. } => 0,
+            Self::DarkOak { .. } => 4,
             Self::MegaJungle { height, .. } | Self::Bush { height, .. } => *height,
             Self::Spruce { trunk_height, .. } => 4.max(tree_height - trunk_height.sample(random)),
             Self::Pine { height, .. } => height.sample(random),
@@ -197,7 +231,7 @@ impl Foliage {
 
     fn radius(&self, random: &mut Wg, trunk_height: i32) -> i32 {
         match self {
-            Self::Blob { radius, .. } | Self::Spruce { radius, .. } | Self::Fancy { radius, .. } | Self::Acacia { radius, .. } | Self::MegaJungle { radius, .. } | Self::Bush { radius, .. } => radius.sample(random),
+            Self::Blob { radius, .. } | Self::Spruce { radius, .. } | Self::Fancy { radius, .. } | Self::Acacia { radius, .. } | Self::DarkOak { radius, .. } | Self::MegaJungle { radius, .. } | Self::Bush { radius, .. } => radius.sample(random),
             Self::Pine { radius, .. } => {
                 let base = radius.sample(random);
                 base + random.next_int_bounded((trunk_height + 1).max(1))
@@ -207,12 +241,19 @@ impl Foliage {
 
     fn offset(&self, random: &mut Wg) -> i32 {
         match self {
-            Self::Blob { offset, .. } | Self::Spruce { offset, .. } | Self::Pine { offset, .. } | Self::Fancy { offset, .. } | Self::Acacia { offset, .. } | Self::MegaJungle { offset, .. } | Self::Bush { offset, .. } => offset.sample(random),
+            Self::Blob { offset, .. } | Self::Spruce { offset, .. } | Self::Pine { offset, .. } | Self::Fancy { offset, .. } | Self::Acacia { offset, .. } | Self::DarkOak { offset, .. } | Self::MegaJungle { offset, .. } | Self::Bush { offset, .. } => offset.sample(random),
         }
     }
 
-    fn skip(&self, random: &mut Wg, dx: i32, y: i32, dz: i32, radius: i32) -> bool {
+    fn skip(&self, random: &mut Wg, dx: i32, y: i32, dz: i32, radius: i32, double: bool) -> bool {
         match self {
+            Self::DarkOak { .. } => {
+                if y == -1 && !double {
+                    dx == radius && dz == radius
+                } else {
+                    y == 1 && dx + dz > radius * 2 - 2
+                }
+            }
             Self::Blob { .. } => dx == radius && dz == radius && (random.next_int_bounded(2) == 0 || y == 0),
             Self::Spruce { .. } | Self::Pine { .. } => dx == radius && dz == radius && radius > 0,
             Self::MegaJungle { .. } => dx + dz >= 7 || dx * dx + dz * dz > radius * radius,
@@ -282,7 +323,8 @@ impl Placement<'_> {
         for dx in -radius..=radius + extra {
             for dz in -radius..=radius + extra {
                 let (min_dx, min_dz) = if double_trunk { (dx.abs().min((dx - 1).abs()), dz.abs().min((dz - 1).abs())) } else { (dx.abs(), dz.abs()) };
-                if tree.foliage.skip(random, min_dx, y, min_dz, radius) {
+                let corner = matches!(tree.foliage, Foliage::DarkOak { .. }) && y == 0 && double_trunk && (dx == -radius || dx >= radius) && (dz == -radius || dz >= radius);
+                if corner || tree.foliage.skip(random, min_dx, y, min_dz, radius, double_trunk) {
                     continue;
                 }
                 self.try_place_leaf(tree, (origin.0 + dx, origin.1 + y, origin.2 + dz));
@@ -292,7 +334,13 @@ impl Placement<'_> {
 
     fn max_free_height(&self, tree: &Tree, max_tree_height: i32, at: Pos) -> i32 {
         for y in 0..=max_tree_height + 1 {
-            let r = if y < tree.size.limit { tree.size.lower } else { tree.size.upper };
+            let r = if y < tree.size.limit {
+                tree.size.lower
+            } else if y >= max_tree_height - tree.size.upper_limit {
+                tree.size.upper
+            } else {
+                tree.size.middle
+            };
             for x in -r..=r {
                 for z in -r..=r {
                     let pos = (at.0 + x, at.1 + y, at.2 + z);
@@ -323,7 +371,7 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
     }
     // The trunk: soil under it, then the logs; each trunk ends in one or more
     // places where leaves are made.
-    let below_spots: &[(i32, i32)] = if tree.trunk == Trunk::MegaJungle { &[(0, 0), (1, 0), (0, 1), (1, 1)] } else { &[(0, 0)] };
+    let below_spots: &[(i32, i32)] = if matches!(tree.trunk, Trunk::MegaJungle | Trunk::DarkOak) { &[(0, 0), (1, 0), (0, 1), (1, 1)] } else { &[(0, 0)] };
     if let Some(dirt) = tree.soil {
         for &(dx, dz) in below_spots {
             let below = (origin.0 + dx, origin.1 - 1, origin.2 + dz);
@@ -337,6 +385,8 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
         fancy_trunk(tree, &mut p, random, clipped, origin).into_iter().map(|pos| (pos, 0, false)).collect()
     } else if tree.trunk == Trunk::Forking {
         forking_trunk(tree, &mut p, random, clipped, origin).into_iter().map(|(pos, offset)| (pos, offset, false)).collect()
+    } else if tree.trunk == Trunk::DarkOak {
+        dark_oak_trunk(tree, &mut p, random, clipped, origin)
     } else if tree.trunk == Trunk::MegaJungle {
         mega_jungle_trunk(tree, &mut p, random, clipped, origin)
     } else {
@@ -369,6 +419,20 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
                 for yo in (offset - leaf_height..=offset).rev() {
                     let radius = leaf_radius + radius_offset + 1 - yo;
                     p.leaves_row(tree, random, top, radius, yo, double);
+                }
+            }
+            Foliage::DarkOak { .. } => {
+                let at = (top.0, top.1 + offset, top.2);
+                if double {
+                    p.leaves_row(tree, random, at, leaf_radius + 2, -1, true);
+                    p.leaves_row(tree, random, at, leaf_radius + 3, 0, true);
+                    p.leaves_row(tree, random, at, leaf_radius + 2, 1, true);
+                    if random.next_boolean() {
+                        p.leaves_row(tree, random, at, leaf_radius, 2, true);
+                    }
+                } else {
+                    p.leaves_row(tree, random, at, leaf_radius + 2, -1, false);
+                    p.leaves_row(tree, random, at, leaf_radius + 1, 0, false);
                 }
             }
             Foliage::Bush { .. } => {
@@ -414,11 +478,12 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
         return false;
     }
     for decorator in &tree.decorators {
-        match *decorator {
-            Decor::Beehive(probability) => beehive(tree, &mut p, random, probability),
-            Decor::Cocoa(probability) => cocoa(tree, &mut p, random, probability),
+        match decorator {
+            Decor::PlaceOnGround { tries, radius, height, states, total } => place_on_ground(&mut p, random, *tries, *radius, *height, states, *total),
+            Decor::Beehive(probability) => beehive(tree, &mut p, random, *probability),
+            Decor::Cocoa(probability) => cocoa(tree, &mut p, random, *probability),
             Decor::TrunkVine => trunk_vine(tree, &mut p, random),
-            Decor::LeaveVine(probability) => leave_vine(tree, &mut p, random, probability),
+            Decor::LeaveVine(probability) => leave_vine(tree, &mut p, random, *probability),
         }
     }
     let (filled, min, max) = update_leaves(&mut p);
@@ -1083,4 +1148,111 @@ const _: (i32, i32) = (HEIGHT, 0);
 #[allow(dead_code)]
 fn _unused(_: &Data) -> &str {
     base_name("")
+}
+
+/// The game's `DarkOakTrunkPlacer`: a 2 by 2 trunk that may lean near the top,
+/// with short branches hanging from the crown.
+fn dark_oak_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_height: i32, origin: Pos) -> Vec<(Pos, i32, bool)> {
+    const SIDES: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+    let mut attachments = Vec::new();
+    let (x, y, z) = origin;
+    let lean = SIDES[random.next_int_bounded(4) as usize];
+    let lean_height = tree_height - random.next_int_bounded(4);
+    let mut lean_steps = 2 - random.next_int_bounded(3);
+    let (mut tx, mut tz) = (x, z);
+    let end_y = y + tree_height - 1;
+    for dy in 0..tree_height {
+        if dy >= lean_height && lean_steps > 0 {
+            tx += lean.0;
+            tz += lean.1;
+            lean_steps -= 1;
+        }
+        let yy = y + dy;
+        let air_or_leaves = {
+            let id = p.region.get(tx, yy, tz);
+            id == AIR || p.ctx.leaves.contains(p.ctx.name(id))
+        };
+        if !air_or_leaves {
+            continue;
+        }
+        for (dx, dz) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let pos = (tx + dx, yy, tz + dz);
+            if p.valid_tree_pos(pos) {
+                p.set_trunk(pos, tree.log[0]);
+            }
+        }
+    }
+    attachments.push(((tx, end_y, tz), 0, true));
+    for ox in -1..=2 {
+        for oz in -1..=2 {
+            if (0..=1).contains(&ox) && (0..=1).contains(&oz) || random.next_int_bounded(3) > 0 {
+                continue;
+            }
+            let length = random.next_int_bounded(3) + 2;
+            for branch_y in 0..length {
+                let pos = (x + ox, end_y - branch_y - 1, z + oz);
+                if p.valid_tree_pos(pos) {
+                    p.set_trunk(pos, tree.log[0]);
+                }
+            }
+            attachments.push(((x + ox, end_y, z + oz), 0, false));
+        }
+    }
+    attachments
+}
+
+/// The game's `PlaceOnGroundDecorator`: tries a number of random spots around the
+/// lowest logs, and puts a block on the ground where the air above is open to the sky.
+fn place_on_ground(p: &mut Placement<'_>, random: &mut Wg, tries: i32, radius: i32, height: i32, states: &[(u16, u32)], total: u32) {
+    let logs = sorted_logs(p);
+    let Some(&first) = logs.first() else { return };
+    let min_y = first.1;
+    let (mut min_x, mut max_x, mut min_z, mut max_z) = (first.0, first.0, first.2, first.2);
+    for pos in logs.iter().filter(|pos| pos.1 == min_y) {
+        min_x = min_x.min(pos.0);
+        max_x = max_x.max(pos.0);
+        min_z = min_z.min(pos.2);
+        max_z = max_z.max(pos.2);
+    }
+    let (lo_x, hi_x, lo_y, hi_y, lo_z, hi_z) = (min_x - radius, max_x + radius, min_y - height, min_y + height, min_z - radius, max_z + radius);
+    for _ in 0..tries {
+        let x = random.next_int_bounded(hi_x - lo_x + 1) + lo_x;
+        let y = random.next_int_bounded(hi_y - lo_y + 1) + lo_y;
+        let z = random.next_int_bounded(hi_z - lo_z + 1) + lo_z;
+        let above = (x, y + 1, z);
+        let open = {
+            let id = p.region.get(above.0, above.1, above.2);
+            id == AIR || p.ctx.name(id) == "vine"
+        };
+        if !open || !solid_render(p.ctx, p.region.get(x, y, z)) {
+            continue;
+        }
+        if p.region.height(super::Heightmap::MotionBlockingNoLeaves, x, z) > above.1 {
+            continue;
+        }
+        let mut pick = random.next_int_bounded(total as i32);
+        let mut block = states[0].0;
+        for &(id, weight) in states {
+            pick -= weight as i32;
+            if pick < 0 {
+                block = id;
+                break;
+            }
+        }
+        p.decorations.push(above);
+        p.region.set(above.0, above.1, above.2, block);
+    }
+}
+
+/// Whether a block is a full, opaque cube (the game's `isSolidRender`), near enough
+/// for what grows on the ground.
+fn solid_render(ctx: &Ctx, id: u16) -> bool {
+    let name = base_name(ctx.name(id));
+    !(id == AIR
+        || matches!(name, "water" | "lava" | "vine" | "snow" | "leaf_litter" | "cocoa" | "bamboo" | "red_mushroom" | "brown_mushroom")
+        || name.ends_with("leaves")
+        || name.ends_with("sapling")
+        || name.contains("glass")
+        || name.contains("ice") && name != "packed_ice" && name != "blue_ice"
+        || super::plant_named(name).is_some())
 }

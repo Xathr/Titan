@@ -90,6 +90,7 @@ block brown_bed 2222 2225 facing=north,south,west,east occupied=true,false part=
 block brown_concrete_slab 18379 18382 type=top,bottom,double waterlogged=true,false
 block brown_concrete_stairs 17987 17998 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block brown_glazed_terracotta 16995 16995 facing=north,south,west,east
+block brown_mushroom_block 9500 9500 down=true,false east=true,false north=true,false south=true,false up=true,false west=true,false
 block brown_shulker_box 16923 16927 facing=north,east,south,west,up,down
 block brown_stained_glass 8780 8780
 block brown_stained_glass_pane 13611 13642 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
@@ -357,6 +358,7 @@ block mud_brick_slab 15291 15294 type=top,bottom,double waterlogged=true,false
 block mud_brick_stairs 10572 10583 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block mud_brick_wall 21795 21798 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
 block muddy_mangrove_roots 171 172 axis=x,y,z
+block mushroom_stem 9628 9628 down=true,false east=true,false north=true,false south=true,false up=true,false west=true,false
 block nether_brick_fence 11069 11100 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block nether_brick_slab 15297 15300 type=top,bottom,double waterlogged=true,false
 block nether_brick_stairs 11101 11112 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
@@ -497,6 +499,7 @@ block red_bed 2254 2257 facing=north,south,west,east occupied=true,false part=he
 block red_concrete_slab 18391 18394 type=top,bottom,double waterlogged=true,false
 block red_concrete_stairs 18147 18158 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block red_glazed_terracotta 17003 17003 facing=north,south,west,east
+block red_mushroom_block 9564 9564 down=true,false east=true,false north=true,false south=true,false up=true,false west=true,false
 block red_nether_brick_slab 19833 19836 type=top,bottom,double waterlogged=true,false
 block red_nether_brick_stairs 19533 19544 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block red_nether_brick_wall 22767 22770 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
