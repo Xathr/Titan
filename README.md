@@ -24,7 +24,7 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 
 - **Light:** about 5 MB of RAM and no CPU when idle; a 1.9 MB binary with no runtime dependencies.
 - **Vanilla terrain, ported:** biomes, caves, ores, trees, geodes, dripstone, lakes and more are checked chunk by chunk against the real game for the same seed. What is left is listed in [docs/TERRAIN_TODO.md](docs/TERRAIN_TODO.md).
-- **Real play:** chat, tab list, other players with held items and armour, block building with light, signs, and `/help`, `/gamemode`, `/tp`, `/time`, `/weather`, `/fill`, `/setblock` and more.
+- **Real play:** chat, tab list, other players with held items and armour, block building with light, signs, and `/help`, `/gamemode`, `/give`, `/tp`, `/time`, `/weather`, `/fill`, `/setblock` and more.
 - **Safe saving:** world, signs and player data (position, game mode, inventory) are saved every `autosave_seconds` and on shutdown.
 - **Editable text:** `lang.toml` holds the player-facing messages, so you can translate or reword them.
 - **Online or offline accounts:** `online_mode` checks logins with Mojang.

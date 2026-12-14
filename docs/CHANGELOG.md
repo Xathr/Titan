@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.69.0
+- New commands: `/give <player> <item> [count]` (up to 2304 at a time, split into full stacks, with the game's item names) and `/kill [player]`. They are in `/help` and tab-complete.
+
 ## v0.68.0
 - Every packet added since 0.47 now has a sample that the game's own decoder reads with nothing left over (see docs/VERIFYING.md). This found no mistakes.
 

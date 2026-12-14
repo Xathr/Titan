@@ -410,6 +410,12 @@ impl Players {
         }
     }
 
+    /// A player's id and their name as spelt.
+    pub fn uuid_of(&self, name: &str) -> Option<(Uuid, String)> {
+        let members = self.members();
+        members.iter().find(|(_, m)| m.announced && m.name.eq_ignore_ascii_case(name)).map(|(id, m)| (*id, m.name.clone()))
+    }
+
     /// Where every visible player stands.
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
         self.members().values().filter(|m| m.announced).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()

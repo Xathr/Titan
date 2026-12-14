@@ -28,6 +28,37 @@ pub struct Context<'a> {
     pub server: Option<&'a crate::state::Shared>,
 }
 
+/// `/give <player> <item> [count]`.
+fn give(command: &str, ctx: &Context) -> Vec<String> {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let (Some(who), Some(item)) = (words.get(1), words.get(2)) else { return vec!["! Usage: /give <player> <item> [count]".to_owned()] };
+    let name = item.strip_prefix("minecraft:").unwrap_or(item);
+    let Some(id) = crate::drops::item_named(name) else { return vec![format!("! There is no item called {item}")] };
+    let count: u32 = match words.get(3).map(|c| c.parse::<u32>()) {
+        None => 1,
+        Some(Ok(n)) if (1..=2304).contains(&n) => n,
+        Some(_) => return vec!["! The count must be between 1 and 2304".to_owned()],
+    };
+    let Some((uuid, spelt)) = ctx.players.uuid_of(who) else { return vec![crate::lang::tr_with("no_player", &[("name", who)])] };
+    let (mut left, size) = (count, crate::iteminfo::max_stack(id));
+    while left > 0 {
+        let n = left.min(size);
+        if !ctx.players.give(uuid, &crate::drops::stack_of(id, n)) {
+            return vec![format!("! {spelt} has no room for {left} more {name}")];
+        }
+        left -= n;
+    }
+    vec![format!("Gave §a{count}§r §f{name}§r to §f{spelt}")]
+}
+
+/// `/kill [player]`.
+fn kill(command: &str, ctx: &Context) -> Vec<String> {
+    let who = command.split_whitespace().nth(1).unwrap_or(ctx.name);
+    let Some((uuid, spelt)) = ctx.players.uuid_of(who) else { return vec![crate::lang::tr_with("no_player", &[("name", who)])] };
+    ctx.players.hurt_player(uuid, 1000.0);
+    vec![format!("Killed §f{spelt}")]
+}
+
 /// The most blocks one `/fill` may change.
 const FILL_LIMIT: i64 = 32_768;
 
@@ -84,6 +115,8 @@ pub fn tree() -> Vec<Spec> {
             ),
             "say" | "me" => Spec::word_then(name, vec![Spec::arg("message", ArgType::Text, vec![])]),
             "setblock" => Spec::word_then(name, vec![Spec::arg_then("pos", ArgType::BlockPos, vec![Spec::arg("block", ArgType::BlockState, vec![])])]),
+            "give" => Spec::word_then(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg_then("item", ArgType::Word, vec![Spec::arg("count", ArgType::Integer, vec![])])])]),
+            "kill" => Spec::word(name, vec![player()]),
             "fill" => Spec::word_then(
                 name,
                 vec![Spec::arg_then("from", ArgType::BlockPos, vec![Spec::arg_then("to", ArgType::BlockPos, vec![Spec::arg("block", ArgType::BlockState, vec![])])])],
@@ -94,10 +127,10 @@ pub fn tree() -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 33] = ["time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
+pub const NAMES: [&str; 35] = ["give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
 
 /// What `/help` lists, in order: how to type it and what it does.
-const HELP: [(&str, &str); 22] = [
+const HELP: [(&str, &str); 24] = [
     ("/help [page]", "this list, a few commands at a time"),
     ("/list", "who is online"),
     ("/gamemode <mode> [player]", "change a game mode: creative, survival, spectator or adventure (/gm does the same)"),
@@ -110,6 +143,8 @@ const HELP: [(&str, &str); 22] = [
     ("/say <message>", "tell everyone something (/me does it as an action)"),
     ("/setblock <x y z> <block>", "change one block, for example oak_stairs[facing=east]"),
     ("/fill <x1 y1 z1> <x2 y2 z2> <block>", "fill a box with a block (up to 32768 blocks; ~ means here)"),
+    ("/give <player> <item> [count]", "put items in a player's inventory, for example /give Zed cooked_beef 16"),
+    ("/kill [player]", "kill a player in survival or adventure mode"),
     ("/seed", "the number this world was made from"),
     ("/light", "the light level where you stand"),
     ("/tps", "ticks per second over the last 1, 5 and 15 minutes (20 is perfect)"),
@@ -216,6 +251,8 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "gamemode" | "gm" | "gmc" | "gms" | "gmsp" | "gma" => gamemode(command, ctx),
         "seed" => vec![format!("Seed: §a{}§r (§7{} world§r)", ctx.world.seed() as i64, ctx.world.kind().name())],
         "setblock" | "fill" => build(command, ctx),
+        "give" => give(command, ctx),
+        "kill" => kill(command, ctx),
         "time" => time(command, ctx),
         "day" => time("time set day", ctx),
         "noon" => time("time set noon", ctx),
@@ -591,5 +628,27 @@ mod tests {
             assert!(run(shortcut, &ctx)[0].contains("No player called Tester"), "{shortcut} is a command");
         }
         assert!(run("gamemode creative", &ctx)[0].contains("No player called Tester"), "the runner must be online");
+    }
+
+    #[test]
+    fn give_fills_the_inventory_by_stack_size_and_checks_its_words() {
+        let world = World::new(5, crate::world::WorldBlocks::load());
+        let players = Players::new(8);
+        let ctx = Context { players: &players, name: "Zed", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None };
+        let a = players.reserve(Uuid::from_u128(1), "Zed", 1).unwrap();
+        let _rx = players.subscribe();
+        a.announce();
+        assert!(run("give Zed stone", &ctx)[0].starts_with("Gave"));
+        assert!(run("give zed minecraft:ender_pearl 20", &ctx)[0].starts_with("Gave"));
+        let inv = a.inventory().unwrap();
+        // One stone in the first hotbar slot, then pearls 16 + 4.
+        assert_eq!(inv[36], crate::drops::stack_of(crate::drops::item_named("stone").unwrap(), 1));
+        assert_eq!(inv[37], crate::drops::stack_of(crate::drops::item_named("ender_pearl").unwrap(), 16));
+        assert_eq!(inv[38], crate::drops::stack_of(crate::drops::item_named("ender_pearl").unwrap(), 4));
+        assert!(run("give Zed notanitem", &ctx)[0].starts_with("! There is no item"));
+        assert!(run("give Zed stone 0", &ctx)[0].starts_with("! The count"));
+        assert!(run("give Nobody stone", &ctx)[0].starts_with("! No player"));
+        assert!(run("give", &ctx)[0].starts_with("! Usage"));
+        assert!(run("give Zed stone 99999", &ctx)[0].starts_with("! The count"));
     }
 }
