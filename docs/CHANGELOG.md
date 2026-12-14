@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.58.0
+- Double chests: a chest placed beside a single chest facing the same way joins it (sneak to stop that), and opening either half shows one six-row chest with both halves' contents. Joining follows the game's own rules.
+
 ## v0.57.0
 - Chests: place one (it faces you), right-click to open it, move items in and out (also inventory clicks in survival), and the contents are kept when the server restarts (`blockentities.json`). Breaking a chest empties it. Single chests only: two side by side do not join into a double chest, and items do not drop. Moves are trusted as the client reports them, like creative mode. The packets are checked against the game's own encoder.
 

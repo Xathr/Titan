@@ -7,6 +7,7 @@ use titan_protocol::packets::play::{BlockEntityData, OpenSignEditor, UpdateSign,
     BlockAction, BlockChangedAck, BlockUpdate, PlayerAction, UseItem, UseItemOn, face_offset,
 };
 
+use crate::container;
 use crate::connect;
 use crate::placement::{self, Click, Need};
 use crate::players::{PlayerSlot, frame};
@@ -315,7 +316,18 @@ fn try_place(
     }
     let (yaw, pitch) = slot.rotation();
     let request = Click { pos: click.pos, face: click.face, cursor: click.cursor, yaw, pitch };
-    let placement = placement::choose(blocks, held, &request, clicked)?;
+    let mut placement = placement::choose(blocks, held, &request, clicked)?;
+    // A chest beside another one joins it into a double chest, unless sneaking.
+    let mut joined = None;
+    if let Some(def) = blocks.def_of(placement.state).filter(|d| d.name == "chest") {
+        if !slot.is_sneaking() {
+            let facing = def.get(placement.state, "facing").unwrap_or("north").to_owned();
+            if let Some((kind, other)) = container::join_on_placement(shared, placement.pos, &facing) {
+                placement.state = def.with(placement.state, &[("type", kind)]);
+                joined = Some((other, kind));
+            }
+        }
+    }
     let (x, y, z) = placement.pos;
     // A block goes into air, or fills the other half of a slab.
     let existing = shared.world.block_at(x, y, z)?;
@@ -339,6 +351,13 @@ fn try_place(
         connect::refresh(shared, placement.pos);
         if blocks.def_of(placement.state).is_some_and(|d| d.name == "chest") {
             shared.world.entities().create_chest(placement.pos);
+        }
+        if let Some((other, kind)) = joined {
+            if let Some(state) = shared.world.block_at(other.0, other.1, other.2) {
+                if let Some(def) = blocks.def_of(state) {
+                    let _ = shared.edit_block(other, def.with(state, &[("type", container::partner_kind(kind))]));
+                }
+            }
         }
         // A new sign gets its (blank) text and the player writes on it.
         if is_sign(blocks, placement.state) {

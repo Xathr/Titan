@@ -40,8 +40,8 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 | Chat, tab list, commands | working |
 | Other players: movement, sneaking, held items, armour | working |
 | Saving: world, player data | working |
-| Chests (single, with contents kept) | working |
-| Banners, hanging signs, double chests | not yet |
+| Chests (single and double, with contents kept) | working |
+| Banners, hanging signs | not yet |
 | Mobs, survival, structures | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 ## Quick start
