@@ -70,6 +70,7 @@ pub struct Shared {
     /// Index of the overworld clock in the `world_clock` registry.
     overworld_clock: i32,
     pub players: Players,
+    pub drops: crate::drops::Drops,
     world_ticks: AtomicI64,
     /// Ticks the clock has been moved by `/time`.
     time_offset: AtomicI64,
@@ -126,6 +127,7 @@ impl Shared {
             #[cfg(feature = "online")]
             auth,
             players,
+            drops: crate::drops::Drops::default(),
             config,
             config_data,
             world,

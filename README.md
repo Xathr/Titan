@@ -41,6 +41,7 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 | Other players: movement, sneaking, held items, armour | working |
 | Saving: world, player data | working |
 | Chests (single and double, with contents kept) | working |
+| Dropped items and pickup (survival) | working |
 | Banners, hanging signs | not yet |
 | Mobs, survival, structures | not yet (see the [roadmap](docs/ROADMAP.md)) |
 

@@ -180,6 +180,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("registry_data.txt"), &render_registries(&synced))?;
     write(output.join("tags.txt"), &render_tags(&tags))?;
     write(output.join("world_blocks.txt"), &world_blocks)?;
+    write(output.join("drops.txt"), &block_drops(&data.join("loot_table/blocks"))?)?;
     write(output.join("items.txt"), &item_names(&reports)?)?;
     write(output.join("block_states.txt"), &block_states(&read_json(&input.join("reports/blocks.json"))?)?)?;
     eprintln!(
@@ -354,6 +355,40 @@ fn block_definitions(blocks: &serde_json::Map<String, Value>) -> Result<String> 
             let _ = write!(out, " {key}={}", values(key)?.join(","));
         }
         out.push('\n');
+    }
+    Ok(out)
+}
+
+/// What breaking a block drops with no special tool: `name item`, or `name -`
+/// for nothing. The first plain item a loot table can give; branches that need
+/// silk touch or shears are skipped, and counts and chances are ignored.
+fn block_drops(dir: &Path) -> Result<String> {
+    fn gated(entry: &Value) -> bool {
+        let needs_tool = |v: &Value| {
+            let text = v.to_string();
+            text.contains("silk_touch") || text.contains("shears")
+        };
+        entry.get("condition").is_some_and(needs_tool) || entry.get("conditions").is_some_and(needs_tool)
+    }
+    fn pick(entry: &Value) -> Option<String> {
+        if gated(entry) {
+            return None;
+        }
+        match entry["type"].as_str()? {
+            "minecraft:item" => entry["name"].as_str().map(|n| n.trim_start_matches("minecraft:").to_owned()),
+            "minecraft:alternatives" | "minecraft:group" | "minecraft:sequence" => entry["children"].as_array()?.iter().find_map(pick),
+            _ => None,
+        }
+    }
+    let mut files = Vec::new();
+    walk(dir, &mut files)?;
+    files.sort();
+    let mut out = String::new();
+    for file in files {
+        let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
+        let table = read_json(&file)?;
+        let item = table["pools"].as_array().and_then(|pools| pools.iter().filter(|p| !gated(p)).find_map(|p| p["entries"].as_array()?.iter().find_map(pick)));
+        let _ = writeln!(out, "{name} {}", item.as_deref().unwrap_or("-"));
     }
     Ok(out)
 }

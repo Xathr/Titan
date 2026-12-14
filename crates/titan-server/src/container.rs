@@ -156,7 +156,7 @@ fn with_count(raw: &[u8], count: i32) -> Option<Vec<u8>> {
     Some(out)
 }
 
-fn item_of(raw: &[u8]) -> Option<i32> {
+pub fn item_of(raw: &[u8]) -> Option<i32> {
     let (count, used) = read_varint(raw)?;
     if count == 0 {
         return None;
@@ -250,7 +250,6 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     drop(guard);
     for (target, raw) in changes {
         slot.record_stack(i16::from(target), &raw);
-        hotbar.set_creative_slot(i16::from(target), item_of(&raw));
     }
     if let (Some(parts), Some(items)) = (parts, chest) {
         for (part, half) in parts.iter().zip(items.chunks(CHEST_SLOTS)) {

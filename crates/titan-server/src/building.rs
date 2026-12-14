@@ -22,13 +22,11 @@ const EYE_HEIGHT: f64 = 1.62;
 /// lag between the client's view and ours.
 const MAX_REACH: f64 = 8.0;
 
-/// The nine hotbar slots, as far as the server needs to know them.
+/// What one connection remembers: the selected hotbar slot and the open window.
 ///
-/// The server never sends inventory contents; a creative-mode client tells it
-/// what is in a slot whenever the player picks an item.
+/// What is in each slot is kept with the player (see `PlayerSlot::held_item`).
 #[derive(Debug, Default)]
 pub struct Hotbar {
-    items: [Option<i32>; 9],
     selected: usize,
     /// The chest the player has open, if any.
     pub window: std::cell::RefCell<Option<crate::container::Window>>,
@@ -36,16 +34,6 @@ pub struct Hotbar {
 }
 
 impl Hotbar {
-    /// Hotbar slots are inventory slots 36 to 44.
-    const FIRST_SLOT: i16 = 36;
-
-    /// Records the contents of an inventory slot; other slots are ignored.
-    pub fn set_creative_slot(&mut self, slot: i16, item: Option<i32>) {
-        if let Some(index) = slot.checked_sub(Self::FIRST_SLOT).filter(|i| (0..9).contains(i)) {
-            self.items[index as usize] = item;
-        }
-    }
-
     /// The id for the next window opened: 1 to 100, as the game counts.
     pub fn next_window(&self) -> i32 {
         let id = self.last_window.get() % 100 + 1;
@@ -62,11 +50,6 @@ impl Hotbar {
             }
             None => false,
         }
-    }
-
-    /// The item ID in the selected slot.
-    pub fn held(&self) -> Option<i32> {
-        self.items[self.selected]
     }
 }
 
@@ -116,11 +99,16 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     .block_at(pos.0, pos.1, pos.2)
                     .is_some_and(|s| !shared.world.blocks().is_air(s));
             // Creative mode breaks blocks instantly.
+            let old = shared.world.block_at(pos.0, pos.1, pos.2);
+            let chest = shared.world.entities().chest(pos);
             if !allowed || shared.edit_block(pos, AIR).is_err() {
                 resync(shared, slot, pos);
             } else {
                 connect::refresh(shared, pos);
                 settle(shared, pos);
+                if mode == 0 {
+                    drop_for_break(shared, old, pos, chest);
+                }
             }
         }
         BlockAction::AbortDestroy => resync(shared, slot, action.pos),
@@ -130,14 +118,30 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     acknowledge(shared, slot, action.sequence);
 }
 
+/// What a broken block leaves lying where it stood: its own drop and, for a
+/// chest, everything that was inside.
+fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), contents: Option<Vec<Vec<u8>>>) {
+    let at = (f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5);
+    let mut stacks = Vec::new();
+    if let Some(def) = old.and_then(|s| shared.world.blocks().def_of(s)) {
+        if let Some(item) = crate::drops::item_for_block(&def.name) {
+            stacks.push(crate::drops::stack_of(item, 1));
+        }
+    }
+    stacks.extend(contents.into_iter().flatten().filter(|s| s.first().is_some_and(|c| *c != 0)));
+    for stack in stacks {
+        shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+    }
+}
+
 /// Handles using a bucket on whatever the player is looking at: an empty one
 /// scoops up the water or lava source it points at, a full one pours at the
 /// block it points at.
-pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, packet: &UseItem) {
+pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem) {
     use crate::fluid;
     const REACH: f64 = 5.0;
     let blocks = shared.world.blocks();
-    let bucket = (!packet.off_hand).then(|| hotbar.held().and_then(|item| blocks.bucket(item))).flatten();
+    let bucket = (!packet.off_hand).then(|| slot.held_item().and_then(|item| blocks.bucket(item))).flatten();
     if let Some(held) = bucket {
         let (x, y, z) = slot.position();
         let eyes = (x, y + EYE_HEIGHT, z);
@@ -180,7 +184,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         return;
     }
     let used = !click.off_hand && !slot.is_sneaking() && interact(shared, slot, hotbar, click);
-    let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, hotbar, click)).flatten();
+    let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, click)).flatten();
     if used {
         acknowledge(shared, slot, click.sequence);
         return;
@@ -304,11 +308,10 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
 fn try_place(
     shared: &Shared,
     slot: &PlayerSlot<'_>,
-    hotbar: &Hotbar,
     click: &UseItemOn,
 ) -> Option<(i32, i32, i32)> {
     let blocks = shared.world.blocks();
-    let held = blocks.state_for_item(hotbar.held()?)?;
+    let held = blocks.state_for_item(slot.held_item()?)?;
     let (cx, cy, cz) = click.pos;
     let clicked = shared.world.block_at(cx, cy, cz)?;
     if blocks.is_air(clicked) || !within_reach(slot.position(), click.pos) {
@@ -394,24 +397,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hotbar_tracks_creative_picks_and_selection() {
+    fn hotbar_selection_takes_only_nine_slots() {
         let mut bar = Hotbar::default();
-        assert_eq!(bar.held(), None);
-        bar.set_creative_slot(36, Some(1));
-        bar.set_creative_slot(38, Some(54));
-        bar.set_creative_slot(12, Some(99)); // not a hotbar slot
-        bar.set_creative_slot(-1, Some(99));
-        assert_eq!(bar.held(), Some(1));
-        assert!(bar.select(2));
-        assert_eq!(bar.held(), Some(54));
-        assert!(bar.select(8));
-        assert_eq!(bar.held(), None);
+        assert!(bar.select(2) && bar.select(8));
         assert!(!bar.select(9) && !bar.select(-1), "only slots 0 to 8 exist");
-        assert_eq!(bar.held(), None, "a failed selection changes nothing");
-        bar.set_creative_slot(44, Some(7));
-        assert_eq!(bar.held(), Some(7));
-        bar.set_creative_slot(44, None);
-        assert_eq!(bar.held(), None);
     }
 
     #[test]

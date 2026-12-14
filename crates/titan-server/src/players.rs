@@ -443,6 +443,43 @@ impl Players {
         let _ = self.tx.send(Message { frame, except: None, only: Some(entity_id) });
     }
 
+    /// The closest player (not a spectator) within reach of an item lying at `pos`.
+    pub fn nearest_taker(&self, pos: (f64, f64, f64), xz: f64, dy: (f64, f64)) -> Option<(Uuid, i32)> {
+        let members = self.members();
+        members
+            .iter()
+            .filter(|(_, m)| m.announced && m.game_mode != 3)
+            .filter(|(_, m)| (m.motion.x - pos.0).abs() <= xz && (m.motion.z - pos.2).abs() <= xz && (dy.0..=dy.1).contains(&(pos.1 - m.motion.y)))
+            .min_by(|a, b| {
+                let d = |m: &Member| (m.motion.x - pos.0).powi(2) + (m.motion.z - pos.2).powi(2);
+                d(a.1).total_cmp(&d(b.1))
+            })
+            .map(|(id, m)| (*id, m.entity_id))
+    }
+
+    /// Puts a stack in the player's inventory, hotbar first. False if there is no room.
+    pub fn give(&self, uuid: Uuid, stack: &[u8]) -> bool {
+        let mut members = self.members();
+        let Some(m) = members.get_mut(&uuid) else { return false };
+        let order: Vec<u8> = (36..=44).chain(9..=35).collect();
+        let target = order
+            .iter()
+            .find_map(|s| m.slots.get(s).and_then(|held| crate::drops::merged(held, stack)).map(|merged| (*s, merged)))
+            .or_else(|| order.iter().find(|s| !m.slots.contains_key(s)).map(|s| (*s, stack.to_vec())));
+        let Some((slot, new)) = target else { return false };
+        m.slots.insert(slot, new.clone());
+        let index = if slot >= 36 { slot - 36 } else { slot };
+        let selected_hand = slot == 36 + m.selected;
+        let (entity, announced) = (m.entity_id, m.announced);
+        if selected_hand && announced {
+            if let Some(equipment) = m.equipment() {
+                let _ = self.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None });
+            }
+        }
+        let _ = self.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity) });
+        true
+    }
+
     /// Whether any player's body overlaps the block cell at `cell`.
     pub fn occupies(&self, cell: (i32, i32, i32)) -> bool {
         const HALF_WIDTH: f64 = 0.3;
@@ -626,6 +663,13 @@ impl PlayerSlot<'_> {
             .map_or(self.players.spawn, |m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
+    /// The item id in the hand the player is holding, if any.
+    pub fn held_item(&self) -> Option<i32> {
+        let members = self.players.members();
+        let m = members.get(&self.uuid)?;
+        crate::container::item_of(m.slots.get(&(36 + m.selected))?)
+    }
+
     /// Remembers what the client says is in an inventory slot.
     pub fn record_stack(&self, slot: i16, stack: &[u8]) {
         let Ok(slot) = u8::try_from(slot) else { return };
@@ -771,6 +815,25 @@ impl Drop for PlayerSlot<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picked_up_items_stack_in_the_hotbar_first_and_stop_when_full() {
+        let players = Players::new(2);
+        let a = players.reserve(id(1), "A", 1).unwrap();
+        a.announce();
+        let stone = crate::drops::stack_of(1, 1);
+        assert!(players.give(id(1), &stone));
+        assert!(players.give(id(1), &stone));
+        assert_eq!(players.members().get(&id(1)).unwrap().slots.get(&36), Some(&crate::drops::stack_of(1, 2)));
+        assert_eq!(a.held_item(), Some(1));
+        for slot in (36..=44).chain(9..=35) {
+            players.members().get_mut(&id(1)).unwrap().slots.insert(slot, crate::drops::stack_of(2, 64));
+        }
+        assert!(!players.give(id(1), &stone), "no room");
+        let spot = players.members().get(&id(1)).map(|m| (m.motion.x, m.motion.y, m.motion.z)).unwrap();
+        assert!(players.nearest_taker(spot, 1.0, (-1.0, 2.0)).is_some());
+        assert!(players.nearest_taker((spot.0 + 5.0, spot.1, spot.2), 1.0, (-1.0, 2.0)).is_none());
+    }
 
     fn id(n: u128) -> Uuid {
         Uuid::from_u128(n)

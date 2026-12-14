@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.59.0
+- Dropped items: in survival mode a broken block leaves an item where it stood (what the game's loot tables give by hand: stone gives cobblestone, grass gives dirt, glass and ice give nothing), and a broken chest drops everything inside. Walk near to pick it up (hotbar first, stacking up to 64); items vanish after five minutes, and players joining later see what is lying around. Counts, chances, tool needs and falling are not modelled yet. The server now reads the held item from the player's inventory, so picked-up items can be placed. Packets checked against the game's encoder.
+
 ## v0.58.0
 - Double chests: a chest placed beside a single chest facing the same way joins it (sneak to stop that), and opening either half shows one six-row chest with both halves' contents. Joining follows the game's own rules.
 

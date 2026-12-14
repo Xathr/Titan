@@ -267,6 +267,7 @@ where
             }
         }
     }
+    shared.drops.join_packets(&mut out)?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
@@ -292,14 +293,6 @@ where
     let mut ready = 0usize;
     let mut ahead: Option<(usize, tokio::task::JoinHandle<()>)> = None;
     let mut hotbar = Hotbar::default();
-    if let Some(stacks) = slot.inventory() {
-        for (index, stack) in stacks.iter().enumerate().skip(36).take(9) {
-            let mut r = titan_protocol::reader::Reader::new(stack);
-            if r.read_varint().is_ok_and(|count| count > 0) {
-                hotbar.set_creative_slot(index as i16, r.read_varint().ok());
-            }
-        }
-    }
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
 
     loop {
@@ -398,7 +391,7 @@ where
                         building::handle_action(shared, slot, &packet.decode::<PlayerAction>()?);
                     }
                     serverbound::USE_ITEM => {
-                        building::handle_use_item(shared, slot, &hotbar, &packet.decode::<UseItem>()?);
+                        building::handle_use_item(shared, slot, &packet.decode::<UseItem>()?);
                     }
                     serverbound::USE_ITEM_ON => {
                         building::handle_use(shared, slot, &hotbar, &packet.decode::<UseItemOn>()?);
@@ -422,7 +415,6 @@ where
                     serverbound::SET_CREATIVE_MODE_SLOT => {
                         // Only the start of the stack matters; see the packet's docs.
                         let set: SetCreativeModeSlot = packet.decode_prefix()?;
-                        hotbar.set_creative_slot(set.slot, set.item);
                         slot.record_stack(set.slot, &set.stack);
                     }
                     serverbound::PLAYER_ABILITIES => {
