@@ -792,4 +792,46 @@ mod tests {
         assert_eq!(fresh.len(), 5);
         assert!(fresh.iter().all(|&(x, _)| x == 3));
     }
+
+    /// Writes one sample of each packet Titan sends, as hex, for the game's own decoder to read
+    /// (see docs/VERIFYING.md). Run with `--ignored`; the output goes to /tmp/mca/packets.txt.
+    #[test]
+    #[ignore = "writes /tmp/mca/packets.txt for an external check"]
+    fn write_packet_samples_for_the_game() {
+        use titan_protocol::packets::play::*;
+        use titan_protocol::encode_typed;
+        let uuid = uuid::Uuid::from_u128(7);
+        // The game cannot read item stacks here (it needs its data pack loaded), so the
+        // packets that carry them are checked with empty stacks: the framing is what differs.
+        let stack = vec![0];
+        let mut lines = Vec::new();
+        let mut add = |name: &str, f: &dyn Fn(&mut Vec<u8>)| {
+            let mut out = Vec::new();
+            f(&mut out);
+            lines.push(format!("{name} {}", out.iter().map(|b| format!("{b:02x}")).collect::<String>()));
+        };
+        add("SpawnItem", &|o| encode_typed(o, &SpawnItem { entity_id: 5, uuid, x: 1.0, y: 70.0, z: 2.0 }).unwrap());
+        add("ItemEntityData", &|o| encode_typed(o, &ItemEntityData { entity_id: 5, stack: stack.clone() }).unwrap());
+        add("TakeItemEntity", &|o| encode_typed(o, &TakeItemEntity { item: 5, collector: 9, count: 1 }).unwrap());
+        add("SetPlayerInventory", &|o| encode_typed(o, &SetPlayerInventory { slot: 3, stack: stack.clone() }).unwrap());
+        add("ContainerSetSlot", &|o| encode_typed(o, &ContainerSetSlot { window: 2, state_id: 1, slot: 4, stack: stack.clone() }).unwrap());
+        add("ContainerSetData", &|o| encode_typed(o, &ContainerSetData { window: 2, property: 1, value: 100 }).unwrap());
+        add("ContainerClose", &|o| encode_typed(o, &ContainerClose { window: 2 }).unwrap());
+        add("ContainerSetContent", &|o| encode_typed(o, &ContainerSetContent { window: 2, state_id: 1, stacks: vec![stack.clone(), vec![0]], carried: vec![0] }).unwrap());
+        add("OpenScreen", &|o| encode_typed(o, &OpenScreen { window: 2, menu: 15, title: "Furnace".into() }).unwrap());
+        add("SetHealth", &|o| encode_typed(o, &SetHealth { health: 10.0, food: 15, saturation: 2.0 }).unwrap());
+        add("PlayerDied", &|o| encode_typed(o, &PlayerDied { entity_id: 5, message: "Zed died".into() }).unwrap());
+        add("Respawn", &|o| encode_typed(o, &Respawn { dimension_type: 0, dimension: "minecraft:overworld".into(), game_mode: 0, is_flat: false, sea_level: 63 }).unwrap());
+        add("SpawnMob", &|o| encode_typed(o, &SpawnMob { entity_id: 5, uuid, kind: 103, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0 }).unwrap());
+        add("HurtAnimation", &|o| encode_typed(o, &HurtAnimation { entity_id: 5, yaw: 90.0 }).unwrap());
+        add("EntityEvent", &|o| encode_typed(o, &EntityEvent { entity_id: 5, event: 3 }).unwrap());
+        add("RemoveEntities", &|o| encode_typed(o, &RemoveEntities { entity_ids: vec![5, 6] }).unwrap());
+        add("EntityPositionSync", &|o| encode_typed(o, &EntityPositionSync { entity_id: 5, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0, head_yaw: 90.0, on_ground: true }).unwrap());
+        add("SetEquipment", &|o| encode_typed(o, &SetEquipment { entity_id: 5, entries: vec![(0, stack.clone()), (5, vec![0])] }).unwrap());
+        add("OpenSignEditor", &|o| encode_typed(o, &OpenSignEditor { pos: (1, 70, 2), front: true }).unwrap());
+        let sign = crate::blockentity::Sign { front: ["a".into(), "b".into(), "c".into(), "d".into()], ..Default::default() };
+        add("BlockEntityData", &|o| encode_typed(o, &BlockEntityData { pos: (1, 70, 2), kind: 7, nbt: sign.nbt() }).unwrap());
+        std::fs::create_dir_all("/tmp/mca").unwrap();
+        std::fs::write("/tmp/mca/packets.txt", lines.join("\n")).unwrap();
+    }
 }

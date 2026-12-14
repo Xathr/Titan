@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.68.0
+- Every packet added since 0.47 now has a sample that the game's own decoder reads with nothing left over (see docs/VERIFYING.md). This found no mistakes.
+
 ## v0.67.0
 - Chests and furnaces can no longer be used to copy items: a click that would leave more of any item than there was is refused and the window is shown again as it was (creative mode is exempt). The click handling is split into pieces that are tested on their own.
 

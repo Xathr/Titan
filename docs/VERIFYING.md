@@ -43,3 +43,16 @@ test so it stays right.
 The last resort is always a real client: join, and compare what you see with
 what you expect. A malformed packet produces a crash report that names the
 failing codec, which usually points straight at the mistake.
+
+## Checking packets with the game's own decoder
+
+`cargo test --release -p titan-server -- --ignored write_packet_samples` writes one
+sample of every packet added since 0.47 (items on the ground, containers,
+health and death, animals, equipment, signs) to `/tmp/mca/packets.txt`, as hex.
+A small program using the game's own `GameProtocols.CLIENTBOUND_TEMPLATE`
+codec reads each line and reports the packet type and how many bytes were left
+over. All of them decode with nothing left over. Not covered: `Respawn` (its
+registry lookup needs a loaded data pack; it is the same layout as the world
+information in the login packet) and the contents of item stacks (the samples
+use empty stacks, for the same reason). Region and level files are checked the
+same way with the game's `RegionFile` and level readers.
