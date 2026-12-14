@@ -1,0 +1,362 @@
+s acacia_boat 1
+s acacia_chest_boat 1
+s acacia_hanging_sign 16
+s acacia_sign 16
+f apple 4 2.4 0
+s armor_stand 16
+s axolotl_bucket 1
+f baked_potato 5 6 0
+s bamboo_chest_raft 1
+s bamboo_hanging_sign 16
+s bamboo_raft 1
+s bamboo_sign 16
+f beef 3 1.8000001 0
+f beetroot 1 1.2 0
+s beetroot_soup 1
+f beetroot_soup 6 7.2000003 0
+s birch_boat 1
+s birch_chest_boat 1
+s birch_hanging_sign 16
+s birch_sign 16
+s black_banner 16
+s black_bed 1
+s black_bundle 1
+s black_cushion 16
+s black_harness 1
+s black_shulker_box 1
+s blue_banner 16
+s blue_bed 1
+s blue_bundle 1
+s blue_cushion 16
+s blue_egg 16
+s blue_harness 1
+s blue_shulker_box 1
+s bordure_indented_banner_pattern 1
+s bow 1
+f bread 5 6 0
+s brown_banner 16
+s brown_bed 1
+s brown_bundle 1
+s brown_cushion 16
+s brown_egg 16
+s brown_harness 1
+s brown_shulker_box 1
+s brush 1
+s bucket 16
+s bundle 1
+s cake 1
+f carrot 3 3.6000001 0
+s carrot_on_a_stick 1
+s chainmail_boots 1
+s chainmail_chestplate 1
+s chainmail_helmet 1
+s chainmail_leggings 1
+s cherry_boat 1
+s cherry_chest_boat 1
+s cherry_hanging_sign 16
+s cherry_sign 16
+s chest_minecart 1
+f chicken 2 1.2 0
+f chorus_fruit 4 2.4 1
+f cod 2 0.4 0
+s cod_bucket 1
+f cod_bucket 2 0.4 0
+s command_block_minecart 1
+f cooked_beef 8 12.8 0
+f cooked_chicken 6 7.2000003 0
+f cooked_cod 5 6 0
+f cooked_mutton 6 9.6 0
+f cooked_porkchop 8 12.8 0
+f cooked_rabbit 5 6 0
+f cooked_salmon 6 9.6 0
+f cookie 2 0.4 0
+s copper_axe 1
+s copper_boots 1
+s copper_chestplate 1
+s copper_helmet 1
+s copper_hoe 1
+s copper_horse_armor 1
+s copper_leggings 1
+s copper_nautilus_armor 1
+s copper_pickaxe 1
+s copper_shovel 1
+s copper_spear 1
+s copper_sword 1
+s creeper_banner_pattern 1
+s crimson_hanging_sign 16
+s crimson_sign 16
+s crossbow 1
+s cyan_banner 16
+s cyan_bed 1
+s cyan_bundle 1
+s cyan_cushion 16
+s cyan_harness 1
+s cyan_shulker_box 1
+s dark_oak_boat 1
+s dark_oak_chest_boat 1
+s dark_oak_hanging_sign 16
+s dark_oak_sign 16
+s debug_stick 1
+s diamond_axe 1
+s diamond_boots 1
+s diamond_chestplate 1
+s diamond_helmet 1
+s diamond_hoe 1
+s diamond_horse_armor 1
+s diamond_leggings 1
+s diamond_nautilus_armor 1
+s diamond_pickaxe 1
+s diamond_shovel 1
+s diamond_spear 1
+s diamond_sword 1
+f dried_kelp 1 0.6 0
+s egg 16
+s elytra 1
+s enchanted_book 1
+f enchanted_golden_apple 4 9.6 1
+s ender_pearl 16
+s field_masoned_banner_pattern 1
+s fishing_rod 1
+s flint_and_steel 1
+s flow_banner_pattern 1
+s flower_banner_pattern 1
+s furnace_minecart 1
+s globe_banner_pattern 1
+f glow_berries 2 0.4 0
+s goat_horn 1
+f golden_apple 4 9.6 1
+s golden_axe 1
+s golden_boots 1
+f golden_carrot 6 14.400001 0
+s golden_chestplate 1
+s golden_helmet 1
+s golden_hoe 1
+s golden_horse_armor 1
+s golden_leggings 1
+s golden_nautilus_armor 1
+s golden_pickaxe 1
+s golden_shovel 1
+s golden_spear 1
+s golden_sword 1
+s gray_banner 16
+s gray_bed 1
+s gray_bundle 1
+s gray_cushion 16
+s gray_harness 1
+s gray_shulker_box 1
+s green_banner 16
+s green_bed 1
+s green_bundle 1
+s green_cushion 16
+s green_harness 1
+s green_shulker_box 1
+s guster_banner_pattern 1
+s honey_bottle 16
+f honey_bottle 6 1.2 1
+s hopper_minecart 1
+s ice_ball 16
+s iron_axe 1
+s iron_boots 1
+s iron_chestplate 1
+s iron_helmet 1
+s iron_hoe 1
+s iron_horse_armor 1
+s iron_leggings 1
+s iron_nautilus_armor 1
+s iron_pickaxe 1
+s iron_shovel 1
+s iron_spear 1
+s iron_sword 1
+s jungle_boat 1
+s jungle_chest_boat 1
+s jungle_hanging_sign 16
+s jungle_sign 16
+s knowledge_book 1
+s lava_bucket 1
+s leather_boots 1
+s leather_chestplate 1
+s leather_helmet 1
+s leather_horse_armor 1
+s leather_leggings 1
+s light_blue_banner 16
+s light_blue_bed 1
+s light_blue_bundle 1
+s light_blue_cushion 16
+s light_blue_harness 1
+s light_blue_shulker_box 1
+s light_gray_banner 16
+s light_gray_bed 1
+s light_gray_bundle 1
+s light_gray_cushion 16
+s light_gray_harness 1
+s light_gray_shulker_box 1
+s lime_banner 16
+s lime_bed 1
+s lime_bundle 1
+s lime_cushion 16
+s lime_harness 1
+s lime_shulker_box 1
+s lingering_potion 1
+s mace 1
+s magenta_banner 16
+s magenta_bed 1
+s magenta_bundle 1
+s magenta_cushion 16
+s magenta_harness 1
+s magenta_shulker_box 1
+s mangrove_boat 1
+s mangrove_chest_boat 1
+s mangrove_hanging_sign 16
+s mangrove_sign 16
+f melon_slice 2 1.2 0
+s milk_bucket 1
+s minecart 1
+s mojang_banner_pattern 1
+s mushroom_stew 1
+f mushroom_stew 6 7.2000003 0
+s music_disc_11 1
+s music_disc_13 1
+s music_disc_5 1
+s music_disc_blocks 1
+s music_disc_bounce 1
+s music_disc_cat 1
+s music_disc_chirp 1
+s music_disc_creator 1
+s music_disc_creator_music_box 1
+s music_disc_far 1
+s music_disc_flurry 1
+s music_disc_lava_chicken 1
+s music_disc_mall 1
+s music_disc_mellohi 1
+s music_disc_otherside 1
+s music_disc_pigstep 1
+s music_disc_precipice 1
+s music_disc_relic 1
+s music_disc_stal 1
+s music_disc_strad 1
+s music_disc_tears 1
+s music_disc_wait 1
+s music_disc_ward 1
+f mutton 2 1.2 0
+s netherite_axe 1
+s netherite_boots 1
+s netherite_chestplate 1
+s netherite_helmet 1
+s netherite_hoe 1
+s netherite_horse_armor 1
+s netherite_leggings 1
+s netherite_nautilus_armor 1
+s netherite_pickaxe 1
+s netherite_shovel 1
+s netherite_spear 1
+s netherite_sword 1
+s oak_boat 1
+s oak_chest_boat 1
+s oak_hanging_sign 16
+s oak_sign 16
+s orange_banner 16
+s orange_bed 1
+s orange_bundle 1
+s orange_cushion 16
+s orange_harness 1
+s orange_shulker_box 1
+s pale_oak_boat 1
+s pale_oak_chest_boat 1
+s pale_oak_hanging_sign 16
+s pale_oak_sign 16
+s piglin_banner_pattern 1
+s pink_banner 16
+s pink_bed 1
+s pink_bundle 1
+s pink_cushion 16
+s pink_harness 1
+s pink_shulker_box 1
+f poisonous_potato 2 1.2 0
+s poplar_boat 1
+s poplar_chest_boat 1
+s poplar_hanging_sign 16
+s poplar_sign 16
+f porkchop 3 1.8000001 0
+f potato 1 0.6 0
+s potion 1
+s powder_snow_bucket 1
+f pufferfish 1 0.2 0
+s pufferfish_bucket 1
+f pufferfish_bucket 1 0.2 0
+f pumpkin_pie 8 4.8 0
+s purple_banner 16
+s purple_bed 1
+s purple_bundle 1
+s purple_cushion 16
+s purple_harness 1
+s purple_shulker_box 1
+f rabbit 3 1.8000001 0
+s rabbit_stew 1
+f rabbit_stew 10 12 0
+s red_banner 16
+s red_bed 1
+s red_bundle 1
+s red_cushion 16
+s red_harness 1
+s red_shulker_box 1
+f rotten_flesh 4 0.8 0
+s saddle 1
+f salmon 2 0.4 0
+s salmon_bucket 1
+f salmon_bucket 2 0.4 0
+s shears 1
+s shield 1
+s shulker_box 1
+s skull_banner_pattern 1
+s snowball 16
+f spider_eye 2 3.2 0
+s splash_potion 1
+s spruce_boat 1
+s spruce_chest_boat 1
+s spruce_hanging_sign 16
+s spruce_sign 16
+s spyglass 1
+s stone_axe 1
+s stone_hoe 1
+s stone_pickaxe 1
+s stone_shovel 1
+s stone_spear 1
+s stone_sword 1
+s straw_bed 16
+s sulfur_cube_bucket 1
+s suspicious_stew 1
+f suspicious_stew 6 7.2000003 1
+f sweet_berries 2 0.4 0
+s tadpole_bucket 1
+s tnt_minecart 1
+s totem_of_undying 1
+s trident 1
+f tropical_fish 1 0.2 0
+s tropical_fish_bucket 1
+f tropical_fish_bucket 1 0.2 0
+s turtle_helmet 1
+s warped_fungus_on_a_stick 1
+s warped_hanging_sign 16
+s warped_sign 16
+s water_bucket 1
+s white_banner 16
+s white_bed 1
+s white_bundle 1
+s white_cushion 16
+s white_harness 1
+s white_shulker_box 1
+s wolf_armor 1
+s wooden_axe 1
+s wooden_hoe 1
+s wooden_pickaxe 1
+s wooden_shovel 1
+s wooden_spear 1
+s wooden_sword 1
+s writable_book 1
+s written_book 16
+s yellow_banner 16
+s yellow_bed 1
+s yellow_bundle 1
+s yellow_cushion 16
+s yellow_harness 1
+s yellow_shulker_box 1

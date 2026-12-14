@@ -1,7 +1,8 @@
 //! A survival player's health: falling, the void, dying and coming back.
 //!
 //! This lives with the connection, since only that player's client needs it.
-//! Food is fixed at full for now, so health comes back by itself.
+//! Moving, healing and taking damage tire the player; food and saturation pay
+//! for it, and an empty stomach starves them down to half a heart.
 
 use std::time::{Duration, Instant};
 
@@ -15,6 +16,9 @@ const REGEN_EVERY: Duration = Duration::from_secs(4);
 #[derive(Debug)]
 pub struct Vitals {
     health: f32,
+    food: i32,
+    saturation: f32,
+    exhaustion: f32,
     dead: bool,
     /// Highest point since the feet last left the ground, while falling.
     peak: Option<f64>,
@@ -23,13 +27,45 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, dead: false, peak: None, last_heal: Instant::now() }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, dead: false, peak: None, last_heal: Instant::now() }
     }
 }
 
 impl Vitals {
     pub fn health(&self) -> f32 {
         self.health
+    }
+
+    pub fn food(&self) -> i32 {
+        self.food
+    }
+
+    pub fn saturation(&self) -> f32 {
+        self.saturation
+    }
+
+    /// Whether eating would do anything (or the food can always be eaten).
+    pub fn can_eat(&self, always: bool) -> bool {
+        !self.dead && (always || self.food < 20)
+    }
+
+    /// Tires the player; enough of it empties saturation, then food.
+    pub fn exhaust(&mut self, amount: f32) {
+        self.exhaustion = (self.exhaustion + amount).min(40.0);
+        while self.exhaustion >= 4.0 {
+            self.exhaustion -= 4.0;
+            if self.saturation > 0.0 {
+                self.saturation = (self.saturation - 1.0).max(0.0);
+            } else {
+                self.food = (self.food - 1).max(0);
+            }
+        }
+    }
+
+    /// Eats something: more food, and saturation up to the food level.
+    pub fn eat(&mut self, nutrition: i32, saturation: f32) {
+        self.food = (self.food + nutrition).min(20);
+        self.saturation = (self.saturation + saturation).min(self.food as f32);
     }
 
     pub fn is_dead(&self) -> bool {
@@ -47,6 +83,7 @@ impl Vitals {
             return false;
         }
         self.health = (self.health - amount).max(0.0);
+        self.exhaust(0.1);
         if self.health == 0.0 {
             self.dead = true;
         }
@@ -78,14 +115,23 @@ impl Vitals {
         0.0
     }
 
-    /// Natural healing, once every few seconds; true if health changed.
-    pub fn regenerate(&mut self, now: Instant) -> bool {
-        if self.dead || self.health >= MAX_HEALTH || now.duration_since(self.last_heal) < REGEN_EVERY {
+    /// Every few seconds: a well-fed player heals (which tires them), a
+    /// starving one loses health down to half a heart. True if anything changed.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        if self.dead || now.duration_since(self.last_heal) < REGEN_EVERY {
             return false;
         }
         self.last_heal = now;
-        self.health = (self.health + 1.0).min(MAX_HEALTH);
-        true
+        if self.food >= 18 && self.health < MAX_HEALTH {
+            self.health = (self.health + 1.0).min(MAX_HEALTH);
+            self.exhaust(6.0);
+            true
+        } else if self.food == 0 && self.health > 1.0 {
+            self.health -= 1.0;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -125,13 +171,42 @@ mod tests {
     }
 
     #[test]
-    fn health_comes_back_slowly() {
+    fn health_comes_back_slowly_and_costs_food() {
         let mut v = Vitals::default();
         v.hurt(5.0);
         let start = Instant::now();
-        assert!(!v.regenerate(start));
-        assert!(v.regenerate(start + Duration::from_secs(5)));
+        assert!(!v.tick(start));
+        assert!(v.tick(start + Duration::from_secs(5)));
         assert_eq!(v.health(), 16.0);
-        assert!(!v.regenerate(start + Duration::from_secs(6)));
+        assert!(!v.tick(start + Duration::from_secs(6)));
+        assert!(v.saturation() < 5.0, "healing tired the player");
+    }
+
+    #[test]
+    fn exhaustion_uses_saturation_then_food_and_eating_refills() {
+        let mut v = Vitals::default();
+        v.exhaust(4.0 * 5.0);
+        assert_eq!((v.food(), v.saturation()), (20, 0.0));
+        v.exhaust(8.0);
+        assert_eq!(v.food(), 18);
+        assert!(v.can_eat(false));
+        v.eat(8, 12.8);
+        assert_eq!((v.food(), v.saturation()), (20, 12.8));
+        assert!(!v.can_eat(false) && v.can_eat(true));
+    }
+
+    #[test]
+    fn starving_stops_at_half_a_heart() {
+        let mut v = Vitals::default();
+        for _ in 0..4 {
+            v.exhaust(40.0);
+        }
+        assert_eq!(v.food(), 0);
+        let start = Instant::now();
+        for i in 1..=30 {
+            v.tick(start + Duration::from_secs(5 * i));
+        }
+        assert_eq!(v.health(), 1.0);
+        assert!(!v.is_dead());
     }
 }

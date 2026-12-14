@@ -294,7 +294,10 @@ where
     let mut ahead: Option<(usize, tokio::task::JoinHandle<()>)> = None;
     let mut hotbar = Hotbar::default();
     let mut vitals = crate::vitals::Vitals::default();
-    let mut heal_ticker = interval_at(tokio::time::Instant::now() + std::time::Duration::from_secs(1), std::time::Duration::from_secs(1));
+    let mut heal_ticker = interval_at(tokio::time::Instant::now() + std::time::Duration::from_millis(250), std::time::Duration::from_millis(250));
+    // Eating: when it began, which item, from which hotbar slot.
+    let mut eating: Option<(Instant, i32, u8)> = None;
+    let mut last_move: Option<((f64, f64, f64), bool)> = None;
     heal_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
 
@@ -373,6 +376,16 @@ where
                             if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                                 let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
                                 let soft = shared.world.block_at(bx, by, bz).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some());
+                                if let Some(((px, py, pz), was_on_ground)) = last_move {
+                                    let flat = ((x - px).powi(2) + (z - pz).powi(2)).sqrt().min(10.0);
+                                    if slot.is_sprinting() {
+                                        vitals.exhaust(0.1 * flat as f32);
+                                    }
+                                    if was_on_ground && !mv.on_ground && y - py > 0.2 {
+                                        vitals.exhaust(if slot.is_sprinting() { 0.2 } else { 0.05 });
+                                    }
+                                }
+                                last_move = Some(((x, y, z), mv.on_ground));
                                 let damage = vitals.moved(y, mv.on_ground, soft);
                                 if damage > 0.0 {
                                     hurt(w, shared, slot, &mut vitals, damage).await?;
@@ -401,10 +414,22 @@ where
                         }
                     }
                     serverbound::PLAYER_ACTION => {
-                        building::handle_action(shared, slot, &packet.decode::<PlayerAction>()?);
+                        let action: PlayerAction = packet.decode()?;
+                        if action.action == titan_protocol::packets::play::BlockAction::Other(5) {
+                            eating = None; // let go of the item
+                        }
+                        building::handle_action(shared, slot, &action);
                     }
                     serverbound::USE_ITEM => {
-                        building::handle_use_item(shared, slot, &packet.decode::<UseItem>()?);
+                        let used: UseItem = packet.decode()?;
+                        building::handle_use_item(shared, slot, &used);
+                        if !used.off_hand && crate::vitals::Vitals::vulnerable(slot.game_mode()) {
+                            if let Some(item) = slot.held_item() {
+                                if crate::iteminfo::food_of(item).is_some_and(|f| vitals.can_eat(f.always)) {
+                                    eating = Some((Instant::now(), item, slot.selected_hotbar()));
+                                }
+                            }
+                        }
                     }
                     serverbound::USE_ITEM_ON => {
                         building::handle_use(shared, slot, &hotbar, &packet.decode::<UseItemOn>()?);
@@ -433,7 +458,7 @@ where
                             encode_typed(&mut out, &PlayerAbilities::for_game_mode(slot.game_mode()))?;
                             encode_typed(&mut out, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".to_owned(), x: sx.floor() as i32, y: sy as i32, z: sz.floor() as i32, yaw: 0.0, pitch: 0.0 })?;
                             encode_typed(&mut out, &SyncPlayerPosition { teleport_id: 2, x: sx, y: sy, z: sz, yaw: 0.0, pitch: 0.0 })?;
-                            encode_typed(&mut out, &titan_protocol::packets::play::SetHealth { health: crate::vitals::MAX_HEALTH, food: 20, saturation: 5.0 })?;
+                            encode_typed(&mut out, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: vitals.food(), saturation: vitals.saturation() })?;
                             if let Some(stacks) = slot.inventory() {
                                 encode_typed(&mut out, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks, carried: vec![0] })?;
                             }
@@ -553,7 +578,28 @@ where
                 }
             }
             _ = heal_ticker.tick() => {
-                if crate::vitals::Vitals::vulnerable(slot.game_mode()) && vitals.regenerate(Instant::now()) {
+                let now = Instant::now();
+                let mut changed = false;
+                if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
+                    changed = vitals.tick(now);
+                    if let Some((began, item, hotbar_slot)) = eating {
+                        if slot.selected_hotbar() != hotbar_slot || slot.held_item() != Some(item) {
+                            eating = None;
+                        } else if now.duration_since(began) >= EAT_TIME {
+                            eating = None;
+                            if let Some(food) = crate::iteminfo::food_of(item) {
+                                if vitals.can_eat(food.always) {
+                                    if let Some(left) = slot.use_one(hotbar_slot) {
+                                        write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hotbar_slot), stack: left }).await?;
+                                    }
+                                    vitals.eat(food.nutrition, food.saturation);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                }
+                if changed {
                     send_health(w, &vitals).await?;
                 }
             }
@@ -572,9 +618,12 @@ where
     }
 }
 
+/// How long eating takes, in the game's default of 1.6 seconds.
+const EAT_TIME: std::time::Duration = std::time::Duration::from_millis(1600);
+
 /// Tells the player how their health stands.
 async fn send_health<W: AsyncWrite + Unpin>(w: &mut W, vitals: &crate::vitals::Vitals) -> Result<(), ConnectionError> {
-    write_typed(w, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: 20, saturation: 5.0 }).await?;
+    write_typed(w, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: vitals.food(), saturation: vitals.saturation() }).await?;
     Ok(())
 }
 

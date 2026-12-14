@@ -52,10 +52,31 @@ fn split(stack: &[u8]) -> Option<(u32, &[u8])> {
     }
 }
 
+/// A stack with one fewer item: `Some(None)` when that empties it.
+pub fn one_less(stack: &[u8]) -> Option<Option<Vec<u8>>> {
+    let (count, tail) = split(stack)?;
+    if count == 0 {
+        return None;
+    }
+    if count == 1 {
+        return Some(None);
+    }
+    let mut out = Vec::new();
+    let mut v = count - 1;
+    while v >= 0x80 {
+        out.push((v & 0x7F) as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+    out.extend_from_slice(tail);
+    Some(Some(out))
+}
+
 /// The two stacks as one, if they are the same item with the same data and fit in 64.
 pub fn merged(held: &[u8], added: &[u8]) -> Option<Vec<u8>> {
     let ((a, tail_a), (b, tail_b)) = (split(held)?, split(added)?);
-    if a == 0 || b == 0 || tail_a != tail_b || a + b > 64 {
+    let (item, _) = split(tail_a)?;
+    if a == 0 || b == 0 || tail_a != tail_b || a + b > crate::iteminfo::max_stack(item as i32) {
         return None;
     }
     let mut out = Vec::new();
@@ -168,7 +189,18 @@ mod tests {
         assert_eq!(merged(&stack_of(1, 3), &stack_of(1, 4)), Some(stack_of(1, 7)));
         assert_eq!(merged(&stack_of(1, 60), &stack_of(1, 5)), None);
         assert_eq!(merged(&stack_of(1, 1), &stack_of(2, 1)), None);
+        let pearl = include_str!("../data/items.txt").lines().position(|n| n == "ender_pearl").unwrap() as i32;
+        assert_eq!(merged(&stack_of(pearl, 10), &stack_of(pearl, 7)), None, "pearls stack to 16");
+        let sword = include_str!("../data/items.txt").lines().position(|n| n == "diamond_sword").unwrap() as i32;
+        assert_eq!(merged(&stack_of(sword, 1), &stack_of(sword, 1)), None, "swords do not stack");
         assert_eq!(merged(&stack_of(1, 1), &[1, 1, 1, 9, 0]), None, "different data");
+    }
+
+    #[test]
+    fn using_one_leaves_the_rest() {
+        assert_eq!(one_less(&stack_of(1, 5)), Some(Some(stack_of(1, 4))));
+        assert_eq!(one_less(&stack_of(1, 1)), Some(None));
+        assert_eq!(one_less(&[0]), None);
     }
 
     #[test]

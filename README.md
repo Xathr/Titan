@@ -42,9 +42,9 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 | Saving: world, player data | working |
 | Chests (single and double, with contents kept) | working |
 | Dropped items and pickup (survival) | working |
-| Health: fall and void damage, death and respawn | working |
+| Health, hunger and eating, fall and void damage, death and respawn | working |
 | Banners, wall hanging signs | not yet |
-| Mobs, hunger, combat, structures | not yet (see the [roadmap](docs/ROADMAP.md)) |
+| Mobs, combat, structures | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 ## Quick start
 

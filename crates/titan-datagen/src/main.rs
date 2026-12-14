@@ -181,6 +181,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("tags.txt"), &render_tags(&tags))?;
     write(output.join("world_blocks.txt"), &world_blocks)?;
     write(output.join("drops.txt"), &block_drops(&data.join("loot_table/blocks"))?)?;
+    write(output.join("item_info.txt"), &item_info(&input.join("reports/minecraft/components/item"))?)?;
     write(output.join("items.txt"), &item_names(&reports)?)?;
     write(output.join("block_states.txt"), &block_states(&read_json(&input.join("reports/blocks.json"))?)?)?;
     eprintln!(
@@ -389,6 +390,30 @@ fn block_drops(dir: &Path) -> Result<String> {
         let table = read_json(&file)?;
         let item = table["pools"].as_array().and_then(|pools| pools.iter().filter(|p| !gated(p)).find_map(|p| p["entries"].as_array()?.iter().find_map(pick)));
         let _ = writeln!(out, "{name} {}", item.as_deref().unwrap_or("-"));
+    }
+    Ok(out)
+}
+
+/// Food and stack sizes, from each item's default components: `f name
+/// nutrition saturation always` for food, `s name size` for any item that does
+/// not stack to 64.
+fn item_info(dir: &Path) -> Result<String> {
+    let mut files = Vec::new();
+    walk(dir, &mut files)?;
+    files.sort();
+    let mut out = String::new();
+    for file in files {
+        let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
+        let item = read_json(&file)?;
+        let components = &item["components"];
+        if let Some(size) = components["minecraft:max_stack_size"].as_u64().filter(|s| *s != 64) {
+            let _ = writeln!(out, "s {name} {size}");
+        }
+        let food = &components["minecraft:food"];
+        if let (Some(nutrition), Some(saturation)) = (food["nutrition"].as_i64(), food["saturation"].as_f64()) {
+            let always = food["can_always_eat"].as_bool().unwrap_or(false);
+            let _ = writeln!(out, "f {name} {nutrition} {saturation} {}", u8::from(always));
+        }
     }
     Ok(out)
 }

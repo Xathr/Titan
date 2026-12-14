@@ -13,6 +13,7 @@ mod connection;
 mod fluid;
 mod lang;
 mod leveldat;
+mod iteminfo;
 mod light;
 mod logging;
 mod login;

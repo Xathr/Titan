@@ -616,6 +616,28 @@ impl PlayerSlot<'_> {
         self.update_look(|look| look.sneaking = sneaking);
     }
 
+    pub fn is_sprinting(&self) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.look.sprinting)
+    }
+
+    /// The hotbar slot (0 to 8) the player has selected.
+    pub fn selected_hotbar(&self) -> u8 {
+        self.players.members().get(&self.uuid).map_or(0, |m| m.selected)
+    }
+
+    /// Takes one item out of a hotbar slot; returns the stack that is left, as the client writes it.
+    pub fn use_one(&self, hotbar: u8) -> Option<Vec<u8>> {
+        let mut members = self.players.members();
+        let member = members.get_mut(&self.uuid)?;
+        let key = 36 + hotbar;
+        let left = crate::drops::one_less(member.slots.get(&key)?)?;
+        match &left {
+            Some(rest) => member.slots.insert(key, rest.clone()),
+            None => member.slots.remove(&key),
+        };
+        Some(left.unwrap_or_else(|| vec![0]))
+    }
+
     /// The player started or stopped sprinting.
     /// The player started or stopped flying (double-tapping jump in creative).
     pub fn set_flying(&self, flying: bool) {

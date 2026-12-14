@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.62.0
+- Hunger and food: sprinting, jumping, healing and taking damage use up saturation and then food; with a well-fed stomach (18 or more) health comes back, with an empty one you starve down to half a heart. Hold right-click on food (the game's own list: 44 foods) for 1.6 seconds to eat it. Stack sizes now come from the game, so ender pearls stack to 16 and tools do not stack. Survival players only.
+
 ## v0.61.0
 - Survival health: falling more than three blocks hurts (one point per extra block, none into water), the void below the world hurts, health comes back by itself (one point every four seconds), and dying shows the death screen. Press Respawn to return to the world spawn with full health; the inventory is kept. Food is fixed at full. Creative and spectator players cannot be hurt. The new packets (health, death, respawn) are checked against the game's encoder.
 
