@@ -32,6 +32,7 @@ mod stats;
 mod status;
 mod terrain;
 mod tick;
+mod vitals;
 mod world;
 
 use std::path::PathBuf;

@@ -18,3 +18,4 @@ unknown_command = "! Unknown command: /{name}. Type /help for a list of commands
 type_help = "Type /help for a list of commands."
 banned = "You are banned from this server."
 not_whitelisted = "You are not on the whitelist."
+player_died = "{name} died"

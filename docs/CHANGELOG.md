@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.61.0
+- Survival health: falling more than three blocks hurts (one point per extra block, none into water), the void below the world hurts, health comes back by itself (one point every four seconds), and dying shows the death screen. Press Respawn to return to the world spawn with full health; the inventory is kept. Food is fixed at full. Creative and spectator players cannot be hurt. The new packets (health, death, respawn) are checked against the game's encoder.
+
 ## v0.60.0
 - Hanging signs: place one on the underside of a block (it hangs from a chain if you clicked one), write on it like any sign, and the text is kept. Wall hanging signs are not placeable yet.
 

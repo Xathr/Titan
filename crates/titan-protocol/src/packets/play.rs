@@ -44,6 +44,7 @@ pub mod serverbound {
     pub const USE_ITEM_ON: i32 = 0x42;
     pub const USE_ITEM: i32 = 0x43;
     pub const SIGN_UPDATE: i32 = 0x3E;
+    pub const CLIENT_COMMAND: i32 = 0x0C;
     pub const CONTAINER_CLICK: i32 = 0x12;
     pub const CONTAINER_CLOSE: i32 = 0x13;
 }
@@ -2058,5 +2059,103 @@ mod drop_tests {
         let mut take = Vec::new();
         TakeItemEntity { item: 5, collector: 9, count: 3 }.encode(&mut take);
         assert_eq!(take, [5, 9, 3]);
+    }
+}
+
+/// Clientbound, Play state, ID 0x6B (Set Health).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetHealth {
+    pub health: f32,
+    pub food: i32,
+    pub saturation: f32,
+}
+
+impl Packet for SetHealth {
+    const ID: i32 = 0x6B;
+}
+
+impl Encode for SetHealth {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f32(self.health);
+        out.write_varint(self.food);
+        out.write_f32(self.saturation);
+    }
+}
+
+/// Clientbound, Play state, ID 0x46 (Player Combat Kill): the player died; shows the death screen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlayerDied {
+    pub entity_id: i32,
+    pub message: String,
+}
+
+impl Packet for PlayerDied {
+    const ID: i32 = 0x46;
+}
+
+impl Encode for PlayerDied {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        text::write_plain_nbt(out, &self.message);
+    }
+}
+
+/// Serverbound, Play state, ID 0x0C (Client Command).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClientCommand {
+    /// 0 respawn, 1 request statistics, 2 request game rule values.
+    pub action: i32,
+}
+
+impl Packet for ClientCommand {
+    const ID: i32 = serverbound::CLIENT_COMMAND;
+}
+
+impl Decode for ClientCommand {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { action: r.read_varint()? })
+    }
+}
+
+/// Clientbound, Play state, ID 0x55 (Respawn): puts the player into a fresh
+/// copy of the world, as after dying.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Respawn {
+    pub dimension_type: i32,
+    pub dimension: String,
+    pub game_mode: i32,
+    pub is_flat: bool,
+    pub sea_level: i32,
+}
+
+impl Packet for Respawn {
+    const ID: i32 = 0x55;
+}
+
+impl Encode for Respawn {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.dimension_type);
+        out.write_string(&self.dimension);
+        out.write_varint(self.game_mode);
+        out.write_varint(0); // previous game mode: none
+        out.write_bool(self.is_flat);
+        out.write_bool(false); // no last death location
+        out.write_varint(0); // portal cooldown
+        out.write_varint(self.sea_level);
+        out.write_u8(0); // keep nothing from the old player
+    }
+}
+
+#[cfg(test)]
+mod vitals_tests {
+    use super::*;
+
+    #[test]
+    fn health_matches_the_game() {
+        let mut out = Vec::new();
+        SetHealth { health: 12.5, food: 17, saturation: 3.0 }.encode(&mut out);
+        let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "414800001140400000");
+        assert_eq!(ClientCommand::decode(&mut Reader::new(&[0])).unwrap(), ClientCommand { action: 0 });
     }
 }

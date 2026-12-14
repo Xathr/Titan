@@ -293,6 +293,9 @@ where
     let mut ready = 0usize;
     let mut ahead: Option<(usize, tokio::task::JoinHandle<()>)> = None;
     let mut hotbar = Hotbar::default();
+    let mut vitals = crate::vitals::Vitals::default();
+    let mut heal_ticker = interval_at(tokio::time::Instant::now() + std::time::Duration::from_secs(1), std::time::Duration::from_secs(1));
+    heal_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
 
     loop {
@@ -366,6 +369,16 @@ where
                             return kick(w, name, &crate::lang::tr("kick_bad_move")).await;
                         }
                         slot.apply_move(&mv);
+                        if let Some((x, y, z)) = mv.position {
+                            if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
+                                let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+                                let soft = shared.world.block_at(bx, by, bz).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some());
+                                let damage = vitals.moved(y, mv.on_ground, soft);
+                                if damage > 0.0 {
+                                    hurt(w, shared, slot, &mut vitals, damage).await?;
+                                }
+                            }
+                        }
                         if let Some((x, _, z)) = mv.position {
                             let moved = ((x / 16.0).floor() as i32, (z / 16.0).floor() as i32);
                             if moved != center {
@@ -402,6 +415,42 @@ where
                             return kick(w, name, &crate::lang::tr("kick_bad_hotbar")).await;
                         }
                         slot.select_hotbar(selected.slot as u8);
+                    }
+                    serverbound::CLIENT_COMMAND => {
+                        let command: titan_protocol::packets::play::ClientCommand = packet.decode()?;
+                        if command.action == 0 && vitals.is_dead() {
+                            vitals.revive();
+                            let (sx, sy, sz) = shared.world.spawn();
+                            slot.apply_move(&PlayerMove { position: Some((sx, sy, sz)), rotation: Some((0.0, 0.0)), on_ground: true });
+                            let mut out = Vec::new();
+                            encode_typed(&mut out, &titan_protocol::packets::play::Respawn {
+                                dimension_type: shared.overworld_type,
+                                dimension: "minecraft:overworld".to_owned(),
+                                game_mode: slot.game_mode(),
+                                is_flat: shared.world.kind() == crate::terrain::Kind::Flat,
+                                sea_level: 63,
+                            })?;
+                            encode_typed(&mut out, &PlayerAbilities::for_game_mode(slot.game_mode()))?;
+                            encode_typed(&mut out, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".to_owned(), x: sx.floor() as i32, y: sy as i32, z: sz.floor() as i32, yaw: 0.0, pitch: 0.0 })?;
+                            encode_typed(&mut out, &SyncPlayerPosition { teleport_id: 2, x: sx, y: sy, z: sz, yaw: 0.0, pitch: 0.0 })?;
+                            encode_typed(&mut out, &titan_protocol::packets::play::SetHealth { health: crate::vitals::MAX_HEALTH, food: 20, saturation: 5.0 })?;
+                            if let Some(stacks) = slot.inventory() {
+                                encode_typed(&mut out, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks, carried: vec![0] })?;
+                            }
+                            encode_typed(&mut out, &GameEvent { event: GameEvent::LEVEL_CHUNKS_LOAD_START, value: 0.0 })?;
+                            center = ((sx.floor() as i32) >> 4, (sz.floor() as i32) >> 4);
+                            encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
+                            out.extend_from_slice(&shared.time_frame());
+                            for weather in shared.weather_frames() {
+                                out.extend_from_slice(&weather);
+                            }
+                            w.write_all(&out).await.map_err(ProtocolError::from)?;
+                            // The client threw its chunks away: send them all again.
+                            to_send = square(center, radius).into();
+                            ready = 0;
+                            ahead = None;
+                            hotbar.window.borrow_mut().take();
+                        }
                     }
                     serverbound::CONTAINER_CLICK => {
                         container::handle_click(shared, slot, &mut hotbar, &packet.decode::<titan_protocol::packets::play::ContainerClick>()?);
@@ -503,6 +552,11 @@ where
                     other => trace!(id = other, "ignoring play packet"),
                 }
             }
+            _ = heal_ticker.tick() => {
+                if crate::vitals::Vitals::vulnerable(slot.game_mode()) && vitals.regenerate(Instant::now()) {
+                    send_health(w, &vitals).await?;
+                }
+            }
             _ = ticker.tick() => {
                 if let Some((_, sent)) = pending {
                     if sent.elapsed() >= timing.keep_alive_timeout {
@@ -516,6 +570,31 @@ where
             }
         }
     }
+}
+
+/// Tells the player how their health stands.
+async fn send_health<W: AsyncWrite + Unpin>(w: &mut W, vitals: &crate::vitals::Vitals) -> Result<(), ConnectionError> {
+    write_typed(w, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: 20, saturation: 5.0 }).await?;
+    Ok(())
+}
+
+/// Hurts the player; if that kills them, shows the death screen.
+async fn hurt<W: AsyncWrite + Unpin>(
+    w: &mut W,
+    shared: &Shared,
+    slot: &PlayerSlot<'_>,
+    vitals: &mut crate::vitals::Vitals,
+    amount: f32,
+) -> Result<(), ConnectionError> {
+    let died = vitals.hurt(amount);
+    send_health(w, vitals).await?;
+    if died {
+        let name = slot.name();
+        write_typed(w, &titan_protocol::packets::play::PlayerDied { entity_id: slot.entity_id(), message: crate::lang::tr_with("player_died", &[("name", name)]) }).await?;
+        shared.players.broadcast(frame(&SystemChat::colored(crate::lang::tr_with("player_died", &[("name", name)]), "white")));
+        info!("§c! §f{name}§r died");
+    }
+    Ok(())
 }
 
 /// Tells one player something, in red, without involving anyone else.
