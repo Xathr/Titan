@@ -588,6 +588,10 @@ where
             _ = heal_ticker.tick() => {
                 let now = Instant::now();
                 let mut changed = false;
+                let dealt = slot.take_damage();
+                if dealt > 0.0 && crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
+                    hurt(w, shared, slot, &mut vitals, dealt).await?;
+                }
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                     changed = vitals.tick(now);
                     if let Some((began, item, hotbar_slot)) = eating {

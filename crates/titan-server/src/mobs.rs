@@ -1,5 +1,6 @@
-//! Animals: pigs, cows, sheep and chickens that appear on grass near players,
-//! wander about, run when hit and drop meat when they die.
+//! Creatures: pigs, cows, sheep and chickens that appear on grass near players,
+//! wander about, run when hit and drop meat when they die; and zombies, which
+//! appear in the dark (underground, or outside at night), chase players and hit them.
 //!
 //! Mobs stand on whole-block heights and walk between block cells; there is no
 //! real physics. Nothing is saved: animals appear again as players explore.
@@ -23,6 +24,14 @@ const SPAWN_RING: (f64, f64) = (16.0, 40.0);
 /// Blocks per tick when strolling and when fleeing.
 const WALK: f64 = 0.05;
 const RUN: f64 = 0.12;
+/// How fast a zombie closes in, how far it notices a player, how close it must be to hit, and the damage.
+const CHASE: f64 = 0.1;
+const NOTICE: f64 = 24.0;
+const HIT_RANGE: f64 = 1.3;
+const HIT_DAMAGE: f32 = 3.0;
+const HIT_EVERY: u32 = 20;
+/// Most zombies around any one player.
+const ZOMBIES_PER_PLAYER: usize = 5;
 /// Ticks a dead animal lies there before vanishing.
 const DEATH_TICKS: u32 = 20;
 /// Furthest a player can hit from.
@@ -34,10 +43,15 @@ enum Kind {
     Cow,
     Sheep,
     Chicken,
+    Zombie,
 }
 
 impl Kind {
-    const ALL: [Kind; 4] = [Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken];
+    const ANIMALS: [Kind; 4] = [Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken];
+
+    fn hostile(self) -> bool {
+        self == Kind::Zombie
+    }
 
     /// The id in the entity type registry.
     fn entity_type(self) -> i32 {
@@ -46,6 +60,7 @@ impl Kind {
             Kind::Cow => 30,
             Kind::Sheep => 116,
             Kind::Chicken => 26,
+            Kind::Zombie => 156,
         }
     }
 
@@ -54,6 +69,7 @@ impl Kind {
             Kind::Pig | Kind::Cow => 10.0,
             Kind::Sheep => 8.0,
             Kind::Chicken => 4.0,
+            Kind::Zombie => 20.0,
         }
     }
 
@@ -64,6 +80,7 @@ impl Kind {
             Kind::Cow => &["beef", "leather"],
             Kind::Sheep => &["mutton", "white_wool"],
             Kind::Chicken => &["chicken", "feather"],
+            Kind::Zombie => &["rotten_flesh"],
         }
     }
 }
@@ -81,6 +98,10 @@ struct Mob {
     /// Ticks since death; 0 while alive.
     dead: u32,
     dirty: bool,
+    /// Ticks until a zombie can hit again.
+    cooldown: u32,
+    /// Chasing a player right now.
+    hunting: bool,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -223,6 +244,11 @@ impl Mobs {
     /// One tick: animals walk about, new ones appear, far ones go.
     pub fn tick(&self, shared: &Shared, ticks: i64) {
         let players = shared.players.positions();
+        let targets = shared.players.targets();
+        let dark_sky = {
+            let t = shared.day_time();
+            (13_000..23_000).contains(&t)
+        };
         let mut state = self.state();
         if players.is_empty() {
             if !state.list.is_empty() {
@@ -249,6 +275,26 @@ impl Mobs {
             if !shared.world.is_resident(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4) {
                 continue;
             }
+            if m.kind.hostile() {
+                if m.cooldown > 0 {
+                    m.cooldown -= 1;
+                }
+                // Sunlight burns zombies away.
+                if !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), m.pos.1, cell(m.pos.2)) {
+                    gone.push(m.id);
+                    continue;
+                }
+                let prey = targets.iter().map(|(id, p)| (*id, *p, (p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2))).filter(|t| t.2 < NOTICE * NOTICE).min_by(|a, b| a.2.total_cmp(&b.2));
+                m.hunting = prey.is_some();
+                if let Some((id, p, d2)) = prey {
+                    m.target = Some((p.0, p.2));
+                    m.panic = 0;
+                    if d2 < HIT_RANGE * HIT_RANGE && (p.1 - f64::from(m.pos.1)).abs() < 1.6 && m.cooldown == 0 {
+                        m.cooldown = HIT_EVERY;
+                        shared.players.hurt_player(id, HIT_DAMAGE);
+                    }
+                }
+            }
             step(shared, m, rng);
             if m.dirty {
                 m.dirty = false;
@@ -259,8 +305,13 @@ impl Mobs {
             list.retain(|m| !gone.contains(&m.id));
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
-        if ticks % SPAWN_EVERY == 0 && list.len() < PER_PLAYER * players.len() {
+        let zombies = list.iter().filter(|m| m.kind.hostile()).count();
+        let animals = list.len() - zombies;
+        if ticks % SPAWN_EVERY == 0 && animals < PER_PLAYER * players.len() {
             spawn_pack(shared, &players, list, rng);
+        }
+        if ticks % SPAWN_EVERY == 30 && zombies < ZOMBIES_PER_PLAYER * targets.len() && rng.unit() < 0.5 {
+            spawn_zombie(shared, &players, dark_sky, list, rng);
         }
     }
 }
@@ -283,12 +334,15 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     };
     let (dx, dz) = (tx - m.pos.0, tz - m.pos.2);
     let dist = (dx * dx + dz * dz).sqrt();
-    if dist < 0.3 {
+    if dist < if m.kind.hostile() { 0.9 } else { 0.3 } {
+        if m.kind.hostile() {
+            return; // close enough: stay and hit
+        }
         m.target = None;
         m.wait = rng.range(30.0, 160.0) as u32;
         return;
     }
-    let speed = if m.panic > 0 { RUN } else { WALK }.min(dist);
+    let speed = if m.panic > 0 { RUN } else if m.hunting { CHASE } else { WALK }.min(dist);
     let (nx, nz) = (m.pos.0 + dx / dist * speed, m.pos.2 + dz / dist * speed);
     let (cx, cz) = (cell(nx), cell(nz));
     let y = m.pos.1;
@@ -316,11 +370,35 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     }
 }
 
+/// Whether nothing solid is overhead for a good way up.
+fn open_sky(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
+    (y + 2..y + 48).all(|h| passable(shared, x, h, z) || shared.world.block_at_resident(x, h, z).is_none())
+}
+
+/// A zombie in the dark near a player: below ground at any hour, outside at night.
+fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list: &mut Vec<Mob>, rng: &mut Rng) {
+    let origin = players[(rng.next() % players.len() as u64) as usize];
+    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
+    let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
+    if !shared.world.is_resident(x >> 4, z >> 4) {
+        return;
+    }
+    let base = cell(origin.1);
+    let Some(y) = (base - 12..=base + 12).rev().find(|&y| passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z)) else { return };
+    if !night && open_sky(shared, x, y, z) {
+        return;
+    }
+    let kind = Kind::Zombie;
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, y, f64::from(z) + 0.5), yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false };
+    shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
+    list.push(m);
+}
+
 fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) {
     let origin = players[(rng.next() % players.len() as u64) as usize];
     let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
     let centre = (origin.0 + angle.cos() * dist, origin.2 + angle.sin() * dist);
-    let kind = Kind::ALL[(rng.next() % 4) as usize];
+    let kind = Kind::ANIMALS[(rng.next() % 4) as usize];
     let blocks = shared.world.blocks();
     for _ in 0..(2 + rng.next() % 3) {
         let (x, z) = (cell(centre.0 + rng.range(-3.0, 3.0)), cell(centre.1 + rng.range(-3.0, 3.0)));
@@ -337,7 +415,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         if !(passable(shared, x, y, z) && passable(shared, x, y + 1, z)) {
             continue;
         }
-        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, y, f64::from(z) + 0.5), yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false });
+        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, y, f64::from(z) + 0.5), yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false });
         let m = list.last().expect("just pushed");
         shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
@@ -366,6 +444,7 @@ mod tests {
 
     #[test]
     fn entity_types_match_the_game() {
-        assert_eq!(Kind::ALL.map(Kind::entity_type), [103, 30, 116, 26]);
+        assert_eq!(Kind::ANIMALS.map(Kind::entity_type), [103, 30, 116, 26]);
+        assert_eq!(Kind::Zombie.entity_type(), 156);
     }
 }

@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.64.0
+- Zombies: they appear in the dark (underground at any time, outside at night; torches do not count yet), notice you from 24 blocks, chase you and hit for 3 points about once a second. Up to 5 per player. Sunlight removes them. Hit them to kill them; they drop rotten flesh. Survival and adventure players only; the damage reaches your connection within a quarter of a second.
+
 ## v0.63.0
 - Animals: pigs, cows, sheep and chickens appear in small groups on grass near players (up to 12 per player), wander about, flee when hit and drop meat and the like when killed (hit them in survival or creative; swords and axes hurt more). They walk on whole-block heights, step up one block, and avoid water. They are not saved and vanish when you leave the area. No breeding, shearing, baby animals or sounds from the server yet.
 

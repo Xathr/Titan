@@ -233,6 +233,8 @@ struct Member {
     slots: std::collections::BTreeMap<u8, Vec<u8>>,
     /// The hotbar slot (0 to 8) the player holds.
     selected: u8,
+    /// Damage dealt by creatures, waiting for the player's connection.
+    damage: f32,
 }
 
 impl Member {
@@ -393,6 +395,19 @@ impl Players {
         };
         self.send_abilities(entity_id);
         Some(real)
+    }
+
+    /// Players who can be hurt (survival and adventure), with where they stand.
+    pub fn targets(&self) -> Vec<(Uuid, (f64, f64, f64))> {
+        self.members().iter().filter(|(_, m)| m.announced && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+    }
+
+    /// Damage dealt to a player by something other than themselves; their
+    /// connection picks it up on its next tick.
+    pub fn hurt_player(&self, uuid: Uuid, amount: f32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.damage += amount;
+        }
     }
 
     /// Where every visible player stands.
@@ -557,6 +572,7 @@ impl Players {
                 flying: false,
                 slots,
                 selected: 0,
+                damage: 0.0,
             },
         );
         drop(members);
@@ -619,6 +635,11 @@ impl PlayerSlot<'_> {
     /// The player started or stopped sneaking.
     pub fn set_sneaking(&self, sneaking: bool) {
         self.update_look(|look| look.sneaking = sneaking);
+    }
+
+    /// Damage others have dealt since the last call.
+    pub fn take_damage(&self) -> f32 {
+        self.players.members().get_mut(&self.uuid).map_or(0.0, |m| std::mem::take(&mut m.damage))
     }
 
     pub fn is_sprinting(&self) -> bool {
