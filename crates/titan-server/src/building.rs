@@ -364,7 +364,7 @@ fn try_place(
         }
         // A new sign gets its (blank) text and the player writes on it.
         if is_sign(blocks, placement.state) {
-            shared.world.entities().create(placement.pos);
+            shared.world.entities().create(placement.pos, blocks.def_of(placement.state).is_some_and(|d| d.name.contains("hanging")));
             shared.world.forget_encoding((placement.pos.0 >> 4, placement.pos.2 >> 4));
             shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: placement.pos, front: true }));
         }
@@ -374,7 +374,7 @@ fn try_place(
 
 /// Whether the state is a standing or wall sign.
 fn is_sign(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
-    blocks.def_of(state).is_some_and(|d| d.name.ends_with("_sign") && !d.name.contains("hanging"))
+    blocks.def_of(state).is_some_and(|d| d.name.ends_with("_sign"))
 }
 
 /// The player finished writing on a sign.
@@ -387,7 +387,7 @@ pub fn handle_sign_update(shared: &Shared, slot: &PlayerSlot<'_>, update: &Updat
         let chunk = (update.pos.0 >> 4, update.pos.2 >> 4);
         shared.world.forget_encoding(chunk);
         if let Some(sign) = shared.world.entities().get(update.pos) {
-            shared.players.broadcast(frame(&BlockEntityData { pos: update.pos, kind: crate::blockentity::SIGN_TYPE, nbt: sign.nbt() }));
+            shared.players.broadcast(frame(&BlockEntityData { pos: update.pos, kind: sign.kind(), nbt: sign.nbt() }));
         }
     }
 }

@@ -11,6 +11,8 @@ use serde_json::{Value, json};
 
 /// The id of `minecraft:sign` in the `minecraft:block_entity_type` registry.
 pub const SIGN_TYPE: i32 = 7;
+/// The id of `minecraft:hanging_sign`.
+pub const HANGING_SIGN_TYPE: i32 = 8;
 /// Slots in a single chest.
 pub const CHEST_SLOTS: usize = 27;
 /// An empty slot, as the client writes it.
@@ -28,9 +30,16 @@ pub struct Sign {
     pub front: [String; 4],
     pub back: [String; 4],
     pub waxed: bool,
+    /// A hanging sign rather than a standing or wall one.
+    pub hanging: bool,
 }
 
 impl Sign {
+    /// The block entity type the client knows this sign by.
+    pub fn kind(&self) -> i32 {
+        if self.hanging { HANGING_SIGN_TYPE } else { SIGN_TYPE }
+    }
+
     /// The sign as the network tag the client reads (an unnamed compound).
     pub fn nbt(&self) -> Vec<u8> {
         fn name(out: &mut Vec<u8>, tag: u8, key: &str) {
@@ -115,8 +124,8 @@ impl BlockEntities {
     }
 
     /// A blank sign where one was just placed.
-    pub fn create(&self, pos: Pos) {
-        self.signs().entry(pos).or_default();
+    pub fn create(&self, pos: Pos, hanging: bool) {
+        self.signs().entry(pos).or_insert_with(|| Sign { hanging, ..Sign::default() });
         self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -146,7 +155,7 @@ impl BlockEntities {
         let signs = self.signs();
         let low = (chunk.0 * 16, i32::MIN, chunk.1 * 16);
         let high = (chunk.0 * 16 + 15, i32::MAX, chunk.1 * 16 + 15);
-        signs.range(low..=high).filter(|((x, _, z), _)| (low.0..=high.0).contains(x) && (low.2..=high.2).contains(z)).map(|(pos, s)| (*pos, SIGN_TYPE, s.nbt())).collect()
+        signs.range(low..=high).filter(|((x, _, z), _)| (low.0..=high.0).contains(x) && (low.2..=high.2).contains(z)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect()
     }
 
     pub fn load(path: &Path) -> Self {
@@ -163,7 +172,7 @@ impl BlockEntities {
         for entry in list {
             let n = |k: &str| entry[k].as_i64().map(|v| v as i32);
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
-                this.signs().insert((x, y, z), Sign { front: lines(&entry["front"]), back: lines(&entry["back"]), waxed: entry["waxed"].as_bool().unwrap_or(false) });
+                this.signs().insert((x, y, z), Sign { front: lines(&entry["front"]), back: lines(&entry["back"]), waxed: entry["waxed"].as_bool().unwrap_or(false), hanging: entry["hanging"].as_bool().unwrap_or(false) });
             }
         }
         for entry in chests {
@@ -182,7 +191,7 @@ impl BlockEntities {
         if !self.dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
-        let signs: Vec<Value> = self.signs().iter().map(|((x, y, z), s)| json!({ "x": x, "y": y, "z": z, "front": s.front, "back": s.back, "waxed": s.waxed })).collect();
+        let signs: Vec<Value> = self.signs().iter().map(|((x, y, z), s)| json!({ "x": x, "y": y, "z": z, "front": s.front, "back": s.back, "waxed": s.waxed, "hanging": s.hanging })).collect();
         let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
         let text = serde_json::to_string(&json!({ "signs": signs, "chests": chests })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
@@ -202,8 +211,8 @@ mod tests {
     #[test]
     fn signs_are_made_edited_and_found_by_chunk() {
         let be = BlockEntities::default();
-        be.create((5, 70, -3));
-        be.create((40, 70, 3));
+        be.create((5, 70, -3), false);
+        be.create((40, 70, 3), true);
         assert!(be.edit((5, 70, -3), true, text(["Hello", "", "", "x"])));
         assert!(!be.edit((9, 9, 9), true, text(["", "", "", ""])), "no sign there");
         let here = be.in_chunk((0, -1));
@@ -221,7 +230,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("blockentities.json");
         let be = BlockEntities::default();
-        be.create((1, 2, 3));
+        be.create((1, 2, 3), false);
         be.edit((1, 2, 3), false, text(["a", "b", "c", "d"]));
         be.save(&path).unwrap();
         let again = BlockEntities::load(&path);

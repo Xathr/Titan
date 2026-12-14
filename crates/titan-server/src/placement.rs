@@ -105,6 +105,16 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
         };
     }
 
+    // A hanging sign hangs from the underside of a block (from a chain, attached).
+    if def.name.ends_with("_hanging_sign") && !def.name.contains("wall") {
+        if click.face != 0 {
+            return None;
+        }
+        let rotation = (((180.0 + click.yaw) * 16.0 / 360.0 + 0.5).floor() as i64 & 15).to_string();
+        let attached = if blocks.def_of(clicked).is_some_and(|d| d.name.ends_with("chain")) { "true" } else { "false" };
+        return Some(Placement { pos: target, state: def.with(held, &[("rotation", rotation.as_str()), ("attached", attached)]), extra: None });
+    }
+
     // Torches turn into their wall form on a side face and need a floor otherwise.
     if def.name.ends_with("torch") && !def.name.contains("wall") && def.values("facing").is_none() {
         return match click.face {
@@ -215,6 +225,9 @@ pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
     if name.ends_with("wall_sign") {
         return vec![Need::Solid(step(opposite(facing.unwrap_or("north"))))];
     }
+    if name.ends_with("_hanging_sign") && !name.contains("wall") {
+        return vec![Need::Solid((0, 1, 0))];
+    }
     if name.ends_with("_sign") && !name.contains("hanging") {
         return vec![Need::Solid((0, -1, 0))];
     }
@@ -253,6 +266,15 @@ mod tests {
     fn prop(state: u16, key: &str) -> String {
         let blocks = WorldBlocks::load();
         blocks.def_of(state).unwrap().get(state, key).unwrap().to_owned()
+    }
+
+    #[test]
+    fn hanging_signs_hang_from_the_underside_only() {
+        let (p, name) = place("oak_hanging_sign", &click((0, 64, 0), 0, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(name, "oak_hanging_sign");
+        assert_eq!((prop(p.state, "rotation").as_str(), prop(p.state, "attached").as_str()), ("8", "false"));
+        assert!(place("oak_hanging_sign", &click((0, 64, 0), 1, 0.5, 0.0, 0.0), 1).is_none());
+        assert!(place("oak_hanging_sign", &click((0, 64, 0), 3, 0.5, 0.0, 0.0), 1).is_none());
     }
 
     #[test]

@@ -36,13 +36,13 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 | Server list, login (online and offline), configuration, keep-alive | working |
 | Generated overworld (and a flat world option), chunks streaming in | working |
 | Building and breaking blocks, sky and block light, fluids | working |
-| Signs (text kept across restarts) | working |
+| Signs and hanging signs (text kept across restarts) | working |
 | Chat, tab list, commands | working |
 | Other players: movement, sneaking, held items, armour | working |
 | Saving: world, player data | working |
 | Chests (single and double, with contents kept) | working |
 | Dropped items and pickup (survival) | working |
-| Banners, hanging signs | not yet |
+| Banners, wall hanging signs | not yet |
 | Mobs, survival, structures | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 ## Quick start
