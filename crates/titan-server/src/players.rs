@@ -637,6 +637,11 @@ impl PlayerSlot<'_> {
         self.update_look(|look| look.sneaking = sneaking);
     }
 
+    /// Puts a stack in the player's inventory; false if there is no room.
+    pub fn give(&self, stack: &[u8]) -> bool {
+        self.players.give(self.uuid, stack)
+    }
+
     /// Damage others have dealt since the last call.
     pub fn take_damage(&self) -> f32 {
         self.players.members().get_mut(&self.uuid).map_or(0.0, |m| std::mem::take(&mut m.damage))

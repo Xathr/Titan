@@ -2261,3 +2261,37 @@ mod mob_tests {
         assert_eq!(out, [0, 0, 0, 5, 3]);
     }
 }
+
+/// Clientbound, Play state, ID 0x15 (Set Container Slot): one slot of a window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerSetSlot {
+    pub window: i32,
+    pub state_id: i32,
+    pub slot: i16,
+    pub stack: Vec<u8>,
+}
+
+impl Packet for ContainerSetSlot {
+    const ID: i32 = 0x15;
+}
+
+impl Encode for ContainerSetSlot {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.window);
+        out.write_varint(self.state_id);
+        out.write_i16(self.slot);
+        out.extend_from_slice(&self.stack);
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::*;
+
+    #[test]
+    fn set_slot_matches_the_game() {
+        let mut out = Vec::new();
+        ContainerSetSlot { window: 7, state_id: 300, slot: 5, stack: vec![0] }.encode(&mut out);
+        assert_eq!(out, [0x07, 0xac, 0x02, 0x00, 0x05, 0x00]);
+    }
+}

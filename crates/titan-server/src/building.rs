@@ -25,12 +25,20 @@ const MAX_REACH: f64 = 8.0;
 /// What one connection remembers: the selected hotbar slot and the open window.
 ///
 /// What is in each slot is kept with the player (see `PlayerSlot::held_item`).
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Hotbar {
     selected: usize,
     /// The chest the player has open, if any.
     pub window: std::cell::RefCell<Option<crate::container::Window>>,
     last_window: std::cell::Cell<i32>,
+    /// The 2x2 crafting grid of the player's own inventory window.
+    pub inv_grid: std::cell::RefCell<Vec<Vec<u8>>>,
+}
+
+impl Default for Hotbar {
+    fn default() -> Self {
+        Self { selected: 0, window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]) }
+    }
 }
 
 impl Hotbar {
@@ -268,6 +276,10 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
     }
     if def.name == "chest" && within_reach(slot.position(), click.pos) && shared.world.entities().chest(click.pos).is_some() {
         crate::container::open_chest(shared, slot, hotbar, click.pos);
+        return true;
+    }
+    if def.name == "crafting_table" && within_reach(slot.position(), click.pos) {
+        crate::container::open_table(shared, slot, hotbar);
         return true;
     }
     let property = if def.has("open") && !def.name.starts_with("iron_") {

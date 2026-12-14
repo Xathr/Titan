@@ -5,7 +5,7 @@
 //! trusts that (like creative mode does), matching each hash against the stacks
 //! it already knows so enchantments, names and the like are kept as they were.
 
-use titan_protocol::packets::play::{ContainerClick, ContainerClose, ContainerSetContent, Hashed, OpenScreen};
+use titan_protocol::packets::play::{ContainerClick, ContainerClose, ContainerSetContent, ContainerSetSlot, Hashed, OpenScreen};
 
 use crate::blockentity::{CHEST_SLOTS, EMPTY};
 use crate::building::{Hotbar, within_reach};
@@ -15,6 +15,8 @@ use crate::state::Shared;
 /// The three- and six-row chests in the menu registry.
 const GENERIC_9X3: i32 = 2;
 const GENERIC_9X6: i32 = 5;
+/// The crafting table in the menu registry.
+const CRAFTING_MENU: i32 = 13;
 
 type Pos = (i32, i32, i32);
 
@@ -88,27 +90,59 @@ pub fn partner_kind(placed: &str) -> &'static str {
     if placed == "left" { "right" } else { "left" }
 }
 
+/// What kind of container window is open.
+#[derive(Debug)]
+pub enum Kind {
+    /// One or two chests, first half first.
+    Chest(Vec<Pos>),
+    /// A crafting table.
+    Table,
+}
+
 /// A container the player has open.
 #[derive(Debug)]
 pub struct Window {
     pub id: i32,
-    /// The chests in the container, in window order.
-    pub parts: Vec<Pos>,
+    pub kind: Kind,
     /// What the cursor holds.
     pub carried: Vec<u8>,
+    /// The crafting grid of a crafting table.
+    pub grid: Vec<Vec<u8>>,
 }
 
-/// Which of the player's inventory slots (numbered as in the player's own
-/// window) a slot of the open window is.
-fn player_slot(window: Option<&Window>, slot: i16) -> Option<u8> {
-    let slot = u8::try_from(slot).ok()?;
-    match window {
-        None => (slot <= 45).then_some(slot),
-        Some(w) => {
-            let base = (w.parts.len() * CHEST_SLOTS) as u8;
-            match slot.checked_sub(base)? {
-                n @ 0..=26 => Some(n + 9),
-                n @ 27..=35 => Some(n - 27 + 36),
+/// What a slot of a window is.
+#[derive(Debug, PartialEq, Eq)]
+enum Target {
+    Chest(usize),
+    Grid(usize),
+    Result,
+    /// A slot of the player's own inventory window (9 to 35 the bag, 36 to 44 the hotbar).
+    Player(u8),
+}
+
+/// Maps a slot of the open window (`None` is the player's own, with its 2x2 grid).
+fn target(kind: Option<&Kind>, slot: i16) -> Option<Target> {
+    let slot = usize::try_from(slot).ok()?;
+    match kind {
+        None => match slot {
+            0 => Some(Target::Result),
+            1..=4 => Some(Target::Grid(slot - 1)),
+            5..=45 => Some(Target::Player(slot as u8)),
+            _ => None,
+        },
+        Some(Kind::Table) => match slot {
+            0 => Some(Target::Result),
+            1..=9 => Some(Target::Grid(slot - 1)),
+            10..=36 => Some(Target::Player((slot - 10 + 9) as u8)),
+            37..=45 => Some(Target::Player((slot - 37 + 36) as u8)),
+            _ => None,
+        },
+        Some(Kind::Chest(parts)) => {
+            let n = parts.len() * CHEST_SLOTS;
+            match slot.checked_sub(n) {
+                None => Some(Target::Chest(slot)),
+                Some(r @ 0..=26) => Some(Target::Player((r + 9) as u8)),
+                Some(r @ 27..=35) => Some(Target::Player((r - 27 + 36) as u8)),
                 _ => None,
             }
         }
@@ -177,6 +211,11 @@ fn resolve(hashed: Option<Hashed>, known: &[Vec<u8>]) -> Vec<u8> {
     plain(h.item, h.count)
 }
 
+fn player_stacks(slot: &PlayerSlot<'_>) -> impl Fn(u8) -> Vec<u8> {
+    let inventory = slot.inventory();
+    move |i: u8| inventory.as_ref().map_or_else(|| EMPTY.to_vec(), |inv| inv[usize::from(i)].clone())
+}
+
 /// Opens the chest at `pos` (with its other half, if it is a double chest).
 pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos) {
     let Some(parts) = chest_parts(shared, pos) else { return };
@@ -188,27 +227,50 @@ pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
         }
     }
     let id = hotbar.next_window();
-    let inventory = slot.inventory();
-    let at = |i: u8| inventory.as_ref().map_or_else(|| EMPTY.to_vec(), |inv| inv[usize::from(i)].clone());
-    stacks.extend((9..=35).map(at));
-    stacks.extend((36..=44).map(at));
+    let at = player_stacks(slot);
+    stacks.extend((9..=35).map(&at));
+    stacks.extend((36..=44).map(&at));
     let (menu, title) = if parts.len() == 2 { (GENERIC_9X6, "Large Chest") } else { (GENERIC_9X3, "Chest") };
     shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
-    *hotbar.window.borrow_mut() = Some(Window { id, parts, carried: EMPTY.to_vec() });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Chest(parts), carried: EMPTY.to_vec(), grid: Vec::new() });
 }
 
-/// Applies a click the client made in the player's window or an open chest.
+/// Opens a crafting table.
+pub fn open_table(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
+    let id = hotbar.next_window();
+    let at = player_stacks(slot);
+    let mut stacks = vec![EMPTY.to_vec(); 10];
+    stacks.extend((9..=35).map(&at));
+    stacks.extend((36..=44).map(&at));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: CRAFTING_MENU, title: "Crafting".into() }));
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Table, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 9] });
+}
+
+/// What the grid makes, as a stack to show in the result slot.
+fn result_of(grid: &[Vec<u8>], width: usize) -> Vec<u8> {
+    let items: Vec<Option<i32>> = grid.iter().map(|s| item_of(s)).collect();
+    match crate::crafting::craft(&items, width, width) {
+        Some((item, count)) => crate::drops::stack_of(item, count),
+        None => EMPTY.to_vec(),
+    }
+}
+
+/// Applies a click the client made in the player's window, a chest or a crafting table.
 pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar, click: &ContainerClick) {
     let mut guard = hotbar.window.borrow_mut();
-    let parts = match guard.as_ref() {
-        Some(w) if w.id == click.window => Some(w.parts.clone()),
-        _ if click.window == 0 => None,
-        _ => return, // a window the server did not open
-    };
-    // Every half's contents, in window order.
+    if guard.as_ref().map_or(click.window != 0, |w| w.id != click.window) {
+        return; // a window the server did not open
+    }
+    // The contents of the container part of the window.
     let mut chest: Option<Vec<Vec<u8>>> = None;
-    if let Some(parts) = &parts {
+    let mut grid: Vec<Vec<u8>> = match guard.as_ref() {
+        Some(w) if matches!(w.kind, Kind::Table) => w.grid.clone(),
+        Some(_) => Vec::new(),
+        None => hotbar.inv_grid.borrow().clone(),
+    };
+    if let Some(Window { kind: Kind::Chest(parts), .. }) = guard.as_ref() {
         let mut all = Vec::new();
         for part in parts {
             match shared.world.entities().chest(*part) {
@@ -224,28 +286,47 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         chest = Some(all);
     }
     let mut known: Vec<Vec<u8>> = chest.clone().unwrap_or_default();
+    known.extend(grid.iter().cloned());
     if let Some(inventory) = slot.inventory() {
         known.extend(inventory);
     }
     if let Some(w) = guard.as_ref() {
         known.push(w.carried.clone());
     }
-    let window_ref = guard.as_ref();
+    let kind = guard.as_ref().map(|w| &w.kind);
     let mut changes: Vec<(u8, Vec<u8>)> = Vec::new();
     for (index, hashed) in &click.changed {
         let raw = resolve(*hashed, &known);
-        if let (Some(items), Ok(i)) = (chest.as_mut(), usize::try_from(*index)) {
-            if i < items.len() {
-                items[i] = raw;
-                continue;
+        match target(kind, *index) {
+            Some(Target::Chest(i)) => {
+                if let Some(items) = chest.as_mut().filter(|items| i < items.len()) {
+                    items[i] = raw;
+                }
             }
-        }
-        if let Some(target) = player_slot(window_ref, *index) {
-            changes.push((target, raw));
+            Some(Target::Grid(i)) => {
+                if let Some(cell) = grid.get_mut(i) {
+                    *cell = raw;
+                }
+            }
+            Some(Target::Player(p)) => changes.push((p, raw)),
+            Some(Target::Result) | None => {}
         }
     }
-    if let Some(w) = guard.as_mut() {
-        w.carried = resolve(click.carried, &known);
+    let crafts = grid.len() >= 4;
+    let width = if grid.len() == 9 { 3 } else { 2 };
+    let carried = resolve(click.carried, &known);
+    let parts = match kind {
+        Some(Kind::Chest(parts)) => Some(parts.clone()),
+        _ => None,
+    };
+    match guard.as_mut() {
+        Some(w) => {
+            w.carried = carried;
+            if matches!(w.kind, Kind::Table) {
+                w.grid = grid.clone();
+            }
+        }
+        None => *hotbar.inv_grid.borrow_mut() = grid.clone(),
     }
     drop(guard);
     for (target, raw) in changes {
@@ -256,14 +337,34 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             shared.world.entities().set_chest(*part, half.to_vec());
         }
     }
+    if crafts {
+        let stack = result_of(&grid, width);
+        shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window: click.window, state_id: click.state_id, slot: 0, stack }));
+    }
 }
 
-/// The player closed the window.
-pub fn handle_close(hotbar: &Hotbar, window: i32) {
-    let mut guard = hotbar.window.borrow_mut();
-    if guard.as_ref().is_some_and(|w| w.id == window) {
-        *guard = None;
+/// Gives items back to the player, or leaves them on the ground if the bag is full.
+fn return_items(shared: &Shared, slot: &PlayerSlot<'_>, items: Vec<Vec<u8>>) {
+    for stack in items.into_iter().filter(|s| item_of(s).is_some()) {
+        if !slot.give(&stack) {
+            let (x, y, z) = slot.position();
+            shared.drops.spawn(&shared.players, shared.next_entity_id(), (x, y, z), stack);
+        }
     }
+}
+
+/// The player closed the window: what lay in a crafting grid goes back to them.
+pub fn handle_close(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: i32) {
+    let leftovers = {
+        let mut guard = hotbar.window.borrow_mut();
+        match guard.as_ref() {
+            Some(w) if w.id == window => guard.take().map(|w| w.grid).unwrap_or_default(),
+            Some(_) => return,
+            None if window == 0 => std::mem::replace(&mut *hotbar.inv_grid.borrow_mut(), vec![EMPTY.to_vec(); 4]),
+            None => return,
+        }
+    };
+    return_items(shared, slot, leftovers);
 }
 
 #[cfg(test)]
@@ -271,19 +372,27 @@ mod tests {
     use super::*;
 
     #[test]
-    fn slots_map_between_the_chest_window_and_the_inventory() {
-        let w = Window { id: 1, parts: vec![(0, 0, 0)], carried: EMPTY.to_vec() };
-        let double = Window { id: 1, parts: vec![(0, 0, 0), (1, 0, 0)], carried: EMPTY.to_vec() };
-        assert_eq!(player_slot(Some(&double), 54), Some(9));
-        assert_eq!(player_slot(Some(&double), 89), Some(44));
-        assert_eq!(player_slot(Some(&double), 53), None);
-        assert_eq!(player_slot(Some(&w), 27), Some(9));
-        assert_eq!(player_slot(Some(&w), 53), Some(35));
-        assert_eq!(player_slot(Some(&w), 54), Some(36));
-        assert_eq!(player_slot(Some(&w), 62), Some(44));
-        assert_eq!(player_slot(Some(&w), 63), None);
-        assert_eq!(player_slot(Some(&w), 5), None, "chest slots are not the player's");
-        assert_eq!(player_slot(None, 36), Some(36));
+    fn slots_map_between_each_window_and_the_inventory() {
+        let single = Kind::Chest(vec![(0, 0, 0)]);
+        let double = Kind::Chest(vec![(0, 0, 0), (1, 0, 0)]);
+        assert_eq!(target(Some(&single), 5), Some(Target::Chest(5)));
+        assert_eq!(target(Some(&single), 27), Some(Target::Player(9)));
+        assert_eq!(target(Some(&single), 53), Some(Target::Player(35)));
+        assert_eq!(target(Some(&single), 54), Some(Target::Player(36)));
+        assert_eq!(target(Some(&single), 62), Some(Target::Player(44)));
+        assert_eq!(target(Some(&single), 63), None);
+        assert_eq!(target(Some(&double), 53), Some(Target::Chest(53)));
+        assert_eq!(target(Some(&double), 54), Some(Target::Player(9)));
+        assert_eq!(target(Some(&double), 89), Some(Target::Player(44)));
+        assert_eq!(target(Some(&Kind::Table), 0), Some(Target::Result));
+        assert_eq!(target(Some(&Kind::Table), 9), Some(Target::Grid(8)));
+        assert_eq!(target(Some(&Kind::Table), 10), Some(Target::Player(9)));
+        assert_eq!(target(Some(&Kind::Table), 45), Some(Target::Player(44)));
+        assert_eq!(target(None, 0), Some(Target::Result));
+        assert_eq!(target(None, 4), Some(Target::Grid(3)));
+        assert_eq!(target(None, 5), Some(Target::Player(5)));
+        assert_eq!(target(None, 36), Some(Target::Player(36)));
+        assert_eq!(target(None, 46), None);
     }
 
     #[test]

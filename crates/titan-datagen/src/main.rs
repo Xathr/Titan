@@ -181,6 +181,8 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("tags.txt"), &render_tags(&tags))?;
     write(output.join("world_blocks.txt"), &world_blocks)?;
     write(output.join("drops.txt"), &block_drops(&data.join("loot_table/blocks"))?)?;
+    let item_ids = lookup.get("minecraft:item").ok_or("no item registry")?;
+    write(output.join("recipes.txt"), &crafting_recipes(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("item_info.txt"), &item_info(&input.join("reports/minecraft/components/item"))?)?;
     write(output.join("items.txt"), &item_names(&reports)?)?;
     write(output.join("block_states.txt"), &block_states(&read_json(&input.join("reports/blocks.json"))?)?)?;
@@ -390,6 +392,77 @@ fn block_drops(dir: &Path) -> Result<String> {
         let table = read_json(&file)?;
         let item = table["pools"].as_array().and_then(|pools| pools.iter().filter(|p| !gated(p)).find_map(|p| p["entries"].as_array()?.iter().find_map(pick)));
         let _ = writeln!(out, "{name} {}", item.as_deref().unwrap_or("-"));
+    }
+    Ok(out)
+}
+
+/// The crafting recipes with a plain grid: `S width height count result | cells`
+/// for shaped ones (row by row, `_` for an empty cell) and `L count result | cells`
+/// for shapeless ones. A cell is the item ids that fit it, separated by commas.
+fn crafting_recipes(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
+    fn ingredient(v: &Value, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Option<String> {
+        let mut ids: Vec<i32> = Vec::new();
+        let mut add = |name: &str| -> Option<()> {
+            if let Some(tag) = name.strip_prefix('#') {
+                ids.extend(tags.get(tag.strip_prefix("minecraft:").unwrap_or(tag))?);
+            } else {
+                ids.push(*items.get(name)?);
+            }
+            Some(())
+        };
+        match v {
+            Value::String(name) => add(name)?,
+            Value::Array(list) => {
+                for entry in list {
+                    add(entry.as_str()?)?;
+                }
+            }
+            _ => return None,
+        }
+        ids.sort_unstable();
+        ids.dedup();
+        Some(ids.iter().map(i32::to_string).collect::<Vec<_>>().join(","))
+    }
+    let mut files = Vec::new();
+    walk(dir, &mut files)?;
+    files.sort();
+    let mut out = String::new();
+    for file in files {
+        let recipe = read_json(&file)?;
+        let kind = recipe["type"].as_str().unwrap_or("");
+        let Some(result) = recipe["result"]["id"].as_str().and_then(|n| items.get(n)) else { continue };
+        let count = recipe["result"]["count"].as_u64().unwrap_or(1);
+        match kind {
+            "minecraft:crafting_shaped" => {
+                let Some(rows) = recipe["pattern"].as_array() else { continue };
+                let rows: Vec<&str> = rows.iter().filter_map(Value::as_str).collect();
+                let width = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0);
+                let mut cells = Vec::new();
+                let mut ok = !rows.is_empty() && width > 0;
+                for row in &rows {
+                    for i in 0..width {
+                        match row.chars().nth(i) {
+                            None | Some(' ') => cells.push("_".to_owned()),
+                            Some(c) => match ingredient(&recipe["key"][c.to_string()], items, tags) {
+                                Some(cell) => cells.push(cell),
+                                None => ok = false,
+                            },
+                        }
+                    }
+                }
+                if ok {
+                    let _ = writeln!(out, "S {width} {} {count} {result} | {}", rows.len(), cells.join(" "));
+                }
+            }
+            "minecraft:crafting_shapeless" => {
+                let Some(list) = recipe["ingredients"].as_array() else { continue };
+                let cells: Vec<String> = list.iter().filter_map(|i| ingredient(i, items, tags)).collect();
+                if cells.len() == list.len() && !cells.is_empty() {
+                    let _ = writeln!(out, "L {count} {result} | {}", cells.join(" "));
+                }
+            }
+            _ => {}
+        }
     }
     Ok(out)
 }

@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.65.0
+- Crafting: the 2x2 grid in your inventory and the crafting table (right-click one) make everything the game's shaped and shapeless recipes do (1,223 recipes; tags such as any planks work). The result appears as you fill the grid; take it and the ingredients go. Items left in a grid come back to you when you close the window. Special recipes (banners, fireworks, repairs, dyeing) and furnaces are not in yet. As with chests, moves are trusted as the client reports them.
+
 ## v0.64.0
 - Zombies: they appear in the dark (underground at any time, outside at night; torches do not count yet), notice you from 24 blocks, chase you and hit for 3 points about once a second. Up to 5 per player. Sunlight removes them. Hit them to kill them; they drop rotten flesh. Survival and adventure players only; the damage reaches your connection within a quarter of a second.
 

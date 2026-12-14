@@ -8,6 +8,7 @@ mod config;
 mod drops;
 mod container;
 mod connect;
+mod crafting;
 mod config_data;
 mod connection;
 mod fluid;

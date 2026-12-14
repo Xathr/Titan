@@ -489,7 +489,7 @@ where
                         container::handle_click(shared, slot, &mut hotbar, &packet.decode::<titan_protocol::packets::play::ContainerClick>()?);
                     }
                     serverbound::CONTAINER_CLOSE => {
-                        container::handle_close(&hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
+                        container::handle_close(shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
                     }
                     serverbound::SIGN_UPDATE => {
                         building::handle_sign_update(shared, slot, &packet.decode::<titan_protocol::packets::play::UpdateSign>()?);
