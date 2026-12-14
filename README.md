@@ -43,7 +43,7 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 | Chests (single and double, with contents kept) | working |
 | Crafting (inventory grid and crafting table) and furnaces | working |
 | Dropped items and pickup (survival) | working |
-| Health, hunger and eating, fall and void damage, death and respawn | working |
+| Health, hunger and eating, experience, fall and void damage, death and respawn | working |
 | Banners, wall hanging signs | not yet |
 | Animals (pigs, cows, sheep, chickens): wandering, hitting, drops | working |
 | Zombies (chase and hit) | working |

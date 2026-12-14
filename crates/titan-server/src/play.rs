@@ -267,6 +267,9 @@ where
             }
         }
     }
+    if slot.xp() > 0 {
+        encode_typed(&mut out, &experience(slot.xp()))?;
+    }
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
@@ -439,7 +442,7 @@ where
                         let hit: titan_protocol::packets::play::Attack = packet.decode()?;
                         if slot.game_mode() != 3 {
                             let item = slot.held_item().and_then(crate::drops::item_name);
-                            shared.mobs.attack(shared, slot.position(), hit.entity_id, crate::mobs::attack_damage(item));
+                            shared.mobs.attack(shared, slot.position(), slot.uuid(), hit.entity_id, crate::mobs::attack_damage(item));
                         }
                     }
                     serverbound::SET_CARRIED_ITEM => {
@@ -453,6 +456,7 @@ where
                         let command: titan_protocol::packets::play::ClientCommand = packet.decode()?;
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
+                            slot.reset_xp();
                             let (sx, sy, sz) = shared.world.spawn();
                             slot.apply_move(&PlayerMove { position: Some((sx, sy, sz)), rotation: Some((0.0, 0.0)), on_ground: true });
                             let mut out = Vec::new();
@@ -614,6 +618,9 @@ where
                 if changed {
                     send_health(w, &vitals).await?;
                 }
+                if let Some(total) = slot.take_xp_change() {
+                    write_typed(w, &experience(total)).await?;
+                }
                 let updates = container::poll(shared, &hotbar);
                 if !updates.is_empty() {
                     w.write_all(&updates).await.map_err(ProtocolError::from)?;
@@ -636,6 +643,11 @@ where
 
 /// How long eating takes, in the game's default of 1.6 seconds.
 const EAT_TIME: std::time::Duration = std::time::Duration::from_millis(1600);
+
+/// The experience bar for a total of points.
+fn experience(total: u32) -> titan_protocol::packets::play::SetExperience {
+    titan_protocol::packets::play::SetExperience { progress: crate::xp::progress_of(total), level: crate::xp::level_of(total) as i32, total: total as i32 }
+}
 
 /// Tells the player how their health stands.
 async fn send_health<W: AsyncWrite + Unpin>(w: &mut W, vitals: &crate::vitals::Vitals) -> Result<(), ConnectionError> {
@@ -819,6 +831,7 @@ mod tests {
         add("ContainerClose", &|o| encode_typed(o, &ContainerClose { window: 2 }).unwrap());
         add("ContainerSetContent", &|o| encode_typed(o, &ContainerSetContent { window: 2, state_id: 1, stacks: vec![stack.clone(), vec![0]], carried: vec![0] }).unwrap());
         add("OpenScreen", &|o| encode_typed(o, &OpenScreen { window: 2, menu: 15, title: "Furnace".into() }).unwrap());
+        add("SetExperience", &|o| encode_typed(o, &SetExperience { progress: 0.5, level: 3, total: 40 }).unwrap());
         add("SetHealth", &|o| encode_typed(o, &SetHealth { health: 10.0, food: 15, saturation: 2.0 }).unwrap());
         add("PlayerDied", &|o| encode_typed(o, &PlayerDied { entity_id: 5, message: "Zed died".into() }).unwrap());
         add("Respawn", &|o| encode_typed(o, &Respawn { dimension_type: 0, dimension: "minecraft:overworld".into(), game_mode: 0, is_flat: false, sea_level: 63 }).unwrap());

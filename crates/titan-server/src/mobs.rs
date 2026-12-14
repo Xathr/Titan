@@ -64,6 +64,14 @@ impl Kind {
         }
     }
 
+    /// Experience for killing it: animals give a little, zombies five.
+    fn experience(self) -> u32 {
+        match self {
+            Kind::Zombie => 5,
+            _ => 2,
+        }
+    }
+
     fn health(self) -> f32 {
         match self {
             Kind::Pig | Kind::Cow => 10.0,
@@ -204,10 +212,11 @@ impl Mobs {
     }
 
     /// A player hit the animal. Returns true if it was one of ours.
-    pub fn attack(&self, shared: &Shared, from: (f64, f64, f64), entity_id: i32, damage: f32) -> bool {
+    pub fn attack(&self, shared: &Shared, from: (f64, f64, f64), by: Uuid, entity_id: i32, damage: f32) -> bool {
         let mut state = self.state();
         let mut drops: Vec<(f64, i32, f64, &'static str)> = Vec::new();
         let mut found = false;
+        let mut reward = 0;
         if let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) {
             found = true;
             let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
@@ -221,6 +230,7 @@ impl Mobs {
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 2 }));
             if m.health <= 0.0 {
                 m.dead = 1;
+                reward = m.kind.experience();
                 m.target = None;
                 shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
                 for item in m.kind.drops() {
@@ -233,6 +243,9 @@ impl Mobs {
             }
         }
         drop(state);
+        if reward > 0 {
+            shared.players.award_xp(by, reward);
+        }
         for (x, y, z, name) in drops {
             if let Some(item) = crate::drops::item_named(name) {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), (x, f64::from(y), z), crate::drops::stack_of(item, 1));

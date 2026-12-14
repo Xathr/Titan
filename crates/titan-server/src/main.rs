@@ -38,6 +38,7 @@ mod terrain;
 mod tick;
 mod vitals;
 mod world;
+mod xp;
 
 use std::path::PathBuf;
 use std::process::ExitCode;

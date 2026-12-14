@@ -119,6 +119,17 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 settle(shared, pos);
                 if mode == 0 {
                     drop_for_break(shared, old, pos, chest);
+                    if let Some(def) = old.and_then(|s| shared.world.blocks().def_of(s)) {
+                        let points = match def.name.trim_start_matches("deepslate_") {
+                            "coal_ore" => 1,
+                            "lapis_ore" | "redstone_ore" | "nether_quartz_ore" | "nether_gold_ore" => 3,
+                            "diamond_ore" | "emerald_ore" => 5,
+                            _ => 0,
+                        };
+                        if points > 0 {
+                            shared.players.award_xp(slot.uuid(), points);
+                        }
+                    }
                 }
             }
         }

@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.70.0
+- Experience: killing animals (2 points) and zombies (5), and mining coal, lapis, redstone, quartz, diamond and emerald ore in survival earn points; the bar and level use the game's formulas. Points are saved with the player (`XpTotal`, `XpLevel`, `XpP` in the player file) and lost on death. No orbs yet (points go straight to you), no smelting experience, and enchanting is still to come. New command `/xp <player> <points>`.
+
 ## v0.69.0
 - New commands: `/give <player> <item> [count]` (up to 2304 at a time, split into full stacks, with the game's item names) and `/kill [player]`. They are in `/help` and tab-complete.
 

@@ -235,6 +235,9 @@ struct Member {
     selected: u8,
     /// Damage dealt by creatures, waiting for the player's connection.
     damage: f32,
+    /// Experience points earned in all, and whether the client has yet to be told.
+    xp: u32,
+    xp_changed: bool,
 }
 
 impl Member {
@@ -299,7 +302,7 @@ impl Players {
             .members()
             .iter()
             .filter(|(_, m)| m.announced)
-            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect() }))
+            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect() }))
             .collect();
         let mut written = 0;
         for (id, data) in &all {
@@ -400,6 +403,14 @@ impl Players {
     /// Players who can be hurt (survival and adventure), with where they stand.
     pub fn targets(&self) -> Vec<(Uuid, (f64, f64, f64))> {
         self.members().iter().filter(|(_, m)| m.announced && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+    }
+
+    /// Gives a player experience points; their connection tells them.
+    pub fn award_xp(&self, uuid: Uuid, amount: u32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.xp = m.xp.saturating_add(amount);
+            m.xp_changed = true;
+        }
     }
 
     /// Damage dealt to a player by something other than themselves; their
@@ -552,7 +563,7 @@ impl Players {
         }
         let saved = self.data_dir().and_then(|dir| crate::playerdata::PlayerData::load(&dir, uuid));
         let mut motion = Motion::at(self.spawn.0, self.spawn.1, self.spawn.2);
-        let (mut game_mode, mut slots) = (1, std::collections::BTreeMap::new());
+        let (mut game_mode, mut slots, mut xp) = (1, std::collections::BTreeMap::new(), 0);
         if let Some(data) = saved {
             motion = Motion::at(data.position.0, data.position.1, data.position.2);
             motion.yaw = data.yaw;
@@ -561,6 +572,7 @@ impl Players {
             motion.base_pitch = data.pitch;
             game_mode = data.game_mode;
             slots = data.slots.into_iter().collect();
+            xp = data.xp;
         }
         members.insert(
             uuid,
@@ -579,6 +591,8 @@ impl Players {
                 slots,
                 selected: 0,
                 damage: 0.0,
+                xp,
+                xp_changed: false,
             },
         );
         drop(members);
@@ -646,6 +660,30 @@ impl PlayerSlot<'_> {
     /// Puts a stack in the player's inventory; false if there is no room.
     pub fn give(&self, stack: &[u8]) -> bool {
         self.players.give(self.uuid, stack)
+    }
+
+    pub fn uuid(&self) -> Uuid {
+        self.uuid
+    }
+
+    /// The player's experience total if it changed since the client was told.
+    pub fn take_xp_change(&self) -> Option<u32> {
+        let mut members = self.players.members();
+        let m = members.get_mut(&self.uuid)?;
+        std::mem::take(&mut m.xp_changed).then_some(m.xp)
+    }
+
+    /// The player's experience total.
+    pub fn xp(&self) -> u32 {
+        self.players.members().get(&self.uuid).map_or(0, |m| m.xp)
+    }
+
+    /// Back to no experience (after dying).
+    pub fn reset_xp(&self) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.xp = 0;
+            m.xp_changed = true;
+        }
     }
 
     /// Damage others have dealt since the last call.
@@ -851,7 +889,7 @@ impl Drop for PlayerSlot<'_> {
         let announced = gone.as_ref().is_some_and(|m| m.announced);
         if let (Some(m), Some(dir)) = (&gone, self.players.data_dir()) {
             if m.announced {
-                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect() };
+                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect() };
                 if let Err(e) = data.save(&dir, self.uuid) {
                     warn!("could not save the data of {}: {e}", self.name);
                 }

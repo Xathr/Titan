@@ -24,6 +24,8 @@ pub struct PlayerData {
     pub yaw: f32,
     pub pitch: f32,
     pub game_mode: i32,
+    /// Experience points earned in all.
+    pub xp: u32,
     /// Inventory slot and the stack in it (only slots that hold something).
     pub slots: Vec<(u8, Vec<u8>)>,
 }
@@ -39,6 +41,7 @@ impl PlayerData {
         out.extend_from_slice(&self.yaw.to_le_bytes());
         out.extend_from_slice(&self.pitch.to_le_bytes());
         out.push(self.game_mode as u8);
+        out.extend_from_slice(&self.xp.to_le_bytes());
         out.push(self.slots.len() as u8);
         for (slot, stack) in &self.slots {
             out.push(*slot);
@@ -65,6 +68,7 @@ impl PlayerData {
         let yaw = f32::from_le_bytes(take(4)?.try_into().ok()?);
         let pitch = f32::from_le_bytes(take(4)?.try_into().ok()?);
         let game_mode = i32::from(take(1)?[0]);
+        let xp = u32::from_le_bytes(take(4)?.try_into().ok()?);
         let count = take(1)?[0];
         let mut slots = Vec::new();
         for _ in 0..count {
@@ -75,7 +79,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, slots })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots })
     }
 
     /// The player as the game saves one.
@@ -100,6 +104,9 @@ impl PlayerData {
             ("Pos", Tag::List(vec![Tag::Double(self.position.0), Tag::Double(self.position.1), Tag::Double(self.position.2)])),
             ("Rotation", Tag::List(vec![Tag::Float(self.yaw), Tag::Float(self.pitch)])),
             ("playerGameType", Tag::Int(self.game_mode)),
+            ("XpTotal", Tag::Int(self.xp as i32)),
+            ("XpLevel", Tag::Int(crate::xp::level_of(self.xp) as i32)),
+            ("XpP", Tag::Float(crate::xp::progress_of(self.xp))),
             ("Dimension", Tag::String("minecraft:overworld".into())),
             ("UUID", Tag::IntArray(vec![(a >> 32) as i32, a as i32, (b >> 32) as i32, b as i32])),
             ("Inventory", Tag::List(inventory)),
@@ -127,7 +134,7 @@ impl PlayerData {
         if ![x, y, z].iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (x, y, z), yaw, pitch, game_mode, slots })
+        Some(Self { position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots })
     }
 
     pub fn load(dir: &Path, uuid: Uuid) -> Option<Self> {
@@ -223,7 +230,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])] }
+        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])] }
     }
 
     #[test]

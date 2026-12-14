@@ -2327,3 +2327,24 @@ mod data_tests {
         assert_eq!(out, [0x07, 0x00, 0x02, 0x00, 0x7b]);
     }
 }
+
+/// Clientbound, Play state, ID 0x6A (Set Experience): the experience bar.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetExperience {
+    /// How far through the current level, 0 to 1.
+    pub progress: f32,
+    pub level: i32,
+    pub total: i32,
+}
+
+impl Packet for SetExperience {
+    const ID: i32 = 0x6A;
+}
+
+impl Encode for SetExperience {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f32(self.progress);
+        out.write_varint(self.level);
+        out.write_varint(self.total);
+    }
+}

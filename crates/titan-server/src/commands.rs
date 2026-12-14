@@ -51,6 +51,15 @@ fn give(command: &str, ctx: &Context) -> Vec<String> {
     vec![format!("Gave §a{count}§r §f{name}§r to §f{spelt}")]
 }
 
+/// `/xp <player> <points>`.
+fn xp(command: &str, ctx: &Context) -> Vec<String> {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    let (Some(who), Some(points)) = (words.get(1), words.get(2).and_then(|p| p.parse::<u32>().ok().filter(|p| *p <= 1_000_000))) else { return vec!["! Usage: /xp <player> <points up to 1000000>".to_owned()] };
+    let Some((uuid, spelt)) = ctx.players.uuid_of(who) else { return vec![crate::lang::tr_with("no_player", &[("name", who)])] };
+    ctx.players.award_xp(uuid, points);
+    vec![format!("Gave §a{points}§r experience points to §f{spelt}")]
+}
+
 /// `/kill [player]`.
 fn kill(command: &str, ctx: &Context) -> Vec<String> {
     let who = command.split_whitespace().nth(1).unwrap_or(ctx.name);
@@ -117,6 +126,7 @@ pub fn tree() -> Vec<Spec> {
             "setblock" => Spec::word_then(name, vec![Spec::arg_then("pos", ArgType::BlockPos, vec![Spec::arg("block", ArgType::BlockState, vec![])])]),
             "give" => Spec::word_then(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg_then("item", ArgType::Word, vec![Spec::arg("count", ArgType::Integer, vec![])])])]),
             "kill" => Spec::word(name, vec![player()]),
+            "xp" => Spec::word_then(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg("points", ArgType::Integer, vec![])])]),
             "fill" => Spec::word_then(
                 name,
                 vec![Spec::arg_then("from", ArgType::BlockPos, vec![Spec::arg_then("to", ArgType::BlockPos, vec![Spec::arg("block", ArgType::BlockState, vec![])])])],
@@ -127,10 +137,10 @@ pub fn tree() -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 35] = ["give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
+pub const NAMES: [&str; 36] = ["xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
 
 /// What `/help` lists, in order: how to type it and what it does.
-const HELP: [(&str, &str); 24] = [
+const HELP: [(&str, &str); 25] = [
     ("/help [page]", "this list, a few commands at a time"),
     ("/list", "who is online"),
     ("/gamemode <mode> [player]", "change a game mode: creative, survival, spectator or adventure (/gm does the same)"),
@@ -144,6 +154,7 @@ const HELP: [(&str, &str); 24] = [
     ("/setblock <x y z> <block>", "change one block, for example oak_stairs[facing=east]"),
     ("/fill <x1 y1 z1> <x2 y2 z2> <block>", "fill a box with a block (up to 32768 blocks; ~ means here)"),
     ("/give <player> <item> [count]", "put items in a player's inventory, for example /give Zed cooked_beef 16"),
+    ("/xp <player> <points>", "give a player experience points"),
     ("/kill [player]", "kill a player in survival or adventure mode"),
     ("/seed", "the number this world was made from"),
     ("/light", "the light level where you stand"),
@@ -253,6 +264,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "setblock" | "fill" => build(command, ctx),
         "give" => give(command, ctx),
         "kill" => kill(command, ctx),
+        "xp" => xp(command, ctx),
         "time" => time(command, ctx),
         "day" => time("time set day", ctx),
         "noon" => time("time set noon", ctx),
