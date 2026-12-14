@@ -44,6 +44,7 @@ pub mod serverbound {
     pub const USE_ITEM_ON: i32 = 0x42;
     pub const USE_ITEM: i32 = 0x43;
     pub const SIGN_UPDATE: i32 = 0x3E;
+    pub const ATTACK: i32 = 0x01;
     pub const CLIENT_COMMAND: i32 = 0x0C;
     pub const CONTAINER_CLICK: i32 = 0x12;
     pub const CONTAINER_CLOSE: i32 = 0x13;
@@ -2157,5 +2158,106 @@ mod vitals_tests {
         let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();
         assert_eq!(hex, "414800001140400000");
         assert_eq!(ClientCommand::decode(&mut Reader::new(&[0])).unwrap(), ClientCommand { action: 0 });
+    }
+}
+
+/// Clientbound, Play state, ID 0x01 (Spawn Entity), for a living creature at rest.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnMob {
+    pub entity_id: i32,
+    pub uuid: Uuid,
+    /// The id in the `minecraft:entity_type` registry.
+    pub kind: i32,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub yaw: f32,
+}
+
+impl Packet for SpawnMob {
+    const ID: i32 = 0x01;
+}
+
+impl Encode for SpawnMob {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_uuid(self.uuid);
+        out.write_varint(self.kind);
+        out.write_f64(self.x);
+        out.write_f64(self.y);
+        out.write_f64(self.z);
+        out.write_u8(0); // no velocity
+        out.write_u8(0); // pitch
+        out.write_u8(pack_angle(self.yaw));
+        out.write_u8(pack_angle(self.yaw)); // head
+        out.write_varint(0);
+    }
+}
+
+/// Serverbound, Play state, ID 0x01 (Attack): the player hit an entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Attack {
+    pub entity_id: i32,
+}
+
+impl Packet for Attack {
+    const ID: i32 = serverbound::ATTACK;
+}
+
+impl Decode for Attack {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { entity_id: r.read_varint()? })
+    }
+}
+
+/// Clientbound, Play state, ID 0x2C (Hurt Animation): the entity flinches away from `yaw`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct HurtAnimation {
+    pub entity_id: i32,
+    pub yaw: f32,
+}
+
+impl Packet for HurtAnimation {
+    const ID: i32 = 0x2C;
+}
+
+impl Encode for HurtAnimation {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_f32(self.yaw);
+    }
+}
+
+/// Clientbound, Play state, ID 0x23 (Entity Event): 2 is hurt, 3 is death.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntityEvent {
+    pub entity_id: i32,
+    pub event: u8,
+}
+
+impl Packet for EntityEvent {
+    const ID: i32 = 0x23;
+}
+
+impl Encode for EntityEvent {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i32(self.entity_id);
+        out.write_u8(self.event);
+    }
+}
+
+#[cfg(test)]
+mod mob_tests {
+    use super::*;
+
+    #[test]
+    fn attack_and_hurt_match_the_game() {
+        assert_eq!(Attack::decode(&mut Reader::new(&[0xac, 0x02])).unwrap(), Attack { entity_id: 300 });
+        let mut out = Vec::new();
+        HurtAnimation { entity_id: 5, yaw: 90.0 }.encode(&mut out);
+        assert_eq!(out, [0x05, 0x42, 0xb4, 0, 0]);
+        let mut out = Vec::new();
+        EntityEvent { entity_id: 5, event: 3 }.encode(&mut out);
+        assert_eq!(out, [0, 0, 0, 5, 3]);
     }
 }

@@ -268,6 +268,7 @@ where
         }
     }
     shared.drops.join_packets(&mut out)?;
+    shared.mobs.join_packets(&mut out)?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
@@ -433,6 +434,13 @@ where
                     }
                     serverbound::USE_ITEM_ON => {
                         building::handle_use(shared, slot, &hotbar, &packet.decode::<UseItemOn>()?);
+                    }
+                    serverbound::ATTACK => {
+                        let hit: titan_protocol::packets::play::Attack = packet.decode()?;
+                        if slot.game_mode() != 3 {
+                            let item = slot.held_item().and_then(crate::drops::item_name);
+                            shared.mobs.attack(shared, slot.position(), hit.entity_id, crate::mobs::attack_damage(item));
+                        }
                     }
                     serverbound::SET_CARRIED_ITEM => {
                         let selected: SetCarriedItem = packet.decode()?;

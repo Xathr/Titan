@@ -395,6 +395,11 @@ impl Players {
         Some(real)
     }
 
+    /// Where every visible player stands.
+    pub fn positions(&self) -> Vec<(f64, f64, f64)> {
+        self.members().values().filter(|m| m.announced).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()
+    }
+
     /// Where a player is, with their name as spelt.
     pub fn position_of(&self, name: &str) -> Option<(String, (f64, f64, f64))> {
         let members = self.members();

@@ -53,6 +53,7 @@ pub async fn run(shared: Arc<Shared>) {
         }
         shared.run_scheduled(ticks);
         shared.drops.tick(&shared.players);
+        shared.mobs.tick(&shared, ticks);
         shared.players.sync_entities();
         if ticks % CLOCK_SYNC_TICKS == 0 {
             shared.players.broadcast(shared.time_frame());

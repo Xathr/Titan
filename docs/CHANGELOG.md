@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.63.0
+- Animals: pigs, cows, sheep and chickens appear in small groups on grass near players (up to 12 per player), wander about, flee when hit and drop meat and the like when killed (hit them in survival or creative; swords and axes hurt more). They walk on whole-block heights, step up one block, and avoid water. They are not saved and vanish when you leave the area. No breeding, shearing, baby animals or sounds from the server yet.
+
 ## v0.62.0
 - Hunger and food: sprinting, jumping, healing and taking damage use up saturation and then food; with a well-fed stomach (18 or more) health comes back, with an empty one you starve down to half a heart. Hold right-click on food (the game's own list: 44 foods) for 1.6 seconds to eat it. Stack sizes now come from the game, so ender pearls stack to 16 and tools do not stack. Survival players only.
 

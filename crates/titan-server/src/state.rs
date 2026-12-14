@@ -71,6 +71,7 @@ pub struct Shared {
     overworld_clock: i32,
     pub players: Players,
     pub drops: crate::drops::Drops,
+    pub mobs: crate::mobs::Mobs,
     world_ticks: AtomicI64,
     /// Ticks the clock has been moved by `/time`.
     time_offset: AtomicI64,
@@ -128,6 +129,7 @@ impl Shared {
             auth,
             players,
             drops: crate::drops::Drops::default(),
+            mobs: crate::mobs::Mobs::default(),
             config,
             config_data,
             world,

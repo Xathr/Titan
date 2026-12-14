@@ -15,6 +15,7 @@ mod lang;
 mod leveldat;
 mod iteminfo;
 mod light;
+mod mobs;
 mod logging;
 mod login;
 mod nbt;

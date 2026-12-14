@@ -90,6 +90,17 @@ pub fn merged(held: &[u8], added: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// The name of an item by its id.
+pub fn item_name(id: i32) -> Option<&'static str> {
+    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    NAMES.get_or_init(|| include_str!("../data/items.txt").lines().collect()).get(usize::try_from(id).ok()?).copied()
+}
+
+/// The id of an item by its name.
+pub fn item_named(name: &str) -> Option<i32> {
+    item_ids().get(name).copied()
+}
+
 /// A stack of one item with no extra data, as the client writes it.
 pub fn stack_of(item: i32, count: u32) -> Vec<u8> {
     let mut out = Vec::new();
