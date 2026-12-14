@@ -16,13 +16,14 @@ pub struct Food {
 struct Info {
     food: HashMap<i32, Food>,
     stack: HashMap<i32, u32>,
+    wear: HashMap<i32, u32>,
 }
 
 fn info() -> &'static Info {
     static INFO: OnceLock<Info> = OnceLock::new();
     INFO.get_or_init(|| {
         let ids: HashMap<&str, i32> = include_str!("../data/items.txt").lines().enumerate().map(|(i, n)| (n, i as i32)).collect();
-        let (mut food, mut stack) = (HashMap::new(), HashMap::new());
+        let (mut food, mut stack, mut wear) = (HashMap::new(), HashMap::new(), HashMap::new());
         for line in include_str!("../data/item_info.txt").lines() {
             let p: Vec<&str> = line.split(' ').collect();
             let Some(&id) = p.get(1).and_then(|n| ids.get(n)) else { continue };
@@ -37,15 +38,25 @@ fn info() -> &'static Info {
                         stack.insert(id, size);
                     }
                 }
+                ["d", _, uses] => {
+                    if let Ok(uses) = uses.parse() {
+                        wear.insert(id, uses);
+                    }
+                }
                 _ => {}
             }
         }
-        Info { food, stack }
+        Info { food, stack, wear }
     })
 }
 
 pub fn food_of(item: i32) -> Option<Food> {
     info().food.get(&item).copied()
+}
+
+/// How many uses a tool has before it breaks, if it wears out.
+pub fn durability(item: i32) -> Option<u32> {
+    info().wear.get(&item).copied()
 }
 
 /// How many of an item fit in one slot.
@@ -66,6 +77,7 @@ mod tests {
         assert_eq!(food_of(id("cooked_beef")), Some(Food { nutrition: 8, saturation: 12.8, always: false }));
         assert!(food_of(id("golden_apple")).is_some_and(|f| f.always));
         assert_eq!(food_of(id("stone")), None);
+        assert_eq!((durability(id("diamond_pickaxe")), durability(id("wooden_sword")), durability(id("stone"))), (Some(1561), Some(59), None));
         assert_eq!((max_stack(id("stone")), max_stack(id("ender_pearl")), max_stack(id("diamond_sword"))), (64, 16, 1));
     }
 }

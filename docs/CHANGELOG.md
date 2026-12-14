@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.71.0
+- Tools wear out in survival: each block mined costs the pickaxe, axe, shovel, hoe or shears one use (a sword two), and each hit on an animal or zombie costs a sword one (other tools two). The durability bar shows, and at the last use the tool breaks for everyone to see. Durability comes from the game's item data (84 items). Tools that carry other data, such as enchantments or a custom name, are not worn, since the server does not read that data.
+
 ## v0.70.0
 - Experience: killing animals (2 points) and zombies (5), and mining coal, lapis, redstone, quartz, diamond and emerald ore in survival earn points; the bar and level use the game's formulas. Points are saved with the player (`XpTotal`, `XpLevel`, `XpP` in the player file) and lost on death. No orbs yet (points go straight to you), no smelting experience, and enchanting is still to come. New command `/xp <player> <points>`.
 

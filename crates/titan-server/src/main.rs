@@ -37,6 +37,7 @@ mod status;
 mod terrain;
 mod tick;
 mod vitals;
+mod wear;
 mod world;
 mod xp;
 

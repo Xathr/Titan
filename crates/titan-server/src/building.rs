@@ -119,6 +119,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 settle(shared, pos);
                 if mode == 0 {
                     drop_for_break(shared, old, pos, chest);
+                    wear_held_tool(shared, slot, crate::wear::cost_of_breaking);
                     if let Some(def) = old.and_then(|s| shared.world.blocks().def_of(s)) {
                         let points = match def.name.trim_start_matches("deepslate_") {
                             "coal_ore" => 1,
@@ -138,6 +139,22 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         BlockAction::ChangeDestroyDirection | BlockAction::Other(_) => return,
     }
     acknowledge(shared, slot, action.sequence);
+}
+
+/// Uses up some of the tool in hand (`cost` says how much for each kind) and
+/// shows the player the result; if it breaks, everyone sees that.
+pub fn wear_held_tool(shared: &Shared, slot: &PlayerSlot<'_>, cost: fn(&str) -> u32) {
+    let Some(name) = slot.held_item().and_then(crate::drops::item_name) else { return };
+    let uses = cost(name);
+    if uses == 0 {
+        return;
+    }
+    if let Some((stack, broken)) = slot.wear_selected(uses) {
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+        if broken {
+            shared.players.broadcast(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 47 }));
+        }
+    }
 }
 
 /// What a broken block leaves lying where it stood: its own drop and, for a

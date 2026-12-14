@@ -506,7 +506,7 @@ fn fuels(items_dir: &Path, providers: &Path) -> Result<String> {
 
 /// Food and stack sizes, from each item's default components: `f name
 /// nutrition saturation always` for food, `s name size` for any item that does
-/// not stack to 64.
+/// not stack to 64, and `d name uses` for items that wear out.
 fn item_info(dir: &Path) -> Result<String> {
     let mut files = Vec::new();
     walk(dir, &mut files)?;
@@ -518,6 +518,9 @@ fn item_info(dir: &Path) -> Result<String> {
         let components = &item["components"];
         if let Some(size) = components["minecraft:max_stack_size"].as_u64().filter(|s| *s != 64) {
             let _ = writeln!(out, "s {name} {size}");
+        }
+        if let Some(max) = components["minecraft:max_damage"].as_u64() {
+            let _ = writeln!(out, "d {name} {max}");
         }
         let food = &components["minecraft:food"];
         if let (Some(nutrition), Some(saturation)) = (food["nutrition"].as_i64(), food["saturation"].as_f64()) {

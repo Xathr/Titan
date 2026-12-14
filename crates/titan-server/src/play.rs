@@ -442,7 +442,9 @@ where
                         let hit: titan_protocol::packets::play::Attack = packet.decode()?;
                         if slot.game_mode() != 3 {
                             let item = slot.held_item().and_then(crate::drops::item_name);
-                            shared.mobs.attack(shared, slot.position(), slot.uuid(), hit.entity_id, crate::mobs::attack_damage(item));
+                            if shared.mobs.attack(shared, slot.position(), slot.uuid(), hit.entity_id, crate::mobs::attack_damage(item)) && slot.game_mode() != 1 {
+                                building::wear_held_tool(shared, slot, crate::wear::cost_of_hitting);
+                            }
                         }
                     }
                     serverbound::SET_CARRIED_ITEM => {

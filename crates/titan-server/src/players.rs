@@ -695,6 +695,25 @@ impl PlayerSlot<'_> {
         self.players.members().get(&self.uuid).is_some_and(|m| m.look.sprinting)
     }
 
+    /// Wears the tool in hand by `uses`; returns the stack to show in that slot
+    /// (empty if it broke) and whether it broke, or `None` if nothing changed.
+    pub fn wear_selected(&self, uses: u32) -> Option<(Vec<u8>, bool)> {
+        let mut members = self.players.members();
+        let m = members.get_mut(&self.uuid)?;
+        let key = 36 + m.selected;
+        match crate::wear::wear(m.slots.get(&key)?, uses) {
+            crate::wear::Wear::Same => None,
+            crate::wear::Wear::Worn(stack) => {
+                m.slots.insert(key, stack.clone());
+                Some((stack, false))
+            }
+            crate::wear::Wear::Broken => {
+                m.slots.remove(&key);
+                Some((vec![0], true))
+            }
+        }
+    }
+
     /// The hotbar slot (0 to 8) the player has selected.
     pub fn selected_hotbar(&self) -> u8 {
         self.players.members().get(&self.uuid).map_or(0, |m| m.selected)
