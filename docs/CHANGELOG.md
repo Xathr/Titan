@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.67.0
+- Chests and furnaces can no longer be used to copy items: a click that would leave more of any item than there was is refused and the window is shown again as it was (creative mode is exempt). The click handling is split into pieces that are tested on their own.
+
 ## v0.66.0
 - Furnaces: place one, put in an ingredient and fuel, and it smelts the game's 73 furnace recipes (iron, gold, copper, sand, food and so on) with the game's burn times (coal 1600 ticks, planks 300, lava bucket 20000). The flame and arrow show progress, the block lights up while burning, contents and progress are kept when the server restarts, and breaking it in survival drops what is inside. Blast furnaces, smokers and campfires are not in yet; furnaces cook only while their chunk is loaded.
 

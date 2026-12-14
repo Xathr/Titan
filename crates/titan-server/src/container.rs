@@ -314,6 +314,54 @@ fn result_of(grid: &[Vec<u8>], width: usize) -> Vec<u8> {
     }
 }
 
+/// How many of each item the stacks hold in all.
+fn totals<'a>(stacks: impl Iterator<Item = &'a Vec<u8>>) -> std::collections::HashMap<i32, i64> {
+    let mut sums = std::collections::HashMap::new();
+    for stack in stacks {
+        if let (Some(item), Some((count, _))) = (item_of(stack), read_varint(stack)) {
+            *sums.entry(item).or_insert(0) += i64::from(count);
+        }
+    }
+    sums
+}
+
+/// Writes what a click changed into the open container, grid and furnace, and
+/// returns the changes to the player's own slots (by inventory slot).
+fn apply_changes(
+    kind: Option<&Kind>,
+    changed: &[(i16, Option<Hashed>)],
+    known: &[Vec<u8>],
+    chest: &mut Option<Vec<Vec<u8>>>,
+    furnace: &mut Option<&mut [Vec<u8>; 3]>,
+    grid: &mut [Vec<u8>],
+) -> Vec<(u8, Vec<u8>)> {
+    let mut player = Vec::new();
+    for (index, hashed) in changed {
+        let raw = resolve(*hashed, known);
+        match target(kind, *index) {
+            Some(Target::Chest(i)) => {
+                if let Some(items) = chest.as_mut().filter(|items| i < items.len()) {
+                    items[i] = raw;
+                }
+            }
+            Some(Target::Furnace(i)) => {
+                if let Some(items) = furnace.as_mut() {
+                    items[i] = raw;
+                }
+            }
+            Some(Target::Grid(i)) => {
+                if let Some(cell) = grid.get_mut(i) {
+                    *cell = raw;
+                }
+            }
+            Some(Target::Player(p)) => player.push((p, raw)),
+            // The result slot belongs to the server, and unknown slots are ignored.
+            Some(Target::Result) | None => {}
+        }
+    }
+    player
+}
+
 /// Applies a click the client made in the player's window, a chest or a crafting table.
 pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar, click: &ContainerClick) {
     let mut guard = hotbar.window.borrow_mut();
@@ -366,32 +414,33 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         known.push(w.carried.clone());
     }
     let kind = guard.as_ref().map(|w| &w.kind);
-    let mut changes: Vec<(u8, Vec<u8>)> = Vec::new();
-    for (index, hashed) in &click.changed {
-        let raw = resolve(*hashed, &known);
-        match target(kind, *index) {
-            Some(Target::Chest(i)) => {
-                if let Some(items) = chest.as_mut().filter(|items| i < items.len()) {
-                    items[i] = raw;
-                }
+    let inventory_before = slot.inventory();
+    let before = (chest.clone(), furnace.as_ref().map(|f| f.0.clone()), guard.as_ref().map(|w| w.carried.clone()));
+    let changes = apply_changes(kind, &click.changed, &known, &mut chest, &mut furnace.as_mut().map(|f| &mut f.0), &mut grid);
+    let carried = resolve(click.carried, &known);
+    // Containers only move items around: a click that makes new ones is refused and the window shown again.
+    if slot.game_mode() != 1 && matches!(kind, Some(Kind::Chest(_) | Kind::Furnace(_))) {
+        let mut after_inventory = inventory_before.clone().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
+        for (p, raw) in &changes {
+            after_inventory[usize::from(*p)] = raw.clone();
+        }
+        let before_total = totals(before.0.iter().flatten().chain(before.1.iter().flatten()).chain(inventory_before.iter().flatten()).chain(before.2.iter()));
+        let after_total = totals(chest.iter().flatten().chain(furnace.iter().flat_map(|f| f.0.iter())).chain(after_inventory.iter()).chain(std::iter::once(&carried)));
+        if after_total.iter().any(|(item, n)| before_total.get(item).is_none_or(|b| n > b)) {
+            let id = click.window;
+            let mut stacks: Vec<Vec<u8>> = before.0.clone().unwrap_or_default();
+            if let Some(items) = &before.1 {
+                stacks.extend(items.iter().cloned());
             }
-            Some(Target::Furnace(i)) => {
-                if let Some((items, _)) = furnace.as_mut() {
-                    items[i] = raw;
-                }
-            }
-            Some(Target::Grid(i)) => {
-                if let Some(cell) = grid.get_mut(i) {
-                    *cell = raw;
-                }
-            }
-            Some(Target::Player(p)) => changes.push((p, raw)),
-            Some(Target::Result) | None => {}
+            let at = player_stacks(slot);
+            stacks.extend((9..=35).map(&at));
+            stacks.extend((36..=44).map(&at));
+            shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: click.state_id, stacks, carried: before.2.unwrap_or_else(|| EMPTY.to_vec()) }));
+            return;
         }
     }
     let crafts = grid.len() >= 4;
     let width = if grid.len() == 9 { 3 } else { 2 };
-    let carried = resolve(click.carried, &known);
     let parts = match kind {
         Some(Kind::Chest(parts)) => Some(parts.clone()),
         _ => None,
@@ -493,5 +542,58 @@ mod tests {
         assert_eq!(moved, [3, 0x05, 1, 0, 0xAA, 0xBB]);
         assert_eq!(resolve(Some(Hashed { item: 9, count: 2, components: 0 }), &known), plain(9, 2));
         assert_eq!(resolve(None, &known), EMPTY.to_vec());
+    }
+
+    fn h(item: i32, count: i32) -> Option<Hashed> {
+        Some(Hashed { item, count, components: 0 })
+    }
+
+    #[test]
+    fn moving_an_item_into_a_chest_changes_the_chest_and_the_players_slot() {
+        let kind = Kind::Chest(vec![(0, 0, 0)]);
+        let mut chest = Some(vec![EMPTY.to_vec(); CHEST_SLOTS]);
+        // Chest slot 3 now holds 5 of item 9; the player's first hotbar slot (window slot 54) is emptied.
+        let player = apply_changes(Some(&kind), &[(3, h(9, 5)), (54, None)], &[], &mut chest, &mut None, &mut []);
+        assert_eq!(chest.unwrap()[3], plain(9, 5));
+        assert_eq!(player, vec![(36, EMPTY.to_vec())]);
+    }
+
+    #[test]
+    fn the_crafting_grid_and_furnace_take_changes_but_the_result_slot_is_the_servers() {
+        let mut grid = vec![EMPTY.to_vec(); 9];
+        let mut items: [Vec<u8>; 3] = std::array::from_fn(|_| EMPTY.to_vec());
+        apply_changes(Some(&Kind::Table), &[(1, h(4, 1)), (9, h(5, 2)), (0, h(8, 8))], &[], &mut None, &mut None, &mut grid);
+        assert_eq!((grid[0].clone(), grid[8].clone()), (plain(4, 1), plain(5, 2)));
+        assert!(grid[1..8].iter().all(|c| *c == EMPTY.to_vec()), "the result slot did not land in the grid");
+        let furnace_kind = Kind::Furnace((0, 0, 0));
+        let player = apply_changes(Some(&furnace_kind), &[(0, h(6, 3)), (1, h(7, 1)), (2, None), (3, h(2, 1))], &[], &mut None, &mut Some(&mut items), &mut []);
+        assert_eq!(items, [plain(6, 3), plain(7, 1), EMPTY.to_vec()]);
+        assert_eq!(player, vec![(9, plain(2, 1))]);
+    }
+
+    #[test]
+    fn slots_outside_the_window_are_ignored() {
+        let mut chest = Some(vec![EMPTY.to_vec(); CHEST_SLOTS]);
+        let before = chest.clone();
+        let player = apply_changes(Some(&Kind::Chest(vec![(0, 0, 0)])), &[(-1, h(1, 1)), (200, h(1, 1))], &[], &mut chest, &mut None, &mut []);
+        assert!(player.is_empty() && chest == before);
+    }
+
+    #[test]
+    fn a_filled_grid_makes_the_expected_result_stack() {
+        let planks = crate::drops::item_named("oak_planks").unwrap();
+        let mut grid = vec![EMPTY.to_vec(); 4];
+        grid[0] = plain(planks, 1);
+        grid[2] = plain(planks, 1);
+        let stick = crate::drops::item_named("stick").unwrap();
+        assert_eq!(result_of(&grid, 2), crate::drops::stack_of(stick, 4));
+        assert_eq!(result_of(&[EMPTY.to_vec(), EMPTY.to_vec(), EMPTY.to_vec(), EMPTY.to_vec()], 2), EMPTY.to_vec());
+    }
+
+    #[test]
+    fn item_totals_count_every_stack() {
+        let stacks = [plain(1, 3), plain(1, 4), plain(2, 1), EMPTY.to_vec()];
+        let t = totals(stacks.iter());
+        assert_eq!((t.get(&1), t.get(&2), t.len()), (Some(&7), Some(&1), 2));
     }
 }
