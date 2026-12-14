@@ -16,6 +16,7 @@ use tokio::time::{MissedTickBehavior, interval_at};
 use tracing::{info, trace};
 
 use crate::commands;
+use crate::container;
 use crate::connection::ConnectionError;
 use crate::net::write_all_vectored;
 use crate::players::{PlayerSlot, frame};
@@ -408,6 +409,12 @@ where
                             return kick(w, name, &crate::lang::tr("kick_bad_hotbar")).await;
                         }
                         slot.select_hotbar(selected.slot as u8);
+                    }
+                    serverbound::CONTAINER_CLICK => {
+                        container::handle_click(shared, slot, &mut hotbar, &packet.decode::<titan_protocol::packets::play::ContainerClick>()?);
+                    }
+                    serverbound::CONTAINER_CLOSE => {
+                        container::handle_close(&hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
                     }
                     serverbound::SIGN_UPDATE => {
                         building::handle_sign_update(shared, slot, &packet.decode::<titan_protocol::packets::play::UpdateSign>()?);

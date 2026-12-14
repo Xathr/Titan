@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.57.0
+- Chests: place one (it faces you), right-click to open it, move items in and out (also inventory clicks in survival), and the contents are kept when the server restarts (`blockentities.json`). Breaking a chest empties it. Single chests only: two side by side do not join into a double chest, and items do not drop. Moves are trusted as the client reports them, like creative mode. The packets are checked against the game's own encoder.
+
 ## v0.56.0
 - Player data is saved as `playerdata/<uuid>.dat` in the game's NBT format (position, rotation, game mode, inventory by item name, count and slot), so Paper and the game can read it. Items keep their extra data (names, enchantments) in a Titan-only field. Older Titan player files are still read and replaced on the next save. Item names and slot numbers are checked against the game's own registry.
 

@@ -256,6 +256,14 @@ mod tests {
     }
 
     #[test]
+    fn a_chest_faces_the_player_and_starts_single() {
+        // Looking south (yaw 0) means the chest's front faces north.
+        let (p, _) = place("chest", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "facing"), "north");
+        assert_eq!(prop(p.state, "type"), "single");
+    }
+
+    #[test]
     fn logs_follow_the_clicked_face() {
         for (face, axis) in [(0, "y"), (1, "y"), (2, "z"), (3, "z"), (4, "x"), (5, "x")] {
             let (p, _) = place("oak_log", &click((0, 0, 0), face, 0.5, 0.0, 0.0), 1).unwrap();

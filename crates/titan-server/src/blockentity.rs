@@ -1,4 +1,4 @@
-//! Blocks that carry extra data. For now: signs and the text on them.
+//! Blocks that carry extra data: signs (their text) and chests (their contents).
 //!
 //! The data lives beside the world (a small `blockentities.json`), is sent
 //! with each chunk, and is sent again to everyone when a sign is edited.
@@ -11,6 +11,10 @@ use serde_json::{Value, json};
 
 /// The id of `minecraft:sign` in the `minecraft:block_entity_type` registry.
 pub const SIGN_TYPE: i32 = 7;
+/// Slots in a single chest.
+pub const CHEST_SLOTS: usize = 27;
+/// An empty slot, as the client writes it.
+pub const EMPTY: [u8; 1] = [0];
 /// The longest line a sign takes.
 pub const MAX_LINE: usize = 384;
 
@@ -60,16 +64,50 @@ impl Sign {
     }
 }
 
+fn to_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn from_hex(text: &str) -> Vec<u8> {
+    let bytes: Vec<u8> = (0..text.len() / 2).filter_map(|i| u8::from_str_radix(text.get(i * 2..i * 2 + 2)?, 16).ok()).collect();
+    if bytes.is_empty() { EMPTY.to_vec() } else { bytes }
+}
+
 /// Every block entity of the world.
 #[derive(Default)]
 pub struct BlockEntities {
     signs: Mutex<BTreeMap<Pos, Sign>>,
+    chests: Mutex<BTreeMap<Pos, Vec<Vec<u8>>>>,
     dirty: std::sync::atomic::AtomicBool,
 }
 
 impl BlockEntities {
     fn signs(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Sign>> {
         self.signs.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn chests(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Vec<Vec<u8>>>> {
+        self.chests.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// An empty chest where one was just placed.
+    pub fn create_chest(&self, pos: Pos) {
+        self.chests().entry(pos).or_insert_with(|| vec![EMPTY.to_vec(); CHEST_SLOTS]);
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The 27 stacks of a chest, each as the client writes it.
+    pub fn chest(&self, pos: Pos) -> Option<Vec<Vec<u8>>> {
+        self.chests().get(&pos).cloned()
+    }
+
+    pub fn set_chest(&self, pos: Pos, items: Vec<Vec<u8>>) {
+        if items.len() == CHEST_SLOTS {
+            if let Some(slot) = self.chests().get_mut(&pos) {
+                *slot = items;
+                self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
     }
 
     pub fn get(&self, pos: Pos) -> Option<Sign> {
@@ -83,7 +121,7 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.signs().remove(&pos).is_some();
+        let gone = self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some();
         if gone {
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -114,12 +152,26 @@ impl BlockEntities {
     pub fn load(path: &Path) -> Self {
         let this = Self::default();
         let Ok(text) = std::fs::read_to_string(path) else { return this };
-        let Ok(Value::Array(list)) = serde_json::from_str::<Value>(&text) else { return this };
+        let Ok(root) = serde_json::from_str::<Value>(&text) else { return this };
+        // The first version of the file was just the list of signs.
+        let (list, chests) = match &root {
+            Value::Array(list) => (list.clone(), Vec::new()),
+            Value::Object(_) => (root["signs"].as_array().cloned().unwrap_or_default(), root["chests"].as_array().cloned().unwrap_or_default()),
+            _ => return this,
+        };
         let lines = |v: &Value| -> [String; 4] { std::array::from_fn(|i| v.get(i).and_then(Value::as_str).unwrap_or_default().to_owned()) };
         for entry in list {
             let n = |k: &str| entry[k].as_i64().map(|v| v as i32);
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
                 this.signs().insert((x, y, z), Sign { front: lines(&entry["front"]), back: lines(&entry["back"]), waxed: entry["waxed"].as_bool().unwrap_or(false) });
+            }
+        }
+        for entry in chests {
+            let n = |k: &str| entry[k].as_i64().map(|v| v as i32);
+            if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
+                let mut items: Vec<Vec<u8>> = entry["items"].as_array().map(|a| a.iter().map(|h| from_hex(h.as_str().unwrap_or(""))).collect()).unwrap_or_default();
+                items.resize(CHEST_SLOTS, EMPTY.to_vec());
+                this.chests().insert((x, y, z), items);
             }
         }
         this
@@ -130,8 +182,9 @@ impl BlockEntities {
         if !self.dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
-        let list: Vec<Value> = self.signs().iter().map(|((x, y, z), s)| json!({ "x": x, "y": y, "z": z, "front": s.front, "back": s.back, "waxed": s.waxed })).collect();
-        let text = serde_json::to_string(&list).map_err(std::io::Error::other)?;
+        let signs: Vec<Value> = self.signs().iter().map(|((x, y, z), s)| json!({ "x": x, "y": y, "z": z, "front": s.front, "back": s.back, "waxed": s.waxed })).collect();
+        let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
+        let text = serde_json::to_string(&json!({ "signs": signs, "chests": chests })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)
@@ -185,5 +238,23 @@ mod tests {
         for key in ["front_text", "back_text", "is_waxed", "messages", "has_glowing_text"] {
             assert!(hay.contains(key), "{key}");
         }
+    }
+
+    #[test]
+    fn chests_keep_their_contents_across_saving_and_loading() {
+        let dir = std::env::temp_dir().join(format!("titan-chests-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("blockentities.json");
+        let entities = BlockEntities::default();
+        entities.create_chest((1, 2, 3));
+        let mut items = entities.chest((1, 2, 3)).unwrap();
+        assert_eq!(items.len(), CHEST_SLOTS);
+        items[4] = vec![5, 0x82, 0x01, 0, 0];
+        entities.set_chest((1, 2, 3), items.clone());
+        entities.save(&path).unwrap();
+        let back = BlockEntities::load(&path);
+        assert_eq!(back.chest((1, 2, 3)), Some(items));
+        assert!(back.remove((1, 2, 3)) && back.chest((1, 2, 3)).is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

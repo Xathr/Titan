@@ -238,8 +238,12 @@ impl Shared {
         })?;
         if changed {
             crate::fluid::touch(self, pos);
-            // A sign that is no longer there loses its text.
-            if self.world.entities().get(pos).is_some() && !self.world.blocks().def_of(state).is_some_and(|d| d.name.ends_with("_sign")) {
+            // A sign or chest that is no longer there loses its data.
+            let entities = self.world.entities();
+            let kind = self.world.blocks().def_of(state).map(|d| d.name.as_str());
+            let sign_gone = entities.get(pos).is_some() && !kind.is_some_and(|n| n.ends_with("_sign"));
+            let chest_gone = entities.chest(pos).is_some() && kind != Some("chest");
+            if sign_gone || chest_gone {
                 self.world.entities().remove(pos);
                 self.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));
             }

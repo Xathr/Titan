@@ -44,6 +44,8 @@ pub mod serverbound {
     pub const USE_ITEM_ON: i32 = 0x42;
     pub const USE_ITEM: i32 = 0x43;
     pub const SIGN_UPDATE: i32 = 0x3E;
+    pub const CONTAINER_CLICK: i32 = 0x12;
+    pub const CONTAINER_CLOSE: i32 = 0x13;
 }
 
 /// Clientbound, Play state, ID 0x20.
@@ -1795,5 +1797,154 @@ mod tests {
         // The packet has no fields at all.
         assert!(crate::RawPacket { id: Punch::ID, body: vec![] }.decode::<Punch>().is_ok());
         assert!(crate::RawPacket { id: Punch::ID, body: vec![0] }.decode::<Punch>().is_err());
+    }
+}
+
+/// A stack as a click packet describes it: the item and count, with only a hash
+/// of each changed component. `components` is how many components differ from
+/// the item's defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Hashed {
+    pub item: i32,
+    pub count: i32,
+    pub components: usize,
+}
+
+fn read_hashed(r: &mut Reader<'_>) -> Result<Option<Hashed>> {
+    if !r.read_bool()? {
+        return Ok(None);
+    }
+    let item = r.read_varint()?;
+    let count = r.read_varint()?;
+    let added = r.read_varint()?;
+    if !(0..=256).contains(&added) {
+        return Err(ProtocolError::InvalidValue { what: "added components", value: added });
+    }
+    for _ in 0..added {
+        r.read_varint()?;
+        r.read_i32()?;
+    }
+    let removed = r.read_varint()?;
+    if !(0..=256).contains(&removed) {
+        return Err(ProtocolError::InvalidValue { what: "removed components", value: removed });
+    }
+    for _ in 0..removed {
+        r.read_varint()?;
+    }
+    Ok(Some(Hashed { item, count, components: (added + removed) as usize }))
+}
+
+/// Serverbound, Play state, ID 0x12 (Container Click).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContainerClick {
+    pub window: i32,
+    pub state_id: i32,
+    pub slot: i16,
+    pub button: i8,
+    /// 0 pick up, 1 quick move, 2 swap, 3 clone, 4 throw, 5 drag, 6 pick up all.
+    pub mode: i32,
+    /// Every slot the click changed, and what the client now shows in it.
+    pub changed: Vec<(i16, Option<Hashed>)>,
+    pub carried: Option<Hashed>,
+}
+
+impl Packet for ContainerClick {
+    const ID: i32 = serverbound::CONTAINER_CLICK;
+}
+
+impl Decode for ContainerClick {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let window = r.read_varint()?;
+        let state_id = r.read_varint()?;
+        let slot = r.read_i16()?;
+        let button = r.read_u8()? as i8;
+        let mode = r.read_varint()?;
+        let n = r.read_varint()?;
+        if !(0..=128).contains(&n) {
+            return Err(ProtocolError::InvalidValue { what: "changed slots", value: n });
+        }
+        let mut changed = Vec::with_capacity(n as usize);
+        for _ in 0..n {
+            let slot = r.read_i16()?;
+            changed.push((slot, read_hashed(r)?));
+        }
+        Ok(Self { window, state_id, slot, button, mode, changed, carried: read_hashed(r)? })
+    }
+}
+
+/// Serverbound, Play state, ID 0x13 (Container Close).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerCloseRequest {
+    pub window: i32,
+}
+
+impl Packet for ContainerCloseRequest {
+    const ID: i32 = serverbound::CONTAINER_CLOSE;
+}
+
+impl Decode for ContainerCloseRequest {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        Ok(Self { window: r.read_varint()? })
+    }
+}
+
+/// Clientbound, Play state, ID 0x3D (Open Screen): opens a container window.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenScreen {
+    pub window: i32,
+    /// 2 is the three-row chest.
+    pub menu: i32,
+    pub title: String,
+}
+
+impl Packet for OpenScreen {
+    const ID: i32 = 0x3D;
+}
+
+impl Encode for OpenScreen {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.window);
+        out.write_varint(self.menu);
+        text::write_plain_nbt(out, &self.title);
+    }
+}
+
+/// Clientbound, Play state, ID 0x12 (Container Close): the server closes a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerClose {
+    pub window: i32,
+}
+
+impl Packet for ContainerClose {
+    const ID: i32 = 0x12;
+}
+
+impl Encode for ContainerClose {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.window);
+    }
+}
+
+#[cfg(test)]
+mod container_tests {
+    use super::*;
+
+    #[test]
+    fn a_click_written_by_the_game_decodes() {
+        // From the game's own encoder: window 7, state 300, slot 5, right button, pick up,
+        // slot 5 now three stone, slot 40 empty, carrying one stone.
+        let hex = "07ac020005010002000501010300000028000101010000";
+        let bytes: Vec<u8> = (0..hex.len() / 2).map(|i| u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).unwrap()).collect();
+        let click = ContainerClick::decode(&mut Reader::new(&bytes)).unwrap();
+        assert_eq!((click.window, click.state_id, click.slot, click.button, click.mode), (7, 300, 5, 1, 0));
+        assert_eq!(click.changed, vec![(5, Some(Hashed { item: 1, count: 3, components: 0 })), (40, None)]);
+        assert_eq!(click.carried, Some(Hashed { item: 1, count: 1, components: 0 }));
+    }
+
+    #[test]
+    fn open_screen_matches_the_game() {
+        let mut out = Vec::new();
+        OpenScreen { window: 7, menu: 2, title: "Chest".into() }.encode(&mut out);
+        assert_eq!(out, [0x07, 0x02, 0x08, 0x00, 0x05, b'C', b'h', b'e', b's', b't']);
     }
 }

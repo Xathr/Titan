@@ -5,6 +5,7 @@ mod blockentity;
 mod building;
 mod commands;
 mod config;
+mod container;
 mod connect;
 mod config_data;
 mod connection;

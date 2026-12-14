@@ -29,6 +29,9 @@ const MAX_REACH: f64 = 8.0;
 pub struct Hotbar {
     items: [Option<i32>; 9],
     selected: usize,
+    /// The chest the player has open, if any.
+    pub window: std::cell::RefCell<Option<crate::container::Window>>,
+    last_window: std::cell::Cell<i32>,
 }
 
 impl Hotbar {
@@ -40,6 +43,13 @@ impl Hotbar {
         if let Some(index) = slot.checked_sub(Self::FIRST_SLOT).filter(|i| (0..9).contains(i)) {
             self.items[index as usize] = item;
         }
+    }
+
+    /// The id for the next window opened: 1 to 100, as the game counts.
+    pub fn next_window(&self) -> i32 {
+        let id = self.last_window.get() % 100 + 1;
+        self.last_window.set(id);
+        id
     }
 
     /// Selects a slot; false if the number is not a hotbar slot.
@@ -59,7 +69,7 @@ impl Hotbar {
     }
 }
 
-fn within_reach(feet: (f64, f64, f64), block: (i32, i32, i32)) -> bool {
+pub fn within_reach(feet: (f64, f64, f64), block: (i32, i32, i32)) -> bool {
     let dx = f64::from(block.0) + 0.5 - feet.0;
     let dy = f64::from(block.1) + 0.5 - (feet.1 + EYE_HEIGHT);
     let dz = f64::from(block.2) + 0.5 - feet.2;
@@ -168,7 +178,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    let used = !click.off_hand && !slot.is_sneaking() && interact(shared, slot, click);
+    let used = !click.off_hand && !slot.is_sneaking() && interact(shared, slot, hotbar, click);
     let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, hotbar, click)).flatten();
     if used {
         acknowledge(shared, slot, click.sequence);
@@ -242,13 +252,17 @@ fn settle(shared: &Shared, pos: (i32, i32, i32)) {
 
 /// Right-clicking a door, trapdoor, fence gate or lever flips it. Returns
 /// whether the block was one of those.
-fn interact(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
+fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &UseItemOn) -> bool {
     let blocks = shared.world.blocks();
     let (x, y, z) = click.pos;
     let Some(state) = shared.world.block_at(x, y, z) else { return false };
     let Some(def) = blocks.def_of(state) else { return false };
     if is_sign(blocks, state) && shared.world.entities().get(click.pos).is_some_and(|s| !s.waxed) && within_reach(slot.position(), click.pos) {
         shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: click.pos, front: true }));
+        return true;
+    }
+    if def.name == "chest" && within_reach(slot.position(), click.pos) && shared.world.entities().chest(click.pos).is_some() {
+        crate::container::open_chest(shared, slot, hotbar, click.pos);
         return true;
     }
     let property = if def.has("open") && !def.name.starts_with("iron_") {
@@ -323,6 +337,9 @@ fn try_place(
     let done = shared.edit_block(placement.pos, placement.state).is_ok();
     if done {
         connect::refresh(shared, placement.pos);
+        if blocks.def_of(placement.state).is_some_and(|d| d.name == "chest") {
+            shared.world.entities().create_chest(placement.pos);
+        }
         // A new sign gets its (blank) text and the player writes on it.
         if is_sign(blocks, placement.state) {
             shared.world.entities().create(placement.pos);
