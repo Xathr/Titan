@@ -183,6 +183,8 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("drops.txt"), &block_drops(&data.join("loot_table/blocks"))?)?;
     let item_ids = lookup.get("minecraft:item").ok_or("no item registry")?;
     write(output.join("recipes.txt"), &crafting_recipes(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
+    write(output.join("smelting.txt"), &smelting(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
+    write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
     write(output.join("item_info.txt"), &item_info(&input.join("reports/minecraft/components/item"))?)?;
     write(output.join("items.txt"), &item_names(&reports)?)?;
     write(output.join("block_states.txt"), &block_states(&read_json(&input.join("reports/blocks.json"))?)?)?;
@@ -396,33 +398,33 @@ fn block_drops(dir: &Path) -> Result<String> {
     Ok(out)
 }
 
+fn ingredient(v: &Value, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Option<String> {
+    let mut ids: Vec<i32> = Vec::new();
+    let mut add = |name: &str| -> Option<()> {
+        if let Some(tag) = name.strip_prefix('#') {
+            ids.extend(tags.get(tag.strip_prefix("minecraft:").unwrap_or(tag))?);
+        } else {
+            ids.push(*items.get(name)?);
+        }
+        Some(())
+    };
+    match v {
+        Value::String(name) => add(name)?,
+        Value::Array(list) => {
+            for entry in list {
+                add(entry.as_str()?)?;
+            }
+        }
+        _ => return None,
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    Some(ids.iter().map(i32::to_string).collect::<Vec<_>>().join(","))
+}
 /// The crafting recipes with a plain grid: `S width height count result | cells`
 /// for shaped ones (row by row, `_` for an empty cell) and `L count result | cells`
 /// for shapeless ones. A cell is the item ids that fit it, separated by commas.
 fn crafting_recipes(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
-    fn ingredient(v: &Value, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Option<String> {
-        let mut ids: Vec<i32> = Vec::new();
-        let mut add = |name: &str| -> Option<()> {
-            if let Some(tag) = name.strip_prefix('#') {
-                ids.extend(tags.get(tag.strip_prefix("minecraft:").unwrap_or(tag))?);
-            } else {
-                ids.push(*items.get(name)?);
-            }
-            Some(())
-        };
-        match v {
-            Value::String(name) => add(name)?,
-            Value::Array(list) => {
-                for entry in list {
-                    add(entry.as_str()?)?;
-                }
-            }
-            _ => return None,
-        }
-        ids.sort_unstable();
-        ids.dedup();
-        Some(ids.iter().map(i32::to_string).collect::<Vec<_>>().join(","))
-    }
     let mut files = Vec::new();
     walk(dir, &mut files)?;
     files.sort();
@@ -463,6 +465,41 @@ fn crafting_recipes(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<St
             }
             _ => {}
         }
+    }
+    Ok(out)
+}
+
+/// Furnace recipes: `ingredient item ids | result id cooking ticks`.
+fn smelting(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
+    let mut files = Vec::new();
+    walk(dir, &mut files)?;
+    files.sort();
+    let mut out = String::new();
+    for file in files {
+        let recipe = read_json(&file)?;
+        if recipe["type"].as_str() != Some("minecraft:smelting") {
+            continue;
+        }
+        let (Some(cell), Some(result)) = (ingredient(&recipe["ingredient"], items, tags), recipe["result"]["id"].as_str().and_then(|n| items.get(n))) else { continue };
+        let _ = writeln!(out, "{cell} | {result} {}", recipe["cookingtime"].as_u64().unwrap_or(200));
+    }
+    Ok(out)
+}
+
+/// What burns in a furnace: `item name ticks`, from each item's fuel component.
+fn fuels(items_dir: &Path, providers: &Path) -> Result<String> {
+    let mut files = Vec::new();
+    walk(items_dir, &mut files)?;
+    files.sort();
+    let mut out = String::new();
+    for file in files {
+        let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
+        let item = read_json(&file)?;
+        let Some(provider) = item["components"]["minecraft:cooking_fuel"]["burn_time"].as_str() else { continue };
+        let provider = read_json(&providers.join(format!("{}.json", provider.trim_start_matches("minecraft:cooking/"))))?;
+        // An ordinary furnace divides by 1; the ticks are the numerator.
+        let Some(ticks) = provider["left"].as_u64() else { continue };
+        let _ = writeln!(out, "{name} {ticks}");
     }
     Ok(out)
 }

@@ -1,0 +1,65 @@
+//! Furnace data: what burns and for how long, and what cooks into what.
+//! Both come from the game's own data (`fuel.txt`, `smelting.txt`).
+
+use std::collections::HashMap;
+use std::sync::OnceLock;
+
+struct Data {
+    fuel: HashMap<i32, u32>,
+    /// Item to (result item, cooking ticks).
+    cook: HashMap<i32, (i32, u32)>,
+}
+
+fn data() -> &'static Data {
+    static DATA: OnceLock<Data> = OnceLock::new();
+    DATA.get_or_init(|| {
+        let ids: HashMap<&str, i32> = include_str!("../data/items.txt").lines().enumerate().map(|(i, n)| (n, i as i32)).collect();
+        let fuel = include_str!("../data/fuel.txt")
+            .lines()
+            .filter_map(|l| {
+                let (name, ticks) = l.split_once(' ')?;
+                Some((*ids.get(name)?, ticks.parse().ok()?))
+            })
+            .collect();
+        let mut cook = HashMap::new();
+        for line in include_str!("../data/smelting.txt").lines() {
+            let Some((from, to)) = line.split_once(" | ") else { continue };
+            let Some((result, ticks)) = to.split_once(' ') else { continue };
+            let (Ok(result), Ok(ticks)) = (result.parse::<i32>(), ticks.parse::<u32>()) else { continue };
+            for item in from.split(',').filter_map(|i| i.parse::<i32>().ok()) {
+                cook.entry(item).or_insert((result, ticks));
+            }
+        }
+        Data { fuel, cook }
+    })
+}
+
+/// How many ticks an item burns for, if it is fuel.
+pub fn burn_time(item: i32) -> Option<u32> {
+    data().fuel.get(&item).copied()
+}
+
+/// What a furnace makes of an item and how long that takes.
+pub fn smelts_to(item: i32) -> Option<(i32, u32)> {
+    data().cook.get(&item).copied()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn id(name: &str) -> i32 {
+        include_str!("../data/items.txt").lines().position(|n| n == name).unwrap() as i32
+    }
+
+    #[test]
+    fn fuel_and_recipes_come_from_the_game() {
+        assert_eq!(burn_time(id("coal")), Some(1600));
+        assert_eq!(burn_time(id("oak_planks")), Some(300));
+        assert_eq!(burn_time(id("stone")), None);
+        assert_eq!(smelts_to(id("raw_iron")), Some((id("iron_ingot"), 200)));
+        assert_eq!(smelts_to(id("cobblestone")), Some((id("stone"), 200)));
+        assert_eq!(smelts_to(id("oak_log")), Some((id("charcoal"), 200)));
+        assert_eq!(smelts_to(id("dirt")), None);
+    }
+}

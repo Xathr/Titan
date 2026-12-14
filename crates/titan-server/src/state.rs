@@ -188,6 +188,18 @@ impl Shared {
         }
     }
 
+    /// Cooks in every furnace one tick and lights or darkens the ones that changed.
+    pub fn tick_furnaces(&self) {
+        let changed = self.world.entities().tick_furnaces(|p| self.world.is_resident(p.0 >> 4, p.2 >> 4));
+        for (pos, lit) in changed {
+            if let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) {
+                if let Some(def) = self.world.blocks().def_of(state).filter(|d| d.name == "furnace") {
+                    let _ = self.edit_block(pos, def.with(state, &[("lit", if lit { "true" } else { "false" })]));
+                }
+            }
+        }
+    }
+
     /// Runs everything that has come due: buttons pop back out and fluids flow.
     pub fn run_scheduled(&self, now: i64) {
         let blocks = self.world.blocks();
@@ -247,7 +259,8 @@ impl Shared {
             let kind = self.world.blocks().def_of(state).map(|d| d.name.as_str());
             let sign_gone = entities.get(pos).is_some() && !kind.is_some_and(|n| n.ends_with("_sign"));
             let chest_gone = entities.chest(pos).is_some() && kind != Some("chest");
-            if sign_gone || chest_gone {
+            let furnace_gone = entities.furnace(pos).is_some() && kind != Some("furnace");
+            if sign_gone || chest_gone || furnace_gone {
                 self.world.entities().remove(pos);
                 self.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));
             }

@@ -29,6 +29,7 @@ mod playerdata;
 mod players;
 mod section;
 mod server;
+mod smelting;
 mod state;
 mod storage;
 mod stats;

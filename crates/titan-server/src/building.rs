@@ -108,7 +108,10 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     .is_some_and(|s| !shared.world.blocks().is_air(s));
             // Creative mode breaks blocks instantly.
             let old = shared.world.block_at(pos.0, pos.1, pos.2);
-            let chest = shared.world.entities().chest(pos);
+            let mut chest = shared.world.entities().chest(pos);
+            if let Some(furnace) = shared.world.entities().furnace(pos) {
+                chest = Some(furnace.items.to_vec());
+            }
             if !allowed || shared.edit_block(pos, AIR).is_err() {
                 resync(shared, slot, pos);
             } else {
@@ -278,6 +281,10 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
         crate::container::open_chest(shared, slot, hotbar, click.pos);
         return true;
     }
+    if def.name == "furnace" && within_reach(slot.position(), click.pos) && shared.world.entities().furnace(click.pos).is_some() {
+        crate::container::open_furnace(shared, slot, hotbar, click.pos);
+        return true;
+    }
     if def.name == "crafting_table" && within_reach(slot.position(), click.pos) {
         crate::container::open_table(shared, slot, hotbar);
         return true;
@@ -366,6 +373,9 @@ fn try_place(
         connect::refresh(shared, placement.pos);
         if blocks.def_of(placement.state).is_some_and(|d| d.name == "chest") {
             shared.world.entities().create_chest(placement.pos);
+        }
+        if blocks.def_of(placement.state).is_some_and(|d| d.name == "furnace") {
+            shared.world.entities().create_furnace(placement.pos);
         }
         if let Some((other, kind)) = joined {
             if let Some(state) = shared.world.block_at(other.0, other.1, other.2) {

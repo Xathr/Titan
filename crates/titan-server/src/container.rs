@@ -5,7 +5,7 @@
 //! trusts that (like creative mode does), matching each hash against the stacks
 //! it already knows so enchantments, names and the like are kept as they were.
 
-use titan_protocol::packets::play::{ContainerClick, ContainerClose, ContainerSetContent, ContainerSetSlot, Hashed, OpenScreen};
+use titan_protocol::packets::play::{ContainerClick, ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot, Hashed, OpenScreen};
 
 use crate::blockentity::{CHEST_SLOTS, EMPTY};
 use crate::building::{Hotbar, within_reach};
@@ -17,6 +17,8 @@ const GENERIC_9X3: i32 = 2;
 const GENERIC_9X6: i32 = 5;
 /// The crafting table in the menu registry.
 const CRAFTING_MENU: i32 = 13;
+/// The furnace in the menu registry.
+const FURNACE_MENU: i32 = 15;
 
 type Pos = (i32, i32, i32);
 
@@ -97,6 +99,8 @@ pub enum Kind {
     Chest(Vec<Pos>),
     /// A crafting table.
     Table,
+    /// A furnace.
+    Furnace(Pos),
 }
 
 /// A container the player has open.
@@ -108,12 +112,15 @@ pub struct Window {
     pub carried: Vec<u8>,
     /// The crafting grid of a crafting table.
     pub grid: Vec<Vec<u8>>,
+    /// What a furnace window last showed: its three slots and four progress values.
+    pub shown: Option<([Vec<u8>; 3], [i16; 4])>,
 }
 
 /// What a slot of a window is.
 #[derive(Debug, PartialEq, Eq)]
 enum Target {
     Chest(usize),
+    Furnace(usize),
     Grid(usize),
     Result,
     /// A slot of the player's own inventory window (9 to 35 the bag, 36 to 44 the hotbar).
@@ -135,6 +142,12 @@ fn target(kind: Option<&Kind>, slot: i16) -> Option<Target> {
             1..=9 => Some(Target::Grid(slot - 1)),
             10..=36 => Some(Target::Player((slot - 10 + 9) as u8)),
             37..=45 => Some(Target::Player((slot - 37 + 36) as u8)),
+            _ => None,
+        },
+        Some(Kind::Furnace(_)) => match slot {
+            0..=2 => Some(Target::Furnace(slot)),
+            3..=29 => Some(Target::Player((slot - 3 + 9) as u8)),
+            30..=38 => Some(Target::Player((slot - 30 + 36) as u8)),
             _ => None,
         },
         Some(Kind::Chest(parts)) => {
@@ -233,7 +246,7 @@ pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     let (menu, title) = if parts.len() == 2 { (GENERIC_9X6, "Large Chest") } else { (GENERIC_9X3, "Chest") };
     shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Chest(parts), carried: EMPTY.to_vec(), grid: Vec::new() });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Chest(parts), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None });
 }
 
 /// Opens a crafting table.
@@ -245,7 +258,51 @@ pub fn open_table(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
     stacks.extend((36..=44).map(&at));
     shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: CRAFTING_MENU, title: "Crafting".into() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Table, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 9] });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Table, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 9], shown: None });
+}
+
+/// The four progress values of a furnace window.
+fn furnace_data(f: &crate::blockentity::Furnace) -> [i16; 4] {
+    [f.burn as i16, f.burn_total as i16, f.cook as i16, f.cook_total as i16]
+}
+
+/// Opens the furnace at `pos`.
+pub fn open_furnace(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos) {
+    let Some(furnace) = shared.world.entities().furnace(pos) else { return };
+    let id = hotbar.next_window();
+    let at = player_stacks(slot);
+    let mut stacks: Vec<Vec<u8>> = furnace.items.to_vec();
+    stacks.extend((9..=35).map(&at));
+    stacks.extend((36..=44).map(&at));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: FURNACE_MENU, title: "Furnace".into() }));
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
+    let data = furnace_data(&furnace);
+    for (property, value) in data.iter().enumerate() {
+        shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window: id, property: property as i16, value: *value }));
+    }
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Furnace(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: Some((furnace.items, data)) });
+}
+
+/// What changed in an open furnace since it was last shown: the packets to send.
+pub fn poll(shared: &Shared, hotbar: &Hotbar) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut guard = hotbar.window.borrow_mut();
+    let Some(window) = guard.as_mut() else { return out };
+    let Kind::Furnace(pos) = window.kind else { return out };
+    let (Some(furnace), Some((items, data))) = (shared.world.entities().furnace(pos), window.shown.as_mut()) else { return out };
+    for (i, stack) in furnace.items.iter().enumerate() {
+        if *stack != items[i] {
+            items[i] = stack.clone();
+            let _ = titan_protocol::encode_typed(&mut out, &ContainerSetSlot { window: window.id, state_id: 0, slot: i as i16, stack: stack.clone() });
+        }
+    }
+    for (property, value) in furnace_data(&furnace).into_iter().enumerate() {
+        if data[property] != value {
+            data[property] = value;
+            let _ = titan_protocol::encode_typed(&mut out, &ContainerSetData { window: window.id, property: property as i16, value });
+        }
+    }
+    out
 }
 
 /// What the grid makes, as a stack to show in the result slot.
@@ -270,6 +327,18 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         Some(_) => Vec::new(),
         None => hotbar.inv_grid.borrow().clone(),
     };
+    let mut furnace: Option<([Vec<u8>; 3], Pos)> = None;
+    if let Some(Window { kind: Kind::Furnace(pos), .. }) = guard.as_ref() {
+        match shared.world.entities().furnace(*pos) {
+            Some(found) if within_reach(slot.position(), *pos) => furnace = Some((found.items, *pos)),
+            _ => {
+                let id = click.window;
+                *guard = None;
+                shared.players.send_to(slot.entity_id(), frame(&ContainerClose { window: id }));
+                return;
+            }
+        }
+    }
     if let Some(Window { kind: Kind::Chest(parts), .. }) = guard.as_ref() {
         let mut all = Vec::new();
         for part in parts {
@@ -287,6 +356,9 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     }
     let mut known: Vec<Vec<u8>> = chest.clone().unwrap_or_default();
     known.extend(grid.iter().cloned());
+    if let Some((items, _)) = &furnace {
+        known.extend(items.iter().cloned());
+    }
     if let Some(inventory) = slot.inventory() {
         known.extend(inventory);
     }
@@ -300,6 +372,11 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         match target(kind, *index) {
             Some(Target::Chest(i)) => {
                 if let Some(items) = chest.as_mut().filter(|items| i < items.len()) {
+                    items[i] = raw;
+                }
+            }
+            Some(Target::Furnace(i)) => {
+                if let Some((items, _)) = furnace.as_mut() {
                     items[i] = raw;
                 }
             }
@@ -331,6 +408,9 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     drop(guard);
     for (target, raw) in changes {
         slot.record_stack(i16::from(target), &raw);
+    }
+    if let Some((items, pos)) = furnace {
+        shared.world.entities().set_furnace_items(pos, items);
     }
     if let (Some(parts), Some(items)) = (parts, chest) {
         for (part, half) in parts.iter().zip(items.chunks(CHEST_SLOTS)) {

@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.66.0
+- Furnaces: place one, put in an ingredient and fuel, and it smelts the game's 73 furnace recipes (iron, gold, copper, sand, food and so on) with the game's burn times (coal 1600 ticks, planks 300, lava bucket 20000). The flame and arrow show progress, the block lights up while burning, contents and progress are kept when the server restarts, and breaking it in survival drops what is inside. Blast furnaces, smokers and campfires are not in yet; furnaces cook only while their chunk is loaded.
+
 ## v0.65.0
 - Crafting: the 2x2 grid in your inventory and the crafting table (right-click one) make everything the game's shaped and shapeless recipes do (1,223 recipes; tags such as any planks work). The result appears as you fill the grid; take it and the ingredients go. Items left in a grid come back to you when you close the window. Special recipes (banners, fireworks, repairs, dyeing) and furnaces are not in yet. As with chests, moves are trusted as the client reports them.
 

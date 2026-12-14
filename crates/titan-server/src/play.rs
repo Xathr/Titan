@@ -614,6 +614,10 @@ where
                 if changed {
                     send_health(w, &vitals).await?;
                 }
+                let updates = container::poll(shared, &hotbar);
+                if !updates.is_empty() {
+                    w.write_all(&updates).await.map_err(ProtocolError::from)?;
+                }
             }
             _ = ticker.tick() => {
                 if let Some((_, sent)) = pending {

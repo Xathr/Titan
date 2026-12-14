@@ -2295,3 +2295,35 @@ mod slot_tests {
         assert_eq!(out, [0x07, 0xac, 0x02, 0x00, 0x05, 0x00]);
     }
 }
+
+/// Clientbound, Play state, ID 0x14 (Set Container Property): a progress bar of a window.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ContainerSetData {
+    pub window: i32,
+    pub property: i16,
+    pub value: i16,
+}
+
+impl Packet for ContainerSetData {
+    const ID: i32 = 0x14;
+}
+
+impl Encode for ContainerSetData {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.window);
+        out.write_i16(self.property);
+        out.write_i16(self.value);
+    }
+}
+
+#[cfg(test)]
+mod data_tests {
+    use super::*;
+
+    #[test]
+    fn container_data_matches_the_game() {
+        let mut out = Vec::new();
+        ContainerSetData { window: 7, property: 2, value: 123 }.encode(&mut out);
+        assert_eq!(out, [0x07, 0x00, 0x02, 0x00, 0x7b]);
+    }
+}
