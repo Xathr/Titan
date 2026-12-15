@@ -530,7 +530,9 @@ where
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
                             slot.reset_xp();
-                            let (sx, sy, sz) = shared.world.spawn();
+                            // Back to their bed if it is still there, or to the world's spawn.
+                            let bed = slot.bed().filter(|b| shared.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| shared.world.blocks().name_of(s).ends_with("_bed")));
+                            let (sx, sy, sz) = bed.unwrap_or_else(|| shared.world.spawn());
                             slot.apply_move(&PlayerMove { position: Some((sx, sy, sz)), rotation: Some((0.0, 0.0)), on_ground: true });
                             let mut out = Vec::new();
                             encode_typed(&mut out, &titan_protocol::packets::play::Respawn {
@@ -767,6 +769,9 @@ async fn hurt<W: AsyncWrite + Unpin>(
     // Everyone, the player included, sees and hears the hit.
     let kind = crate::config_data::registry_entry_id("damage_type", cause).unwrap_or(0);
     shared.players.broadcast(frame(&titan_protocol::packets::play::DamageEvent { entity_id: slot.entity_id(), kind, attacker: hit_by.map(|h| h.0) }));
+    if let Some(sound) = crate::sounds::id(if died { "entity.player.death" } else { "entity.player.hurt" }) {
+        shared.players.broadcast(frame(&titan_protocol::packets::play::EntitySound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, entity_id: slot.entity_id(), volume: 1.0, pitch: 1.0 }));
+    }
     if let Some((_, (dx, dz))) = hit_by {
         // A hit pushes the player back and a little up, as the game does.
         write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity: (dx * 0.4, 0.36, dz * 0.4) }).await?;

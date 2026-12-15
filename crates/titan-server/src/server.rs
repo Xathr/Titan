@@ -885,6 +885,32 @@ mod tests {
         assert_eq!(body.last(), Some(&0), "nothing left to cut");
     }
 
+    /// Sand put in mid-air falls to the ground, and sand above it follows.
+    #[tokio::test]
+    async fn sand_falls_until_something_holds_it() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let _s = login_and_join(addr, "Alice").await;
+        let blocks = shared.world.blocks();
+        let sand = blocks.state_for_item(crate::drops::item_named("sand").unwrap()).unwrap();
+        // The flat world's grass is at -61; these hang five and six blocks above it.
+        shared.edit_block((4, -55, 4), sand).unwrap();
+        shared.edit_block((4, -54, 4), sand).unwrap();
+        let name = |y: i32| shared.world.block_at(4, y, 4).map(|s| blocks.name_of(s).to_owned()).unwrap_or_default();
+        for _ in 0..100 {
+            if name(-60) == "sand" && name(-59) == "sand" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!((name(-60), name(-59), name(-55), name(-54)), ("sand".to_owned(), "sand".to_owned(), "air".to_owned(), "air".to_owned()));
+    }
+
     /// A barrel and an ender chest keep what is put in them.
     #[tokio::test]
     async fn a_barrel_and_an_ender_chest_remember_what_was_put_in() {
@@ -1485,6 +1511,104 @@ mod tests {
         let at = shared.players.positions();
         assert_eq!(at.len(), 1);
         assert!((at[0].0 - 2.5).abs() < 0.01, "the server knows where the player walked to: {:?}", at[0]);
+    }
+
+    /// What a client is sent at the spawn point is what the server has there.
+    #[tokio::test]
+    #[ignore = "slow: several vanilla worlds"]
+    async fn the_chunk_a_client_gets_matches_the_servers_blocks() {
+        use titan_protocol::WriteExt;
+        let mut bad = Vec::new();
+        for seed in [3i64, 7, 11, 23, 99, 1234, -5] {
+            let server = Server::bind_with_timing(Config { world_type: "vanilla".into(), seed, view_distance: 2, ..test_config() }, PlayTiming::default()).await.unwrap();
+            let shared = server.shared.clone();
+            let addr = server.local_addr().unwrap();
+            let (_stop, rx) = oneshot::channel::<()>();
+            tokio::spawn(server.run(async {
+                let _ = rx.await;
+            }));
+            let spawn = shared.world.spawn();
+            let (sx, sz) = (spawn.0.floor() as i32, spawn.2.floor() as i32);
+            let (lx, lz) = ((sx & 15) as usize, (sz & 15) as usize);
+            let mut s = TcpStream::connect(addr).await.unwrap();
+            handshake(&mut s, addr, 769, Intent::Login).await;
+            let mut body = Vec::new();
+            body.write_string("Oldie");
+            body.write_uuid(uuid::Uuid::from_u128(5));
+            write_packet(&mut s, 0x00, &body).await.unwrap();
+            read_packet(&mut s).await.unwrap();
+            write_packet(&mut s, 0x03, &[]).await.unwrap();
+            loop {
+                let raw = tokio::time::timeout(Duration::from_secs(60), read_packet(&mut s)).await.unwrap().unwrap();
+                if raw.id == 0x0E {
+                    let mut known = Vec::new();
+                    known.write_varint(0);
+                    write_packet(&mut s, 0x07, &known).await.unwrap();
+                }
+                if raw.id == 0x03 {
+                    break;
+                }
+            }
+            write_packet(&mut s, 0x03, &[]).await.unwrap();
+            let mut position = None;
+            loop {
+                let raw = tokio::time::timeout(Duration::from_secs(60), read_packet(&mut s)).await.unwrap().unwrap();
+                if raw.id == 0x42 {
+                    let mut r = titan_protocol::Reader::new(&raw.body);
+                    r.read_varint().unwrap();
+                    position = Some((r.read_f64().unwrap(), r.read_f64().unwrap(), r.read_f64().unwrap()));
+                }
+                if raw.id != 0x28 {
+                    continue;
+                }
+                let mut r = titan_protocol::Reader::new(&raw.body);
+                if (r.read_i32().unwrap(), r.read_i32().unwrap()) != (sx >> 4, sz >> 4) {
+                    continue;
+                }
+                assert_eq!(r.read_u8().unwrap(), 10);
+                loop {
+                    let ty = r.read_u8().unwrap();
+                    if ty == 0 { break; }
+                    let n = r.read_u16().unwrap();
+                    for _ in 0..n { r.read_u8().unwrap(); }
+                    let longs = r.read_i32().unwrap();
+                    for _ in 0..longs { r.read_i64().unwrap(); }
+                }
+                r.read_varint().unwrap();
+                let mut column = Vec::new();
+                for _ in 0..24 {
+                    r.read_u16().unwrap();
+                    let bits = r.read_u8().unwrap() as usize;
+                    let mut palette = Vec::new();
+                    if bits == 0 { palette.push(r.read_varint().unwrap()); } else if bits <= 8 { let n = r.read_varint().unwrap(); for _ in 0..n { palette.push(r.read_varint().unwrap()); } }
+                    let n = r.read_varint().unwrap();
+                    let longs: Vec<u64> = (0..n).map(|_| r.read_i64().unwrap() as u64).collect();
+                    for y in 0..16usize {
+                        let i = y * 256 + lz * 16 + lx;
+                        column.push(match 64usize.checked_div(bits) {
+                            None => palette[0],
+                            Some(per) => {
+                                let v = (longs[i / per] >> ((i % per) * bits)) & ((1u64 << bits) - 1);
+                                if bits <= 8 { palette[v as usize] } else { v as i32 }
+                            }
+                        });
+                    }
+                    let bb = r.read_u8().unwrap();
+                    if bb == 0 { r.read_varint().unwrap(); } else if bb <= 3 { let n = r.read_varint().unwrap(); for _ in 0..n { r.read_varint().unwrap(); } }
+                    let n = r.read_varint().unwrap();
+                    for _ in 0..n { r.read_i64().unwrap(); }
+                }
+                let top_client = column.iter().rposition(|v| *v != 0).map_or(-64, |i| i as i32 - 64);
+                let top_server = (-64..320).rev().find(|y| shared.world.block_at(sx, *y, sz).is_some_and(|b| b != 0)).unwrap_or(-64);
+                let line = format!("seed {seed}: spawn {spawn:?} sent position {position:?} top block: client {top_client}, server {top_server}");
+                eprintln!("{line}");
+                if top_client != top_server || position.map(|p| p.1 as i32) != Some(spawn.1 as i32) || !(0..=1).contains(&(spawn.1 as i32 - top_client)) {
+                    bad.push(line);
+                }
+                break;
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
     }
 
     #[tokio::test]

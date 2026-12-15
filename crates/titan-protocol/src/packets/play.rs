@@ -2205,6 +2205,39 @@ impl Encode for SpawnMob {
     }
 }
 
+/// Clientbound, Play state, ID 0x01 (Add Entity) for an object that carries a
+/// number: a falling block carries the block it is.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SpawnObject {
+    pub entity_id: i32,
+    pub uuid: Uuid,
+    pub kind: i32,
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub data: i32,
+}
+
+impl Packet for SpawnObject {
+    const ID: i32 = 0x01;
+}
+
+impl Encode for SpawnObject {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_uuid(self.uuid);
+        out.write_varint(self.kind);
+        out.write_f64(self.x);
+        out.write_f64(self.y);
+        out.write_f64(self.z);
+        out.write_u8(0); // no velocity
+        out.write_u8(0);
+        out.write_u8(0);
+        out.write_u8(0);
+        out.write_varint(self.data);
+    }
+}
+
 /// Serverbound, Play state, ID 0x01 (Attack): the player hit an entity.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Attack {

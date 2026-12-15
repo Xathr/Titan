@@ -84,6 +84,8 @@ pub struct Shared {
     pub auth: Option<crate::online::Authenticator>,
     /// Block changes waiting for a later tick: `(due tick, block)`.
     scheduled: std::sync::Mutex<Schedule>,
+    /// Sand, gravel and the like on their way down.
+    pub falling: std::sync::Mutex<Vec<crate::gravity::Falling>>,
 }
 
 impl Shared {
@@ -141,6 +143,7 @@ impl Shared {
             time_offset: AtomicI64::new(0),
             weather: AtomicU8::new(0),
             scheduled: std::sync::Mutex::default(),
+            falling: std::sync::Mutex::default(),
             stats: crate::stats::Stats::new(),
             next_entity_id: AtomicI32::new(1),
         })
@@ -232,7 +235,9 @@ impl Shared {
                 continue;
             }
             let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) else { continue };
-            if let Some(def) = blocks.def_of(state)
+            if crate::gravity::falls(blocks.name_of(state)) {
+                crate::gravity::check(self, pos);
+            } else if let Some(def) = blocks.def_of(state)
                 && def.name.ends_with("_button")
                 && def.get(state, "powered") == Some("true")
             {
@@ -261,6 +266,12 @@ impl Shared {
         })?;
         if changed {
             crate::fluid::touch(self, pos);
+            // Sand and gravel fall when put over nothing, or when what held them goes.
+            for p in [pos, (pos.0, pos.1 + 1, pos.2)] {
+                if self.world.is_resident(p.0 >> 4, p.2 >> 4) && self.world.block_at(p.0, p.1, p.2).is_some_and(|s| crate::gravity::falls(self.world.blocks().name_of(s))) {
+                    self.schedule(2, p);
+                }
+            }
             // A sign or chest that is no longer there loses its data.
             let entities = self.world.entities();
             let kind = Some(self.world.blocks().name_of(state));

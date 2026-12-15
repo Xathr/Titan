@@ -141,7 +141,7 @@ struct Vanilla {
     /// The registry ID of each biome the generator names.
     biome_ids: Vec<i32>,
     /// Where players stand when they arrive, worked out once.
-    spawn: std::sync::OnceLock<i32>,
+    spawn: std::sync::OnceLock<(i32, i32, i32)>,
     /// Fluid blocks of newly made chunks that should be ticked (see [`Generator::take_pending_fluids`]).
     pending_fluids: std::sync::Mutex<Vec<(i32, i32, i32)>>,
 }
@@ -165,16 +165,30 @@ impl Vanilla {
         Self { overworld, states, biome_ids, spawn: std::sync::OnceLock::new(), pending_fluids: std::sync::Mutex::new(Vec::new()) }
     }
 
-    /// The y of the first free block above the highest solid one in a column,
-    /// read from the chunk itself (the estimate can be a few blocks off).
-    fn stand_at(&self, x: i32, z: i32) -> i32 {
-        let blocks = self.overworld.generate_chunk(x >> 4, z >> 4);
-        let volume = titan_worldgen::noise::Volume::new([16, HEIGHT, 16], [(x >> 4) * 16, MIN_Y, (z >> 4) * 16], [1, 1, 1]);
-        let (lx, lz) = ((x & 15) as usize, (z & 15) as usize);
-        (0..HEIGHT)
-            .rev()
-            .find(|&y| self.states[usize::from(blocks[volume.index(lx as i32, y, lz as i32)])] != 0)
-            .map_or(SEA_LEVEL, |y| MIN_Y + y + 1)
+    /// A place to stand near `(x, z)`: open ground with nothing over it, read
+    /// from the finished chunk (so a tree that grew on the spot is seen). Tries
+    /// the columns around until one is clear.
+    fn stand_at(&self, x: i32, z: i32) -> (i32, i32, i32) {
+        let (cx, cz) = (x >> 4, z >> 4);
+        let blocks = self.overworld.finished_chunk(cx, cz);
+        let palette = self.overworld.palette();
+        let volume = titan_worldgen::noise::Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        let name = |lx: i32, y: i32, lz: i32| palette.name(blocks[volume.index(lx, y, lz)]).split('[').next().unwrap_or_default();
+        // The top block of a column, ignoring what can be walked through.
+        let top = |lx: i32, lz: i32| (0..HEIGHT).rev().find(|&y| {
+            let n = name(lx, y, lz);
+            n != "air" && !crate::mobs::walk_through(n)
+        });
+        let ground = |n: &str| !(n.ends_with("leaves") || n.ends_with("_log") || n.ends_with("_stem") || n.contains("mushroom_block") || n == "water" || n == "lava" || n == "ice" || n == "cactus" || n == "bamboo" || n == "vine");
+        let (lx, lz) = (x & 15, z & 15);
+        let mut around: Vec<(i32, i32)> = (0..16).flat_map(|a| (0..16).map(move |b| (a, b))).collect();
+        around.sort_by_key(|(a, b)| (a - lx).pow(2) + (b - lz).pow(2));
+        for (a, b) in around {
+            if let Some(y) = top(a, b).filter(|&y| ground(name(a, y, b))) {
+                return (cx * 16 + a, MIN_Y + y + 1, cz * 16 + b);
+            }
+        }
+        (x, top(lx, lz).map_or(SEA_LEVEL, |y| MIN_Y + y + 1), z)
     }
 
     fn sections(&self, cx: i32, cz: i32) -> Vec<Section> {
@@ -425,12 +439,13 @@ impl Generator {
                         }
                     }
                 }
-                let top: i32 = match &self.vanilla {
-                    Some(v) => *v.spawn.get_or_init(|| v.stand_at(best.0, best.1)),
-                    None => ground_at(best.0, best.1) + 1,
-                };
-                // A snow layer would cover the spot in cold places.
-                (f64::from(best.0) + 0.5, f64::from(top), f64::from(best.1) + 0.5)
+                match &self.vanilla {
+                    Some(v) => {
+                        let (x, y, z) = *v.spawn.get_or_init(|| v.stand_at(best.0, best.1));
+                        (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5)
+                    }
+                    None => (f64::from(best.0) + 0.5, f64::from(ground_at(best.0, best.1) + 1), f64::from(best.1) + 0.5),
+                }
             }
         }
     }

@@ -242,6 +242,12 @@ impl Mobs {
         let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
         shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: Some(by.1) }));
         shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
+        // The cry of pain, or the last one: clients do not make these on their own.
+        let cry = m.kind.ambient().replace(".ambient", if m.health <= 0.0 { ".death" } else { ".hurt" });
+        if let Some(sound) = crate::sounds::id(&cry) {
+            let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
+            shared.players.broadcast(frame(&EntitySound { sound, source, entity_id, volume: 1.0, pitch: 1.0 }));
+        }
         // Knocked back and a little up, as the game does.
         let reach = (dx * dx + dz * dz).sqrt().max(0.01);
         m.vel.0 = m.vel.0 / 2.0 + dx / reach * 0.4;

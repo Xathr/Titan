@@ -293,7 +293,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    let used = !click.off_hand && !slot.is_sneaking() && interact(shared, slot, hotbar, click);
+    let used = !click.off_hand && !slot.is_sneaking() && (interact(shared, slot, hotbar, click) || crate::farming::use_on(shared, slot, click));
     let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, click)).flatten();
     if used {
         acknowledge(shared, slot, click.sequence);
@@ -465,10 +465,16 @@ fn try_place(
             }
         }
     }
+    // Clicking grass, a fern or thin snow puts the block in its place, not beside it.
+    let replaceable = |name: &str| matches!(name, "short_grass" | "fern" | "tall_grass" | "large_fern" | "dead_bush" | "short_dry_grass" | "tall_dry_grass" | "snow" | "vine" | "seagrass" | "tall_seagrass" | "glow_lichen" | "fire" | "leaf_litter");
+    if placement.extra.is_none() && placement.pos != click.pos && replaceable(blocks.name_of(clicked)) && blocks.name_of(clicked) != blocks.name_of(placement.state) {
+        placement.pos = click.pos;
+    }
     let (x, y, z) = placement.pos;
-    // A block goes into air, or fills the other half of a slab.
+    // A block goes into air, takes the place of grass and the like, or fills the other half of a slab.
     let existing = shared.world.block_at(x, y, z)?;
-    let free = blocks.is_air(existing) || blocks.fluid_of(existing).is_some() || placement.pos == click.pos;
+    let replaced = replaceable(blocks.name_of(existing)).then(|| blocks.name_of(existing).to_owned());
+    let free = blocks.is_air(existing) || blocks.fluid_of(existing).is_some() || replaced.is_some() || placement.pos == click.pos;
     let ok = free && within_reach(slot.position(), placement.pos);
     if !ok
         || !supported(shared, placement.pos, placement.state, false)
@@ -485,6 +491,14 @@ fn try_place(
     }
     let done = shared.edit_block(placement.pos, placement.state).is_ok();
     if done {
+        // The other half of a tall plant that was replaced goes too.
+        if let Some(tall) = replaced.filter(|n| matches!(n.as_str(), "tall_grass" | "large_fern" | "tall_seagrass" | "tall_dry_grass")) {
+            for other in [(x, y + 1, z), (x, y - 1, z)] {
+                if shared.world.block_at(other.0, other.1, other.2).is_some_and(|s| blocks.name_of(s) == tall) {
+                    let _ = shared.edit_block(other, 0);
+                }
+            }
+        }
         connect::refresh(shared, placement.pos);
         if blocks.name_of(placement.state) == "chest" {
             shared.world.entities().create_chest(placement.pos);

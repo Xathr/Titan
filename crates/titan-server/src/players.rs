@@ -240,6 +240,8 @@ struct Member {
     /// Experience points earned in all, and whether the client has yet to be told.
     xp: u32,
     xp_changed: bool,
+    /// Where the player comes back to after dying, once they have slept.
+    bed: Option<(f64, f64, f64)>,
     /// The block being dug and when the player started.
     dig: Option<((i32, i32, i32), std::time::Instant)>,
 }
@@ -618,6 +620,7 @@ impl Players {
                 hit_by: None,
                 xp,
                 xp_changed: false,
+                bed: None,
                 dig: None,
             },
         );
@@ -716,6 +719,16 @@ impl PlayerSlot<'_> {
     /// The player's experience total.
     pub fn xp(&self) -> u32 {
         self.players.members().get(&self.uuid).map_or(0, |m| m.xp)
+    }
+
+    pub fn set_bed(&self, bed: Option<(f64, f64, f64)>) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.bed = bed;
+        }
+    }
+
+    pub fn bed(&self) -> Option<(f64, f64, f64)> {
+        self.players.members().get(&self.uuid).and_then(|m| m.bed)
     }
 
     /// Spends levels (at an anvil).

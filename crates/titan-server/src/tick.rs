@@ -52,6 +52,10 @@ pub async fn run(shared: Arc<Shared>) {
             }
         }
         shared.run_scheduled(ticks);
+        crate::gravity::tick(&shared, ticks);
+        if ticks % 20 == 0 {
+            crate::farming::tick(&shared);
+        }
         shared.drops.tick(&shared);
         if let Some((cx, cz)) = shared.mobs.tick(&shared, ticks) {
             // Load that chunk in the background so creatures can appear there next time.
