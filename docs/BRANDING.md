@@ -24,3 +24,7 @@ is Saturn's largest moon, so the logo is a rust-orange block in orbit, with a
 serifed, blade-pointed **T** wrapped around its front corner, a glowing core
 on top, and a double ice-blue ring carrying a small block of its own. It is an SVG, so it
 scales to any size; a 64 by 64 copy is the default icon in the server list.
+
+Ready-made copies: [`logo/titan.png`](logo/titan.png) (512 by 512) and
+[`logo/social.png`](logo/social.png) (1280 by 640, for the picture GitHub shows
+when the repository is shared: repository Settings, "Social preview").
