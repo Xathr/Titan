@@ -4,7 +4,7 @@
 //! [`crate::menu`]). The client sends its own guess with the click; when the two
 //! differ, the server shows the client the window as it really is.
 
-use titan_protocol::packets::play::{ContainerClick, ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot, Hashed, OpenScreen};
+use titan_protocol::packets::play::{BlockEvent, Sound, sound_source, ContainerClick, ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot, Hashed, OpenScreen};
 
 use crate::menu::{Menu, MenuKind, Stack};
 
@@ -148,6 +148,21 @@ fn player_stacks(slot: &PlayerSlot<'_>) -> impl Fn(u8) -> Vec<u8> {
     move |i: u8| inventory.as_ref().map_or_else(|| EMPTY.to_vec(), |inv| inv[usize::from(i)].clone())
 }
 
+/// The chest block in the `minecraft:block` registry, for the lid animation.
+const CHEST_BLOCK: i32 = 245;
+
+/// Lifts or shuts the lids of a chest for everyone, with the sound.
+fn lid(shared: &Shared, parts: &[Pos], open: bool) {
+    for part in parts {
+        shared.players.broadcast(frame(&BlockEvent { pos: *part, action: 1, param: u8::from(open), block: CHEST_BLOCK }));
+    }
+    let name = if open { "block.chest.open" } else { "block.chest.close" };
+    if let (Some(sound), Some(at)) = (crate::sounds::id(name), parts.first()) {
+        let pos = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
+        shared.players.broadcast(frame(&Sound { sound, source: sound_source::BLOCKS, pos, volume: 0.5, pitch: 1.0 }));
+    }
+}
+
 /// Opens the chest at `pos` (with its other half, if it is a double chest).
 pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos) {
     let Some(parts) = chest_parts(shared, pos) else { return };
@@ -165,6 +180,7 @@ pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     let (menu, title) = if parts.len() == 2 { (GENERIC_9X6, "Large Chest") } else { (GENERIC_9X3, "Chest") };
     shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
+    lid(shared, &parts, true);
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Chest(parts), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None });
 }
 
@@ -375,6 +391,9 @@ pub fn handle_close(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, win
             Some(w) if w.id == window => guard
                 .take()
                 .map(|w| {
+                    if let Kind::Chest(parts) = &w.kind {
+                        lid(shared, parts, false);
+                    }
                     let mut items = w.grid;
                     items.push(w.carried);
                     items

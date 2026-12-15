@@ -23,7 +23,7 @@ const REACH_Y: (f64, f64) = (-1.0, 2.0);
 
 fn table() -> &'static HashMap<&'static str, &'static str> {
     static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    TABLE.get_or_init(|| include_str!("../data/drops.txt").lines().filter_map(|l| l.split_once(' ')).collect())
+    TABLE.get_or_init(|| include_str!("../data/drops.txt").lines().filter_map(|l| l.split_once('|')).collect())
 }
 
 fn item_ids() -> &'static HashMap<&'static str, i32> {
@@ -31,10 +31,30 @@ fn item_ids() -> &'static HashMap<&'static str, i32> {
     IDS.get_or_init(|| include_str!("../data/items.txt").lines().enumerate().map(|(i, n)| (n, i as i32)).collect())
 }
 
-/// The item id a block drops when broken by hand, if it drops anything.
-pub fn item_for_block(block: &str) -> Option<i32> {
-    let item = table().get(block)?;
-    item_ids().get(item).copied()
+/// What a block drops when broken without silk touch or shears, by the game's
+/// loot tables: `(item id, how many)`. `property` gives the block's state
+/// (crops drop by age, snow by layers) and `roll` a number from 0 to 1 for
+/// each chance (a leaf gives a sapling one time in twenty).
+pub fn drops_for_block(block: &str, property: impl Fn(&str) -> Option<String>, mut roll: impl FnMut() -> f64) -> Vec<(i32, u32)> {
+    let Some(pools) = table().get(block) else { return Vec::new() };
+    let mut out = Vec::new();
+    for pool in pools.split('|').filter(|p| !p.is_empty()) {
+        // The first item of the pool whose state matches and whose chance comes up.
+        for entry in pool.split(';') {
+            let mut parts = entry.split(' ');
+            let (Some(name), Some(least), Some(most), Some(permille)) = (parts.next(), parts.next().and_then(|n| n.parse::<u32>().ok()), parts.next().and_then(|n| n.parse::<u32>().ok()), parts.next().and_then(|n| n.parse::<u32>().ok())) else { continue };
+            let fits = parts.next().is_none_or(|props| props.split(',').all(|p| p.split_once('=').is_some_and(|(k, v)| property(k).as_deref() == Some(v))));
+            if !fits || (permille < 1000 && roll() * 1000.0 >= f64::from(permille)) {
+                continue;
+            }
+            let count = least + ((roll() * f64::from(most.saturating_sub(least) + 1)) as u32).min(most.saturating_sub(least));
+            if let (Some(&item), true) = (item_ids().get(name), count > 0) {
+                out.push((item, count));
+            }
+            break;
+        }
+    }
+    out
 }
 
 fn split(stack: &[u8]) -> Option<(u32, &[u8])> {
@@ -150,6 +170,11 @@ pub struct Drops {
 impl Drops {
     fn list(&self) -> std::sync::MutexGuard<'_, Vec<Drop>> {
         self.list.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// A number from 0 to 1, different each time.
+    pub fn roll(&self) -> f64 {
+        (self.toss() + 1.0) / 2.0
     }
 
     /// A number from -1 to 1, different each time.
@@ -278,12 +303,30 @@ mod tests {
 
     #[test]
     fn blocks_drop_what_the_loot_tables_say() {
-        let item = |b: &str| item_for_block(b).map(|i| include_str!("../data/items.txt").lines().nth(i as usize).unwrap());
-        assert_eq!(item("stone"), Some("cobblestone"));
-        assert_eq!(item("grass_block"), Some("dirt"));
-        assert_eq!(item("oak_log"), Some("oak_log"));
-        assert_eq!(item("glass"), None, "glass needs silk touch");
-        assert_eq!(item("bedrock"), None);
+        let name = |i: i32| include_str!("../data/items.txt").lines().nth(i as usize).unwrap();
+        let always = |b: &str| drops_for_block(b, |_| None, || 0.0).into_iter().map(|(i, n)| (name(i), n)).collect::<Vec<_>>();
+        let never = |b: &str| drops_for_block(b, |_| None, || 0.999).into_iter().map(|(i, n)| (name(i), n)).collect::<Vec<_>>();
+        assert_eq!(always("stone"), [("cobblestone", 1)]);
+        assert_eq!(always("grass_block"), [("dirt", 1)]);
+        assert_eq!(always("bookshelf"), [("book", 3)]);
+        assert!(always("glass").is_empty() && always("bedrock").is_empty(), "glass needs silk touch");
+        // A leaf: a sapling one time in twenty, sticks one in fifty, usually nothing.
+        assert!(never("oak_leaves").is_empty());
+        assert_eq!(always("oak_leaves"), [("oak_sapling", 1), ("stick", 1), ("apple", 1)]);
+        // Gravel: flint one time in ten, otherwise itself.
+        assert_eq!((always("gravel"), never("gravel")), (vec![("flint", 1)], vec![("gravel", 1)]));
+        // Redstone ore gives 4 or 5.
+        assert_eq!((always("redstone_ore"), never("redstone_ore")), (vec![("redstone", 4)], vec![("redstone", 5)]));
+    }
+
+    #[test]
+    fn crops_and_snow_drop_by_their_state() {
+        let name = |i: i32| include_str!("../data/items.txt").lines().nth(i as usize).unwrap();
+        let wheat = |age: &'static str| drops_for_block("wheat", move |p| (p == "age").then(|| age.to_owned()), || 0.5).into_iter().map(|(i, n)| (name(i), n)).collect::<Vec<_>>();
+        assert_eq!(wheat("3"), [("wheat_seeds", 1)]);
+        assert_eq!(wheat("7"), [("wheat", 1), ("wheat_seeds", 1)]);
+        let snow = drops_for_block("snow", |p| (p == "layers").then(|| "3".to_owned()), || 0.5);
+        assert_eq!(snow.iter().map(|(i, n)| (name(*i), *n)).collect::<Vec<_>>(), [("snowball", 3)]);
     }
 
     #[test]

@@ -33,6 +33,7 @@ mod players;
 mod section;
 mod server;
 mod smelting;
+mod sounds;
 mod state;
 mod storage;
 mod stats;

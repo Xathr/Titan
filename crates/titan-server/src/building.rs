@@ -162,8 +162,12 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
             } else {
                 connect::refresh(shared, pos);
                 settle(shared, pos);
+                // Everyone else sees the pieces fly and hears it break; the breaker's own client already does that.
+                if let Some(state) = old {
+                    shared.players.broadcast_except(frame(&titan_protocol::packets::play::LevelEvent { event: titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, data: i32::from(state) }), slot.entity_id());
+                }
                 if mode == 0 {
-                    drop_for_break(shared, old, pos, chest);
+                    drop_for_break(shared, old, pos, chest, slot.held_item().and_then(crate::drops::item_name));
                     wear_held_tool(shared, slot, crate::wear::cost_of_breaking);
                     if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
                         let points = match name.trim_start_matches("deepslate_") {
@@ -204,12 +208,17 @@ pub fn wear_held_tool(shared: &Shared, slot: &PlayerSlot<'_>, cost: fn(&str) -> 
 
 /// What a broken block leaves lying where it stood: its own drop and, for a
 /// chest, everything that was inside.
-fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), contents: Option<Vec<Vec<u8>>>) {
+fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), contents: Option<Vec<Vec<u8>>>, tool: Option<&str>) {
     let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.25, f64::from(pos.2) + 0.5);
     let mut stacks = Vec::new();
-    if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
-        if let Some(item) = crate::drops::item_for_block(name) {
-            stacks.push(crate::drops::stack_of(item, 1));
+    if let Some(state) = old {
+        let blocks = shared.world.blocks();
+        let name = blocks.name_of(state);
+        if crate::mining::can_harvest(name, tool) {
+            let property = |p: &str| blocks.def_of(state).and_then(|d| d.get(state, p)).map(str::to_owned);
+            for (item, count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
+                stacks.push(crate::drops::stack_of(item, count));
+            }
         }
     }
     stacks.extend(contents.into_iter().flatten().filter(|s| s.first().is_some_and(|c| *c != 0)));

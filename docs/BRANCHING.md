@@ -2,32 +2,23 @@
 
 | Branch | Purpose |
 |---|---|
-| `main` | Always stable. Receives merges from `dev` only; release tags live here. |
-| `dev` | Integration branch. Day-to-day work is merged here. |
-| `feature/<name>` | One new feature, branched from `dev`, merged back, then deleted. |
-| `fix/<name>` | One bug fix, same flow as a feature. |
-| `release/<mc-version>` | Created only when an older Minecraft version needs continued support. |
+| `main` | What to run. It is only ever moved forward by the release workflow. |
+| `dev` | Where work lands, as one commit per batch of changes. |
 
-## Workflow
+## How a change reaches `main`
 
-1. Branch from `dev`: `git switch -c feature/registry-data dev`.
-2. Commit in small, single-purpose steps using the message style below.
-3. Merge into `dev` once `cargo test --workspace` and `cargo clippy --workspace --all-targets` pass.
-4. When `dev` is ready to release, merge it into `main` and tag the merge commit.
+1. Work is committed to `dev` and pushed.
+2. The **Release to main** workflow (`.github/workflows/release.yml`) runs on
+   every push to `dev`: it runs the protocol and server tests, and if they pass
+   it moves `main` forward to the same commit.
+3. The same run builds `titan.exe` for Windows and `titan` for Linux and
+   attaches them to the run (Actions tab, then the run, then "Artifacts").
 
-## Commit messages
+The workflow can also be started by hand from the Actions tab ("Run
+workflow"), for example to rebuild the downloads.
 
-`type(scope): summary`, in the imperative mood. Types: `feat`, `fix`, `docs`,
-`build`, `chore`, `test`, `refactor`, `perf`. Scope is optional (`protocol`,
-`server`, `world`).
+To update a server: `git pull origin main` and `cargo build --release`, or
+download the build from the latest workflow run.
 
-## Tidying up
-
-After a release, delete the branch it was made on (`git push origin --delete
-feature/<name>`). Everything on it is already in `dev` and `main`, so the
-only branches that stay are `main` and `dev`.
-
-## Tags
-
-Each milestone is tagged `vMAJOR.MINOR.PATCH` on `main`. See
-[ROADMAP.md](ROADMAP.md) and [CHANGELOG.md](CHANGELOG.md).
+There are no version tags. The version in `Cargo.toml` is what `/version`
+reports; what changed is listed in [CHANGELOG.md](CHANGELOG.md), newest first.

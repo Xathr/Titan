@@ -8,7 +8,7 @@
 
 use std::sync::Mutex;
 
-use titan_protocol::packets::play::{DamageEvent, EntityEvent, EntityPositionSync, HurtAnimation, RemoveEntities, SpawnMob};
+use titan_protocol::packets::play::{DamageEvent, EntityEvent, EntityPositionSync, EntitySound, HurtAnimation, MoveEntityPosRot, RemoveEntities, RotateHead, SpawnMob, sound_source};
 use uuid::Uuid;
 
 use crate::players::frame;
@@ -75,6 +75,17 @@ impl Kind {
         }
     }
 
+    /// The sound it makes now and then.
+    fn ambient(self) -> &'static str {
+        match self {
+            Kind::Pig => "entity.pig.ambient",
+            Kind::Cow => "entity.cow.ambient",
+            Kind::Sheep => "entity.sheep.ambient",
+            Kind::Chicken => "entity.chicken.ambient",
+            Kind::Zombie => "entity.zombie.ambient",
+        }
+    }
+
     fn health(self) -> f32 {
         match self {
             Kind::Pig | Kind::Cow => 10.0,
@@ -106,6 +117,15 @@ struct Mob {
     on_ground: bool,
     /// Ticks during which it cannot be hurt again.
     hurt: u32,
+    /// Where viewers believe it is, and which way it faces.
+    sent: (f64, f64, f64),
+    sent_yaw: f32,
+    /// Ticks until it next makes its noise.
+    chatter: u32,
+    /// The cells still to walk through on the way to its target, last first.
+    path: Vec<(i32, i32, i32)>,
+    /// Ticks until the path is worked out again.
+    repath: u32,
     yaw: f32,
     health: f32,
     target: Option<(f64, f64)>,
@@ -301,9 +321,31 @@ impl Mobs {
                 }
             }
             step(shared, m, rng);
+            if m.chatter == 0 {
+                m.chatter = rng.range(200.0, 600.0) as u32;
+                if let Some(sound) = crate::sounds::id(m.kind.ambient()) {
+                    let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
+                    shared.players.broadcast(frame(&EntitySound { sound, source, entity_id: m.id, volume: 1.0, pitch: 1.0 }));
+                }
+            } else {
+                m.chatter -= 1;
+            }
             if m.dirty {
                 m.dirty = false;
-                shared.players.broadcast(frame(&EntityPositionSync { entity_id: m.id, x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }));
+                // Small steps go as moves (which the client animates as walking); now and
+                // then, or after a big jump, the exact position is sent.
+                let delta = [(m.pos.0 - m.sent.0) * 4096.0, (m.pos.1 - m.sent.1) * 4096.0, (m.pos.2 - m.sent.2) * 4096.0].map(|d| d.round());
+                if delta.iter().all(|d| d.abs() < 30_000.0) && (ticks + i64::from(m.id)) % 100 != 0 {
+                    shared.players.broadcast(frame(&MoveEntityPosRot { entity_id: m.id, delta: delta.map(|d| d as i16), yaw: m.yaw, pitch: 0.0, on_ground: m.on_ground }));
+                    m.sent = (m.sent.0 + delta[0] / 4096.0, m.sent.1 + delta[1] / 4096.0, m.sent.2 + delta[2] / 4096.0);
+                } else {
+                    shared.players.broadcast(frame(&EntityPositionSync { entity_id: m.id, x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }));
+                    m.sent = m.pos;
+                }
+                if m.yaw != m.sent_yaw {
+                    m.sent_yaw = m.yaw;
+                    shared.players.broadcast(frame(&RotateHead { entity_id: m.id, yaw: m.yaw }));
+                }
             }
         }
         if !gone.is_empty() {
@@ -354,9 +396,24 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                     m.wait = rng.range(30.0, 160.0) as u32;
                 }
             } else if m.on_ground {
+                // Work out a way round what is in between, again every so often.
+                let here = (cell(m.pos.0), cell(m.pos.1 + 0.01), cell(m.pos.2));
+                if m.repath == 0 {
+                    m.repath = if m.hunting { 20 } else { 60 };
+                    m.path = find_path(shared, here, (cell(tx), cell(tz))).unwrap_or_default();
+                } else {
+                    m.repath -= 1;
+                }
+                while m.path.last().is_some_and(|w| ((f64::from(w.0) + 0.5 - m.pos.0).powi(2) + (f64::from(w.2) + 0.5 - m.pos.2).powi(2)).sqrt() < 0.35) {
+                    m.path.pop();
+                }
+                // Head for the next cell of the path, or straight for the target without one.
+                let (gx, gz) = m.path.last().map_or((tx, tz), |w| (f64::from(w.0) + 0.5, f64::from(w.2) + 0.5));
+                let (hx, hz) = (gx - m.pos.0, gz - m.pos.2);
+                let far = (hx * hx + hz * hz).sqrt().max(0.001);
                 let speed = if m.panic > 0 { RUN } else if m.hunting { CHASE } else { WALK }.min(dist);
-                walk = (dx / dist * speed, dz / dist * speed);
-                m.yaw = (-dx).atan2(dz).to_degrees() as f32;
+                walk = (hx / far * speed, hz / far * speed);
+                m.yaw = (-hx).atan2(hz).to_degrees() as f32;
             }
         }
     }
@@ -379,9 +436,12 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         } else {
             m.vel.0 = 0.0;
             m.vel.2 = 0.0;
-            if walking && !m.hunting {
-                m.target = None;
-                m.wait = rng.range(10.0, 40.0) as u32;
+            if walking {
+                m.repath = 0; // look for another way
+                if !m.hunting && m.path.is_empty() {
+                    m.target = None;
+                    m.wait = rng.range(10.0, 40.0) as u32;
+                }
             }
         }
     }
@@ -418,6 +478,55 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     m.dirty = m.pos != before;
 }
 
+/// Whether a creature can stand in the cell: room for it, and floor under it.
+fn standable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
+    passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z)
+}
+
+/// The cells to walk through from `from` to the column `to`, last first, going
+/// round walls and up and down single steps. `None` if there is no way within
+/// a short search.
+fn find_path(shared: &Shared, from: (i32, i32, i32), to: (i32, i32)) -> Option<Vec<(i32, i32, i32)>> {
+    use std::cmp::Reverse;
+    use std::collections::{BinaryHeap, HashMap};
+    const MOST: usize = 220;
+    let h = |n: (i32, i32, i32)| (n.0 - to.0).abs() + (n.2 - to.1).abs();
+    let mut open = BinaryHeap::new();
+    type Cell = (i32, i32, i32);
+    let mut came: HashMap<Cell, (Cell, i32)> = HashMap::new();
+    open.push((Reverse(h(from)), 0, from));
+    came.insert(from, (from, 0));
+    let mut looked = 0;
+    while let Some((_, cost, node)) = open.pop() {
+        if h(node) <= 1 {
+            // Walk back to the start.
+            let mut path = vec![(to.0, node.1, to.1)];
+            let mut at = node;
+            while at != from {
+                path.push(at);
+                at = came[&at].0;
+            }
+            return Some(path);
+        }
+        looked += 1;
+        if looked > MOST {
+            return None;
+        }
+        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
+            let (x, z) = (node.0 + dx, node.2 + dz);
+            // Level, one step up (with headroom to climb), or one step down.
+            let next = [node.1, node.1 + 1, node.1 - 1].into_iter().find(|&y| standable(shared, x, y, z) && (y <= node.1 || passable(shared, node.0, node.1 + 2, node.2)) && (y >= node.1 || passable(shared, x, node.1 + 1, z)));
+            let Some(y) = next else { continue };
+            let (n, c) = ((x, y, z), cost + 1);
+            if came.get(&n).is_none_or(|&(_, old)| c < old) {
+                came.insert(n, (node, c));
+                open.push((Reverse(c + h(n)), c, n));
+            }
+        }
+    }
+    None
+}
+
 /// Whether nothing solid is overhead for a good way up.
 fn open_sky(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     (y + 2..y + 48).all(|h| passable(shared, x, h, z) || shared.world.block_at_resident(x, h, z).is_none())
@@ -437,7 +546,7 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
         return None;
     }
     let kind = Kind::Zombie;
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     list.push(m);
     None
@@ -464,7 +573,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         if !(passable(shared, x, y, z) && passable(shared, x, y + 1, z)) {
             continue;
         }
-        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false });
+        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false });
         let m = list.last().expect("just pushed");
         shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
@@ -496,7 +605,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false }
     }
 
     #[test]
@@ -538,5 +647,26 @@ mod tests {
         }
         assert!((m.pos.0 - 3.5).abs() < 0.4, "it got there: {}", m.pos.0);
         assert_eq!(m.pos.1, -59.0, "standing on the step");
+    }
+
+    #[test]
+    fn a_path_goes_round_a_wall_and_gives_up_when_boxed_in() {
+        let shared = flat();
+        // A wall two high across the way, with a gap at the far end.
+        for z in -3..=1 {
+            for y in [-60, -59] {
+                shared.world.set_block((2, y, z), 1, |_| {}).unwrap();
+            }
+        }
+        let path = find_path(&shared, (0, -60, 0), (4, 0)).expect("a way round");
+        assert!(path.iter().all(|c| c.0 != 2 || c.2 > 1 || c.2 < -3), "it does not walk through the wall: {path:?}");
+        assert!(path.len() > 6 && path[0] == (4, -60, 0));
+        // Boxed in on all sides: no way.
+        for (x, z) in [(11, 10), (9, 10), (10, 11), (10, 9)] {
+            for y in [-60, -59] {
+                shared.world.set_block((x, y, z), 1, |_| {}).unwrap();
+            }
+        }
+        assert!(find_path(&shared, (10, -60, 10), (14, 10)).is_none());
     }
 }

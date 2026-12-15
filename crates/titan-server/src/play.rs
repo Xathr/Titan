@@ -651,6 +651,9 @@ where
                                         write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hotbar_slot), stack: left }).await?;
                                     }
                                     vitals.eat(food.nutrition, food.saturation);
+                                    if let Some(sound) = crate::sounds::id("entity.player.burp") {
+                                        shared.players.broadcast(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: slot.position(), volume: 0.5, pitch: 1.0 }));
+                                    }
                                     changed = true;
                                 }
                             }
@@ -909,6 +912,10 @@ mod tests {
         add("DamageEvent", &|o| encode_typed(o, &DamageEvent { entity_id: 5, kind: 10, attacker: Some(8) }).unwrap());
         add("SetEntityMotion", &|o| encode_typed(o, &SetEntityMotion { entity_id: 5, velocity: (0.4, 0.36, -0.2) }).unwrap());
         add("SetEntityMotionBig", &|o| encode_typed(o, &SetEntityMotion { entity_id: 5, velocity: (6.5, -0.5, 0.25) }).unwrap());
+        add("LevelEvent", &|o| encode_typed(o, &LevelEvent { event: 2001, pos: (1, 70, -2), data: 9 }).unwrap());
+        add("BlockEvent", &|o| encode_typed(o, &BlockEvent { pos: (1, 70, -2), action: 1, param: 1, block: 245 }).unwrap());
+        add("Sound", &|o| encode_typed(o, &Sound { sound: 248, source: sound_source::BLOCKS, pos: (1.5, 70.5, -1.5), volume: 0.5, pitch: 1.0 }).unwrap());
+        add("EntitySound", &|o| encode_typed(o, &EntitySound { sound: 893, source: sound_source::NEUTRAL, entity_id: 5, volume: 1.0, pitch: 1.0 }).unwrap());
         add("SetHealth", &|o| encode_typed(o, &SetHealth { health: 10.0, food: 15, saturation: 2.0 }).unwrap());
         add("PlayerDied", &|o| encode_typed(o, &PlayerDied { entity_id: 5, message: "Zed died".into() }).unwrap());
         add("Respawn", &|o| encode_typed(o, &Respawn { dimension_type: 0, dimension: "minecraft:overworld".into(), game_mode: 0, is_flat: false, sea_level: 63 }).unwrap());

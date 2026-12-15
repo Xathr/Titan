@@ -1,5 +1,12 @@
 # Changelog
 
+## December 2026, after 0.80
+- Leaves no longer always drop a sapling. Drops now follow the game's loot tables properly: chances (a sapling from one leaf in twenty, sticks from one in fifty, flint from gravel one time in ten), amounts (4 to 5 redstone, 4 to 9 lapis, 3 books from a bookshelf, 4 clay balls), state (wheat gives wheat only when ripe, snow gives one snowball a layer), and the right tool (stone, ores and snow drop nothing without it).
+- Sounds and animations other players need the server for: a breaking block's particles and sound, a chest's lid and its open and close sounds, the burp after eating, and animals and zombies making their noises now and then.
+- Creatures move with ordinary move packets, which the client animates as walking, with their exact position sent now and then.
+- Pathfinding: creatures find a way round walls and up and down single steps (a short search over the blocks near them) instead of walking in a straight line and giving up, and try another way when blocked.
+- Releases: `main` is now moved forward by a GitHub workflow when the tests pass on `dev`, which also builds Windows and Linux downloads. No more version tags (see docs/BRANCHING.md).
+
 ## v0.80.0
 Fixes from testing 0.79 on a real client.
 - Fixed: most blocks could not be broken in survival, and crafting tables never opened. The server only knew the names of blocks with properties (stairs, logs, chests); plain blocks such as stone, dirt, planks, ores and the crafting table had no name, so the mining time, the drop, the ore experience and "is this a crafting table" all failed for them. Every block is now known by name. Earlier tests used grass, which happened to work.

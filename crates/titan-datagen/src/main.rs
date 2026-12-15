@@ -188,6 +188,11 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
     write(output.join("mining.txt"), &mining(input, block_ids, tags.get("block").ok_or("no block tags")?)?)?;
     write(output.join("item_info.txt"), &item_info(&input.join("reports/minecraft/components/item"))?)?;
+    // Sound names in id order, for the sound packets.
+    let sounds = reports["minecraft:sound_event"]["entries"].as_object().ok_or("no sound registry")?;
+    let mut by_id: Vec<(u64, &str)> = sounds.iter().filter_map(|(n, v)| Some((v["protocol_id"].as_u64()?, n.trim_start_matches("minecraft:")))).collect();
+    by_id.sort_unstable();
+    write(output.join("sounds.txt"), &by_id.iter().map(|(_, n)| format!("{n}\n")).collect::<String>())?;
     write(output.join("items.txt"), &item_names(&reports)?)?;
     write(output.join("block_states.txt"), &block_states(&read_json(&input.join("reports/blocks.json"))?)?)?;
     eprintln!(
@@ -366,25 +371,94 @@ fn block_definitions(blocks: &serde_json::Map<String, Value>) -> Result<String> 
     Ok(out)
 }
 
-/// What breaking a block drops with no special tool: `name item`, or `name -`
-/// for nothing. The first plain item a loot table can give; branches that need
-/// silk touch or shears are skipped, and counts and chances are ignored.
+/// What breaking a block drops with no special tool, from the game's loot
+/// tables: `block|pool|pool`, each pool a list of `item least most permille`
+/// separated by `;` (with `property=value` after it when the block must be in
+/// that state). A pool gives the first of its items whose chance comes up.
+/// Branches that need silk touch or shears are left out; fortune is ignored.
 fn block_drops(dir: &Path) -> Result<String> {
+    /// Whether a condition can only pass with silk touch or shears.
+    fn needs_tool(v: &Value) -> bool {
+        let named = |t: &str| t.contains("silk_touch") || t.contains("shear");
+        match v {
+            Value::Array(list) => list.iter().any(needs_tool),
+            Value::String(text) => named(text),
+            Value::Object(map) => match map.get("type").or_else(|| map.get("condition")).and_then(Value::as_str) {
+                // "Not silk touch or shears" passes with bare hands.
+                Some("minecraft:inverted") => false,
+                Some("minecraft:all_of") => map.get("terms").is_some_and(needs_tool),
+                Some("minecraft:any_of") => map.get("terms").and_then(Value::as_array).is_some_and(|t| !t.is_empty() && t.iter().all(needs_tool)),
+                _ => named(&v.to_string()),
+            },
+            _ => false,
+        }
+    }
     fn gated(entry: &Value) -> bool {
-        let needs_tool = |v: &Value| {
-            let text = v.to_string();
-            text.contains("silk_touch") || text.contains("shears")
-        };
         entry.get("condition").is_some_and(needs_tool) || entry.get("conditions").is_some_and(needs_tool)
     }
-    fn pick(entry: &Value) -> Option<String> {
-        if gated(entry) {
-            return None;
+    /// The chance that a condition passes, and the block properties it asks for.
+    fn weigh(v: &Value, chance: &mut f64, props: &mut Vec<String>) {
+        match v {
+            Value::Array(list) => list.iter().for_each(|c| weigh(c, chance, props)),
+            Value::Object(map) => match map.get("type").or_else(|| map.get("condition")).and_then(Value::as_str) {
+                Some("minecraft:random_chance") => *chance *= v["chance"].as_f64().unwrap_or(1.0),
+                Some("minecraft:table_bonus") => *chance *= v["chances"][0].as_f64().unwrap_or(1.0),
+                Some("minecraft:all_of") => weigh(&v["terms"], chance, props),
+                Some("minecraft:block_state_property" | "minecraft:match_block") => {
+                    for (key, value) in v["properties"].as_object().or(v["state"].as_object()).into_iter().flatten() {
+                        if let Some(value) = value.as_str() {
+                            props.push(format!("{key}={value}"));
+                        }
+                    }
+                }
+                _ => {}
+            },
+            _ => {}
         }
-        match entry["type"].as_str()? {
-            "minecraft:item" => entry["name"].as_str().map(|n| n.trim_start_matches("minecraft:").to_owned()),
-            "minecraft:alternatives" | "minecraft:group" | "minecraft:sequence" => entry["children"].as_array()?.iter().find_map(pick),
-            _ => None,
+    }
+    fn count(entry: &Value) -> (u64, u64) {
+        let mut range = (1, 1);
+        for key in ["modifier", "functions"] {
+            let list: Vec<&Value> = match &entry[key] {
+                Value::Array(list) => list.iter().collect(),
+                one @ Value::Object(_) => vec![one],
+                _ => Vec::new(),
+            };
+            for f in list {
+                // A count that depends on the block's state (a double slab) is left at one.
+                if f["type"].as_str().or(f["function"].as_str()) == Some("minecraft:set_count") && f.get("condition").is_none() && f.get("conditions").is_none() {
+                    range = match &f["count"] {
+                        Value::Number(n) => (n.as_f64().unwrap_or(1.0) as u64, n.as_f64().unwrap_or(1.0) as u64),
+                        c => (c["min"].as_f64().unwrap_or(1.0) as u64, c["max"].as_f64().unwrap_or(1.0) as u64),
+                    };
+                }
+            }
+        }
+        range
+    }
+    fn collect(entry: &Value, inherited: f64, inherited_props: &[String], out: &mut Vec<String>) {
+        if gated(entry) {
+            return;
+        }
+        let (mut chance, mut props) = (inherited, inherited_props.to_vec());
+        for key in ["condition", "conditions"] {
+            weigh(&entry[key], &mut chance, &mut props);
+        }
+        match entry["type"].as_str() {
+            Some("minecraft:item") => {
+                if let Some(name) = entry["name"].as_str() {
+                    let (least, most) = count(entry);
+                    let permille = ((chance * 1000.0).round() as u32).clamp(1, 1000);
+                    let tail = if props.is_empty() { String::new() } else { format!(" {}", props.join(",")) };
+                    out.push(format!("{} {least} {most} {permille}{tail}", name.trim_start_matches("minecraft:")));
+                }
+            }
+            Some("minecraft:alternatives" | "minecraft:group" | "minecraft:sequence") => {
+                for child in entry["children"].as_array().into_iter().flatten() {
+                    collect(child, chance, &props, out);
+                }
+            }
+            _ => {}
         }
     }
     let mut files = Vec::new();
@@ -394,8 +468,21 @@ fn block_drops(dir: &Path) -> Result<String> {
     for file in files {
         let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
         let table = read_json(&file)?;
-        let item = table["pools"].as_array().and_then(|pools| pools.iter().filter(|p| !gated(p)).find_map(|p| p["entries"].as_array()?.iter().find_map(pick)));
-        let _ = writeln!(out, "{name} {}", item.as_deref().unwrap_or("-"));
+        let mut pools = Vec::new();
+        for pool in table["pools"].as_array().into_iter().flatten().filter(|p| !gated(p)) {
+            let mut items = Vec::new();
+            for entry in pool["entries"].as_array().into_iter().flatten() {
+                let (mut chance, mut props) = (1.0, Vec::new());
+                for key in ["condition", "conditions"] {
+                    weigh(&pool[key], &mut chance, &mut props);
+                }
+                collect(entry, chance, &props, &mut items);
+            }
+            if !items.is_empty() {
+                pools.push(items.join(";"));
+            }
+        }
+        let _ = writeln!(out, "{name}|{}", pools.join("|"));
     }
     Ok(out)
 }

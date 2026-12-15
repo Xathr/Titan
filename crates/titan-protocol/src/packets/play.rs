@@ -2423,3 +2423,114 @@ impl Encode for SetEntityMotion {
         write_lp_vec3(out, self.velocity);
     }
 }
+
+/// Clientbound, Play state, ID 0x30 (World Event): an effect at a block, such
+/// as 2001, the particles and sound of a block breaking (`data` is its state).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LevelEvent {
+    pub event: i32,
+    pub pos: (i32, i32, i32),
+    pub data: i32,
+}
+
+impl LevelEvent {
+    pub const BLOCK_BROKEN: i32 = 2001;
+}
+
+impl Packet for LevelEvent {
+    const ID: i32 = 0x30;
+}
+
+impl Encode for LevelEvent {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i32(self.event);
+        out.write_i64(pack_position(self.pos.0, self.pos.1, self.pos.2));
+        out.write_i32(self.data);
+        out.write_bool(false);
+    }
+}
+
+/// Clientbound, Play state, ID 0x08 (Block Action): a block doing something,
+/// such as a chest lid (action 1, with how many players have it open).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BlockEvent {
+    pub pos: (i32, i32, i32),
+    pub action: u8,
+    pub param: u8,
+    /// The id in the `minecraft:block` registry.
+    pub block: i32,
+}
+
+impl Packet for BlockEvent {
+    const ID: i32 = 0x08;
+}
+
+impl Encode for BlockEvent {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i64(pack_position(self.pos.0, self.pos.1, self.pos.2));
+        out.write_u8(self.action);
+        out.write_u8(self.param);
+        out.write_varint(self.block);
+    }
+}
+
+/// Sound categories, as the client's volume sliders have them.
+pub mod sound_source {
+    pub const BLOCKS: i32 = 4;
+    pub const HOSTILE: i32 = 5;
+    pub const NEUTRAL: i32 = 6;
+    pub const PLAYERS: i32 = 7;
+}
+
+/// Clientbound, Play state, ID 0x78 (Sound Effect): a sound at a place.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Sound {
+    /// The id in the `minecraft:sound_event` registry.
+    pub sound: i32,
+    pub source: i32,
+    pub pos: (f64, f64, f64),
+    pub volume: f32,
+    pub pitch: f32,
+}
+
+impl Packet for Sound {
+    const ID: i32 = 0x78;
+}
+
+impl Encode for Sound {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.sound + 1); // a registry entry: its id plus one
+        out.write_varint(self.source);
+        for v in [self.pos.0, self.pos.1, self.pos.2] {
+            out.write_i32((v * 8.0) as i32);
+        }
+        out.write_f32(self.volume);
+        out.write_f32(self.pitch);
+        out.write_i64(0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x77 (Entity Sound Effect): a sound that follows an entity.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct EntitySound {
+    pub sound: i32,
+    pub source: i32,
+    pub entity_id: i32,
+    pub volume: f32,
+    pub pitch: f32,
+}
+
+impl Packet for EntitySound {
+    const ID: i32 = 0x77;
+}
+
+impl Encode for EntitySound {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.sound + 1);
+        out.write_varint(self.source);
+        out.write_varint(self.entity_id);
+        out.write_f32(self.volume);
+        out.write_f32(self.pitch);
+        out.write_i64(0);
+    }
+}

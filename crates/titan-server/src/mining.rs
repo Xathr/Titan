@@ -71,6 +71,13 @@ pub fn breakable(block: &str) -> bool {
     data().blocks.get(block).is_none_or(|(hardness, _)| *hardness >= 0.0)
 }
 
+/// Whether breaking `block` with `tool` drops anything: blocks that need the
+/// right tool (stone, ores) drop nothing without it.
+pub fn can_harvest(block: &str, tool: Option<&str>) -> bool {
+    let Some(&(_, needs_tool)) = data().blocks.get(block) else { return true };
+    !needs_tool || tool.and_then(|t| data().tools.get(t)).and_then(|r| r.iter().find(|r| r.correct.is_some() && matches(r, block)).and_then(|r| r.correct)).unwrap_or(false)
+}
+
 /// How many ticks mining `block` takes with `tool` (an item name, or `None` for bare hands).
 pub fn break_ticks(block: &str, tool: Option<&str>) -> u32 {
     let Some(&(hardness, needs_tool)) = data().blocks.get(block) else { return 0 };
@@ -110,5 +117,7 @@ mod tests {
         assert_eq!(break_ticks("obsidian", Some("iron_pickaxe")), 834);
         assert!(break_ticks("obsidian", Some("diamond_pickaxe")) < break_ticks("obsidian", Some("iron_pickaxe")));
         assert!(!breakable("bedrock") && breakable("stone") && breakable("air"));
+        assert!(!can_harvest("stone", None) && can_harvest("stone", Some("wooden_pickaxe")) && can_harvest("dirt", None));
+        assert!(!can_harvest("diamond_ore", Some("stone_pickaxe")) && can_harvest("diamond_ore", Some("iron_pickaxe")));
     }
 }
