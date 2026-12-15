@@ -896,7 +896,7 @@ mod tests {
         add("PlayDisconnect", &|o| encode_typed(o, &PlayDisconnect { reason: "bye".into() }).unwrap());
         add("SpawnPlayer", &|o| encode_typed(o, &SpawnPlayer { entity_id: 5, uuid, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
         add("SetEntityData", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::Flags(2), DataEntry::Pose(5), DataEntry::MainHand(1), DataEntry::SkinParts(127)] }).unwrap());
-        add("SpawnItem", &|o| encode_typed(o, &SpawnItem { entity_id: 5, uuid, x: 1.0, y: 70.0, z: 2.0 }).unwrap());
+        add("SpawnItem", &|o| encode_typed(o, &SpawnItem { entity_id: 5, uuid, x: 1.0, y: 70.0, z: 2.0, velocity: (0.1, 0.2, -0.1) }).unwrap());
         add("ItemEntityData", &|o| encode_typed(o, &ItemEntityData { entity_id: 5, stack: stack.clone() }).unwrap());
         add("TakeItemEntity", &|o| encode_typed(o, &TakeItemEntity { item: 5, collector: 9, count: 1 }).unwrap());
         add("SetPlayerInventory", &|o| encode_typed(o, &SetPlayerInventory { slot: 3, stack: stack.clone() }).unwrap());

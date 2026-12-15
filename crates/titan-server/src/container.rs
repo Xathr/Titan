@@ -53,7 +53,7 @@ fn counter_clockwise(facing: &str) -> &'static str {
 fn chest_state(shared: &Shared, pos: Pos) -> Option<(u16, String, String)> {
     let state = shared.world.block_at(pos.0, pos.1, pos.2)?;
     let def = shared.world.blocks().def_of(state)?;
-    (def.name == "chest").then(|| (state, def.get(state, "facing").unwrap_or("north").to_owned(), def.get(state, "type").unwrap_or("single").to_owned()))
+    (shared.world.blocks().name_of(state) == "chest").then(|| (state, def.get(state, "facing").unwrap_or("north").to_owned(), def.get(state, "type").unwrap_or("single").to_owned()))
 }
 
 /// The chests that make up the container at `pos`, first half first: one for
@@ -334,10 +334,8 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         slot.record_stack(45, &menu.offhand.to_raw());
     }
     for thrown in &menu.dropped {
-        let (x, y, z) = slot.position();
-        let (yaw, _) = slot.rotation();
-        let (dx, dz) = (-(yaw.to_radians().sin()) as f64 * 2.0, yaw.to_radians().cos() as f64 * 2.0);
-        shared.drops.spawn_delayed(&shared.players, shared.next_entity_id(), (x + dx, y, z + dz), thrown.to_raw(), 40);
+        let (yaw, pitch) = slot.rotation();
+        shared.drops.throw(&shared.players, shared.next_entity_id(), slot.position(), yaw, pitch, thrown.to_raw());
     }
 
     // The client guessed what the click would do. If it guessed differently, show it the truth.

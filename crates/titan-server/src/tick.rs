@@ -52,7 +52,7 @@ pub async fn run(shared: Arc<Shared>) {
             }
         }
         shared.run_scheduled(ticks);
-        shared.drops.tick(&shared.players);
+        shared.drops.tick(&shared);
         if let Some((cx, cz)) = shared.mobs.tick(&shared, ticks) {
             // Load that chunk in the background so creatures can appear there next time.
             let world = std::sync::Arc::clone(&shared);

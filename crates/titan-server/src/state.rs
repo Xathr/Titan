@@ -256,7 +256,7 @@ impl Shared {
             crate::fluid::touch(self, pos);
             // A sign or chest that is no longer there loses its data.
             let entities = self.world.entities();
-            let kind = self.world.blocks().def_of(state).map(|d| d.name.as_str());
+            let kind = Some(self.world.blocks().name_of(state));
             let sign_gone = entities.get(pos).is_some() && !kind.is_some_and(|n| n.ends_with("_sign"));
             let chest_gone = entities.chest(pos).is_some() && kind != Some("chest");
             let furnace_gone = entities.furnace(pos).is_some() && kind != Some("furnace");

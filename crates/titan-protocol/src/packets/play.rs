@@ -1959,7 +1959,7 @@ mod container_tests {
 /// The `minecraft:item` entity type.
 pub const ITEM_ENTITY_TYPE: i32 = 74;
 
-/// Clientbound, Play state, ID 0x01 (Spawn Entity), for a dropped item at rest.
+/// Clientbound, Play state, ID 0x01 (Spawn Entity), for a dropped item.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SpawnItem {
     pub entity_id: i32,
@@ -1967,6 +1967,8 @@ pub struct SpawnItem {
     pub x: f64,
     pub y: f64,
     pub z: f64,
+    /// Blocks per tick; the client carries the item on from there.
+    pub velocity: (f64, f64, f64),
 }
 
 impl Packet for SpawnItem {
@@ -1981,7 +1983,7 @@ impl Encode for SpawnItem {
         out.write_f64(self.x);
         out.write_f64(self.y);
         out.write_f64(self.z);
-        out.write_u8(0); // no velocity
+        write_lp_vec3(out, self.velocity);
         out.write_u8(0);
         out.write_u8(0);
         out.write_u8(0);
@@ -2057,7 +2059,7 @@ mod drop_tests {
     #[test]
     fn spawn_and_pickup_match_the_game() {
         let mut out = Vec::new();
-        SpawnItem { entity_id: 5, uuid: Uuid::from_u128(7), x: 1.5, y: 70.0, z: -2.5 }.encode(&mut out);
+        SpawnItem { entity_id: 5, uuid: Uuid::from_u128(7), x: 1.5, y: 70.0, z: -2.5, velocity: (0.0, 0.0, 0.0) }.encode(&mut out);
         // The game's own bytes, with the angles zeroed as they are here.
         let expected = "05000000000000000000000000000000074a3ff80000000000004051800000000000c0040000000000000000000000";
         let hex: String = out.iter().map(|b| format!("{b:02x}")).collect();

@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.80.0
+Fixes from testing 0.79 on a real client.
+- Fixed: most blocks could not be broken in survival, and crafting tables never opened. The server only knew the names of blocks with properties (stairs, logs, chests); plain blocks such as stone, dirt, planks, ores and the crafting table had no name, so the mining time, the drop, the ore experience and "is this a crafting table" all failed for them. Every block is now known by name. Earlier tests used grass, which happened to work.
+- A chest or furnace with no recorded contents (made by the terrain or by an older version) now opens empty instead of not at all.
+- Dropped items fly as in the game: a broken block's drop pops up and out a little, a thrown item (Q, or clicking outside a window) leaves your hands the way you are looking, and both fall, slide and settle. The server follows the same flight, so pickup happens where the item really is.
+
 ## v0.79.0
 Less memory while exploring. Measured with one player joining a new world (289 chunks made): the peak fell from 107 MB to 66 MB, with the same CPU time and identical terrain.
 - The terrain generator keeps each chunk's raw terrain as runs of the same block up each column instead of one number per block (196 KB a chunk before; about 14 KB now).

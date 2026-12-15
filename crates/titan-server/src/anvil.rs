@@ -57,6 +57,13 @@ impl States {
         STATES.get_or_init(|| Self::parse(include_str!("../data/block_states.txt")))
     }
 
+    /// The name of the block a state belongs to (without `minecraft:`).
+    pub fn name(&self, state: u16) -> &str {
+        let id = u32::from(state);
+        let index = self.blocks.partition_point(|b| b.first <= id).saturating_sub(1);
+        self.blocks.get(index).map_or("air", |b| b.name.as_str())
+    }
+
     /// A state as a palette entry: `{id, properties} (older worlds say Name and Properties)`.
     fn entry(&self, state: u16) -> Tag {
         let id = u32::from(state);

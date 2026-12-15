@@ -97,7 +97,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     if mode == 1 {
         breaks_now = action.action == BlockAction::StartDestroy;
     } else if mode == 0 && matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) {
-        let block = shared.world.block_at(pos.0, pos.1, pos.2).and_then(|s| shared.world.blocks().def_of(s)).map(|d| d.name.as_str());
+        let block = shared.world.block_at(pos.0, pos.1, pos.2).map(|s| shared.world.blocks().name_of(s));
         if let Some(block) = block.filter(|b| crate::mining::breakable(b)) {
             let tool = slot.held_item().and_then(crate::drops::item_name);
             let ticks = crate::mining::break_ticks(block, tool);
@@ -130,10 +130,8 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         // Q drops one item, Ctrl+Q the whole stack: it lands in front of the player.
         BlockAction::Other(n @ (4 | 5)) if mode != 3 => {
             if let Some(stack) = slot.take_held(n == 4) {
-                let (x, y, z) = slot.position();
-                let (yaw, _) = slot.rotation();
-                let (dx, dz) = (-(yaw.to_radians().sin()) as f64 * 2.0, yaw.to_radians().cos() as f64 * 2.0);
-                shared.drops.spawn_delayed(&shared.players, shared.next_entity_id(), (x + dx, y, z + dz), stack, 40);
+                let (yaw, pitch) = slot.rotation();
+                shared.drops.throw(&shared.players, shared.next_entity_id(), slot.position(), yaw, pitch, stack);
             }
             return;
         }
@@ -167,8 +165,8 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 if mode == 0 {
                     drop_for_break(shared, old, pos, chest);
                     wear_held_tool(shared, slot, crate::wear::cost_of_breaking);
-                    if let Some(def) = old.and_then(|s| shared.world.blocks().def_of(s)) {
-                        let points = match def.name.trim_start_matches("deepslate_") {
+                    if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
+                        let points = match name.trim_start_matches("deepslate_") {
                             "coal_ore" => 1,
                             "lapis_ore" | "redstone_ore" | "nether_quartz_ore" | "nether_gold_ore" => 3,
                             "diamond_ore" | "emerald_ore" => 5,
@@ -207,10 +205,10 @@ pub fn wear_held_tool(shared: &Shared, slot: &PlayerSlot<'_>, cost: fn(&str) -> 
 /// What a broken block leaves lying where it stood: its own drop and, for a
 /// chest, everything that was inside.
 fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), contents: Option<Vec<Vec<u8>>>) {
-    let at = (f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5);
+    let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.25, f64::from(pos.2) + 0.5);
     let mut stacks = Vec::new();
-    if let Some(def) = old.and_then(|s| shared.world.blocks().def_of(s)) {
-        if let Some(item) = crate::drops::item_for_block(&def.name) {
+    if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
+        if let Some(item) = crate::drops::item_for_block(name) {
             stacks.push(crate::drops::stack_of(item, 1));
         }
     }
@@ -373,21 +371,26 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
     let blocks = shared.world.blocks();
     let (x, y, z) = click.pos;
     let Some(state) = shared.world.block_at(x, y, z) else { return false };
+    // Blocks with a window. A chest or furnace that has no contents recorded yet
+    // (made by the terrain, or by an older version) gets an empty one.
+    let name = blocks.name_of(state);
+    if matches!(name, "chest" | "furnace" | "crafting_table") && within_reach(slot.position(), click.pos) {
+        match name {
+            "chest" => {
+                shared.world.entities().create_chest(click.pos);
+                crate::container::open_chest(shared, slot, hotbar, click.pos);
+            }
+            "furnace" => {
+                shared.world.entities().create_furnace(click.pos);
+                crate::container::open_furnace(shared, slot, hotbar, click.pos);
+            }
+            _ => crate::container::open_table(shared, slot, hotbar),
+        }
+        return true;
+    }
     let Some(def) = blocks.def_of(state) else { return false };
     if is_sign(blocks, state) && shared.world.entities().get(click.pos).is_some_and(|s| !s.waxed) && within_reach(slot.position(), click.pos) {
         shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: click.pos, front: true }));
-        return true;
-    }
-    if def.name == "chest" && within_reach(slot.position(), click.pos) && shared.world.entities().chest(click.pos).is_some() {
-        crate::container::open_chest(shared, slot, hotbar, click.pos);
-        return true;
-    }
-    if def.name == "furnace" && within_reach(slot.position(), click.pos) && shared.world.entities().furnace(click.pos).is_some() {
-        crate::container::open_furnace(shared, slot, hotbar, click.pos);
-        return true;
-    }
-    if def.name == "crafting_table" && within_reach(slot.position(), click.pos) {
-        crate::container::open_table(shared, slot, hotbar);
         return true;
     }
     let property = if def.has("open") && !def.name.starts_with("iron_") {
@@ -472,10 +475,10 @@ fn try_place(
     let done = shared.edit_block(placement.pos, placement.state).is_ok();
     if done {
         connect::refresh(shared, placement.pos);
-        if blocks.def_of(placement.state).is_some_and(|d| d.name == "chest") {
+        if blocks.name_of(placement.state) == "chest" {
             shared.world.entities().create_chest(placement.pos);
         }
-        if blocks.def_of(placement.state).is_some_and(|d| d.name == "furnace") {
+        if blocks.name_of(placement.state) == "furnace" {
             shared.world.entities().create_furnace(placement.pos);
         }
         if let Some((other, kind)) = joined {
@@ -497,7 +500,7 @@ fn try_place(
 
 /// Whether the state is a standing or wall sign.
 fn is_sign(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
-    blocks.def_of(state).is_some_and(|d| d.name.ends_with("_sign"))
+    blocks.name_of(state).ends_with("_sign")
 }
 
 /// The player finished writing on a sign.

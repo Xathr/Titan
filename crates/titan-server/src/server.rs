@@ -1039,6 +1039,42 @@ mod tests {
         next_of(&mut bob, &[SetEntityMotion::ID]).await;
     }
 
+    #[tokio::test]
+    async fn plain_blocks_break_in_survival_and_a_crafting_table_opens() {
+        use titan_protocol::packets::play::{BlockUpdate, ContainerSetContent, OpenScreen, SpawnItem};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        let item = |n: &str| crate::drops::item_named(n).unwrap();
+        // Dirt and a crafting table are plain blocks: no facing, no other properties.
+        pick_item(&mut s, 36, item("dirt")).await;
+        pick_item(&mut s, 37, item("crafting_table")).await;
+        select_slot(&mut s, 0).await;
+        right_click(&mut s, (3, -61, 0), 1, 1).await;
+        select_slot(&mut s, 1).await;
+        right_click(&mut s, (5, -61, 0), 1, 2).await;
+        // Right-clicking the table opens the crafting window.
+        right_click(&mut s, (5, -60, 0), 1, 3).await;
+        let (_, body) = next_of(&mut s, &[OpenScreen::ID]).await;
+        let mut r = titan_protocol::Reader::new(&body);
+        let (_, menu) = (r.read_varint().unwrap(), r.read_varint().unwrap());
+        assert_eq!(menu, 13, "the crafting table menu");
+        let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
+        assert_eq!(window_contents(&body).1.len(), 46);
+        // In survival the dirt takes 0.75 s by hand, breaks, and drops itself.
+        command(&mut s, "gamemode survival").await;
+        wait_for_chat(&mut s, "Survival").await;
+        dig(&mut s, 0, (3, -60, 0), 4).await;
+        tokio::time::sleep(Duration::from_millis(650)).await;
+        dig(&mut s, 3, (3, -60, 0), 5).await;
+        loop {
+            let (_, body) = next_of(&mut s, &[BlockUpdate::ID]).await;
+            if block_update(&body) == ((3, -60, 0), 0) {
+                break;
+            }
+        }
+        next_of(&mut s, &[SpawnItem::ID]).await;
+    }
+
     /// Measures how long the server takes to answer a block placement.
     /// Run with `cargo test --release -- --ignored --nocapture build_speed`.
     #[tokio::test]

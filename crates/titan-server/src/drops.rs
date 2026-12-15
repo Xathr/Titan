@@ -134,12 +134,17 @@ struct Drop {
     age: u32,
     /// Ticks before it can be picked up.
     delay: u32,
+    /// Blocks per tick while it is still moving.
+    vel: (f64, f64, f64),
+    resting: bool,
 }
 
 /// Every dropped item in the world.
 #[derive(Default)]
 pub struct Drops {
     list: Mutex<Vec<Drop>>,
+    /// For the small random toss a dropped item gets.
+    seed: std::sync::atomic::AtomicU64,
 }
 
 impl Drops {
@@ -147,31 +152,50 @@ impl Drops {
         self.list.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Puts a stack on the ground at `pos` and shows it to everyone.
-    pub fn spawn(&self, players: &Players, id: i32, pos: (f64, f64, f64), stack: Vec<u8>) {
-        self.spawn_delayed(players, id, pos, stack, PICKUP_DELAY);
+    /// A number from -1 to 1, different each time.
+    fn toss(&self) -> f64 {
+        use std::sync::atomic::Ordering;
+        let mut x = self.seed.load(Ordering::Relaxed) ^ 0x9E37_79B9_7F4A_7C15;
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        self.seed.store(x, Ordering::Relaxed);
+        (x >> 11) as f64 / (1u64 << 52) as f64 - 1.0
     }
 
-    /// Like [`Drops::spawn`], with a longer wait before anyone can pick it up
-    /// (for items a player threw down themselves).
-    pub fn spawn_delayed(&self, players: &Players, id: i32, pos: (f64, f64, f64), stack: Vec<u8>, delay: u32) {
+    /// Drops a stack from where a block or creature was: it pops up and out a little, as in the game.
+    pub fn spawn(&self, players: &Players, id: i32, pos: (f64, f64, f64), stack: Vec<u8>) {
+        let at = (pos.0 + self.toss() * 0.25, pos.1 + 0.25, pos.2 + self.toss() * 0.25);
+        let vel = (self.toss() * 0.1, 0.2, self.toss() * 0.1);
+        self.spawn_moving(players, id, at, vel, stack, PICKUP_DELAY);
+    }
+
+    /// Throws a stack from a player's hands the way they are looking.
+    pub fn throw(&self, players: &Players, id: i32, feet: (f64, f64, f64), yaw: f32, pitch: f32, stack: Vec<u8>) {
+        let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+        let vel = (-yaw.sin() * pitch.cos() * 0.3, -pitch.sin() * 0.3 + 0.1, yaw.cos() * pitch.cos() * 0.3);
+        self.spawn_moving(players, id, (feet.0, feet.1 + 1.32, feet.2), vel, stack, 40);
+    }
+
+    fn spawn_moving(&self, players: &Players, id: i32, pos: (f64, f64, f64), vel: (f64, f64, f64), stack: Vec<u8>, delay: u32) {
         let uuid = Uuid::new_v4();
-        players.broadcast(frame(&SpawnItem { entity_id: id, uuid, x: pos.0, y: pos.1, z: pos.2 }));
+        players.broadcast(frame(&SpawnItem { entity_id: id, uuid, x: pos.0, y: pos.1, z: pos.2, velocity: vel }));
         players.broadcast(frame(&ItemEntityData { entity_id: id, stack: stack.clone() }));
-        self.list().push(Drop { id, uuid, pos, stack, age: 0, delay });
+        self.list().push(Drop { id, uuid, pos, stack, age: 0, delay, vel, resting: false });
     }
 
     /// The packets that show every item already on the ground to a new arrival.
     pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         for d in self.list().iter() {
-            titan_protocol::encode_typed(out, &SpawnItem { entity_id: d.id, uuid: d.uuid, x: d.pos.0, y: d.pos.1, z: d.pos.2 })?;
+            titan_protocol::encode_typed(out, &SpawnItem { entity_id: d.id, uuid: d.uuid, x: d.pos.0, y: d.pos.1, z: d.pos.2, velocity: d.vel })?;
             titan_protocol::encode_typed(out, &ItemEntityData { entity_id: d.id, stack: d.stack.clone() })?;
         }
         Ok(())
     }
 
-    /// One tick: players pick up what they stand near, old items vanish.
-    pub fn tick(&self, players: &Players) {
+    /// One tick: items fly and settle, players pick up what they stand near, old items vanish.
+    pub fn tick(&self, shared: &crate::state::Shared) {
+        let players = &shared.players;
         let mut list = self.list();
         if list.is_empty() {
             return;
@@ -179,6 +203,13 @@ impl Drops {
         let mut gone = Vec::new();
         list.retain_mut(|d| {
             d.age += 1;
+            if !d.resting {
+                fly(shared, d);
+                if d.resting {
+                    // Say where it came to rest, in case the client's own guess drifted.
+                    players.broadcast(frame(&titan_protocol::packets::play::EntityPositionSync { entity_id: d.id, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, on_ground: true }));
+                }
+            }
             if d.age >= LIFETIME {
                 gone.push(d.id);
                 return false;
@@ -197,6 +228,47 @@ impl Drops {
         if !gone.is_empty() {
             players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
+    }
+}
+
+/// One tick of a dropped item's flight, by the game's numbers: gravity 0.04,
+/// drag 0.98, and friction on the ground until it stops.
+fn fly(shared: &crate::state::Shared, d: &mut Drop) {
+    use crate::mobs::{firm, passable};
+    let cell = |v: f64| v.floor() as i32;
+    d.vel.1 -= 0.04;
+    // Sideways, one axis at a time, stopping at walls.
+    let nx = d.pos.0 + d.vel.0;
+    if passable(shared, cell(nx), cell(d.pos.1 + 0.1), cell(d.pos.2)) {
+        d.pos.0 = nx;
+    } else {
+        d.vel.0 = 0.0;
+    }
+    let nz = d.pos.2 + d.vel.2;
+    if passable(shared, cell(d.pos.0), cell(d.pos.1 + 0.1), cell(nz)) {
+        d.pos.2 = nz;
+    } else {
+        d.vel.2 = 0.0;
+    }
+    let ny = d.pos.1 + d.vel.1;
+    let mut on_ground = false;
+    if d.vel.1 <= 0.0 && firm(shared, cell(d.pos.0), cell(ny), cell(d.pos.2)) {
+        d.pos.1 = f64::from(cell(ny) + 1);
+        d.vel.1 = 0.0;
+        on_ground = true;
+    } else if d.vel.1 > 0.0 && firm(shared, cell(d.pos.0), cell(ny + 0.25), cell(d.pos.2)) {
+        d.vel.1 = 0.0;
+    } else {
+        d.pos.1 = ny;
+    }
+    let slow = if on_ground { 0.6 * 0.98 } else { 0.98 };
+    d.vel.0 *= slow;
+    d.vel.2 *= slow;
+    d.vel.1 *= 0.98;
+    // At rest, or fallen out of the loaded world: stop working it out.
+    if (on_ground && d.vel.0.abs() < 0.003 && d.vel.2.abs() < 0.003) || d.pos.1 < -128.0 || shared.world.block_at_resident(cell(d.pos.0), cell(d.pos.1), cell(d.pos.2)).is_none() {
+        d.vel = (0.0, 0.0, 0.0);
+        d.resting = true;
     }
 }
 

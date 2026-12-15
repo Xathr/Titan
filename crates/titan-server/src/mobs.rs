@@ -155,20 +155,19 @@ impl Default for Mobs {
 }
 
 /// Whether an animal can walk through the block (air and small plants).
-fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
+pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     let Some(state) = shared.world.block_at_resident(x, y, z) else { return false };
     let blocks = shared.world.blocks();
     if blocks.is_air(state) {
         return true;
     }
-    blocks.fluid_of(state).is_none() && blocks.def_of(state).is_some_and(|d| {
-        let n = d.name.as_str();
-        ["grass", "flower", "fern", "dandelion", "poppy", "tulip", "sapling", "snow", "azalea_bush"].iter().any(|p| n.contains(p)) && !n.ends_with("_block")
-    })
+    let n = blocks.name_of(state);
+    let plant = ["grass", "flower", "fern", "dandelion", "poppy", "tulip", "sapling", "azalea_bush", "orchid", "allium", "bluet", "daisy", "cornflower", "lily_of_the_valley", "bush", "leaf_litter", "petals"].iter().any(|p| n.contains(p)) && !n.ends_with("_block");
+    blocks.fluid_of(state).is_none() && (plant || n == "snow")
 }
 
 /// Whether the block can be stood on.
-fn firm(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
+pub fn firm(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     let Some(state) = shared.world.block_at_resident(x, y, z) else { return false };
     let blocks = shared.world.blocks();
     !blocks.is_air(state) && blocks.fluid_of(state).is_none() && !passable(shared, x, y, z)
@@ -458,7 +457,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         // The first grass block below the player's height with room above.
         let top = cell(origin.1) + 16;
         let ground = (cell(origin.1) - 24..=top).rev().find(|&y| {
-            shared.world.block_at_resident(x, y, z).and_then(|s| blocks.def_of(s)).is_some_and(|d| d.name == "grass_block")
+            shared.world.block_at_resident(x, y, z).is_some_and(|s| blocks.name_of(s) == "grass_block")
         });
         let Some(ground) = ground else { continue };
         let y = ground + 1;

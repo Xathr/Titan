@@ -152,6 +152,12 @@ impl WorldBlocks {
     }
 
     /// The definition of the block a state belongs to, if it has one.
+    /// The name of the block a state belongs to. Every block has one;
+    /// [`WorldBlocks::def_of`] knows only the blocks with properties that matter for placing.
+    pub fn name_of(&self, state: u16) -> &'static str {
+        crate::anvil::States::get().name(state)
+    }
+
     pub fn def_of(&self, state: u16) -> Option<&BlockDef> {
         self.defs.iter().find(|d| d.contains(state))
     }
