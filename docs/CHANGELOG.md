@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.73.1
+- Only creative players can set inventory slots directly; a survival client sending that packet is ignored.
+
 ## v0.73.0
 Inventory logic brought in line with what the client assumes the server does.
 - Placing a block in survival now uses it up on the server too (before, the client's count went down but the server's did not, so chests and rejoining showed the old number).

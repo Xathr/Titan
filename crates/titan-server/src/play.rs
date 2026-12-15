@@ -503,7 +503,10 @@ where
                     serverbound::SET_CREATIVE_MODE_SLOT => {
                         // Only the start of the stack matters; see the packet's docs.
                         let set: SetCreativeModeSlot = packet.decode_prefix()?;
-                        slot.record_stack(set.slot, &set.stack);
+                        // Only creative players may conjure items.
+                        if slot.game_mode() == 1 {
+                            slot.record_stack(set.slot, &set.stack);
+                        }
                     }
                     serverbound::PLAYER_ABILITIES => {
                         let abilities: titan_protocol::packets::play::ClientAbilities = packet.decode()?;
