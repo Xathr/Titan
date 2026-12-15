@@ -20,6 +20,11 @@ fn total_at(level: u32) -> u64 {
     }
 }
 
+/// The points a player has at the very start of `level`.
+pub fn points_at(level: u32) -> u32 {
+    total_at(level).min(u64::from(u32::MAX)) as u32
+}
+
 /// The level reached with `points` in all.
 pub fn level_of(points: u32) -> u32 {
     let mut level = 0;

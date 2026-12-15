@@ -847,6 +847,44 @@ mod tests {
         }
     }
 
+    /// A stonecutter cuts: stone in, an option chosen, slabs out, one stone used.
+    #[tokio::test]
+    async fn a_stonecutter_cuts_what_is_chosen() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{ContainerSetContent, ContainerSetSlot, OpenScreen, serverbound};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        let (stone, slab) = (1, crate::drops::item_named("stone_slab").unwrap());
+        pick_item(&mut s, 36, crate::drops::item_named("stonecutter").unwrap()).await;
+        pick_item(&mut s, 37, stone).await;
+        select_slot(&mut s, 0).await;
+        right_click(&mut s, (3, -61, 0), 1, 1).await;
+        select_slot(&mut s, 1).await;
+        right_click(&mut s, (3, -60, 0), 1, 2).await;
+        let (_, body) = next_of(&mut s, &[OpenScreen::ID]).await;
+        let window = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        next_of(&mut s, &[ContainerSetContent::ID]).await;
+        // The stone is in the second hotbar slot: 2 station slots, 27 of the bag, then the hotbar.
+        click(&mut s, window, 30, &[(30, None)], Some((stone, 1))).await;
+        next_of(&mut s, &[ContainerSetSlot::ID]).await;
+        click(&mut s, window, 0, &[(0, Some((stone, 1)))], None).await;
+        next_of(&mut s, &[ContainerSetSlot::ID]).await;
+        // Choose slabs.
+        let pick = crate::station::cuts(stone).iter().position(|o| o.0 == slab).unwrap() as i32;
+        let mut body = Vec::new();
+        body.write_varint(window);
+        body.write_varint(pick);
+        write_packet(&mut s, serverbound::CONTAINER_BUTTON_CLICK, &body).await.unwrap();
+        let (_, body) = next_of(&mut s, &[ContainerSetSlot::ID]).await;
+        let mut r = titan_protocol::Reader::new(&body);
+        assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap(), r.read_i16().unwrap()), (window, 0, 1), "the result slot");
+        assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap()), (2, slab), "two slabs from one stone");
+        // Take them: the stone is used up and the result empties.
+        click(&mut s, window, 1, &[(0, None), (1, None)], Some((slab, 2))).await;
+        let (_, body) = next_of(&mut s, &[ContainerSetSlot::ID]).await;
+        assert_eq!(body.last(), Some(&0), "nothing left to cut");
+    }
+
     /// A barrel and an ender chest keep what is put in them.
     #[tokio::test]
     async fn a_barrel_and_an_ender_chest_remember_what_was_put_in() {

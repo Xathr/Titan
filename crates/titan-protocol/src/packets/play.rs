@@ -48,6 +48,8 @@ pub mod serverbound {
     pub const PICK_ITEM_FROM_BLOCK: i32 = 0x24;
     pub const PICK_ITEM_FROM_ENTITY: i32 = 0x25;
     pub const CLIENT_COMMAND: i32 = 0x0C;
+    pub const CONTAINER_BUTTON_CLICK: i32 = 0x11;
+    pub const RENAME_ITEM: i32 = 0x31;
     pub const CONTAINER_CLICK: i32 = 0x12;
     pub const CONTAINER_CLOSE: i32 = 0x13;
 }

@@ -184,6 +184,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("drops.txt"), &block_drops(&data.join("loot_table/blocks"))?)?;
     let item_ids = lookup.get("minecraft:item").ok_or("no item registry")?;
     write(output.join("recipes.txt"), &crafting_recipes(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
+    write(output.join("stations.txt"), &stations(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("smelting.txt"), &smelting(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
     let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
@@ -705,6 +706,31 @@ fn mining(input: &Path, blocks: &HashMap<String, i32>, tags: &BTreeMap<String, V
     for tag in used {
         let names: Vec<&str> = tags.get(&tag).map(|ids| ids.iter().filter_map(|i| by_id.get(i).copied()).collect()).unwrap_or_default();
         let _ = writeln!(out, "T {tag} {}", names.join(","));
+    }
+    Ok(out)
+}
+
+/// Stonecutter and smithing table recipes: `c ingredient ids | result count`
+/// and `m template ids | base ids | addition ids | result`.
+fn stations(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
+    let mut files = Vec::new();
+    walk(dir, &mut files)?;
+    files.sort();
+    let mut out = String::new();
+    for file in files {
+        let recipe = read_json(&file)?;
+        let Some(result) = recipe["result"]["id"].as_str().and_then(|n| items.get(n)) else { continue };
+        match recipe["type"].as_str() {
+            Some("minecraft:stonecutting") => {
+                let Some(cell) = ingredient(&recipe["ingredient"], items, tags) else { continue };
+                let _ = writeln!(out, "c {cell} | {result} {}", recipe["result"]["count"].as_u64().unwrap_or(1));
+            }
+            Some("minecraft:smithing_transform") => {
+                let (Some(template), Some(base), Some(addition)) = (ingredient(&recipe["template"], items, tags), ingredient(&recipe["base"], items, tags), ingredient(&recipe["addition"], items, tags)) else { continue };
+                let _ = writeln!(out, "m {template} | {base} | {addition} | {result}");
+            }
+            _ => {}
+        }
     }
     Ok(out)
 }

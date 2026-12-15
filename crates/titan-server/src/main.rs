@@ -36,6 +36,7 @@ mod server;
 mod smelting;
 mod sounds;
 mod state;
+mod station;
 mod storage;
 mod stats;
 mod status;

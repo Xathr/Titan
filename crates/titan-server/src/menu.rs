@@ -105,6 +105,9 @@ pub enum MenuKind {
     Crafting,
     /// Ingredient, fuel, result, bag, hotbar.
     Furnace,
+    /// A workstation: its slots (the result last, if it makes something),
+    /// then bag and hotbar. The number is the stonecutter's chosen option.
+    Station(crate::station::Station, usize, i32),
 }
 
 #[derive(Debug, Default)]
@@ -125,6 +128,14 @@ pub struct Menu {
     /// Items thrown out of the window by this click.
     pub dropped: Vec<Stack>,
     pub creative: bool,
+    /// What is typed in an anvil's name box.
+    pub rename: Option<String>,
+    /// What an anvil's result costs in levels.
+    pub cost: i32,
+    /// Set when the player cannot afford an anvil's result.
+    pub locked: bool,
+    /// Whether this click took a workstation's result.
+    pub took_result: bool,
     drag: Drag,
 }
 
@@ -138,7 +149,7 @@ pub struct DragState {
 
 impl Menu {
     pub fn new(kind: MenuKind, slots: Vec<Stack>, carried: Stack, offhand: Stack, creative: bool, drag: DragState) -> Self {
-        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
+        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
         menu.refresh_result();
         menu
     }
@@ -151,6 +162,7 @@ impl Menu {
     pub fn result_slot(&self) -> Option<usize> {
         match self.kind {
             MenuKind::Inventory | MenuKind::Crafting => Some(0),
+            MenuKind::Station(station, n, _) if station.makes_something() => Some(n - 1),
             _ => None,
         }
     }
@@ -170,6 +182,7 @@ impl Menu {
             MenuKind::Chest(n) => n + 27,
             MenuKind::Crafting => 37,
             MenuKind::Furnace => 30,
+            MenuKind::Station(_, n, _) => n + 27,
         }
     }
 
@@ -179,6 +192,7 @@ impl Menu {
             MenuKind::Inventory | MenuKind::Crafting => i == 0,
             MenuKind::Furnace => i == 2,
             MenuKind::Chest(_) => false,
+            MenuKind::Station(..) => self.result_slot() == Some(i),
         }
     }
 
@@ -213,7 +227,15 @@ impl Menu {
     }
 
     /// Sets the result slot from what is in the grid.
-    fn refresh_result(&mut self) {
+    pub fn refresh_result(&mut self) {
+        if let MenuKind::Station(station, n, pick) = self.kind {
+            if let Some(r) = self.result_slot() {
+                let (made, cost) = crate::station::result(station, &self.slots[..n - 1], pick, self.rename.as_deref());
+                self.cost = cost;
+                self.slots[r] = if self.locked { Stack::EMPTY } else { made };
+            }
+            return;
+        }
         let Some((range, width)) = self.grid() else { return };
         let items: Vec<Option<i32>> = self.slots[range].iter().map(|s| (!s.is_empty()).then_some(s.item)).collect();
         self.slots[0] = match crate::crafting::craft(&items, width, width) {
@@ -225,6 +247,10 @@ impl Menu {
     /// The player took what was in slot `i`.
     fn on_take(&mut self, i: usize) {
         if self.result_slot() == Some(i) {
+            if let MenuKind::Station(station, n, _) = self.kind {
+                crate::station::take(station, &mut self.slots[..n - 1]);
+                self.took_result = true;
+            }
             if let Some((range, _)) = self.grid() {
                 for s in &mut self.slots[range] {
                     s.split(1);
@@ -343,6 +369,10 @@ impl Menu {
                 1..=9 => self.move_to(&mut moving, 10, 46, false),
                 _ => self.move_to(&mut moving, 1, 10, false) || if i < 37 { self.move_to(&mut moving, 37, 46, false) } else { self.move_to(&mut moving, 10, 37, false) },
             },
+            MenuKind::Station(station, n, _) => {
+                let inputs = if station.makes_something() { n - 1 } else { n };
+                if i < n { self.move_to(&mut moving, n, n + 36, i >= inputs) } else { self.move_to(&mut moving, 0, inputs, false) }
+            }
             MenuKind::Furnace => match i {
                 2 => self.move_to(&mut moving, 3, 39, true),
                 0 | 1 => self.move_to(&mut moving, 3, 39, false),

@@ -109,7 +109,7 @@ pub enum Kind {
     /// The player's own ender chest.
     Ender,
     /// A workstation with this many slots; what is left in it comes back when it is closed.
-    Bench(usize),
+    Bench { station: crate::station::Station, slots: usize, pick: i32, rename: Option<String> },
 }
 
 /// Blocks that keep items: how many stacks, which window, and its title.
@@ -187,7 +187,7 @@ pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
 pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name: &str) {
     let Some((slots, menu, title)) = bench_of(name) else { return };
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); slots], menu, title);
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench(slots), carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None });
 }
 
 /// A container the player has open.
@@ -340,6 +340,7 @@ fn player_slot(kind: MenuKind, index: usize) -> Option<u8> {
         MenuKind::Chest(n) => (n, n + 36),
         MenuKind::Crafting => (10, 46),
         MenuKind::Furnace => (3, 39),
+        MenuKind::Station(_, n, _) => (n, n + 36),
     };
     (bag..end).contains(&index).then(|| (index - bag + 9) as u8)
 }
@@ -387,7 +388,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             _ => return close(&mut guard),
         },
         Some(Kind::Ender) => (MenuKind::Chest(CHEST_SLOTS), shared.world.entities().ender(&slot.uuid().to_string()).iter().map(|s| Stack::from_raw(s)).collect()),
-        Some(Kind::Bench(n)) => (MenuKind::Chest(*n), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
+        Some(Kind::Bench { station, slots, pick, .. }) => (MenuKind::Station(*station, *slots, *pick), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Chest(parts)) => {
             let mut slots = Vec::new();
             for part in parts {
@@ -406,8 +407,22 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     let carried = Stack::from_raw(&guard.as_ref().map_or_else(|| hotbar.inv_carried.borrow().clone(), |w| w.carried.clone()));
     let offhand = Stack::from_raw(&inventory[45]);
     let mut menu = Menu::new(kind, slots, carried, offhand.clone(), slot.game_mode() == 1, hotbar.drag.borrow().clone());
+    // An anvil's name box, and whether the player can pay for its result.
+    let level = crate::xp::level_of(slot.xp()) as i32;
+    if let Some(Kind::Bench { rename, .. }) = guard.as_ref().map(|w| &w.kind) {
+        menu.rename = rename.clone();
+        menu.refresh_result();
+        if !menu.creative && menu.cost > level {
+            menu.locked = true;
+            menu.refresh_result();
+        }
+    }
+    let cost_before = menu.cost;
     let before = menu.slots.clone();
     menu.click(click.slot, click.button, click.mode);
+    if menu.took_result && !menu.creative && cost_before > 0 {
+        slot.take_levels(cost_before as u32);
+    }
     *hotbar.drag.borrow_mut() = menu.drag_state();
 
     // Put everything back where it lives.
@@ -419,9 +434,20 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         }
         Some(w) => {
             w.carried = menu.carried.to_raw();
-            match &w.kind {
+            match &mut w.kind {
                 Kind::Table => w.grid = raw(1..10),
-                Kind::Bench(n) => w.grid = raw(0..*n),
+                Kind::Bench { station, slots, pick, .. } => {
+                    let mut grid = raw(0..*slots);
+                    if station.makes_something() {
+                        // The result is worked out, never kept: it must not come back on closing.
+                        grid[*slots - 1] = EMPTY.to_vec();
+                        // A different thing to cut clears the choice, as the client does.
+                        if *station == crate::station::Station::Stonecutter && menu.slots[0].item != before[0].item {
+                            *pick = -1;
+                        }
+                    }
+                    w.grid = grid;
+                }
                 Kind::Ender => shared.world.entities().set_ender(&slot.uuid().to_string(), raw(0..CHEST_SLOTS)),
                 Kind::Box(pos) => {
                     let n = shared.world.entities().chest(*pos).map_or(0, |items| items.len());
@@ -474,6 +500,43 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     } else if let Some(r) = result {
         // Only the server knows what the grid makes.
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window, state_id: click.state_id, slot: r as i16, stack: menu.slots[r].to_raw() }));
+    }
+}
+
+/// The result slot of the open workstation, sent to the player along with
+/// an anvil's cost.
+fn show_result(shared: &Shared, slot: &PlayerSlot<'_>, window: &Window) {
+    let Kind::Bench { station, slots, pick, rename } = &window.kind else { return };
+    if !station.makes_something() {
+        return;
+    }
+    let inputs: Vec<Stack> = window.grid[..slots - 1].iter().map(|s| Stack::from_raw(s)).collect();
+    let (made, cost) = crate::station::result(*station, &inputs, *pick, rename.as_deref());
+    let affordable = slot.game_mode() == 1 || cost <= crate::xp::level_of(slot.xp()) as i32;
+    let stack = if affordable { made.to_raw() } else { EMPTY.to_vec() };
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window: window.id, state_id: 0, slot: (slots - 1) as i16, stack }));
+    if *station == crate::station::Station::Anvil {
+        shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window: window.id, property: 0, value: cost as i16 }));
+    }
+}
+
+/// A button in the open window was pressed: the stonecutter's choice.
+pub fn handle_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: i32, button: i32) {
+    let mut guard = hotbar.window.borrow_mut();
+    let Some(w) = guard.as_mut().filter(|w| w.id == window) else { return };
+    if let Kind::Bench { station: crate::station::Station::Stonecutter, pick, .. } = &mut w.kind {
+        *pick = button;
+        show_result(shared, slot, w);
+    }
+}
+
+/// The text in an anvil's name box changed.
+pub fn handle_rename(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, text: &str) {
+    let mut guard = hotbar.window.borrow_mut();
+    let Some(w) = guard.as_mut() else { return };
+    if let Kind::Bench { station: crate::station::Station::Anvil, rename, .. } = &mut w.kind {
+        *rename = Some(text.chars().filter(|c| !c.is_control()).take(50).collect());
+        show_result(shared, slot, w);
     }
 }
 

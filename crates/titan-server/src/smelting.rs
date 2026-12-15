@@ -40,6 +40,11 @@ fn data() -> &'static Data {
     })
 }
 
+/// Every item a furnace (0), blast furnace (1) or smoker (2) can cook.
+pub fn inputs(kind: usize) -> Vec<i32> {
+    data().cook.get(kind).map(|m| m.keys().copied().collect()).unwrap_or_default()
+}
+
 /// How many ticks an item burns for, if it is fuel.
 pub fn burn_time(item: i32) -> Option<u32> {
     data().fuel.get(&item).copied()

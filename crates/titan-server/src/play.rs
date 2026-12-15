@@ -237,6 +237,8 @@ where
         &PlayerAbilities::for_game_mode(game_mode),
     )?;
     encode_typed(&mut out, &Commands { commands: commands::tree() })?;
+    // What stonecutters cut and what fits in smithing and furnace slots.
+    titan_protocol::encode_frame(&mut out, 0x89, shared.recipes())?;
     encode_typed(
         &mut out,
         &SetDefaultSpawnPosition {
@@ -562,6 +564,15 @@ where
                     }
                     serverbound::CONTAINER_CLICK => {
                         container::handle_click(shared, slot, &mut hotbar, &packet.decode::<titan_protocol::packets::play::ContainerClick>()?);
+                    }
+                    serverbound::CONTAINER_BUTTON_CLICK => {
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        let (window, button) = (r.read_varint()?, r.read_varint()?);
+                        container::handle_button(shared, slot, &hotbar, window, button);
+                    }
+                    serverbound::RENAME_ITEM => {
+                        let text = titan_protocol::Reader::new(&packet.body).read_string(100)?;
+                        container::handle_rename(shared, slot, &hotbar, &text);
                     }
                     serverbound::CONTAINER_CLOSE => {
                         container::handle_close(shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
@@ -917,6 +928,7 @@ mod tests {
             f(&mut out);
             lines.push(format!("{name} {}", out.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         };
+        add("UpdateRecipes", &|o| titan_protocol::encode_frame(o, 0x89, &crate::station::recipes_packet()).unwrap());
         add("BlockChangedAck", &|o| encode_typed(o, &BlockChangedAck { sequence: 9 }).unwrap());
         add("BlockUpdate", &|o| encode_typed(o, &BlockUpdate { pos: (1, 70, -2), state: 9 }).unwrap());
         add("ChunkBatchStart", &|o| encode_typed(o, &ChunkBatchStart).unwrap());

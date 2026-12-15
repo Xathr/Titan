@@ -718,6 +718,15 @@ impl PlayerSlot<'_> {
         self.players.members().get(&self.uuid).map_or(0, |m| m.xp)
     }
 
+    /// Spends levels (at an anvil).
+    pub fn take_levels(&self, levels: u32) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            let level = crate::xp::level_of(m.xp);
+            m.xp = crate::xp::points_at(level.saturating_sub(levels));
+            m.xp_changed = true;
+        }
+    }
+
     /// Back to no experience (after dying).
     pub fn reset_xp(&self) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {

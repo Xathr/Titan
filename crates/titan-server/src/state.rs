@@ -189,6 +189,12 @@ impl Shared {
         }
     }
 
+    /// The recipes packet every joining player is sent, made once.
+    pub fn recipes(&self) -> &[u8] {
+        static BODY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+        BODY.get_or_init(crate::station::recipes_packet)
+    }
+
     /// Cooks in every furnace one tick and lights or darkens the ones that changed.
     pub fn tick_furnaces(&self) {
         let changed = self.world.entities().tick_furnaces(|p| self.world.is_resident(p.0 >> 4, p.2 >> 4));
