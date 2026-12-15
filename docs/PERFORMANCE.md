@@ -88,3 +88,30 @@ One player joining a new world made with the game's generator (289 chunks, view 
 | One idle player | about 0.3% of one core |
 
 Of what is held while generating, about 7 MB is the generator's own caches, about 11 MB the chunks ready to send, and the rest is working memory of the generator threads.
+
+## December 2026 pass
+
+Measured the same way (vanilla world, seed 42, view distance 8, one player
+joining a world nobody has visited), before and after:
+
+| | Before | After |
+|---|---|---|
+| CPU to make the 289 chunks around a new player | about 25 s | about 18 s |
+| Memory with that player online, settled | about 30 MB | about 25 MB |
+| Memory after everyone has left | about 33 MB | about 25 MB |
+| Nobody online | about 18 MB | about 17 MB |
+
+What changed:
+
+* **Biomes per column.** Five of a biome's six climate values do not change
+  with height, and the sixth is a slope added to one that does not. A chunk's
+  16 columns are now worked out once each instead of 1,536 cells one by one
+  (10.7 ms a chunk down to 0.7 ms), with identical results.
+* **Biomes per block.** A block takes the biome of one of the eight cells
+  around it. Where all eight are the same, which is most of the world, there is
+  nothing to choose, so the choice is no longer computed.
+* **Only to those who can see it.** Block changes and creatures' movements and
+  sounds go only to players near enough to have that chunk, not to everyone.
+* Memory is handed back to the system after the caches are emptied, not before.
+
+Most of what is left of the chunk cost is the terrain noise itself.

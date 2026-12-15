@@ -31,16 +31,6 @@ thread_local! {
 }
 
 impl BiomeSource {
-    /// The climate at a cell, from the thread's cache when it is there.
-    fn cached_climate(&self, x: i32, y: i32, z: i32) -> crate::biome::Target {
-        CLIMATE_CACHE.with_borrow_mut(|(seed, cache)| {
-            if *seed != self.zoom_seed || cache.len() > 8_000 {
-                cache.clear();
-                *seed = self.zoom_seed;
-            }
-            cache.entry((x, y, z)).or_insert_with(|| self.climate.sample(x, y, z)).to_owned()
-        })
-    }
 }
 
 impl BiomeAt for BiomeSource {
@@ -167,12 +157,26 @@ struct StoredBiomes<'a> {
     table: &'a BiomeTable,
 }
 
-impl BiomeAt for StoredBiomes<'_> {
-    fn biome_at(&self, x: i32, y: i32, z: i32) -> &str {
-        let (qx, qy, qz) = zoom::cell_for_block(self.zoom_seed, x, y, z);
+impl StoredBiomes<'_> {
+    fn cell(&self, qx: i32, qy: i32, qz: i32) -> u16 {
         let slot = (((qz >> 2) - self.chunk.1 + 1).clamp(0, 2) * 3 + ((qx >> 2) - self.chunk.0 + 1).clamp(0, 2)) as usize;
         let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
-        let index = self.cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize];
+        self.cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize]
+    }
+}
+
+impl BiomeAt for StoredBiomes<'_> {
+    fn biome_at(&self, x: i32, y: i32, z: i32) -> &str {
+        // A block takes the biome of one of the eight cells around it; where
+        // they are all the same there is nothing to choose between.
+        let (px, py, pz) = ((x - 2) >> 2, (y - 2) >> 2, (z - 2) >> 2);
+        let first = self.cell(px, py, pz);
+        let index = if (1..8).all(|c| self.cell(px + (c >> 2 & 1), py + (c >> 1 & 1), pz + (c & 1)) == first) {
+            first
+        } else {
+            let (qx, qy, qz) = zoom::cell_for_block(self.zoom_seed, x, y, z);
+            self.cell(qx, qy, qz)
+        };
         self.table.name(usize::from(index))
     }
 }
@@ -444,12 +448,16 @@ impl Overworld {
         let mut sections = vec![[0u16; 64]; 24];
         // These lookups move the table's memory of its last answer.
         LAST_LOOKUP.set(None);
+        // Each column's climate is worked out once; the table is then asked
+        // cell by cell in the order the game asks, since where two biomes
+        // are equally near its answer depends on the lookup before.
+        let columns: Vec<crate::biome::ClimateColumn<'_>> = (0..16).map(|i| self.biomes.climate.column(chunk_x * 4 + i / 4, chunk_z * 4 + i % 4)).collect();
         for (section, cells) in sections.iter_mut().enumerate() {
             let quart_y = (MIN_Y >> 2) + section as i32 * 4;
             for x in 0..4 {
                 for y in 0..4 {
                     for z in 0..4 {
-                        let target = self.biomes.cached_climate(chunk_x * 4 + x, quart_y + y, chunk_z * 4 + z);
+                        let target = columns[(x * 4 + z) as usize].at(quart_y + y);
                         cells[(y * 16 + z * 4 + x) as usize] = self.biomes.table.find_index(&target) as u16;
                     }
                 }
@@ -464,17 +472,39 @@ impl Overworld {
     pub fn chunk_block_biomes(&self, chunk_x: i32, chunk_z: i32) -> Vec<Vec<u16>> {
         let cells: [Arc<Vec<[u16; 64]>>; 9] = std::array::from_fn(|slot| self.noise_biomes(chunk_x + (slot as i32 % 3) - 1, chunk_z + (slot as i32 / 3) - 1));
         let zoom_seed = self.biomes.zoom_seed;
+        // The biome of a 4-block cell, from this chunk's or a neighbour's cells.
+        let cell = |qx: i32, qy: i32, qz: i32| {
+            let slot = (((qz >> 2) - chunk_z + 1).clamp(0, 2) * 3 + ((qx >> 2) - chunk_x + 1).clamp(0, 2)) as usize;
+            let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
+            cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize]
+        };
         (0..24)
             .map(|section| {
+                // A block takes the biome of one of the eight cells around it.
+                // Where all eight are the same biome there is nothing to choose,
+                // which is most of the world; only the rest is worked out block by block.
+                let base = ((chunk_x * 16 - 2) >> 2, (MIN_Y + section * 16 - 2) >> 2, (chunk_z * 16 - 2) >> 2);
+                let mut same = [None; 125];
+                for (i, entry) in same.iter_mut().enumerate() {
+                    let (px, py, pz) = (base.0 + (i / 25) as i32, base.1 + (i / 5 % 5) as i32, base.2 + (i % 5) as i32);
+                    let first = cell(px, py, pz);
+                    if (1..8).all(|c| cell(px + (c >> 2 & 1), py + (c >> 1 & 1), pz + (c & 1)) == first) {
+                        *entry = Some(first);
+                    }
+                }
                 let mut out = Vec::with_capacity(4096);
                 for ly in 0..16 {
                     for lz in 0..16 {
                         for lx in 0..16 {
                             let (x, y, z) = (chunk_x * 16 + lx, MIN_Y + section * 16 + ly, chunk_z * 16 + lz);
-                            let (qx, qy, qz) = zoom::cell_for_block(zoom_seed, x, y, z);
-                            let slot = (((qz >> 2) - chunk_z + 1).clamp(0, 2) * 3 + ((qx >> 2) - chunk_x + 1).clamp(0, 2)) as usize;
-                            let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
-                            out.push(cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize]);
+                            let at = (((x - 2) >> 2) - base.0, ((y - 2) >> 2) - base.1, ((z - 2) >> 2) - base.2);
+                            out.push(match same[(at.0 * 25 + at.1 * 5 + at.2) as usize] {
+                                Some(biome) => biome,
+                                None => {
+                                    let (qx, qy, qz) = zoom::cell_for_block(zoom_seed, x, y, z);
+                                    cell(qx, qy, qz)
+                                }
+                            });
                         }
                     }
                 }
@@ -869,6 +899,114 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// The shortcut for blocks whose surrounding cells share a biome gives
+    /// what working every block out gives.
+    #[test]
+    fn block_biomes_match_the_slow_way() {
+        let data = Data::load();
+        let table = std::sync::Arc::new(BiomeTable::load());
+        let (mut borders, mut checked) = (0, 0);
+        for (seed, chunks) in [(42i64, [(0, 0), (7, -3), (-20, 15), (100, 100)]), (-99, [(71, -51), (3, 3), (-8, 40), (250, -90)])] {
+            let world = Overworld::with_table(&data, seed, table.clone());
+            for (cx, cz) in chunks {
+                let cells: [Arc<Vec<[u16; 64]>>; 9] = std::array::from_fn(|slot| world.noise_biomes(cx + (slot as i32 % 3) - 1, cz + (slot as i32 / 3) - 1));
+                let quick = world.chunk_block_biomes(cx, cz);
+                for section in 0..24 {
+                    let got = &quick[section as usize];
+                    if got.iter().any(|b| *b != got[0]) {
+                        borders += 1;
+                    }
+                    for ly in 0..16 {
+                        for lz in 0..16 {
+                            for lx in 0..16 {
+                                let (x, y, z) = (cx * 16 + lx, MIN_Y + section * 16 + ly, cz * 16 + lz);
+                                let (qx, qy, qz) = zoom::cell_for_block(world.biomes.zoom_seed, x, y, z);
+                                let slot = (((qz >> 2) - cz + 1).clamp(0, 2) * 3 + ((qx >> 2) - cx + 1).clamp(0, 2)) as usize;
+                                let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
+                                let slow = cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize];
+                                assert_eq!(got[(ly * 256 + lz * 16 + lx) as usize], slow, "seed {seed} block {x} {y} {z}");
+                                checked += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(borders > 10, "the chunks checked include places where biomes meet ({borders} sections)");
+        assert_eq!(checked, 8 * 24 * 4096);
+    }
+
+    /// Where the time goes when chunks are made.
+    /// Run with `cargo test --release -p titan-worldgen -- --ignored --nocapture chunk_timing`.
+    #[test]
+    #[ignore = "measurement"]
+    fn chunk_timing() {
+        let data = Data::load();
+        let world = Overworld::with_table(&data, 42, std::sync::Arc::new(BiomeTable::load()));
+        if std::env::var("PROFILE").is_ok() {
+            for cx in 0..6 {
+                let _ = world.terrain(cx, 0);
+            }
+            return;
+        }
+        let n = 8;
+        let t = std::time::Instant::now();
+        for cz in 0..n {
+            for cx in 0..n {
+                let _ = world.shape_chunk(cx, cz);
+            }
+        }
+        let shape = t.elapsed();
+        let t = std::time::Instant::now();
+        for cz in 0..n {
+            for cx in 0..n {
+                let _ = crate::carver::carve_chunk(42, cx, cz);
+            }
+        }
+        let carve = t.elapsed();
+        let t = std::time::Instant::now();
+        for cz in 0..n {
+            for cx in 0..n {
+                let _ = world.chunk_biomes(cx + 300, cz);
+            }
+        }
+        println!("chunk_biomes {:?}", t.elapsed() / 64);
+        let mut parts = [std::time::Duration::ZERO; 4];
+        for cz in 0..n {
+            for cx in 0..n {
+                let t = std::time::Instant::now();
+                let (blocks, _) = world.generate_chunk_marked(cx + 100, cz);
+                parts[0] += t.elapsed();
+                let t = std::time::Instant::now();
+                let _ = crate::feature::Region::heights_of(&blocks, &world.decorator.flags());
+                parts[1] += t.elapsed();
+                let t = std::time::Instant::now();
+                let _ = Terrain::pack(&blocks);
+                parts[2] += t.elapsed();
+                let t = std::time::Instant::now();
+                let _ = world.noise_biomes(cx + 100, cz);
+                parts[3] += t.elapsed();
+            }
+        }
+        println!("generate {:?}, heights {:?}, pack {:?}, biomes {:?}", parts[0] / 64, parts[1] / 64, parts[2] / 64, parts[3] / 64);
+        let t = std::time::Instant::now();
+        for cz in 0..n {
+            for cx in 0..n {
+                let _ = world.terrain(cx, cz);
+            }
+        }
+        let terrain = t.elapsed();
+        let t = std::time::Instant::now();
+        for cz in 1..n - 1 {
+            for cx in 1..n - 1 {
+                let _ = world.decoration(cx, cz);
+            }
+        }
+        let decorate = t.elapsed();
+        let (all, inner) = ((n * n) as u32, ((n - 2) * (n - 2)) as u32);
+        println!("per chunk: shape {:?}, carve {:?}, whole terrain {:?}, features {:?}", shape / all, carve / all, terrain / all, decorate / inner);
     }
 
     /// Places a feature in a flat grass world (for checking against the game's own code).

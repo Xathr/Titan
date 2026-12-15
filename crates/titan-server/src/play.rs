@@ -362,7 +362,8 @@ where
                         Ok(message) => {
                             // Entity packets about this very player are not for them.
                             let mine = slot.entity_id();
-                            if message.except != Some(mine) && message.only.is_none_or(|e| e == mine) {
+                            let in_sight = message.near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) <= radius + 1);
+                            if in_sight && message.except != Some(mine) && message.only.is_none_or(|e| e == mine) {
                                 scratch.extend_from_slice(&message.frame);
                             }
                         }

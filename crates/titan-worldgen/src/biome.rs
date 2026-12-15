@@ -305,6 +305,27 @@ pub struct Climate {
     weirdness: Arc<Node>,
 }
 
+/// One column's climate; see [`Climate::column`].
+pub struct ClimateColumn<'a> {
+    climate: &'a Climate,
+    x: i32,
+    z: i32,
+    flat: [i64; 5],
+    split: Option<(&'a Node, f32, bool)>,
+}
+
+impl ClimateColumn<'_> {
+    pub fn at(&self, quart_y: i32) -> Target {
+        let y = quart_y << 2;
+        let depth = match self.split {
+            Some((slope, flat, true)) => slope.sample(self.x, y, self.z) + flat,
+            Some((slope, flat, false)) => flat + slope.sample(self.x, y, self.z),
+            None => self.climate.depth.sample(self.x, y, self.z),
+        };
+        [self.flat[0], self.flat[1], self.flat[2], self.flat[3], quantize(depth), self.flat[4]]
+    }
+}
+
 impl Climate {
     pub fn new(data: &Data, world: &mut World<'_>) -> Self {
         let router = &data.settings("minecraft:overworld").expect("overworld settings")["noise_router"];
@@ -325,6 +346,37 @@ impl Climate {
         [self.temperature.sample(x, y, z), self.humidity.sample(x, y, z), self.continentalness.sample(x, y, z), self.erosion.sample(x, y, z), self.depth.sample(x, y, z), self.weirdness.sample(x, y, z)]
     }
 
+    /// The climate of a whole column of cells, worked out once: five of the
+    /// six values do not change with height, and the sixth (depth) is a slope
+    /// in height added to a value that does not. Gives exactly what
+    /// [`sample`](Self::sample) gives at every height.
+    pub fn column(&self, quart_x: i32, quart_z: i32) -> ClimateColumn<'_> {
+        let (x, z) = (quart_x << 2, quart_z << 2);
+        let mut depth = &self.depth;
+        while let Node::Pass(inner) = &**depth {
+            depth = inner;
+        }
+        // Depth as (the slope, the part that is the same at every height, whether the slope comes first).
+        let split = match &**depth {
+            Node::Binary(crate::density::Binary::Add, l, r) if matches!(**l, Node::Gradient { .. }) => Some((&**l, r.sample(x, 0, z), true)),
+            Node::Binary(crate::density::Binary::Add, l, r) if matches!(**r, Node::Gradient { .. }) => Some((&**r, l.sample(x, 0, z), false)),
+            _ => None,
+        };
+        ClimateColumn {
+            climate: self,
+            x,
+            z,
+            flat: [
+                quantize(self.temperature.sample(x, 0, z)),
+                quantize(self.humidity.sample(x, 0, z)),
+                quantize(self.continentalness.sample(x, 0, z)),
+                quantize(self.erosion.sample(x, 0, z)),
+                quantize(self.weirdness.sample(x, 0, z)),
+            ],
+            split,
+        }
+    }
+
     pub fn sample(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Target {
         let (x, y, z) = (quart_x << 2, quart_y << 2, quart_z << 2);
         [
@@ -341,6 +393,27 @@ impl Climate {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The quick way of working out a column gives what the slow way does.
+    #[test]
+    fn a_column_at_once_matches_cell_by_cell() {
+        let data = Data::load();
+        for seed in [1i64, 42, -99, 123_456_789] {
+            let mut world = World::new(&data, seed);
+            let climate = Climate::new(&data, &mut world);
+            let mut n = seed as u64 | 1;
+            for _ in 0..300 {
+                n ^= n << 13;
+                n ^= n >> 7;
+                n ^= n << 17;
+                let (qx, qz) = ((n % 20_000) as i32 - 10_000, ((n >> 20) % 20_000) as i32 - 10_000);
+                let column = climate.column(qx, qz);
+                for qy in [-16, -7, 0, 15, 16, 40, 79] {
+                    assert_eq!(column.at(qy), climate.sample(qx, qy, qz), "seed {seed} at {qx} {qy} {qz}");
+                }
+            }
+        }
+    }
 
     /// Lines starting with `C` hold what the game measured and chose at a
     /// quart position: seed qx qy qz, the six quantised values, the biome.

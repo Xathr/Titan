@@ -532,10 +532,11 @@ impl World {
     pub fn trim_caches(&self) {
         let _ = self.generator.trim_if_idle(std::time::Duration::ZERO);
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
-        crate::stats::give_back_memory();
         for chunk in self.read().values() {
             *chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
+        // Last, so that what was just let go of goes back to the system too.
+        crate::stats::give_back_memory();
     }
 
     /// Bytes held by edited chunks' blocks and by their cached encodings.

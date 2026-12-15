@@ -345,7 +345,7 @@ impl Mobs {
                 m.chatter = rng.range(200.0, 600.0) as u32;
                 if let Some(sound) = crate::sounds::id(m.kind.ambient()) {
                     let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
-                    shared.players.broadcast(frame(&EntitySound { sound, source, entity_id: m.id, volume: 1.0, pitch: 1.0 }));
+                    shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                 }
             } else {
                 m.chatter -= 1;
@@ -356,15 +356,15 @@ impl Mobs {
                 // then, or after a big jump, the exact position is sent.
                 let delta = [(m.pos.0 - m.sent.0) * 4096.0, (m.pos.1 - m.sent.1) * 4096.0, (m.pos.2 - m.sent.2) * 4096.0].map(|d| d.round());
                 if delta.iter().all(|d| d.abs() < 30_000.0) && (ticks + i64::from(m.id)) % 100 != 0 {
-                    shared.players.broadcast(frame(&MoveEntityPosRot { entity_id: m.id, delta: delta.map(|d| d as i16), yaw: m.yaw, pitch: 0.0, on_ground: m.on_ground }));
+                    shared.players.broadcast_near(frame(&MoveEntityPosRot { entity_id: m.id, delta: delta.map(|d| d as i16), yaw: m.yaw, pitch: 0.0, on_ground: m.on_ground }), cell(m.pos.0), cell(m.pos.2));
                     m.sent = (m.sent.0 + delta[0] / 4096.0, m.sent.1 + delta[1] / 4096.0, m.sent.2 + delta[2] / 4096.0);
                 } else {
-                    shared.players.broadcast(frame(&EntityPositionSync { entity_id: m.id, x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }));
+                    shared.players.broadcast_near(frame(&EntityPositionSync { entity_id: m.id, x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }), cell(m.pos.0), cell(m.pos.2));
                     m.sent = m.pos;
                 }
                 if m.yaw != m.sent_yaw {
                     m.sent_yaw = m.yaw;
-                    shared.players.broadcast(frame(&RotateHead { entity_id: m.id, yaw: m.yaw }));
+                    shared.players.broadcast_near(frame(&RotateHead { entity_id: m.id, yaw: m.yaw }), cell(m.pos.0), cell(m.pos.2));
                 }
             }
         }

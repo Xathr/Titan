@@ -30,6 +30,9 @@ pub struct Message {
     pub except: Option<i32>,
     /// If set, the message is for this player alone.
     pub only: Option<i32>,
+    /// If set, the chunk the message is about: players who are too far away
+    /// to have that chunk are not sent it.
+    pub near: Option<(i32, i32)>,
 }
 
 /// How many undelivered frames a connection may fall behind before it is
@@ -493,17 +496,22 @@ impl Players {
 
     pub fn broadcast(&self, frame: Frame) {
         // Fails only when nobody is listening, which is fine.
-        let _ = self.tx.send(Message { frame, except: None, only: None });
+        let _ = self.tx.send(Message { frame, except: None, only: None, near: None });
+    }
+
+    /// Sends to everyone close enough to see the block column at `(x, z)`.
+    pub fn broadcast_near(&self, frame: Frame, x: i32, z: i32) {
+        let _ = self.tx.send(Message { frame, except: None, only: None, near: Some((x >> 4, z >> 4)) });
     }
 
     /// Sends to everyone except the player with this entity ID.
     pub fn broadcast_except(&self, frame: Frame, entity_id: i32) {
-        let _ = self.tx.send(Message { frame, except: Some(entity_id), only: None });
+        let _ = self.tx.send(Message { frame, except: Some(entity_id), only: None, near: None });
     }
 
     /// Sends to one player only, in order with everything else that is broadcast.
     pub fn send_to(&self, entity_id: i32, frame: Frame) {
-        let _ = self.tx.send(Message { frame, except: None, only: Some(entity_id) });
+        let _ = self.tx.send(Message { frame, except: None, only: Some(entity_id), near: None });
     }
 
     /// The closest player (not a spectator) within reach of an item lying at `pos`.
@@ -536,10 +544,10 @@ impl Players {
         let (entity, announced) = (m.entity_id, m.announced);
         if selected_hand && announced {
             if let Some(equipment) = m.equipment() {
-                let _ = self.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None });
+                let _ = self.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None });
             }
         }
-        let _ = self.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity) });
+        let _ = self.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity), near: None });
         true
     }
 

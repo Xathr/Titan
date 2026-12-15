@@ -179,7 +179,7 @@ impl Shared {
                 .push(((x & 15) as u8, (y & 15) as u8, (z & 15) as u8, i32::from(state)));
         }
         for (section, blocks) in sections {
-            self.players.broadcast(frame(&titan_protocol::packets::play::SectionBlocksUpdate { section, blocks }));
+            self.players.broadcast_near(frame(&titan_protocol::packets::play::SectionBlocksUpdate { section, blocks }), section.0 * 16, section.2 * 16);
         }
     }
 
@@ -262,7 +262,7 @@ impl Shared {
     /// block actually changed.
     pub fn edit_block(&self, pos: (i32, i32, i32), state: u16) -> Result<bool, EditError> {
         let changed = self.world.set_block(pos, state, |_| {
-            self.players.broadcast(frame(&BlockUpdate { pos, state: i32::from(state) }));
+            self.players.broadcast_near(frame(&BlockUpdate { pos, state: i32::from(state) }), pos.0, pos.2);
         })?;
         if changed {
             crate::fluid::touch(self, pos);

@@ -885,6 +885,27 @@ mod tests {
         assert_eq!(body.last(), Some(&0), "nothing left to cut");
     }
 
+    /// A block changing far away is not sent to a player who cannot see it.
+    #[tokio::test]
+    async fn block_changes_out_of_sight_are_not_sent() {
+        use titan_protocol::packets::play::BlockUpdate;
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut s = login_and_join(addr, "Alice").await;
+        // One far beyond the view distance (2 chunks in tests), then one close by.
+        shared.edit_block((2000, -50, 2000), 1).unwrap();
+        shared.edit_block((5, -50, 5), 1).unwrap();
+        let body = next_with_id(&mut s, BlockUpdate::ID).await;
+        let mut near = Vec::new();
+        titan_protocol::Encode::encode(&BlockUpdate { pos: (5, -50, 5), state: 1 }, &mut near);
+        assert_eq!(body, near, "the first block change heard of is the near one");
+    }
+
     /// Sand put in mid-air falls to the ground, and sand above it follows.
     #[tokio::test]
     async fn sand_falls_until_something_holds_it() {
