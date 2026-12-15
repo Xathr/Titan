@@ -372,3 +372,130 @@ mod tests {
         assert!(body.len() > 2000);
     }
 }
+
+/// The `minecraft:container` data component: what a shulker box item holds.
+const CONTAINER: u32 = 78;
+
+/// How many bytes the extra data at the start of `bytes` takes, if it is
+/// only what the server understands (nothing, wear, a name).
+fn patch_len(bytes: &[u8]) -> Option<usize> {
+    let (added, mut at) = read_varint(bytes)?;
+    let (removed, used) = read_varint(&bytes[at..])?;
+    at += used;
+    if removed != 0 {
+        return None;
+    }
+    for _ in 0..added {
+        let (kind, used) = read_varint(&bytes[at..])?;
+        at += used;
+        match u8::try_from(kind).ok()? {
+            DAMAGE => at += read_varint(&bytes[at..])?.1,
+            CUSTOM_NAME => {
+                if *bytes.get(at)? != 8 {
+                    return None;
+                }
+                at += 3 + usize::from(u16::from_be_bytes([*bytes.get(at + 1)?, *bytes.get(at + 2)?]));
+            }
+            _ => return None,
+        }
+    }
+    (at <= bytes.len()).then_some(at)
+}
+
+/// A shulker box item holding `contents`: one plain item if it is empty.
+pub fn pack_box(item: i32, contents: &[Vec<u8>]) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.push(1);
+    write_varint(&mut out, item as u32);
+    if contents.iter().all(|s| s.first().is_none_or(|c| *c == 0)) {
+        out.extend_from_slice(&[0, 0]);
+        return out;
+    }
+    out.extend_from_slice(&[1, 0]);
+    write_varint(&mut out, CONTAINER);
+    write_varint(&mut out, contents.len() as u32);
+    // Each slot: whether it holds anything, then the item, how many, and its extra data.
+    for stack in contents {
+        let held = Stack::from_raw(stack);
+        if held.is_empty() {
+            out.push(0);
+        } else {
+            out.push(1);
+            write_varint(&mut out, held.item as u32);
+            write_varint(&mut out, held.count as u32);
+            out.extend_from_slice(&held.data);
+        }
+    }
+    out
+}
+
+/// What a shulker box item holds: `slots` stacks. `None` if the item carries
+/// something the server cannot read (it is then left alone, not emptied).
+pub fn unpack_box(stack: &[u8], slots: usize) -> Option<Vec<Vec<u8>>> {
+    let empty = || vec![vec![0u8]; slots];
+    let (count, mut at) = read_varint(stack)?;
+    if count == 0 {
+        return Some(empty());
+    }
+    at += read_varint(&stack[at..])?.1;
+    let (added, used) = read_varint(&stack[at..])?;
+    at += used;
+    let (removed, used) = read_varint(&stack[at..])?;
+    at += used;
+    if removed != 0 || added > 1 {
+        return None;
+    }
+    if added == 0 {
+        return Some(empty());
+    }
+    let (kind, used) = read_varint(&stack[at..])?;
+    at += used;
+    if kind != CONTAINER {
+        return None;
+    }
+    let (n, used) = read_varint(&stack[at..])?;
+    at += used;
+    let mut out = empty();
+    for slot in 0..n as usize {
+        let present = *stack.get(at)?;
+        at += 1;
+        if present == 0 {
+            continue;
+        }
+        let (item, used) = read_varint(&stack[at..])?;
+        at += used;
+        let (count, used) = read_varint(&stack[at..])?;
+        at += used;
+        let len = patch_len(&stack[at..])?;
+        if let Some(place) = out.get_mut(slot) {
+            *place = Stack { item: item as i32, count: count as i32, data: stack[at..at + len].to_vec() }.to_raw();
+        }
+        at += len;
+    }
+    (at == stack.len()).then_some(out)
+}
+
+#[cfg(test)]
+mod box_tests {
+    use super::*;
+
+    #[test]
+    fn a_shulker_box_item_carries_what_was_in_it() {
+        let shulker = crate::drops::item_named("shulker_box").unwrap();
+        let mut contents = vec![vec![0u8]; 27];
+        contents[0] = Stack::new(1, 64).to_raw();
+        contents[5] = build(crate::drops::item_named("iron_pickaxe").unwrap(), 17, Some("Digger")).to_raw();
+        let packed = pack_box(shulker, &contents);
+        assert_eq!(unpack_box(&packed, 27), Some(contents));
+        // An empty box is a plain item, and unpacks to nothing.
+        let plain = pack_box(shulker, &vec![vec![0u8]; 27]);
+        assert_eq!(plain, Stack::new(shulker, 1).to_raw());
+        assert_eq!(unpack_box(&plain, 27), Some(vec![vec![0u8]; 27]));
+        // Something unknown inside is not guessed at.
+        let mut odd = packed.clone();
+        let last = odd.len() - 1;
+        odd[last] = 99;
+        odd.push(1);
+        assert_eq!(unpack_box(&odd, 27), None);
+    }
+}

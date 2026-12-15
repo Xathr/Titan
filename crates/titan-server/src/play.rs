@@ -935,6 +935,13 @@ mod tests {
             lines.push(format!("{name} {}", out.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         };
         add("UpdateRecipes", &|o| titan_protocol::encode_frame(o, 0x89, &crate::station::recipes_packet()).unwrap());
+        add("ShulkerItem", &|o| {
+            let mut contents = vec![vec![0u8]; 27];
+            contents[0] = crate::drops::stack_of(1, 64);
+            contents[3] = crate::drops::stack_of(crate::drops::item_named("diamond").unwrap(), 5);
+            let stack = crate::station::pack_box(crate::drops::item_named("shulker_box").unwrap(), &contents);
+            encode_typed(o, &titan_protocol::packets::play::ContainerSetSlot { window: 0, state_id: 0, slot: 36, stack }).unwrap()
+        });
         add("BlockChangedAck", &|o| encode_typed(o, &BlockChangedAck { sequence: 9 }).unwrap());
         add("BlockUpdate", &|o| encode_typed(o, &BlockUpdate { pos: (1, 70, -2), state: 9 }).unwrap());
         add("ChunkBatchStart", &|o| encode_typed(o, &ChunkBatchStart).unwrap());

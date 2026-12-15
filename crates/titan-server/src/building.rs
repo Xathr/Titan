@@ -166,7 +166,17 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 if let Some(state) = old {
                     shared.players.broadcast_except(frame(&titan_protocol::packets::play::LevelEvent { event: titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, data: i32::from(state) }), slot.entity_id());
                 }
+                // A shulker box keeps what is in it: it drops as one item that carries the lot.
+                let shulker = old.map(|s| shared.world.blocks().name_of(s)).filter(|n| n.ends_with("shulker_box")).and_then(crate::drops::item_named);
+                if let Some(item) = shulker {
+                    let contents = chest.take().unwrap_or_default();
+                    if mode == 0 || contents.iter().any(|s| s.first().is_some_and(|c| *c != 0)) {
+                        let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.25, f64::from(pos.2) + 0.5);
+                        shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::station::pack_box(item, &contents));
+                    }
+                }
                 if mode == 0 {
+                    let old = if shulker.is_some() { None } else { old };
                     drop_for_break(shared, old, pos, chest, slot.held_item().and_then(crate::drops::item_name));
                     wear_held_tool(shared, slot, crate::wear::cost_of_breaking);
                     if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
@@ -489,8 +499,24 @@ fn try_place(
             return None;
         }
     }
+    // A shulker box is put down with what its item holds. One holding
+    // something the server cannot read stays an item, so nothing is lost.
+    let held_stack = slot.inventory().and_then(|inv| inv.get(36 + usize::from(slot.selected_hotbar())).cloned());
+    let boxed = if blocks.name_of(placement.state).ends_with("shulker_box") {
+        match held_stack.as_deref().map(|s| crate::station::unpack_box(s, 27)) {
+            Some(Some(contents)) => Some(contents),
+            Some(None) => return None,
+            None => None,
+        }
+    } else {
+        None
+    };
     let done = shared.edit_block(placement.pos, placement.state).is_ok();
     if done {
+        if let Some(contents) = boxed {
+            shared.world.entities().create_box(placement.pos, 27);
+            shared.world.entities().set_chest(placement.pos, contents);
+        }
         // The other half of a tall plant that was replaced goes too.
         if let Some(tall) = replaced.filter(|n| matches!(n.as_str(), "tall_grass" | "large_fern" | "tall_seagrass" | "tall_dry_grass")) {
             for other in [(x, y + 1, z), (x, y - 1, z)] {
