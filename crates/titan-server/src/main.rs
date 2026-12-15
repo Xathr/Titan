@@ -15,6 +15,7 @@ mod connection;
 mod farming;
 mod fluid;
 mod gravity;
+mod hopper;
 mod lang;
 mod leveldat;
 mod iteminfo;

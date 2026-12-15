@@ -17,13 +17,15 @@ struct Info {
     food: HashMap<i32, Food>,
     stack: HashMap<i32, u32>,
     wear: HashMap<i32, u32>,
+    /// What an anvil mends each item with.
+    repair: HashMap<i32, Vec<i32>>,
 }
 
 fn info() -> &'static Info {
     static INFO: OnceLock<Info> = OnceLock::new();
     INFO.get_or_init(|| {
         let ids: HashMap<&str, i32> = include_str!("../data/items.txt").lines().enumerate().map(|(i, n)| (n, i as i32)).collect();
-        let (mut food, mut stack, mut wear) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let (mut food, mut stack, mut wear, mut repair) = (HashMap::new(), HashMap::new(), HashMap::new(), HashMap::new());
         for line in include_str!("../data/item_info.txt").lines() {
             let p: Vec<&str> = line.split(' ').collect();
             let Some(&id) = p.get(1).and_then(|n| ids.get(n)) else { continue };
@@ -38,6 +40,9 @@ fn info() -> &'static Info {
                         stack.insert(id, size);
                     }
                 }
+                ["r", _, with] => {
+                    repair.insert(id, with.split(',').filter_map(|i| i.parse().ok()).collect());
+                }
                 ["d", _, uses] => {
                     if let Ok(uses) = uses.parse() {
                         wear.insert(id, uses);
@@ -46,8 +51,13 @@ fn info() -> &'static Info {
                 _ => {}
             }
         }
-        Info { food, stack, wear }
+        Info { food, stack, wear, repair }
     })
+}
+
+/// Whether an anvil can mend `item` with `material`.
+pub fn mends(item: i32, material: i32) -> bool {
+    info().repair.get(&item).is_some_and(|with| with.contains(&material))
 }
 
 pub fn food_of(item: i32) -> Option<Food> {

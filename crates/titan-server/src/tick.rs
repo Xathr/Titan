@@ -53,6 +53,9 @@ pub async fn run(shared: Arc<Shared>) {
         }
         shared.run_scheduled(ticks);
         crate::gravity::tick(&shared, ticks);
+        if ticks % crate::hopper::EVERY == 0 {
+            crate::hopper::tick(&shared);
+        }
         if ticks % 20 == 0 {
             crate::farming::tick(&shared);
         }

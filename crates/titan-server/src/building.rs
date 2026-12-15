@@ -503,6 +503,9 @@ fn try_place(
         if blocks.name_of(placement.state) == "chest" {
             shared.world.entities().create_chest(placement.pos);
         }
+        if let Some((slots, _, _)) = crate::container::box_of(blocks.name_of(placement.state)) {
+            shared.world.entities().create_box(placement.pos, slots);
+        }
         if let Some(kind) = crate::container::furnace_kind(blocks.name_of(placement.state)) {
             shared.world.entities().create_furnace_kind(placement.pos, kind);
         }

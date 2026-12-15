@@ -200,7 +200,19 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
             if b.is_empty() {
                 return if renamed { (Stack { count: a.count, ..build(a.item, da, name) }, 1) } else { none };
             }
-            let (Some(max), true) = (durability(a.item), a.item == b.item) else { return none };
+            let Some(max) = durability(a.item) else { return none };
+            if crate::iteminfo::mends(a.item, b.item) {
+                // Each piece of the material gives a quarter of the tool's life back.
+                let units = material_units(max, da, b.count);
+                if units == 0 {
+                    return none;
+                }
+                let repaired = da.saturating_sub(units as u32 * (max / 4).max(1));
+                return (build(a.item, repaired, name), units + i32::from(renamed));
+            }
+            if a.item != b.item {
+                return none;
+            }
             let Some((db, _)) = read(&b) else { return none };
             if da == 0 && !renamed {
                 return none;
@@ -210,6 +222,12 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
             (build(a.item, repaired, name), 2 + i32::from(renamed))
         }
     }
+}
+
+/// How many pieces of material mending takes: enough to finish the job, or all there are.
+fn material_units(max: u32, damage: u32, have: i32) -> i32 {
+    let each = (max / 4).max(1);
+    (damage.div_ceil(each) as i32).min(have).max(0)
 }
 
 /// Uses up the inputs after the result was taken.
@@ -224,6 +242,18 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
         Station::Plain => {}
         Station::Stonecutter => inputs.iter_mut().take(1).for_each(one_less),
         Station::Smithing => inputs.iter_mut().for_each(one_less),
+        Station::Anvil if inputs.len() >= 2 && crate::iteminfo::mends(inputs[0].item, inputs[1].item) => {
+            // Only as much material as the mending took.
+            let used = match (durability(inputs[0].item), read(&inputs[0])) {
+                (Some(max), Some((damage, _))) => material_units(max, damage, inputs[1].count),
+                _ => inputs[1].count,
+            };
+            inputs[0] = Stack::EMPTY;
+            inputs[1].count -= used;
+            if inputs[1].count <= 0 {
+                inputs[1] = Stack::EMPTY;
+            }
+        }
         Station::Grindstone | Station::Anvil => inputs.iter_mut().for_each(|s| *s = Stack::EMPTY),
     }
 }
@@ -319,6 +349,20 @@ mod tests {
         let (named, cost) = result(Station::Anvil, &[a.clone(), Stack::EMPTY], 0, Some("Digger"));
         assert_eq!((read(&named), cost), (Some((max - 50, Some("Digger".to_owned()))), 1));
         assert!(result(Station::Anvil, &[a, Stack::EMPTY], 0, None).0.is_empty(), "nothing to do");
+    }
+
+    #[test]
+    fn an_anvil_mends_with_the_right_material_and_uses_only_what_it_needs() {
+        let pick = item("iron_pickaxe");
+        let max = durability(pick).unwrap();
+        let worn = build(pick, max / 2, None);
+        let (mended, cost) = result(Station::Anvil, &[worn.clone(), Stack::new(item("iron_ingot"), 10)], 0, None);
+        assert_eq!((read(&mended), cost), (Some((0, None)), 3), "each ingot gives a quarter back, rounded down, so half takes three");
+        let mut inputs = vec![worn.clone(), Stack::new(item("iron_ingot"), 10)];
+        take(Station::Anvil, &mut inputs);
+        assert!(inputs[0].is_empty());
+        assert_eq!(inputs[1].count, 7);
+        assert!(result(Station::Anvil, &[worn, Stack::new(item("diamond"), 3)], 0, None).0.is_empty(), "diamonds do not mend iron");
     }
 
     #[test]

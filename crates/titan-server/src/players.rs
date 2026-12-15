@@ -318,7 +318,7 @@ impl Players {
             .members()
             .iter()
             .filter(|(_, m)| m.announced)
-            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect() }))
+            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)) }))
             .collect();
         let mut written = 0;
         for (id, data) in &all {
@@ -598,6 +598,7 @@ impl Players {
         let saved = self.data_dir().and_then(|dir| crate::playerdata::PlayerData::load(&dir, uuid));
         let mut motion = Motion::at(self.spawn.0, self.spawn.1, self.spawn.2);
         let (mut game_mode, mut slots, mut xp) = (self.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
+        let mut bed = None;
         if let Some(data) = saved {
             motion = Motion::at(data.position.0, data.position.1, data.position.2);
             motion.yaw = data.yaw;
@@ -607,6 +608,7 @@ impl Players {
             game_mode = data.game_mode;
             slots = data.slots.into_iter().collect();
             xp = data.xp;
+            bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));
         }
         members.insert(
             uuid,
@@ -628,7 +630,7 @@ impl Players {
                 hit_by: None,
                 xp,
                 xp_changed: false,
-                bed: None,
+                bed,
                 dig: None,
             },
         );
@@ -1084,7 +1086,7 @@ impl Drop for PlayerSlot<'_> {
         let announced = gone.as_ref().is_some_and(|m| m.announced);
         if let (Some(m), Some(dir)) = (&gone, self.players.data_dir()) {
             if m.announced {
-                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect() };
+                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)) };
                 if let Err(e) = data.save(&dir, self.uuid) {
                     warn!("could not save the data of {}: {e}", self.name);
                 }

@@ -232,6 +232,23 @@ impl Drops {
         self.list().push(Drop { id, uuid, pos, stack, age: 0, delay, vel, resting: false });
     }
 
+    /// Offers each item lying in the block at `cell` to `take`; the ones it
+    /// takes are gone from the ground.
+    pub fn take_into(&self, players: &Players, cell: (i32, i32, i32), mut take: impl FnMut(&[u8]) -> bool) {
+        let mut gone = Vec::new();
+        self.list().retain(|d| {
+            let here = (d.pos.0.floor() as i32, d.pos.1.floor() as i32, d.pos.2.floor() as i32) == cell;
+            if here && take(&d.stack) {
+                gone.push(d.id);
+                return false;
+            }
+            true
+        });
+        if !gone.is_empty() {
+            players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
+        }
+    }
+
     /// The packets that show every item already on the ground to a new arrival.
     pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         for d in self.list().iter() {

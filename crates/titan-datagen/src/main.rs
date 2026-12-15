@@ -189,7 +189,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
     let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
     write(output.join("mining.txt"), &mining(input, block_ids, tags.get("block").ok_or("no block tags")?)?)?;
-    write(output.join("item_info.txt"), &item_info(&input.join("reports/minecraft/components/item"))?)?;
+    write(output.join("item_info.txt"), &item_info(&input.join("reports/minecraft/components/item"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     // Sound names in id order, for the sound packets.
     let sounds = reports["minecraft:sound_event"]["entries"].as_object().ok_or("no sound registry")?;
     let mut by_id: Vec<(u64, &str)> = sounds.iter().filter_map(|(n, v)| Some((v["protocol_id"].as_u64()?, n.trim_start_matches("minecraft:")))).collect();
@@ -776,7 +776,7 @@ fn fuels(items_dir: &Path, providers: &Path) -> Result<String> {
 /// Food and stack sizes, from each item's default components: `f name
 /// nutrition saturation always` for food, `s name size` for any item that does
 /// not stack to 64, and `d name uses` for items that wear out.
-fn item_info(dir: &Path) -> Result<String> {
+fn item_info(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
     let mut files = Vec::new();
     walk(dir, &mut files)?;
     files.sort();
@@ -790,6 +790,10 @@ fn item_info(dir: &Path) -> Result<String> {
         }
         if let Some(max) = components["minecraft:max_damage"].as_u64() {
             let _ = writeln!(out, "d {name} {max}");
+        }
+        // What an anvil mends it with: `r name item ids`.
+        if let Some(with) = ingredient(&components["minecraft:repairable"]["items"], items, tags) {
+            let _ = writeln!(out, "r {name} {with}");
         }
         let food = &components["minecraft:food"];
         if let (Some(nutrition), Some(saturation)) = (food["nutrition"].as_i64(), food["saturation"].as_f64()) {

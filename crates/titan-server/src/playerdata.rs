@@ -28,6 +28,8 @@ pub struct PlayerData {
     pub xp: u32,
     /// Inventory slot and the stack in it (only slots that hold something).
     pub slots: Vec<(u8, Vec<u8>)>,
+    /// The bed the player comes back to after dying, if they have slept in one.
+    pub bed: Option<(i32, i32, i32)>,
 }
 
 impl PlayerData {
@@ -79,7 +81,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None })
     }
 
     /// The player as the game saves one.
@@ -99,7 +101,7 @@ impl PlayerData {
             })
             .collect();
         let (a, b) = (uuid.as_u128() >> 64, uuid.as_u128());
-        compound([
+        let mut tag = compound([
             ("DataVersion", Tag::Int(DATA_VERSION)),
             ("Pos", Tag::List(vec![Tag::Double(self.position.0), Tag::Double(self.position.1), Tag::Double(self.position.2)])),
             ("Rotation", Tag::List(vec![Tag::Float(self.yaw), Tag::Float(self.pitch)])),
@@ -110,7 +112,11 @@ impl PlayerData {
             ("Dimension", Tag::String("minecraft:overworld".into())),
             ("UUID", Tag::IntArray(vec![(a >> 32) as i32, a as i32, (b >> 32) as i32, b as i32])),
             ("Inventory", Tag::List(inventory)),
-        ])
+        ]);
+        if let (Some((x, y, z)), Tag::Compound(items)) = (self.bed, &mut tag) {
+            items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String("minecraft:overworld".into()))])));
+        }
+        tag
     }
 
     pub fn from_nbt(tag: &Tag) -> Option<Self> {
@@ -134,7 +140,10 @@ impl PlayerData {
         if ![x, y, z].iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots })
+        Some(Self { position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
+            Some(Tag::IntArray(p)) if p.len() == 3 => Some((p[0], p[1], p[2])),
+            _ => None,
+        } })
     }
 
     pub fn load(dir: &Path, uuid: Uuid) -> Option<Self> {
@@ -230,7 +239,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])] }
+        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None }
     }
 
     #[test]
@@ -254,6 +263,8 @@ mod tests {
         // Stone (id 1) x 1 in hotbar slot 0, and a stack with components kept as written.
         let mut data = sample();
         data.slots = vec![(36, build_stack(1, 1)), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF]), (5, build_stack(1, 1)), (45, build_stack(2, 7))];
+        // And a bed slept in, which is where the player comes back to.
+        data.bed = Some((10, 64, -3));
         let tag = data.to_nbt(Uuid::from_u128(7));
         let item = &tag.get("Inventory").unwrap().as_list().unwrap()[0];
         assert_eq!(item.get("id").and_then(Tag::as_str), Some("minecraft:stone"));

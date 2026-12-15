@@ -211,6 +211,11 @@ impl BlockEntities {
         }
     }
 
+    /// Where the blocks that hold exactly `slots` stacks are (hoppers hold five).
+    pub fn boxes_of(&self, slots: usize) -> Vec<Pos> {
+        self.chests().iter().filter(|(_, items)| items.len() == slots).map(|(pos, _)| *pos).collect()
+    }
+
     /// Makes the storage of a block that holds `slots` stacks, if it has none yet.
     pub fn create_box(&self, pos: Pos, slots: usize) {
         self.chests().entry(pos).or_insert_with(|| vec![EMPTY.to_vec(); slots]);

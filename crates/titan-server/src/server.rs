@@ -906,6 +906,40 @@ mod tests {
         assert_eq!(body, near, "the first block change heard of is the near one");
     }
 
+    /// A hopper takes items from the chest above it and passes them to the chest below.
+    #[tokio::test]
+    async fn a_hopper_moves_items_from_the_chest_above_to_the_one_below() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let _s = login_and_join(addr, "Alice").await;
+        let blocks = shared.world.blocks();
+        let state = |name: &str| blocks.state_for_item(crate::drops::item_named(name).unwrap()).unwrap();
+        let entities = shared.world.entities();
+        let (top, middle, bottom) = ((6, -55, 6), (6, -56, 6), (6, -57, 6));
+        shared.edit_block(bottom, state("chest")).unwrap();
+        shared.edit_block(middle, state("hopper")).unwrap();
+        shared.edit_block(top, state("chest")).unwrap();
+        entities.create_chest(bottom);
+        entities.create_box(middle, 5);
+        entities.create_chest(top);
+        let mut items = entities.chest(top).unwrap();
+        items[0] = crate::drops::stack_of(1, 3);
+        entities.set_chest(top, items);
+        let count = |pos| entities.chest(pos).unwrap().iter().filter_map(|s| crate::menu::Stack::from_raw(s).count.checked_add(0)).sum::<i32>();
+        for _ in 0..100 {
+            if count(bottom) == 3 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!((count(top), count(middle), count(bottom)), (0, 0, 3), "all three stones went down through the hopper");
+    }
+
     /// Sand put in mid-air falls to the ground, and sand above it follows.
     #[tokio::test]
     async fn sand_falls_until_something_holds_it() {
