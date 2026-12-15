@@ -514,7 +514,7 @@ impl World {
 
     /// Lets go of what the terrain generator keeps once nothing was made for a while.
     pub fn trim_idle_generation(&self) {
-        if self.generator.trim_if_idle(std::time::Duration::from_secs(20)) {
+        if self.generator.trim_if_idle(std::time::Duration::from_secs(8)) {
             crate::stats::give_back_memory();
         }
     }

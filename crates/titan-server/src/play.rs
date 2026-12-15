@@ -419,7 +419,7 @@ where
                     }
                     serverbound::PLAYER_ACTION => {
                         let action: PlayerAction = packet.decode()?;
-                        if action.action == titan_protocol::packets::play::BlockAction::Other(5) {
+                        if matches!(action.action, titan_protocol::packets::play::BlockAction::Other(titan_protocol::packets::play::RELEASE_USE_ITEM | titan_protocol::packets::play::CANCEL_USE_ITEM)) {
                             eating = None; // let go of the item
                         }
                         building::handle_action(shared, slot, &action);
@@ -824,6 +824,29 @@ mod tests {
             f(&mut out);
             lines.push(format!("{name} {}", out.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         };
+        add("BlockChangedAck", &|o| encode_typed(o, &BlockChangedAck { sequence: 9 }).unwrap());
+        add("BlockUpdate", &|o| encode_typed(o, &BlockUpdate { pos: (1, 70, -2), state: 9 }).unwrap());
+        add("ChunkBatchStart", &|o| encode_typed(o, &ChunkBatchStart).unwrap());
+        add("ChunkBatchFinished", &|o| encode_typed(o, &ChunkBatchFinished { batch_size: 4 }).unwrap());
+        add("GameEvent", &|o| encode_typed(o, &GameEvent { event: 3, value: 1.0 }).unwrap());
+        add("KeepAlive", &|o| encode_typed(o, &KeepAlive { id: 12345 }).unwrap());
+        add("MoveEntityPos", &|o| encode_typed(o, &MoveEntityPos { entity_id: 5, delta: [100, -20, 3], on_ground: true }).unwrap());
+        add("MoveEntityPosRot", &|o| encode_typed(o, &MoveEntityPosRot { entity_id: 5, delta: [1, 2, 3], yaw: 45.0, pitch: 10.0, on_ground: false }).unwrap());
+        add("MoveEntityRot", &|o| encode_typed(o, &MoveEntityRot { entity_id: 5, yaw: 45.0, pitch: 10.0, on_ground: true }).unwrap());
+        add("PlayerAbilities", &|o| encode_typed(o, &PlayerAbilities { invulnerable: true, flying: false, may_fly: true, instant_build: true, flying_speed: 0.05, walking_speed: 0.1 }).unwrap());
+        add("PlayerInfoRemove", &|o| encode_typed(o, &PlayerInfoRemove { players: vec![uuid] }).unwrap());
+        add("PlayerInfoUpdate", &|o| encode_typed(o, &PlayerInfoUpdate { players: vec![PlayerListEntry { uuid, name: "Zed".into(), game_mode: 1, properties: std::sync::Arc::from([]) }] }).unwrap());
+        add("RotateHead", &|o| encode_typed(o, &RotateHead { entity_id: 5, yaw: 90.0 }).unwrap());
+        add("SectionBlocksUpdate", &|o| encode_typed(o, &SectionBlocksUpdate { section: (0, 4, -1), blocks: vec![(1, 2, 3, 9), (15, 0, 15, 100)] }).unwrap());
+        add("SetCenterChunk", &|o| encode_typed(o, &SetCenterChunk { x: -3, z: 7 }).unwrap());
+        add("SetDefaultSpawnPosition", &|o| encode_typed(o, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".into(), x: 1, y: 70, z: 2, yaw: 0.0, pitch: 0.0 }).unwrap());
+        add("SetTime", &|o| encode_typed(o, &SetTime { game_time: 100, clock: 0, clock_ticks: 6000, rate: 1.0 }).unwrap());
+        add("SwingAnimation", &|o| encode_typed(o, &SwingAnimation { entity_id: 5, off_hand: false }).unwrap());
+        add("SyncPlayerPosition", &|o| encode_typed(o, &SyncPlayerPosition { teleport_id: 3, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
+        add("SystemChat", &|o| encode_typed(o, &SystemChat { text: "hello".into(), color: Some("yellow"), overlay: false }).unwrap());
+        add("PlayDisconnect", &|o| encode_typed(o, &PlayDisconnect { reason: "bye".into() }).unwrap());
+        add("SpawnPlayer", &|o| encode_typed(o, &SpawnPlayer { entity_id: 5, uuid, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
+        add("SetEntityData", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::Flags(2), DataEntry::Pose(5), DataEntry::MainHand(1), DataEntry::SkinParts(127)] }).unwrap());
         add("SpawnItem", &|o| encode_typed(o, &SpawnItem { entity_id: 5, uuid, x: 1.0, y: 70.0, z: 2.0 }).unwrap());
         add("ItemEntityData", &|o| encode_typed(o, &ItemEntityData { entity_id: 5, stack: stack.clone() }).unwrap());
         add("TakeItemEntity", &|o| encode_typed(o, &TakeItemEntity { item: 5, collector: 9, count: 1 }).unwrap());

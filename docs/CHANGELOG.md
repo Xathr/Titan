@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.72.0
+An audit of every packet against the game's own encoder and decoder, plus mining times.
+- Fixed: text written on a sign was read in the wrong order (the game sends the four lines first and the side last), so sign editing did not work with a real client.
+- Fixed: letting go of food did not cancel eating (the "release" action is number 6 in 26.4, not 5).
+- Fixed: in survival, things that break at once (grass, flowers, torches) did not break: the server waited for a "finished digging" packet the client never sends for them.
+- Mining now takes the game's time for the block and the tool in hand (stone 7.5 s by hand, 0.3 s with a diamond pickaxe; obsidian 41 s with an iron pickaxe), from the game's hardness and tool data. A break that arrives too early is refused, and bedrock cannot be mined.
+- All 44 packets the server sends in play are now decoded by the game's own decoder with the right values (2 need a loaded data pack and are checked by layout only), and 24 packets the client sends are pinned as test fixtures written by the game's own encoder (`crates/titan-protocol/tests`).
+- Memory used while exploring is handed back after 8 seconds of quiet instead of 20.
+
 ## v0.71.0
 - Tools wear out in survival: each block mined costs the pickaxe, axe, shovel, hoe or shears one use (a sword two), and each hit on an animal or zombie costs a sword one (other tools two). The durability bar shows, and at the last use the tool breaks for everyone to see. Durability comes from the game's item data (84 items). Tools that carry other data, such as enchantments or a custom name, are not worn, since the server does not read that data.
 

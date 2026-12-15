@@ -69,3 +69,8 @@ You need the Java version the server jar requires (Java 25 for Minecraft
 
 The generated data is derived from Mojang's files and contains only names and
 numeric IDs.
+
+
+## hardness.txt
+
+`mining.txt` needs each block's hardness and whether it needs the right tool. The game's data generator does not write these, so a small Java program reads them from the game (`BlockStateBase.destroySpeed` by reflection and `requiresCorrectToolForDrops()` for every block's default state) and writes `hardness.txt` (`name hardness 0|1` per line) into the generator output folder, next to `light.txt`, before `titan-datagen` runs.

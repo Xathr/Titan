@@ -238,6 +238,8 @@ struct Member {
     /// Experience points earned in all, and whether the client has yet to be told.
     xp: u32,
     xp_changed: bool,
+    /// The block being dug and when the player started.
+    dig: Option<((i32, i32, i32), std::time::Instant)>,
 }
 
 impl Member {
@@ -593,6 +595,7 @@ impl Players {
                 damage: 0.0,
                 xp,
                 xp_changed: false,
+                dig: None,
             },
         );
         drop(members);
@@ -717,6 +720,26 @@ impl PlayerSlot<'_> {
     /// The hotbar slot (0 to 8) the player has selected.
     pub fn selected_hotbar(&self) -> u8 {
         self.players.members().get(&self.uuid).map_or(0, |m| m.selected)
+    }
+
+    /// The player began digging the block at `pos`.
+    pub fn start_dig(&self, pos: (i32, i32, i32)) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.dig = Some((pos, std::time::Instant::now()));
+        }
+    }
+
+    /// How long the player has been digging the block at `pos`, if they started on it.
+    pub fn dig_time(&self, pos: (i32, i32, i32)) -> Option<std::time::Duration> {
+        let members = self.players.members();
+        let (at, since) = members.get(&self.uuid)?.dig?;
+        (at == pos).then(|| since.elapsed())
+    }
+
+    pub fn stop_dig(&self) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.dig = None;
+        }
     }
 
     /// Takes one item out of a hotbar slot; returns the stack that is left, as the client writes it.

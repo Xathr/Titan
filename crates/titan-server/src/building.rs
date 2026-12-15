@@ -87,19 +87,44 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     // Adventure and spectator players cannot break blocks; survival players
     // break them when their own digging finishes, creative players at once.
     let mode = slot.game_mode();
-    let breaks_now = match action.action {
-        BlockAction::StartDestroy => mode == 1,
-        BlockAction::StopDestroy => mode == 0,
-        _ => false,
-    };
+    let pos = action.pos;
+    // Survival digging takes the time the game says it does for this block and tool.
+    let (mut breaks_now, mut start_digging) = (false, false);
+    if mode == 1 {
+        breaks_now = action.action == BlockAction::StartDestroy;
+    } else if mode == 0 && matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) {
+        let block = shared.world.block_at_resident(pos.0, pos.1, pos.2).and_then(|s| shared.world.blocks().def_of(s)).map(|d| d.name.as_str());
+        if let Some(block) = block.filter(|b| crate::mining::breakable(b)) {
+            let tool = slot.held_item().and_then(crate::drops::item_name);
+            let ticks = crate::mining::break_ticks(block, tool);
+            match action.action {
+                // Things that break at once (plants, torches) go on the first packet.
+                BlockAction::StartDestroy if ticks == 0 => breaks_now = true,
+                BlockAction::StartDestroy => start_digging = true,
+                // The game accepts a break once seven tenths of the time has passed.
+                _ => {
+                    let needed = std::time::Duration::from_millis(u64::from(ticks) * 50 * 7 / 10).saturating_sub(std::time::Duration::from_millis(100));
+                    breaks_now = ticks == 0 || slot.dig_time(pos).is_some_and(|t| t >= needed);
+                }
+            }
+        }
+    }
+    if start_digging {
+        slot.start_dig(pos);
+        acknowledge(shared, slot, action.sequence);
+        return;
+    }
     if matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) && !breaks_now {
         resync(shared, slot, action.pos);
         acknowledge(shared, slot, action.sequence);
         return;
     }
+    if action.action == BlockAction::AbortDestroy {
+        slot.stop_dig();
+    }
     match action.action {
         BlockAction::StartDestroy | BlockAction::StopDestroy => {
-            let pos = action.pos;
+            slot.stop_dig();
             let allowed = World::in_bounds(pos.0, pos.1, pos.2)
                 && within_reach(slot.position(), pos)
                 && shared

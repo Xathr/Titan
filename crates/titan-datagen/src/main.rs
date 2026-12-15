@@ -185,6 +185,8 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("recipes.txt"), &crafting_recipes(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("smelting.txt"), &smelting(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
+    let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
+    write(output.join("mining.txt"), &mining(input, block_ids, tags.get("block").ok_or("no block tags")?)?)?;
     write(output.join("item_info.txt"), &item_info(&input.join("reports/minecraft/components/item"))?)?;
     write(output.join("items.txt"), &item_names(&reports)?)?;
     write(output.join("block_states.txt"), &block_states(&read_json(&input.join("reports/blocks.json"))?)?)?;
@@ -465,6 +467,48 @@ fn crafting_recipes(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<St
             }
             _ => {}
         }
+    }
+    Ok(out)
+}
+
+/// How blocks are mined: `b name hardness needs_tool` for every block (from
+/// `hardness.txt`, written by the Java dump), `t item rule;rule` for every tool
+/// (a rule is `blocks:speed:correct`, with `-` for what it leaves out and
+/// `#tag` for a block tag), and `T tag name,name` for each tag a tool names.
+fn mining(input: &Path, blocks: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
+    let mut out = std::fs::read_to_string(input.join("hardness.txt")).map_err(|e| format!("hardness.txt: {e}"))?.lines().map(|l| format!("b {l}\n")).collect::<String>();
+    let by_id: HashMap<i32, &str> = blocks.iter().map(|(n, i)| (*i, n.trim_start_matches("minecraft:"))).collect();
+    let dir = input.join("reports/minecraft/components/item");
+    let mut files = Vec::new();
+    walk(&dir, &mut files)?;
+    files.sort();
+    let mut used: std::collections::BTreeSet<String> = Default::default();
+    for file in files {
+        let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
+        let item = read_json(&file)?;
+        let Some(rules) = item["components"]["minecraft:tool"]["rules"].as_array() else { continue };
+        let mut parts = Vec::new();
+        for rule in rules {
+            let target = match &rule["blocks"] {
+                Value::String(t) => match t.strip_prefix('#') {
+                    Some(tag) => format!("#{}", tag.trim_start_matches("minecraft:")),
+                    None => t.trim_start_matches("minecraft:").to_owned(),
+                },
+                Value::Array(list) => list.iter().filter_map(Value::as_str).map(|n| n.trim_start_matches("minecraft:")).collect::<Vec<_>>().join(","),
+                _ => continue,
+            };
+            if let Some(tag) = target.strip_prefix('#') {
+                used.insert(tag.to_owned());
+            }
+            let speed = rule["speed"].as_f64().map_or("-".to_owned(), |v| v.to_string());
+            let correct = rule["correct_for_drops"].as_bool().map_or("-", |c| if c { "1" } else { "0" });
+            parts.push(format!("{target}:{speed}:{correct}"));
+        }
+        let _ = writeln!(out, "t {name} {}", parts.join(";"));
+    }
+    for tag in used {
+        let names: Vec<&str> = tags.get(&tag).map(|ids| ids.iter().filter_map(|i| by_id.get(i).copied()).collect()).unwrap_or_default();
+        let _ = writeln!(out, "T {tag} {}", names.join(","));
     }
     Ok(out)
 }

@@ -696,6 +696,10 @@ pub enum BlockAction {
     Other(i32),
 }
 
+/// `PlayerAction` numbers Titan does not give a name: letting go of an item in use, or cancelling its use.
+pub const RELEASE_USE_ITEM: i32 = 6;
+pub const CANCEL_USE_ITEM: i32 = 7;
+
 /// Serverbound, Play state, ID 0x29 (Player Action).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerAction {
@@ -1320,8 +1324,9 @@ impl Packet for UpdateSign {
 impl Decode for UpdateSign {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let pos = unpack_position(r.read_i64()?);
-        let front = r.read_bool()?;
-        Ok(Self { pos, front, lines: [r.read_string(384)?, r.read_string(384)?, r.read_string(384)?, r.read_string(384)?] })
+        // The four lines come first; which side was written comes last.
+        let lines = [r.read_string(384)?, r.read_string(384)?, r.read_string(384)?, r.read_string(384)?];
+        Ok(Self { pos, front: r.read_bool()?, lines })
     }
 }
 
