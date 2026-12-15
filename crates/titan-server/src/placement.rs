@@ -144,6 +144,10 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
         }
         changes.push(("type", if top_half { "top" } else { "bottom" }));
     }
+    // Leaves a player puts down never wither.
+    if def.has("persistent") {
+        changes.push(("persistent", "true"));
+    }
     if def.has("hanging") && click.face == 0 {
         changes.push(("hanging", "true"));
     }

@@ -940,6 +940,38 @@ mod tests {
         assert_eq!((count(top), count(middle), count(bottom)), (0, 0, 3), "all three stones went down through the hopper");
     }
 
+    /// Leaves wither once their log is gone; leaves near another log stay.
+    #[tokio::test]
+    async fn leaves_wither_when_their_log_is_gone() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let _s = login_and_join(addr, "Alice").await;
+        let blocks = shared.world.blocks();
+        let state = |name: &str| blocks.state_for_item(crate::drops::item_named(name).unwrap()).unwrap();
+        let (log, leaf) = (state("oak_log"), state("oak_leaves"));
+        // Two small trees ten blocks apart: a log with leaves on top and beside it.
+        for x in [10, 20] {
+            shared.edit_block((x, -60, 10), log).unwrap();
+            for at in [(x, -59, 10), (x + 1, -60, 10), (x + 1, -59, 10)] {
+                shared.edit_block(at, leaf).unwrap();
+            }
+        }
+        shared.edit_block((10, -60, 10), 0).unwrap();
+        let leaves_at = |x: i32| [(x, -59, 10), (x + 1, -60, 10), (x + 1, -59, 10)].iter().filter(|p| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.name_of(s) == "oak_leaves")).count();
+        for _ in 0..300 {
+            if leaves_at(10) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!((leaves_at(10), leaves_at(20)), (0, 3), "the felled tree's leaves went, the other tree kept its own");
+    }
+
     /// Sand put in mid-air falls to the ground, and sand above it follows.
     #[tokio::test]
     async fn sand_falls_until_something_holds_it() {

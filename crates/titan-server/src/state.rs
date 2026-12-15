@@ -86,6 +86,8 @@ pub struct Shared {
     scheduled: std::sync::Mutex<Schedule>,
     /// Sand, gravel and the like on their way down.
     pub falling: std::sync::Mutex<Vec<crate::gravity::Falling>>,
+    /// Leaves that have lost their tree, and when each goes.
+    pub decaying: std::sync::Mutex<Vec<(i64, (i32, i32, i32))>>,
 }
 
 impl Shared {
@@ -144,6 +146,7 @@ impl Shared {
             weather: AtomicU8::new(0),
             scheduled: std::sync::Mutex::default(),
             falling: std::sync::Mutex::default(),
+            decaying: std::sync::Mutex::default(),
             stats: crate::stats::Stats::new(),
             next_entity_id: AtomicI32::new(1),
         })
@@ -261,11 +264,16 @@ impl Shared {
     /// Changes a block and tells every player about it. Returns whether the
     /// block actually changed.
     pub fn edit_block(&self, pos: (i32, i32, i32), state: u16) -> Result<bool, EditError> {
+        // Whether a log is being taken away (leaves may then have nothing to hang on).
+        let log_before = self.world.is_resident(pos.0 >> 4, pos.2 >> 4) && self.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| crate::leaves::is_log(self.world.blocks().name_of(s)));
         let changed = self.world.set_block(pos, state, |_| {
             self.players.broadcast_near(frame(&BlockUpdate { pos, state: i32::from(state) }), pos.0, pos.2);
         })?;
         if changed {
             crate::fluid::touch(self, pos);
+            if log_before && !crate::leaves::is_log(self.world.blocks().name_of(state)) {
+                crate::leaves::log_removed(self, pos);
+            }
             // Sand and gravel fall when put over nothing, or when what held them goes.
             for p in [pos, (pos.0, pos.1 + 1, pos.2)] {
                 if self.world.is_resident(p.0 >> 4, p.2 >> 4) && self.world.block_at(p.0, p.1, p.2).is_some_and(|s| crate::gravity::falls(self.world.blocks().name_of(s))) {
