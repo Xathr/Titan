@@ -992,6 +992,27 @@ mod tests {
         assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap()), (2, 1), "two stones");
     }
 
+    #[tokio::test]
+    async fn a_click_that_claims_items_from_nowhere_is_corrected() {
+        use titan_protocol::packets::play::{ContainerSetContent, OpenScreen};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        pick_item(&mut s, 36, crate::drops::item_named("chest").unwrap()).await;
+        select_slot(&mut s, 0).await;
+        right_click(&mut s, (3, -61, 0), 1, 1).await;
+        select_slot(&mut s, 1).await;
+        right_click(&mut s, (3, -60, 0), 1, 2).await;
+        let (_, body) = next_of(&mut s, &[OpenScreen::ID]).await;
+        let window = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        next_of(&mut s, &[ContainerSetContent::ID]).await;
+        // A dishonest client clicks an empty chest slot and says 64 diamonds are now on its cursor.
+        let diamond = crate::drops::item_named("diamond").unwrap();
+        click(&mut s, window, 0, &[], Some((diamond, 64))).await;
+        let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
+        let (_, stacks) = window_contents(&body);
+        assert!(stacks.iter().flatten().all(|(item, _)| *item != diamond), "the server shows the window as it is: no diamonds");
+    }
+
     /// Measures how long the server takes to answer a block placement.
     /// Run with `cargo test --release -- --ignored --nocapture build_speed`.
     #[tokio::test]
@@ -1037,8 +1058,13 @@ mod tests {
         let (id, body) = next_of(&mut alice, &[update, ack]).await;
         assert_eq!(id, update);
         assert_eq!(block_update(&body), ((3, -60, 0), 1));
-        let (id, body) = next_of(&mut alice, &[update, ack]).await;
-        assert_eq!(id, ack, "the acknowledgement follows the change");
+        // The server then says what the clicked block and its neighbour are, and acknowledges.
+        let body = loop {
+            let (id, body) = next_of(&mut alice, &[update, ack]).await;
+            if id == ack {
+                break body;
+            }
+        };
         assert_eq!(titan_protocol::Reader::new(&body).read_varint().unwrap(), 7);
         let (_, body) = next_of(&mut bob, &[update]).await;
         assert_eq!(block_update(&body), ((3, -60, 0), 1));

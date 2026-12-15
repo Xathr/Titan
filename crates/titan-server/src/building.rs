@@ -35,11 +35,13 @@ pub struct Hotbar {
     pub inv_grid: std::cell::RefCell<Vec<Vec<u8>>>,
     /// What the cursor holds in the player's own inventory window.
     pub inv_carried: std::cell::RefCell<Vec<u8>>,
+    /// A drag across slots in progress.
+    pub drag: std::cell::RefCell<crate::menu::DragState>,
 }
 
 impl Default for Hotbar {
     fn default() -> Self {
-        Self { selected: 0, window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()) }
+        Self { selected: 0, window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()), drag: Default::default() }
     }
 }
 
@@ -294,13 +296,18 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         // Survival uses the block up; the client has already taken one off its own count.
         let _ = slot.use_one(slot.selected_hotbar());
     }
-    if placed.is_none() {
-        // Nothing was placed: make sure the client's guess is corrected.
-        resync(shared, slot, click.pos);
-        if let Some((dx, dy, dz)) = face_offset(click.face) {
-            let (x, y, z) = click.pos;
-            resync(shared, slot, (x + dx, y + dy, z + dz));
-        }
+    // As the game does: say what the clicked block and the one beside it really
+    // are, whatever the client guessed.
+    resync(shared, slot, click.pos);
+    if let Some((dx, dy, dz)) = face_offset(click.face) {
+        let (x, y, z) = click.pos;
+        resync(shared, slot, (x + dx, y + dy, z + dz));
+    }
+    if placed.is_none() && !click.off_hand && slot.game_mode() == 0 {
+        // The client may have taken one off its count for a block that was refused.
+        let hand = slot.selected_hotbar();
+        let stack = slot.inventory().map_or_else(|| vec![0], |inv| inv[36 + usize::from(hand)].clone());
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hand), stack }));
     }
     acknowledge(shared, slot, click.sequence);
 }

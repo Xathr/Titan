@@ -20,6 +20,7 @@ mod mobs;
 mod logging;
 mod login;
 mod nbt;
+mod menu;
 mod mining;
 mod net;
 #[cfg(feature = "online")]

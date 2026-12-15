@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.77.0
+The inventory and container code is rebuilt on the game's own rules.
+- Every click in a window (your inventory, chests, crafting tables, furnaces) is now worked out by the server exactly as the game does it, a port of the game's click logic: left and right click, shift-click (including crafting everything at once and sorting fuel and ore into a furnace), number keys and F, double-click gathering, dragging a stack across slots, Q over a slot, middle-click in creative, armour slots that take only armour, and the fuel slot that takes only fuel. Before, the server believed whatever the client said each slot held, which went wrong whenever the two disagreed.
+- If the client's own guess differs from the server's result, the server sends the window as it really is. Items can no longer be invented by a dishonest client.
+- After every right-click on a block the server now says what that block and the one beside it are, as the game does, so a refused placement no longer leaves a ghost block; in survival the hand's count is sent back too.
+
 ## v0.76.0
 Fixes from the first real-client test of 0.75.
 - Fixed: breaking blocks in survival was refused almost everywhere on generated terrain (the block came back). The time check looked the block up only in chunks the server happened to have in memory, which is a small part of what a player sees. Introduced in 0.72.
