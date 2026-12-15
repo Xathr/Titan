@@ -9,7 +9,7 @@ use tokio::net::TcpStream;
 use tokio::time::timeout;
 use tracing::{debug, trace};
 use titan_protocol::packets::configuration::{
-    ClientInformation, ConfigDisconnect, FeatureFlags, FinishConfiguration, FinishConfigurationAck, IGNORABLE_SERVERBOUND,
+    ClientInformation, FeatureFlags, FinishConfiguration, FinishConfigurationAck, IGNORABLE_SERVERBOUND,
     KnownPack, KnownPacksRequest, KnownPacksResponse, PluginMessage,
 };
 use titan_protocol::packets::handshake::{Handshake, Intent};
@@ -348,21 +348,19 @@ where
     encode_typed(&mut out, &KnownPacksRequest { packs: vec![core.clone()] })?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
 
-    // Registry entries are sent by name only, so the client must already have
-    // the vanilla data pack for exactly this version.
+    // A client that has the vanilla data pack for exactly this version is
+    // sent registry entries by name only. Any other client, which means one
+    // on another version, is sent every entry in full.
     let mut info = None;
     let response: KnownPacksResponse = expect(r, KnownPacksResponse::ID, &mut info).await?.decode()?;
-    if !response.packs.contains(&core) {
-        let message = format!("Your client does not have the data for Minecraft {GAME_VERSION}.");
-        write_typed(w, &ConfigDisconnect { reason: message }).await?;
-        return finish(r, w).await;
-    }
-
-    // Every registry and the tags, then finish. The registry data is the same
-    // for everyone, so it goes out from where it is stored, not from a copy.
     let mut finish_frame = Vec::new();
     encode_typed(&mut finish_frame, &FinishConfiguration)?;
-    write_all_vectored(w, &[&shared.config_data.frames, &finish_frame]).await.map_err(ProtocolError::from)?;
+    let data = &shared.config_data;
+    if response.packs.contains(&core) {
+        write_all_vectored(w, &[&data.frames, &finish_frame]).await.map_err(ProtocolError::from)?;
+    } else {
+        write_all_vectored(w, &[data.full_registries(), data.tags(), &finish_frame]).await.map_err(ProtocolError::from)?;
+    }
 
     expect(r, FinishConfigurationAck::ID, &mut info).await?.decode::<FinishConfigurationAck>()?;
 

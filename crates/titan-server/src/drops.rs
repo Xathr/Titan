@@ -15,8 +15,6 @@ use crate::players::{Players, frame};
 
 /// Ticks until a dropped item can be picked up.
 const PICKUP_DELAY: u32 = 10;
-/// Ticks until a dropped item vanishes (five minutes).
-const LIFETIME: u32 = 6000;
 /// How close a player has to be, sideways and up and down.
 const REACH_XZ: f64 = 1.2;
 const REACH_Y: (f64, f64) = (-1.0, 2.0);
@@ -251,6 +249,7 @@ impl Drops {
             return;
         }
         let mut gone = Vec::new();
+        let lifetime = shared.config.item_despawn_seconds.saturating_mul(20);
         list.retain_mut(|d| {
             d.age += 1;
             if !d.resting {
@@ -260,7 +259,7 @@ impl Drops {
                     players.broadcast(frame(&titan_protocol::packets::play::EntityPositionSync { entity_id: d.id, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, on_ground: true }));
                 }
             }
-            if d.age >= LIFETIME {
+            if d.age >= lifetime {
                 gone.push(d.id);
                 return false;
             }

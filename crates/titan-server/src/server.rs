@@ -1099,6 +1099,63 @@ mod tests {
         }
     }
 
+    /// A 1.21.4 client does not have 26.4's built-in data, so it must be sent
+    /// every registry in full and then make it into the world.
+    #[tokio::test]
+    async fn a_1_21_4_client_gets_through_configuration_into_the_world() {
+        use titan_protocol::WriteExt;
+        let (addr, _shutdown) = start().await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, 769, Intent::Login).await;
+        let mut body = Vec::new();
+        body.write_string("Oldie");
+        body.write_uuid(uuid::Uuid::from_u128(5));
+        write_packet(&mut s, 0x00, &body).await.unwrap();
+        async fn next(s: &mut TcpStream) -> titan_protocol::RawPacket {
+            tokio::time::timeout(Duration::from_secs(10), read_packet(s)).await.expect("a packet").expect("the connection stays open")
+        }
+        assert_eq!(next(&mut s).await.id, 0x02, "login success");
+        write_packet(&mut s, 0x03, &[]).await.unwrap();
+        // Configuration, with 1.21.4's packet numbers.
+        let (mut registries, mut biggest) = (0, 0);
+        loop {
+            let raw = next(&mut s).await;
+            match raw.id {
+                0x02 => panic!("disconnected: {}", String::from_utf8_lossy(&raw.body)),
+                0x0E => {
+                    // "Which packs do you know?" Its own, not the server's.
+                    let mut known = Vec::new();
+                    known.write_varint(1);
+                    known.write_string("minecraft");
+                    known.write_string("core");
+                    known.write_string("1.21.4");
+                    write_packet(&mut s, 0x07, &known).await.unwrap();
+                }
+                0x07 => {
+                    registries += 1;
+                    biggest = biggest.max(raw.body.len());
+                }
+                0x03 => break,
+                _ => {}
+            }
+        }
+        assert!(registries >= 10, "{registries} registries");
+        assert!(biggest > 5_000, "registries carry their entries in full");
+        write_packet(&mut s, 0x03, &[]).await.unwrap();
+        // Play: the login packet (0x2C in 1.21.4) and then chunks (0x28).
+        let (mut login, mut chunks) = (false, 0);
+        while chunks < 9 {
+            let raw = next(&mut s).await;
+            match raw.id {
+                0x1D => panic!("disconnected: {}", String::from_utf8_lossy(&raw.body)),
+                0x2C => login = true,
+                0x28 => chunks += 1,
+                _ => {}
+            }
+        }
+        assert!(login);
+    }
+
     #[tokio::test]
     async fn an_unknown_version_is_refused_and_an_allow_list_is_obeyed() {
         // Protocol 5 (1.7) has no translator.
@@ -1850,10 +1907,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn client_without_the_core_pack_is_told_why() {
-        use titan_protocol::packets::configuration::{
-            ConfigDisconnect, KnownPack, KnownPacksRequest, KnownPacksResponse,
-        };
+    async fn client_without_the_core_pack_is_sent_the_registries_in_full() {
+        use titan_protocol::packets::configuration::{KnownPack, KnownPacksRequest, KnownPacksResponse, REGISTRY_DATA_ID};
         use titan_protocol::packets::login::{LoginAcknowledged, LoginStart};
 
         let (addr, _shutdown) = start().await;
@@ -1868,7 +1923,9 @@ mod tests {
             }
         }
         send(&mut s, &KnownPacksResponse { packs: vec![KnownPack::core("1.0")] }).await;
-        assert_eq!(read_packet(&mut s).await.unwrap().id, ConfigDisconnect::ID);
+        let first = read_packet(&mut s).await.unwrap();
+        assert_eq!(first.id, REGISTRY_DATA_ID);
+        assert!(first.body.len() > 5_000, "biomes, written out");
     }
 
     #[tokio::test]

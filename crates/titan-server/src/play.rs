@@ -298,6 +298,7 @@ where
     let mut ahead: Option<(usize, tokio::task::JoinHandle<()>)> = None;
     let mut hotbar = Hotbar::default();
     let mut vitals = crate::vitals::Vitals::default();
+    vitals.hungry = shared.config.hunger;
     let mut heal_ticker = interval_at(tokio::time::Instant::now() + std::time::Duration::from_millis(250), std::time::Duration::from_millis(250));
     // Eating: when it began, which item, from which hotbar slot.
     let mut eating: Option<(Instant, i32, u8)> = None;
@@ -393,7 +394,7 @@ where
                                     }
                                 }
                                 last_move = Some(((x, y, z), mv.on_ground));
-                                let damage = vitals.moved(y, mv.on_ground, soft);
+                                let damage = vitals.moved(y, mv.on_ground, soft || !shared.config.fall_damage && y > -64.0);
                                 if damage > 0.0 {
                                     let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else { "fall" };
                                     hurt(w, shared, slot, &mut vitals, damage, cause, None).await?;

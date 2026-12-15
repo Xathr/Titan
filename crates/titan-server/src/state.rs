@@ -121,6 +121,7 @@ impl Shared {
             ));
         }
         let players = Players::with_spawn(config.max_players as usize, world.spawn());
+        players.set_default_game_mode(config.default_game_mode().unwrap_or(1));
         if !config.world_dir.as_os_str().is_empty() {
             players.set_data_dir(config.world_dir.join("playerdata"));
         }

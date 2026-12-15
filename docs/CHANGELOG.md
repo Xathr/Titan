@@ -1,5 +1,11 @@
 # Changelog
 
+## December 2026: older clients fixed, more settings, new logo
+- **Fixed: clients on other versions were turned away** with "Your client does not have the data for Minecraft 26.4". A client that does not have 26.4's built-in data is now sent every registry in full (biomes, dimensions, damage types and the rest), which is what older clients need. Checked with a 1.21.4 login that goes through configuration and receives chunks.
+- New settings in `titan.toml`: `default_gamemode`, `hunger`, `fall_damage`, `item_despawn_seconds`, `spawn_animals`, `spawn_monsters`, `animals_per_player`, `monsters_per_player`. An existing file keeps working; delete it (or add the lines) to see them.
+- New logo: a block moon with a ring. It is also the default icon in the server list.
+- Releases are quicker: builds run alongside the tests. `cargo build --profile quick` rebuilds in seconds for trying a change.
+
 ## December 2026: other versions can join
 - **Multiversion.** Clients on Minecraft 1.16 to 26.3 can now join. The translation core of the Multiversion plugin is built into the server as the `titan-multiversion` crate: a client that is not on 26.4 is logged in in its own version and every packet is translated both ways, inside the server, with no extra port or process. `multiversion = false` in `titan.toml` turns it off; `allowed_versions` chooses which versions may join (`"*"`, a version, a family such as `"1.21.*"`, or a range such as `"1.21.5-26.3"`). Online mode works for them too: their account is checked in their own version and handed to the server.
 - Middle click in creative picks the block you point at (or a creature's spawn egg): it selects the item if it is in the hotbar, fetches it from the bag, or makes one.

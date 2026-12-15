@@ -274,6 +274,8 @@ pub struct Players {
     tx: broadcast::Sender<Message>,
     wake: Notify,
     max: usize,
+    /// Game mode of a player with no saved data.
+    default_mode: std::sync::atomic::AtomicI32,
     spawn: (f64, f64, f64),
     /// Where each player's data is kept, if the world is saved.
     data_dir: Mutex<Option<std::path::PathBuf>>,
@@ -285,8 +287,13 @@ impl Players {
         Self::with_spawn(max, FLAT_SPAWN)
     }
 
+    /// Sets the game mode given to players joining for the first time.
+    pub fn set_default_game_mode(&self, mode: i32) {
+        self.default_mode.store(mode, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn with_spawn(max: usize, spawn: (f64, f64, f64)) -> Self {
-        Self { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, spawn, data_dir: Mutex::new(None) }
+        Self { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), spawn, data_dir: Mutex::new(None) }
     }
 
     /// Players' positions and inventories are kept in this folder from now on.
@@ -580,7 +587,7 @@ impl Players {
         }
         let saved = self.data_dir().and_then(|dir| crate::playerdata::PlayerData::load(&dir, uuid));
         let mut motion = Motion::at(self.spawn.0, self.spawn.1, self.spawn.2);
-        let (mut game_mode, mut slots, mut xp) = (1, std::collections::BTreeMap::new(), 0);
+        let (mut game_mode, mut slots, mut xp) = (self.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
         if let Some(data) = saved {
             motion = Motion::at(data.position.0, data.position.1, data.position.2);
             motion.yaw = data.yaw;

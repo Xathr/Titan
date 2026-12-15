@@ -179,6 +179,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     write(output.join("registry_data.txt"), &render_registries(&synced))?;
     write(output.join("tags.txt"), &render_tags(&tags))?;
+    std::fs::write(output.join("registries_full.bin"), full_registries(&data, &synced)?).map_err(|e| e.to_string())?;
     write(output.join("world_blocks.txt"), &world_blocks)?;
     write(output.join("drops.txt"), &block_drops(&data.join("loot_table/blocks"))?)?;
     let item_ids = lookup.get("minecraft:item").ok_or("no item registry")?;
@@ -201,6 +202,114 @@ fn run(input: &Path, output: &Path) -> Result<()> {
         tags.len()
     );
     Ok(())
+}
+
+/// Every synchronized registry with the full contents of each entry, as the
+/// bodies of ready-made Registry Data packets (each one after its length as
+/// four bytes). Clients that do not have this version's built-in data pack,
+/// which is every client on another version, are sent these.
+fn full_registries(data: &Path, synced: &[(&str, Vec<String>)]) -> Result<Vec<u8>> {
+    // Parts of a biome only the world generator reads; clients never get them.
+    const BIOME_SERVER_ONLY: [&str; 5] = ["features", "carvers", "spawners", "spawn_costs", "creature_spawn_probability"];
+    let mut out = Vec::new();
+    for (registry, names) in synced {
+        let mut body = Vec::new();
+        put_string(&mut body, &format!("minecraft:{registry}"));
+        put_varint(&mut body, names.len() as u32);
+        for name in names {
+            let mut value = read_json(&data.join(registry).join(format!("{name}.json")))?;
+            if *registry == "worldgen/biome"
+                && let Some(map) = value.as_object_mut()
+            {
+                for key in BIOME_SERVER_ONLY {
+                    map.remove(key);
+                }
+            }
+            put_string(&mut body, &format!("minecraft:{name}"));
+            body.push(1);
+            // Network NBT: the root tag has a type but no name.
+            body.push(nbt_type(&value));
+            nbt_payload(&mut body, &value);
+        }
+        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        out.extend_from_slice(&body);
+    }
+    Ok(out)
+}
+
+fn put_varint(out: &mut Vec<u8>, mut v: u32) {
+    while v >= 0x80 {
+        out.push(v as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+}
+
+fn put_string(out: &mut Vec<u8>, s: &str) {
+    put_varint(out, s.len() as u32);
+    out.extend_from_slice(s.as_bytes());
+}
+
+/// The NBT tag type a JSON value is written as.
+fn nbt_type(v: &Value) -> u8 {
+    match v {
+        Value::Null | Value::Bool(_) => 1,
+        Value::Number(n) => match n.as_i64() {
+            Some(i) if i32::try_from(i).is_ok() => 3,
+            Some(_) => 4,
+            None if n.as_f64().is_some_and(|f| f64::from(f as f32) == f) => 5,
+            None => 6,
+        },
+        Value::String(_) => 8,
+        Value::Array(_) => 9,
+        Value::Object(_) => 10,
+    }
+}
+
+fn nbt_name(out: &mut Vec<u8>, s: &str) {
+    out.extend_from_slice(&(s.len() as u16).to_be_bytes());
+    out.extend_from_slice(s.as_bytes());
+}
+
+fn nbt_payload(out: &mut Vec<u8>, v: &Value) {
+    match v {
+        Value::Null => out.push(0),
+        Value::Bool(b) => out.push(u8::from(*b)),
+        Value::Number(n) => match nbt_type(v) {
+            3 => out.extend_from_slice(&(n.as_i64().unwrap_or(0) as i32).to_be_bytes()),
+            4 => out.extend_from_slice(&n.as_i64().unwrap_or(0).to_be_bytes()),
+            5 => out.extend_from_slice(&(n.as_f64().unwrap_or(0.0) as f32).to_be_bytes()),
+            _ => out.extend_from_slice(&n.as_f64().unwrap_or(0.0).to_be_bytes()),
+        },
+        Value::String(s) => nbt_name(out, s),
+        Value::Array(items) => {
+            // A list holds one type. Mixed lists are written the way the game
+            // does it: every element that is not a compound is wrapped in one
+            // under an empty name.
+            let first = items.first().map_or(0, nbt_type);
+            let mixed = items.iter().any(|i| nbt_type(i) != first);
+            out.push(if mixed { 10 } else { first });
+            out.extend_from_slice(&(items.len() as i32).to_be_bytes());
+            for item in items {
+                if mixed && !item.is_object() {
+                    out.push(nbt_type(item));
+                    nbt_name(out, "");
+                    nbt_payload(out, item);
+                    out.push(0);
+                } else {
+                    nbt_payload(out, item);
+                }
+            }
+        }
+        Value::Object(map) => {
+            for (key, value) in map {
+                out.push(nbt_type(value));
+                nbt_name(out, key);
+                nbt_payload(out, value);
+            }
+            out.push(0);
+        }
+    }
 }
 
 fn render_registries(synced: &[(&str, Vec<String>)]) -> String {

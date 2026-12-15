@@ -14,8 +14,6 @@ use uuid::Uuid;
 use crate::players::frame;
 use crate::state::Shared;
 
-/// Most animals around any one player.
-const PER_PLAYER: usize = 12;
 /// Ticks between spawn attempts.
 const SPAWN_EVERY: i64 = 60;
 /// Animals farther than this from every player are removed.
@@ -31,8 +29,6 @@ const NOTICE: f64 = 24.0;
 const HIT_RANGE: f64 = 1.3;
 const HIT_DAMAGE: f32 = 3.0;
 const HIT_EVERY: u32 = 20;
-/// Most zombies around any one player.
-const ZOMBIES_PER_PLAYER: usize = 5;
 /// Ticks a creature cannot be hurt again after a hit (half a second).
 const HURT_TICKS: u32 = 10;
 /// Ticks a dead animal lies there before vanishing.
@@ -369,10 +365,10 @@ impl Mobs {
         let zombies = list.iter().filter(|m| m.kind.hostile()).count();
         let animals = list.len() - zombies;
         let mut wanted = None;
-        if ticks % SPAWN_EVERY == 0 && animals < PER_PLAYER * players.len() {
+        if shared.config.spawn_animals && ticks % SPAWN_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
             wanted = spawn_pack(shared, &players, list, rng);
         }
-        if ticks % SPAWN_EVERY == 30 && zombies < ZOMBIES_PER_PLAYER * targets.len() && rng.unit() < 0.5 {
+        if shared.config.spawn_monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * targets.len() && rng.unit() < 0.5 {
             wanted = spawn_zombie(shared, &players, dark_sky, list, rng);
         }
         wanted

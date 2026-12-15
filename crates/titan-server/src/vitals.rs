@@ -19,6 +19,8 @@ pub struct Vitals {
     food: i32,
     saturation: f32,
     exhaustion: f32,
+    /// False when the server has hunger turned off.
+    pub hungry: bool,
     dead: bool,
     /// Highest point since the feet last left the ground, while falling.
     peak: Option<f64>,
@@ -27,7 +29,7 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, dead: false, peak: None, last_heal: Instant::now() }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, hungry: true, dead: false, peak: None, last_heal: Instant::now() }
     }
 }
 
@@ -51,6 +53,9 @@ impl Vitals {
 
     /// Tires the player; enough of it empties saturation, then food.
     pub fn exhaust(&mut self, amount: f32) {
+        if !self.hungry {
+            return;
+        }
         self.exhaustion = (self.exhaustion + amount).min(40.0);
         while self.exhaustion >= 4.0 {
             self.exhaustion -= 4.0;

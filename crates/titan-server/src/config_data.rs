@@ -8,6 +8,7 @@ use titan_protocol::packets::configuration::{REGISTRY_DATA_ID, UPDATE_TAGS_ID};
 use titan_protocol::{WriteExt, encode_frame};
 
 const REGISTRY_DATA: &str = include_str!("../data/registry_data.txt");
+const REGISTRIES_FULL: &[u8] = include_bytes!("../data/registries_full.bin");
 const TAGS: &str = include_str!("../data/tags.txt");
 
 #[derive(Debug, thiserror::Error)]
@@ -32,6 +33,10 @@ pub struct ConfigData {
     /// All Registry Data packets followed by Update Tags, back to back.
     pub frames: Vec<u8>,
     pub registry_count: usize,
+    /// Where the Update Tags packet starts in `frames`.
+    tags_start: usize,
+    /// The same registries with every entry written out, built on first use.
+    full: std::sync::OnceLock<Vec<u8>>,
 }
 
 impl ConfigData {
@@ -54,6 +59,7 @@ impl ConfigData {
             encode_frame(&mut frames, REGISTRY_DATA_ID, &body)?;
         }
 
+        let tags_start = frames.len();
         let tag_sections = sections("tags.txt", tags)?;
         let mut body = Vec::new();
         body.write_varint(tag_sections.len() as i32);
@@ -81,7 +87,30 @@ impl ConfigData {
         }
         encode_frame(&mut frames, UPDATE_TAGS_ID, &body)?;
 
-        Ok(Self { frames, registry_count: registries.len() })
+        Ok(Self { frames, registry_count: registries.len(), tags_start, full: std::sync::OnceLock::new() })
+    }
+
+    /// The Update Tags packet on its own.
+    pub fn tags(&self) -> &[u8] {
+        &self.frames[self.tags_start..]
+    }
+
+    /// Registry Data packets that carry every entry in full, for clients that
+    /// do not have this version's built-in data: clients on other versions.
+    pub fn full_registries(&self) -> &[u8] {
+        self.full.get_or_init(|| {
+            let mut frames = Vec::with_capacity(REGISTRIES_FULL.len() + 256);
+            let mut rest = REGISTRIES_FULL;
+            while let Some((len, tail)) = rest.split_first_chunk::<4>() {
+                let len = u32::from_be_bytes(*len) as usize;
+                let Some((body, tail)) = tail.split_at_checked(len) else { break };
+                if encode_frame(&mut frames, REGISTRY_DATA_ID, body).is_err() {
+                    break;
+                }
+                rest = tail;
+            }
+            frames
+        })
     }
 }
 

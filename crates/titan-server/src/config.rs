@@ -60,6 +60,22 @@ pub struct Config {
     pub whitelist: bool,
     /// Whether players can hurt each other.
     pub pvp: bool,
+    /// The game mode of a player joining for the first time.
+    pub default_gamemode: String,
+    /// Whether survival players get hungry.
+    pub hunger: bool,
+    /// Whether falling hurts.
+    pub fall_damage: bool,
+    /// Whether pigs, cows, sheep and chickens appear.
+    pub spawn_animals: bool,
+    /// Whether zombies appear at night.
+    pub spawn_monsters: bool,
+    /// How many animals may live near each player.
+    pub animals_per_player: u32,
+    /// How many monsters may hunt each player.
+    pub monsters_per_player: u32,
+    /// Seconds before an item lying on the ground disappears.
+    pub item_despawn_seconds: u32,
     /// Let clients on other Minecraft versions join, translated to this one.
     pub multiversion: bool,
     /// Which versions may join: "*" for all, a version ("26.2"), a family
@@ -87,6 +103,14 @@ impl Default for Config {
             online_mode: true,
             whitelist: false,
             pvp: true,
+            default_gamemode: "creative".to_owned(),
+            hunger: true,
+            fall_damage: true,
+            spawn_animals: true,
+            spawn_monsters: true,
+            animals_per_player: 12,
+            monsters_per_player: 5,
+            item_despawn_seconds: 300,
             multiversion: true,
             allowed_versions: vec!["*".to_owned()],
             session_server: "https://sessionserver.mojang.com".to_owned(),
@@ -171,6 +195,33 @@ whitelist = {whitelist}
 # true = survival players can hurt each other.
 pvp = {pvp}
 
+# The game mode a player gets the first time they join:
+# "survival", "creative", "adventure" or "spectator".
+# Players who have joined before keep the mode they had (/gamemode changes it).
+default_gamemode = "{default_gamemode}"
+
+# false = survival players never get hungry.
+hunger = {hunger}
+
+# false = falling never hurts.
+fall_damage = {fall_damage}
+
+# Seconds before an item lying on the ground disappears (300 = 5 minutes).
+# Lower keeps busy servers lighter.
+item_despawn_seconds = {item_despawn}
+
+# --- Mobs --------------------------------------------------
+
+# Whether pigs, cows, sheep and chickens appear.
+spawn_animals = {spawn_animals}
+
+# Whether zombies appear at night.
+spawn_monsters = {spawn_monsters}
+
+# The most animals and monsters kept near each player. Lower uses less CPU.
+animals_per_player = {animals}
+monsters_per_player = {monsters}
+
 # --- Other Minecraft versions ------------------------------
 
 # true  = players on other versions (1.16 to 26.3) can join; what they send
@@ -225,6 +276,14 @@ seed = {seed}
             online = self.online_mode,
             whitelist = self.whitelist,
             pvp = self.pvp,
+            default_gamemode = self.default_gamemode,
+            hunger = self.hunger,
+            fall_damage = self.fall_damage,
+            item_despawn = self.item_despawn_seconds,
+            spawn_animals = self.spawn_animals,
+            spawn_monsters = self.spawn_monsters,
+            animals = self.animals_per_player,
+            monsters = self.monsters_per_player,
             multiversion = self.multiversion,
             allowed_versions = toml::Value::Array(self.allowed_versions.iter().cloned().map(toml::Value::String).collect()),
             session = toml::Value::String(self.session_server.clone()),
@@ -234,6 +293,11 @@ seed = {seed}
             seed = self.seed,
             gen_threads = self.generation_threads,
         )
+    }
+
+    /// `default_gamemode` as the game's number for it.
+    pub fn default_game_mode(&self) -> Option<i32> {
+        ["survival", "creative", "adventure", "spectator"].iter().position(|m| *m == self.default_gamemode).map(|i| i as i32)
     }
 
     /// Resolves `worker_threads`, applying the automatic default.
@@ -256,6 +320,15 @@ seed = {seed}
         }
         if !(2..=32).contains(&self.view_distance) {
             return Err(ConfigError::Invalid("view_distance must be between 2 and 32".into()));
+        }
+        if self.default_game_mode().is_none() {
+            return Err(ConfigError::Invalid("default_gamemode must be \"survival\", \"creative\", \"adventure\" or \"spectator\"".into()));
+        }
+        if self.item_despawn_seconds == 0 {
+            return Err(ConfigError::Invalid("item_despawn_seconds must be at least 1".into()));
+        }
+        if self.animals_per_player > 100 || self.monsters_per_player > 100 {
+            return Err(ConfigError::Invalid("animals_per_player and monsters_per_player must be at most 100".into()));
         }
         if self.max_players == 0 {
             return Err(ConfigError::Invalid("max_players must be at least 1".into()));
