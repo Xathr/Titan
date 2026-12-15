@@ -73,7 +73,11 @@ where
         Err(ConnectionError::Protocol(err)) if err.is_disconnect() => {
             trace!(%peer, "client disconnected");
         }
-        Err(err) => debug!(%peer, %err, "connection ended with error"),
+        Err(err) => {
+            #[cfg(test)]
+            eprintln!("connection ended with error: {err}");
+            debug!(%peer, %err, "connection ended with error");
+        }
     }
 }
 
@@ -366,6 +370,20 @@ where
 
     // Now in the play state. When it ends, close without losing a final kick.
     let result = serve_play(r, w, shared, slot, info).await;
+    // If the server gave up on the player, say why: to them and in the console.
+    match &result {
+        Err(ConnectionError::Protocol(err)) if err.is_disconnect() => {}
+        Err(err) => {
+            let reason = match err {
+                ConnectionError::TimedOut => crate::lang::tr("kick_timeout"),
+                ConnectionError::UnexpectedPacket(id) => crate::lang::tr_with("kick_unknown_packet", &[("packet", &format!("{id:#04x}"))]),
+                ConnectionError::Protocol(err) => crate::lang::tr_with("kick_bad_packet", &[("packet", &format!("{:#04x}", slot.last_packet())), ("error", &err.to_string())]),
+            };
+            tracing::warn!("§c! §f{}§r was disconnected: §c{reason}", slot.name());
+            let _ = write_typed(w, &titan_protocol::packets::play::PlayDisconnect { reason }).await;
+        }
+        Ok(()) => {}
+    }
     // Close gracefully so a final kick message is not lost to a TCP reset.
     let _ = finish(r, w).await;
     result

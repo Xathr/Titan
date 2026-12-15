@@ -623,7 +623,7 @@ impl Players {
         );
         drop(members);
         self.wake.notify_one();
-        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None) })
+        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None), last_packet: std::sync::atomic::AtomicI32::new(-1) })
     }
 }
 
@@ -638,9 +638,20 @@ pub struct PlayerSlot<'a> {
     entity_id: i32,
     joined: std::time::Instant,
     address: Mutex<Option<std::net::SocketAddr>>,
+    /// The number of the packet being handled, for saying which one went wrong.
+    last_packet: std::sync::atomic::AtomicI32,
 }
 
 impl PlayerSlot<'_> {
+    /// Notes which packet from the player is being handled.
+    pub fn note_packet(&self, id: i32) {
+        self.last_packet.store(id, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    pub fn last_packet(&self) -> i32 {
+        self.last_packet.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     /// Remembers where the player connected from, for the console.
     pub fn set_address(&self, address: std::net::SocketAddr) {
         *self.address.lock().unwrap_or_else(|e| e.into_inner()) = Some(address);

@@ -205,6 +205,15 @@ impl Connection {
         let pkt = Packet::new(ids::LOGIN_C_DISCONNECT, w.into_inner());
         if matches!(self.phase, Phase::LoginStart | Phase::LoginAwaitKey | Phase::LoginAwaitOptions | Phase::LoginAuth | Phase::BackendConnecting | Phase::BackendLogin) {
             self.client_pkt(&pkt, out);
+        } else if matches!(self.phase, Phase::Configuration | Phase::Play) {
+            // Past login the reason goes out as the server's own disconnect packet,
+            // translated like any other, so the player sees why and not a bare "Disconnected".
+            let id = if self.state == State::Play { ids::PLAY_C_DISCONNECT } else { ids::CONFIG_C_DISCONNECT };
+            let text = message.as_bytes();
+            let mut payload = vec![0x08];
+            payload.extend_from_slice(&(text.len().min(usize::from(u16::MAX)) as u16).to_be_bytes());
+            payload.extend_from_slice(&text[..text.len().min(usize::from(u16::MAX))]);
+            let _ = self.relay_clientbound(id, payload, out);
         }
         self.phase = Phase::Closed;
         out.push(Action::Close(message.to_string()));
@@ -217,6 +226,12 @@ impl Connection {
             match self.client_in.next_packet() {
                 Ok(Some(pkt)) => {
                     if let Err(e) = self.handle_client_packet(pkt, shared, out) {
+                        // In the world, a packet from the game that cannot be translated is
+                        // left out and reported; the player stays.
+                        if self.phase == Phase::Play {
+                            err_log(out, color::bad(&format!("could not translate a packet from {}: {e}", self.username)));
+                            continue;
+                        }
                         self.kick_json(&e, out);
                         return;
                     }
@@ -625,7 +640,12 @@ impl Connection {
                 Ok(Some(crate::proto::frame::Frame::Packet(pkt))) => {
                     if let Err(e) = self.handle_backend_packet(pkt, shared, out) {
                         err_log(out, color::bad(&crate::i18n::console("console.backend_packet_error", &[("player", &self.username), ("error", &e)])));
-                        self.kick_key(if e.contains("pumpkin.toml") { "kick.misconfigured" } else { "kick.internal_error" }, &[], out);
+                        // In the world, one packet that cannot be translated is left out
+                        // (and reported) rather than costing the player their connection.
+                        if self.phase == Phase::Play {
+                            continue;
+                        }
+                        self.kick_json(&format!("The server could not translate a packet for Minecraft {}: {e}", self.client_version.name()), out);
                         return;
                     }
                     if self.phase == Phase::Closed {
@@ -826,7 +846,7 @@ impl Connection {
         }
         let mut pkt = Packet::new(id, payload);
         let translated = match self.chain.as_mut() {
-            Some(chain) if !chain.is_passthrough() => chain.clientbound(state_before, pkt)?,
+            Some(chain) if !chain.is_passthrough() => chain.clientbound(state_before, pkt).map_err(|e| format!("clientbound packet {id:#04x}: {e}"))?,
             _ => {
                 if state_before == State::Play
                     && let Some(fixed) = self.native_repair.get_or_insert_with(translate::v26_3::V26_4To26_3::new).repair_native(&pkt)
@@ -853,7 +873,7 @@ impl Connection {
 
     fn relay_serverbound(&mut self, id: i32, payload: Vec<u8>, out: &mut Vec<Action>) -> Result<(), String> {
         let pkt = Packet::new(id, payload);
-        let translated = self.translate_serverbound(pkt)?;
+        let translated = self.translate_serverbound(pkt).map_err(|e| format!("serverbound packet {id:#04x}: {e}"))?;
         self.send_backend_packets(translated, out);
         Ok(())
     }

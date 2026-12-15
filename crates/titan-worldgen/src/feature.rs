@@ -682,6 +682,8 @@ enum Needs {
     Ceiling,
     /// On a sturdy block below.
     SturdyBelow,
+    /// A mangrove propagule: on anything that supports vegetation, or clay.
+    Propagule,
     /// Seagrass: on a sturdy block that is not magma, in water.
     Seagrass,
     /// Tall seagrass: like seagrass, with a source of water at the spot.
@@ -722,6 +724,7 @@ fn plant_named(base: &str) -> Option<Plant> {
         "tall_seagrass" => Some(Plant { needs: Needs::TallSeagrass, double: true }),
         "sea_pickle" => single(Needs::SeaPickle),
         sapling if sapling.ends_with("_sapling") => single(Needs::Vegetation),
+        "mangrove_propagule" => single(Needs::Propagule),
         _ => None,
     }
 }
@@ -820,6 +823,7 @@ impl Ctx {
         match plant.needs {
             Needs::Vegetation => self.supports_vegetation.contains(self.name(below)),
             Needs::Dry => self.supports_dry_vegetation.contains(self.name(below)),
+            Needs::Propagule => self.supports_vegetation.contains(self.name(below)) || self.name(below) == "clay",
             Needs::Sturdy => self.flags[usize::from(below)] & FLAG_GROUND != 0,
             Needs::Nothing => true,
             Needs::Cane => {
@@ -1050,6 +1054,7 @@ struct Disk {
 }
 
 /// A block, a weighted choice of blocks, or one whose property is rolled each time it is placed.
+#[derive(Debug)]
 enum StateSource {
     One(u16),
     Weighted(Vec<(u16, u32)>, u32),

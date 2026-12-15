@@ -362,6 +362,7 @@ where
             }
             packet = r.next_packet() => {
                 let packet = packet?;
+                slot.note_packet(packet.id);
                 match packet.id {
                     serverbound::KEEP_ALIVE => {
                         let response: KeepAliveResponse = packet.decode()?;

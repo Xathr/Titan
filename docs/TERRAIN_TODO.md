@@ -15,30 +15,28 @@ large columns), cave vines, glow lichen, vines, bamboo, kelp, seagrass, sea
 pickles, underwater magma, snow layers, ice crystals, spore blossoms, mushrooms,
 sugar cane, cacti, lily pads, melons, flowers and grass, snow and ice on the
 top layer, and the trees: oak, birch, spruce, pine, acacia, jungle, dark oak,
-mega spruce and pine, cherry (with pink petals), plus fallen trees and huge
+mega spruce and pine, cherry (with pink petals), mangrove (roots, moss, vines and propagules), plus fallen trees and huge
 mushrooms.
 
 ## Not done yet (in the order that matters most)
 
 Things you can see on the surface:
 
-1. **Mangrove trees and their roots** (mangrove swamp): upwards-branching
-   trunk, random-spread foliage, mangrove roots, attached leaves, propagules.
-2. **Pale oak trees and the pale garden** (pale moss, pale moss carpets,
+1. **Pale oak trees and the pale garden** (pale moss, pale moss carpets,
    closed eyeblossoms are done, creaking hearts are not).
-3. **Poplar trees and leaf litter piles** (the new dappled forest): poplar
+2. **Poplar trees and leaf litter piles** (the new dappled forest): poplar
    trunk and foliage placers, leaf litter on the ground, shelf mushrooms.
-4. **Warm ocean reefs**: coral trees, claws and mushrooms.
-5. **Azalea trees** (lush caves): bending trunk, root system, hanging roots.
-6. **Desert wells and fossils**: both need the game's structure templates
+3. **Warm ocean reefs**: coral trees, claws and mushrooms.
+4. **Azalea trees** (lush caves): bending trunk, root system, hanging roots.
+5. **Desert wells and fossils**: both need the game's structure templates
    (`.nbt` files), which are not read yet.
 
 Things below the surface:
 
-7. **Lush caves**: moss patches, moss carpets, clay pools, dripleaves, azalea
+6. **Lush caves**: moss patches, moss carpets, clay pools, dripleaves, azalea
    rooted trees.
-8. **Deep dark**: sculk patches, sculk veins, catalysts, shriekers.
-9. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
+7. **Deep dark**: sculk patches, sculk veins, catalysts, shriekers.
+8. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
     sulfur springs.
 
 Not started: **structures** (villages, strongholds, mineshafts, temples,

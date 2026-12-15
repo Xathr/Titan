@@ -173,11 +173,17 @@ pub async fn serve(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
                 Action::CacheStatus(_) => {}
                 Action::CloseBackend => inner = None,
                 Action::Close(reason) => {
-                    debug!(%peer, "translated connection closed: {reason}");
+                    if announced && reason != "status done" {
+                        info!("§c! §f{}§r (Minecraft {}) was disconnected: §c{reason}", conn.username, conn.client_version.name());
+                    } else {
+                        debug!(%peer, "translated connection closed: {reason}");
+                    }
+                    #[cfg(test)]
+                    eprintln!("translated connection closed: {reason}");
                     let _ = client_write.shutdown().await;
                     return;
                 }
-                Action::Log(line) => debug!("{line}"),
+                Action::Log(line) => info!("{}", titan_multiversion::color::strip(&line)),
             }
             actions.extend(more);
         }
