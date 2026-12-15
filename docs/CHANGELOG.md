@@ -3,6 +3,8 @@
 ## December 2026: older clients fixed, more settings, new logo
 - **Fixed: clients on other versions were turned away** with "Your client does not have the data for Minecraft 26.4". A client that does not have 26.4's built-in data is now sent every registry in full (biomes, dimensions, damage types and the rest), which is what older clients need. Checked with a 1.21.4 login that goes through configuration and receives chunks.
 - New settings in `titan.toml`: `default_gamemode`, `hunger`, `fall_damage`, `item_despawn_seconds`, `spawn_animals`, `spawn_monsters`, `animals_per_player`, `monsters_per_player`. An existing file keeps working; delete it (or add the lines) to see them.
+- **Cherry trees** now grow in cherry groves, with pink petals under them. Checked block for block against the game's own code. Chunks already made keep what they have; new ones get the trees.
+- Your own skin now shows its outer (3D) layer: the server never told your own game which layers you have.
 - New logo: a block moon with a ring. It is also the default icon in the server list.
 - Releases are quicker: builds run alongside the tests. `cargo build --profile quick` rebuilds in seconds for trying a change.
 

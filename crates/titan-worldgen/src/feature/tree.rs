@@ -153,8 +153,7 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
         "mega_jungle_trunk_placer" => Trunk::MegaJungle,
         "dark_oak_trunk_placer" => Trunk::DarkOak,
         "giant_trunk_placer" => Trunk::Giant,
-        // Cherry trees still differ from the game by a leaf here and there: left out.
-        "cherry_trunk_placer" => return None,
+        "cherry_trunk_placer" => Trunk::Cherry,
         _ => return None,
     };
     let placer = &config["foliage_placer"];

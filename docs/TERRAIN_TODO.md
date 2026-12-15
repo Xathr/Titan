@@ -15,32 +15,30 @@ large columns), cave vines, glow lichen, vines, bamboo, kelp, seagrass, sea
 pickles, underwater magma, snow layers, ice crystals, spore blossoms, mushrooms,
 sugar cane, cacti, lily pads, melons, flowers and grass, snow and ice on the
 top layer, and the trees: oak, birch, spruce, pine, acacia, jungle, dark oak,
-mega spruce and pine, plus fallen trees and huge mushrooms.
+mega spruce and pine, cherry (with pink petals), plus fallen trees and huge
+mushrooms.
 
 ## Not done yet (in the order that matters most)
 
 Things you can see on the surface:
 
-1. **Cherry trees** (cherry grove). The code is written and draws the same
-   random numbers as the game, but a few leaves differ (one corner leaf of a
-   row). Turned off in `feature/tree.rs` (`cherry_trunk_placer`).
-2. **Mangrove trees and their roots** (mangrove swamp): upwards-branching
+1. **Mangrove trees and their roots** (mangrove swamp): upwards-branching
    trunk, random-spread foliage, mangrove roots, attached leaves, propagules.
-3. **Pale oak trees and the pale garden** (pale moss, pale moss carpets,
+2. **Pale oak trees and the pale garden** (pale moss, pale moss carpets,
    closed eyeblossoms are done, creaking hearts are not).
-4. **Poplar trees and leaf litter piles** (the new dappled forest): poplar
+3. **Poplar trees and leaf litter piles** (the new dappled forest): poplar
    trunk and foliage placers, leaf litter on the ground, shelf mushrooms.
-5. **Warm ocean reefs**: coral trees, claws and mushrooms.
-6. **Azalea trees** (lush caves): bending trunk, root system, hanging roots.
-7. **Desert wells and fossils**: both need the game's structure templates
+4. **Warm ocean reefs**: coral trees, claws and mushrooms.
+5. **Azalea trees** (lush caves): bending trunk, root system, hanging roots.
+6. **Desert wells and fossils**: both need the game's structure templates
    (`.nbt` files), which are not read yet.
 
 Things below the surface:
 
-8. **Lush caves**: moss patches, moss carpets, clay pools, dripleaves, azalea
+7. **Lush caves**: moss patches, moss carpets, clay pools, dripleaves, azalea
    rooted trees.
-9. **Deep dark**: sculk patches, sculk veins, catalysts, shriekers.
-10. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
+8. **Deep dark**: sculk patches, sculk veins, catalysts, shriekers.
+9. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
     sulfur springs.
 
 Not started: **structures** (villages, strongholds, mineshafts, temples,
@@ -50,6 +48,9 @@ assembler and structure starts/references across chunks.
 
 Smaller known differences:
 
+- Cherry trees follow the game's data file, where the chance of a missing
+  corner leaf is 0.25. (The game's code says 0.5, but the game loads the
+  file.) The checking program is set to the file's value.
 - Two chunks in the 4,707 differ before any feature runs: 18 packed ice
   blocks that the game makes snow blocks (seed -99, chunk 71 -51) and one
   cave block at a chunk edge (seed 4242, chunk -135 257). Listed in
