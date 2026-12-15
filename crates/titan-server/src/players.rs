@@ -419,6 +419,11 @@ impl Players {
 
     /// Damage dealt to a player by something other than themselves; their
     /// connection picks it up on its next tick.
+    /// The player with this entity id who can be hurt, and where they stand.
+    pub fn target_by_entity(&self, entity_id: i32) -> Option<(Uuid, (f64, f64, f64))> {
+        self.members().iter().find(|(_, m)| m.entity_id == entity_id && m.announced && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z)))
+    }
+
     /// A creature hit a player: damage, who did it, and the direction of the push.
     pub fn hit_player(&self, uuid: Uuid, amount: f32, attacker: i32, push: (f64, f64)) {
         if let Some(m) = self.members().get_mut(&uuid) {
@@ -701,6 +706,13 @@ impl PlayerSlot<'_> {
             m.xp = 0;
             m.xp_changed = true;
         }
+    }
+
+    /// Armour points and toughness of what the player wears.
+    pub fn armour(&self) -> (f32, f32) {
+        let members = self.players.members();
+        let Some(m) = members.get(&self.uuid) else { return (0.0, 0.0) };
+        crate::combat::armour((5..=8u8).filter_map(|s| m.slots.get(&s)).filter_map(|raw| crate::container::item_of(raw)).filter_map(crate::drops::item_name))
     }
 
     /// Damage others have dealt since the last call.

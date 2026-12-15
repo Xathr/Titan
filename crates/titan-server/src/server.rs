@@ -1013,6 +1013,32 @@ mod tests {
         assert!(stacks.iter().flatten().all(|(item, _)| *item != diamond), "the server shows the window as it is: no diamonds");
     }
 
+    #[tokio::test]
+    async fn players_can_fight_and_a_hit_hurts_and_pushes() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{DamageEvent, SetEntityMotion, SetHealth, SpawnPlayer};
+        let (addr, _shutdown) = start().await;
+        let mut alice = login_and_join(addr, "Alice").await;
+        let mut bob = login_and_join(addr, "Bob").await;
+        let (_, body) = next_of(&mut alice, &[SpawnPlayer::ID]).await;
+        let bob_id = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        for s in [&mut alice, &mut bob] {
+            command(s, "gamemode survival").await;
+            wait_for_chat(s, "Survival").await;
+        }
+        // Let the weapon recover fully, then punch: one point of damage by hand.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut body = Vec::new();
+        body.write_varint(bob_id);
+        write_packet(&mut alice, titan_protocol::packets::play::serverbound::ATTACK, &body).await.unwrap();
+        let (_, body) = next_of(&mut bob, &[SetHealth::ID]).await;
+        assert_eq!(titan_protocol::Reader::new(&body).read_f32().unwrap(), 19.0);
+        // Everyone sees the hit, and Bob is pushed.
+        let (_, body) = next_of(&mut alice, &[DamageEvent::ID]).await;
+        assert_eq!(titan_protocol::Reader::new(&body).read_varint().unwrap(), bob_id);
+        next_of(&mut bob, &[SetEntityMotion::ID]).await;
+    }
+
     /// Measures how long the server takes to answer a block placement.
     /// Run with `cargo test --release -- --ignored --nocapture build_speed`.
     #[tokio::test]

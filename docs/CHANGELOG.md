@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.78.0
+Creatures and fighting rebuilt on the game's rules.
+- Creatures now have real motion: gravity, falling and landing, floating in water, and stepping up one block. A hit throws them back and up and they slide to a stop, instead of jumping half a block. They no longer walk off drops of more than a block, but can be knocked off one.
+- A creature cannot be hurt again for half a second after a hit, and neither can a player.
+- Weapons use the game's numbers: damage and recovery time by weapon (a sword recovers in 0.625 s, an axe in about a second, a fist in a quarter). Swinging before the weapon has recovered does as little as a fifth of the damage; a full swing while in the air is a critical hit (half as much again).
+- Armour works: what you wear reduces a hit by the game's formula (full iron lets 46% of a zombie's hit through).
+- Players can fight each other in survival (`pvp = true` in `titan.toml`, the default; set it to `false` to stop that).
+- Drops come in the game's amounts: 1 to 3 porkchops or beef, 0 to 2 leather, feathers or rotten flesh.
+
 ## v0.77.0
 The inventory and container code is rebuilt on the game's own rules.
 - Every click in a window (your inventory, chests, crafting tables, furnaces) is now worked out by the server exactly as the game does it, a port of the game's click logic: left and right click, shift-click (including crafting everything at once and sorting fuel and ore into a furnace), number keys and F, double-click gathering, dragging a stack across slots, Q over a slot, middle-click in creative, armour slots that take only armour, and the fuel slot that takes only fuel. Before, the server believed whatever the client said each slot held, which went wrong whenever the two disagreed.

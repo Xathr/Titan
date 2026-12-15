@@ -3,6 +3,7 @@ mod anvil;
 mod blockdef;
 mod blockentity;
 mod building;
+mod combat;
 mod commands;
 mod config;
 mod drops;

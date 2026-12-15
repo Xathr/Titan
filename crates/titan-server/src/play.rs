@@ -302,6 +302,9 @@ where
     // Eating: when it began, which item, from which hotbar slot.
     let mut eating: Option<(Instant, i32, u8)> = None;
     let mut last_move: Option<((f64, f64, f64), bool)> = None;
+    let mut last_attack = Instant::now();
+    // After being hit a player cannot be hit again for half a second.
+    let mut last_hit: Option<Instant> = None;
     heal_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
 
@@ -441,9 +444,28 @@ where
                     }
                     serverbound::ATTACK => {
                         let hit: titan_protocol::packets::play::Attack = packet.decode()?;
-                        if slot.game_mode() != 3 {
+                        if slot.game_mode() != 3 && !vitals.is_dead() {
                             let item = slot.held_item().and_then(crate::drops::item_name);
-                            if shared.mobs.attack(shared, slot.position(), (slot.uuid(), slot.entity_id()), hit.entity_id, crate::mobs::attack_damage(item)) && slot.game_mode() != 1 {
+                            // A swing made before the weapon has recovered is weaker; a full
+                            // one made while falling is a critical hit.
+                            let strength = crate::combat::charge(last_attack.elapsed().as_secs_f32(), crate::combat::attack_cooldown(item));
+                            last_attack = Instant::now();
+                            let falling = last_move.is_some_and(|(_, on_ground)| !on_ground) && vitals.is_falling();
+                            let damage = crate::combat::attack_damage(item) * strength * if strength > 0.9 && falling { 1.5 } else { 1.0 };
+                            let me = slot.position();
+                            let mut landed = shared.mobs.attack(shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage);
+                            if !landed && shared.config.pvp {
+                                // Another player, if fighting is allowed and they are in reach.
+                                if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
+                                    let (dx, dy, dz) = (at.0 - me.0, at.1 - me.1, at.2 - me.2);
+                                    let flat = (dx * dx + dz * dz).sqrt().max(0.01);
+                                    if (dx * dx + dy * dy + dz * dz).sqrt() <= crate::mobs::ATTACK_REACH {
+                                        shared.players.hit_player(target, damage, slot.entity_id(), (dx / flat, dz / flat));
+                                        landed = true;
+                                    }
+                                }
+                            }
+                            if landed && slot.game_mode() != 1 {
                                 building::wear_held_tool(shared, slot, crate::wear::cost_of_hitting);
                             }
                         }
@@ -604,8 +626,16 @@ where
                 let now = Instant::now();
                 let mut changed = false;
                 let (dealt, hit_by) = slot.take_damage();
-                if dealt > 0.0 && crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
-                    let cause = if hit_by.is_some() { "mob_attack" } else { "generic_kill" };
+                let shielded = hit_by.is_some() && last_hit.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500));
+                if dealt > 0.0 && !shielded && crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
+                    let (cause, dealt) = match hit_by {
+                        Some(_) => {
+                            last_hit = Some(Instant::now());
+                            let (points, toughness) = slot.armour();
+                            ("mob_attack", crate::combat::after_armour(dealt, points, toughness))
+                        }
+                        None => ("generic_kill", dealt),
+                    };
                     hurt(w, shared, slot, &mut vitals, dealt, cause, hit_by).await?;
                 }
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) {

@@ -46,7 +46,7 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 | Health, hunger and eating, experience, fall and void damage, death and respawn | working |
 | Banners, wall hanging signs | not yet |
 | Animals (pigs, cows, sheep, chickens): wandering, hitting, drops | working |
-| Zombies (chase and hit) | working |
+| Zombies (chase and hit), armour, weapon cooldowns, PvP | working |
 | Other hostile mobs, structures | not yet (see the [roadmap](docs/ROADMAP.md)) |
 
 ## Quick start

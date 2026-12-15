@@ -90,6 +90,11 @@ impl Vitals {
         self.dead
     }
 
+    /// Whether the player has left the ground and is on the way down.
+    pub fn is_falling(&self) -> bool {
+        self.peak.is_some()
+    }
+
     /// Forgets a fall in progress: the player was moved by the server, not by gravity.
     pub fn forget_fall(&mut self) {
         self.peak = None;

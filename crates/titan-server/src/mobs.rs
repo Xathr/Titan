@@ -2,8 +2,9 @@
 //! wander about, run when hit and drop meat when they die; and zombies, which
 //! appear in the dark (underground, or outside at night), chase players and hit them.
 //!
-//! Mobs stand on whole-block heights and walk between block cells; there is no
-//! real physics. Nothing is saved: animals appear again as players explore.
+//! Creatures have a position and a velocity: gravity pulls them down, a hit
+//! knocks them back, and they step up one block as they walk. Nothing is saved:
+//! they appear again as players explore.
 
 use std::sync::Mutex;
 
@@ -32,6 +33,8 @@ const HIT_DAMAGE: f32 = 3.0;
 const HIT_EVERY: u32 = 20;
 /// Most zombies around any one player.
 const ZOMBIES_PER_PLAYER: usize = 5;
+/// Ticks a creature cannot be hurt again after a hit (half a second).
+const HURT_TICKS: u32 = 10;
 /// Ticks a dead animal lies there before vanishing.
 const DEATH_TICKS: u32 = 20;
 /// Furthest a player can hit from.
@@ -81,14 +84,14 @@ impl Kind {
         }
     }
 
-    /// What it drops: item names, one of each.
-    fn drops(self) -> &'static [&'static str] {
+    /// What it drops: item names with the fewest and most of each.
+    fn drops(self) -> &'static [(&'static str, u32, u32)] {
         match self {
-            Kind::Pig => &["porkchop"],
-            Kind::Cow => &["beef", "leather"],
-            Kind::Sheep => &["mutton", "white_wool"],
-            Kind::Chicken => &["chicken", "feather"],
-            Kind::Zombie => &["rotten_flesh"],
+            Kind::Pig => &[("porkchop", 1, 3)],
+            Kind::Cow => &[("beef", 1, 3), ("leather", 0, 2)],
+            Kind::Sheep => &[("mutton", 1, 2), ("white_wool", 1, 1)],
+            Kind::Chicken => &[("chicken", 1, 1), ("feather", 0, 2)],
+            Kind::Zombie => &[("rotten_flesh", 0, 2)],
         }
     }
 }
@@ -97,7 +100,12 @@ struct Mob {
     id: i32,
     uuid: Uuid,
     kind: Kind,
-    pos: (f64, i32, f64),
+    pos: (f64, f64, f64),
+    /// Blocks per tick: falling, and being knocked back.
+    vel: (f64, f64, f64),
+    on_ground: bool,
+    /// Ticks during which it cannot be hurt again.
+    hurt: u32,
     yaw: f32,
     health: f32,
     target: Option<(f64, f64)>,
@@ -170,34 +178,6 @@ fn cell(v: f64) -> i32 {
     v.floor() as i32
 }
 
-/// What a player's attack does, by the item in hand.
-pub fn attack_damage(item: Option<&str>) -> f32 {
-    let Some(name) = item else { return 1.0 };
-    let tier = |wood: f32, stone: f32, iron: f32, gold: f32, diamond: f32, netherite: f32| {
-        let first = name.split('_').next().unwrap_or("");
-        match first {
-            "wooden" => wood,
-            "stone" => stone,
-            "iron" => iron,
-            "golden" => gold,
-            "diamond" => diamond,
-            "netherite" => netherite,
-            _ => 1.0,
-        }
-    };
-    if name.ends_with("_sword") {
-        tier(4.0, 5.0, 6.0, 4.0, 7.0, 8.0)
-    } else if name.ends_with("_axe") {
-        tier(7.0, 9.0, 9.0, 7.0, 9.0, 10.0)
-    } else if name.ends_with("_pickaxe") {
-        tier(2.0, 3.0, 4.0, 2.0, 5.0, 6.0)
-    } else if name.ends_with("_shovel") {
-        tier(2.5, 3.5, 4.5, 2.5, 5.5, 6.5)
-    } else {
-        1.0
-    }
-}
-
 impl Mobs {
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
@@ -206,61 +186,63 @@ impl Mobs {
     /// The packets that show every animal to a new arrival.
     pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         for m in self.state().list.iter().filter(|m| m.dead == 0) {
-            titan_protocol::encode_typed(out, &SpawnMob { entity_id: m.id, uuid: m.uuid, kind: m.kind.entity_type(), x: m.pos.0, y: f64::from(m.pos.1), z: m.pos.2, yaw: m.yaw })?;
+            titan_protocol::encode_typed(out, &SpawnMob { entity_id: m.id, uuid: m.uuid, kind: m.kind.entity_type(), x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw })?;
         }
         Ok(())
     }
 
-    /// A player hit the animal. Returns true if it was one of ours.
+    /// A player hit a creature. Returns true if it was one of ours.
     pub fn attack(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32) -> bool {
         let mut state = self.state();
-        let mut drops: Vec<(f64, i32, f64, &'static str)> = Vec::new();
-        let mut found = false;
+        let State { list, rng } = &mut *state;
+        let mut drops: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
         let mut reward = 0;
-        if let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) {
-            found = true;
-            let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
-            if (dx * dx + (f64::from(m.pos.1) - from.1).powi(2) + dz * dz).sqrt() > ATTACK_REACH {
-                return true;
-            }
-            m.health -= damage;
-            let away = dz.atan2(dx);
-            let yaw_hit = (-dx).atan2(dz).to_degrees() as f32;
-            shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: yaw_hit }));
-            let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
-            shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: Some(by.1) }));
-            // Knocked back half a block, if there is room.
-            let reach = (dx * dx + dz * dz).sqrt().max(0.01);
-            let (kx, kz) = (m.pos.0 + dx / reach * 0.6, m.pos.2 + dz / reach * 0.6);
-            if passable(shared, cell(kx), m.pos.1, cell(kz)) && firm(shared, cell(kx), m.pos.1 - 1, cell(kz)) {
-                m.pos.0 = kx;
-                m.pos.2 = kz;
-                m.dirty = true;
-            }
-            if m.health <= 0.0 {
-                m.dead = 1;
-                reward = m.kind.experience();
-                m.target = None;
-                shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
-                for item in m.kind.drops() {
-                    drops.push((m.pos.0, m.pos.1, m.pos.2, item));
+        let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
+        let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
+        // Out of reach, or still flinching from the last hit.
+        if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > ATTACK_REACH || m.hurt > 0 {
+            return true;
+        }
+        m.health -= damage;
+        m.hurt = HURT_TICKS;
+        let away = dz.atan2(dx);
+        let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
+        shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: Some(by.1) }));
+        shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
+        // Knocked back and a little up, as the game does.
+        let reach = (dx * dx + dz * dz).sqrt().max(0.01);
+        m.vel.0 = m.vel.0 / 2.0 + dx / reach * 0.4;
+        m.vel.2 = m.vel.2 / 2.0 + dz / reach * 0.4;
+        if m.on_ground {
+            m.vel.1 = 0.36;
+            m.on_ground = false;
+        }
+        if m.health <= 0.0 {
+            m.dead = 1;
+            m.target = None;
+            reward = m.kind.experience();
+            shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
+            for (item, least, most) in m.kind.drops() {
+                let count = least + (rng.next() % u64::from(most - least + 1)) as u32;
+                if count > 0 {
+                    drops.push((m.pos, item, count));
                 }
-            } else {
-                m.panic = 60;
-                m.target = Some((m.pos.0 + away.cos() * 12.0, m.pos.2 + away.sin() * 12.0));
-                m.wait = 0;
             }
+        } else {
+            m.panic = 60;
+            m.target = Some((m.pos.0 + away.cos() * 12.0, m.pos.2 + away.sin() * 12.0));
+            m.wait = 0;
         }
         drop(state);
         if reward > 0 {
             shared.players.award_xp(by.0, reward);
         }
-        for (x, y, z, name) in drops {
+        for (pos, name, count) in drops {
             if let Some(item) = crate::drops::item_named(name) {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), (x, f64::from(y), z), crate::drops::stack_of(item, 1));
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), pos, crate::drops::stack_of(item, count));
             }
         }
-        found
+        true
     }
 
     /// One tick: animals walk about, new ones appear, far ones go.
@@ -303,7 +285,7 @@ impl Mobs {
                     m.cooldown -= 1;
                 }
                 // Sunlight burns zombies away.
-                if !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), m.pos.1, cell(m.pos.2)) {
+                if !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
                     gone.push(m.id);
                     continue;
                 }
@@ -312,7 +294,7 @@ impl Mobs {
                 if let Some((id, p, d2)) = prey {
                     m.target = Some((p.0, p.2));
                     m.panic = 0;
-                    if d2 < HIT_RANGE * HIT_RANGE && (p.1 - f64::from(m.pos.1)).abs() < 1.6 && m.cooldown == 0 {
+                    if d2 < HIT_RANGE * HIT_RANGE && (p.1 - m.pos.1).abs() < 1.6 && m.cooldown == 0 {
                         m.cooldown = HIT_EVERY;
                         let far = d2.sqrt().max(0.01);
                         shared.players.hit_player(id, HIT_DAMAGE, m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
@@ -322,7 +304,7 @@ impl Mobs {
             step(shared, m, rng);
             if m.dirty {
                 m.dirty = false;
-                shared.players.broadcast(frame(&EntityPositionSync { entity_id: m.id, x: m.pos.0, y: f64::from(m.pos.1), z: m.pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: true }));
+                shared.players.broadcast(frame(&EntityPositionSync { entity_id: m.id, x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }));
             }
         }
         if !gone.is_empty() {
@@ -347,53 +329,94 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     if m.panic > 0 {
         m.panic -= 1;
     }
-    let Some((tx, tz)) = m.target else {
-        if m.wait > 0 {
-            m.wait -= 1;
-        } else if rng.unit() < 0.5 {
-            let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(3.0, 8.0));
-            m.target = Some((m.pos.0 + angle.cos() * dist, m.pos.2 + angle.sin() * dist));
-        } else {
-            m.wait = rng.range(20.0, 100.0) as u32;
-        }
-        return;
-    };
-    let (dx, dz) = (tx - m.pos.0, tz - m.pos.2);
-    let dist = (dx * dx + dz * dz).sqrt();
-    if dist < if m.kind.hostile() { 0.9 } else { 0.3 } {
-        if m.kind.hostile() {
-            return; // close enough: stay and hit
-        }
-        m.target = None;
-        m.wait = rng.range(30.0, 160.0) as u32;
-        return;
+    if m.hurt > 0 {
+        m.hurt -= 1;
     }
-    let speed = if m.panic > 0 { RUN } else if m.hunting { CHASE } else { WALK }.min(dist);
-    let (nx, nz) = (m.pos.0 + dx / dist * speed, m.pos.2 + dz / dist * speed);
-    let (cx, cz) = (cell(nx), cell(nz));
-    let y = m.pos.1;
-    // Same height, one up, or one down: whatever is open and has floor under it.
-    let fits = |h: i32| passable(shared, cx, h, cz) && passable(shared, cx, h + 1, cz);
-    let new_y = if fits(y) && firm(shared, cx, y - 1, cz) {
-        Some(y)
-    } else if fits(y + 1) && firm(shared, cx, y, cz) && passable(shared, cell(m.pos.0), y + 2, cell(m.pos.2)) {
-        Some(y + 1)
-    } else if fits(y) && fits(y - 1) && firm(shared, cx, y - 2, cz) {
-        Some(y - 1)
-    } else {
-        None
-    };
-    match new_y {
-        Some(h) => {
-            m.pos = (nx, h, nz);
-            m.yaw = (-dx).atan2(dz).to_degrees() as f32;
-            m.dirty = true;
-        }
+    let before = m.pos;
+    // Where it wants to walk this tick.
+    let mut walk = (0.0, 0.0);
+    match m.target {
         None => {
-            m.target = None;
-            m.wait = rng.range(10.0, 40.0) as u32;
+            if m.wait > 0 {
+                m.wait -= 1;
+            } else if rng.unit() < 0.5 {
+                let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(3.0, 8.0));
+                m.target = Some((m.pos.0 + angle.cos() * dist, m.pos.2 + angle.sin() * dist));
+            } else {
+                m.wait = rng.range(20.0, 100.0) as u32;
+            }
+        }
+        Some((tx, tz)) => {
+            let (dx, dz) = (tx - m.pos.0, tz - m.pos.2);
+            let dist = (dx * dx + dz * dz).sqrt();
+            if dist < if m.kind.hostile() { 0.9 } else { 0.3 } {
+                if !m.kind.hostile() {
+                    m.target = None;
+                    m.wait = rng.range(30.0, 160.0) as u32;
+                }
+            } else if m.on_ground {
+                let speed = if m.panic > 0 { RUN } else if m.hunting { CHASE } else { WALK }.min(dist);
+                walk = (dx / dist * speed, dz / dist * speed);
+                m.yaw = (-dx).atan2(dz).to_degrees() as f32;
+            }
         }
     }
+    // Sideways: its own steps plus whatever a hit gave it.
+    let (mx, mz) = (walk.0 + m.vel.0, walk.1 + m.vel.2);
+    if mx != 0.0 || mz != 0.0 {
+        let (nx, nz) = (m.pos.0 + mx, m.pos.2 + mz);
+        let (cx, cz) = (cell(nx), cell(nz));
+        let y = cell(m.pos.1 + 0.01);
+        let fits = |h: i32| passable(shared, cx, h, cz) && passable(shared, cx, h + 1, cz);
+        let walking = walk != (0.0, 0.0);
+        // It does not walk off a drop of more than one block, but it can be knocked off one.
+        let floor_ahead = firm(shared, cx, y - 1, cz) || firm(shared, cx, y - 2, cz);
+        if fits(y) && (!walking || floor_ahead || !m.on_ground) {
+            m.pos.0 = nx;
+            m.pos.2 = nz;
+        } else if m.on_ground && fits(y + 1) && firm(shared, cx, y, cz) && passable(shared, cell(m.pos.0), y + 2, cell(m.pos.2)) {
+            // A step up of one block.
+            m.pos = (nx, f64::from(y + 1), nz);
+        } else {
+            m.vel.0 = 0.0;
+            m.vel.2 = 0.0;
+            if walking && !m.hunting {
+                m.target = None;
+                m.wait = rng.range(10.0, 40.0) as u32;
+            }
+        }
+    }
+    // Up and down: gravity, landing, and floating in water.
+    let (cx, cz) = (cell(m.pos.0), cell(m.pos.2));
+    let in_fluid = shared.world.block_at_resident(cx, cell(m.pos.1 + 0.2), cz).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some());
+    if in_fluid {
+        m.vel.1 = 0.04;
+        m.pos.1 += m.vel.1;
+        m.on_ground = false;
+    } else {
+        m.vel.1 = (m.vel.1 - 0.08) * 0.98;
+        let ny = m.pos.1 + m.vel.1;
+        if m.vel.1 <= 0.0 && firm(shared, cx, cell(ny), cz) {
+            m.pos.1 = f64::from(cell(ny) + 1);
+            m.vel.1 = 0.0;
+            m.on_ground = true;
+        } else if m.vel.1 > 0.0 && !passable(shared, cx, cell(ny + 1.0), cz) {
+            m.vel.1 = 0.0; // bumped its head
+        } else {
+            m.pos.1 = ny;
+            m.on_ground = false;
+        }
+    }
+    // A push fades quickly.
+    m.vel.0 *= 0.6;
+    m.vel.2 *= 0.6;
+    if m.vel.0.abs() < 0.003 {
+        m.vel.0 = 0.0;
+    }
+    if m.vel.2.abs() < 0.003 {
+        m.vel.2 = 0.0;
+    }
+    m.dirty = m.pos != before;
 }
 
 /// Whether nothing solid is overhead for a good way up.
@@ -415,7 +438,7 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
         return None;
     }
     let kind = Kind::Zombie;
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, y, f64::from(z) + 0.5), yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     list.push(m);
     None
@@ -442,7 +465,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         if !(passable(shared, x, y, z) && passable(shared, x, y + 1, z)) {
             continue;
         }
-        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, y, f64::from(z) + 0.5), yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false });
+        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false });
         let m = list.last().expect("just pushed");
         shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
@@ -452,14 +475,6 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn weapons_hurt_more_than_fists() {
-        assert_eq!(attack_damage(None), 1.0);
-        assert_eq!(attack_damage(Some("diamond_sword")), 7.0);
-        assert_eq!(attack_damage(Some("stone_axe")), 9.0);
-        assert_eq!(attack_damage(Some("dirt")), 1.0);
-    }
 
     #[test]
     fn the_random_numbers_spread_over_their_range() {
@@ -474,5 +489,55 @@ mod tests {
     fn entity_types_match_the_game() {
         assert_eq!(Kind::ANIMALS.map(Kind::entity_type), [103, 30, 116, 26]);
         assert_eq!(Kind::Zombie.entity_type(), 156);
+    }
+
+    fn flat() -> Shared {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        Shared::new(config, Default::default()).unwrap()
+    }
+
+    fn pig(pos: (f64, f64, f64)) -> Mob {
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false }
+    }
+
+    #[test]
+    fn a_creature_falls_lands_and_is_knocked_back_then_stops() {
+        let shared = flat();
+        let mut rng = Rng(7);
+        // The flat world's grass is at -61, so feet rest at -60.
+        let mut m = pig((0.5, -55.0, 0.5));
+        for _ in 0..40 {
+            step(&shared, &mut m, &mut rng);
+        }
+        assert_eq!((m.pos.1, m.on_ground), (-60.0, true), "it fell and landed on the grass");
+        // A hit from the west throws it east and up; it comes down and slides to a stop.
+        m.vel = (0.4, 0.36, 0.0);
+        m.on_ground = false;
+        let mut top = m.pos.1;
+        for _ in 0..40 {
+            step(&shared, &mut m, &mut rng);
+            top = top.max(m.pos.1);
+        }
+        assert!(top > -59.6, "it left the ground");
+        assert!(m.pos.0 > 1.0 && m.pos.0 < 2.5, "knocked back about a block: {}", m.pos.0);
+        assert_eq!((m.pos.1, m.on_ground, m.vel.0), (-60.0, true, 0.0));
+    }
+
+    #[test]
+    fn a_creature_walks_to_its_target_and_steps_up_a_block() {
+        let shared = flat();
+        let mut rng = Rng(7);
+        shared.world.set_block((3, -60, 0), 1, |_| {}).unwrap(); // a stone step in the way
+        let mut m = pig((0.5, -60.0, 0.5));
+        m.on_ground = true;
+        m.target = Some((3.5, 0.5));
+        for _ in 0..120 {
+            step(&shared, &mut m, &mut rng);
+            if m.target.is_none() {
+                break; // arrived
+            }
+        }
+        assert!((m.pos.0 - 3.5).abs() < 0.4, "it got there: {}", m.pos.0);
+        assert_eq!(m.pos.1, -59.0, "standing on the step");
     }
 }
