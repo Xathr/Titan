@@ -1099,6 +1099,26 @@ mod tests {
         }
     }
 
+    /// A player's own game must be told their skin layers, or they see
+    /// their own skin without its outer layer.
+    #[tokio::test]
+    async fn a_player_is_told_their_own_skin_layers() {
+        use titan_protocol::packets::configuration::ClientInformation;
+        use titan_protocol::packets::play::{SetEntityData, serverbound};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Layers").await;
+        let info = ClientInformation { language: "en_gb".into(), view_distance: 8, chat_visibility: 0, chat_colors: true, skin_parts: 0x7F, main_hand: 1, text_filtering: false, allow_listing: true, particles: 0 };
+        let mut body = Vec::new();
+        titan_protocol::Encode::encode(&info, &mut body);
+        write_packet(&mut s, serverbound::CLIENT_INFORMATION, &body).await.unwrap();
+        loop {
+            let raw = tokio::time::timeout(Duration::from_secs(5), read_packet(&mut s)).await.expect("their own entity data").unwrap();
+            if raw.id == SetEntityData::ID && raw.body.windows(3).any(|w| w == [16, 0, 0x7F]) {
+                break;
+            }
+        }
+    }
+
     /// A 1.21.4 client does not have 26.4's built-in data, so it must be sent
     /// every registry in full and then make it into the world.
     #[tokio::test]
@@ -1514,10 +1534,10 @@ mod tests {
         let (_, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
         assert_eq!(entries, [(15, 0), (16, 0x40)]);
 
-        // Bob heard none of this about himself, and the forged command did nothing to Alice.
+        // About himself Bob hears only his own skin layers and hand; the forged command did nothing to Alice.
         let mut about_bob = 0;
         while let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_millis(200), read_packet(&mut bob)).await {
-            if raw.id == SetEntityData::ID || raw.id == SwingAnimation::ID {
+            if raw.id == SwingAnimation::ID || raw.id == SetEntityData::ID && entity_data(&raw.body).1.iter().any(|(index, _)| !matches!(index, 15 | 16)) {
                 about_bob += 1;
             }
         }

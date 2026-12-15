@@ -256,6 +256,7 @@ where
     // learn who is already here.
     let mut broadcasts = shared.players.subscribe();
     let others = slot.announce();
+    slot.send_own_look();
     if !others.is_empty() {
         let players = others.iter().map(|p| p.entry.clone()).collect();
         encode_typed(&mut out, &PlayerInfoUpdate { players })?;

@@ -863,6 +863,21 @@ impl PlayerSlot<'_> {
             look.skin_parts = skin_parts;
             look.main_hand = i32::from(main_hand == 1);
         });
+        self.send_own_look();
+    }
+
+    /// Tells the player's own game which skin layers and main hand they
+    /// have. Without it they see their own skin without its outer layer.
+    pub fn send_own_look(&self) {
+        let look = {
+            let members = self.players.members();
+            match members.get(&self.uuid) {
+                Some(member) if member.announced => member.look,
+                _ => return,
+            }
+        };
+        let entries = vec![DataEntry::MainHand(look.main_hand), DataEntry::SkinParts(look.skin_parts)];
+        self.players.send_to(self.entity_id, frame(&SetEntityData { entity_id: self.entity_id, entries }));
     }
 
     /// Tells everyone else about whatever changed in the player's look.
