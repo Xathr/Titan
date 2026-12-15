@@ -7,7 +7,7 @@
 
 use std::sync::Mutex;
 
-use titan_protocol::packets::play::{EntityEvent, EntityPositionSync, HurtAnimation, RemoveEntities, SpawnMob};
+use titan_protocol::packets::play::{DamageEvent, EntityEvent, EntityPositionSync, HurtAnimation, RemoveEntities, SpawnMob};
 use uuid::Uuid;
 
 use crate::players::frame;
@@ -212,7 +212,7 @@ impl Mobs {
     }
 
     /// A player hit the animal. Returns true if it was one of ours.
-    pub fn attack(&self, shared: &Shared, from: (f64, f64, f64), by: Uuid, entity_id: i32, damage: f32) -> bool {
+    pub fn attack(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32) -> bool {
         let mut state = self.state();
         let mut drops: Vec<(f64, i32, f64, &'static str)> = Vec::new();
         let mut found = false;
@@ -227,7 +227,16 @@ impl Mobs {
             let away = dz.atan2(dx);
             let yaw_hit = (-dx).atan2(dz).to_degrees() as f32;
             shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: yaw_hit }));
-            shared.players.broadcast(frame(&EntityEvent { entity_id, event: 2 }));
+            let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
+            shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: Some(by.1) }));
+            // Knocked back half a block, if there is room.
+            let reach = (dx * dx + dz * dz).sqrt().max(0.01);
+            let (kx, kz) = (m.pos.0 + dx / reach * 0.6, m.pos.2 + dz / reach * 0.6);
+            if passable(shared, cell(kx), m.pos.1, cell(kz)) && firm(shared, cell(kx), m.pos.1 - 1, cell(kz)) {
+                m.pos.0 = kx;
+                m.pos.2 = kz;
+                m.dirty = true;
+            }
             if m.health <= 0.0 {
                 m.dead = 1;
                 reward = m.kind.experience();
@@ -244,7 +253,7 @@ impl Mobs {
         }
         drop(state);
         if reward > 0 {
-            shared.players.award_xp(by, reward);
+            shared.players.award_xp(by.0, reward);
         }
         for (x, y, z, name) in drops {
             if let Some(item) = crate::drops::item_named(name) {
@@ -255,7 +264,8 @@ impl Mobs {
     }
 
     /// One tick: animals walk about, new ones appear, far ones go.
-    pub fn tick(&self, shared: &Shared, ticks: i64) {
+    /// Returns a chunk it would like loaded (somewhere it wanted to put a creature).
+    pub fn tick(&self, shared: &Shared, ticks: i64) -> Option<(i32, i32)> {
         let players = shared.players.positions();
         let targets = shared.players.targets();
         let dark_sky = {
@@ -268,7 +278,7 @@ impl Mobs {
                 let gone: Vec<i32> = state.list.drain(..).map(|m| m.id).collect();
                 shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
             }
-            return;
+            return None;
         }
         let State { list, rng } = &mut *state;
         let mut gone = Vec::new();
@@ -304,7 +314,8 @@ impl Mobs {
                     m.panic = 0;
                     if d2 < HIT_RANGE * HIT_RANGE && (p.1 - f64::from(m.pos.1)).abs() < 1.6 && m.cooldown == 0 {
                         m.cooldown = HIT_EVERY;
-                        shared.players.hurt_player(id, HIT_DAMAGE);
+                        let far = d2.sqrt().max(0.01);
+                        shared.players.hit_player(id, HIT_DAMAGE, m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
                     }
                 }
             }
@@ -320,12 +331,14 @@ impl Mobs {
         }
         let zombies = list.iter().filter(|m| m.kind.hostile()).count();
         let animals = list.len() - zombies;
+        let mut wanted = None;
         if ticks % SPAWN_EVERY == 0 && animals < PER_PLAYER * players.len() {
-            spawn_pack(shared, &players, list, rng);
+            wanted = spawn_pack(shared, &players, list, rng);
         }
         if ticks % SPAWN_EVERY == 30 && zombies < ZOMBIES_PER_PLAYER * targets.len() && rng.unit() < 0.5 {
-            spawn_zombie(shared, &players, dark_sky, list, rng);
+            wanted = spawn_zombie(shared, &players, dark_sky, list, rng);
         }
+        wanted
     }
 }
 
@@ -389,25 +402,26 @@ fn open_sky(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
 }
 
 /// A zombie in the dark near a player: below ground at any hour, outside at night.
-fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list: &mut Vec<Mob>, rng: &mut Rng) {
+fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
     let origin = players[(rng.next() % players.len() as u64) as usize];
     let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
     let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
     if !shared.world.is_resident(x >> 4, z >> 4) {
-        return;
+        return Some((x >> 4, z >> 4));
     }
     let base = cell(origin.1);
-    let Some(y) = (base - 12..=base + 12).rev().find(|&y| passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z)) else { return };
+    let y = (base - 12..=base + 12).rev().find(|&y| passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z))?;
     if !night && open_sky(shared, x, y, z) {
-        return;
+        return None;
     }
     let kind = Kind::Zombie;
     let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, y, f64::from(z) + 0.5), yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     list.push(m);
+    None
 }
 
-fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) {
+fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
     let origin = players[(rng.next() % players.len() as u64) as usize];
     let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
     let centre = (origin.0 + angle.cos() * dist, origin.2 + angle.sin() * dist);
@@ -416,7 +430,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
     for _ in 0..(2 + rng.next() % 3) {
         let (x, z) = (cell(centre.0 + rng.range(-3.0, 3.0)), cell(centre.1 + rng.range(-3.0, 3.0)));
         if !shared.world.is_resident(x >> 4, z >> 4) {
-            return;
+            return Some((x >> 4, z >> 4));
         }
         // The first grass block below the player's height with room above.
         let top = cell(origin.1) + 16;
@@ -432,6 +446,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         let m = list.last().expect("just pushed");
         shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
+    None
 }
 
 #[cfg(test)]

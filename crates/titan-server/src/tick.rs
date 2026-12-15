@@ -53,7 +53,13 @@ pub async fn run(shared: Arc<Shared>) {
         }
         shared.run_scheduled(ticks);
         shared.drops.tick(&shared.players);
-        shared.mobs.tick(&shared, ticks);
+        if let Some((cx, cz)) = shared.mobs.tick(&shared, ticks) {
+            // Load that chunk in the background so creatures can appear there next time.
+            let world = std::sync::Arc::clone(&shared);
+            tokio::task::spawn_blocking(move || {
+                world.world.block_at(cx * 16, 64, cz * 16);
+            });
+        }
         shared.tick_furnaces();
         shared.players.sync_entities();
         if ticks % CLOCK_SYNC_TICKS == 0 {

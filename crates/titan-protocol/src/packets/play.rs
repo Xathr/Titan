@@ -2353,3 +2353,71 @@ impl Encode for SetExperience {
         out.write_varint(self.total);
     }
 }
+
+/// Clientbound, Play state, ID 0x1A (Damage Event): an entity was hurt. The
+/// client plays the hurt sound, the red flash and the flinch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DamageEvent {
+    pub entity_id: i32,
+    /// The id in the `minecraft:damage_type` registry.
+    pub kind: i32,
+    /// The entity that caused it, if any.
+    pub attacker: Option<i32>,
+}
+
+impl Packet for DamageEvent {
+    const ID: i32 = 0x1A;
+}
+
+impl Encode for DamageEvent {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_varint(self.kind);
+        // Cause and direct cause: the entity id plus one, or zero for none.
+        let cause = self.attacker.map_or(0, |id| id + 1);
+        out.write_varint(cause);
+        out.write_varint(cause);
+        out.write_bool(false); // no source position
+    }
+}
+
+/// Clientbound, Play state, ID 0x68 (Set Entity Velocity), in blocks per tick.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetEntityMotion {
+    pub entity_id: i32,
+    pub velocity: (f64, f64, f64),
+}
+
+impl Packet for SetEntityMotion {
+    const ID: i32 = 0x68;
+}
+
+/// Writes a vector the compact way 26.x does: three 15-bit parts scaled by a
+/// whole number, or a single zero byte for no movement.
+pub fn write_lp_vec3(out: &mut Vec<u8>, (x, y, z): (f64, f64, f64)) {
+    let clean = |v: f64| if v.is_nan() { 0.0 } else { v.clamp(-1.7179869183e10, 1.7179869183e10) };
+    let (x, y, z) = (clean(x), clean(y), clean(z));
+    let longest = x.abs().max(y.abs()).max(z.abs());
+    if longest < 3.051944088384301e-5 {
+        out.write_u8(0);
+        return;
+    }
+    let scale = longest.ceil() as u64;
+    let partial = scale & 3 != scale;
+    let markers = if partial { scale & 3 | 4 } else { scale };
+    let pack = |v: f64| ((v / scale as f64 * 0.5 + 0.5) * 32766.0).round() as u64;
+    let buffer = markers | pack(x) << 3 | pack(y) << 18 | pack(z) << 33;
+    out.write_u8(buffer as u8);
+    out.write_u8((buffer >> 8) as u8);
+    out.write_i32((buffer >> 16) as u32 as i32);
+    if partial {
+        out.write_varint((scale >> 2) as i32);
+    }
+}
+
+impl Encode for SetEntityMotion {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        write_lp_vec3(out, self.velocity);
+    }
+}

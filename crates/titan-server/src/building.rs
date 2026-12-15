@@ -95,7 +95,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     if mode == 1 {
         breaks_now = action.action == BlockAction::StartDestroy;
     } else if mode == 0 && matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) {
-        let block = shared.world.block_at_resident(pos.0, pos.1, pos.2).and_then(|s| shared.world.blocks().def_of(s)).map(|d| d.name.as_str());
+        let block = shared.world.block_at(pos.0, pos.1, pos.2).and_then(|s| shared.world.blocks().def_of(s)).map(|d| d.name.as_str());
         if let Some(block) = block.filter(|b| crate::mining::breakable(b)) {
             let tool = slot.held_item().and_then(crate::drops::item_name);
             let ticks = crate::mining::break_ticks(block, tool);

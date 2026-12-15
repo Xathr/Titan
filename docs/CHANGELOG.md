@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.76.0
+Fixes from the first real-client test of 0.75.
+- Fixed: breaking blocks in survival was refused almost everywhere on generated terrain (the block came back). The time check looked the block up only in chunks the server happened to have in memory, which is a small part of what a player sees. Introduced in 0.72.
+- Fixed: animals and zombies rarely appeared, for the same reason; the chunk a creature wants is now loaded in the background.
+- Hits now look and sound right: hurting an animal or zombie, and being hurt yourself (by a fall, the void, a zombie or `/kill`), sends the game's damage event, which plays the hurt sound, the red flash and the flinch. Before, only the hearts changed.
+- Knockback: a zombie's hit pushes you back and up; hitting a creature knocks it back half a block.
+
 ## v0.75.0
 - Four more end-to-end tests against a running server, all passing: a furnace smelting raw iron with coal and showing the ingot; dying (`/kill`), the death screen, and respawning with full health and the world sent again; placing a sign, writing on it with the packet as the game encodes it, and another player receiving the text; and survival placing using the block up, with Ctrl+Q then throwing the two that are left of three.
 

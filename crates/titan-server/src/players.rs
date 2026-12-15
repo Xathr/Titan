@@ -235,6 +235,8 @@ struct Member {
     selected: u8,
     /// Damage dealt by creatures, waiting for the player's connection.
     damage: f32,
+    /// Who dealt it (an entity id) and which way it pushes, for a creature's hit.
+    hit_by: Option<(i32, (f64, f64))>,
     /// Experience points earned in all, and whether the client has yet to be told.
     xp: u32,
     xp_changed: bool,
@@ -417,6 +419,14 @@ impl Players {
 
     /// Damage dealt to a player by something other than themselves; their
     /// connection picks it up on its next tick.
+    /// A creature hit a player: damage, who did it, and the direction of the push.
+    pub fn hit_player(&self, uuid: Uuid, amount: f32, attacker: i32, push: (f64, f64)) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.damage += amount;
+            m.hit_by = Some((attacker, push));
+        }
+    }
+
     pub fn hurt_player(&self, uuid: Uuid, amount: f32) {
         if let Some(m) = self.members().get_mut(&uuid) {
             m.damage += amount;
@@ -593,6 +603,7 @@ impl Players {
                 slots,
                 selected: 0,
                 damage: 0.0,
+                hit_by: None,
                 xp,
                 xp_changed: false,
                 dig: None,
@@ -603,6 +614,9 @@ impl Players {
         Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None) })
     }
 }
+
+/// Who hit a player (an entity id) and the direction of the push.
+pub type Hit = (i32, (f64, f64));
 
 /// A player's place on the server, held from login until disconnect.
 pub struct PlayerSlot<'a> {
@@ -690,8 +704,8 @@ impl PlayerSlot<'_> {
     }
 
     /// Damage others have dealt since the last call.
-    pub fn take_damage(&self) -> f32 {
-        self.players.members().get_mut(&self.uuid).map_or(0.0, |m| std::mem::take(&mut m.damage))
+    pub fn take_damage(&self) -> (f32, Option<Hit>) {
+        self.players.members().get_mut(&self.uuid).map_or((0.0, None), |m| (std::mem::take(&mut m.damage), m.hit_by.take()))
     }
 
     pub fn is_sprinting(&self) -> bool {

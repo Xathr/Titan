@@ -392,7 +392,8 @@ where
                                 last_move = Some(((x, y, z), mv.on_ground));
                                 let damage = vitals.moved(y, mv.on_ground, soft);
                                 if damage > 0.0 {
-                                    hurt(w, shared, slot, &mut vitals, damage).await?;
+                                    let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else { "fall" };
+                                    hurt(w, shared, slot, &mut vitals, damage, cause, None).await?;
                                 }
                             }
                         }
@@ -442,7 +443,7 @@ where
                         let hit: titan_protocol::packets::play::Attack = packet.decode()?;
                         if slot.game_mode() != 3 {
                             let item = slot.held_item().and_then(crate::drops::item_name);
-                            if shared.mobs.attack(shared, slot.position(), slot.uuid(), hit.entity_id, crate::mobs::attack_damage(item)) && slot.game_mode() != 1 {
+                            if shared.mobs.attack(shared, slot.position(), (slot.uuid(), slot.entity_id()), hit.entity_id, crate::mobs::attack_damage(item)) && slot.game_mode() != 1 {
                                 building::wear_held_tool(shared, slot, crate::wear::cost_of_hitting);
                             }
                         }
@@ -602,9 +603,10 @@ where
             _ = heal_ticker.tick() => {
                 let now = Instant::now();
                 let mut changed = false;
-                let dealt = slot.take_damage();
+                let (dealt, hit_by) = slot.take_damage();
                 if dealt > 0.0 && crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
-                    hurt(w, shared, slot, &mut vitals, dealt).await?;
+                    let cause = if hit_by.is_some() { "mob_attack" } else { "generic_kill" };
+                    hurt(w, shared, slot, &mut vitals, dealt, cause, hit_by).await?;
                 }
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                     changed = vitals.tick(now);
@@ -672,9 +674,18 @@ async fn hurt<W: AsyncWrite + Unpin>(
     slot: &PlayerSlot<'_>,
     vitals: &mut crate::vitals::Vitals,
     amount: f32,
+    cause: &str,
+    hit_by: Option<(i32, (f64, f64))>,
 ) -> Result<(), ConnectionError> {
     let died = vitals.hurt(amount);
     send_health(w, vitals).await?;
+    // Everyone, the player included, sees and hears the hit.
+    let kind = crate::config_data::registry_entry_id("damage_type", cause).unwrap_or(0);
+    shared.players.broadcast(frame(&titan_protocol::packets::play::DamageEvent { entity_id: slot.entity_id(), kind, attacker: hit_by.map(|h| h.0) }));
+    if let Some((_, (dx, dz))) = hit_by {
+        // A hit pushes the player back and a little up, as the game does.
+        write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity: (dx * 0.4, 0.36, dz * 0.4) }).await?;
+    }
     if died {
         let name = slot.name();
         write_typed(w, &titan_protocol::packets::play::PlayerDied { entity_id: slot.entity_id(), message: crate::lang::tr_with("player_died", &[("name", name)]) }).await?;
@@ -865,6 +876,9 @@ mod tests {
         add("ContainerSetContent", &|o| encode_typed(o, &ContainerSetContent { window: 2, state_id: 1, stacks: vec![stack.clone(), vec![0]], carried: vec![0] }).unwrap());
         add("OpenScreen", &|o| encode_typed(o, &OpenScreen { window: 2, menu: 15, title: "Furnace".into() }).unwrap());
         add("SetExperience", &|o| encode_typed(o, &SetExperience { progress: 0.5, level: 3, total: 40 }).unwrap());
+        add("DamageEvent", &|o| encode_typed(o, &DamageEvent { entity_id: 5, kind: 10, attacker: Some(8) }).unwrap());
+        add("SetEntityMotion", &|o| encode_typed(o, &SetEntityMotion { entity_id: 5, velocity: (0.4, 0.36, -0.2) }).unwrap());
+        add("SetEntityMotionBig", &|o| encode_typed(o, &SetEntityMotion { entity_id: 5, velocity: (6.5, -0.5, 0.25) }).unwrap());
         add("SetHealth", &|o| encode_typed(o, &SetHealth { health: 10.0, food: 15, saturation: 2.0 }).unwrap());
         add("PlayerDied", &|o| encode_typed(o, &PlayerDied { entity_id: 5, message: "Zed died".into() }).unwrap());
         add("Respawn", &|o| encode_typed(o, &Respawn { dimension_type: 0, dimension: "minecraft:overworld".into(), game_mode: 0, is_flat: false, sea_level: 63 }).unwrap());
