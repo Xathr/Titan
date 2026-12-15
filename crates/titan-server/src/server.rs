@@ -880,6 +880,118 @@ mod tests {
         next_of(&mut s, &[TakeItemEntity::ID]).await;
     }
 
+    #[tokio::test]
+    async fn a_furnace_smelts_what_is_put_in_and_shows_the_result() {
+        use titan_protocol::packets::play::{ContainerSetContent, ContainerSetSlot, OpenScreen};
+        // Fast ticks: the 200 ticks of smelting pass in about a second.
+        let timing = PlayTiming { tick_interval: Duration::from_millis(5), ..PlayTiming::default() };
+        let (addr, _shutdown) = start_with(timing).await;
+        let mut s = login_and_join(addr, "Alice").await;
+        let item = |n: &str| crate::drops::item_named(n).unwrap();
+        pick_item(&mut s, 36, item("furnace")).await;
+        pick_item(&mut s, 37, item("raw_iron")).await;
+        pick_item(&mut s, 38, item("coal")).await;
+        select_slot(&mut s, 0).await;
+        right_click(&mut s, (3, -61, 0), 1, 1).await;
+        select_slot(&mut s, 1).await;
+        right_click(&mut s, (3, -60, 0), 1, 2).await;
+        let (_, body) = next_of(&mut s, &[OpenScreen::ID]).await;
+        let mut r = titan_protocol::Reader::new(&body);
+        let (window, menu) = (r.read_varint().unwrap(), r.read_varint().unwrap());
+        assert_eq!(menu, 15, "the furnace menu");
+        let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
+        assert_eq!(window_contents(&body).1.len(), 3 + 36);
+        // Ore on top (slot 0), coal below (slot 1); the hotbar starts at window slot 30.
+        click(&mut s, window, 31, &[(31, None)], Some((item("raw_iron"), 1))).await;
+        click(&mut s, window, 0, &[(0, Some((item("raw_iron"), 1)))], None).await;
+        click(&mut s, window, 32, &[(32, None)], Some((item("coal"), 1))).await;
+        click(&mut s, window, 1, &[(1, Some((item("coal"), 1)))], None).await;
+        // The ingot turns up in the result slot.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            assert!(tokio::time::Instant::now() < deadline, "no ingot after ten seconds");
+            let (_, body) = next_of(&mut s, &[ContainerSetSlot::ID]).await;
+            let mut r = titan_protocol::Reader::new(&body);
+            let (_, _, slot, count) = (r.read_varint().unwrap(), r.read_varint().unwrap(), r.read_i16().unwrap(), r.read_varint().unwrap());
+            if slot == 2 && count == 1 {
+                assert_eq!(r.read_varint().unwrap(), item("iron_ingot"));
+                break;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn dying_shows_the_death_screen_and_respawning_brings_the_player_back_whole() {
+        use titan_protocol::packets::play::{PlayerDied, Respawn, SetHealth};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        command(&mut s, "gamemode survival").await;
+        wait_for_chat(&mut s, "Survival").await;
+        command(&mut s, "kill").await;
+        let (_, body) = next_of(&mut s, &[SetHealth::ID]).await;
+        assert_eq!(titan_protocol::Reader::new(&body).read_f32().unwrap(), 0.0);
+        let (_, body) = next_of(&mut s, &[PlayerDied::ID]).await;
+        assert!(String::from_utf8_lossy(&body).contains("Alice died"));
+        // The Respawn button.
+        write_packet(&mut s, titan_protocol::packets::play::serverbound::CLIENT_COMMAND, &[0]).await.unwrap();
+        next_of(&mut s, &[Respawn::ID]).await;
+        let (_, body) = next_of(&mut s, &[SetHealth::ID]).await;
+        let mut r = titan_protocol::Reader::new(&body);
+        assert_eq!((r.read_f32().unwrap(), r.read_varint().unwrap()), (20.0, 20), "full health and food");
+        // The world is sent again.
+        next_of(&mut s, &[titan_protocol::packets::play::ChunkBatchStart::ID]).await;
+    }
+
+    #[tokio::test]
+    async fn a_sign_is_placed_written_on_and_everyone_sees_the_text() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{BlockEntityData, OpenSignEditor, pack_position};
+        let (addr, _shutdown) = start().await;
+        let mut alice = login_and_join(addr, "Alice").await;
+        let mut bob = login_and_join(addr, "Bob").await;
+        pick_item(&mut alice, 36, crate::drops::item_named("oak_sign").unwrap()).await;
+        select_slot(&mut alice, 0).await;
+        right_click(&mut alice, (3, -61, 0), 1, 1).await;
+        next_of(&mut alice, &[OpenSignEditor::ID]).await;
+        // As the game writes it: the position, four lines, then which side.
+        let mut body = Vec::new();
+        body.write_i64(pack_position(3, -60, 0));
+        for line in ["Hello", "from", "Titan", ""] {
+            body.write_string(line);
+        }
+        body.write_bool(true);
+        write_packet(&mut alice, titan_protocol::packets::play::serverbound::SIGN_UPDATE, &body).await.unwrap();
+        let (_, body) = next_of(&mut bob, &[BlockEntityData::ID]).await;
+        let text = String::from_utf8_lossy(&body).into_owned();
+        assert!(text.contains("Hello") && text.contains("from") && text.contains("Titan"), "{text}");
+    }
+
+    #[tokio::test]
+    async fn survival_placing_uses_the_block_up_and_dropping_throws_the_rest() {
+        use titan_protocol::packets::play::{BlockUpdate, ItemEntityData, SetPlayerInventory};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        command(&mut s, "gamemode survival").await;
+        wait_for_chat(&mut s, "Survival").await;
+        command(&mut s, "give Alice stone 3").await;
+        // The three stones arrive in the first hotbar slot.
+        let (_, body) = next_of(&mut s, &[SetPlayerInventory::ID]).await;
+        let mut r = titan_protocol::Reader::new(&body);
+        assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap(), r.read_varint().unwrap()), (0, 3, 1));
+        // One is placed...
+        select_slot(&mut s, 0).await;
+        right_click(&mut s, (3, -61, 0), 1, 1).await;
+        let (_, body) = next_of(&mut s, &[BlockUpdate::ID]).await;
+        assert_eq!(block_update(&body), ((3, -60, 0), 1));
+        // ...so dropping the whole stack (Ctrl+Q) throws two, not three.
+        dig(&mut s, 4, (0, 0, 0), 0).await;
+        let (_, body) = next_of(&mut s, &[ItemEntityData::ID]).await;
+        let mut r = titan_protocol::Reader::new(&body);
+        r.read_varint().unwrap(); // entity
+        assert_eq!((r.read_u8().unwrap(), r.read_varint().unwrap()), (8, 7), "the item slot of the entity's data");
+        assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap()), (2, 1), "two stones");
+    }
+
     /// Measures how long the server takes to answer a block placement.
     /// Run with `cargo test --release -- --ignored --nocapture build_speed`.
     #[tokio::test]

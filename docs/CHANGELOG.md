@@ -1,5 +1,8 @@
 # Changelog
 
+## v0.75.0
+- Four more end-to-end tests against a running server, all passing: a furnace smelting raw iron with coal and showing the ingot; dying (`/kill`), the death screen, and respawning with full health and the world sent again; placing a sign, writing on it with the packet as the game encodes it, and another player receiving the text; and survival placing using the block up, with Ctrl+Q then throwing the two that are left of three.
+
 ## v0.74.0
 - Three new end-to-end tests drive a running server the way a client does: placing, opening and filling a chest and finding the item still there; crafting planks in the inventory grid; and digging in survival (too early is refused, on time breaks the block, the drop appears and walking to it puts it in the hotbar). All pass.
 - Fixed: being teleported while in the air (by `/tp` or on respawn) could count as a fall and hurt you.
