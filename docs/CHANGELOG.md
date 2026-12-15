@@ -1,5 +1,12 @@
 # Changelog
 
+## v0.73.0
+Inventory logic brought in line with what the client assumes the server does.
+- Placing a block in survival now uses it up on the server too (before, the client's count went down but the server's did not, so chests and rejoining showed the old number).
+- Filling and emptying a bucket in survival swaps the bucket in your hand.
+- Q drops one item and Ctrl+Q the stack, on the ground in front of you (they used to vanish for you but stay in the server's copy). F swaps the hand and off hand.
+- The item on the cursor in your own inventory is now remembered, so an enchanted or named item keeps its data when you put it down; clicking outside a window throws the cursor's item on the ground; closing a window gives the cursor's item back.
+
 ## v0.72.0
 An audit of every packet against the game's own encoder and decoder, plus mining times.
 - Fixed: text written on a sign was read in the wrong order (the game sends the four lines first and the side last), so sign editing did not work with a real client.

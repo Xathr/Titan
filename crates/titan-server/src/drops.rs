@@ -72,6 +72,17 @@ pub fn one_less(stack: &[u8]) -> Option<Option<Vec<u8>>> {
     Some(Some(out))
 }
 
+/// One item of the stack's kind, with the same data.
+pub fn with_count_one(stack: &[u8]) -> Option<Vec<u8>> {
+    let (count, tail) = split(stack)?;
+    if count == 0 {
+        return None;
+    }
+    let mut out = vec![1];
+    out.extend_from_slice(tail);
+    Some(out)
+}
+
 /// The two stacks as one, if they are the same item with the same data and fit in 64.
 pub fn merged(held: &[u8], added: &[u8]) -> Option<Vec<u8>> {
     let ((a, tail_a), (b, tail_b)) = (split(held)?, split(added)?);
@@ -121,6 +132,8 @@ struct Drop {
     pos: (f64, f64, f64),
     stack: Vec<u8>,
     age: u32,
+    /// Ticks before it can be picked up.
+    delay: u32,
 }
 
 /// Every dropped item in the world.
@@ -136,10 +149,16 @@ impl Drops {
 
     /// Puts a stack on the ground at `pos` and shows it to everyone.
     pub fn spawn(&self, players: &Players, id: i32, pos: (f64, f64, f64), stack: Vec<u8>) {
+        self.spawn_delayed(players, id, pos, stack, PICKUP_DELAY);
+    }
+
+    /// Like [`Drops::spawn`], with a longer wait before anyone can pick it up
+    /// (for items a player threw down themselves).
+    pub fn spawn_delayed(&self, players: &Players, id: i32, pos: (f64, f64, f64), stack: Vec<u8>, delay: u32) {
         let uuid = Uuid::new_v4();
         players.broadcast(frame(&SpawnItem { entity_id: id, uuid, x: pos.0, y: pos.1, z: pos.2 }));
         players.broadcast(frame(&ItemEntityData { entity_id: id, stack: stack.clone() }));
-        self.list().push(Drop { id, uuid, pos, stack, age: 0 });
+        self.list().push(Drop { id, uuid, pos, stack, age: 0, delay });
     }
 
     /// The packets that show every item already on the ground to a new arrival.
@@ -164,7 +183,7 @@ impl Drops {
                 gone.push(d.id);
                 return false;
             }
-            if d.age < PICKUP_DELAY {
+            if d.age < d.delay {
                 return true;
             }
             let Some((uuid, collector)) = players.nearest_taker(d.pos, REACH_XZ, REACH_Y) else { return true };

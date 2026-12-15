@@ -410,12 +410,12 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     if let Some(inventory) = slot.inventory() {
         known.extend(inventory);
     }
-    if let Some(w) = guard.as_ref() {
-        known.push(w.carried.clone());
-    }
+    // What the cursor held before this click (the player's own window keeps it on the connection).
+    let carried_before = guard.as_ref().map_or_else(|| hotbar.inv_carried.borrow().clone(), |w| w.carried.clone());
+    known.push(carried_before.clone());
     let kind = guard.as_ref().map(|w| &w.kind);
     let inventory_before = slot.inventory();
-    let before = (chest.clone(), furnace.as_ref().map(|f| f.0.clone()), guard.as_ref().map(|w| w.carried.clone()));
+    let before = (chest.clone(), furnace.as_ref().map(|f| f.0.clone()), Some(carried_before.clone()));
     let changes = apply_changes(kind, &click.changed, &known, &mut chest, &mut furnace.as_mut().map(|f| &mut f.0), &mut grid);
     let carried = resolve(click.carried, &known);
     // Containers only move items around: a click that makes new ones is refused and the window shown again.
@@ -445,6 +445,16 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         Some(Kind::Chest(parts)) => Some(parts.clone()),
         _ => None,
     };
+    // A click outside the window throws the cursor's item on the ground.
+    if click.slot == -999 && click.mode == 0 && item_of(&carried_before).is_some() {
+        let thrown = if item_of(&carried).is_none() { Some(carried_before.clone()) } else { crate::drops::with_count_one(&carried_before) };
+        if let Some(stack) = thrown {
+            let (x, y, z) = slot.position();
+            let (yaw, _) = slot.rotation();
+            let (dx, dz) = (-(yaw.to_radians().sin()) as f64 * 2.0, yaw.to_radians().cos() as f64 * 2.0);
+            shared.drops.spawn_delayed(&shared.players, shared.next_entity_id(), (x + dx, y, z + dz), stack, 40);
+        }
+    }
     match guard.as_mut() {
         Some(w) => {
             w.carried = carried;
@@ -452,7 +462,10 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
                 w.grid = grid.clone();
             }
         }
-        None => *hotbar.inv_grid.borrow_mut() = grid.clone(),
+        None => {
+            *hotbar.inv_grid.borrow_mut() = grid.clone();
+            *hotbar.inv_carried.borrow_mut() = carried;
+        }
     }
     drop(guard);
     for (target, raw) in changes {
@@ -482,14 +495,25 @@ fn return_items(shared: &Shared, slot: &PlayerSlot<'_>, items: Vec<Vec<u8>>) {
     }
 }
 
-/// The player closed the window: what lay in a crafting grid goes back to them.
+/// The player closed the window: what lay in a crafting grid or on the cursor goes back to them.
 pub fn handle_close(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: i32) {
     let leftovers = {
         let mut guard = hotbar.window.borrow_mut();
         match guard.as_ref() {
-            Some(w) if w.id == window => guard.take().map(|w| w.grid).unwrap_or_default(),
+            Some(w) if w.id == window => guard
+                .take()
+                .map(|w| {
+                    let mut items = w.grid;
+                    items.push(w.carried);
+                    items
+                })
+                .unwrap_or_default(),
             Some(_) => return,
-            None if window == 0 => std::mem::replace(&mut *hotbar.inv_grid.borrow_mut(), vec![EMPTY.to_vec(); 4]),
+            None if window == 0 => {
+                let mut items = std::mem::replace(&mut *hotbar.inv_grid.borrow_mut(), vec![EMPTY.to_vec(); 4]);
+                items.push(std::mem::replace(&mut *hotbar.inv_carried.borrow_mut(), EMPTY.to_vec()));
+                items
+            }
             None => return,
         }
     };

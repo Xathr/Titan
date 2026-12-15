@@ -33,11 +33,13 @@ pub struct Hotbar {
     last_window: std::cell::Cell<i32>,
     /// The 2x2 crafting grid of the player's own inventory window.
     pub inv_grid: std::cell::RefCell<Vec<Vec<u8>>>,
+    /// What the cursor holds in the player's own inventory window.
+    pub inv_carried: std::cell::RefCell<Vec<u8>>,
 }
 
 impl Default for Hotbar {
     fn default() -> Self {
-        Self { selected: 0, window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]) }
+        Self { selected: 0, window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()) }
     }
 }
 
@@ -121,6 +123,24 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     }
     if action.action == BlockAction::AbortDestroy {
         slot.stop_dig();
+    }
+    match action.action {
+        // Q drops one item, Ctrl+Q the whole stack: it lands in front of the player.
+        BlockAction::Other(n @ (4 | 5)) if mode != 3 => {
+            if let Some(stack) = slot.take_held(n == 4) {
+                let (x, y, z) = slot.position();
+                let (yaw, _) = slot.rotation();
+                let (dx, dz) = (-(yaw.to_radians().sin()) as f64 * 2.0, yaw.to_radians().cos() as f64 * 2.0);
+                shared.drops.spawn_delayed(&shared.players, shared.next_entity_id(), (x + dx, y, z + dz), stack, 40);
+            }
+            return;
+        }
+        // F swaps the hand and the off hand.
+        BlockAction::Other(8) if mode != 3 => {
+            slot.swap_hands();
+            return;
+        }
+        _ => {}
     }
     match action.action {
         BlockAction::StartDestroy | BlockAction::StopDestroy => {
@@ -219,7 +239,15 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 if let Some(ray) = found
                     && state_at(ray.hit).and_then(|s| blocks.fluid_of(s)).is_some_and(|(_, l)| l == 0)
                 {
-                    let _ = shared.edit_block(ray.hit, AIR);
+                    let scooped = state_at(ray.hit).and_then(|s| blocks.fluid_of(s)).map(|(kind, _)| kind);
+                    if shared.edit_block(ray.hit, AIR).is_ok() && slot.game_mode() == 0 {
+                        // The empty bucket becomes a full one.
+                        let full = match scooped {
+                            Some(crate::fluid::Fluid::Lava) => "lava_bucket",
+                            _ => "water_bucket",
+                        };
+                        swap_held(shared, slot, full);
+                    }
                 }
             }
             Some(kind) => {
@@ -229,14 +257,23 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 });
                 if let Some(target) = found.and_then(|r| r.before) {
                     let source = blocks.fluid_state(kind, 0);
-                    if state_at(target).is_some_and(|s| s != source) {
-                        let _ = shared.edit_block(target, source);
+                    if state_at(target).is_some_and(|s| s != source) && shared.edit_block(target, source).is_ok() && slot.game_mode() == 0 {
+                        swap_held(shared, slot, "bucket");
                     }
                 }
             }
         }
     }
     acknowledge(shared, slot, packet.sequence);
+}
+
+/// Replaces the item in hand with one of another kind (a bucket filling or emptying).
+fn swap_held(shared: &Shared, slot: &PlayerSlot<'_>, item: &str) {
+    let Some(id) = crate::drops::item_named(item) else { return };
+    let stack = crate::drops::stack_of(id, 1);
+    let hand = slot.selected_hotbar();
+    slot.record_stack(36 + i16::from(hand), &stack);
+    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hand), stack }));
 }
 
 /// Handles right-clicking a block: place the block in hand next to it.
@@ -252,6 +289,10 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     if used {
         acknowledge(shared, slot, click.sequence);
         return;
+    }
+    if placed.is_some() && slot.game_mode() == 0 {
+        // Survival uses the block up; the client has already taken one off its own count.
+        let _ = slot.use_one(slot.selected_hotbar());
     }
     if placed.is_none() {
         // Nothing was placed: make sure the client's guess is corrected.

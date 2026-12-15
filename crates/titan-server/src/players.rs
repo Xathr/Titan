@@ -722,6 +722,31 @@ impl PlayerSlot<'_> {
         self.players.members().get(&self.uuid).map_or(0, |m| m.selected)
     }
 
+    /// Takes one item (or the whole stack) out of the hand; returns what was taken.
+    pub fn take_held(&self, all: bool) -> Option<Vec<u8>> {
+        let hand = self.selected_hotbar();
+        let whole = self.players.members().get(&self.uuid)?.slots.get(&(36 + hand)).cloned()?;
+        if all {
+            self.record_stack(36 + i16::from(hand), &[0]);
+            return Some(whole);
+        }
+        let left = crate::drops::one_less(&whole)?;
+        self.record_stack(36 + i16::from(hand), left.as_deref().unwrap_or(&[0]));
+        crate::drops::with_count_one(&whole)
+    }
+
+    /// Swaps what is in the hand with what is in the off hand.
+    pub fn swap_hands(&self) {
+        let hand = 36 + i16::from(self.selected_hotbar());
+        let (a, b) = {
+            let members = self.players.members();
+            let Some(m) = members.get(&self.uuid) else { return };
+            (m.slots.get(&(hand as u8)).cloned().unwrap_or_else(|| vec![0]), m.slots.get(&45).cloned().unwrap_or_else(|| vec![0]))
+        };
+        self.record_stack(hand, &b);
+        self.record_stack(45, &a);
+    }
+
     /// The player began digging the block at `pos`.
     pub fn start_dig(&self, pos: (i32, i32, i32)) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
@@ -972,6 +997,23 @@ mod tests {
         let spot = players.members().get(&id(1)).map(|m| (m.motion.x, m.motion.y, m.motion.z)).unwrap();
         assert!(players.nearest_taker(spot, 1.0, (-1.0, 2.0)).is_some());
         assert!(players.nearest_taker((spot.0 + 5.0, spot.1, spot.2), 1.0, (-1.0, 2.0)).is_none());
+    }
+
+    #[test]
+    fn dropping_and_swapping_hands_keep_the_inventory_in_step() {
+        let players = Players::new(2);
+        let a = players.reserve(id(1), "A", 1).unwrap();
+        a.announce();
+        let stone = |n| crate::drops::stack_of(1, n);
+        a.record_stack(36, &stone(5));
+        assert_eq!(a.take_held(false), Some(stone(1)), "Q drops one");
+        assert_eq!(a.inventory().unwrap()[36], stone(4));
+        a.swap_hands();
+        let inv = a.inventory().unwrap();
+        assert_eq!((inv[36].clone(), inv[45].clone()), (vec![0], stone(4)));
+        a.swap_hands();
+        assert_eq!(a.take_held(true), Some(stone(4)), "Ctrl+Q drops the stack");
+        assert!(a.take_held(false).is_none() && a.held_item().is_none());
     }
 
     fn id(n: u128) -> Uuid {
