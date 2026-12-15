@@ -454,6 +454,11 @@ where
                         }
                         slot.select_hotbar(selected.slot as u8);
                     }
+                    serverbound::ACCEPT_TELEPORTATION => {
+                        // A teleport is not a fall, whatever height it started from.
+                        vitals.forget_fall();
+                        last_move = None;
+                    }
                     serverbound::CLIENT_COMMAND => {
                         let command: titan_protocol::packets::play::ClientCommand = packet.decode()?;
                         if command.action == 0 && vitals.is_dead() {

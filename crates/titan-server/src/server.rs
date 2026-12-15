@@ -732,6 +732,154 @@ mod tests {
         write_packet(s, PLAYER_ACTION, &body).await.unwrap();
     }
 
+    /// A container click as the client writes it: the slots it changed (with a
+    /// plain item and count, or nothing) and what the cursor holds afterwards.
+    async fn click(s: &mut TcpStream, window: i32, slot: i16, changed: &[(i16, Option<(i32, i32)>)], carried: Option<(i32, i32)>) {
+        use titan_protocol::WriteExt;
+        fn hashed(body: &mut Vec<u8>, stack: Option<(i32, i32)>) {
+            body.write_bool(stack.is_some());
+            if let Some((item, count)) = stack {
+                body.write_varint(item);
+                body.write_varint(count);
+                body.write_varint(0);
+                body.write_varint(0);
+            }
+        }
+        let mut body = Vec::new();
+        body.write_varint(window);
+        body.write_varint(0);
+        body.write_i16(slot);
+        body.write_u8(0);
+        body.write_varint(0);
+        body.write_varint(changed.len() as i32);
+        for (index, stack) in changed {
+            body.write_i16(*index);
+            hashed(&mut body, *stack);
+        }
+        hashed(&mut body, carried);
+        write_packet(s, titan_protocol::packets::play::serverbound::CONTAINER_CLICK, &body).await.unwrap();
+    }
+
+    /// The stacks of a Set Container Content body, as `(item, count)` or `None`.
+    fn window_contents(body: &[u8]) -> (i32, Vec<Option<(i32, i32)>>) {
+        let mut r = titan_protocol::Reader::new(body);
+        let window = r.read_varint().unwrap();
+        r.read_varint().unwrap();
+        let n = r.read_varint().unwrap();
+        let stacks = (0..n)
+            .map(|_| {
+                let count = r.read_varint().unwrap();
+                (count > 0).then(|| {
+                    let item = r.read_varint().unwrap();
+                    assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap()), (0, 0), "plain stacks only");
+                    (item, count)
+                })
+            })
+            .collect();
+        (window, stacks)
+    }
+
+    #[tokio::test]
+    async fn a_chest_is_placed_opened_filled_and_remembers_what_was_put_in() {
+        use titan_protocol::packets::play::{ContainerSetContent, OpenScreen};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        let chest = crate::drops::item_named("chest").unwrap();
+        // A chest in the first hotbar slot, stone in the second; the chest goes on the grass.
+        pick_item(&mut s, 36, chest).await;
+        pick_item(&mut s, 37, 1).await;
+        select_slot(&mut s, 0).await;
+        right_click(&mut s, (3, -61, 0), 1, 1).await;
+        // Holding stone and right-clicking the chest opens it instead of placing.
+        select_slot(&mut s, 1).await;
+        right_click(&mut s, (3, -60, 0), 1, 2).await;
+        let (_, body) = next_of(&mut s, &[OpenScreen::ID]).await;
+        let mut r = titan_protocol::Reader::new(&body);
+        let (window, menu) = (r.read_varint().unwrap(), r.read_varint().unwrap());
+        assert_eq!(menu, 2, "a three-row chest");
+        let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
+        let (shown, stacks) = window_contents(&body);
+        assert_eq!((shown, stacks.len()), (window, 27 + 36));
+        assert_eq!(stacks[55], Some((1, 1)), "the stone shows in the second hotbar slot");
+        // Pick the stone up, then put it in the chest's fourth slot, and close.
+        click(&mut s, window, 55, &[(55, None)], Some((1, 1))).await;
+        click(&mut s, window, 3, &[(3, Some((1, 1)))], None).await;
+        write_packet(&mut s, titan_protocol::packets::play::serverbound::CONTAINER_CLOSE, &[window as u8]).await.unwrap();
+        // Opening it again shows the stone where it was left, and no longer in the hotbar.
+        right_click(&mut s, (3, -60, 0), 1, 3).await;
+        let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
+        let (_, stacks) = window_contents(&body);
+        assert_eq!(stacks[3], Some((1, 1)));
+        assert_eq!(stacks[55], None);
+        assert_eq!(stacks.iter().flatten().count(), 2, "the stone and the chest item, nothing copied");
+    }
+
+    #[tokio::test]
+    async fn the_inventory_grid_crafts_and_the_result_follows_the_grid() {
+        use titan_protocol::packets::play::ContainerSetSlot;
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        let (log, planks) = (crate::drops::item_named("oak_log").unwrap(), crate::drops::item_named("oak_planks").unwrap());
+        pick_item(&mut s, 36, log).await;
+        // Pick the log up from the hotbar and put it in the first crafting slot of the player's own window.
+        click(&mut s, 0, 36, &[(36, None)], Some((log, 1))).await;
+        let (_, body) = next_of(&mut s, &[ContainerSetSlot::ID]).await;
+        assert_eq!(body.last(), Some(&0), "nothing to craft yet");
+        click(&mut s, 0, 1, &[(1, Some((log, 1)))], None).await;
+        let (_, body) = next_of(&mut s, &[ContainerSetSlot::ID]).await;
+        let mut r = titan_protocol::Reader::new(&body);
+        assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap(), r.read_i16().unwrap()), (0, 0, 0), "window 0, result slot");
+        assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap()), (4, planks), "one log makes four planks");
+        // Taking the result empties the grid; the server then shows an empty result.
+        click(&mut s, 0, 0, &[(1, None)], Some((planks, 4))).await;
+        let (_, body) = next_of(&mut s, &[ContainerSetSlot::ID]).await;
+        assert_eq!(body.last(), Some(&0));
+    }
+
+    async fn command(s: &mut TcpStream, text: &str) {
+        use titan_protocol::WriteExt;
+        let mut body = Vec::new();
+        body.write_string(text);
+        write_packet(s, titan_protocol::packets::play::serverbound::CHAT_COMMAND, &body).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn survival_digging_takes_time_drops_the_block_and_the_item_is_picked_up() {
+        use titan_protocol::packets::play::{BlockUpdate, SetPlayerInventory, SpawnItem, TakeItemEntity};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        command(&mut s, "gamemode survival").await;
+        wait_for_chat(&mut s, "Survival").await;
+        // Grass takes 0.9 s by hand. Finishing at once is refused: the block is shown again.
+        let grass = (0, -61, 1);
+        dig(&mut s, 0, grass, 1).await;
+        dig(&mut s, 3, grass, 2).await;
+        let (_, body) = next_of(&mut s, &[BlockUpdate::ID]).await;
+        assert_ne!(block_update(&body), (grass, 0), "too early: still grass");
+        // Starting again and waiting long enough breaks it.
+        dig(&mut s, 0, grass, 3).await;
+        tokio::time::sleep(Duration::from_millis(750)).await;
+        dig(&mut s, 3, grass, 4).await;
+        let (_, body) = next_of(&mut s, &[BlockUpdate::ID]).await;
+        assert_eq!(block_update(&body), (grass, 0));
+        // Dirt lies where the grass was, and walking up to it puts it in the hotbar.
+        let (id, _) = next_of(&mut s, &[SpawnItem::ID]).await;
+        assert_eq!(id, SpawnItem::ID);
+        let (id, body) = move_packet_with(titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, |b| {
+            use titan_protocol::WriteExt;
+            b.write_f64(0.5);
+            b.write_f64(-60.0);
+            b.write_f64(1.5);
+            b.write_u8(1);
+        });
+        write_packet(&mut s, id, &body).await.unwrap();
+        let (_, body) = next_of(&mut s, &[SetPlayerInventory::ID]).await;
+        let dirt = crate::drops::item_named("dirt").unwrap();
+        let mut r = titan_protocol::Reader::new(&body);
+        assert_eq!((r.read_varint().unwrap(), r.read_varint().unwrap(), r.read_varint().unwrap()), (0, 1, dirt), "first hotbar slot: one dirt");
+        next_of(&mut s, &[TakeItemEntity::ID]).await;
+    }
+
     /// Measures how long the server takes to answer a block placement.
     /// Run with `cargo test --release -- --ignored --nocapture build_speed`.
     #[tokio::test]

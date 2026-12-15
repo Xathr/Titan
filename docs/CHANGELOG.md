@@ -1,5 +1,9 @@
 # Changelog
 
+## v0.74.0
+- Three new end-to-end tests drive a running server the way a client does: placing, opening and filling a chest and finding the item still there; crafting planks in the inventory grid; and digging in survival (too early is refused, on time breaks the block, the drop appears and walking to it puts it in the hotbar). All pass.
+- Fixed: being teleported while in the air (by `/tp` or on respawn) could count as a fall and hurt you.
+
 ## v0.73.1
 - Only creative players can set inventory slots directly; a survival client sending that packet is ignored.
 

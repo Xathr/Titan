@@ -90,6 +90,11 @@ impl Vitals {
         self.dead
     }
 
+    /// Forgets a fall in progress: the player was moved by the server, not by gravity.
+    pub fn forget_fall(&mut self) {
+        self.peak = None;
+    }
+
     /// Back to full health, alive.
     pub fn revive(&mut self) {
         *self = Self::default();
