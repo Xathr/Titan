@@ -392,6 +392,12 @@ impl Generator {
         self.vanilla.as_ref().map(|v| std::mem::take(&mut *v.pending_fluids.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default()
     }
 
+    /// How much the generator's caches hold, for measuring.
+    #[cfg(test)]
+    pub fn cache_bytes(&self) -> [(usize, usize); 3] {
+        self.vanilla.as_ref().map(|v| v.overworld.cache_bytes()).unwrap_or_default()
+    }
+
     /// Lets go of the generator's kept chunks when nothing was generated for `idle`.
     pub fn trim_if_idle(&self, idle: std::time::Duration) -> bool {
         self.vanilla.as_ref().is_some_and(|vanilla| vanilla.overworld.trim_if_idle(idle))

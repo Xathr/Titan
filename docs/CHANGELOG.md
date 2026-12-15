@@ -1,5 +1,11 @@
 # Changelog
 
+## v0.79.0
+Less memory while exploring. Measured with one player joining a new world (289 chunks made): the peak fell from 107 MB to 66 MB, with the same CPU time and identical terrain.
+- The terrain generator keeps each chunk's raw terrain as runs of the same block up each column instead of one number per block (196 KB a chunk before; about 14 KB now).
+- What features change in each chunk (trees, ores, water, plants) is kept as runs too, with repeated writes to the same block dropped: 21 MB for a player's surroundings before, under 4 MB now.
+- Two measuring tests are included (`vanilla_memory`, `vanilla_sizes`).
+
 ## v0.78.0
 Creatures and fighting rebuilt on the game's rules.
 - Creatures now have real motion: gravity, falling and landing, floating in water, and stepping up one block. A hit throws them back and up and they slide to a stop, instead of jumping half a block. They no longer walk off drops of more than a block, but can be knocked off one.

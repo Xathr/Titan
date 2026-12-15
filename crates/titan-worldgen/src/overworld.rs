@@ -85,8 +85,22 @@ pub struct Overworld {
     last_used: std::sync::Mutex<std::time::Instant>,
 }
 
-/// What one chunk's features changed: `(chunk of the nine, block index, block)`.
-type Changes = Vec<(u8, u32, u16)>;
+/// What one chunk's features changed, as runs going up a column: `(chunk of
+/// the nine and first block index, block, how many)`. Features mostly write
+/// columns of the same block (water, leaves, kelp), so runs are far smaller
+/// than one entry per block.
+type Changes = Vec<(u32, u16, u16)>;
+
+/// Calls `f(index, block)` for every change that lands in chunk `slot` of the nine.
+fn changes_in(changes: &Changes, slot: u8, mut f: impl FnMut(u32, u16)) {
+    for &(key, block, run) in changes {
+        if (key >> 17) as u8 == slot {
+            for i in 0..u32::from(run) {
+                f((key & 0x1FFFF) + i, block);
+            }
+        }
+    }
+}
 
 /// The most chunks whose feature changes are kept.
 const DECORATION_CACHE: usize = 512;
@@ -99,11 +113,37 @@ struct DecorationCache {
 
 /// A chunk's shape, surface and caves, with the biome of each of its cells.
 pub struct Terrain {
-    blocks: Arc<Vec<u16>>,
+    /// The blocks, column by column, as runs of `(block, how many)`: a chunk is
+    /// mostly tall runs of air, stone and water, so this is a small fraction of
+    /// the 196 KB the plain list takes.
+    runs: Vec<(u16, u16)>,
     biomes: Arc<Vec<[u16; 64]>>,
     heights: crate::feature::Heights,
     /// Fluid blocks the game ticks once the chunk exists (where aquifers meet).
     fluids: Vec<(i32, i32, i32)>,
+}
+
+impl Terrain {
+    fn pack(blocks: &[u16]) -> Vec<(u16, u16)> {
+        let mut runs: Vec<(u16, u16)> = Vec::new();
+        for &block in blocks {
+            match runs.last_mut() {
+                Some((b, n)) if *b == block && *n < u16::MAX => *n += 1,
+                _ => runs.push((block, 1)),
+            }
+        }
+        runs.shrink_to_fit();
+        runs
+    }
+
+    /// The blocks as a plain list again.
+    fn blocks(&self) -> Vec<u16> {
+        let mut out = Vec::with_capacity(self.runs.iter().map(|r| usize::from(r.1)).sum());
+        for &(block, n) in &self.runs {
+            out.resize(out.len() + usize::from(n), block);
+        }
+        out
+    }
 }
 
 /// The most terrain chunks kept: each finished chunk needs the 5 by 5 around it.
@@ -247,7 +287,7 @@ impl Overworld {
         }
         let (blocks, fluids) = self.generate_chunk_marked(cx, cz);
         let heights = crate::feature::Region::heights_of(&blocks, &self.decorator.flags());
-        let made = Arc::new(Terrain { blocks: Arc::new(blocks), biomes: self.noise_biomes(cx, cz), heights, fluids });
+        let made = Arc::new(Terrain { runs: Terrain::pack(&blocks), biomes: self.noise_biomes(cx, cz), heights, fluids });
         let mut cache = self.terrain.lock().unwrap_or_else(|e| e.into_inner());
         if cache.map.insert((cx, cz), made.clone()).is_none() {
             cache.order.push_back((cx, cz));
@@ -266,7 +306,7 @@ impl Overworld {
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let terrain = self.terrain(cx + dx, cz + dz);
-                chunks.push(crate::feature::ChunkInput { blocks: terrain.blocks.clone(), biomes: terrain.biomes.clone(), heights: terrain.heights });
+                chunks.push(crate::feature::ChunkInput { blocks: Arc::new(terrain.blocks()), biomes: terrain.biomes.clone(), heights: terrain.heights });
             }
         }
         crate::feature::Region::new((cx, cz), chunks, self.decorator.zoom_seed(), self.decorator.flags())
@@ -281,7 +321,29 @@ impl Overworld {
         }
         let mut region = self.region_around(cx, cz);
         self.decorator.decorate(&mut region);
-        let changes: Changes = region.into_changes();
+        // Features often write the same block several times; only the last write
+        // matters, and keeping just that makes this a fraction of the size.
+        let mut last: std::collections::HashMap<(u8, u32), u16> = std::collections::HashMap::new();
+        for (slot, index, block) in region.into_changes() {
+            last.insert((slot, index), block);
+        }
+        // A write that leaves the terrain as it was is not a change at all.
+        let mut original: [Option<Vec<u16>>; 9] = Default::default();
+        last.retain(|&(slot, index), block| {
+            let blocks = original[usize::from(slot)].get_or_insert_with(|| self.terrain(cx + i32::from(slot % 3) - 1, cz + i32::from(slot / 3) - 1).blocks());
+            blocks[index as usize] != *block
+        });
+        let mut single: Vec<(u32, u16)> = last.into_iter().map(|((slot, index), block)| (u32::from(slot) << 17 | index, block)).collect();
+        single.sort_unstable();
+        let mut changes: Changes = Vec::new();
+        for (key, block) in single {
+            match changes.last_mut() {
+                // The next block up the same column, the same kind: one longer.
+                Some((start, b, run)) if *b == block && *start + u32::from(*run) == key && (key & 0x1FFFF) % HEIGHT as u32 != 0 && *run < u16::MAX => *run += 1,
+                _ => changes.push((key, block, 1)),
+            }
+        }
+        changes.shrink_to_fit();
         let made = Arc::new(changes);
         let mut cache = self.decorations.lock().unwrap_or_else(|e| e.into_inner());
         if cache.map.insert((cx, cz), made.clone()).is_none() {
@@ -300,16 +362,12 @@ impl Overworld {
     /// neighbour's features are placed on the plain terrain, so the result
     /// does not depend on the order chunks are made in.
     pub fn finished_chunk(&self, cx: i32, cz: i32) -> Vec<u16> {
-        let mut out = self.terrain(cx, cz).blocks.to_vec();
+        let mut out = self.terrain(cx, cz).blocks();
         for dz in -1..=1 {
             for dx in -1..=1 {
                 // This chunk, as seen from the neighbour that placed the features.
                 let slot = ((1 - dz) * 3 + (1 - dx)) as u8;
-                for &(at, index, block) in self.decoration(cx + dx, cz + dz).iter() {
-                    if at == slot {
-                        out[index as usize] = block;
-                    }
-                }
+                changes_in(&self.decoration(cx + dx, cz + dz), slot, |index, block| out[index as usize] = block);
             }
         }
         out
@@ -334,6 +392,18 @@ impl Overworld {
         kept > 0
     }
 
+    /// Bytes held by the three caches (terrain, biome cells, feature changes), with how many chunks each holds.
+    pub fn cache_bytes(&self) -> [(usize, usize); 3] {
+        let terrain = self.terrain.lock().unwrap_or_else(|e| e.into_inner());
+        let biomes = self.noise_biomes.lock().unwrap_or_else(|e| e.into_inner());
+        let decorations = self.decorations.lock().unwrap_or_else(|e| e.into_inner());
+        [
+            (terrain.map.len(), terrain.map.values().map(|t| t.runs.capacity() * 4 + std::mem::size_of::<Terrain>() + t.fluids.capacity() * 12).sum()),
+            (biomes.map.len(), biomes.map.values().map(|b| b.capacity() * 128).sum()),
+            (decorations.map.len(), decorations.map.values().map(|d| d.capacity() * std::mem::size_of::<(u32, u16, u16)>()).sum()),
+        ]
+    }
+
     /// The fluid blocks of chunk `(cx, cz)` that should be ticked once it exists, as
     /// the game does for the places where aquifers meet.
     pub fn fluid_updates(&self, cx: i32, cz: i32) -> Vec<(i32, i32, i32)> {
@@ -343,13 +413,13 @@ impl Overworld {
         for dz in -1..=1 {
             for dx in -1..=1 {
                 let slot = ((1 - dz) * 3 + (1 - dx)) as u8;
-                for &(at, index, block) in self.decoration(cx + dx, cz + dz).iter() {
-                    if at == slot && palette.name(block).ends_with("[level=8]") {
+                changes_in(&self.decoration(cx + dx, cz + dz), slot, |index, block| {
+                    if palette.name(block).ends_with("[level=8]") {
                         let (column, y) = (index as i32 / HEIGHT, index as i32 % HEIGHT);
                         let (x, z) = (column % 16, column / 16);
                         out.push((cx * 16 + x, MIN_Y + y, cz * 16 + z));
                     }
-                }
+                });
             }
         }
         out

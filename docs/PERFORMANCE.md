@@ -73,3 +73,18 @@ target/release/titan-bot --count 50 --idle --seconds 20   # in another
 Raise `max_players` in `titan.toml` for more than 20 bots. See
 [TESTING.md](TESTING.md). `cargo test --release -p titan-server memory --
 --ignored --nocapture` prints the memory used by a built-up world.
+
+
+## Generated terrain (0.79)
+
+One player joining a new world made with the game's generator (289 chunks, view distance 8, 4 cores):
+
+| | |
+|---|---|
+| Nobody online | about 17 MB |
+| Peak while the chunks are made | about 66 MB (107 MB before 0.79) |
+| Afterwards, player still online | about 27 MB |
+| CPU to make the 289 chunks | about 23 s of processor time across 3 threads |
+| One idle player | about 0.3% of one core |
+
+Of what is held while generating, about 7 MB is the generator's own caches, about 11 MB the chunks ready to send, and the rest is working memory of the generator threads.

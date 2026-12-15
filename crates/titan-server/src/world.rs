@@ -1284,6 +1284,45 @@ mod tests {
     }
 
     /// Times making and encoding terrain chunks.
+    /// Run with `cargo test --release -- --ignored --nocapture vanilla_sizes`.
+    #[test]
+    #[ignore = "measurement"]
+    fn vanilla_sizes() {
+        let w = World::with_generator(5, WorldBlocks::load(), Kind::Vanilla, 1234);
+        let (mut body, mut sections) = (0, 0);
+        for x in 0..5 {
+            for z in 0..5 {
+                body += w.chunk_body(x, z).len();
+                sections += w.generated((x, z)).iter().map(Section::memory).sum::<usize>();
+            }
+        }
+        println!("per chunk: packet body {} bytes, kept sections {} bytes", body / 25, sections / 25);
+    }
+
+    /// Run with `cargo test --release -- --ignored --nocapture vanilla_memory`.
+    #[test]
+    #[ignore = "measurement"]
+    fn vanilla_memory() {
+        fn rss() -> usize {
+            crate::stats::give_back_memory();
+            let statm = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
+            statm.split(' ').nth(1).and_then(|p| p.parse::<usize>().ok()).unwrap_or(0) * 4096 / 1024
+        }
+        let w = World::with_generator(5, WorldBlocks::load(), Kind::Vanilla, 1234);
+        println!("start: {} kB", rss());
+        for x in -8..=8 {
+            for z in -8..=8 {
+                w.chunk_body(x, z);
+            }
+        }
+        println!("289 chunks made: {} kB", rss());
+        println!("generator caches (chunks, bytes): {:?}", w.generator.cache_bytes());
+        w.generator.trim_if_idle(std::time::Duration::ZERO);
+        println!("generator caches dropped: {} kB", rss());
+        w.cache.lock().unwrap().clear();
+        println!("server caches dropped: {} kB", rss());
+    }
+
     /// Run with `cargo test --release -- --ignored --nocapture terrain_speed`.
     #[test]
     #[ignore = "measurement"]
