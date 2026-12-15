@@ -91,13 +91,15 @@ pub struct Furnace {
     pub burn: u32,
     pub burn_total: u32,
     /// Ticks the current item has cooked, and how many it needs.
+    /// 0 a furnace, 1 a blast furnace, 2 a smoker.
+    pub kind: u8,
     pub cook: u32,
     pub cook_total: u32,
 }
 
 impl Default for Furnace {
     fn default() -> Self {
-        Self { items: std::array::from_fn(|_| EMPTY.to_vec()), burn: 0, burn_total: 0, cook: 0, cook_total: 0 }
+        Self { items: std::array::from_fn(|_| EMPTY.to_vec()), burn: 0, burn_total: 0, cook: 0, cook_total: 0, kind: 0 }
     }
 }
 
@@ -114,7 +116,7 @@ impl Furnace {
             self.burn -= 1;
         }
         let input = crate::container::item_of(&self.items[0]);
-        let recipe = input.and_then(crate::smelting::smelts_to);
+        let recipe = input.and_then(|item| crate::smelting::smelts_to(item, self.kind));
         // The result has to fit on top of what is already in the output.
         let fits = |out: &[u8], result: i32| match crate::container::item_of(out) {
             None => true,
@@ -125,6 +127,8 @@ impl Furnace {
                 if self.burn == 0 {
                     if let Some(fuel) = crate::container::item_of(&self.items[1]) {
                         if let Some(ticks) = crate::smelting::burn_time(fuel) {
+                            // Fuel lasts half as long where cooking is twice as fast.
+                            let ticks = if self.kind == 0 { ticks } else { ticks / 2 };
                             self.burn = ticks;
                             self.burn_total = ticks;
                             // A lava bucket leaves its bucket behind.
@@ -160,6 +164,8 @@ pub struct BlockEntities {
     signs: Mutex<BTreeMap<Pos, Sign>>,
     chests: Mutex<BTreeMap<Pos, Vec<Vec<u8>>>>,
     furnaces: Mutex<BTreeMap<Pos, Furnace>>,
+    /// Each player's ender chest, by their id.
+    ender: Mutex<BTreeMap<String, Vec<Vec<u8>>>>,
     dirty: std::sync::atomic::AtomicBool,
 }
 
@@ -176,8 +182,27 @@ impl BlockEntities {
         self.furnaces.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    pub fn create_furnace(&self, pos: Pos) {
-        self.furnaces().entry(pos).or_default();
+    /// The 27 stacks of a player's ender chest.
+    pub fn ender(&self, player: &str) -> Vec<Vec<u8>> {
+        self.ender.lock().unwrap_or_else(|e| e.into_inner()).get(player).cloned().unwrap_or_else(|| vec![EMPTY.to_vec(); CHEST_SLOTS])
+    }
+
+    pub fn set_ender(&self, player: &str, items: Vec<Vec<u8>>) {
+        if items.len() == CHEST_SLOTS {
+            self.ender.lock().unwrap_or_else(|e| e.into_inner()).insert(player.to_owned(), items);
+            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    /// Makes the storage of a block that holds `slots` stacks, if it has none yet.
+    pub fn create_box(&self, pos: Pos, slots: usize) {
+        self.chests().entry(pos).or_insert_with(|| vec![EMPTY.to_vec(); slots]);
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Makes a furnace (0), blast furnace (1) or smoker (2), if there is none yet.
+    pub fn create_furnace_kind(&self, pos: Pos, kind: u8) {
+        self.furnaces().entry(pos).or_insert_with(|| Furnace { kind, ..Furnace::default() });
         self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
@@ -226,8 +251,8 @@ impl BlockEntities {
     }
 
     pub fn set_chest(&self, pos: Pos, items: Vec<Vec<u8>>) {
-        if items.len() == CHEST_SLOTS {
-            if let Some(slot) = self.chests().get_mut(&pos) {
+        if let Some(slot) = self.chests().get_mut(&pos) {
+            if slot.len() == items.len() {
                 *slot = items;
                 self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
             }
@@ -295,16 +320,23 @@ impl BlockEntities {
             let u = |k: &str| entry[k].as_u64().unwrap_or(0) as u32;
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
                 let items: [Vec<u8>; 3] = std::array::from_fn(|i| from_hex(entry["items"][i].as_str().unwrap_or("")));
-                this.furnaces().insert((x, y, z), Furnace { items, burn: u("burn"), burn_total: u("burn_total"), cook: u("cook"), cook_total: u("cook_total") });
+                this.furnaces().insert((x, y, z), Furnace { items, burn: u("burn"), burn_total: u("burn_total"), cook: u("cook"), cook_total: u("cook_total"), kind: u("kind") as u8 });
             }
         }
         for entry in chests {
             let n = |k: &str| entry[k].as_i64().map(|v| v as i32);
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
                 let mut items: Vec<Vec<u8>> = entry["items"].as_array().map(|a| a.iter().map(|h| from_hex(h.as_str().unwrap_or(""))).collect()).unwrap_or_default();
-                items.resize(CHEST_SLOTS, EMPTY.to_vec());
+                if !matches!(items.len(), 5 | 9) {
+                    items.resize(CHEST_SLOTS, EMPTY.to_vec());
+                }
                 this.chests().insert((x, y, z), items);
             }
+        }
+        for (player, items) in root.get("ender").and_then(Value::as_object).into_iter().flatten() {
+            let mut items: Vec<Vec<u8>> = items.as_array().map(|a| a.iter().map(|h| from_hex(h.as_str().unwrap_or(""))).collect()).unwrap_or_default();
+            items.resize(CHEST_SLOTS, EMPTY.to_vec());
+            this.ender.lock().unwrap_or_else(|e| e.into_inner()).insert(player.clone(), items);
         }
         this
     }
@@ -316,8 +348,9 @@ impl BlockEntities {
         }
         let signs: Vec<Value> = self.signs().iter().map(|((x, y, z), s)| json!({ "x": x, "y": y, "z": z, "front": s.front, "back": s.back, "waxed": s.waxed, "hanging": s.hanging })).collect();
         let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
-        let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total })).collect();
-        let text = serde_json::to_string(&json!({ "signs": signs, "chests": chests, "furnaces": furnaces })).map_err(std::io::Error::other)?;
+        let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind })).collect();
+        let ender: serde_json::Map<String, Value> = self.ender.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(player, items)| (player.clone(), json!(items.iter().map(|i| to_hex(i)).collect::<Vec<_>>()))).collect();
+        let text = serde_json::to_string(&json!({ "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)
@@ -439,7 +472,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("blockentities.json");
         let entities = BlockEntities::default();
-        entities.create_furnace((1, 2, 3));
+        entities.create_furnace_kind((1, 2, 3), 0);
         let mut items: [Vec<u8>; 3] = std::array::from_fn(|_| EMPTY.to_vec());
         items[0] = crate::drops::stack_of(item("raw_gold"), 3);
         items[1] = crate::drops::stack_of(item("coal"), 1);

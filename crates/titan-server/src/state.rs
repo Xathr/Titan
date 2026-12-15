@@ -194,7 +194,7 @@ impl Shared {
         let changed = self.world.entities().tick_furnaces(|p| self.world.is_resident(p.0 >> 4, p.2 >> 4));
         for (pos, lit) in changed {
             if let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) {
-                if let Some(def) = self.world.blocks().def_of(state).filter(|d| d.name == "furnace") {
+                if let Some(def) = self.world.blocks().def_of(state).filter(|d| crate::container::furnace_kind(&d.name).is_some()) {
                     let _ = self.edit_block(pos, def.with(state, &[("lit", if lit { "true" } else { "false" })]));
                 }
             }
@@ -259,8 +259,8 @@ impl Shared {
             let entities = self.world.entities();
             let kind = Some(self.world.blocks().name_of(state));
             let sign_gone = entities.get(pos).is_some() && !kind.is_some_and(|n| n.ends_with("_sign"));
-            let chest_gone = entities.chest(pos).is_some() && kind != Some("chest");
-            let furnace_gone = entities.furnace(pos).is_some() && kind != Some("furnace");
+            let chest_gone = entities.chest(pos).is_some() && !kind.is_some_and(crate::container::holds_items);
+            let furnace_gone = entities.furnace(pos).is_some() && !kind.is_some_and(|n| crate::container::furnace_kind(n).is_some());
             if sign_gone || chest_gone || furnace_gone {
                 self.world.entities().remove(pos);
                 self.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));

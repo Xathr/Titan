@@ -347,7 +347,7 @@ impl Menu {
                 2 => self.move_to(&mut moving, 3, 39, true),
                 0 | 1 => self.move_to(&mut moving, 3, 39, false),
                 _ => {
-                    if crate::smelting::smelts_to(moving.item).is_some() {
+                    if crate::smelting::smelts_to(moving.item, 0).is_some() {
                         self.move_to(&mut moving, 0, 1, false)
                     } else if crate::smelting::burn_time(moving.item).is_some() {
                         self.move_to(&mut moving, 1, 2, false)

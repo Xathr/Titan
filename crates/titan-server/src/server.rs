@@ -814,6 +814,73 @@ mod tests {
         assert_eq!(stacks.iter().flatten().count(), 2, "the stone and the chest item, nothing copied");
     }
 
+    /// Every block with a window opens the right one, with the right number of slots.
+    #[tokio::test]
+    async fn every_block_with_a_window_opens_it() {
+        use titan_protocol::packets::play::{ContainerSetContent, OpenScreen};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        let blocks = [
+            ("barrel", 2, 27), ("shulker_box", 21, 27), ("dispenser", 6, 9), ("dropper", 6, 9), ("hopper", 17, 5), ("brewing_stand", 12, 5),
+            ("ender_chest", 2, 27), ("trapped_chest", 2, 27), ("blast_furnace", 11, 3), ("smoker", 23, 3), ("anvil", 9, 3), ("grindstone", 16, 3),
+            ("stonecutter", 25, 2), ("loom", 19, 4), ("cartography_table", 24, 3), ("smithing_table", 22, 4), ("enchanting_table", 14, 2), ("crafter", 7, 9),
+        ];
+        pick_item(&mut s, 37, 1).await;
+        let mut sequence = 0;
+        for (i, (name, menu, slots)) in blocks.into_iter().enumerate() {
+            let at = (2 + (i as i32 % 3), -61, i as i32 / 3 - 3);
+            pick_item(&mut s, 36, crate::drops::item_named(name).unwrap_or_else(|| panic!("no item {name}"))).await;
+            select_slot(&mut s, 0).await;
+            sequence += 1;
+            right_click(&mut s, at, 1, sequence).await;
+            select_slot(&mut s, 1).await;
+            sequence += 1;
+            right_click(&mut s, (at.0, at.1 + 1, at.2), 1, sequence).await;
+            let (_, body) = tokio::time::timeout(Duration::from_secs(5), next_of(&mut s, &[OpenScreen::ID])).await.unwrap_or_else(|_| panic!("{name} did not open"));
+            let mut r = titan_protocol::Reader::new(&body);
+            let (window, got) = (r.read_varint().unwrap(), r.read_varint().unwrap());
+            assert_eq!(got, menu, "the window of {name}");
+            let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
+            let (shown, stacks) = window_contents(&body);
+            assert_eq!((shown, stacks.len()), (window, slots + 36), "the slots of {name}");
+            write_packet(&mut s, titan_protocol::packets::play::serverbound::CONTAINER_CLOSE, &[window as u8]).await.unwrap();
+        }
+    }
+
+    /// A barrel and an ender chest keep what is put in them.
+    #[tokio::test]
+    async fn a_barrel_and_an_ender_chest_remember_what_was_put_in() {
+        use titan_protocol::packets::play::{ContainerSetContent, OpenScreen};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        let mut sequence = 0;
+        for (i, name) in ["barrel", "ender_chest"].into_iter().enumerate() {
+            let at = (3, -61, i as i32);
+            pick_item(&mut s, 36, crate::drops::item_named(name).unwrap()).await;
+            pick_item(&mut s, 37, 1).await;
+            select_slot(&mut s, 0).await;
+            sequence += 1;
+            right_click(&mut s, at, 1, sequence).await;
+            select_slot(&mut s, 1).await;
+            sequence += 1;
+            right_click(&mut s, (at.0, at.1 + 1, at.2), 1, sequence).await;
+            let (_, body) = next_of(&mut s, &[OpenScreen::ID]).await;
+            let window = titan_protocol::Reader::new(&body).read_varint().unwrap();
+            next_of(&mut s, &[ContainerSetContent::ID]).await;
+            click(&mut s, window, 55, &[(55, None)], Some((1, 1))).await;
+            click(&mut s, window, 3, &[(3, Some((1, 1)))], None).await;
+            write_packet(&mut s, titan_protocol::packets::play::serverbound::CONTAINER_CLOSE, &[window as u8]).await.unwrap();
+            sequence += 1;
+            right_click(&mut s, (at.0, at.1 + 1, at.2), 1, sequence).await;
+            let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
+            let (_, stacks) = window_contents(&body);
+            assert_eq!(stacks[3], Some((1, 1)), "the stone stayed in the {name}");
+            assert_eq!(stacks[55], None);
+            let window = window + 1;
+            write_packet(&mut s, titan_protocol::packets::play::serverbound::CONTAINER_CLOSE, &[window as u8]).await.unwrap();
+        }
+    }
+
     #[tokio::test]
     async fn the_inventory_grid_crafts_and_the_result_follows_the_grid() {
         use titan_protocol::packets::play::ContainerSetSlot;

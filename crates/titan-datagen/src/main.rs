@@ -717,11 +717,14 @@ fn smelting(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Ve
     let mut out = String::new();
     for file in files {
         let recipe = read_json(&file)?;
-        if recipe["type"].as_str() != Some("minecraft:smelting") {
-            continue;
-        }
+        let prefix = match recipe["type"].as_str() {
+            Some("minecraft:smelting") => "",
+            Some("minecraft:blasting") => "b ",
+            Some("minecraft:smoking") => "s ",
+            _ => continue,
+        };
         let (Some(cell), Some(result)) = (ingredient(&recipe["ingredient"], items, tags), recipe["result"]["id"].as_str().and_then(|n| items.get(n))) else { continue };
-        let _ = writeln!(out, "{cell} | {result} {}", recipe["cookingtime"].as_u64().unwrap_or(200));
+        let _ = writeln!(out, "{prefix}{cell} | {result} {}", recipe["cookingtime"].as_u64().unwrap_or(if prefix.is_empty() { 200 } else { 100 }));
     }
     Ok(out)
 }

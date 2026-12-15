@@ -383,14 +383,18 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
     // Blocks with a window. A chest or furnace that has no contents recorded yet
     // (made by the terrain, or by an older version) gets an empty one.
     let name = blocks.name_of(state);
-    if matches!(name, "chest" | "furnace" | "crafting_table") && within_reach(slot.position(), click.pos) {
+    let has_window = matches!(name, "chest" | "trapped_chest" | "crafting_table" | "ender_chest") || crate::container::furnace_kind(name).is_some() || crate::container::box_of(name).is_some() || crate::container::bench_of(name).is_some();
+    if has_window && within_reach(slot.position(), click.pos) {
         match name {
-            "chest" => {
+            "ender_chest" => crate::container::open_ender(shared, slot, hotbar),
+            n if crate::container::box_of(n).is_some() => crate::container::open_box(shared, slot, hotbar, click.pos, n),
+            n if crate::container::bench_of(n).is_some() => crate::container::open_bench(shared, slot, hotbar, n),
+            "chest" | "trapped_chest" => {
                 shared.world.entities().create_chest(click.pos);
                 crate::container::open_chest(shared, slot, hotbar, click.pos);
             }
-            "furnace" => {
-                shared.world.entities().create_furnace(click.pos);
+            n if crate::container::furnace_kind(n).is_some() => {
+                shared.world.entities().create_furnace_kind(click.pos, crate::container::furnace_kind(n).unwrap_or(0));
                 crate::container::open_furnace(shared, slot, hotbar, click.pos);
             }
             _ => crate::container::open_table(shared, slot, hotbar),
@@ -487,8 +491,8 @@ fn try_place(
         if blocks.name_of(placement.state) == "chest" {
             shared.world.entities().create_chest(placement.pos);
         }
-        if blocks.name_of(placement.state) == "furnace" {
-            shared.world.entities().create_furnace(placement.pos);
+        if let Some(kind) = crate::container::furnace_kind(blocks.name_of(placement.state)) {
+            shared.world.entities().create_furnace_kind(placement.pos, kind);
         }
         if let Some((other, kind)) = joined {
             if let Some(state) = shared.world.block_at(other.0, other.1, other.2) {

@@ -53,7 +53,7 @@ fn counter_clockwise(facing: &str) -> &'static str {
 fn chest_state(shared: &Shared, pos: Pos) -> Option<(u16, String, String)> {
     let state = shared.world.block_at(pos.0, pos.1, pos.2)?;
     let def = shared.world.blocks().def_of(state)?;
-    (shared.world.blocks().name_of(state) == "chest").then(|| (state, def.get(state, "facing").unwrap_or("north").to_owned(), def.get(state, "type").unwrap_or("single").to_owned()))
+    matches!(shared.world.blocks().name_of(state), "chest" | "trapped_chest").then(|| (state, def.get(state, "facing").unwrap_or("north").to_owned(), def.get(state, "type").unwrap_or("single").to_owned()))
 }
 
 /// The chests that make up the container at `pos`, first half first: one for
@@ -72,7 +72,9 @@ pub fn chest_parts(shared: &Shared, pos: Pos) -> Option<Vec<Pos>> {
 }
 
 fn check_partner(shared: &Shared, parts: Vec<Pos>, facing: &str) -> Option<Vec<Pos>> {
-    parts.iter().all(|p| chest_state(shared, *p).is_some_and(|(_, f, _)| f == facing)).then_some(parts)
+    let name = |p: &Pos| shared.world.block_at(p.0, p.1, p.2).map(|s| shared.world.blocks().name_of(s));
+    let same_block = parts.windows(2).all(|pair| name(&pair[0]) == name(&pair[1]));
+    (same_block && parts.iter().all(|p| chest_state(shared, *p).is_some_and(|(_, f, _)| f == facing))).then_some(parts)
 }
 
 /// When a chest facing `facing` goes down at `pos`: the type it takes and the
@@ -102,6 +104,90 @@ pub enum Kind {
     Table,
     /// A furnace.
     Furnace(Pos),
+    /// A block that keeps what is put in it: a barrel, shulker box, hopper and so on.
+    Box(Pos),
+    /// The player's own ender chest.
+    Ender,
+    /// A workstation with this many slots; what is left in it comes back when it is closed.
+    Bench(usize),
+}
+
+/// Blocks that keep items: how many stacks, which window, and its title.
+pub fn box_of(name: &str) -> Option<(usize, i32, &'static str)> {
+    Some(match name {
+        "barrel" => (27, GENERIC_9X3, "Barrel"),
+        "dispenser" => (9, 6, "Dispenser"),
+        "dropper" => (9, 6, "Dropper"),
+        "hopper" => (5, 17, "Item Hopper"),
+        "brewing_stand" => (5, 12, "Brewing Stand"),
+        "crafter" => (9, 7, "Crafter"),
+        n if n.ends_with("shulker_box") => (27, 21, "Shulker Box"),
+        _ => return None,
+    })
+}
+
+/// Workstations: how many slots, which window, and its title.
+pub fn bench_of(name: &str) -> Option<(usize, i32, &'static str)> {
+    Some(match name {
+        "anvil" | "chipped_anvil" | "damaged_anvil" => (3, 9, "Repair & Name"),
+        "grindstone" => (3, 16, "Repair & Disenchant"),
+        "stonecutter" => (2, 25, "Stonecutter"),
+        "loom" => (4, 19, "Loom"),
+        "cartography_table" => (3, 24, "Cartography Table"),
+        "smithing_table" => (4, 22, "Upgrade Gear"),
+        "enchanting_table" => (2, 14, "Enchant"),
+        "beacon" => (1, 10, "Beacon"),
+        _ => return None,
+    })
+}
+
+/// Whether a block of this name keeps items that are lost with it.
+pub fn holds_items(name: &str) -> bool {
+    matches!(name, "chest" | "trapped_chest") || box_of(name).is_some()
+}
+
+/// The furnace kind of a block name: 0 furnace, 1 blast furnace, 2 smoker.
+pub fn furnace_kind(name: &str) -> Option<u8> {
+    match name {
+        "furnace" => Some(0),
+        "blast_furnace" => Some(1),
+        "smoker" => Some(2),
+        _ => None,
+    }
+}
+
+/// Opens a window of `stacks` followed by the player's bag and hotbar.
+fn open_plain(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, mut stacks: Vec<Vec<u8>>, menu: i32, title: &str) -> i32 {
+    let id = hotbar.next_window();
+    let at = player_stacks(slot);
+    stacks.extend((9..=35).map(&at));
+    stacks.extend((36..=44).map(&at));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
+    id
+}
+
+/// Opens a barrel, shulker box, hopper or other block that keeps items.
+pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos, name: &str) {
+    let Some((slots, menu, title)) = box_of(name) else { return };
+    shared.world.entities().create_box(pos, slots);
+    let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
+    let id = open_plain(shared, slot, hotbar, stacks, menu, title);
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None });
+}
+
+/// Opens the player's ender chest.
+pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
+    let stacks = shared.world.entities().ender(&slot.uuid().to_string());
+    let id = open_plain(shared, slot, hotbar, stacks, GENERIC_9X3, "Ender Chest");
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Ender, carried: EMPTY.to_vec(), grid: Vec::new(), shown: None });
+}
+
+/// Opens a workstation's window.
+pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name: &str) {
+    let Some((slots, menu, title)) = bench_of(name) else { return };
+    let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); slots], menu, title);
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench(slots), carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None });
 }
 
 /// A container the player has open.
@@ -209,7 +295,12 @@ pub fn open_furnace(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos
     let mut stacks: Vec<Vec<u8>> = furnace.items.to_vec();
     stacks.extend((9..=35).map(&at));
     stacks.extend((36..=44).map(&at));
-    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: FURNACE_MENU, title: "Furnace".into() }));
+    let (menu, title) = match furnace.kind {
+        1 => (11, "Blast Furnace"),
+        2 => (23, "Smoker"),
+        _ => (FURNACE_MENU, "Furnace"),
+    };
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     let data = furnace_data(&furnace);
     for (property, value) in data.iter().enumerate() {
@@ -291,6 +382,12 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             Some(found) if within_reach(slot.position(), *pos) => (MenuKind::Furnace, found.items.iter().map(|s| Stack::from_raw(s)).collect()),
             _ => return close(&mut guard),
         },
+        Some(Kind::Box(pos)) => match shared.world.entities().chest(*pos) {
+            Some(items) if within_reach(slot.position(), *pos) => (MenuKind::Chest(items.len()), items.iter().map(|s| Stack::from_raw(s)).collect()),
+            _ => return close(&mut guard),
+        },
+        Some(Kind::Ender) => (MenuKind::Chest(CHEST_SLOTS), shared.world.entities().ender(&slot.uuid().to_string()).iter().map(|s| Stack::from_raw(s)).collect()),
+        Some(Kind::Bench(n)) => (MenuKind::Chest(*n), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Chest(parts)) => {
             let mut slots = Vec::new();
             for part in parts {
@@ -324,6 +421,12 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             w.carried = menu.carried.to_raw();
             match &w.kind {
                 Kind::Table => w.grid = raw(1..10),
+                Kind::Bench(n) => w.grid = raw(0..*n),
+                Kind::Ender => shared.world.entities().set_ender(&slot.uuid().to_string(), raw(0..CHEST_SLOTS)),
+                Kind::Box(pos) => {
+                    let n = shared.world.entities().chest(*pos).map_or(0, |items| items.len());
+                    shared.world.entities().set_chest(*pos, raw(0..n));
+                }
                 Kind::Furnace(pos) => {
                     let items: [Vec<u8>; 3] = std::array::from_fn(|i| menu.slots[i].to_raw());
                     if let Some((shown, _)) = w.shown.as_mut() {
