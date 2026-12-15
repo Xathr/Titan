@@ -19,6 +19,8 @@ Longer version, for a store page or the GitHub "About" box:
 
 ## Logo
 
-[`logo/titan.svg`](logo/titan.svg): a hexagon badge, like a Rust crate, with a
-pixel **T** in rust orange. It is an SVG, so it scales to any size. The other
-options that were considered are in the repository history.
+[`logo/titan.svg`](logo/titan.svg): a block moon with a ring around it. Titan
+is Saturn's largest moon, so the logo is a rust-orange block in orbit, with a
+serifed, blade-pointed **T** wrapped around its front corner, a glowing core
+on top, and a double ice-blue ring carrying a small block of its own. It is an SVG, so it
+scales to any size; a 64 by 64 copy is the default icon in the server list.

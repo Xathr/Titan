@@ -35,6 +35,15 @@ codegen-units = 4
 panic = "abort"
 strip = true
 
+# For trying changes quickly: `cargo build --profile quick` rebuilds in a
+# few seconds after a small change. The server runs a little slower than a
+# release build; the result is in `target/quick`.
+[profile.quick]
+inherits = "release"
+lto = "off"
+codegen-units = 16
+incremental = true
+
 # For squeezing out the last few percent: `cargo build --profile max`.
 [profile.max]
 inherits = "release"

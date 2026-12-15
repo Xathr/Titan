@@ -39,8 +39,9 @@ jobs:
       - name: Move main forward to dev
         run: git push origin dev:main
 
+  # Runs alongside the tests, so the whole release takes as long as the
+  # slowest job instead of all of them added together.
   build:
-    needs: release
     strategy:
       fail-fast: false
       matrix:
@@ -54,8 +55,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          ref: main
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p titan-server
