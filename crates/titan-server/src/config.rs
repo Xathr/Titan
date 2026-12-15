@@ -60,6 +60,11 @@ pub struct Config {
     pub whitelist: bool,
     /// Whether players can hurt each other.
     pub pvp: bool,
+    /// Let clients on other Minecraft versions join, translated to this one.
+    pub multiversion: bool,
+    /// Which versions may join: "*" for all, a version ("26.2"), a family
+    /// ("1.21.*") or a range ("1.21.5-26.3").
+    pub allowed_versions: Vec<String>,
     /// The session server used to check accounts in online mode.
     pub session_server: String,
 }
@@ -82,6 +87,8 @@ impl Default for Config {
             online_mode: true,
             whitelist: false,
             pvp: true,
+            multiversion: true,
+            allowed_versions: vec!["*".to_owned()],
             session_server: "https://sessionserver.mojang.com".to_owned(),
         }
     }
@@ -164,6 +171,18 @@ whitelist = {whitelist}
 # true = survival players can hurt each other.
 pvp = {pvp}
 
+# --- Other Minecraft versions ------------------------------
+
+# true  = players on other versions (1.16 to 26.3) can join; what they send
+#         and receive is translated. Things their version does not have show
+#         as the nearest thing it does.
+# false = only Minecraft 26.4 can join.
+multiversion = {multiversion}
+
+# Which versions may join when multiversion is on. Each entry is "*" (all),
+# a version ("26.2"), a family ("1.21.*") or a range ("1.21.5-26.3").
+allowed_versions = {allowed_versions}
+
 # Where accounts are checked in online mode. Leave this alone unless you
 # know why you are changing it.
 session_server = {session}
@@ -206,6 +225,8 @@ seed = {seed}
             online = self.online_mode,
             whitelist = self.whitelist,
             pvp = self.pvp,
+            multiversion = self.multiversion,
+            allowed_versions = toml::Value::Array(self.allowed_versions.iter().cloned().map(toml::Value::String).collect()),
             session = toml::Value::String(self.session_server.clone()),
             world = world,
             autosave = self.autosave_seconds,

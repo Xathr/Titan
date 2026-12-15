@@ -1075,6 +1075,56 @@ mod tests {
         next_of(&mut s, &[SpawnItem::ID]).await;
     }
 
+    #[tokio::test]
+    async fn a_client_on_an_older_version_logs_in_through_the_translator() {
+        use titan_protocol::WriteExt;
+        let (addr, _shutdown) = start().await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        // Minecraft 1.21 is protocol 767: its login start is the name and a UUID.
+        handshake(&mut s, addr, 767, Intent::Login).await;
+        let mut body = Vec::new();
+        body.write_string("Oldie");
+        body.write_uuid(uuid::Uuid::from_u128(5));
+        write_packet(&mut s, 0x00, &body).await.unwrap();
+        // Login success in 1.21's own layout: UUID, name, properties, and its "strict errors" flag.
+        let raw = tokio::time::timeout(Duration::from_secs(5), read_packet(&mut s)).await.expect("an answer").unwrap();
+        assert_eq!(raw.id, 0x02, "login success, not a disconnect: {:?}", String::from_utf8_lossy(&raw.body));
+        let mut r = titan_protocol::Reader::new(&raw.body);
+        r.read_uuid().unwrap();
+        assert_eq!(r.read_string(16).unwrap(), "Oldie");
+        // Acknowledge, and the configuration phase begins: packets keep coming.
+        write_packet(&mut s, 0x03, &[]).await.unwrap();
+        for _ in 0..3 {
+            tokio::time::timeout(Duration::from_secs(5), read_packet(&mut s)).await.expect("configuration packets").unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_version_is_refused_and_an_allow_list_is_obeyed() {
+        // Protocol 5 (1.7) has no translator.
+        let (addr, _shutdown) = start().await;
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, 5, Intent::Login).await;
+        let raw = tokio::time::timeout(Duration::from_secs(5), read_packet(&mut s)).await.expect("an answer").unwrap();
+        assert_eq!(raw.id, 0x00, "a login disconnect");
+        // Only 26.x allowed: 1.21 is turned away.
+        let server = Server::bind_with_timing(Config { allowed_versions: vec!["26.1-26.4".into()], ..test_config() }, PlayTiming::default()).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, 767, Intent::Login).await;
+        use titan_protocol::WriteExt;
+        let mut body = Vec::new();
+        body.write_string("Oldie");
+        body.write_uuid(uuid::Uuid::from_u128(5));
+        write_packet(&mut s, 0x00, &body).await.unwrap();
+        let raw = tokio::time::timeout(Duration::from_secs(5), read_packet(&mut s)).await.expect("an answer").unwrap();
+        assert_eq!(raw.id, 0x00, "a login disconnect");
+    }
+
     /// Measures how long the server takes to answer a block placement.
     /// Run with `cargo test --release -- --ignored --nocapture build_speed`.
     #[tokio::test]
@@ -1825,7 +1875,13 @@ mod tests {
     async fn wrong_protocol_version_is_told_why() {
         use titan_protocol::packets::login::LoginDisconnect;
 
-        let (addr, _shutdown) = start().await;
+        // With other versions switched off in the config.
+        let server = Server::bind_with_timing(Config { multiversion: false, ..test_config() }, PlayTiming::default()).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let (_shutdown, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
         let mut s = TcpStream::connect(addr).await.unwrap();
         handshake(&mut s, addr, PROTOCOL_VERSION - 1, Intent::Login).await;
         let raw = read_packet(&mut s).await.unwrap();

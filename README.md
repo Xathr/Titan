@@ -14,7 +14,7 @@ almost nothing when nobody is online.
   <img alt="Minecraft 26.4" src="https://img.shields.io/badge/Minecraft-26.4-62b47a">
   <img alt="Protocol 778" src="https://img.shields.io/badge/protocol-778-blue">
   <img alt="Rust 2024" src="https://img.shields.io/badge/Rust-2024-orange">
-  <img alt="License MIT" src="https://img.shields.io/badge/license-MIT-lightgrey">
+  <img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-lightgrey">
 </p>
 
 **Status: early development.** Titan speaks protocol **778 (Minecraft 26.4)**.
@@ -27,6 +27,7 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 - **Real play:** chat, tab list, other players with held items and armour, block building with light, signs, and `/help`, `/gamemode`, `/give`, `/tp`, `/time`, `/weather`, `/fill`, `/setblock` and more.
 - **Safe saving:** world, signs and player data (position, game mode, inventory) are saved every `autosave_seconds` and on shutdown.
 - **Editable text:** `lang.toml` holds the player-facing messages, so you can translate or reword them.
+- **Other versions:** clients on Minecraft 1.16 to 26.3 can join too; their protocol is translated inside the server. Switch it off or choose the versions in `titan.toml` (`multiversion`, `allowed_versions`).
 - **Online or offline accounts:** `online_mode` checks logins with Mojang.
 
 ## What works
@@ -76,6 +77,8 @@ world_dir = "world"       # where the world is saved (empty = never save)
 autosave_seconds = 30     # how often changes are written (0 = only on shutdown)
 compression_threshold = -1  # -1 = off; 256 compresses packets over 256 bytes (saves bandwidth online)
 online_mode = true        # check accounts with Mojang; false lets anyone join with any name
+multiversion = true       # let Minecraft 1.16 to 26.3 join too (translated)
+allowed_versions = ["*"]  # or ["1.21.*", "26.1-26.3"]
 ```
 
 Titan also writes `lang.toml` (messages) next to it on first run. Delete a line in it to get the English text back.
@@ -90,6 +93,7 @@ change log verbosity.
 | `crates/titan-protocol` | Wire format: VarInt, framing, packet definitions. No sockets or logging. |
 | `crates/titan-server` | The `titan` binary: config, networking, connection handling. |
 | `crates/titan-bot` | Test tool: a fake player that joins and walks in circles ([docs/TESTING.md](docs/TESTING.md)). |
+| `crates/titan-multiversion` | Protocol translation for clients on other versions (1.16 to 26.3). |
 | `crates/titan-worldgen` | Vanilla terrain generation, ported and verified against the game. |
 | `crates/titan-datagen` | Developer tool that builds the embedded registry and tag data ([docs/DATAGEN.md](docs/DATAGEN.md)). |
 
@@ -120,4 +124,4 @@ Measured on a release build (see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
 
 ## License
 
-MIT. See [LICENSE](LICENSE).
+GPL-3.0. See [LICENSE](LICENSE).

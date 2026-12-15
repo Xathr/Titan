@@ -40,14 +40,35 @@ pub enum ConnectionError {
     UnexpectedPacket(i32),
 }
 
+/// A profile already checked by the version translator, for a connection it opened itself.
+pub type Trusted = Arc<std::sync::Mutex<Option<crate::login::Verified>>>;
+
 pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
     // Packets are small and latency-sensitive; do not wait for Nagle.
     let _ = stream.set_nodelay(true);
+    // A client on another version goes through the translator, if that is allowed.
+    if shared.config.multiversion {
+        if let Some(protocol) = crate::multiversion::peek_protocol(&stream).await {
+            if protocol != PROTOCOL_VERSION {
+                return crate::multiversion::serve(stream, peer, shared).await;
+            }
+        }
+    }
     let (read, write) = stream.into_split();
+    handle_stream(read, write, peer, shared, None).await;
+}
+
+/// Serves one connection over any pair of streams. `trusted` is set for the
+/// inner side of a translated connection, whose player is already verified.
+pub async fn handle_stream<R, W>(read: R, write: W, peer: SocketAddr, shared: Arc<Shared>, trusted: Option<Trusted>)
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
     let mut write = FrameWriter::new(write);
     let mut read = FrameReader::new(read);
 
-    match serve(&mut read, &mut write, &shared, peer).await {
+    match serve(&mut read, &mut write, &shared, peer, trusted).await {
         Ok(()) => trace!(%peer, "connection closed"),
         Err(ConnectionError::Protocol(err)) if err.is_disconnect() => {
             trace!(%peer, "client disconnected");
@@ -63,7 +84,7 @@ async fn recv<R: AsyncRead + Unpin>(r: &mut FrameReader<R>) -> Result<RawPacket,
     }
 }
 
-async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Arc<Shared>, peer: SocketAddr) -> Result<(), ConnectionError>
+async fn serve<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, shared: &Arc<Shared>, peer: SocketAddr, trusted: Option<Trusted>) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
     W: AsyncWrite + Unpin,
@@ -77,7 +98,7 @@ where
 
     match handshake.intent {
         Intent::Status => serve_status(r, w, shared).await,
-        Intent::Login | Intent::Transfer => serve_login(r, w, &handshake, shared, peer).await,
+        Intent::Login | Intent::Transfer => serve_login(r, w, &handshake, shared, peer, trusted).await,
     }
 }
 
@@ -112,6 +133,7 @@ async fn serve_login<R, W>(
     handshake: &Handshake,
     shared: &Arc<Shared>,
     peer: SocketAddr,
+    trusted: Option<Trusted>,
 ) -> Result<(), ConnectionError>
 where
     R: AsyncRead + Unpin,
@@ -140,19 +162,31 @@ where
 
     // Online mode proves the account with Mojang. Offline mode trusts the
     // claimed name and derives the UUID from it.
-    #[cfg(feature = "online")]
-    let verified = match &shared.auth {
-        Some(auth) => match verify_online(r, w, auth, &start.name).await? {
-            Some(profile) => Some(profile),
-            None => return Ok(()),
-        },
-        None => None,
-    };
-    #[cfg(not(feature = "online"))]
-    let verified: Option<crate::login::Verified> = None;
-    let (uuid, name, properties) = match verified {
-        Some(profile) => (profile.uuid, profile.name, profile.properties),
-        None => (offline_uuid(&start.name), start.name.clone(), Vec::new()),
+    // The translator has already checked a player on another version.
+    let handed_over = trusted.as_ref().map(|t| t.lock().unwrap_or_else(|e| e.into_inner()).take());
+    let (uuid, name, properties) = match handed_over {
+        Some(profile) => {
+            let p = profile.unwrap_or(crate::login::Verified { uuid: start.uuid, name: start.name.clone(), properties: Vec::new() });
+            (p.uuid, p.name, p.properties)
+        }
+        None => {
+            // Online mode proves the account with Mojang. Offline mode trusts the
+            // claimed name and derives the UUID from it.
+            #[cfg(feature = "online")]
+            let verified = match &shared.auth {
+                Some(auth) => match verify_online(r, w, auth, &start.name).await? {
+                    Some(profile) => Some(profile),
+                    None => return Ok(()),
+                },
+                None => None,
+            };
+            #[cfg(not(feature = "online"))]
+            let verified: Option<crate::login::Verified> = None;
+            match verified {
+                Some(profile) => (profile.uuid, profile.name, profile.properties),
+                None => (offline_uuid(&start.name), start.name.clone(), Vec::new()),
+            }
+        }
     };
     let slot = match shared.players.reserve(uuid, &name, shared.next_entity_id()) {
         Ok(slot) => slot,

@@ -45,6 +45,8 @@ pub mod serverbound {
     pub const USE_ITEM: i32 = 0x43;
     pub const SIGN_UPDATE: i32 = 0x3E;
     pub const ATTACK: i32 = 0x01;
+    pub const PICK_ITEM_FROM_BLOCK: i32 = 0x24;
+    pub const PICK_ITEM_FROM_ENTITY: i32 = 0x25;
     pub const CLIENT_COMMAND: i32 = 0x0C;
     pub const CONTAINER_CLICK: i32 = 0x12;
     pub const CONTAINER_CLOSE: i32 = 0x13;
@@ -2532,5 +2534,21 @@ impl Encode for EntitySound {
         out.write_f32(self.volume);
         out.write_f32(self.pitch);
         out.write_i64(0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x6C (Set Held Item): which hotbar slot is selected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetHeldSlot {
+    pub slot: i32,
+}
+
+impl Packet for SetHeldSlot {
+    const ID: i32 = 0x6C;
+}
+
+impl Encode for SetHeldSlot {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.slot);
     }
 }

@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-datagen", "crates/titan-bot", "crates/titan-worldgen"]
+members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-datagen", "crates/titan-bot", "crates/titan-worldgen", "crates/titan-multiversion"]
 # A plain `cargo build` builds only the server; the dev tools are built on request
 # (`cargo build -p titan-bot`).
 default-members = ["crates/titan-server"]
@@ -9,7 +9,7 @@ default-members = ["crates/titan-server"]
 version = "0.80.0"
 edition = "2024"
 rust-version = "1.85"
-license = "MIT"
+license = "GPL-3.0-only"
 repository = "https://github.com/xathr/titan"
 
 [workspace.dependencies]
@@ -26,6 +26,7 @@ flate2 = { version = "1", default-features = false, features = ["rust_backend"] 
 
 titan-protocol = { path = "crates/titan-protocol" }
 titan-worldgen = { path = "crates/titan-worldgen" }
+titan-multiversion = { path = "crates/titan-multiversion" }
 
 [profile.release]
 opt-level = 3

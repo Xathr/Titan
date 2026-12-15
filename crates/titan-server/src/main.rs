@@ -18,6 +18,7 @@ mod leveldat;
 mod iteminfo;
 mod light;
 mod mobs;
+mod multiversion;
 mod logging;
 mod login;
 mod nbt;

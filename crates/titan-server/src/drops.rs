@@ -127,6 +127,31 @@ pub fn item_name(id: i32) -> Option<&'static str> {
     NAMES.get_or_init(|| include_str!("../data/items.txt").lines().collect()).get(usize::try_from(id).ok()?).copied()
 }
 
+/// The item that places a block, for picking it with a middle click.
+pub fn item_of_block(block: &str) -> Option<i32> {
+    let ids = item_ids();
+    // Most blocks have an item of the same name; a few are the wall or stem form of one.
+    let plain = block.replace("wall_", "");
+    let candidates = [block.to_owned(), plain.clone(), plain.trim_start_matches("attached_").trim_end_matches("_stem").to_owned() + "_seeds", block.trim_end_matches("_plant").to_owned(), block.trim_start_matches("potted_").to_owned()];
+    let special = match block {
+        "water" => Some("water_bucket"),
+        "lava" => Some("lava_bucket"),
+        "redstone_wire" => Some("redstone"),
+        "tripwire" => Some("string"),
+        "carrots" => Some("carrot"),
+        "potatoes" => Some("potato"),
+        "beetroots" => Some("beetroot_seeds"),
+        "wheat" => Some("wheat_seeds"),
+        "cocoa" => Some("cocoa_beans"),
+        "sweet_berry_bush" => Some("sweet_berries"),
+        "tall_seagrass" => Some("seagrass"),
+        "bamboo_sapling" => Some("bamboo"),
+        "air" | "cave_air" | "void_air" => return None,
+        _ => None,
+    };
+    special.and_then(|name| ids.get(name).copied()).or_else(|| candidates.iter().find_map(|c| ids.get(c.as_str()).copied()))
+}
+
 /// The id of an item by its name.
 pub fn item_named(name: &str) -> Option<i32> {
     item_ids().get(name).copied()
@@ -339,6 +364,17 @@ mod tests {
         let sword = include_str!("../data/items.txt").lines().position(|n| n == "diamond_sword").unwrap() as i32;
         assert_eq!(merged(&stack_of(sword, 1), &stack_of(sword, 1)), None, "swords do not stack");
         assert_eq!(merged(&stack_of(1, 1), &[1, 1, 1, 9, 0]), None, "different data");
+    }
+
+    #[test]
+    fn blocks_pick_as_their_items() {
+        let name = |b: &str| item_of_block(b).and_then(item_name);
+        assert_eq!(name("stone"), Some("stone"));
+        assert_eq!(name("wall_torch"), Some("torch"));
+        assert_eq!(name("oak_wall_sign"), Some("oak_sign"));
+        assert_eq!(name("water"), Some("water_bucket"));
+        assert_eq!(name("carrots"), Some("carrot"));
+        assert_eq!(name("air"), None);
     }
 
     #[test]

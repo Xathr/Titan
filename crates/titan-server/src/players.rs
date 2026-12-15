@@ -773,6 +773,38 @@ impl PlayerSlot<'_> {
         self.record_stack(45, &a);
     }
 
+    /// A middle click on something that gives `item`: selects it if it is in the
+    /// hotbar, brings it there from the bag, or (in creative) makes one. Returns
+    /// the inventory slots that changed (0 to 8 the hotbar, 9 to 35 the bag) with
+    /// their new stacks, for the client.
+    pub fn pick_item(&self, item: i32) -> Vec<(u8, Vec<u8>)> {
+        let inventory = self.inventory().unwrap_or_else(|| vec![vec![0]; 46]);
+        let holds = |slot: usize| crate::container::item_of(&inventory[slot]) == Some(item);
+        let selected = self.selected_hotbar();
+        if let Some(found) = (36..=44).find(|s| holds(*s)) {
+            self.select_hotbar((found - 36) as u8);
+            return Vec::new();
+        }
+        // Where it goes: the hand if it is empty, else the first empty hotbar slot, else the hand.
+        let empty = |slot: usize| crate::container::item_of(&inventory[slot]).is_none();
+        let target = if empty(36 + usize::from(selected)) { selected } else { (0..9u8).find(|i| empty(36 + usize::from(*i))).unwrap_or(selected) };
+        let hand = 36 + usize::from(target);
+        if let Some(found) = (9..=35).find(|s| holds(*s)) {
+            let (a, b) = (inventory[found].clone(), inventory[hand].clone());
+            self.record_stack(hand as i16, &a);
+            self.record_stack(found as i16, &b);
+            self.select_hotbar(target);
+            return vec![(target, a), (found as u8, b)];
+        }
+        if self.game_mode() != 1 {
+            return Vec::new();
+        }
+        let stack = crate::drops::stack_of(item, 1);
+        self.record_stack(hand as i16, &stack);
+        self.select_hotbar(target);
+        vec![(target, stack)]
+    }
+
     /// The player began digging the block at `pos`.
     pub fn start_dig(&self, pos: (i32, i32, i32)) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
@@ -1040,6 +1072,25 @@ mod tests {
         a.swap_hands();
         assert_eq!(a.take_held(true), Some(stone(4)), "Ctrl+Q drops the stack");
         assert!(a.take_held(false).is_none() && a.held_item().is_none());
+    }
+
+    #[test]
+    fn a_middle_click_selects_fetches_or_in_creative_makes_the_item() {
+        let players = Players::new(2);
+        let a = players.reserve(id(1), "A", 1).unwrap();
+        a.announce();
+        let stack = |item, n| crate::drops::stack_of(item, n);
+        a.record_stack(38, &stack(7, 3)); // third hotbar slot
+        a.record_stack(20, &stack(9, 5)); // in the bag
+        // In the hotbar already: just select it.
+        assert!(a.pick_item(7).is_empty());
+        assert_eq!(a.selected_hotbar(), 2);
+        // In the bag: it comes to the first empty hotbar slot, which becomes the hand.
+        assert_eq!(a.pick_item(9), vec![(0, stack(9, 5)), (20, vec![0])]);
+        assert_eq!((a.selected_hotbar(), a.held_item()), (0, Some(9)));
+        // Not there at all: creative (the default mode here) makes one.
+        assert_eq!(a.pick_item(11), vec![(1, stack(11, 1))]);
+        assert_eq!(a.held_item(), Some(11));
     }
 
     fn id(n: u128) -> Uuid {

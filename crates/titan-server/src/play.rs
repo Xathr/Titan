@@ -470,6 +470,24 @@ where
                             }
                         }
                     }
+                    serverbound::PICK_ITEM_FROM_BLOCK | serverbound::PICK_ITEM_FROM_ENTITY => {
+                        // Middle click: the block's own item, or a creature's spawn egg.
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        let wanted = if packet.id == serverbound::PICK_ITEM_FROM_BLOCK {
+                            let pos = titan_protocol::packets::play::unpack_position(r.read_i64()?);
+                            building::within_reach(slot.position(), pos).then(|| shared.world.block_at(pos.0, pos.1, pos.2)).flatten().and_then(|state| crate::drops::item_of_block(shared.world.blocks().name_of(state)))
+                        } else {
+                            shared.mobs.spawn_egg(r.read_varint()?)
+                        };
+                        if let Some(item) = wanted {
+                            for (index, stack) in slot.pick_item(item) {
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack }).await?;
+                            }
+                            let selected = slot.selected_hotbar();
+                            hotbar.select(i16::from(selected));
+                            write_typed(w, &titan_protocol::packets::play::SetHeldSlot { slot: i32::from(selected) }).await?;
+                        }
+                    }
                     serverbound::SET_CARRIED_ITEM => {
                         let selected: SetCarriedItem = packet.decode()?;
                         if !hotbar.select(selected.slot) {
@@ -916,6 +934,7 @@ mod tests {
         add("BlockEvent", &|o| encode_typed(o, &BlockEvent { pos: (1, 70, -2), action: 1, param: 1, block: 245 }).unwrap());
         add("Sound", &|o| encode_typed(o, &Sound { sound: 248, source: sound_source::BLOCKS, pos: (1.5, 70.5, -1.5), volume: 0.5, pitch: 1.0 }).unwrap());
         add("EntitySound", &|o| encode_typed(o, &EntitySound { sound: 893, source: sound_source::NEUTRAL, entity_id: 5, volume: 1.0, pitch: 1.0 }).unwrap());
+        add("SetHeldSlot", &|o| encode_typed(o, &SetHeldSlot { slot: 4 }).unwrap());
         add("SetHealth", &|o| encode_typed(o, &SetHealth { health: 10.0, food: 15, saturation: 2.0 }).unwrap());
         add("PlayerDied", &|o| encode_typed(o, &PlayerDied { entity_id: 5, message: "Zed died".into() }).unwrap());
         add("Respawn", &|o| encode_typed(o, &Respawn { dimension_type: 0, dimension: "minecraft:overworld".into(), game_mode: 0, is_flat: false, sea_level: 63 }).unwrap());

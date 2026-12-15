@@ -1,5 +1,10 @@
 # Changelog
 
+## December 2026: other versions can join
+- **Multiversion.** Clients on Minecraft 1.16 to 26.3 can now join. The translation core of the Multiversion plugin is built into the server as the `titan-multiversion` crate: a client that is not on 26.4 is logged in in its own version and every packet is translated both ways, inside the server, with no extra port or process. `multiversion = false` in `titan.toml` turns it off; `allowed_versions` chooses which versions may join (`"*"`, a version, a family such as `"1.21.*"`, or a range such as `"1.21.5-26.3"`). Online mode works for them too: their account is checked in their own version and handed to the server.
+- Middle click in creative picks the block you point at (or a creature's spawn egg): it selects the item if it is in the hotbar, fetches it from the bag, or makes one.
+- Titan is now licensed GPL-3.0-only, the same as Pumpkin.
+
 ## December 2026, after 0.80
 - Leaves no longer always drop a sapling. Drops now follow the game's loot tables properly: chances (a sapling from one leaf in twenty, sticks from one in fifty, flint from gravel one time in ten), amounts (4 to 5 redstone, 4 to 9 lapis, 3 books from a bookshelf, 4 clay balls), state (wheat gives wheat only when ripe, snow gives one snowball a layer), and the right tool (stone, ores and snow drop nothing without it).
 - Sounds and animations other players need the server for: a breaking block's particles and sound, a chest's lid and its open and close sounds, the burp after eating, and animals and zombies making their noises now and then.

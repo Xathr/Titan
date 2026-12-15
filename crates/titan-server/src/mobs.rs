@@ -202,6 +202,20 @@ impl Mobs {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The spawn egg of the creature with this entity id.
+    pub fn spawn_egg(&self, entity_id: i32) -> Option<i32> {
+        let state = self.state();
+        let kind = state.list.iter().find(|m| m.id == entity_id)?.kind;
+        let name = match kind {
+            Kind::Pig => "pig_spawn_egg",
+            Kind::Cow => "cow_spawn_egg",
+            Kind::Sheep => "sheep_spawn_egg",
+            Kind::Chicken => "chicken_spawn_egg",
+            Kind::Zombie => "zombie_spawn_egg",
+        };
+        crate::drops::item_named(name)
+    }
+
     /// The packets that show every animal to a new arrival.
     pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         for m in self.state().list.iter().filter(|m| m.dead == 0) {
