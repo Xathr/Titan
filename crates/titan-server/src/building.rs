@@ -319,16 +319,14 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     acknowledge(shared, slot, click.sequence);
 }
 
-/// Whether a block stops players walking through it. Blocks with no shape
-/// data count as solid only if they are fully opaque.
+/// Whether a block stops players walking through it.
 fn solid(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
-    match blocks.def_of(state) {
-        Some(def) => {
-            let n = def.name.as_str();
-            !(def.has("face") || n.ends_with("torch") || n.ends_with("ladder"))
-        }
-        None => blocks.dampening(state) >= 15,
-    }
+    // Everything gets in a player's way except the few blocks one can stand
+    // in: plants, torches, signs, rails, buttons and the like.
+    let n = blocks.name_of(state);
+    let thin = ["torch", "_sign", "banner", "rail", "button", "pressure_plate", "lever", "redstone_wire", "tripwire", "vine", "sugar_cane", "kelp", "seagrass", "_fan", "coral", "mushroom", "roots", "sprouts", "fungus", "nether_wart", "wheat", "carrots", "potatoes", "beetroots", "_stem", "fire", "cobweb", "comparator", "repeater", "lichen", "sculk_vein", "propagule", "dripleaf", "spore_blossom", "pitcher", "torchflower", "eyeblossom"];
+    let open = blocks.is_air(state) || blocks.fluid_of(state).is_some() || crate::mobs::walk_through(n) || (thin.iter().any(|t| n.contains(t)) && !n.ends_with("_block") && !n.contains("coral_block") && n != "mushroom_stem");
+    !open
 }
 
 /// Whether the block `state` at `pos` still has what it needs. Two-part blocks

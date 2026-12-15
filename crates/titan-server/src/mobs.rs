@@ -177,9 +177,13 @@ pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     if blocks.is_air(state) {
         return true;
     }
-    let n = blocks.name_of(state);
+    blocks.fluid_of(state).is_none() && walk_through(blocks.name_of(state))
+}
+
+/// Whether a block of this name can be walked through: small plants and thin snow.
+pub fn walk_through(n: &str) -> bool {
     let plant = ["grass", "flower", "fern", "dandelion", "poppy", "tulip", "sapling", "azalea_bush", "orchid", "allium", "bluet", "daisy", "cornflower", "lily_of_the_valley", "bush", "leaf_litter", "petals"].iter().any(|p| n.contains(p)) && !n.ends_with("_block");
-    blocks.fluid_of(state).is_none() && (plant || n == "snow")
+    plant || n == "snow"
 }
 
 /// Whether the block can be stood on.

@@ -186,7 +186,27 @@ where
     let radius = i32::from(shared.config.view_distance);
     let (spawn_x, spawn_y, spawn_z) = shared.world.spawn();
     // A returning player comes back where they left; a new one starts at the spawn.
-    let (start_x, start_y, start_z) = slot.position();
+    let (start_x, mut start_y, start_z) = slot.position();
+    // Nobody starts inside the ground: where the land has changed since they
+    // left (or their saved place belongs to another world), they are lifted to
+    // the first open spot above.
+    if slot.game_mode() != 3 {
+        let (bx, bz) = (start_x.floor() as i32, start_z.floor() as i32);
+        let blocked = |y: i32| {
+            shared.world.block_at(bx, y, bz).is_some_and(|state| {
+                let blocks = shared.world.blocks();
+                !blocks.is_air(state) && blocks.fluid_of(state).is_none() && !crate::mobs::walk_through(blocks.name_of(state))
+            })
+        };
+        let feet = start_y.floor() as i32;
+        if (crate::world::MIN_Y..crate::world::MIN_Y + crate::world::HEIGHT).contains(&feet) && (blocked(feet) || blocked(feet + 1)) {
+            let top = crate::world::MIN_Y + crate::world::HEIGHT;
+            if let Some(free) = (feet + 1..top).find(|y| !blocked(*y) && !blocked(y + 1)) {
+                start_y = f64::from(free);
+                slot.set_start_height(start_y);
+            }
+        }
+    }
     let (start_yaw, start_pitch) = slot.rotation();
     let game_mode = slot.game_mode();
     let mut center = ((start_x.floor() as i32) >> 4, (start_z.floor() as i32) >> 4);

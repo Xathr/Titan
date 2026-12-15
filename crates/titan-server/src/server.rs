@@ -1342,6 +1342,113 @@ mod tests {
         assert!(login);
     }
 
+    /// What a 1.21.4 game says about where it is has to reach the server.
+    #[tokio::test]
+    async fn a_1_21_4_clients_moves_reach_the_server() {
+        use titan_protocol::WriteExt;
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        handshake(&mut s, addr, 769, Intent::Login).await;
+        let mut body = Vec::new();
+        body.write_string("Oldie");
+        body.write_uuid(uuid::Uuid::from_u128(5));
+        write_packet(&mut s, 0x00, &body).await.unwrap();
+        async fn next(s: &mut TcpStream) -> titan_protocol::RawPacket {
+            tokio::time::timeout(Duration::from_secs(10), read_packet(s)).await.expect("a packet").expect("the connection stays open")
+        }
+        assert_eq!(next(&mut s).await.id, 0x02, "login success");
+        write_packet(&mut s, 0x03, &[]).await.unwrap();
+        // A real game opens configuration with its brand and its settings.
+        let mut brand = Vec::new();
+        brand.write_string("minecraft:brand");
+        brand.write_string("vanilla");
+        write_packet(&mut s, 0x02, &brand).await.unwrap();
+        let mut info = Vec::new();
+        info.write_string("en_gb");
+        info.push(12);
+        info.write_varint(0);
+        info.push(1);
+        info.push(0x7F);
+        info.write_varint(1);
+        info.push(0);
+        info.push(1);
+        info.write_varint(0);
+        write_packet(&mut s, 0x00, &info).await.unwrap();
+        // Configuration, with 1.21.4's packet numbers.
+        let (mut registries, mut biggest) = (0, 0);
+        loop {
+            let raw = next(&mut s).await;
+            match raw.id {
+                0x02 => panic!("disconnected: {}", String::from_utf8_lossy(&raw.body)),
+                0x0E => {
+                    // "Which packs do you know?" Its own, not the server's.
+                    let mut known = Vec::new();
+                    known.write_varint(1);
+                    known.write_string("minecraft");
+                    known.write_string("core");
+                    known.write_string("1.21.4");
+                    write_packet(&mut s, 0x07, &known).await.unwrap();
+                }
+                0x07 => {
+                    registries += 1;
+                    biggest = biggest.max(raw.body.len());
+                }
+                0x03 => break,
+                _ => {}
+            }
+        }
+        assert!(registries >= 10, "{registries} registries");
+        assert!(biggest > 5_000, "registries carry their entries in full");
+        write_packet(&mut s, 0x03, &[]).await.unwrap();
+        // Play: the login packet (0x2C in 1.21.4) and then chunks (0x28).
+        let (mut login, mut chunks) = (false, 0);
+        // What a real game sends once it is in: its teleport confirmation, where
+        // it is, that it has loaded, the end of a tick, chunk speed, inputs, session.
+        let mut pos = Vec::new();
+        for v in [2.5f64, -60.0, 0.5] { pos.extend_from_slice(&v.to_be_bytes()); }
+        pos.extend_from_slice(&0f32.to_be_bytes());
+        pos.extend_from_slice(&0f32.to_be_bytes());
+        pos.push(1);
+        let mut session = Vec::new();
+        session.extend_from_slice(&[7u8; 16]);
+        session.extend_from_slice(&0i64.to_be_bytes());
+        session.write_varint(4);
+        session.extend_from_slice(&[1, 2, 3, 4]);
+        session.write_varint(4);
+        session.extend_from_slice(&[1, 2, 3, 4]);
+        for (id, body) in [(0x00, vec![1u8]), (0x1D, pos.clone()), (0x2A, vec![]), (0x0B, vec![]), (0x09, 9f32.to_be_bytes().to_vec()), (0x29, vec![0]), (0x08, session), (0x1D, pos), (0x0B, vec![]), (0x28, vec![1, 0, 0]), (0x26, vec![0])] {
+            write_packet(&mut s, id, &body).await.unwrap();
+        }
+        let started = std::time::Instant::now();
+        let mut seen = Vec::new();
+        loop {
+            let Ok(got) = tokio::time::timeout(Duration::from_secs(3), read_packet(&mut s)).await else { break };
+            let raw = match got {
+                Ok(raw) => raw,
+                Err(e) => panic!("the server closed the connection ({e:?}) after {chunks} chunks; last packets {:02x?}", &seen[seen.len().saturating_sub(12)..]),
+            };
+            if raw.id == 0x5D { eprintln!("ENTITY DATA after {:02x?}", seen); }
+            if started.elapsed() > Duration::from_secs(4) { break; }
+            seen.push(raw.id);
+            match raw.id {
+                0x1D => panic!("disconnected: {}", String::from_utf8_lossy(&raw.body)),
+                0x2C => login = true,
+                0x28 => chunks += 1,
+                _ => {}
+            }
+        }
+        assert!(login);
+        let at = shared.players.positions();
+        assert_eq!(at.len(), 1);
+        assert!((at[0].0 - 2.5).abs() < 0.01, "the server knows where the player walked to: {:?}", at[0]);
+    }
+
     #[tokio::test]
     async fn an_unknown_version_is_refused_and_an_allow_list_is_obeyed() {
         // Protocol 5 (1.7) has no translator.

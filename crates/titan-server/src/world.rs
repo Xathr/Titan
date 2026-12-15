@@ -1290,6 +1290,24 @@ mod tests {
     }
 
     /// Times making and encoding terrain chunks.
+    /// The spawn point of a vanilla world is in the open, standing on something.
+    #[test]
+    #[ignore = "slow: makes a chunk for each of many seeds"]
+    fn the_spawn_point_is_never_inside_the_ground() {
+        let mut bad = Vec::new();
+        for seed in 1..=24 {
+            let w = World::with_generator(5, WorldBlocks::load(), Kind::Vanilla, seed);
+            let (x, y, z) = w.spawn();
+            let (bx, by, bz) = (x.floor() as i32, y as i32, z.floor() as i32);
+            let name = |dy: i32| w.block_at(bx, by + dy, bz).map(|s| w.blocks().name_of(s).to_owned()).unwrap_or_default();
+            let open = |n: &str| matches!(n, "air" | "short_grass" | "fern" | "snow" | "leaf_litter" | "pink_petals" | "dandelion" | "poppy" | "bush" | "tall_grass" | "large_fern" | "wildflowers" | "dead_bush" | "short_dry_grass");
+            if !open(&name(0)) || !open(&name(1)) || open(&name(-1)) {
+                bad.push(format!("seed {seed}: spawn ({bx}, {by}, {bz}) below {} feet {} head {}", name(-1), name(0), name(1)));
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("\n"));
+    }
+
     /// Run with `cargo test --release -- --ignored --nocapture vanilla_sizes`.
     #[test]
     #[ignore = "measurement"]

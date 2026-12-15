@@ -911,6 +911,13 @@ impl PlayerSlot<'_> {
     }
 
     /// Where the player's feet are, as last reported by the client.
+    /// Moves the player before they have joined (to a safe place to stand).
+    pub fn set_start_height(&self, y: f64) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.motion.y = y;
+        }
+    }
+
     pub fn position(&self) -> (f64, f64, f64) {
         self.players
             .members()

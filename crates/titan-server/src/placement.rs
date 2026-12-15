@@ -165,6 +165,14 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
             return None;
         } else if four && def.name.ends_with("ladder") {
             changes.push(("facing", face_name(click.face)));
+        } else if four && def.name.ends_with("anvil") {
+            // An anvil sits a quarter turn clockwise from where the player looks.
+            changes.push(("facing", match looking {
+                "north" => "east",
+                "east" => "south",
+                "south" => "west",
+                _ => "north",
+            }));
         } else if four {
             changes.push(("facing", opposite(looking)));
         } else if values.len() == 6 {
@@ -290,6 +298,15 @@ mod tests {
         for (face, axis) in [(0, "y"), (1, "y"), (2, "z"), (3, "z"), (4, "x"), (5, "x")] {
             let (p, _) = place("oak_log", &click((0, 0, 0), face, 0.5, 0.0, 0.0), 1).unwrap();
             assert_eq!(prop(p.state, "axis"), axis, "face {face}");
+        }
+    }
+
+    #[test]
+    fn an_anvil_turns_sideways_to_the_player() {
+        // The game puts an anvil a quarter turn clockwise from where the player looks.
+        for (yaw, facing) in [(0.0, "west"), (90.0, "north"), (180.0, "east"), (-90.0, "south")] {
+            let (p, _) = place("anvil", &click((0, 0, 0), 1, 0.5, yaw, 0.0), 1).unwrap();
+            assert_eq!(prop(p.state, "facing"), facing, "yaw {yaw}");
         }
     }
 
