@@ -57,6 +57,8 @@ enum Decor {
     LeaveVine(f32),
     /// Pale moss: a patch on the ground, and moss hanging from logs and leaves.
     PaleMoss { ground: f32, trunk: f32, leaves: f32, patch: std::sync::Arc<super::moss::Patch>, hanging: [u16; 2] },
+    /// Shelf mushrooms on the sides of the trunk: the chance, and the mushroom by `age * 4 + facing`.
+    ShelfMushroom(f32, [u16; 8]),
     /// A creaking heart in place of a log that has logs on every side.
     CreakingHeart(f32, u16),
     /// Blocks hung on some of the leaves (mangrove propagules).
@@ -78,6 +80,7 @@ enum Trunk {
     Cherry,
     Upwards,
     Bending,
+    Poplar,
 }
 
 #[derive(Debug, Clone)]
@@ -93,6 +96,7 @@ enum Foliage {
     MegaPine { radius: IntProvider, offset: IntProvider, crown: IntProvider },
     Cherry { radius: IntProvider, offset: IntProvider, height: IntProvider, wide_hole: f32, corner_hole: f32, hanging: f32, hanging_extension: f32 },
     RandomSpread { radius: IntProvider, offset: IntProvider, height: IntProvider, attempts: i32 },
+    Poplar { radius: IntProvider, offset: IntProvider, height: IntProvider, side_hole: f32 },
 }
 
 /// What the cherry trunk placer is told.
@@ -153,6 +157,8 @@ pub(super) struct Tree {
     cherry: Option<CherryTrunk>,
     upwards: Option<Upwards>,
     roots: Option<Roots>,
+    /// The poplar trunk: how many side branches, and how much trunk stands above them.
+    poplar: Option<(IntProvider, IntProvider)>,
     /// The bending trunk (azalea): how far it leans over and from what height it has leaves.
     bending: Option<(IntProvider, i32)>,
     /// Leaves picked by weight for each one placed (azalea: some in flower).
@@ -228,6 +234,7 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
         "cherry_trunk_placer" => Trunk::Cherry,
         "upwards_branching_trunk_placer" => Trunk::Upwards,
         "bending_trunk_placer" => Trunk::Bending,
+        "poplar_trunk_placer" => Trunk::Poplar,
         _ => return None,
     };
     let placer = &config["foliage_placer"];
@@ -248,6 +255,7 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
             hanging: placer["hanging_leaves_chance"].as_f64()? as f32,
             hanging_extension: placer["hanging_leaves_extension_chance"].as_f64()? as f32,
         },
+        "poplar_foliage_placer" => Foliage::Poplar { radius, offset, height: provider(placer, "height")?, side_hole: placer["side_hole_chance"].as_f64()? as f32 },
         "random_spread_foliage_placer" => Foliage::RandomSpread { radius, offset, height: provider(placer, "foliage_height")?, attempts: int(placer, "leaf_placement_attempts", 0) },
         "mega_pine_foliage_placer" => Foliage::MegaPine { radius, offset, crown: provider(placer, "crown_height")? },
         "dark_oak_foliage_placer" => Foliage::DarkOak { radius, offset },
@@ -275,6 +283,7 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
                 patch: std::sync::Arc::new(super::moss::parse_patch(data, data.configured_feature("minecraft:pale_moss_patch")?, palette, false)?),
                 hanging: [palette.id("pale_hanging_moss[tip=false]"), palette.id("pale_hanging_moss[tip=true]")],
             },
+            "shelf_mushroom" => Decor::ShelfMushroom(decorator["probability"].as_f64()? as f32, shelf_states(palette)),
             "creaking_heart" => Decor::CreakingHeart(decorator["probability"].as_f64()? as f32, palette.id("creaking_heart[axis=y,creaking_heart_state=dormant,natural=true]")),
             "attached_to_leaves" => Decor::AttachedToLeaves {
                 probability: decorator["probability"].as_f64()? as f32,
@@ -384,6 +393,7 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
             None
         },
         roots,
+        poplar: if trunk_kind == Trunk::Poplar { Some((provider(trunk, "branch_amount")?, provider(trunk, "trunk_height_above_branches")?)) } else { None },
         bending: if trunk_kind == Trunk::Bending { Some((provider(trunk, "bend_length")?, int(trunk, "min_height_for_leaves", 1))) } else { None },
         mixed_leaves,
         soil_always,
@@ -411,7 +421,7 @@ impl Foliage {
             Self::Blob { height, .. } | Self::Fancy { height, .. } => *height,
             Self::Acacia { .. } => 0,
             Self::DarkOak { .. } => 4,
-            Self::Cherry { height, .. } | Self::RandomSpread { height, .. } => height.sample(random),
+            Self::Cherry { height, .. } | Self::RandomSpread { height, .. } | Self::Poplar { height, .. } => height.sample(random),
             Self::MegaPine { crown, .. } => crown.sample(random),
             Self::MegaJungle { height, .. } | Self::Bush { height, .. } => *height,
             Self::Spruce { trunk_height, .. } => 4.max(tree_height - trunk_height.sample(random)),
@@ -421,7 +431,7 @@ impl Foliage {
 
     fn radius(&self, random: &mut Wg, trunk_height: i32) -> i32 {
         match self {
-            Self::Blob { radius, .. } | Self::Spruce { radius, .. } | Self::Fancy { radius, .. } | Self::Acacia { radius, .. } | Self::DarkOak { radius, .. } | Self::MegaPine { radius, .. } | Self::Cherry { radius, .. } | Self::RandomSpread { radius, .. } | Self::MegaJungle { radius, .. } | Self::Bush { radius, .. } => radius.sample(random),
+            Self::Blob { radius, .. } | Self::Spruce { radius, .. } | Self::Fancy { radius, .. } | Self::Acacia { radius, .. } | Self::DarkOak { radius, .. } | Self::MegaPine { radius, .. } | Self::Cherry { radius, .. } | Self::RandomSpread { radius, .. } | Self::Poplar { radius, .. } | Self::MegaJungle { radius, .. } | Self::Bush { radius, .. } => radius.sample(random),
             Self::Pine { radius, .. } => {
                 let base = radius.sample(random);
                 base + random.next_int_bounded((trunk_height + 1).max(1))
@@ -431,7 +441,7 @@ impl Foliage {
 
     fn offset(&self, random: &mut Wg) -> i32 {
         match self {
-            Self::Blob { offset, .. } | Self::Spruce { offset, .. } | Self::Pine { offset, .. } | Self::Fancy { offset, .. } | Self::Acacia { offset, .. } | Self::DarkOak { offset, .. } | Self::MegaPine { offset, .. } | Self::Cherry { offset, .. } | Self::RandomSpread { offset, .. } | Self::MegaJungle { offset, .. } | Self::Bush { offset, .. } => offset.sample(random),
+            Self::Blob { offset, .. } | Self::Spruce { offset, .. } | Self::Pine { offset, .. } | Self::Fancy { offset, .. } | Self::Acacia { offset, .. } | Self::DarkOak { offset, .. } | Self::MegaPine { offset, .. } | Self::Cherry { offset, .. } | Self::RandomSpread { offset, .. } | Self::Poplar { offset, .. } | Self::MegaJungle { offset, .. } | Self::Bush { offset, .. } => offset.sample(random),
         }
     }
 
@@ -455,7 +465,8 @@ impl Foliage {
                     y == 1 && dx + dz > radius * 2 - 2
                 }
             }
-            Self::RandomSpread { .. } => false,
+            // The poplar's crown has its own rule, which needs more than this is given.
+            Self::RandomSpread { .. } | Self::Poplar { .. } => false,
             Self::Blob { .. } => dx == radius && dz == radius && (random.next_int_bounded(2) == 0 || y == 0),
             Self::Spruce { .. } | Self::Pine { .. } => dx == radius && dz == radius && radius > 0,
             Self::MegaJungle { .. } | Self::MegaPine { .. } => dx + dz >= 7 || dx * dx + dz * dz > radius * radius,
@@ -659,6 +670,8 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
         upwards_trunk(tree, &mut p, random, clipped, trunk_origin)
     } else if tree.trunk == Trunk::Bending {
         bending_trunk(tree, &mut p, random, clipped, origin)
+    } else if tree.trunk == Trunk::Poplar {
+        poplar_trunk(tree, &mut p, random, clipped, origin)
     } else if tree.trunk == Trunk::Giant {
         for hh in 0..clipped {
             let spots: &[(i32, i32)] = if hh < clipped - 1 { &[(0, 0), (1, 0), (1, 1), (0, 1)] } else { &[(0, 0)] };
@@ -718,6 +731,7 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
                 p.leaves_row_hanging(tree, random, at, radius, -1, double, *hanging, *hanging_extension);
                 p.leaves_row_hanging(tree, random, at, radius - 1, -2, double, *hanging, *hanging_extension);
             }
+            Foliage::Poplar { side_hole, .. } => poplar_foliage(tree, &mut p, random, (top.0, top.1 + offset, top.2), leaf_radius + radius_offset - 1, foliage_height, *side_hole),
             Foliage::RandomSpread { attempts, .. } => {
                 for _ in 0..*attempts {
                     let spread = |random: &mut Wg, bound: i32| {
@@ -808,6 +822,12 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
             Decor::TrunkVine => trunk_vine(tree, &mut p, random),
             Decor::LeaveVine(probability) => leave_vine(tree, &mut p, random, *probability),
             Decor::PaleMoss { ground, trunk, leaves, patch, hanging } => pale_moss(&mut p, random, (*ground, *trunk, *leaves), patch, *hanging),
+            Decor::ShelfMushroom(probability, states) => {
+                let logs = sorted_logs(&p);
+                let ctx = p.ctx;
+                let placed = shelf_mushrooms(p.region, ctx, random, &logs, *probability, states);
+                p.decorations.extend(placed);
+            }
             Decor::CreakingHeart(probability, heart) => creaking_heart(&mut p, random, *probability, *heart),
             Decor::AttachedToLeaves { probability, radius_xz, radius_y, empty, directions, source } => attached_to_leaves(&mut p, random, *probability, (*radius_xz, *radius_y), *empty, directions, source),
         }
@@ -942,6 +962,146 @@ fn bending_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_heigh
         pos = (pos.0 + dir.0, pos.1, pos.2 + dir.1);
     }
     points
+}
+
+/// Every shelf mushroom, by `age * 4 + facing` (north, east, south, west).
+fn shelf_states(palette: &mut Palette) -> [u16; 8] {
+    std::array::from_fn(|i| palette.id(&format!("shelf_mushroom[age={},facing={}]", i / 4, ["north", "east", "south", "west"][i % 4])))
+}
+
+/// The game's `ShelfMushroomDecorator`, for a standing trunk or a fallen log. Returns where mushrooms went.
+fn shelf_mushrooms(region: &mut Region, ctx: &Ctx, random: &mut Wg, logs: &[Pos], probability: f32, states: &[u16; 8]) -> Vec<Pos> {
+    const SIDES: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+    let mut placed = Vec::new();
+    if random.next_float() >= probability {
+        return placed;
+    }
+    let (Some(first), Some(last)) = (logs.first(), logs.last()) else { return placed };
+    let is_shelf = |region: &Region, pos: Pos| ctx.name(region.get(pos.0, pos.1, pos.2)) == "shelf_mushroom";
+    // A mushroom goes where the block can be replaced and there is no water at or beside it.
+    let free = |region: &Region, pos: Pos| {
+        let here = region.get(pos.0, pos.1, pos.2);
+        let water = |p: Pos| ctx.name(region.get(p.0, p.1, p.2)) == "water";
+        (here == AIR || ctx.replaceable.contains(ctx.name(here))) && !(water(pos) || water((pos.0 + 1, pos.1, pos.2)) || water((pos.0 - 1, pos.1, pos.2)) || water((pos.0, pos.1, pos.2 - 1)) || water((pos.0, pos.1, pos.2 + 1)))
+    };
+    let beside_shelf = |region: &Region, pos: Pos| SIDES.iter().any(|(dx, dz)| is_shelf(region, (pos.0 + dx, pos.1, pos.2 + dz)));
+    if first.1 == last.1 {
+        // A fallen log: mushrooms on its two long sides, never next to one another.
+        let facings: [usize; 2] = if first.0 != last.0 { [0, 2] } else { [1, 3] };
+        for &log in logs {
+            for facing in facings {
+                if random.next_float() > 0.25 {
+                    continue;
+                }
+                let spot = (log.0 + SIDES[facing].0, log.1, log.2 + SIDES[facing].1);
+                if !free(region, spot) || beside_shelf(region, spot) || beside_shelf(region, log) {
+                    continue;
+                }
+                let age = random.next_int_bounded(2) as usize;
+                region.set(spot.0, spot.1, spot.2, states[age * 4 + facing]);
+                placed.push(spot);
+            }
+        }
+    } else {
+        // A standing tree: on two neighbouring sides, between one and four blocks up, never one right above another.
+        let side = random.next_int_bounded(4) as usize;
+        let base = first.1;
+        'logs: for &log in logs {
+            if !(1..=4).contains(&(log.1 - base)) {
+                continue;
+            }
+            for facing in [side, (side + 1) % 4] {
+                if random.next_float() > 0.25 {
+                    continue;
+                }
+                let spot = (log.0 + SIDES[facing].0, log.1, log.2 + SIDES[facing].1);
+                if !free(region, spot) || is_shelf(region, (spot.0, spot.1 - 1, spot.2)) {
+                    continue;
+                }
+                let age = random.next_int_bounded(2) as usize;
+                region.set(spot.0, spot.1, spot.2, states[age * 4 + facing]);
+                placed.push(spot);
+                continue 'logs;
+            }
+        }
+    }
+    placed
+}
+
+/// The game's `PoplarTrunkPlacer`: a straight trunk with a ring of short branches where the crown begins.
+fn poplar_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_height: i32, origin: Pos) -> Vec<(Pos, i32, bool)> {
+    let Some((branches, above)) = &tree.poplar else { return Vec::new() };
+    let up_to_branches = tree_height - above.sample(random);
+    for y in 0..tree_height {
+        let pos = (origin.0, origin.1 + y, origin.2);
+        if p.valid_tree_pos(pos) {
+            p.set_trunk(pos, tree.log[0]);
+        }
+        // The game shuffles all six directions at every log, and keeps the four level ones.
+        let mut all: [(i32, i32, i32); 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
+        super::growth::shuffle(&mut all, random);
+        if up_to_branches - 1 != y {
+            continue;
+        }
+        let level: Vec<(i32, i32, i32)> = all.into_iter().filter(|d| d.1 == 0).collect();
+        for dir in level.iter().take(branches.sample(random).max(0) as usize) {
+            let side = (pos.0 + dir.0, pos.1, pos.2 + dir.2);
+            if p.valid_tree_pos(side) {
+                p.set_trunk(side, if dir.0 != 0 { tree.log[1] } else { tree.log[2] });
+            }
+        }
+    }
+    vec![((origin.0, origin.1 + up_to_branches, origin.2), 0, false)]
+}
+
+/// The game's `PoplarFoliagePlacer`: rows shaped like a diamond with two corners cut short.
+fn poplar_foliage(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, at: Pos, radius: i32, height: i32, side_hole: f32) {
+    let flip = random.next_boolean();
+    let partial = |y: i32| height - 1 == y || height - 2 == y;
+    // How much is cut off the corner a block is in.
+    let cut = |dx: i32, dz: i32, radius: i32, y: i32| {
+        let small = if flip { dx > 0 && dz > 0 || dz < 0 && dx < 0 } else { dx > 0 && dz < 0 || dz > 0 && dx < 0 };
+        if small { radius - 1 } else if partial(y) { radius + 1 } else { radius }
+    };
+    let row = |p: &mut Placement<'_>, random: &mut Wg, radius: i32, y: i32| {
+        for dx in -radius..=radius {
+            for dz in -radius..=radius {
+                let (ax, az) = (dx.abs(), dz.abs());
+                if partial(y) && (ax == radius || az == radius) {
+                    continue;
+                }
+                let extra = i32::from(random.next_float() <= side_hole);
+                if ax + az > radius * 2 - (cut(dx, dz, radius, y) + extra) {
+                    continue;
+                }
+                p.try_place_leaf(tree, (at.0 + dx, at.1 + y, at.2 + dz));
+            }
+        }
+    };
+    row(p, random, radius - 2, height - 1);
+    row(p, random, radius - 1, height - 2);
+    row(p, random, radius - 1, height - 3);
+    for y in (1..=height - 4).rev() {
+        row(p, random, radius, y);
+    }
+    // In the widest row, the leaves four or more in from the tip along each axis become branches.
+    let y = height - 4;
+    let plain_leaf = tree.leaves.state(7, false);
+    for dx in -radius..=radius {
+        for dz in -radius..=radius {
+            let (ax, az) = (dx.abs(), dz.abs());
+            let inside = ax + az <= radius * 2 - (cut(dx, dz, radius, y) + 2);
+            if !inside || (az != 0 || radius - ax < 4) && (ax != 0 || radius - az < 4) {
+                continue;
+            }
+            let pos = (at.0 + dx, at.1 + y, at.2 + dz);
+            if p.region.get(pos.0, pos.1, pos.2) == plain_leaf {
+                p.set_leaf(pos, if az == 0 { tree.log[1] } else { tree.log[2] });
+            }
+        }
+    }
+    row(p, random, radius - 1, 0);
+    row(p, random, (radius - 2).clamp(1, 2), -1);
 }
 
 /// The game's `PaleMossDecorator`.
@@ -1566,8 +1726,10 @@ pub(super) struct Fallen {
     log: [u16; 3],
     length: IntProvider,
     trunk_vine: bool,
-    /// `(probability, mushrooms with weights)` for the logs.
-    mushrooms: Option<(f32, Vec<(u16, u32)>)>,
+    /// `(probability, mushrooms with weights, whether they are picked by weight)` for the logs.
+    mushrooms: Option<(f32, Vec<(u16, u32)>, bool)>,
+    /// Shelf mushrooms on the log's sides.
+    shelf: Option<(f32, [u16; 8])>,
     vines: [u16; 4],
 }
 
@@ -1582,28 +1744,28 @@ pub(super) fn parse_fallen(config: &Value, palette: &mut Palette) -> Option<Fall
             _ => return None,
         }
     }
-    let mut mushrooms = None;
+    let (mut mushrooms, mut shelf) = (None, None);
     for decorator in config["log_decorators"].as_array()? {
-        if type_of(decorator) != "attached_to_logs" || decorator["directions"].as_array()?.iter().any(|d| d != "up") {
-            return None;
+        match type_of(decorator) {
+            "shelf_mushroom" => shelf = Some((decorator["probability"].as_f64()? as f32, shelf_states(palette))),
+            "attached_to_logs" if decorator["directions"].as_array()?.iter().all(|d| d == "up") => {
+                let provider = &decorator["block_provider"];
+                let (entries, weighted) = if type_of(provider) == "weighted" {
+                    (provider["entries"].as_array()?.iter().map(|e| Some((palette.id(&super::state_spec(&e["data"])?), e["weight"].as_u64()? as u32))).collect::<Option<Vec<_>>>()?, true)
+                } else {
+                    (vec![(palette.id(&super::state_spec(provider)?), 1)], false)
+                };
+                mushrooms = Some((decorator["probability"].as_f64()? as f32, entries, weighted));
+            }
+            _ => return None,
         }
-        let provider = &decorator["block_provider"];
-        if type_of(provider) != "weighted" {
-            return None;
-        }
-        let entries = provider["entries"]
-            .as_array()?
-            .iter()
-            .map(|e| Some((palette.id(&super::state_spec(&e["data"])?), e["weight"].as_u64()? as u32)))
-            .collect::<Option<Vec<_>>>()?;
-        mushrooms = Some((decorator["probability"].as_f64()? as f32, entries));
     }
     let vine = |dir: &str, palette: &mut Palette| {
         let flags: Vec<String> = ["east", "north", "south", "up", "west"].iter().map(|d| format!("{d}={}", *d == dir)).collect();
         palette.id(&format!("vine[{}]", flags.join(",")))
     };
     let vines = [vine("east", palette), vine("west", palette), vine("south", palette), vine("north", palette)];
-    Some(Fallen { log, length: IntProvider::parse(&config["log_length"])?, trunk_vine, mushrooms, vines })
+    Some(Fallen { log, length: IntProvider::parse(&config["log_length"])?, trunk_vine, mushrooms, shelf, vines })
 }
 
 /// Java's `HashSet` order for block positions: by bucket of the hash table,
@@ -1676,7 +1838,7 @@ pub(super) fn place_fallen(tree: &Fallen, region: &mut Region, random: &mut Wg, 
         logs.push(at);
         at = (at.0 + dx, at.1, at.2 + dz);
     }
-    if let Some((probability, mushrooms)) = &tree.mushrooms {
+    if let Some((probability, mushrooms, weighted)) = &tree.mushrooms {
         let mut list = hash_set_order(&logs);
         list.sort_by_key(|pos| pos.1);
         for i in (2..=list.len()).rev() {
@@ -1689,7 +1851,8 @@ pub(super) fn place_fallen(tree: &Fallen, region: &mut Region, random: &mut Wg, 
             let above = (pos.0, pos.1 + 1, pos.2);
             if random.next_float() <= *probability && region.get(above.0, above.1, above.2) == AIR {
                 let total: u32 = mushrooms.iter().map(|m| m.1).sum();
-                let mut pick = random.next_int_bounded(total as i32);
+                // A single block is not picked, so nothing is drawn for it.
+                let mut pick = if *weighted { random.next_int_bounded(total as i32) } else { 0 };
                 let chosen = mushrooms.iter().find(|m| {
                     pick -= m.1 as i32;
                     pick < 0
@@ -1699,6 +1862,11 @@ pub(super) fn place_fallen(tree: &Fallen, region: &mut Region, random: &mut Wg, 
                 }
             }
         }
+    }
+    if let Some((probability, states)) = &tree.shelf {
+        let mut list = hash_set_order(&logs);
+        list.sort_by_key(|pos| pos.1);
+        shelf_mushrooms(region, ctx, random, &list, *probability, states);
     }
     true
 }

@@ -17,7 +17,8 @@ sugar cane, cacti, lily pads, melons, flowers and grass, snow and ice on the
 top layer, and the trees: oak, birch, spruce, pine, acacia, jungle, dark oak,
 mega spruce and pine, cherry (with pink petals), mangrove (roots, moss, vines and propagules), pale oak (the pale garden's
 moss patches, moss carpets that climb, hanging moss and creaking hearts),
-azalea (rooted, from lush caves), plus fallen trees and huge
+azalea (rooted, from lush caves), poplar (red, orange and yellow, with leaf
+litter, side branches and shelf mushrooms; fallen poplars too), plus fallen trees and huge
 mushrooms.
 
 Lush caves are complete: moss on floors and ceilings with what grows on it
@@ -28,16 +29,14 @@ dripleaves, and rooted azalea trees with their rooted dirt and hanging roots.
 
 Things you can see on the surface:
 
-1. **Poplar trees and leaf litter piles** (the new dappled forest): poplar
-   trunk and foliage placers, leaf litter on the ground, shelf mushrooms.
-2. **Warm ocean reefs**: coral trees, claws and mushrooms.
-3. **Desert wells and fossils**: both need the game's structure templates
+1. **Warm ocean reefs**: coral trees, claws and mushrooms.
+2. **Desert wells and fossils**: both need the game's structure templates
    (`.nbt` files), which are not read yet.
 
 Things below the surface:
 
-4. **Deep dark**: sculk patches, sculk veins, catalysts, shriekers.
-5. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
+3. **Deep dark**: sculk patches, sculk veins, catalysts, shriekers.
+4. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
     sulfur springs.
 
 Not started: **structures** (villages, strongholds, mineshafts, temples,
