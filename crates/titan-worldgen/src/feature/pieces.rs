@@ -2,7 +2,7 @@
 //! north; where it faces another way, positions and block states are turned
 //! (and for two of the four ways, mirrored) to match, as the game does it.
 
-use super::{Ctx, MIN_Y, Region, Wg};
+use super::{Ctx, Heightmap, MIN_Y, Region, Wg};
 use crate::random::LegacyRandom;
 use crate::structure::{Bounds, Kind, Piece};
 use crate::surface::{AIR, Palette};
@@ -388,7 +388,7 @@ pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, 
     let mut canvas = Canvas { region, ctx, chunk, bounds: piece.bounds, orientation: piece.orientation, fences: Vec::new(), sand: Vec::new(), roof_spot: None, seed };
     match piece.kind {
         // Pieces from pools are templates, placed elsewhere.
-        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin => {}
+        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin | Kind::RuinedPortal => {}
         Kind::SwampHut => swamp_hut(&mut canvas),
         Kind::DesertPyramid => {
             desert_pyramid(&mut canvas, random);
@@ -885,6 +885,9 @@ fn swamp_hut(c: &mut Canvas<'_>) {
 /// an igloo's snow over the hole when there is no ladder below.
 pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTemplates, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg, seed: i64) {
     let Some(built) = &piece.built else { return };
+    if let Some(portal) = &built.portal {
+        return ruined_portal(piece, built, portal, templates, region, ctx, chunk, random);
+    }
     let inside = |pos: Pos| pos.0 >= chunk.0 && pos.0 <= chunk.0 + 15 && pos.2 >= chunk.1 && pos.2 <= chunk.1 + 15;
     let mut extra = Vec::new();
     if let Some(integrity) = built.integrity {
@@ -939,6 +942,129 @@ pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTempl
         if inside(trapdoor) && below != AIR && ctx.name(below) != "ladder" {
             if let Some(&snow) = ctx.ids.get("snow_block") {
                 region.set(trapdoor.0, trapdoor.1, trapdoor.2, snow);
+            }
+        }
+    }
+}
+
+/// The netherrack that spills from a ruined portal.
+struct Spill<'a> {
+    ctx: &'a Ctx,
+    netherrack: u16,
+    magma: u16,
+    leaves: u16,
+    cold: bool,
+}
+
+impl Spill<'_> {
+    fn can_take(&self, region: &Region, pos: Pos) -> bool {
+        let id = region.get(pos.0, pos.1, pos.2);
+        let name = self.ctx.name(id);
+        id != AIR && name != "obsidian" && name != "lava" && !self.ctx.features_cannot_replace.contains(name)
+    }
+
+    /// `placeNetherrackOrMagma`.
+    fn rock(&self, region: &mut Region, random: &mut Wg, pos: Pos) {
+        if self.can_take(region, pos) {
+            let block = if !self.cold && random.next_float() < 0.07 { self.magma } else { self.netherrack };
+            region.set(pos.0, pos.1, pos.2, block);
+        }
+    }
+
+    /// A column of it running down a little way.
+    fn drip(&self, region: &mut Region, random: &mut Wg, mut pos: Pos) {
+        self.rock(region, random, pos);
+        let mut left = 8;
+        while left > 0 && random.next_float() < 0.5 {
+            pos.1 -= 1;
+            self.rock(region, random, pos);
+            left -= 1;
+        }
+    }
+
+    /// Jungle leaves growing on netherrack, half the time.
+    fn leaves_over(&self, region: &mut Region, random: &mut Wg, pos: Pos) {
+        if random.next_float() < 0.5 && region.get(pos.0, pos.1, pos.2) == self.netherrack && region.get(pos.0, pos.1 + 1, pos.2) == AIR {
+            region.set(pos.0, pos.1 + 1, pos.2, self.leaves);
+        }
+    }
+}
+
+/// `RuinedPortalPiece.postProcess`: the whole portal, built by the chunk its
+/// middle lies in, then the netherrack spilt round and under it, and the
+/// vines and leaves of those the jungle or swamp has taken.
+#[allow(clippy::too_many_arguments)]
+fn ruined_portal(piece: &Piece, built: &crate::structure::Built, portal: &crate::structure::Portal, templates: &super::template::PieceTemplates, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) {
+    use crate::structure::PortalPlacement;
+    let b = piece.bounds;
+    let middle = (b[0] + (b[3] - b[0] + 1) / 2, b[2] + (b[5] - b[2] + 1) / 2);
+    if middle.0 < chunk.0 || middle.0 > chunk.0 + 15 || middle.1 < chunk.1 || middle.1 > chunk.1 + 15 {
+        return;
+    }
+    let at = built.position;
+    let cold = portal.cold_by.is_some_and(|biome| ctx.climate.temperature(biome, at.0, at.1, at.2) < 0.15);
+    let ocean = portal.placement == PortalPlacement::OnOceanFloor;
+    let processors = super::template::portal_processors(ctx, portal.air_pocket, ocean, cold, portal.mossiness, built.mirror);
+    super::template::place_portal(templates, &built.template, at, built.rotation, built.pivot, built.mirror, &processors, region, ctx, random);
+    let id = |name: &str| ctx.ids.get(name).copied().unwrap_or(AIR);
+    let spill = Spill { ctx, netherrack: id("netherrack"), magma: id("magma_block"), leaves: id("jungle_leaves[distance=7,persistent=true,waterlogged=false]"), cold };
+    // Netherrack over the ground round it, thinning out with distance.
+    const CHANCE: [f32; 14] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9, 0.8, 0.7, 0.6, 0.4, 0.2];
+    let follows_ground = matches!(portal.placement, PortalPlacement::OnLand | PortalPlacement::OnOceanFloor);
+    let map = if ocean { Heightmap::OceanFloorWg } else { Heightmap::SurfaceWg };
+    let width = (b[3] - b[0] + 1 + b[5] - b[2] + 1) / 2;
+    let nearer = random.next_int_bounded((8 - width / 2).max(1));
+    let reach = CHANCE.len() as i32;
+    for x in middle.0 - reach..=middle.0 + reach {
+        for z in middle.1 - reach..=middle.1 + reach {
+            let distance = ((x - middle.0).abs() + (z - middle.1).abs() + nearer).max(0);
+            if distance >= reach || random.next_double() >= f64::from(CHANCE[distance as usize]) {
+                continue;
+            }
+            let surface = region.height(map, x, z) - 1;
+            let y = if follows_ground { surface } else { b[1].min(surface) };
+            if (y - b[1]).abs() > 3 || !spill.can_take(region, (x, y, z)) {
+                continue;
+            }
+            spill.rock(region, random, (x, y, z));
+            if portal.overgrown {
+                spill.leaves_over(region, random, (x, y, z));
+            }
+            spill.drip(region, random, (x, y - 1, z));
+        }
+    }
+    // And dripping from the netherrack of its floor.
+    for x in b[0] + 1..b[3] {
+        for z in b[2] + 1..b[5] {
+            if region.get(x, b[1], z) == spill.netherrack {
+                spill.drip(region, random, (x, b[1] - 1, z));
+            }
+        }
+    }
+    if !(portal.vines || portal.overgrown) {
+        return;
+    }
+    const SIDES: [(&str, i32, i32); 4] = [("north", 0, -1), ("east", 1, 0), ("south", 0, 1), ("west", -1, 0)];
+    for z in b[2]..=b[5] {
+        for y in b[1]..=b[4] {
+            for x in b[0]..=b[3] {
+                if portal.vines {
+                    let here = region.get(x, y, z);
+                    if here != AIR && ctx.name(here) != "vine" {
+                        let side = random.next_int_bounded(4) as usize;
+                        let next = (x + SIDES[side].1, y, z + SIDES[side].2);
+                        if region.get(next.0, next.1, next.2) == AIR && super::template::side_full(ctx, here, side) {
+                            // It hangs on the face it grew from.
+                            let on = |name: &str| name == SIDES[(side + 2) % 4].0;
+                            if let Some(&vine) = ctx.ids.get(&format!("vine[east={},north={},south={},up=false,west={}]", on("east"), on("north"), on("south"), on("west"))) {
+                                region.set(next.0, next.1, next.2, vine);
+                            }
+                        }
+                    }
+                }
+                if portal.overgrown {
+                    spill.leaves_over(region, random, (x, y, z));
+                }
             }
         }
     }

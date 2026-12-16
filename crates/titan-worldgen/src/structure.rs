@@ -32,6 +32,8 @@ pub trait Land {
     fn floor_heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256];
     /// The first block at or below a height in a column of the finished terrain that is not air, water or ice.
     fn ground_at_or_below(&self, x: i32, y: i32, z: i32) -> i32;
+    /// A column of the bare land from the bottom of the world up: 0 for air, 1 for water or lava, 2 for ground.
+    fn bare_column(&self, x: i32, z: i32) -> Vec<u8>;
 }
 
 /// The kinds of structure made so far.
@@ -46,6 +48,42 @@ pub enum Kind {
     SwampHut,
     DesertPyramid,
     JungleTemple,
+    RuinedPortal,
+}
+
+/// How a ruined portal is set in the land.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PortalPlacement {
+    OnLand,
+    PartlyBuried,
+    OnOceanFloor,
+    InMountain,
+    Underground,
+    InNether,
+}
+
+/// One of the ways a kind of ruined portal can come out.
+struct PortalSetup {
+    placement: PortalPlacement,
+    air_pocket: f32,
+    mossiness: f32,
+    overgrown: bool,
+    vines: bool,
+    can_be_cold: bool,
+    weight: f32,
+}
+
+/// What is decided about a ruined portal where it starts.
+#[derive(Clone, Copy, Debug)]
+pub struct Portal {
+    pub placement: PortalPlacement,
+    pub mossiness: f32,
+    /// Whether the air of its template is placed, hollowing out the ground round it.
+    pub air_pocket: bool,
+    pub overgrown: bool,
+    pub vines: bool,
+    /// The biome whose cold (at the portal's corner) puts its lava out, for portals that can be cold.
+    pub cold_by: Option<u16>,
 }
 
 /// One part of a structure.
@@ -83,6 +121,9 @@ pub struct Built {
     pub hides_in: Option<&'static str>,
     /// A large ruin (its chest holds the better loot).
     pub large: bool,
+    /// Whether the template is flipped (east for west) before it is turned.
+    pub mirror: bool,
+    pub portal: Option<Portal>,
 }
 
 /// A spot of a template turned about a pivot.
@@ -100,8 +141,9 @@ impl Built {
     /// The box the template fills.
     fn bounds(&self) -> Option<Bounds> {
         let size = crate::templates::raw(&self.template)?.size;
+        let far_x = if self.mirror { 1 - size.0 } else { size.0 - 1 };
         let a = turn_about((0, 0, 0), self.rotation, self.pivot);
-        let b = turn_about((size.0 - 1, size.1 - 1, size.2 - 1), self.rotation, self.pivot);
+        let b = turn_about((far_x, size.1 - 1, size.2 - 1), self.rotation, self.pivot);
         let p = self.position;
         Some([p.0 + a.0.min(b.0), p.1, p.2 + a.2.min(b.2), p.0 + a.0.max(b.0), p.1 + size.1 - 1, p.2 + a.2.max(b.2)])
     }
@@ -183,6 +225,8 @@ struct Definition {
     warm: bool,
     large_probability: f32,
     cluster_probability: f32,
+    /// For ruined portals: the ways they can come out.
+    setups: Vec<PortalSetup>,
     shapes_land: bool,
     jigsaw: Option<JigsawStart>,
     kind: Option<Kind>,
@@ -303,9 +347,31 @@ impl Structures {
                     "swamp_hut" => Some(Kind::SwampHut),
                     "desert_pyramid" => Some(Kind::DesertPyramid),
                     "jungle_temple" => Some(Kind::JungleTemple),
+                    "ruined_portal" => Some(Kind::RuinedPortal),
                     _ => None,
                 };
-                Definition { name: bare(name).to_owned(), warm: def.get("biome_temp").is_some_and(|t| t == "warm"), large_probability: def.get("large_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, cluster_probability: def.get("cluster_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
+                let setups = def["setups"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(|setup| PortalSetup {
+                        placement: match setup["placement"].as_str().unwrap_or("") {
+                            "partly_buried" => PortalPlacement::PartlyBuried,
+                            "on_ocean_floor" => PortalPlacement::OnOceanFloor,
+                            "in_mountain" => PortalPlacement::InMountain,
+                            "underground" => PortalPlacement::Underground,
+                            "in_nether" => PortalPlacement::InNether,
+                            _ => PortalPlacement::OnLand,
+                        },
+                        air_pocket: setup["air_pocket_probability"].as_f64().unwrap_or(0.0) as f32,
+                        mossiness: setup["mossiness"].as_f64().unwrap_or(0.0) as f32,
+                        overgrown: setup["overgrown"].as_bool().unwrap_or(false),
+                        vines: setup["vines"].as_bool().unwrap_or(false),
+                        can_be_cold: setup["can_be_cold"].as_bool().unwrap_or(false),
+                        weight: setup["weight"].as_f64().unwrap_or(1.0) as f32,
+                    })
+                    .collect();
+                Definition { setups, name: bare(name).to_owned(), warm: def.get("biome_temp").is_some_and(|t| t == "warm"), large_probability: def.get("large_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, cluster_probability: def.get("cluster_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
             })
             .collect();
         let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
@@ -522,7 +588,7 @@ impl Structures {
                     let (door_x, door_z) = (position.0 + door.0, position.2 + door.2);
                     let height = land.heights(door_x >> 4, door_z >> 4)[((door_z & 15) * 16 + (door_x & 15)) as usize];
                     position.1 += height - 90 - 1;
-                    pieces.push(Built { template: template.to_owned(), position, rotation, pivot, keep_air: true, waterlog: false, integrity: None, hides_in: None, large: false }.piece(Kind::Igloo)?);
+                    pieces.push(Built { template: template.to_owned(), position, rotation, pivot, keep_air: true, waterlog: false, integrity: None, hides_in: None, large: false, mirror: false, portal: None }.piece(Kind::Igloo)?);
                 }
                 pieces
             }
@@ -548,13 +614,76 @@ impl Structures {
                     }
                 }
                 let y = if definition.beached { 90 } else { total / (size.0 * size.2).max(1) };
-                let mut piece = Built { template, position: (min_x, y, min_z), rotation, pivot: (4, 15), keep_air: false, waterlog: true, integrity: None, hides_in: None, large: false }.piece(Kind::Shipwreck)?;
+                let mut piece = Built { template, position: (min_x, y, min_z), rotation, pivot: (4, 15), keep_air: false, waterlog: true, integrity: None, hides_in: None, large: false, mirror: false, portal: None }.piece(Kind::Shipwreck)?;
                 if definition.beached {
                     // Half sunk into the beach, a little more or less by a roll made when it is placed.
                     piece.lowest_ground = Some(lowest - size.1 / 2);
                     piece.quiet_roll = true;
                 }
                 vec![piece]
+            }
+            Kind::RuinedPortal => {
+                let setup = if definition.setups.len() > 1 {
+                    let total: f32 = definition.setups.iter().map(|s| s.weight).sum();
+                    let mut pick = random.next_float();
+                    definition.setups.iter().find(|s| {
+                        pick -= s.weight / total;
+                        pick < 0.0
+                    })?
+                } else {
+                    definition.setups.first()?
+                };
+                if setup.placement == PortalPlacement::InNether {
+                    return None;
+                }
+                let air_pocket = if setup.air_pocket == 0.0 {
+                    false
+                } else if setup.air_pocket == 1.0 {
+                    true
+                } else {
+                    random.next_float() < setup.air_pocket
+                };
+                // One in twenty is a giant one.
+                let template = if random.next_float() < 0.05 { format!("ruined_portal/giant_portal_{}", 1 + random.next_int_bounded(3)) } else { format!("ruined_portal/portal_{}", 1 + random.next_int_bounded(10)) };
+                let size = crate::templates::raw(&template)?.size;
+                let rotation = random.next_int_bounded(4) as u8;
+                let mirror = random.next_float() >= 0.5;
+                let mut built = Built { template, position: (min_x, 0, min_z), rotation, pivot: (size.0 / 2, size.2 / 2), keep_air: air_pocket, waterlog: true, integrity: None, hides_in: None, large: false, mirror, portal: None };
+                let b = built.bounds()?;
+                let middle = (b[0] + (b[3] - b[0] + 1) / 2, b[2] + (b[5] - b[2] + 1) / 2);
+                let ocean = setup.placement == PortalPlacement::OnOceanFloor;
+                let surface = if ocean { land.floor_y(middle.0, middle.1) } else { land.top_y(middle.0, middle.1) };
+                let lowest = MIN_Y + 15;
+                let between = |random: &mut LegacyRandom, low: i32, high: i32| low + random.next_int_bounded(high - low + 1);
+                let within = |random: &mut LegacyRandom, low: i32, high: i32| if low < high { between(random, low, high) } else { high };
+                let mut y = match setup.placement {
+                    PortalPlacement::InMountain => within(&mut random, 70, surface - size.1),
+                    PortalPlacement::Underground => within(&mut random, lowest, surface - size.1),
+                    PortalPlacement::PartlyBuried => surface - size.1 + between(&mut random, 2, 8),
+                    _ => surface,
+                };
+                // Then down until three of its corners have something under them.
+                let columns = [(b[0], b[2]), (b[3], b[2]), (b[0], b[5]), (b[3], b[5])].map(|(x, z)| land.bare_column(x, z));
+                while y > lowest {
+                    let held = columns
+                        .iter()
+                        .filter(|column| {
+                            let block = usize::try_from(y - MIN_Y).ok().and_then(|i| column.get(i)).copied().unwrap_or(0);
+                            if ocean { block == 2 } else { block != 0 }
+                        })
+                        .count();
+                    if held >= 3 {
+                        break;
+                    }
+                    y -= 1;
+                }
+                let biome = land.biome(min_x, y, min_z);
+                if !definition.biomes.contains(&biome) {
+                    return None;
+                }
+                built.position.1 = y;
+                built.portal = Some(Portal { placement: setup.placement, mossiness: setup.mossiness, air_pocket, overgrown: setup.overgrown, vines: setup.vines, cold_by: setup.can_be_cold.then_some(biome) });
+                vec![built.piece(Kind::RuinedPortal)?]
             }
             Kind::OceanRuin => {
                 let (x, z) = (min_x + 8, min_z + 8);
@@ -611,7 +740,7 @@ impl Structures {
                                 laid.insert(world);
                             }
                         }
-                        let built = Built { template, position: (at.0, y, at.1), rotation, pivot: (0, 0), keep_air: false, waterlog: true, integrity: Some(integrity), hides_in: Some(if definition.warm { "sand" } else { "gravel" }), large };
+                        let built = Built { template, position: (at.0, y, at.1), rotation, pivot: (0, 0), keep_air: false, waterlog: true, integrity: Some(integrity), hides_in: Some(if definition.warm { "sand" } else { "gravel" }), large, mirror: false, portal: None };
                         pieces.push(built.piece(Kind::OceanRuin)?);
                     }
                     Some(())

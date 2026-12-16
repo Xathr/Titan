@@ -46,6 +46,40 @@ fn rotated(spec: &str, rotation: usize) -> String {
     format!("{name}[{}]", props.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
 }
 
+/// A block state flipped east for west.
+fn mirrored(spec: &str) -> String {
+    let Some((name, rest)) = spec.split_once('[') else { return spec.to_owned() };
+    let flip = |side: &str| match side {
+        "east" => "west",
+        "west" => "east",
+        other => other,
+    }
+    .to_owned();
+    // Stairs that face along the flip keep bending the same way round, so an outer corner changes hands.
+    let turned_stairs = name.ends_with("_stairs") && (rest.contains("facing=east") || rest.contains("facing=west"));
+    let mut props: Vec<(String, String)> = rest
+        .trim_end_matches(']')
+        .split(',')
+        .filter_map(|p| p.split_once('='))
+        .map(|(key, value)| match (key, value) {
+            ("facing", _) => (key.to_owned(), flip(value)),
+            ("east" | "west", _) => (flip(key), value.to_owned()),
+            ("shape", "outer_left") if turned_stairs => (key.to_owned(), "outer_right".to_owned()),
+            ("shape", "outer_right") if turned_stairs => (key.to_owned(), "outer_left".to_owned()),
+            _ => (key.to_owned(), value.to_owned()),
+        })
+        .collect();
+    props.sort();
+    format!("{name}[{}]", props.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
+}
+
+/// A state with one of its properties changed.
+fn with_prop(spec: &str, key: &str, value: &str) -> String {
+    let Some((name, rest)) = spec.split_once('[') else { return spec.to_owned() };
+    let props: Vec<String> = rest.trim_end_matches(']').split(',').map(|p| if p.split_once('=').is_some_and(|(k, _)| k == key) { format!("{key}={value}") } else { p.to_owned() }).collect();
+    format!("{name}[{}]", props.join(","))
+}
+
 /// Whether the game sorts a block among the full ones (they are placed first).
 fn full_block(name: &str) -> bool {
     !(matches!(name, "air" | "water" | "lava") || name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_spike"))
@@ -69,33 +103,45 @@ pub(super) struct Template {
     /// The creatures it comes with.
     creatures: Vec<(Pos, String)>,
     markers: Vec<(Pos, String)>,
+    /// For a template whose connectors are placed as they are: what each turns into afterwards.
+    finals: Vec<(Pos, u16)>,
 }
 
 impl Template {
     /// A template whose states are already known (made so by [`register_states`]),
     /// with its connectors as the blocks they turn into.
     fn known(name: &str, ctx: &Ctx, palette: usize) -> Option<Self> {
+        Self::known_as(name, ctx, palette, false, false)
+    }
+
+    /// The same, flipped east for west if `mirror`; with `hold` its connectors
+    /// stand as plain blocks until the whole of it is placed.
+    fn known_as(name: &str, ctx: &Ctx, palette: usize, mirror: bool, hold: bool) -> Option<Self> {
         let raw = crate::templates::raw(name)?;
         let states: &Vec<String> = if palette == 0 { &raw.palette } else { raw.other_palettes.get(palette - 1)? };
         let id = |spec: &str| {
             let spec = spec.strip_suffix("[level=0]").unwrap_or(spec);
-            [0, 1, 2, 3].map(|r| if spec == "air" { AIR } else { ctx.ids.get(&rotated(spec, r)).copied().unwrap_or(AIR) })
+            let flipped = if mirror { mirrored(spec) } else { spec.to_owned() };
+            [0, 1, 2, 3].map(|r| if spec == "air" { AIR } else { ctx.ids.get(&rotated(&flipped, r)).copied().unwrap_or(AIR) })
         };
-        let wet_of = |spec: &str| spec.contains("waterlogged=false").then(|| id(&spec.replace("waterlogged=false", "waterlogged=true")));
+        let place = |pos: Pos| if mirror { (-pos.0, pos.1, pos.2) } else { pos };
+        let plain = ctx.ids.get("bedrock").copied().unwrap_or(AIR);
+        let wet_of = |spec: &str| (spec.contains("waterlogged=false") && !spec.contains("type=double")).then(|| id(&spec.replace("waterlogged=false", "waterlogged=true")));
         let container = |spec: &str| matches!(super::base_name(spec), "chest" | "trapped_chest" | "barrel" | "dispenser" | "dropper" | "hopper") || super::base_name(spec).ends_with("shulker_box");
         // Full blocks first, then the rest, then those with data (connectors among them); each by height, then x, then z.
-        let mut blocks: Vec<(u8, Block)> = raw
+        let mut blocks: Vec<(u8, Pos, Block)> = raw
             .blocks
             .iter()
             .map(|&(pos, state, data)| {
                 let spec = &states[state];
                 let group = if data { 2 } else if full_block(super::base_name(spec)) { 0 } else { 1 };
-                (group, Block { pos, states: id(spec), wet: wet_of(spec), container: data && container(spec), loot: raw.loot.get(&pos).map(|t| t.as_str().into()) })
+                (group, pos, Block { pos: place(pos), states: id(spec), wet: wet_of(spec), container: data && container(spec), loot: raw.loot.get(&pos).map(|t| t.as_str().into()) })
             })
-            .chain(raw.jigsaws.iter().map(|j| (2, Block { pos: j.pos, states: id(&j.final_state), wet: wet_of(&j.final_state), container: false, loot: None })))
+            .chain(raw.jigsaws.iter().map(|j| (2, j.pos, if hold { Block { pos: place(j.pos), states: [plain; 4], wet: None, container: false, loot: None } } else { Block { pos: place(j.pos), states: id(&j.final_state), wet: wet_of(&j.final_state), container: false, loot: None } })))
             .collect();
-        blocks.sort_by_key(|(group, b)| (*group, b.pos.1, b.pos.0, b.pos.2));
-        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, b)| b).collect(), creatures: raw.creatures.clone(), markers: raw.markers.clone() })
+        blocks.sort_by_key(|(group, pos, _)| (*group, pos.1, pos.0, pos.2));
+        let finals = if hold { raw.jigsaws.iter().map(|j| (place(j.pos), if j.final_state == "air" { AIR } else { ctx.ids.get(j.final_state.as_str()).copied().unwrap_or(AIR) })).collect() } else { Vec::new() };
+        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, _, b)| b).collect(), creatures: raw.creatures.clone(), markers: raw.markers.clone(), finals })
     }
 
     fn load(name: &str, palette: &mut Palette) -> Option<Self> {
@@ -125,7 +171,7 @@ impl Template {
         let mut order: Vec<&(Pos, usize, bool)> = raw.blocks.iter().collect();
         let group = |b: &(Pos, usize, bool)| if b.2 { 2 } else if full_block(super::base_name(&raw.palette[b.1])) { 0 } else { 1 };
         order.sort_by_key(|b| (group(b), b.0.1, b.0.0, b.0.2));
-        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false, loot: None }).collect(), creatures: Vec::new(), markers: Vec::new() })
+        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false, loot: None }).collect(), creatures: Vec::new(), markers: Vec::new(), finals: Vec::new() })
     }
 
     fn size(&self, rotation: usize) -> Pos {
@@ -181,6 +227,188 @@ pub(super) enum Processor {
     IgnoreAir,
     /// Turns up to five blocks of one kind, picked by the seed and the place, into another (sand that hides something).
     Hide { from: &'static str, to: u16, seed: i64 },
+    /// Ages stone: cracks, moss, bricks worn to stairs and stairs to slabs, obsidian that cries.
+    /// (`mirror` says the template is flipped, which turns the stairs it makes.)
+    Age { mossiness: f32, mirror: bool },
+    /// Keeps the lava a block would be put into, unless the block is a whole one.
+    KeepLava,
+    /// Once all is placed, stairs, walls and bars take the shape the blocks round them give.
+    Reshape,
+}
+
+/// The states of a block for the four turns, by its name as the template would have it.
+fn turns(ctx: &Ctx, spec: &str, mirror: bool) -> Option<[u16; 4]> {
+    let flipped = if mirror { mirrored(spec) } else { spec.to_owned() };
+    let mut out = [AIR; 4];
+    for (r, slot) in out.iter_mut().enumerate() {
+        *slot = *ctx.ids.get(&rotated(&flipped, r))?;
+    }
+    Some(out)
+}
+
+/// The same states of another block (stairs of another stone, say).
+fn renamed(ctx: &Ctx, states: [u16; 4], to: &str) -> Option<[u16; 4]> {
+    let mut out = [AIR; 4];
+    for (r, slot) in out.iter_mut().enumerate() {
+        let full = ctx.names.get(usize::from(states[r]))?;
+        let props = full.split_once('[').map_or("", |(_, rest)| rest);
+        *slot = *ctx.ids.get(&if props.is_empty() { to.to_owned() } else { format!("{to}[{props}") })?;
+    }
+    Some(out)
+}
+
+/// The same states holding water, for blocks that can.
+fn wet_states(ctx: &Ctx, states: [u16; 4]) -> Option<[u16; 4]> {
+    let mut out = [AIR; 4];
+    for (r, slot) in out.iter_mut().enumerate() {
+        let full = ctx.names.get(usize::from(states[r]))?;
+        // (A double slab has no room for water.)
+        if !full.contains("waterlogged=false") || full.contains("type=double") {
+            return None;
+        }
+        *slot = *ctx.ids.get(&full.replace("waterlogged=false", "waterlogged=true"))?;
+    }
+    Some(out)
+}
+
+/// `BlockAgeProcessor`: what a block becomes with age, if anything.
+fn aged(ctx: &Ctx, states: [u16; 4], pos: Pos, mossiness: f32, mirror: bool) -> Option<[u16; 4]> {
+    let mut roll = crate::random::LegacyRandom::new(crate::random::position_seed(pos.0, pos.1, pos.2));
+    let name = ctx.name(states[0]);
+    if matches!(name, "stone_bricks" | "stone" | "chiseled_stone_bricks") {
+        if roll.next_float() >= 0.5 {
+            return None;
+        }
+        let stairs = |roll: &mut crate::random::LegacyRandom, block: &str| {
+            let facing = ["north", "east", "south", "west"][roll.next_int_bounded(4) as usize];
+            let half = ["top", "bottom"][roll.next_int_bounded(2) as usize];
+            format!("{block}[facing={facing},half={half},shape=straight,waterlogged=false]")
+        };
+        let plain = ["cracked_stone_bricks".to_owned(), stairs(&mut roll, "stone_brick_stairs")];
+        let mossy = ["mossy_stone_bricks".to_owned(), stairs(&mut roll, "mossy_stone_brick_stairs")];
+        let from = if roll.next_float() < mossiness { mossy } else { plain };
+        turns(ctx, &from[roll.next_int_bounded(2) as usize], mirror)
+    } else if name.ends_with("_stairs") {
+        if roll.next_float() >= 0.5 {
+            return None;
+        }
+        let mossy = roll.next_float() < mossiness;
+        match (mossy, roll.next_int_bounded(2)) {
+            (true, 0) => renamed(ctx, states, "mossy_stone_brick_stairs"),
+            (true, _) => turns(ctx, "mossy_stone_brick_slab[type=bottom,waterlogged=false]", false),
+            (false, 0) => turns(ctx, "stone_slab[type=bottom,waterlogged=false]", false),
+            (false, _) => turns(ctx, "stone_brick_slab[type=bottom,waterlogged=false]", false),
+        }
+    } else if name.ends_with("_slab") {
+        (roll.next_float() < mossiness).then(|| renamed(ctx, states, "mossy_stone_brick_slab")).flatten()
+    } else if name.ends_with("_wall") {
+        (roll.next_float() < mossiness).then(|| renamed(ctx, states, "mossy_stone_brick_wall")).flatten()
+    } else if name == "obsidian" {
+        (roll.next_float() < 0.15).then(|| ctx.ids.get("crying_obsidian").map(|id| [*id; 4])).flatten()
+    } else {
+        None
+    }
+}
+
+const SIDES: [(&str, i32, i32); 4] = [("north", 0, -1), ("east", 1, 0), ("south", 0, 1), ("west", -1, 0)];
+
+fn prop_of<'a>(ctx: &'a Ctx, id: u16, key: &str) -> Option<&'a str> {
+    ctx.names.get(usize::from(id))?.split_once('[')?.1.trim_end_matches(']').split(',').find_map(|p| p.strip_prefix(key)?.strip_prefix('='))
+}
+
+/// Whether the side of a block toward `side` (0 north, then round) is a whole face.
+pub(super) fn side_full(ctx: &Ctx, id: u16, side: usize) -> bool {
+    let name = ctx.name(id);
+    if name.ends_with("_stairs") {
+        let Some(facing) = prop_of(ctx, id, "facing").and_then(|f| SIDES.iter().position(|s| s.0 == f)) else { return false };
+        return match prop_of(ctx, id, "shape") {
+            Some("straight") => side == facing,
+            Some("inner_left") => side == facing || side == (facing + 3) % 4,
+            Some("inner_right") => side == facing || side == (facing + 1) % 4,
+            _ => false,
+        };
+    }
+    if name.ends_with("_slab") {
+        return prop_of(ctx, id, "type") == Some("double");
+    }
+    !matches!(name, "chest" | "trapped_chest" | "iron_bars") && !name.ends_with("_pane") && ctx.full_collision(id)
+}
+
+/// The shape a stair, wall or bar takes from the blocks round it (`at` gives them, by offset).
+fn reshaped(ctx: &Ctx, here: u16, at: &dyn Fn(i32, i32, i32) -> u16) -> Option<u16> {
+    let name = ctx.name(here);
+    let full = ctx.names.get(usize::from(here))?;
+    let barred = |id: u16| ctx.name(id) == "iron_bars" || ctx.name(id).ends_with("_pane");
+    let walled = |id: u16| ctx.name(id).ends_with("_wall");
+    // Blocks nothing joins to, whole as they are.
+    let aloof = |id: u16| {
+        let n = ctx.name(id);
+        n.ends_with("leaves") || matches!(n, "barrier" | "melon" | "pumpkin" | "carved_pumpkin" | "jack_o_lantern") || n.ends_with("shulker_box")
+    };
+    // Whether a wall or bar joins the block on a side.
+    let joins = |side: usize| {
+        let n = at(SIDES[side].1, 0, SIDES[side].2);
+        walled(n) || barred(n) || !aloof(n) && side_full(ctx, n, (side + 2) % 4)
+    };
+    let text = if name.ends_with("_stairs") {
+        let facing = prop_of(ctx, here, "facing").and_then(|f| SIDES.iter().position(|s| s.0 == f))?;
+        let half = prop_of(ctx, here, "half");
+        let stairs = |id: u16| ctx.name(id).ends_with("_stairs");
+        let can_bend = |side: usize| {
+            let n = at(SIDES[side].1, 0, SIDES[side].2);
+            !stairs(n) || prop_of(ctx, n, "facing") != prop_of(ctx, here, "facing") || prop_of(ctx, n, "half") != half
+        };
+        let facing_of = |id: u16| prop_of(ctx, id, "facing").and_then(|f| SIDES.iter().position(|s| s.0 == f));
+        let behind = at(SIDES[facing].1, 0, SIDES[facing].2);
+        let front = at(-SIDES[facing].1, 0, -SIDES[facing].2);
+        let left = (facing + 3) % 4;
+        let shape = match (facing_of(behind).filter(|_| stairs(behind) && prop_of(ctx, behind, "half") == half), facing_of(front).filter(|_| stairs(front) && prop_of(ctx, front, "half") == half)) {
+            (Some(b), _) if b % 2 != facing % 2 && can_bend((b + 2) % 4) => if b == left { "outer_left" } else { "outer_right" },
+            (_, Some(f)) if f % 2 != facing % 2 && can_bend(f) => if f == left { "inner_left" } else { "inner_right" },
+            _ => "straight",
+        };
+        with_prop(full, "shape", shape)
+    } else if barred(here) {
+        let mut text = full.clone();
+        for (side, spot) in SIDES.iter().enumerate() {
+            text = with_prop(&text, spot.0, if joins(side) { "true" } else { "false" });
+        }
+        text
+    } else if walled(here) {
+        // What the bottom of the block above covers: the post in the middle, and the way to each side.
+        let above = at(0, 1, 0);
+        let above_name = ctx.name(above);
+        let (post, arms): (bool, [bool; 4]) = if walled(above) {
+            (prop_of(ctx, above, "up") == Some("true"), [0, 1, 2, 3].map(|s| prop_of(ctx, above, SIDES[s].0).is_some_and(|v| v != "none")))
+        } else if barred(above) {
+            (true, [0, 1, 2, 3].map(|s| prop_of(ctx, above, SIDES[s].0) == Some("true")))
+        } else if matches!(above_name, "chest" | "trapped_chest") {
+            (true, [false; 4])
+        } else {
+            let whole = if above_name.ends_with("_slab") {
+                prop_of(ctx, above, "type") != Some("top")
+            } else if above_name.ends_with("_stairs") {
+                prop_of(ctx, above, "half") == Some("bottom")
+            } else {
+                ctx.full_collision(above)
+            };
+            (whole, [whole; 4])
+        };
+        let mut text = full.clone();
+        let mut heights = [0u8; 4];
+        for (side, spot) in SIDES.iter().enumerate() {
+            heights[side] = if !joins(side) { 0 } else if arms[side] { 2 } else { 1 };
+            text = with_prop(&text, spot.0, ["none", "low", "tall"][usize::from(heights[side])]);
+        }
+        let [north, east, south, west] = heights.map(|h| h == 0);
+        let corner = north && south && west && east || north != south || west != east;
+        let high = heights[0] == 2 && heights[2] == 2 || heights[1] == 2 && heights[3] == 2;
+        let up = walled(above) && post || corner || !high && post;
+        with_prop(&text, "up", if up { "true" } else { "false" })
+    } else {
+        return None;
+    };
+    ctx.ids.get(&text).copied()
 }
 
 pub(super) fn parse_processors(data: &Data, value: &Value, palette: &mut Palette) -> Option<Vec<Processor>> {
@@ -245,6 +473,7 @@ pub(super) fn parse_processors(data: &Data, value: &Value, palette: &mut Palette
 
 /// Makes every state the packed templates use known, turned each way and (where a block can hold water) wet and dry.
 pub(super) fn register_states(palette: &mut Palette) {
+    register_portal_states(palette);
     for spec in crate::templates::all_states() {
         if spec == "air" || spec.starts_with("jigsaw") || spec.starts_with("structure_") {
             continue;
@@ -275,6 +504,46 @@ pub(super) fn register_states(palette: &mut Palette) {
                 }
             }
         }
+    }
+}
+
+/// The states a ruined portal can come to have that its templates do not hold.
+fn register_portal_states(palette: &mut Palette) {
+    for plain in ["netherrack", "magma_block", "crying_obsidian", "cracked_stone_bricks", "mossy_stone_bricks", "lava", "bedrock", "jungle_leaves[distance=7,persistent=true,waterlogged=false]"] {
+        palette.id(plain);
+    }
+    for wet in [false, true] {
+        for stairs in ["stone_brick_stairs", "mossy_stone_brick_stairs"] {
+            for facing in ["north", "east", "south", "west"] {
+                for half in ["top", "bottom"] {
+                    for shape in ["straight", "inner_left", "inner_right", "outer_left", "outer_right"] {
+                        palette.id(&format!("{stairs}[facing={facing},half={half},shape={shape},waterlogged={wet}]"));
+                    }
+                }
+            }
+        }
+        for slab in ["stone_slab", "stone_brick_slab", "mossy_stone_brick_slab"] {
+            for kind in ["top", "bottom", "double"] {
+                palette.id(&format!("{slab}[type={kind},waterlogged={wet}]"));
+            }
+        }
+        const HEIGHTS: [&str; 3] = ["none", "low", "tall"];
+        for sides in 0..81usize {
+            let side = |n: u32| HEIGHTS[sides / 3usize.pow(n) % 3];
+            for up in [false, true] {
+                for wall in ["stone_brick_wall", "mossy_stone_brick_wall"] {
+                    palette.id(&format!("{wall}[east={},north={},south={},up={up},waterlogged={wet},west={}]", side(0), side(1), side(2), side(3)));
+                }
+            }
+        }
+        for sides in 0..16u8 {
+            let on = |bit: u8| sides & (1 << bit) != 0;
+            palette.id(&format!("iron_bars[east={},north={},south={},waterlogged={wet},west={}]", on(0), on(1), on(2), on(3)));
+        }
+    }
+    for face in ["north", "east", "south", "west"] {
+        let on = |side: &str| side == face;
+        palette.id(&format!("vine[east={},north={},south={},up=false,west={}]", on("east"), on("north"), on("south"), on("west")));
     }
 }
 
@@ -375,7 +644,20 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
                         continue 'blocks;
                     }
                 }
-                Processor::Hide { .. } => {}
+                Processor::Age { mossiness, mirror } => {
+                    if let Some(old) = aged(ctx, states, pos, *mossiness, *mirror) {
+                        (states, wets) = (old, wet_states(ctx, old));
+                    }
+                }
+                Processor::KeepLava => {
+                    let there = region.get(pos.0, pos.1, pos.2);
+                    if ctx.name(there) == "lava" && !(ctx.full_collision(states[0]) && !matches!(ctx.name(states[0]), "chest" | "trapped_chest")) {
+                        if let Some(&lava) = ctx.ids.get("lava") {
+                            (states, wets) = ([lava; 4], None);
+                        }
+                    }
+                }
+                Processor::Hide { .. } | Processor::Reshape => {}
             }
         }
         chosen.push((pos, states[rotation], wets.map(|w| w[rotation]), block));
@@ -467,6 +749,15 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
             filled = true;
             false
         });
+    }
+    if processors.iter().any(|p| matches!(p, Processor::Reshape)) {
+        for &pos in &placed {
+            let here = region.get(pos.0, pos.1, pos.2);
+            let settled = reshaped(ctx, here, &|dx, dy, dz| region.get(pos.0 + dx, pos.1 + dy, pos.2 + dz));
+            if let Some(id) = settled.filter(|id| *id != here) {
+                region.set(pos.0, pos.1, pos.2, id);
+            }
+        }
     }
     // Last, each new block settles against its neighbours: spikes standing on
     // one another take the shape of their place in the stack.
@@ -653,6 +944,54 @@ impl PieceTemplates {
         }
         ready.insert(name.to_owned(), made.clone());
         Some(made)
+    }
+}
+
+/// What wears a ruined portal as it is placed, in the game's order.
+pub(super) fn portal_processors(ctx: &Ctx, air_pocket: bool, ocean: bool, cold: bool, mossiness: f32, mirror: bool) -> Vec<Processor> {
+    let all = |name: &str| ctx.ids.get(name).map_or([AIR; 4], |id| [*id; 4]);
+    // Some of the gold is gone; lava has cooled, all of it under the sea or in the cold; netherrack still glows here and there.
+    let mut rules = vec![Rule { input: Input::RandomBlock("gold_block".to_owned(), 0.3), location: Location::Always, output: [AIR; 4] }];
+    rules.push(if ocean {
+        Rule { input: Input::Block("lava".to_owned()), location: Location::Always, output: all("magma_block") }
+    } else if cold {
+        Rule { input: Input::Block("lava".to_owned()), location: Location::Always, output: all("netherrack") }
+    } else {
+        Rule { input: Input::RandomBlock("lava".to_owned(), 0.2), location: Location::Always, output: all("magma_block") }
+    });
+    if !cold {
+        rules.push(Rule { input: Input::RandomBlock("netherrack".to_owned(), 0.07), location: Location::Always, output: all("magma_block") });
+    }
+    let mut processors = Vec::new();
+    if !air_pocket {
+        processors.push(Processor::IgnoreAir);
+    }
+    processors.extend([Processor::Rule(rules), Processor::Age { mossiness, mirror }, Processor::Protected(ctx.features_cannot_replace.clone()), Processor::KeepLava, Processor::Reshape]);
+    processors
+}
+
+/// Places the whole of a ruined portal's template: flipped and turned about its
+/// pivot, worn by the processors given, its stairs, walls and bars shaped to
+/// what is round them once it stands.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn place_portal(templates: &PieceTemplates, location: &str, position: Pos, rotation: u8, pivot: (i32, i32), mirror: bool, processors: &[Processor], region: &mut Region, ctx: &Ctx, random: &mut Wg) {
+    let key = format!("{location}#portal{}", u8::from(mirror));
+    let found = templates.ready.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
+    let template = match found {
+        Some(template) => template,
+        None => {
+            let Some(made) = Template::known_as(location, ctx, 0, mirror, true) else { return };
+            let made = std::sync::Arc::new(made);
+            templates.ready.lock().unwrap_or_else(|e| e.into_inner()).insert(key, made.clone());
+            made
+        }
+    };
+    let all: Vec<&Processor> = processors.iter().collect();
+    stamp_about(&template, region, ctx, position, usize::from(rotation), pivot, true, None, &all, random, true);
+    // Its connectors turn into what they stand for, whatever became of them.
+    for &(at, last) in &template.finals {
+        let turned = turn_about(at, usize::from(rotation), pivot);
+        region.set(turned.0 + position.0, turned.1 + position.1, turned.2 + position.2, last);
     }
 }
 

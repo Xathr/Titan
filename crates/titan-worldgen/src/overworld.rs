@@ -99,7 +99,9 @@ fn changes_in(changes: &Changes, slot: u8, mut f: impl FnMut(u32, u16)) {
     }
 }
 
-/// The made-up tenth chunk of a chunk's changes: the blocks its structures put in the chunk itself.
+/// Nine made-up chunks after the nine real ones of a chunk's changes: the
+/// blocks its structures put in each (most only build in the chunk itself; a
+/// ruined portal is built whole from the chunk its middle lies in).
 const STRUCTURE_SLOT: u32 = 9;
 
 /// The most chunks whose feature changes are kept.
@@ -214,6 +216,18 @@ impl crate::structure::Land for Overworld {
 
     fn floor_heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256] {
         self.terrain(chunk_x, chunk_z).heights[0]
+    }
+
+    fn bare_column(&self, x: i32, z: i32) -> Vec<u8> {
+        let fill = self.fill_chunk(x >> 4, z >> 4);
+        let volume = Volume::new([16, HEIGHT, 16], [(x >> 4) * 16, MIN_Y, (z >> 4) * 16], [1, 1, 1]);
+        (0..HEIGHT)
+            .map(|y| match fill[volume.index(x & 15, y, z & 15)] {
+                Fill::Air => 0,
+                Fill::Stone => 2,
+                _ => 1,
+            })
+            .collect()
     }
 
     fn ground_at_or_below(&self, x: i32, y: i32, z: i32) -> i32 {
@@ -436,9 +450,9 @@ impl Overworld {
         for (slot, index, block) in region.into_changes() {
             last.insert((slot, index), block);
         }
-        // What a structure put in this chunk is listed once more, as a tenth
-        // chunk: it is laid over whatever the neighbours' features put there.
-        let structure_blocks: Vec<(u32, u16)> = by_structure.iter().filter(|(slot, _)| *slot == 4).filter_map(|&(slot, index)| Some((index, *last.get(&(slot, index))?))).collect();
+        // What a structure put in a chunk is listed once more, as a chunk after
+        // the nine: it is laid over whatever the neighbours' features put there.
+        let structure_blocks: Vec<(u32, u16)> = by_structure.iter().filter_map(|&(slot, index)| Some(((STRUCTURE_SLOT + u32::from(slot)) << 17 | index, *last.get(&(slot, index))?))).collect();
         // A write that leaves the terrain as it was is not a change at all.
         let mut original: [Option<Vec<u16>>; 9] = Default::default();
         last.retain(|&(slot, index), block| {
@@ -446,7 +460,7 @@ impl Overworld {
             blocks[index as usize] != *block
         });
         let mut single: Vec<(u32, u16)> = last.into_iter().map(|((slot, index), block)| (u32::from(slot) << 17 | index, block)).collect();
-        single.extend(structure_blocks.into_iter().map(|(index, block)| (STRUCTURE_SLOT << 17 | index, block)));
+        single.extend(structure_blocks);
         single.sort_unstable();
         let mut changes: Changes = Vec::new();
         for (key, block) in single {
@@ -494,10 +508,15 @@ impl Overworld {
         };
         let soil = |id: u16| matches!(palette.name(id), "grass_block" | "dirt" | "coarse_dirt" | "podzol" | "farmland" | "moss_block" | "mud" | "mycelium" | "rooted_dirt" | "pale_moss_block") || palette.name(id).starts_with("grass_block") || palette.name(id).starts_with("farmland");
         let mut placed: Vec<u32> = Vec::new();
-        changes_in(&self.decoration(cx, cz), STRUCTURE_SLOT as u8, |index, block| {
-            out[index as usize] = block;
-            placed.push(index);
-        });
+        for dz in -1..=1 {
+            for dx in -1..=1 {
+                let slot = STRUCTURE_SLOT as u8 + ((1 - dz) * 3 + (1 - dx)) as u8;
+                changes_in(&self.decoration(cx + dx, cz + dz), slot, |index, block| {
+                    out[index as usize] = block;
+                    placed.push(index);
+                });
+            }
+        }
         for index in placed {
             let mut above = index as usize + 1;
             // Up the same column, while it is a plant that the block below cannot hold.
@@ -1347,6 +1366,23 @@ mod tests {
         // Three layers a ruin, and a cluster makes several ruins.
         assert_eq!(cold[0].name, "ocean_ruin_cold");
         assert!(cold[0].pieces.len() > 3 && cold[0].pieces.len() % 3 == 0, "{} pieces", cold[0].pieces.len());
+    }
+
+    /// Ruined portals start where the game starts them, stand whole though
+    /// built from one chunk, and spill netherrack into the chunks beside it.
+    #[test]
+    fn ruined_portals_stand_where_the_game_puts_them() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 1);
+        let land = world.structures_starting_in(19, 18);
+        assert_eq!((land[0].name.as_str(), land[0].pieces[0].bounds), ("ruined_portal", [305, 68, 288, 310, 77, 293]));
+        let sea = world.structures_starting_in(-16, -36);
+        assert_eq!((sea[0].name.as_str(), sea[0].pieces[0].bounds), ("ruined_portal_ocean", [-265, 55, -576, -256, 62, -568]));
+        let palette = world.palette();
+        let count = |cx: i32, cz: i32, name: &str| world.finished_chunk(cx, cz).iter().filter(|id| palette.name(**id) == name).count();
+        assert!(count(19, 18, "obsidian") >= 5 && count(19, 18, "netherrack") > 100);
+        // The one in the sea has its middle in the chunk west of where it starts, and reaches back over the border.
+        assert!(count(-17, -36, "netherrack") > 50 && count(-16, -36, "netherrack") > 10);
     }
 
     /// Every feature a piece of a village, outpost or camp can be is made.

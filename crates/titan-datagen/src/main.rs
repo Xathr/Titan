@@ -118,7 +118,7 @@ fn deflate(data: &[u8]) -> Result<Vec<u8>> {
 fn templates(dir: &Path) -> Result<Vec<u8>> {
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
     let mut states: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for group in ["spring", "desert_well", "fossil", "village", "pillager_outpost", "abandoned_camp", "igloo", "shipwreck", "underwater_ruin"] {
+    for group in ["spring", "desert_well", "fossil", "village", "pillager_outpost", "abandoned_camp", "igloo", "shipwreck", "underwater_ruin", "ruined_portal"] {
         let folder = dir.join(group);
         let mut files = Vec::new();
         nbt_files(&folder, &mut files).map_err(|e| format!("{e} (copy it from the server jar, see docs/DATAGEN.md)"))?;

@@ -26,7 +26,7 @@ pub(super) struct Blocks {
 }
 
 impl Climate {
-    fn temperature(&self, biome: u16, x: i32, y: i32, z: i32) -> f32 {
+    pub(super) fn temperature(&self, biome: u16, x: i32, y: i32, z: i32) -> f32 {
         let Some(&(base, frozen)) = self.temps.get(usize::from(biome)) else { return 0.8 };
         let adjusted = if frozen { self.frozen.modify(x, z, base) } else { base };
         let snow_level = SEA_LEVEL + 17;

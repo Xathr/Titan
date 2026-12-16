@@ -844,6 +844,7 @@ struct Ctx {
     replaceable_by_mushrooms: HashSet<String>,
     cannot_support_seagrass: HashSet<String>,
     cannot_replace_below: HashSet<String>,
+    features_cannot_replace: HashSet<String>,
     /// The leaf blocks trees make, by palette entry.
     leaf_info: tree::LeafInfo,
     carpet: moss::Carpet,
@@ -1852,6 +1853,7 @@ impl Decorator {
             replaceable_by_mushrooms: tag("replaceable_by_mushrooms"),
             cannot_support_seagrass: tag("cannot_support_seagrass"),
             cannot_replace_below: tag("cannot_replace_below_tree_trunk"),
+            features_cannot_replace: tag("features_cannot_replace"),
             leaf_info,
             carpet,
             ids: (0..palette.len()).map(|i| (palette.name(i as u16).to_owned(), i as u16)).collect(),
