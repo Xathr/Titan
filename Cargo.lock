@@ -1106,6 +1106,7 @@ dependencies = [
 name = "titan-datagen"
 version = "0.80.0"
 dependencies = [
+ "flate2",
  "serde_json",
 ]
 

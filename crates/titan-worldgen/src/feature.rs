@@ -24,6 +24,7 @@ mod moss;
 mod mushroom;
 mod rooms;
 mod speleothem;
+mod template;
 mod tree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -1253,6 +1254,8 @@ enum Feature {
     Vines(growth::Vines),
     Multiface(growth::Multiface),
     Crevasse(Box<crevasse::Crevasse>),
+    Template(Box<template::TemplateFeature>),
+    Fossil(Box<template::Fossil>),
     /// Several features at one spot, whether or not each takes.
     Overlay(Vec<Placed>),
     NoOp,
@@ -1291,6 +1294,8 @@ enum Modifier {
     /// On every layer of solid ground and open space, from the top down.
     CountOnEveryLayer(IntProvider),
     RandomChance(f32),
+    /// One of several fixed steps aside, picked each time.
+    OneOffset(Vec<(i32, i32, i32)>),
     /// Every spot of a box, or only its faces.
     Cuboid { xz: IntProvider, y: IntProvider, edges: bool, interior: bool },
 }
@@ -1487,6 +1492,13 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
                     steps: m["max_steps"].as_i64()? as i32,
                 },
                 "count_on_every_layer" => Modifier::CountOnEveryLayer(IntProvider::parse(&m["count"])?),
+                "randomly_selected" => Modifier::OneOffset(
+                    m["placements"]
+                        .as_array()?
+                        .iter()
+                        .map(|p| (type_of(p) == "offset").then(|| Some((p["x"].as_i64()? as i32, p["y"].as_i64()? as i32, p["z"].as_i64()? as i32)))?)
+                        .collect::<Option<Vec<_>>>()?,
+                ),
                 "cuboid" => Modifier::Cuboid {
                     xz: IntProvider::parse(&m["xz_size"])?,
                     y: IntProvider::parse(&m["y_size"])?,
@@ -1600,6 +1612,8 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
             }
             Feature::Weighted(list, total)
         }
+        "template" => Feature::Template(Box::new(template::parse(data, configured, palette)?)),
+        "fossil" => Feature::Fossil(Box::new(template::parse_fossil(data, configured, palette)?)),
         "crevasse" => Feature::Crevasse(Box::new(crevasse::parse(data, configured, palette)?)),
         "overlay" => Feature::Overlay(configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?),
         "no_op" => Feature::NoOp,
@@ -1704,7 +1718,15 @@ impl Decorator {
             .map(|names| names.iter().map(|n| (n.clone(), if only.as_ref().is_none_or(|o| o.contains(n)) { parse_placed(data, n, palette) } else { None })).collect())
             .collect();
         #[cfg(test)]
-        let extra: Vec<(String, Option<Placed>)> = std::env::var("EXTRA_FEATURES").unwrap_or_default().split(',').filter(|n| !n.is_empty()).map(|n| (n.to_owned(), parse_placed(data, n, palette))).collect();
+        let extra: Vec<(String, Option<Placed>)> = std::env::var("EXTRA_FEATURES")
+            .unwrap_or_default()
+            .split(',')
+            .filter(|n| !n.is_empty())
+            .map(|n| (n.to_owned(), match n.strip_prefix("cf:") {
+                Some(configured) => parse_placed_def(data, configured, &serde_json::json!({ "feature": configured, "placement": [] }), palette),
+                None => parse_placed(data, n, palette),
+            }))
+            .collect();
         let biome_steps = lists
             .iter()
             .map(|per_step| {
@@ -2054,6 +2076,10 @@ impl Decorator {
                     next(region, random, pos, &mut any);
                 }
             }
+            Modifier::OneOffset(list) => {
+                let (dx, dy, dz) = list[random.next_int_bounded(list.len() as i32) as usize];
+                next(region, random, (pos.0 + dx, pos.1 + dy, pos.2 + dz), &mut any);
+            }
             Modifier::Cuboid { xz, y, edges, interior } => {
                 let height = y.sample(random);
                 let width = xz.sample(random);
@@ -2107,6 +2133,8 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Vines(v) => growth::place_vines(v, region, origin, ctx),
         Feature::Multiface(m) => growth::place_multiface(m, region, random, origin, ctx),
         Feature::Crevasse(c) => crevasse::place(c, region, random, origin, ctx),
+        Feature::Template(t) => template::place(t, region, random, origin, ctx),
+        Feature::Fossil(f) => template::place_fossil(f, region, random, origin, ctx),
         Feature::Sculk(patch) => sculk::place(patch, region, random, origin, ctx),
         Feature::UnderwaterMagma(m) => growth::place_underwater_magma(m, region, random, origin, ctx),
         Feature::Selector { .. } | Feature::Sequence(_) | Feature::Random(_) | Feature::Boolean(_) | Feature::Weighted(..) => unreachable!("selectors and sequences are placed by the decorator"),

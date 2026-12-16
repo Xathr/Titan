@@ -27,22 +27,19 @@ dripleaves, and rooted azalea trees with their rooted dirt and hanging roots.
 
 ## Not done yet (in the order that matters most)
 
-Things you can see on the surface:
-
-1. **Desert wells and fossils**: both need the game's structure templates
-   (`.nbt` files), which are not read yet.
-
-Things below the surface:
-
-2. **Sulfur springs** (`rooted_sulfur_spring`): built from structure
-   templates too.
+Every feature the overworld's biomes list is now made. What is left is
+structures.
 
 Not started: **structures** (villages, strongholds, mineshafts, temples,
 ocean monuments, ancient cities, trail ruins, igloos, shipwrecks, ruined
-portals and the rest). They need the structure template files, the jigsaw
-assembler and structure starts/references across chunks.
+portals and the rest). The structure template reader they need exists now (features built from
+templates use it); still missing are the jigsaw assembler and structure
+starts/references across chunks.
 
 Smaller known differences:
+
+- The suspicious sand under a desert well is placed, but without its loot
+  (block data from templates is not carried over yet).
 
 - Cherry trees follow the game's data file, where the chance of a missing
   corner leaf is 0.25. (The game's code says 0.5, but the game loads the

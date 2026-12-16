@@ -253,6 +253,8 @@ pub(super) fn place_patch(patch: &Patch, region: &mut Region, random: &mut Wg, o
 /// A tree whose roots reach down into a cave: the tree is put on the ground
 /// above, with rooted dirt down to the cave and roots hanging from its roof.
 pub(super) struct RootSystem {
+    level_distance: i32,
+    level_deviation: i32,
     tree: Box<Placed>,
     allowed: super::Pred,
     space: i32,
@@ -269,14 +271,12 @@ pub(super) struct RootSystem {
 }
 
 pub(super) fn parse_roots(data: &Data, config: &Value, palette: &mut Palette) -> Option<RootSystem> {
-    // The game can also ask for level ground around the tree; nothing uses that.
-    if config["level_test_distance"].as_i64()? != 0 {
-        return None;
-    }
     let mut root_replaceable = HashSet::new();
     super::tag_members(data, bare(config["root_replaceable"].as_str()?.trim_start_matches('#')), &mut root_replaceable);
     let int = |key: &str| config[key].as_i64().map(|v| v as i32);
     Some(RootSystem {
+        level_distance: config.get("level_test_distance").and_then(Value::as_i64).unwrap_or(0) as i32,
+        level_deviation: config.get("max_level_deviation").and_then(Value::as_i64).unwrap_or(0) as i32,
         tree: Box::new(super::parse_reference(data, &config["feature"], palette)?),
         allowed: super::Pred::parse(data, &config["allowed_tree_position"])?,
         space: int("required_vertical_space_for_tree")?,
@@ -315,7 +315,13 @@ pub(super) fn place_roots(roots: &RootSystem, region: &mut Region, random: &mut 
             let state = region.get(x, y + i, z);
             state == AIR || (i + 1 <= roots.water && matches!(ctx.fluid_of(state), 1 | 2))
         });
-        if !roots.allowed.test(ctx, region, x, y, z) || !room {
+        // Level ground all round, if asked for: something a little below and nothing a little above, four ways.
+        let level = roots.level_distance <= 0
+            || [(0, 1), (-1, 0), (0, -1), (1, 0)].iter().all(|(dx, dz)| {
+                let (cx, cz) = (x + dx * roots.level_distance, z + dz * roots.level_distance);
+                region.get(cx, y - roots.level_deviation, cz) != AIR && region.get(cx, y + roots.level_deviation, cz) == AIR
+            });
+        if !roots.allowed.test(ctx, region, x, y, z) || !room || !level {
             continue;
         }
         let below = region.get(x, y - 1, z);

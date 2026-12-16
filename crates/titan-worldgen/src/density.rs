@@ -27,6 +27,7 @@ pub struct Data {
     biome_features: HashMap<String, Value>,
     block_tags: HashMap<String, Value>,
     providers: HashMap<String, Value>,
+    processors: HashMap<String, Value>,
 }
 
 fn qualified(name: &str) -> String {
@@ -39,7 +40,7 @@ impl Data {
         let table = |key: &str| -> HashMap<String, Value> {
             bundle[key].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
         };
-        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider") }
+        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider"), processors: table("processor_list") }
     }
 
     /// The blocks the game calls solid (`BlockState.isSolid`: a big enough collision box).
@@ -74,6 +75,10 @@ impl Data {
     /// A named block state provider.
     pub fn state_provider(&self, name: &str) -> Option<&Value> {
         self.providers.get(&qualified(name))
+    }
+
+    pub fn processor_list(&self, name: &str) -> Option<&Value> {
+        self.processors.get(&qualified(name))
     }
 
     pub fn block_tag(&self, name: &str) -> Option<&Value> {

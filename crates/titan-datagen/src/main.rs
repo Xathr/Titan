@@ -78,6 +78,112 @@ fn main() -> ExitCode {
     }
 }
 
+/// The structure templates world generation places as features (sulfur
+/// springs, the desert well, fossils), as text: `T name sizes`, then `P` lines
+/// for the template's block states and `B x y z state [n]` for its blocks
+/// (`n` marks one that carries extra data). The templates are the `.nbt`
+/// files under `data/minecraft/structure` in the server jar.
+fn templates(dir: &Path) -> Result<String> {
+    let mut out = String::new();
+    for group in ["spring", "desert_well", "fossil"] {
+        let folder = dir.join(group);
+        let read = std::fs::read_dir(&folder).map_err(|e| format!("{}: {e} (copy it from the server jar, see docs/DATAGEN.md)", folder.display()))?;
+        let mut files: Vec<PathBuf> = read.filter_map(|e| e.ok().map(|e| e.path())).filter(|f| f.extension().is_some_and(|e| e == "nbt")).collect();
+        files.sort();
+        for file in &files {
+            let packed = std::fs::read(file).map_err(|e| e.to_string())?;
+            let mut raw = Vec::new();
+            std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(packed.as_slice()), &mut raw).map_err(|e| format!("{}: {e}", file.display()))?;
+            let root = read_nbt(&raw).ok_or_else(|| format!("{}: not a structure template", file.display()))?;
+            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            let ints = |v: &Value| -> Vec<i64> { v.as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default() };
+            let size = ints(&root["size"]);
+            let _ = writeln!(out, "T {group}/{stem} {} {} {}", size[0], size[1], size[2]);
+            for state in root["palette"].as_array().into_iter().flatten() {
+                let name = state["id"].as_str().unwrap_or_default().trim_start_matches("minecraft:");
+                let props: BTreeMap<&String, &Value> = state["properties"].as_object().into_iter().flatten().collect();
+                if props.is_empty() {
+                    let _ = writeln!(out, "P {name}");
+                } else {
+                    let list: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default())).collect();
+                    let _ = writeln!(out, "P {name}[{}]", list.join(","));
+                }
+            }
+            for block in root["blocks"].as_array().into_iter().flatten() {
+                let pos = ints(&block["pos"]);
+                let extra = if block.get("nbt").is_some() { " n" } else { "" };
+                let _ = writeln!(out, "B {} {} {} {}{extra}", pos[0], pos[1], pos[2], block["state"].as_i64().unwrap_or(0));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Reads binary NBT (uncompressed, with a named root) into JSON values.
+fn read_nbt(data: &[u8]) -> Option<Value> {
+    fn take<'a>(data: &'a [u8], at: &mut usize, n: usize) -> Option<&'a [u8]> {
+        let slice = data.get(*at..*at + n)?;
+        *at += n;
+        Some(slice)
+    }
+    fn int(data: &[u8], at: &mut usize, n: usize) -> Option<i64> {
+        let bytes = take(data, at, n)?;
+        let mut value = i64::from(bytes[0] as i8);
+        for b in &bytes[1..] {
+            value = (value << 8) | i64::from(*b);
+        }
+        Some(value)
+    }
+    fn text(data: &[u8], at: &mut usize) -> Option<String> {
+        let len = int(data, at, 2)? as u16 as usize;
+        Some(String::from_utf8_lossy(take(data, at, len)?).into_owned())
+    }
+    fn payload(data: &[u8], at: &mut usize, kind: u8) -> Option<Value> {
+        Some(match kind {
+            1 => int(data, at, 1)?.into(),
+            2 => int(data, at, 2)?.into(),
+            3 => int(data, at, 4)?.into(),
+            4 => int(data, at, 8)?.into(),
+            5 => f64::from(f32::from_bits(int(data, at, 4)? as u32)).into(),
+            6 => f64::from_bits(int(data, at, 8)? as u64).into(),
+            7 | 11 | 12 => {
+                let width = match kind {
+                    7 => 1,
+                    11 => 4,
+                    _ => 8,
+                };
+                let len = int(data, at, 4)?;
+                Value::Array((0..len).map(|_| int(data, at, width).map(Value::from)).collect::<Option<_>>()?)
+            }
+            8 => text(data, at)?.into(),
+            9 => {
+                let inner = int(data, at, 1)? as u8;
+                let len = int(data, at, 4)?;
+                Value::Array((0..len).map(|_| payload(data, at, inner)).collect::<Option<_>>()?)
+            }
+            10 => {
+                let mut map = serde_json::Map::new();
+                loop {
+                    let kind = int(data, at, 1)? as u8;
+                    if kind == 0 {
+                        break;
+                    }
+                    let name = text(data, at)?;
+                    map.insert(name, payload(data, at, kind)?);
+                }
+                Value::Object(map)
+            }
+            _ => return None,
+        })
+    }
+    let mut at = 0;
+    if int(data, &mut at, 1)? != 10 {
+        return None;
+    }
+    text(data, &mut at)?;
+    payload(data, &mut at, 10)
+}
+
 /// Collects every JSON file under `dir` into `target`, named like the game's
 /// resources (`minecraft:overworld/continents`).
 fn collect_json(dir: &Path, prefix: &str, target: &mut serde_json::Map<String, Value>) -> Result<()> {
@@ -126,12 +232,17 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     collect_json(&base.join("noise"), "", &mut noise)?;
     collect_json(&base.join("density_function"), "", &mut density)?;
     collect_json(&base.join("noise_settings"), "", &mut settings)?;
-    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers });
+    // Only the processor lists features use (the fossils'); structures have many more.
+    let mut processors = serde_json::Map::new();
+    collect_json(&base.join("processor_list"), "", &mut processors)?;
+    processors.retain(|name, _| name.contains("fossil"));
+    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers, "processor_list": processors });
     let text = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     std::fs::write(output.join("worldgen.json"), text).map_err(|e| e.to_string())?;
     std::fs::copy(input.join("biome_params.txt"), output.join("biome_params.txt"))
         .map_err(|e| format!("biome_params.txt is missing from the generator output: {e}"))?;
+    std::fs::write(output.join("templates.txt"), templates(&input.join("structure"))?).map_err(|e| e.to_string())?;
     std::fs::copy(input.join("solid.txt"), output.join("solid.txt")).map_err(|e| format!("solid.txt is missing from the generator output: {e}"))?;
     Ok(())
 }

@@ -1076,7 +1076,7 @@ mod tests {
                         continue;
                     }
                     let base = full.split('[').next().unwrap_or(full);
-                    let extra = if base.contains("mushroom_block") || base == "mushroom_stem" || base == "pale_moss_carpet" || base == "pale_hanging_moss" || base == "creaking_heart" || base == "shelf_mushroom" || base.ends_with("_log") {
+                    let extra = if base.contains("mushroom_block") || base == "mushroom_stem" || base == "pale_moss_carpet" || base == "pale_hanging_moss" || base == "creaking_heart" || base == "shelf_mushroom" || base == "bone_block" || base == "sulfur_spike" || base.ends_with("_slab") || base.ends_with("_log") {
                         format!(" {}", &full[full.find('[').unwrap()..])
                     } else if base == "leaf_litter" {
                         if full.contains('[') { format!(" {}", &full[full.find('[').unwrap()..]) } else { " [facing=north,segment_amount=1]".to_owned() }
