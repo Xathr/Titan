@@ -82,7 +82,8 @@ fn deflated(packet: &[u8]) -> std::sync::Arc<[u8]> {
         h.finish()
     };
     let key = (hash(0x5157_4e41_5449_5431), hash(0x7469_7461_6e21_2121), packet.len());
-    static KEPT: OnceLock<Mutex<HashMap<(u64, u64, usize), Arc<[u8]>>>> = OnceLock::new();
+    type Store = Mutex<HashMap<(u64, u64, usize), Arc<[u8]>>>;
+    static KEPT: OnceLock<Store> = OnceLock::new();
     let kept = KEPT.get_or_init(Default::default);
     if let Some(found) = kept.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
         return found.clone();
