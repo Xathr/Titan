@@ -29,13 +29,12 @@ dripleaves, and rooted azalea trees with their rooted dirt and hanging roots.
 
 Things you can see on the surface:
 
-1. **Warm ocean reefs**: coral trees, claws and mushrooms.
-2. **Desert wells and fossils**: both need the game's structure templates
+1. **Desert wells and fossils**: both need the game's structure templates
    (`.nbt` files), which are not read yet.
 
 Things below the surface:
 
-3. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
+2. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
     sulfur springs.
 
 Not started: **structures** (villages, strongholds, mineshafts, temples,

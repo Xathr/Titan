@@ -13,6 +13,7 @@
 #![allow(clippy::needless_range_loop, clippy::int_plus_one, clippy::too_many_arguments, clippy::neg_cmp_op_on_partial_ord)]
 
 mod blobs;
+mod coral;
 mod freeze;
 mod geode;
 mod growth;
@@ -353,6 +354,19 @@ fn tag_members(data: &Data, tag: &str, out: &mut HashSet<String>) {
             tag_members(data, inner, out);
         } else {
             out.insert(bare(name).to_owned());
+        }
+    }
+}
+
+/// The blocks of a tag in the order the game holds them.
+fn tag_list(data: &Data, tag: &str, out: &mut Vec<String>) {
+    let Some(entry) = data.block_tag(tag) else { return };
+    for value in entry["values"].as_array().into_iter().flatten() {
+        let name = value.as_str().unwrap_or("");
+        if let Some(inner) = name.strip_prefix('#') {
+            tag_list(data, inner, out);
+        } else if !out.iter().any(|n| n == bare(name)) {
+            out.push(bare(name).to_owned());
         }
     }
 }
@@ -732,6 +746,8 @@ fn plant_named(base: &str) -> Option<Plant> {
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => single(Needs::Dry),
         "leaf_litter" => single(Needs::Sturdy),
         "melon" | "pumpkin" | "sculk_catalyst" => single(Needs::Nothing),
+        coral if coral.ends_with("_coral_block") || coral.ends_with("_coral_wall_fan") => single(Needs::Nothing),
+        coral if coral.ends_with("_coral") || coral.ends_with("_coral_fan") => single(Needs::SturdyBelow),
         "sugar_cane" => single(Needs::Cane),
         "cactus" => single(Needs::Cactus),
         "lily_pad" => single(Needs::LilyPad),
@@ -1089,6 +1105,8 @@ enum Source {
     Dual { noise: NoiseStack, slow: NoiseStack, scale: f32, slow_scale: f32, variety: (i32, i32), states: Vec<Pick> },
     /// A block with a property rolled each time.
     Rolled(StateSource),
+    /// Any one of a list, each as likely.
+    Any(Vec<Pick>),
 }
 
 struct SimpleBlock {
@@ -1233,6 +1251,11 @@ enum Feature {
     Iceberg(blobs::Iceberg),
     Vines(growth::Vines),
     Multiface(growth::Multiface),
+    /// Several features at one spot, whether or not each takes.
+    Overlay(Vec<Placed>),
+    NoOp,
+    CoralTree(Box<Placed>),
+    CoralClaw(Box<Placed>),
     Sculk(Box<sculk::SculkPatch>),
     UnderwaterMagma(growth::UnderwaterMagma),
     /// One of the features, at random.
@@ -1266,6 +1289,8 @@ enum Modifier {
     /// On every layer of solid ground and open space, from the top down.
     CountOnEveryLayer(IntProvider),
     RandomChance(f32),
+    /// Every spot of a box, or only its faces.
+    Cuboid { xz: IntProvider, y: IntProvider, edges: bool, interior: bool },
 }
 
 struct Placed {
@@ -1362,6 +1387,30 @@ fn parse_simple_block(data: &Data, config: &Value, palette: &mut Palette) -> Opt
             low: parse_list(&provider["low_states"], palette)?,
             high: parse_list(&provider["high_states"], palette)?,
         },
+        "random_block" | "rotated" => {
+            // Corals: any block of a tag, as it comes (with water in it), turned to face one way.
+            let (inner, facing) = if type_of(provider) == "rotated" { (&provider["state"], Some(provider["direction"].as_str()?)) } else { (provider, None) };
+            if type_of(inner) != "random_block" {
+                return None;
+            }
+            let mut names = Vec::new();
+            tag_list(data, bare(inner["blocks"].as_str()?.trim_start_matches('#')), &mut names);
+            let list: Vec<Pick> = names
+                .iter()
+                .map(|name| {
+                    plant_named(name)?;
+                    let spec = match facing {
+                        Some(facing) => format!("{name}[facing={facing},waterlogged=true]"),
+                        None => format!("{name}[waterlogged=true]"),
+                    };
+                    Some((palette.id(&spec), None))
+                })
+                .collect::<Option<_>>()?;
+            if list.is_empty() {
+                return None;
+            }
+            Source::Any(list)
+        }
         "randomized_int" => Source::Rolled(StateSource::parse(data, provider, palette)?),
         "noise" => Source::Noise { noise: legacy_noise(provider, "noise", seed), scale: scale()?, states: parse_list(&provider["states"], palette)? },
         "dual_noise" => {
@@ -1436,6 +1485,12 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
                     steps: m["max_steps"].as_i64()? as i32,
                 },
                 "count_on_every_layer" => Modifier::CountOnEveryLayer(IntProvider::parse(&m["count"])?),
+                "cuboid" => Modifier::Cuboid {
+                    xz: IntProvider::parse(&m["xz_size"])?,
+                    y: IntProvider::parse(&m["y_size"])?,
+                    edges: m.get("include_edges").and_then(Value::as_bool).unwrap_or(true),
+                    interior: m.get("include_interior").and_then(Value::as_bool).unwrap_or(true),
+                },
                 "random_chance" => Modifier::RandomChance(m["chance"].as_f64()? as f32),
                 "noise_threshold_count" => Modifier::NoiseCount { level: m["noise_level"].as_f64()?, below: m["below_noise"].as_i64()? as i32, above: m["above_noise"].as_i64()? as i32 },
                 _ => return None,
@@ -1543,6 +1598,10 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
             }
             Feature::Weighted(list, total)
         }
+        "overlay" => Feature::Overlay(configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?),
+        "no_op" => Feature::NoOp,
+        "coral_tree" => Feature::CoralTree(Box::new(parse_reference(data, &configured["feature"], palette)?)),
+        "coral_claw" => Feature::CoralClaw(Box::new(parse_reference(data, &configured["feature"], palette)?)),
         "sequence" => {
             let list = configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?;
             Feature::Sequence(list)
@@ -1847,6 +1906,16 @@ impl Decorator {
                     }
                     true
                 }
+                Feature::Overlay(list) => {
+                    let mut placed_any = false;
+                    for entry in list {
+                        placed_any |= self.run(entry, 0, region, random, pos);
+                    }
+                    placed_any
+                }
+                Feature::NoOp => true,
+                Feature::CoralTree(block) => coral::place_tree(region, random, pos, &mut |region, random, at| self.run(block, 0, region, random, at)),
+                Feature::CoralClaw(block) => coral::place_claw(region, random, pos, &mut |region, random, at| self.run(block, 0, region, random, at)),
                 Feature::Roots(roots) => moss::place_roots(roots, region, random, pos, &self.ctx, &mut |inner, region, random, at| self.run(inner, 0, region, random, at)),
                 Feature::Patch(patch) => moss::place_patch(patch, region, random, pos, &self.ctx, &mut |inner, region, random, at| self.run(inner, 0, region, random, at)),
                 other => place_plain_feature(other, region, random, pos, &self.ctx),
@@ -1982,6 +2051,24 @@ impl Decorator {
                     next(region, random, pos, &mut any);
                 }
             }
+            Modifier::Cuboid { xz, y, edges, interior } => {
+                let height = y.sample(random);
+                let width = xz.sample(random);
+                let length = xz.sample(random);
+                for dx in 0..width {
+                    let x_face = dx == 0 || dx == width - 1;
+                    for dy in 0..height {
+                        let y_face = dy == 0 || dy == height - 1;
+                        for dz in 0..length {
+                            let z_face = dz == 0 || dz == length - 1;
+                            if !*edges && (x_face && y_face || z_face && y_face || x_face && z_face) || !*interior && !x_face && !y_face && !z_face {
+                                continue;
+                            }
+                            next(region, random, (pos.0 + dx, pos.1 + dy, pos.2 + dz), &mut any);
+                        }
+                    }
+                }
+            }
             Modifier::NoiseCount { level, below, above } => {
                 let noise = f64::from(self.info_noise.get_2d(f64::from(pos.0) / 200.0, f64::from(pos.2) / 200.0));
                 let count = if noise < *level { *below } else { *above };
@@ -2023,7 +2110,7 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::ScatteredOre(ore) => place_scattered_ore(ore, region, random, origin, ctx),
         Feature::Simple(block) => place_simple_block(block, region, random, origin, ctx),
         // Patches place other features, so they are handled where features are run.
-        Feature::Patch(_) | Feature::Roots(_) => false,
+        Feature::Patch(_) | Feature::Roots(_) | Feature::Overlay(_) | Feature::NoOp | Feature::CoralTree(_) | Feature::CoralClaw(_) => false,
     }
 }
 
@@ -2321,6 +2408,7 @@ fn choose(source: &Source, random: &mut Wg, (x, y, z): (i32, i32, i32)) -> Pick 
         }
         Source::Noise { noise, scale, states } => pick_by_noise(states, noise_at(noise, *scale)),
         Source::Rolled(state) => (state.get(random), None),
+        Source::Any(list) => list[random.next_int_bounded(list.len() as i32) as usize],
         Source::Dual { noise, slow, scale, slow_scale, variety, states } => {
             let slow_at = |dx: i32, dz: i32| slow.get(f64::from((x + dx) as f32 * slow_scale), f64::from(y as f32 * slow_scale), f64::from((z + dz) as f32 * slow_scale));
             let factor = (f64::from(slow_at(0, 0)) + 1.0) / 2.0;
@@ -2338,6 +2426,14 @@ fn place_simple_block(block: &SimpleBlock, region: &mut Region, random: &mut Wg,
     let Some(plant) = ctx.plants[usize::from(lower)] else { return false };
     if !ctx.survives(plant, region, x, y, z) {
         return false;
+    }
+    if ctx.name(lower).ends_with("_wall_fan") {
+        // A fan on a wall needs the block behind it.
+        let full = &ctx.names[usize::from(lower)];
+        let (bx, bz) = if full.contains("facing=north") { (0, 1) } else if full.contains("facing=south") { (0, -1) } else if full.contains("facing=east") { (-1, 0) } else { (1, 0) };
+        if !ctx.full_collision(region.get(x + bx, y, z + bz)) {
+            return false;
+        }
     }
     if ctx.name(lower) == "pale_moss_carpet" {
         ctx.carpet.place(region, ctx, (x, y, z));

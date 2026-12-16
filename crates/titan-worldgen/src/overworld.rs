@@ -886,7 +886,7 @@ mod tests {
                     if std::env::var("ALL").is_ok() {
                         let base = name.split('[').next().unwrap_or(name);
                         if MIN_Y + y >= std::env::var("YMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(55) && MIN_Y + y < std::env::var("YMAX").ok().and_then(|v| v.parse().ok()).unwrap_or(120) && (std::env::var("DUMPALL").is_ok() && base != "air" || !matches!(base, "air" | "stone" | "water" | "deepslate")) {
-                            let base = if std::env::var("PROPS").is_ok() && base.starts_with("sculk") { name } else { base };
+                            let base = if std::env::var("PROPS").is_ok() && (base.starts_with("sculk") || base.contains("coral") || base == "sea_pickle") { name } else { base };
                             println!("BL {} {} {} {base}", cx * 16 + x + 16 * (slot as i32 % 3 - 1), MIN_Y + y, cz * 16 + z + 16 * (slot as i32 / 3 - 1));
                         }
                     }
