@@ -146,6 +146,18 @@ struct Vanilla {
     pending_fluids: std::sync::Mutex<Vec<(i32, i32, i32)>>,
 }
 
+/// The state for `name[property=value,...]`, for any block: its usual state
+/// with those properties set.
+fn state_by_properties(spec: &str) -> Option<u16> {
+    let states = crate::anvil::States::get();
+    let (name, rest) = spec.split_once('[').map_or((spec, ""), |(n, r)| (n, r.trim_end_matches(']')));
+    let changes: Vec<(&str, &str)> = rest.split(',').filter_map(|p| p.split_once('=')).collect();
+    let usual = states.default_of(name)?;
+    let state = states.with(usual, &changes);
+    // Every property asked for must have taken.
+    changes.iter().all(|(key, value)| states.property(state, key) == Some(*value)).then_some(state)
+}
+
 impl Vanilla {
     fn new(seed: u64, blocks: &WorldBlocks) -> Self {
         let data = titan_worldgen::density::Data::load();
@@ -156,7 +168,7 @@ impl Vanilla {
         let states = (0..palette.len())
             .map(|i| match palette.name(i as u16) {
                 "air" => 0,
-                name => blocks.parse_state(name).unwrap_or_else(|e| panic!("the generator makes {name}, which this server does not know: {e}")),
+                name => blocks.parse_state(name).or_else(|e| state_by_properties(name).ok_or(e)).unwrap_or_else(|e| panic!("the generator makes {name}, which this server does not know: {e}")),
             })
             .collect();
         let biome_ids = (0..overworld.biome_count())

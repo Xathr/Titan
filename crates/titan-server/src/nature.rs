@@ -139,10 +139,8 @@ fn visit(shared: &Shared, pos: Pos, chance: u64) {
                 }
             }
         }
-        sapling if sapling.ends_with("_sapling") => {
-            if chance % 2 == 0 {
-                advance_sapling(shared, pos);
-            }
+        sapling if sapling.ends_with("_sapling") && chance % 2 == 0 => {
+            advance_sapling(shared, pos);
         }
         _ => {}
     }

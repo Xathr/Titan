@@ -16,6 +16,7 @@ mod blobs;
 mod freeze;
 mod geode;
 mod growth;
+mod moss;
 mod mushroom;
 mod rooms;
 mod speleothem;
@@ -503,6 +504,8 @@ pub struct Region {
     flags: std::sync::Arc<Vec<u8>>,
     /// Every block written: `(chunk of the nine, index in the chunk, block)`, in order.
     changes: Vec<(u8, u32, u16)>,
+    /// The world's own random for the chunk being made, which a few blocks ask instead of their feature's.
+    level_random: Option<crate::random::Random>,
 }
 
 fn column_index(x: i32, y: i32, z: i32) -> usize {
@@ -530,7 +533,16 @@ impl Region {
     pub fn new(center: (i32, i32), chunks: Vec<ChunkInput>, zoom_seed: i64, flags: std::sync::Arc<Vec<u8>>) -> Self {
         assert_eq!(chunks.len(), 9);
         let chunks = chunks.into_iter().map(|c| Chunk { blocks: c.blocks, biomes: c.biomes, heights: c.heights, snapshots: Default::default() }).collect();
-        Self { center, chunks, zoom_seed, flags, changes: Vec::new() }
+        Self { center, chunks, zoom_seed, flags, changes: Vec::new(), level_random: None }
+    }
+
+    /// Takes the chunk's own random out for use (made on first use, at the middle chunk's corner).
+    fn take_level_random(&mut self, ctx: &Ctx) -> crate::random::Random {
+        self.level_random.take().unwrap_or_else(|| ctx.region_factory.at(self.center.0 * 16, 0, self.center.1 * 16))
+    }
+
+    fn put_level_random(&mut self, random: crate::random::Random) {
+        self.level_random = Some(random);
     }
 
     fn slot(&self, x: i32, z: i32) -> Option<usize> {
@@ -682,6 +694,8 @@ enum Needs {
     Ceiling,
     /// On a sturdy block below.
     SturdyBelow,
+    /// A carpet: on anything but air.
+    OnSomething,
     /// A mangrove propagule: on anything that supports vegetation, or clay.
     Propagule,
     /// Seagrass: on a sturdy block that is not magma, in water.
@@ -725,6 +739,7 @@ fn plant_named(base: &str) -> Option<Plant> {
         "sea_pickle" => single(Needs::SeaPickle),
         sapling if sapling.ends_with("_sapling") => single(Needs::Vegetation),
         "mangrove_propagule" => single(Needs::Propagule),
+        "pale_moss_carpet" => single(Needs::OnSomething),
         _ => None,
     }
 }
@@ -760,6 +775,9 @@ struct Ctx {
     cannot_replace_below: HashSet<String>,
     /// The leaf blocks trees make, by palette entry.
     leaf_info: tree::LeafInfo,
+    carpet: moss::Carpet,
+    /// Makes each chunk's own random.
+    region_factory: crate::random::PositionalFactory,
 }
 
 impl Ctx {
@@ -823,6 +841,7 @@ impl Ctx {
         match plant.needs {
             Needs::Vegetation => self.supports_vegetation.contains(self.name(below)),
             Needs::Dry => self.supports_dry_vegetation.contains(self.name(below)),
+            Needs::OnSomething => below != AIR,
             Needs::Propagule => self.supports_vegetation.contains(self.name(below)) || self.name(below) == "clay",
             Needs::Sturdy => self.flags[usize::from(below)] & FLAG_GROUND != 0,
             Needs::Nothing => true,
@@ -1160,6 +1179,7 @@ enum Feature {
     Ore(Ore),
     ScatteredOre(Ore),
     Simple(SimpleBlock),
+    Patch(Box<moss::Patch>),
     Tree(Box<tree::Tree>),
     Mushroom(mushroom::Mushroom),
     Fallen(tree::Fallen),
@@ -1388,6 +1408,7 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "ore" => Feature::Ore(parse_ore(data, configured, palette)?),
         "scattered_ore" => Feature::ScatteredOre(parse_ore(data, configured, palette)?),
         "simple_block" => Feature::Simple(parse_simple_block(data, configured, palette)?),
+        "vegetation_patch" => Feature::Patch(Box::new(moss::parse_patch(data, configured, palette)?)),
         "freeze_top_layer" => Feature::FreezeTop,
         "block_column" => {
             let down = match configured["direction"].as_str()? {
@@ -1614,6 +1635,8 @@ impl Decorator {
                 tree::register_leaf_info(&mut leaf_info, leaves);
             }
         }
+        // Before anything is measured off the palette: every shape of the moss carpet.
+        let carpet = moss::Carpet::register(palette);
         let water = palette.id("water");
         let solid_names = data.solid_blocks();
         let ctx = Ctx {
@@ -1635,6 +1658,8 @@ impl Decorator {
             cannot_support_seagrass: tag("cannot_support_seagrass"),
             cannot_replace_below: tag("cannot_replace_below_tree_trunk"),
             leaf_info,
+            carpet,
+            region_factory: crate::random::Random::from_world_seed(seed).fork_positional().from_hash_of("minecraft:worldgen_region_random").fork_positional(),
             climate: freeze::Climate { temps: biomes.iter().map(|b| data.biome_temperature(b).unwrap_or((0.8, false))).collect(), noise: crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(1234)), frozen: crate::legacy_noise::FrozenTemperature::new() },
             freeze_blocks,
         };
@@ -1946,6 +1971,7 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Ore(ore) => place_ore(ore, region, random, origin, ctx),
         Feature::ScatteredOre(ore) => place_scattered_ore(ore, region, random, origin, ctx),
         Feature::Simple(block) => place_simple_block(block, region, random, origin, ctx),
+        Feature::Patch(patch) => moss::place_patch(patch, region, random, origin, ctx),
     }
 }
 
@@ -2260,6 +2286,10 @@ fn place_simple_block(block: &SimpleBlock, region: &mut Region, random: &mut Wg,
     let Some(plant) = ctx.plants[usize::from(lower)] else { return false };
     if !ctx.survives(plant, region, x, y, z) {
         return false;
+    }
+    if ctx.name(lower) == "pale_moss_carpet" {
+        ctx.carpet.place(region, ctx, (x, y, z));
+        return true;
     }
     match upper {
         Some(upper) => {

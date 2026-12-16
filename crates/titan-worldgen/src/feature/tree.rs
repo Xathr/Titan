@@ -55,6 +55,10 @@ enum Decor {
     Cocoa(f32),
     TrunkVine,
     LeaveVine(f32),
+    /// Pale moss: a patch on the ground, and moss hanging from logs and leaves.
+    PaleMoss { ground: f32, trunk: f32, leaves: f32, patch: std::sync::Arc<super::moss::Patch>, hanging: [u16; 2] },
+    /// A creaking heart in place of a log that has logs on every side.
+    CreakingHeart(f32, u16),
     /// Blocks hung on some of the leaves (mangrove propagules).
     AttachedToLeaves { probability: f32, radius_xz: i32, radius_y: i32, empty: i32, directions: Vec<(i32, i32, i32)>, source: std::sync::Arc<super::StateSource> },
     /// Blocks scattered on the ground around the trunk, picked by weight.
@@ -256,6 +260,14 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
             "cocoa" => Decor::Cocoa(decorator["probability"].as_f64()? as f32),
             "trunk_vine" => Decor::TrunkVine,
             "leave_vine" => Decor::LeaveVine(decorator["probability"].as_f64()? as f32),
+            "pale_moss" => Decor::PaleMoss {
+                ground: decorator["ground_probability"].as_f64()? as f32,
+                trunk: decorator["trunk_probability"].as_f64()? as f32,
+                leaves: decorator["leaves_probability"].as_f64()? as f32,
+                patch: std::sync::Arc::new(super::moss::parse_patch(data, data.configured_feature("minecraft:pale_moss_patch")?, palette)?),
+                hanging: [palette.id("pale_hanging_moss[tip=false]"), palette.id("pale_hanging_moss[tip=true]")],
+            },
+            "creaking_heart" => Decor::CreakingHeart(decorator["probability"].as_f64()? as f32, palette.id("creaking_heart[axis=y,creaking_heart_state=dormant,natural=true]")),
             "attached_to_leaves" => Decor::AttachedToLeaves {
                 probability: decorator["probability"].as_f64()? as f32,
                 radius_xz: int(decorator, "exclusion_radius_xz", 0),
@@ -742,6 +754,8 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
             Decor::Cocoa(probability) => cocoa(tree, &mut p, random, *probability),
             Decor::TrunkVine => trunk_vine(tree, &mut p, random),
             Decor::LeaveVine(probability) => leave_vine(tree, &mut p, random, *probability),
+            Decor::PaleMoss { ground, trunk, leaves, patch, hanging } => pale_moss(&mut p, random, (*ground, *trunk, *leaves), patch, *hanging),
+            Decor::CreakingHeart(probability, heart) => creaking_heart(&mut p, random, *probability, *heart),
             Decor::AttachedToLeaves { probability, radius_xz, radius_y, empty, directions, source } => attached_to_leaves(&mut p, random, *probability, (*radius_xz, *radius_y), *empty, directions, source),
         }
     }
@@ -834,6 +848,9 @@ fn update_shape_at_edge(tree: &Tree, p: &mut Placement<'_>, filled: &HashSet<Pos
 fn held_update(p: &Placement<'_>, pos: Pos, state: u16, direction: (i32, i32, i32)) -> Option<u16> {
     let name = p.ctx.names.get(usize::from(state))?;
     let base = base_name(name);
+    if base == "pale_moss_carpet" {
+        return p.ctx.carpet.reshaped(state, p.region, p.ctx, pos);
+    }
     if base.ends_with("_carpet") {
         return (p.region.get(pos.0, pos.1 - 1, pos.2) == AIR).then_some(AIR);
     }
@@ -842,6 +859,49 @@ fn held_update(p: &Placement<'_>, pos: Pos, state: u16, direction: (i32, i32, i3
         return (above != "mangrove_leaves").then_some(AIR);
     }
     None
+}
+
+/// The game's `PaleMossDecorator`.
+fn pale_moss(p: &mut Placement<'_>, random: &mut Wg, (ground, trunk, leaves): (f32, f32, f32), patch: &super::moss::Patch, hanging: [u16; 2]) {
+    let logs = sorted_logs(p);
+    let mut shuffled = logs.clone();
+    super::growth::shuffle(&mut shuffled, random);
+    // The lowest log, the first of them in the shuffled order.
+    let Some(&origin) = shuffled.iter().min_by_key(|pos| pos.1) else { return };
+    if random.next_float() < ground {
+        super::moss::place_patch(patch, p.region, random, (origin.0, origin.1 + 1, origin.2), p.ctx);
+    }
+    let hang = |p: &mut Placement<'_>, random: &mut Wg, from: Pos, chance: f32| {
+        let mut pos = (from.0, from.1 - 1, from.2);
+        if !(random.next_float() < chance && p.is_air(pos)) {
+            return;
+        }
+        // A strand grows down while there is room and the toss says so, and ends in a tip.
+        while p.is_air((pos.0, pos.1 - 1, pos.2)) && random.next_float() >= 0.5 {
+            p.set_decoration(pos, hanging[0]);
+            pos.1 -= 1;
+        }
+        p.set_decoration(pos, hanging[1]);
+    };
+    for log in logs {
+        hang(p, random, log, trunk);
+    }
+    for leaf in sorted_leaves(p) {
+        hang(p, random, leaf, leaves);
+    }
+}
+
+/// The game's `CreakingHeartDecorator`.
+fn creaking_heart(p: &mut Placement<'_>, random: &mut Wg, probability: f32, heart: u16) {
+    let mut logs = sorted_logs(p);
+    if logs.is_empty() || random.next_float() >= probability {
+        return;
+    }
+    super::growth::shuffle(&mut logs, random);
+    let enclosed = logs.into_iter().find(|pos| [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)].iter().all(|d| p.is_log((pos.0 + d.0, pos.1 + d.1, pos.2 + d.2))));
+    if let Some(pos) = enclosed {
+        p.set_decoration(pos, heart);
+    }
 }
 
 /// The game's `MangroveRootPlacer`: a root down each side of the trunk's
@@ -1213,7 +1273,7 @@ fn mega_jungle_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_h
 /// then by when each position was added. The game's leaf update depends on
 /// this order, so it has to be the same.
 #[derive(Default)]
-struct JavaSet {
+pub(super) struct JavaSet {
     capacity: usize,
     items: Vec<(Pos, u64)>,
     next: u64,
@@ -1226,7 +1286,7 @@ impl JavaSet {
         (spread as u32 as usize) & (self.capacity - 1)
     }
 
-    fn insert(&mut self, pos: Pos) -> bool {
+    pub(super) fn insert(&mut self, pos: Pos) -> bool {
         if self.items.iter().any(|(p, _)| *p == pos) {
             return false;
         }
@@ -1242,7 +1302,7 @@ impl JavaSet {
     }
 
     /// All positions in iteration order.
-    fn in_order(&self) -> Vec<Pos> {
+    pub(super) fn in_order(&self) -> Vec<Pos> {
         let mut all: Vec<&(Pos, u64)> = self.items.iter().collect();
         all.sort_by_key(|(p, seq)| (self.bucket(p), *seq));
         all.into_iter().map(|(p, _)| *p).collect()

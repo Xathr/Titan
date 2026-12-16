@@ -1054,7 +1054,7 @@ mod tests {
                         continue;
                     }
                     let base = full.split('[').next().unwrap_or(full);
-                    let extra = if base.contains("mushroom_block") || base == "mushroom_stem" {
+                    let extra = if base.contains("mushroom_block") || base == "mushroom_stem" || base == "pale_moss_carpet" || base == "pale_hanging_moss" || base == "creaking_heart" {
                         format!(" {}", &full[full.find('[').unwrap()..])
                     } else if base == "leaf_litter" {
                         if full.contains('[') { format!(" {}", &full[full.find('[').unwrap()..]) } else { " [facing=north,segment_amount=1]".to_owned() }
