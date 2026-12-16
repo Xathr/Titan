@@ -37,6 +37,7 @@ mod net;
 #[cfg(feature = "online")]
 mod online;
 mod play;
+mod plugins;
 mod placement;
 mod playerdata;
 mod players;

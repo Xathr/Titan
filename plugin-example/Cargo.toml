@@ -1,0 +1,18 @@
+[package]
+name = "titan-plugin-example"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "An example Titan plugin: greets players, adds /hello and /spawnpillar, and keeps bedrock from being broken."
+
+# This crate is built on its own, for WebAssembly, not as part of Titan's workspace.
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

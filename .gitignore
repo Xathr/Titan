@@ -3,3 +3,5 @@
 /logs
 titan.toml
 *.log
+/plugin-example/target
+/plugins

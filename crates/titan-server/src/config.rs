@@ -94,6 +94,8 @@ pub struct Config {
     /// Warn in the console when the server falls this many milliseconds behind
     /// (0 turns the warning off).
     pub slow_tick_warning_ms: u64,
+    /// Load the WebAssembly plugins in the `plugins` folder.
+    pub plugins: bool,
 }
 
 /// What players who are not operators may use, unless `titan.toml` says otherwise.
@@ -132,6 +134,7 @@ impl Default for Config {
             log_commands: true,
             enforce_whitelist: true,
             slow_tick_warning_ms: 2000,
+            plugins: true,
         }
     }
 }
@@ -283,6 +286,10 @@ enforce_whitelist = {enforce_whitelist}
 # milliseconds behind. 0 = never warn.
 slow_tick_warning_ms = {slow_tick}
 
+# true = load the WebAssembly plugins (.wasm files) in the plugins folder.
+# How to write one: docs/PLUGINS.md in Titan's source.
+plugins = {plugins}
+
 # --- World -------------------------------------------------
 
 # Folder the world is saved in. Leave it as "" to never save
@@ -341,6 +348,7 @@ seed = {seed}
             log_commands = self.log_commands,
             enforce_whitelist = self.enforce_whitelist,
             slow_tick = self.slow_tick_warning_ms,
+            plugins = self.plugins,
         )
     }
 

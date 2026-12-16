@@ -164,6 +164,8 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
             if let Some(furnace) = shared.world.entities().furnace(pos) {
                 chest = Some(furnace.items.to_vec());
             }
+            // A plugin may keep the block where it is.
+            let allowed = allowed && !shared.plugins.on_block_break(shared, slot.name(), pos);
             if !allowed || shared.edit_block(pos, AIR).is_err() {
                 resync(shared, slot, pos);
             } else {
@@ -507,6 +509,7 @@ fn try_place(
         || !supported(shared, placement.pos, placement.state, false)
         || !shared.world.block_at(x, y - 1, z).is_none_or(|below| placement::ground_suits(blocks.name_of(placement.state), blocks.name_of(below)))
         || (solid(blocks, placement.state) && shared.players.occupies(placement.pos))
+        || shared.plugins.on_block_place(shared, slot.name(), placement.pos, blocks.name_of(placement.state))
     {
         return None;
     }

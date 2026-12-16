@@ -103,6 +103,14 @@ text files, one name per line, sit next to `titan.toml`:
 
 Editing a file by hand works too; `reload` reads them again.
 
+## Plugins
+
+Titan loads **WebAssembly plugins**: `.wasm` files in the `plugins` folder.
+They can add commands, greet players, filter chat, protect and change blocks,
+and run in a sandbox that keeps a broken plugin from harming the server. How
+to write one, in Rust or another language, is in [docs/PLUGINS.md](docs/PLUGINS.md);
+a complete example is in [`plugin-example/`](plugin-example).
+
 Set the `RUST_LOG` environment variable (for example `RUST_LOG=debug`) to
 change log verbosity.
 

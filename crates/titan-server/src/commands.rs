@@ -202,23 +202,27 @@ fn help_name(usage: &str) -> &str {
 
 /// `/help [page | topic | command]`: the commands whoever asks may use, by topic.
 fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let shown: Vec<&(&str, &str, &str, &str)> = HELP.iter().filter(|e| allowed(help_name(e.1), ctx)).collect();
+    // The commands plugins added come last, under their own topic.
+    let added: Vec<(String, String)> = ctx.server.map(|s| s.plugins.commands()).unwrap_or_default().into_iter().filter(|c| ctx.op || !c.op_only).map(|c| (format!("/{}", c.name), c.help)).collect();
+    let mut shown: Vec<(&str, &str, &str, &str)> = HELP.iter().copied().filter(|e| allowed(help_name(e.1), ctx)).collect();
+    shown.extend(added.iter().map(|(usage, what)| ("Plugins", usage.as_str(), what.as_str(), "")));
     let line = |e: &(&str, &str, &str, &str)| format!("§b{} §8- §7{}", e.1, e.2);
     let arg = command.split_whitespace().nth(1).map(|w| w.trim_start_matches('/').to_ascii_lowercase());
     // One command in full, found by any of its names.
     if let Some(word) = arg.as_deref().filter(|w| w.parse::<usize>().is_err()) {
+        // A topic first (so "plugins" lists the plugins' commands), then a command.
+        let topic: Vec<String> = shown.iter().filter(|e| e.0.eq_ignore_ascii_case(word)).map(&line).collect();
+        if !topic.is_empty() {
+            let mut lines = vec![format!("# {} commands", shown.iter().find(|e| e.0.eq_ignore_ascii_case(word)).map_or("", |e| e.0))];
+            lines.extend(topic);
+            return lines;
+        }
         if let Some(e) = shown.iter().find(|e| help_name(e.1) == word || e.3.split(", ").any(|alias| alias.trim_start_matches('/') == word)) {
             let mut lines = vec![format!("# {}", e.1), format!("§7{}", e.2)];
             if !e.3.is_empty() {
                 lines.push(format!("§8Also: §7{}", e.3));
             }
             lines.push("§8<> is needed, [] is optional.".to_owned());
-            return lines;
-        }
-        let topic: Vec<String> = shown.iter().filter(|e| e.0.eq_ignore_ascii_case(word)).map(|e| line(e)).collect();
-        if !topic.is_empty() {
-            let mut lines = vec![format!("# {} commands", shown.iter().find(|e| e.0.eq_ignore_ascii_case(word)).map_or("", |e| e.0))];
-            lines.extend(topic);
             return lines;
         }
         return vec![format!("! No command or topic called {word}. Try /help, or /help <command>.")];
@@ -312,7 +316,14 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             ctx.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("§d[Broadcast]§r {text}"))));
             Vec::new()
         }
-        "plugins" | "pl" => vec!["Server Plugins (0): §7Titan has its features built in; there is nothing to load.".to_owned()],
+        "plugins" | "pl" => {
+            let names = ctx.server.map(|s| s.plugins.names()).unwrap_or_default();
+            if names.is_empty() {
+                vec!["Plugins (0): §7none loaded. WebAssembly plugins (.wasm) go in the plugins folder.".to_owned()]
+            } else {
+                vec![format!("Plugins ({}): §a{}", names.len(), names.join("§r, §a"))]
+            }
+        }
         "stop" => match ctx.server {
             Some(server) => {
                 server.request_stop();
@@ -333,7 +344,12 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             None => needs_server(),
         },
         "reload" => match crate::access::reload() {
-            Ok(()) => vec!["Read ops.txt, banned.txt and whitelist.txt again. §7(titan.toml is read when the server starts.)".to_owned()],
+            Ok(()) => {
+                if let Some(server) = ctx.server {
+                    server.plugins.reload(server);
+                }
+                vec!["Read ops.txt, banned.txt and whitelist.txt again, and loaded the plugins again. §7(titan.toml is read when the server starts.)".to_owned()]
+            }
             Err(err) => vec![format!("! {err}")],
         },
         "list" => {
@@ -388,7 +404,10 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "tp" | "teleport" => teleport(command, ctx),
         "say" | "me" => say(command, ctx),
         "" => vec![crate::lang::tr("type_help")],
-        other => vec![crate::lang::tr_with("unknown_command", &[("name", other)])],
+        other => match ctx.server.and_then(|s| s.plugins.command(s, ctx.name, command, ctx.op)) {
+            Some(lines) => lines,
+            None => vec![crate::lang::tr_with("unknown_command", &[("name", other)])],
+        },
     }
 }
 
@@ -397,11 +416,32 @@ fn allowed(name: &str, ctx: &Context<'_>) -> bool {
     ctx.op || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
 }
 
+/// The commands a player may use, the plugins' among them.
+pub fn tree_for(server: &crate::state::Shared, op: bool) -> Vec<Spec> {
+    let mut specs = tree(&|command| op || server.config.is_public(command));
+    for command in server.plugins.commands().into_iter().filter(|c| op || !c.op_only) {
+        specs.push(Spec::word(intern(&command.name), vec![Spec::arg("arguments", ArgType::Text, vec![])]));
+    }
+    specs
+}
+
+/// A command name kept for good, as the command tree takes them (each name is kept once).
+fn intern(name: &str) -> &'static str {
+    static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    let mut names = NAMES.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(found) = names.iter().find(|n| **n == name) {
+        return found;
+    }
+    let kept: &'static str = Box::leak(name.to_owned().into_boxed_str());
+    names.push(kept);
+    kept
+}
+
 /// Sends a player the commands they may use and their operator level (which the F3 debug keys go by).
 pub fn send_permissions(server: &crate::state::Shared, name: &str) {
     let Some((entity_id, spelt)) = server.players.entity_of(name) else { return };
     let op = crate::access::is_op(&spelt);
-    let tree = tree(&|command| op || server.config.is_public(command));
+    let tree = tree_for(server, op);
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::Commands { commands: tree }));
     server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::EntityEvent { entity_id, event: if op { 28 } else { 24 } }));
 }
@@ -680,6 +720,7 @@ fn say(command: &str, ctx: &Context<'_>) -> Vec<String> {
     }
     let used = command.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
     let line = if used == "me" { format!("* {} {text}", ctx.name) } else { format!("[{}] {text}", ctx.name) };
+    tracing::info!("{line}");
     ctx.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SystemChat::new(line)));
     Vec::new()
 }

@@ -94,6 +94,8 @@ pub struct Shared {
     pub primed: std::sync::Mutex<Vec<crate::explosion::Primed>>,
     /// Leaves that have lost their tree, and when each goes.
     pub decaying: std::sync::Mutex<Vec<crate::leaves::Decaying>>,
+    /// The WebAssembly plugins loaded from the `plugins` folder.
+    pub plugins: crate::plugins::Plugins,
     /// Set by `/stop`: the server saves and stops.
     pub stop_requested: tokio::sync::Notify,
     /// Set by `/save-all`: the world and players are saved now.
@@ -137,6 +139,7 @@ impl Shared {
         let players = Players::with_spawn(config.max_players as usize, world.spawn());
         players.set_default_game_mode(config.default_game_mode().unwrap_or(1));
         players.set_world_seed(world.seed() as i64);
+        let config_plugins = config.plugins;
         if !config.world_dir.as_os_str().is_empty() {
             players.set_data_dir(config.world_dir.join("playerdata"));
         }
@@ -163,6 +166,7 @@ impl Shared {
             arrows: std::sync::Mutex::default(),
             stats: crate::stats::Stats::new(),
             next_entity_id: AtomicI32::new(1),
+            plugins: if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins")) } else { crate::plugins::Plugins::none() },
             stop_requested: tokio::sync::Notify::new(),
             save_requested: tokio::sync::Notify::new(),
         })

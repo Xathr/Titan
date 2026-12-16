@@ -64,6 +64,7 @@ impl Server {
         } else {
             info!("§7Press Ctrl+C to stop and save");
         }
+        self.shared.plugins.start(&self.shared);
         let ticker = tokio::spawn(tick::run(self.shared.clone()));
         let autosave = match self.shared.config.autosave_seconds {
             0 => None,
@@ -108,7 +109,7 @@ impl Server {
 }
 
 /// Runs one line typed in the console, as an operator, and writes the answer there.
-fn run_console_command(shared: &Arc<Shared>, line: &str) {
+pub(crate) fn run_console_command(shared: &Shared, line: &str) {
     let command = line.trim().trim_start_matches('/');
     if command.is_empty() {
         return;
@@ -122,7 +123,7 @@ fn run_console_command(shared: &Arc<Shared>, line: &str) {
         edit: Some(&edit),
         stats: Some(&shared.stats),
         latency: None,
-        server: Some(&**shared),
+        server: Some(shared),
         op: true,
     };
     for answer in crate::commands::run(command, &ctx) {
@@ -203,6 +204,7 @@ mod tests {
             autosave_seconds: 0,
             online_mode: false,
             world_type: "flat".to_owned(),
+            plugins: false,
             // The players of these tests may use every command.
             public_commands: crate::commands::NAMES.iter().map(|c| (*c).to_owned()).collect(),
             ..Config::default()

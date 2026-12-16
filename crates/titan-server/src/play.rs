@@ -238,7 +238,7 @@ where
     )?;
     // The commands this player may use, and their operator level (which the F3 debug keys go by).
     let is_op = crate::access::is_op(name);
-    encode_typed(&mut out, &Commands { commands: commands::tree(&|command| is_op || shared.config.is_public(command)) })?;
+    encode_typed(&mut out, &Commands { commands: commands::tree_for(shared, is_op) })?;
     encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: if is_op { 28 } else { 24 } })?;
     // What stonecutters cut and what fits in smithing and furnace slots.
     titan_protocol::encode_frame(&mut out, 0x89, shared.recipes())?;
@@ -305,6 +305,7 @@ where
     let address = slot.address().map_or_else(String::new, |a| format!("/{a}"));
     let rank = if crate::access::is_op(name) { ", an operator" } else { "" };
     info!("§7{name}[{address}] logged in with entity id {} at ({x:.1}, {y:.1}, {z:.1}){rank}", slot.entity_id());
+    shared.plugins.on_join(shared, name);
 
     // Keep-alive bookkeeping. `next_packet` is cancel-safe, so it can share a
     // `select!` with the timer.
@@ -656,7 +657,7 @@ where
                             ChatVerdict::Kick => return kick(w, name, &crate::lang::tr("kick_spam")).await,
                         }
                         let text = clean_chat(&chat.message);
-                        if !text.is_empty() {
+                        if !text.is_empty() && !shared.plugins.on_chat(shared, name, &text) {
                             info!("§7<§f{name}§7>§r {}", text.replace('§', ""));
                             shared.players.broadcast(frame(&SystemChat::new(format!("<{name}> {text}"))));
                         }

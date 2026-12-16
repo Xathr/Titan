@@ -384,6 +384,7 @@ where
         }
         Ok(()) => {}
     }
+    shared.plugins.on_leave(shared, slot.name());
     // Close gracefully so a final kick message is not lost to a TCP reset.
     let _ = finish(r, w).await;
     result

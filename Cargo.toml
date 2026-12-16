@@ -1,5 +1,7 @@
 [workspace]
 resolver = "2"
+# The example plugin is built on its own, for WebAssembly (see docs/PLUGINS.md).
+exclude = ["plugin-example"]
 members = ["crates/titan-protocol", "crates/titan-server", "crates/titan-datagen", "crates/titan-bot", "crates/titan-worldgen", "crates/titan-multiversion"]
 # A plain `cargo build` builds only the server; the dev tools are built on request
 # (`cargo build -p titan-bot`).
