@@ -76,6 +76,10 @@ pub(super) fn register(palette: &mut Palette) {
         palette.id(&format!("dispenser[facing={facing}]"));
     }
     palette.id("suspicious_sand");
+    palette.id("suspicious_gravel");
+    for wet in [false, true] {
+        palette.id(&format!("chest[facing=north,waterlogged={wet}]"));
+    }
     palette.id("cobblestone");
     for fence in ["oak_fence"] {
         for sides in 0..16u8 {
@@ -384,7 +388,7 @@ pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, 
     let mut canvas = Canvas { region, ctx, chunk, bounds: piece.bounds, orientation: piece.orientation, fences: Vec::new(), sand: Vec::new(), roof_spot: None, seed };
     match piece.kind {
         // Pieces from pools are templates, placed elsewhere.
-        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck => {}
+        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin => {}
         Kind::SwampHut => swamp_hut(&mut canvas),
         Kind::DesertPyramid => {
             desert_pyramid(&mut canvas, random);
@@ -879,11 +883,40 @@ fn swamp_hut(c: &mut Canvas<'_>) {
 /// Places the part in a chunk of a piece that is one template, and does what
 /// the structure's own code does with it: the loot its markers stand for, and
 /// an igloo's snow over the hole when there is no ladder below.
-pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTemplates, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) {
+pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTemplates, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg, seed: i64) {
     let Some(built) = &piece.built else { return };
     let inside = |pos: Pos| pos.0 >= chunk.0 && pos.0 <= chunk.0 + 15 && pos.2 >= chunk.1 && pos.2 <= chunk.1 + 15;
-    let markers = super::template::place_built(templates, &built.template, built.position, built.rotation, built.pivot, built.keep_air, built.waterlog, region, ctx, chunk, random);
+    let mut extra = Vec::new();
+    if let Some(integrity) = built.integrity {
+        extra.push(super::template::Processor::Rot(integrity));
+    }
+    if let Some(from) = built.hides_in {
+        if let Some(&to) = ctx.ids.get(&format!("suspicious_{from}")) {
+            extra.push(super::template::Processor::Hide { from, to, seed });
+        }
+    }
+    let markers = super::template::place_built(templates, &built.template, built.position, built.rotation, built.pivot, built.keep_air, built.waterlog, &extra, region, ctx, chunk, random);
     for (pos, note) in markers {
+        if piece.kind == Kind::OceanRuin {
+            let wet = ctx.fluid_of(region.get(pos.0, pos.1, pos.2)) == 1;
+            match note.as_str() {
+                // A chest stands where the marker was, full of water if under it.
+                "chest" => {
+                    if let Some(&chest) = ctx.ids.get(&format!("chest[facing=north,waterlogged={wet}]")) {
+                        region.set(pos.0, pos.1, pos.2, chest);
+                        region.note_loot(pos, if built.large { "chests/underwater_ruin_big" } else { "chests/underwater_ruin_small" });
+                        random.next_long();
+                    }
+                }
+                // A drowned waits here; the marker gives way to the sea (or to air above it).
+                "drowned" => {
+                    region.note_creature(pos, "drowned");
+                    region.set(pos.0, pos.1, pos.2, if pos.1 > 63 { AIR } else { ctx.water });
+                }
+                _ => {}
+            }
+            continue;
+        }
         let table = match (piece.kind, note.as_str()) {
             (Kind::Igloo, "chest") => {
                 region.set(pos.0, pos.1, pos.2, AIR);

@@ -37,8 +37,8 @@ villages, pillager outposts, abandoned camps, igloos and shipwrecks are
 made. Still to do, roughly easiest first:
 
 1. The last single-piece building written in code: buried treasure.
-2. Buildings made of templates: ocean ruin, ruined portal (igloos and
-   shipwrecks are done).
+2. Buildings made of templates: ruined portal (igloos, shipwrecks and
+   ocean ruins are done).
 3. Many-piece buildings written in code: mineshaft, stronghold (placed in
    rings), ocean monument, woodland mansion.
 4. The other buildings assembled from template pools: ancient cities,

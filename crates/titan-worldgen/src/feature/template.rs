@@ -179,6 +179,8 @@ pub(super) enum Processor {
     Gravity,
     /// Leaves the template's air out.
     IgnoreAir,
+    /// Turns up to five blocks of one kind, picked by the seed and the place, into another (sand that hides something).
+    Hide { from: &'static str, to: u16, seed: i64 },
 }
 
 pub(super) fn parse_processors(data: &Data, value: &Value, palette: &mut Palette) -> Option<Vec<Processor>> {
@@ -321,11 +323,13 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
         return false;
     }
     // First decide every block, then place them: the choices do not see the blocks placed.
+    let whole = processors.iter().any(|p| matches!(p, Processor::Hide { .. }));
     let mut chosen: Vec<(Pos, u16, Option<u16>, &Block)> = Vec::with_capacity(template.blocks.len());
     'blocks: for block in &template.blocks {
         let turned = turn_about(block.pos, rotation, pivot);
         let mut pos = (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2);
-        if bounds.is_some_and(|b| pos.0 < b[0] || pos.2 < b[1] || pos.0 > b[2] || pos.2 > b[3]) {
+        // (A processor that looks at the whole template has every block decided, whatever chunk it lies in.)
+        if !whole && bounds.is_some_and(|b| pos.0 < b[0] || pos.2 < b[1] || pos.0 > b[2] || pos.2 > b[3]) {
             continue;
         }
         // Rules judge the block as the template has it, before it is turned.
@@ -371,15 +375,37 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
                         continue 'blocks;
                     }
                 }
+                Processor::Hide { .. } => {}
             }
         }
         chosen.push((pos, states[rotation], wets.map(|w| w[rotation]), block));
+    }
+    for processor in processors {
+        if let Processor::Hide { from, to, seed } = processor {
+            let mut roll = crate::random::LegacyRandom::new(*seed).fork_positional().at(position.0, position.1, position.2);
+            let mut order: Vec<usize> = (0..chosen.len()).collect();
+            for i in (2..=order.len()).rev() {
+                let swap_to = roll.next_int_bounded(i as i32) as usize;
+                order.swap(i - 1, swap_to);
+            }
+            let mut hidden = 0;
+            for index in order {
+                if hidden >= 5usize.min(chosen.len()) {
+                    break;
+                }
+                if ctx.name(chosen[index].1) == *from {
+                    chosen[index].1 = *to;
+                    chosen[index].2 = None;
+                    hidden += 1;
+                }
+            }
+        }
     }
     let mut placed: Vec<Pos> = Vec::with_capacity(chosen.len());
     let mut to_fill: Vec<(Pos, u16)> = Vec::new();
     let mut locked: HashSet<Pos> = HashSet::new();
     for (pos, state, wet, block) in chosen {
-        if !(MIN_Y..=MAX_GEN_Y).contains(&pos.1) {
+        if !(MIN_Y..=MAX_GEN_Y).contains(&pos.1) || bounds.is_some_and(|b| pos.0 < b[0] || pos.2 < b[1] || pos.0 > b[2] || pos.2 > b[3]) {
             continue;
         }
         let previous = region.get(pos.0, pos.1, pos.2);
@@ -656,13 +682,18 @@ pub(super) fn place_piece(templates: &PieceTemplates, location: &str, processors
 /// (an igloo, a shipwreck), turned about a pivot, and returns the markers of
 /// the template that lie in the chunk, where they are in the world.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn place_built(templates: &PieceTemplates, location: &str, position: Pos, rotation: u8, pivot: (i32, i32), keep_air: bool, waterlog: bool, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) -> Vec<(Pos, String)> {
+pub(super) fn place_built(templates: &PieceTemplates, location: &str, position: Pos, rotation: u8, pivot: (i32, i32), keep_air: bool, waterlog: bool, extra: &[Processor], region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) -> Vec<(Pos, String)> {
     // Which of the template's lists of states is used follows from where it is put.
     let choices = crate::templates::raw(location).map_or(1, |raw| 1 + raw.other_palettes.len());
     let palette = if choices > 1 { crate::random::LegacyRandom::new(crate::random::position_seed(position.0, position.1, position.2)).next_int_bounded(choices as i32) as usize } else { 0 };
     let Some(template) = templates.get_with(location, ctx, palette) else { return Vec::new() };
     let ignore_air = Processor::IgnoreAir;
-    let processors: Vec<&Processor> = if keep_air { Vec::new() } else { vec![&ignore_air] };
+    // A ruin's rot comes first, then the air is left out, then what it hides is picked.
+    let mut processors: Vec<&Processor> = extra.iter().filter(|p| matches!(p, Processor::Rot(_))).collect();
+    if !keep_air {
+        processors.push(&ignore_air);
+    }
+    processors.extend(extra.iter().filter(|p| !matches!(p, Processor::Rot(_))));
     let inside = |pos: Pos| pos.0 >= chunk.0 && pos.0 <= chunk.0 + 15 && pos.2 >= chunk.1 && pos.2 <= chunk.1 + 15;
     let world = |at: Pos| {
         let turned = turn_about(at, usize::from(rotation), pivot);

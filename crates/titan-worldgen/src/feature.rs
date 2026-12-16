@@ -1976,7 +1976,7 @@ impl Decorator {
                         continue;
                     }
                     match piece.pool.as_deref() {
-                        None if piece.built.is_some() => pieces::place_built(&piece, &self.piece_templates, region, &self.ctx, (origin_x, origin_z), &mut random),
+                        None if piece.built.is_some() => pieces::place_built(&piece, &self.piece_templates, region, &self.ctx, (origin_x, origin_z), &mut random, self.seed),
                         None => pieces::place(&piece, region, &self.ctx, region.center, &mut random, self.seed),
                         Some(pool) => self.place_pool_element(&pool.element, pool.position, pool.rotation, region, &mut random, (origin_x, origin_z)),
                     }

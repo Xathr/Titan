@@ -30,6 +30,8 @@ pub trait Land {
     fn floor_y(&self, x: i32, z: i32) -> i32;
     /// Like `heights`, but of the ground under any water.
     fn floor_heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256];
+    /// The first block at or below a height in a column of the finished terrain that is not air, water or ice.
+    fn ground_at_or_below(&self, x: i32, y: i32, z: i32) -> i32;
 }
 
 /// The kinds of structure made so far.
@@ -40,6 +42,7 @@ pub enum Kind {
     /// Made of templates placed by code written for the structure.
     Igloo,
     Shipwreck,
+    OceanRuin,
     SwampHut,
     DesertPyramid,
     JungleTemple,
@@ -74,6 +77,12 @@ pub struct Built {
     pub keep_air: bool,
     /// Whether its blocks take in the water they are put into.
     pub waterlog: bool,
+    /// For a ruin: the share of its blocks that are left.
+    pub integrity: Option<f32>,
+    /// For a ruin: the block a few of which hide something (sand or gravel).
+    pub hides_in: Option<&'static str>,
+    /// A large ruin (its chest holds the better loot).
+    pub large: bool,
 }
 
 /// A spot of a template turned about a pivot.
@@ -170,6 +179,10 @@ struct Definition {
     name: String,
     /// A shipwreck washed up on land rather than sunk.
     beached: bool,
+    /// For ocean ruins: of warm seas (sandstone) or cold (stone brick), and how often they are large and clustered.
+    warm: bool,
+    large_probability: f32,
+    cluster_probability: f32,
     shapes_land: bool,
     jigsaw: Option<JigsawStart>,
     kind: Option<Kind>,
@@ -286,12 +299,13 @@ impl Structures {
                     "jigsaw" if jigsaw.is_some() => Some(Kind::Jigsaw),
                     "igloo" => Some(Kind::Igloo),
                     "shipwreck" => Some(Kind::Shipwreck),
+                    "ocean_ruin" => Some(Kind::OceanRuin),
                     "swamp_hut" => Some(Kind::SwampHut),
                     "desert_pyramid" => Some(Kind::DesertPyramid),
                     "jungle_temple" => Some(Kind::JungleTemple),
                     _ => None,
                 };
-                Definition { name: bare(name).to_owned(), beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
+                Definition { name: bare(name).to_owned(), warm: def.get("biome_temp").is_some_and(|t| t == "warm"), large_probability: def.get("large_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, cluster_probability: def.get("cluster_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
             })
             .collect();
         let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
@@ -508,7 +522,7 @@ impl Structures {
                     let (door_x, door_z) = (position.0 + door.0, position.2 + door.2);
                     let height = land.heights(door_x >> 4, door_z >> 4)[((door_z & 15) * 16 + (door_x & 15)) as usize];
                     position.1 += height - 90 - 1;
-                    pieces.push(Built { template: template.to_owned(), position, rotation, pivot, keep_air: true, waterlog: false }.piece(Kind::Igloo)?);
+                    pieces.push(Built { template: template.to_owned(), position, rotation, pivot, keep_air: true, waterlog: false, integrity: None, hides_in: None, large: false }.piece(Kind::Igloo)?);
                 }
                 pieces
             }
@@ -534,13 +548,103 @@ impl Structures {
                     }
                 }
                 let y = if definition.beached { 90 } else { total / (size.0 * size.2).max(1) };
-                let mut piece = Built { template, position: (min_x, y, min_z), rotation, pivot: (4, 15), keep_air: false, waterlog: true }.piece(Kind::Shipwreck)?;
+                let mut piece = Built { template, position: (min_x, y, min_z), rotation, pivot: (4, 15), keep_air: false, waterlog: true, integrity: None, hides_in: None, large: false }.piece(Kind::Shipwreck)?;
                 if definition.beached {
                     // Half sunk into the beach, a little more or less by a roll made when it is placed.
                     piece.lowest_ground = Some(lowest - size.1 / 2);
                     piece.quiet_roll = true;
                 }
                 vec![piece]
+            }
+            Kind::OceanRuin => {
+                let (x, z) = (min_x + 8, min_z + 8);
+                if !definition.biomes.contains(&land.biome(x, land.floor_y(x, z), z)) {
+                    return None;
+                }
+                let rotation = random.next_int_bounded(4) as u8;
+                let mut pieces = Vec::new();
+                // One ruin: in warm seas a single template, in cold ones three laid over each other (brick, cracked, mossy).
+                // The game finds each layer's height once the layers before it are in the
+                // world, so the blocks they leave are kept here to stand on.
+                let mut laid: HashSet<(i32, i32, i32)> = HashSet::new();
+                let mut add = |pieces: &mut Vec<Piece>, random: &mut LegacyRandom, at: (i32, i32), rotation: u8, large: bool, integrity: f32| -> Option<()> {
+                    let layers: Vec<(String, f32)> = if definition.warm {
+                        let names: &[&str] = if large { &["big_warm_4", "big_warm_5", "big_warm_6", "big_warm_7"] } else { &["warm_1", "warm_2", "warm_3", "warm_4", "warm_5", "warm_6", "warm_7", "warm_8"] };
+                        vec![(names[random.next_int_bounded(names.len() as i32) as usize].to_owned(), integrity)]
+                    } else {
+                        let numbers: &[u8] = if large { &[1, 2, 3, 8] } else { &[1, 2, 3, 4, 5, 6, 7, 8] };
+                        let number = numbers[random.next_int_bounded(numbers.len() as i32) as usize];
+                        let big = if large { "big_" } else { "" };
+                        vec![(format!("{big}brick_{number}"), integrity), (format!("{big}cracked_{number}"), 0.7), (format!("{big}mossy_{number}"), 0.5)]
+                    };
+                    for (name, integrity) in layers {
+                        let template = format!("underwater_ruin/{name}");
+                        let raw = crate::templates::raw(&template)?;
+                        let size = raw.size;
+                        // It lies on the sea floor at its corner, or lower where much of the ground under it is lower.
+                        let terrain_floor = land.floor_heights(at.0 >> 4, at.1 >> 4)[((at.1 & 15) * 16 + (at.0 & 15)) as usize];
+                        let floor = laid.iter().filter(|p| p.0 == at.0 && p.2 == at.1).map(|p| p.1 + 1).max().map_or(terrain_floor, |top| top.max(terrain_floor));
+                        let far = crate::jigsaw::turn((size.0 - 1, 0, size.2 - 1), rotation);
+                        let (corner_x, corner_z) = (at.0 + far.0, at.1 + far.2);
+                        let top = floor - 1;
+                        let (mut lowest, mut low_columns) = (512, 0);
+                        for bz in at.1.min(corner_z)..=at.1.max(corner_z) {
+                            for bx in at.0.min(corner_x)..=at.0.max(corner_x) {
+                                let mut ground = land.ground_at_or_below(bx, floor - 1, bz);
+                                if let Some(on_layer) = (ground + 1..floor).rev().find(|y| laid.contains(&(bx, *y, bz))) {
+                                    ground = on_layer;
+                                }
+                                lowest = lowest.min(ground);
+                                low_columns += i32::from(ground < top - 2);
+                            }
+                        }
+                        let y = if top - lowest > 2 && low_columns > (at.0 - corner_x).abs() - 2 { lowest + 1 } else { floor };
+                        // What this layer leaves after its rot (rolled by each block's place).
+                        for &(pos, state, _) in &raw.blocks {
+                            let name = raw.palette[state].split('[').next().unwrap_or("");
+                            if matches!(name, "air" | "water" | "seagrass" | "tall_seagrass" | "kelp" | "kelp_plant") {
+                                continue;
+                            }
+                            let turned = crate::jigsaw::turn(pos, rotation);
+                            let world = (at.0 + turned.0, y + turned.1, at.1 + turned.2);
+                            if LegacyRandom::new(crate::random::position_seed(world.0, world.1, world.2)).next_float() <= integrity {
+                                laid.insert(world);
+                            }
+                        }
+                        let built = Built { template, position: (at.0, y, at.1), rotation, pivot: (0, 0), keep_air: false, waterlog: true, integrity: Some(integrity), hides_in: Some(if definition.warm { "sand" } else { "gravel" }), large };
+                        pieces.push(built.piece(Kind::OceanRuin)?);
+                    }
+                    Some(())
+                };
+                let large = random.next_float() <= definition.large_probability;
+                add(&mut pieces, &mut random, (min_x, min_z), rotation, large, if large { 0.9 } else { 0.8 })?;
+                if large && random.next_float() <= definition.cluster_probability {
+                    // Small ruins scattered round the large one, where they do not touch it.
+                    let far = crate::jigsaw::turn((15, 0, 15), rotation);
+                    let parent = [min_x.min(min_x + far.0), min_z.min(min_z + far.2), min_x.max(min_x + far.0), min_z.max(min_z + far.2)];
+                    let origin = (parent[0], parent[1]);
+                    let between = |random: &mut LegacyRandom, low: i32, high: i32| low + random.next_int_bounded(high - low + 1);
+                    let mut spots = Vec::new();
+                    for (dx, x_range, dz, z_range) in [(-16, (1, 8), 16, (1, 7)), (-16, (1, 8), 0, (1, 7)), (-16, (1, 8), -16, (4, 8)), (0, (1, 7), 16, (1, 7)), (0, (1, 7), -16, (4, 6)), (16, (1, 7), 16, (3, 8)), (16, (1, 7), 0, (1, 7)), (16, (1, 7), -16, (4, 8))] {
+                        let x = origin.0 + dx + between(&mut random, x_range.0, x_range.1);
+                        let z = origin.1 + dz + between(&mut random, z_range.0, z_range.1);
+                        spots.push((x, z));
+                    }
+                    for _ in 0..between(&mut random, 4, 8) {
+                        if spots.is_empty() {
+                            continue;
+                        }
+                        let spot = spots.remove(random.next_int_bounded(spots.len() as i32) as usize);
+                        let turn = random.next_int_bounded(4) as u8;
+                        let far = crate::jigsaw::turn((5, 0, 6), turn);
+                        let next = [spot.0.min(spot.0 + far.0), spot.1.min(spot.1 + far.2), spot.0.max(spot.0 + far.0), spot.1.max(spot.1 + far.2)];
+                        if next[2] >= parent[0] && next[0] <= parent[2] && next[3] >= parent[1] && next[1] <= parent[3] {
+                            continue;
+                        }
+                        add(&mut pieces, &mut random, spot, turn, false, 0.8)?;
+                    }
+                }
+                pieces
             }
             Kind::SwampHut => {
                 // On top of the middle of the chunk, if the biome there is right.

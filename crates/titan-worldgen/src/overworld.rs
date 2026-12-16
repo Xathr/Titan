@@ -72,6 +72,8 @@ pub struct Overworld {
     shape_land: bool,
     /// The top of each column of a chunk's bare land, for laying out structures.
     bare_tops: std::sync::Mutex<BareTops>,
+    /// The blocks of the last few chunks of terrain a structure's layout looked into.
+    unpacked: std::sync::Mutex<Vec<UnpackedChunk>>,
     structures: crate::structure::Structures,
     terrain: std::sync::Mutex<TerrainCache>,
     noise_biomes: std::sync::Mutex<NoiseBiomeCache>,
@@ -195,6 +197,9 @@ struct TerrainCache {
     order: std::collections::VecDeque<(i32, i32)>,
 }
 
+/// A chunk of terrain with its blocks laid out one by one.
+type UnpackedChunk = ((i32, i32), Arc<Vec<u16>>);
+
 /// The tops of the columns of chunks of bare land, by chunk.
 type BareTops = std::collections::HashMap<(i32, i32), Arc<[[i32; 256]; 2]>>;
 
@@ -209,6 +214,35 @@ impl crate::structure::Land for Overworld {
 
     fn floor_heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256] {
         self.terrain(chunk_x, chunk_z).heights[0]
+    }
+
+    fn ground_at_or_below(&self, x: i32, y: i32, z: i32) -> i32 {
+        let key = (x >> 4, z >> 4);
+        let blocks = {
+            let mut kept = self.unpacked.lock().unwrap_or_else(|e| e.into_inner());
+            match kept.iter().find(|(k, _)| *k == key) {
+                Some((_, blocks)) => blocks.clone(),
+                None => {
+                    let blocks = Arc::new(self.terrain(key.0, key.1).blocks());
+                    if kept.len() >= 6 {
+                        kept.remove(0);
+                    }
+                    kept.push((key, blocks.clone()));
+                    blocks
+                }
+            }
+        };
+        let palette = self.surface.palette();
+        let column = (((z & 15) * 16 + (x & 15)) * HEIGHT) as usize;
+        let mut y = y.min(MIN_Y + HEIGHT - 1);
+        while y > MIN_Y + 1 {
+            let name = palette.name(blocks[column + (y - MIN_Y) as usize]);
+            if !(name == "air" || name.starts_with("water") || matches!(name, "ice" | "packed_ice" | "blue_ice" | "frosted_ice")) {
+                break;
+            }
+            y -= 1;
+        }
+        y
     }
 
     fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
@@ -254,7 +288,7 @@ impl Overworld {
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let structures = crate::structure::Structures::new(data, seed, &biome_names);
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
@@ -1300,6 +1334,19 @@ mod tests {
         assert_eq!((wreck[0].name.as_str(), wreck[0].pieces[0].bounds[0], wreck[0].pieces[0].bounds[2], wreck[0].pieces[0].bounds[3], wreck[0].pieces[0].bounds[5]), ("shipwreck", 645, -1397, 672, -1389));
         let loot: Vec<_> = (40..=42).flat_map(|cx| world.chunk_loot(cx, -88)).collect();
         assert!(loot.iter().any(|(_, table)| table.starts_with("chests/shipwreck_")), "{loot:?}");
+    }
+
+    /// Ocean ruins start where the game starts them: a small warm one, and a cold one with its cluster of small ruins.
+    #[test]
+    fn ocean_ruins_start_where_the_game_starts_them() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 1234);
+        let warm = world.structures_starting_in(3, -59);
+        assert_eq!((warm[0].name.as_str(), warm[0].pieces.len(), warm[0].pieces[0].bounds), ("ocean_ruin_warm", 1, [48, 44, -949, 54, 50, -944]));
+        let cold = world.structures_starting_in(1, -69);
+        // Three layers a ruin, and a cluster makes several ruins.
+        assert_eq!(cold[0].name, "ocean_ruin_cold");
+        assert!(cold[0].pieces.len() > 3 && cold[0].pieces.len() % 3 == 0, "{} pieces", cold[0].pieces.len());
     }
 
     /// Every feature a piece of a village, outpost or camp can be is made.
