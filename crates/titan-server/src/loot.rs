@@ -2,14 +2,14 @@
 //! hold. A container is filled the first time it is opened or broken, from
 //! the loot table world generation gave it and a roll that follows from the
 //! world's seed and where it stands, so it holds the same things whenever
-//! that happens. (The game also enchants some of the items; that is not
-//! done yet, so such items come plain.)
+//! that happens. Items the game enchants come enchanted, as its loot
+//! functions do it (see [`crate::enchant`]).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 enum Entry {
-    Item { item: i32, min: u32, max: u32 },
+    Item { item: i32, min: u32, max: u32, enchant: Option<&'static str> },
     Nothing,
     Table(&'static str),
 }
@@ -44,8 +44,9 @@ fn tables() -> &'static HashMap<&'static str, Vec<Pool>> {
                         "I" => {
                             let name = parts.next().unwrap_or("");
                             let (min, max) = (number(&mut parts), number(&mut parts));
+                            let enchant = parts.next();
                             match crate::drops::item_named(name) {
-                                Some(item) => Entry::Item { item, min, max: max.max(min) },
+                                Some(item) => Entry::Item { item, min, max: max.max(min), enchant },
                                 None => Entry::Nothing,
                             }
                         }
@@ -82,7 +83,16 @@ impl Roll {
     }
 }
 
-fn roll_table(name: &str, roll: &mut Roll, out: &mut Vec<(i32, u32)>, depth: u8) {
+impl crate::enchant::Dice for Roll {
+    fn below(&mut self, bound: u32) -> u32 {
+        (self.next() % u64::from(bound.max(1))) as u32
+    }
+    fn unit(&mut self) -> f32 {
+        (self.next() >> 40) as f32 / (1u64 << 24) as f32
+    }
+}
+
+fn roll_table(name: &str, roll: &mut Roll, out: &mut Vec<crate::menu::Stack>, depth: u8) {
     let Some(pools) = tables().get(name) else { return };
     for pool in pools.iter().filter(|p| p.total > 0) {
         for _ in 0..roll.between(pool.rolls.0, pool.rolls.1.max(pool.rolls.0)) {
@@ -98,7 +108,13 @@ fn roll_table(name: &str, roll: &mut Roll, out: &mut Vec<(i32, u32)>, depth: u8)
                 continue;
             };
             match entry {
-                Entry::Item { item, min, max } => out.push((*item, roll.between(*min, *max))),
+                Entry::Item { item, min, max, enchant } => {
+                    let stack = crate::menu::Stack::new(*item, roll.between(*min, *max) as i32);
+                    out.push(match enchant {
+                        Some(spec) => crate::enchant::by_spec(roll, &stack, spec),
+                        None => stack,
+                    });
+                }
                 Entry::Table(other) if depth < 4 => roll_table(other, roll, out, depth + 1),
                 _ => {}
             }
@@ -120,12 +136,12 @@ pub fn fill(table: &str, seed: u64, pos: (i32, i32, i32), slots: usize) -> Vec<V
     roll_table(table, &mut roll, &mut items, 0);
     let mut stacks = vec![crate::blockentity::EMPTY.to_vec(); slots];
     let mut free: Vec<usize> = (0..slots).collect();
-    for (item, count) in items {
-        if free.is_empty() || count == 0 {
+    for stack in items {
+        if free.is_empty() || stack.count <= 0 {
             break;
         }
         let slot = free.swap_remove((roll.next() % free.len() as u64) as usize);
-        stacks[slot] = crate::drops::stack_of(item, count.min(64));
+        stacks[slot] = crate::menu::Stack { count: stack.count.min(64), ..stack }.to_raw();
     }
     stacks
 }
@@ -143,6 +159,13 @@ mod tests {
         assert!((2..=12).contains(&filled), "{filled} stacks");
         assert_eq!(first, fill("chests/desert_pyramid", 42, (10, 50, -3), 27));
         assert_ne!(first, fill("chests/desert_pyramid", 42, (11, 50, -3), 27));
+    }
+
+    #[test]
+    fn chests_hold_enchanted_books_and_gear() {
+        let book = crate::drops::item_named("enchanted_book").unwrap();
+        let found = (0..200).flat_map(|i| fill("chests/simple_dungeon", 7, (i, 30, 0), 27)).map(|raw| crate::menu::Stack::from_raw(&raw)).filter(|s| s.item == book).collect::<Vec<_>>();
+        assert!(!found.is_empty() && found.iter().all(|s| crate::enchant::of(s).len() == 1));
     }
 
     #[test]

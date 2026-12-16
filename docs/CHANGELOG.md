@@ -1,6 +1,8 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Anvils and grindstones know enchantments.** An anvil puts the enchantments of a second item or an enchanted book onto the first (two of the same level make the next, ones that cannot go together are refused), with the game's prices and its rising cost for items worked again and again; renaming and repairing keep what is on the item. A grindstone takes everything but curses off, and an enchanted book with nothing left becomes a book.
+- **Enchanted loot and trades.** Chests now hold enchanted books and enchanted gear where the game's loot tables enchant them (dungeons, temples, strongholds, mansions, end-game chests and the rest), chosen as the game chooses them from its own enchantment data. Librarians sell enchanted books, priced by how good the enchantment is, and armourers, toolsmiths, weaponsmiths, fletchers and fishermen sell enchanted gear at their higher levels.
 - **Buried treasure.** On beaches, as rare as in the game (one chunk in a hundred where the biome allows): a chest of the game's buried treasure loot, down at the first stone below the sand, walled in where it would be open. Checked against the game's own code.
 - **Loot in dungeon chests.** The chests of monster rooms now hold the game's dungeon loot, and their spawners make zombies, skeletons or spiders as the game picks.
 - **Off-hand swings are shown.** Other players now see the off-hand arm swing when someone places or uses what they hold there.

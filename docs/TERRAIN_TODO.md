@@ -50,7 +50,8 @@ made, and ruined portals. Still to do, roughly easiest first:
    processors and pool features).
 5. What lives in them: chest loot, village creatures, the monsters of
    structures, spawners, keeping them across a restart and villager trades
-   are done. Still missing: enchanted loot (and the trades that need it).
+   are done, and loot and trades are enchanted. Still missing: the trades that
+   need maps, potions or dyes.
 
 Smaller known differences:
 

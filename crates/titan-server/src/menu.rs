@@ -283,7 +283,7 @@ impl Menu {
             // The payments are taken and the offer counts one more use.
             let (first, second) = if swapped { (1, 0) } else { (0, 1) };
             let trade = self.offers[offer].trade.clone();
-            self.slots[first].split(trade.wants.1);
+            self.slots[first].split(self.offers[offer].price().1);
             if let Some((_, count)) = trade.also {
                 self.slots[second].split(count);
             }
@@ -698,7 +698,7 @@ mod tests {
     fn trading_takes_the_price_and_stops_when_the_offer_runs_out() {
         use crate::trades::{Offer, Trade};
         let (emerald, bread) = (item("emerald"), item("bread"));
-        let offer = Offer { trade: Trade { name: "farmer/1/emerald_bread".into(), wants: (emerald, 1), also: None, gives: (bread, 6), max_uses: 3, xp: 1, discount: 0.05 }, uses: 0 };
+        let offer = Offer { trade: Trade { name: "farmer/1/emerald_bread".into(), wants: (emerald, 1), also: None, gives: (bread, 6), max_uses: 3, xp: 1, discount: 0.05, enchant: None }, uses: 0, result: Stack::new(bread, 6), extra: 0 };
         let mut slots = vec![Stack::new(emerald, 10), Stack::EMPTY, Stack::EMPTY];
         slots.extend(vec![Stack::EMPTY; 36]);
         let mut menu = Menu::new(MenuKind::Station(crate::station::Station::Merchant, 3, 0), slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());

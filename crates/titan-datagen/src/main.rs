@@ -265,7 +265,8 @@ fn loot_tables(dir: &Path) -> Result<String> {
                     match entry["type"].as_str().unwrap_or("").trim_start_matches("minecraft:") {
                         "item" => {
                             let (min, max) = entry.get("modifier").or_else(|| entry.get("functions")).and_then(count_of).unwrap_or((1, 1));
-                            let _ = writeln!(out, "I {weight} {} {min} {max}", entry["name"].as_str().unwrap_or("").trim_start_matches("minecraft:"));
+                            let enchant = entry.get("modifier").or_else(|| entry.get("functions")).and_then(enchant_of).map(|e| format!(" {e}")).unwrap_or_default();
+                            let _ = writeln!(out, "I {weight} {} {min} {max}{enchant}", entry["name"].as_str().unwrap_or("").trim_start_matches("minecraft:"));
                         }
                         "loot_table" => {
                             let _ = writeln!(out, "R {weight} {}", entry["value"].as_str().unwrap_or("").trim_start_matches("minecraft:"));
@@ -279,6 +280,42 @@ fn loot_tables(dir: &Path) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// How a loot entry's functions enchant its item, as one word: `R:<options>`
+/// for `enchant_randomly`, `L:<min>:<max>:<options>` for `enchant_with_levels`,
+/// `S:<name>:<level>` for `set_enchantments`. Options are `#tag` or names joined by `+`.
+fn enchant_of(functions: &Value) -> Option<String> {
+    let options = |f: &Value| match &f["options"] {
+        Value::String(s) => s.replace("minecraft:", ""),
+        Value::Array(list) => list.iter().filter_map(Value::as_str).map(|s| s.trim_start_matches("minecraft:")).collect::<Vec<_>>().join("+"),
+        _ => "#on_random_loot".to_owned(),
+    };
+    let list = match functions {
+        Value::Array(list) => list.clone(),
+        other => vec![other.clone()],
+    };
+    for f in &list {
+        match f.get("type").or_else(|| f.get("function")).and_then(Value::as_str).unwrap_or("").trim_start_matches("minecraft:") {
+            "enchant_randomly" => return Some(format!("R:{}", options(f))),
+            "enchant_with_levels" => {
+                let (min, max) = match &f["levels"] {
+                    Value::Object(m) => (m.get("min").and_then(Value::as_f64).unwrap_or(1.0), m.get("max").and_then(Value::as_f64).unwrap_or(1.0)),
+                    v => {
+                        let n = v.as_f64().unwrap_or(1.0);
+                        (n, n)
+                    }
+                };
+                return Some(format!("L:{}:{}:{}", min as i64, max as i64, options(f)));
+            }
+            "set_enchantments" => {
+                let (name, level) = f["enchantments"].as_object()?.iter().next()?;
+                return Some(format!("S:{}:{}", name.trim_start_matches("minecraft:"), level.as_i64().unwrap_or(1)));
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// The biomes an entry of a biome list stands for: itself, or everything in the tag it names.
@@ -514,6 +551,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("smelting.txt"), &smelting(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("loot.txt"), &loot_tables(&data.join("loot_table"))?)?;
     write(output.join("trades.txt"), &villager_trades(&data)?)?;
+    write(output.join("enchantments.txt"), &enchantments(&data, &input.join("reports/minecraft/components/item"), lookup.get("minecraft:enchantment").ok_or("no enchantment registry")?, item_ids, &tags)?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
     let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
     write(output.join("mining.txt"), &mining(input, block_ids, tags.get("block").ok_or("no block tags")?)?)?;
@@ -951,12 +989,73 @@ fn ingredient(v: &Value, items: &HashMap<String, i32>, tags: &BTreeMap<String, V
 /// The crafting recipes with a plain grid: `S width height count result | cells`
 /// for shaped ones (row by row, `_` for an empty cell) and `L count result | cells`
 /// for shapeless ones. A cell is the item ids that fit it, separated by commas.
+/// The enchantments, for enchanting items, from the game's data:
+/// `E id name max_level weight min_base min_per max_base max_per anvil_cost`,
+/// then `S id item,...` (what it can go on), `P id item,...` (what an
+/// enchanting table offers it for), `X id other,...` (what it cannot go
+/// with), `G tag id,...` for the enchantment tags, and `V item value` for how
+/// well each item takes enchanting.
+fn enchantments(data: &Path, components: &Path, ids: &HashMap<String, i32>, items: &HashMap<String, i32>, tags: &BTreeMap<String, BTreeMap<String, Vec<i32>>>) -> Result<String> {
+    let mut out = String::from("# Enchantments, from the game's enchantment data and tags.\n");
+    let item_tags = tags.get("item").ok_or("no item tags")?;
+    let enchantment_tags = tags.get("enchantment").ok_or("no enchantment tags")?;
+    let list_of = |value: &Value, tags: &BTreeMap<String, Vec<i32>>, ids: &HashMap<String, i32>| -> Vec<i32> {
+        let one = |s: &str| -> Vec<i32> {
+            match s.strip_prefix('#') {
+                Some(tag) => tags.get(tag.trim_start_matches("minecraft:")).cloned().unwrap_or_default(),
+                None => ids.get(&format!("minecraft:{}", s.trim_start_matches("minecraft:"))).copied().into_iter().collect(),
+            }
+        };
+        match value {
+            Value::String(s) => one(s),
+            Value::Array(list) => list.iter().filter_map(Value::as_str).flat_map(one).collect(),
+            _ => Vec::new(),
+        }
+    };
+    let join = |v: &[i32]| if v.is_empty() { "-".to_owned() } else { v.iter().map(i32::to_string).collect::<Vec<_>>().join(",") };
+    let mut names: Vec<(&String, &i32)> = ids.iter().collect();
+    names.sort_by_key(|(_, id)| **id);
+    for (name, id) in names {
+        let file = data.join(format!("enchantment/{}.json", name.trim_start_matches("minecraft:")));
+        let e = read_json(&file)?;
+        let cost = |c: &Value| (c["base"].as_i64().unwrap_or(0), c["per_level_above_first"].as_i64().unwrap_or(0));
+        let (min_base, min_per) = cost(&e["min_cost"]);
+        let (max_base, max_per) = cost(&e["max_cost"]);
+        let _ = writeln!(out, "E {id} {} {} {} {min_base} {min_per} {max_base} {max_per} {}", name.trim_start_matches("minecraft:"), e["max_level"].as_i64().unwrap_or(1), e["weight"].as_i64().unwrap_or(1), e["anvil_cost"].as_i64().unwrap_or(1));
+        let supported = list_of(&e["supported_items"], item_tags, items);
+        let _ = writeln!(out, "S {id} {}", join(&supported));
+        if let Some(primary) = e.get("primary_items") {
+            let _ = writeln!(out, "P {id} {}", join(&list_of(primary, item_tags, items)));
+        }
+        if let Some(exclusive) = e.get("exclusive_set") {
+            let _ = writeln!(out, "X {id} {}", join(&list_of(exclusive, enchantment_tags, ids)));
+        }
+    }
+    for tag in ["on_random_loot", "tradeable", "in_enchanting_table", "on_traded_equipment", "treasure", "curse", "double_trade_price"] {
+        let _ = writeln!(out, "G {tag} {}", join(enchantment_tags.get(tag).map_or(&[][..], Vec::as_slice)));
+    }
+    let mut values: Vec<(i32, i64)> = Vec::new();
+    for entry in std::fs::read_dir(components).map_err(|e| e.to_string())?.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let Some(&item) = items.get(&format!("minecraft:{name}")) else { continue };
+        if let Some(value) = read_json(&path)?["components"]["minecraft:enchantable"]["value"].as_i64() {
+            values.push((item, value));
+        }
+    }
+    values.sort_unstable();
+    for (item, value) in values {
+        let _ = writeln!(out, "V {item} {value}");
+    }
+    Ok(out)
+}
+
 /// The villagers' trades: for each profession and level how many offers a
 /// villager gets, and the trades they are drawn from. Trades that need more
 /// than items (enchantments, maps, potions, a kind of villager) are left out.
 ///
 /// `L profession level amount` and
-/// `T profession level name wants count also|- count gives count max_uses xp discount`.
+/// `T profession level name wants count also|- count gives count max_uses xp discount enchant|-`.
 fn villager_trades(data: &Path) -> Result<String> {
     let mut out = String::from("# Villager trades, from the game's trade_set and villager_trade data.\n");
     let read = |path: &Path| -> Result<Value> { serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?).map_err(|e| e.to_string()) };
@@ -982,9 +1081,28 @@ fn villager_trades(data: &Path) -> Result<String> {
             }
             for name in names {
                 let trade = read(&data.join(format!("villager_trade/{name}.json")))?;
-                if trade.get("given_item_modifier").is_some() || trade.get("merchant_predicate").is_some() || trade["wants"].get("components").is_some() {
+                if trade.get("merchant_predicate").is_some() || trade["wants"].get("components").is_some() {
                     continue;
                 }
+                // Of what is done to the item given, only enchanting is made; the rest are left out.
+                let enchant = match trade.get("given_item_modifier") {
+                    None => "-".to_owned(),
+                    Some(modifier) => {
+                        let list = match modifier {
+                            Value::Array(list) => list.clone(),
+                            other => vec![other.clone()],
+                        };
+                        let kinds: Vec<&str> = list.iter().filter_map(|m| m.get("type").and_then(Value::as_str)).map(|t| t.trim_start_matches("minecraft:")).collect();
+                        if kinds.iter().any(|k| !matches!(*k, "enchant_randomly" | "enchant_with_levels" | "filtered")) {
+                            continue;
+                        }
+                        let Some(spec) = enchant_of(modifier) else { continue };
+                        let costs = list.iter().any(|m| m["include_additional_cost_component"].as_bool() == Some(true));
+                        let any = list.iter().any(|m| m["only_compatible"].as_bool() == Some(false));
+                        let double = trade.get("double_trade_price_enchantments").is_some();
+                        format!("{spec}{}{}{}", if costs { ":cost" } else { "" }, if any { ":any" } else { "" }, if double { ":double" } else { "" })
+                    }
+                };
                 let stack = |v: &Value| (bare(v["id"].as_str().unwrap_or("air")), v["count"].as_i64().unwrap_or(1));
                 let (wants, wants_count) = stack(&trade["wants"]);
                 let (also, also_count) = trade.get("additional_wants").map_or(("-".to_owned(), 0), stack);
@@ -992,7 +1110,7 @@ fn villager_trades(data: &Path) -> Result<String> {
                 let max_uses = trade["max_uses"].as_i64().unwrap_or(4);
                 let xp = trade["xp"].as_i64().unwrap_or(1);
                 let discount = trade["reputation_discount"].as_f64().unwrap_or(0.0);
-                out.push_str(&format!("T {profession} {level} {name} {wants} {wants_count} {also} {also_count} {gives} {gives_count} {max_uses} {xp} {discount}\n"));
+                out.push_str(&format!("T {profession} {level} {name} {wants} {wants_count} {also} {also_count} {gives} {gives_count} {max_uses} {xp} {discount} {enchant}\n"));
             }
         }
     }

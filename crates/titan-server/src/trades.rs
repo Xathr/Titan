@@ -46,6 +46,8 @@ pub struct Trade {
     pub max_uses: i32,
     pub xp: i32,
     pub discount: f32,
+    /// How the item given is enchanted (`R:…` or `L:…`, as in loot), if it is.
+    pub enchant: Option<String>,
 }
 
 struct Table {
@@ -69,12 +71,12 @@ fn table() -> &'static Table {
                         }
                     }
                 }
-                ["T", prof, level, name, wants, wc, also, ac, gives, gc, max_uses, xp, discount] => {
+                ["T", prof, level, name, wants, wc, also, ac, gives, gc, max_uses, xp, discount, enchant] => {
                     let (Some(prof), Ok(level)) = (profession(prof), level.parse::<usize>()) else { continue };
                     let (Some(wants), Some(gives)) = (item(wants), item(gives)) else { continue };
                     let also = if *also == "-" { None } else { item(also).map(|a| (a, ac.parse().unwrap_or(1))) };
                     if (1..=5).contains(&level) {
-                        levels[prof][level - 1].1.push(Trade { name: (*name).to_owned(), wants: (wants, wc.parse().unwrap_or(1)), also, gives: (gives, gc.parse().unwrap_or(1)), max_uses: max_uses.parse().unwrap_or(4), xp: xp.parse().unwrap_or(1), discount: discount.parse().unwrap_or(0.0) });
+                        levels[prof][level - 1].1.push(Trade { name: (*name).to_owned(), wants: (wants, wc.parse().unwrap_or(1)), also, gives: (gives, gc.parse().unwrap_or(1)), max_uses: max_uses.parse().unwrap_or(4), xp: xp.parse().unwrap_or(1), discount: discount.parse().unwrap_or(0.0), enchant: (*enchant != "-").then(|| (*enchant).to_owned()) });
                     }
                 }
                 _ => {}
@@ -93,6 +95,9 @@ fn find(name: &str) -> Option<Trade> {
 pub struct Offer {
     pub trade: Trade,
     pub uses: i32,
+    /// What it gives (enchanted, for some), and the emeralds its enchantment adds to the price.
+    pub result: Stack,
+    pub extra: i32,
 }
 
 impl Offer {
@@ -102,7 +107,7 @@ impl Offer {
 
     /// `MerchantOffer.satisfiedBy`: whether these two stacks pay for it.
     pub fn paid_by(&self, a: &Stack, b: &Stack) -> bool {
-        let (item, count) = self.trade.wants;
+        let (item, count) = self.price();
         if a.is_empty() || a.item != item || a.count < count || a.data != [0, 0] {
             return false;
         }
@@ -113,7 +118,34 @@ impl Offer {
     }
 
     pub fn result(&self) -> Stack {
-        Stack::new(self.trade.gives.0, self.trade.gives.1)
+        self.result.clone()
+    }
+
+    /// The first price: the trade's, raised by what the enchantment costs.
+    pub fn price(&self) -> (i32, i32) {
+        (self.trade.wants.0, (self.trade.wants.1 + self.extra).clamp(1, 64))
+    }
+
+    /// A new offer of a trade, its item enchanted now if the trade enchants it.
+    fn of(trade: &Trade, roll: &mut dyn FnMut(usize) -> usize) -> Self {
+        let plain = Stack::new(trade.gives.0, trade.gives.1);
+        let (result, extra) = match &trade.enchant {
+            Some(spec) => crate::enchant::for_trade(&mut RollDice(roll), &plain, spec),
+            None => (plain, 0),
+        };
+        Self { trade: trade.clone(), uses: 0, result, extra }
+    }
+}
+
+/// The villager's random numbers, as the enchanting code asks for them.
+struct RollDice<'a>(&'a mut dyn FnMut(usize) -> usize);
+
+impl crate::enchant::Dice for RollDice<'_> {
+    fn below(&mut self, bound: u32) -> u32 {
+        (self.0)(bound.max(1) as usize) as u32
+    }
+    fn unit(&mut self) -> f32 {
+        (self.0)(1 << 24) as f32 / (1 << 24) as f32
     }
 }
 
@@ -148,7 +180,7 @@ impl Trader {
                 break;
             }
             let trade = left.remove(roll(left.len()));
-            self.offers.push(Offer { trade: trade.clone(), uses: 0 });
+            self.offers.push(Offer::of(trade, roll));
         }
     }
 
@@ -173,9 +205,16 @@ impl Trader {
         }
     }
 
-    /// For `creatures.txt`: `profession:level:xp:name=uses,...`.
+    /// For `creatures.txt`: `profession:level:xp:name=uses=extra=enchantment.level/...,...`.
     pub fn to_token(&self) -> String {
-        let offers: Vec<String> = self.offers.iter().map(|o| format!("{}={}", o.trade.name, o.uses)).collect();
+        let offers: Vec<String> = self
+            .offers
+            .iter()
+            .map(|o| {
+                let enchantments: Vec<String> = crate::enchant::of(&o.result).iter().map(|(id, level)| format!("{id}.{level}")).collect();
+                format!("{}={}={}={}", o.trade.name, o.uses, o.extra, enchantments.join("/"))
+            })
+            .collect();
         format!("{}:{}:{}:{}", PROFESSIONS[usize::from(self.profession)], self.level, self.xp, offers.join(","))
     }
 
@@ -186,8 +225,16 @@ impl Trader {
         let level = parts.next()?.parse::<u8>().ok()?.clamp(1, 5);
         let xp = parts.next()?.parse().ok()?;
         let offers = parts.next().unwrap_or("").split(',').filter(|s| !s.is_empty()).filter_map(|o| {
-            let (name, uses) = o.split_once('=')?;
-            Some(Offer { trade: find(name)?, uses: uses.parse().unwrap_or(0) })
+            let mut fields = o.split('=');
+            let trade = find(fields.next()?)?;
+            let uses = fields.next().and_then(|u| u.parse().ok()).unwrap_or(0);
+            let extra = fields.next().and_then(|u| u.parse().ok()).unwrap_or(0);
+            let enchantments: Vec<(i32, i32)> = fields.next().unwrap_or("").split('/').filter_map(|e| {
+                let (id, level) = e.split_once('.')?;
+                Some((id.parse().ok()?, level.parse().ok()?))
+            }).collect();
+            let result = crate::enchant::apply(&Stack::new(trade.gives.0, trade.gives.1), &enchantments);
+            Some(Offer { trade, uses, result, extra })
         });
         Some(Self { profession, level, xp, offers: offers.collect() })
     }
@@ -205,7 +252,7 @@ pub fn offers_packet(window: i32, trader: &Trader) -> titan_protocol::packets::p
         .offers
         .iter()
         .map(|o| MerchantOffer {
-            cost_a: o.trade.wants,
+            cost_a: o.price(),
             result: o.result().to_raw(),
             cost_b: o.trade.also,
             out_of_stock: o.out_of_stock(),
@@ -245,6 +292,25 @@ mod tests {
         assert_eq!(trader.offers.len(), 4);
         let back = Trader::from_token(&trader.to_token()).unwrap();
         assert_eq!(back, trader);
+        // A librarian's enchanted books cost more the better they are, and keep their enchantment.
+        let librarian = PROFESSIONS.iter().position(|p| *p == "librarian").unwrap() as u8;
+        let mut n = 0usize;
+        let mut roll = |bound: usize| {
+            n = n.wrapping_mul(31).wrapping_add(7);
+            n % bound
+        };
+        let mut found = None;
+        for _ in 0..40 {
+            let t = Trader::new(librarian, &mut roll);
+            if let Some(o) = t.offers.iter().find(|o| o.trade.enchant.is_some()) {
+                found = Some((o.clone(), t.clone()));
+                break;
+            }
+        }
+        let (offer, t) = found.expect("a librarian with a book to sell");
+        assert_eq!(crate::enchant::of(&offer.result).len(), 1);
+        assert!(offer.price().1 >= 5);
+        assert_eq!(Trader::from_token(&t.to_token()).unwrap(), t);
     }
 
     /// Prints the bytes of a Merchant Offers packet and a villager's data, to check them with the game's own code.
@@ -265,7 +331,7 @@ mod tests {
     fn an_offer_is_paid_for_with_enough_of_the_right_items() {
         let emerald = crate::drops::item_named("emerald").unwrap();
         let bread = crate::drops::item_named("bread").unwrap();
-        let offer = Offer { trade: Trade { name: "x".into(), wants: (emerald, 1), also: None, gives: (bread, 6), max_uses: 16, xp: 1, discount: 0.05 }, uses: 0 };
+        let offer = Offer { trade: Trade { name: "x".into(), wants: (emerald, 1), also: None, gives: (bread, 6), max_uses: 16, xp: 1, discount: 0.05, enchant: None }, uses: 0, result: Stack::new(bread, 6), extra: 0 };
         assert!(offer.paid_by(&Stack::new(emerald, 3), &Stack::EMPTY));
         assert!(!offer.paid_by(&Stack::new(bread, 3), &Stack::EMPTY));
         assert!(!offer.paid_by(&Stack::new(emerald, 3), &Stack::new(bread, 1)));

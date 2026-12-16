@@ -102,58 +102,6 @@ fn write_varint(out: &mut Vec<u8>, mut v: u32) {
     out.push(v as u8);
 }
 
-/// The damage and name of a stack, if those are all the extra data it has.
-fn read(stack: &Stack) -> Option<(u32, Option<String>)> {
-    let data = &stack.data;
-    let (added, a) = read_varint(data)?;
-    let (removed, b) = read_varint(&data[a..])?;
-    if removed != 0 {
-        return None;
-    }
-    let mut at = a + b;
-    let (mut damage, mut name) = (0, None);
-    for _ in 0..added {
-        let (kind, used) = read_varint(&data[at..])?;
-        at += used;
-        match u8::try_from(kind).ok()? {
-            DAMAGE => {
-                let (value, used) = read_varint(&data[at..])?;
-                damage = value;
-                at += used;
-            }
-            CUSTOM_NAME => {
-                // A plain text name: a string tag.
-                if *data.get(at)? != 8 {
-                    return None;
-                }
-                let len = usize::from(u16::from_be_bytes([*data.get(at + 1)?, *data.get(at + 2)?]));
-                name = Some(String::from_utf8(data.get(at + 3..at + 3 + len)?.to_vec()).ok()?);
-                at += 3 + len;
-            }
-            _ => return None,
-        }
-    }
-    (at == data.len()).then_some((damage, name))
-}
-
-/// One of `item` with this much damage and this name.
-fn build(item: i32, damage: u32, name: Option<&str>) -> Stack {
-    let mut data = Vec::new();
-    write_varint(&mut data, u32::from(damage > 0) + u32::from(name.is_some()));
-    data.push(0);
-    if let Some(name) = name {
-        data.push(CUSTOM_NAME);
-        data.push(8);
-        data.extend_from_slice(&(name.len() as u16).to_be_bytes());
-        data.extend_from_slice(name.as_bytes());
-    }
-    if damage > 0 {
-        data.push(DAMAGE);
-        write_varint(&mut data, damage);
-    }
-    Stack { item, count: 1, data }
-}
-
 /// What the inputs make, and what it costs in levels (anvil only).
 /// `pick` is the stonecutter's chosen option; `rename` the anvil's text box.
 pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str>) -> (Stack, i32) {
@@ -183,54 +131,166 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
                 None => none,
             }
         }
-        Station::Grindstone => {
-            let (a, b) = (slot(0), slot(1));
-            let (Some(max), true) = (durability(a.item), !a.is_empty() && a.item == b.item) else { return none };
-            let (Some((da, name)), Some((db, _))) = (read(&a), read(&b)) else { return none };
-            // Two worn tools make one with their uses added, and 5% on top.
-            let left = (max - da.min(max)) + (max - db.min(max)) + max * 5 / 100;
-            (build(a.item, max.saturating_sub(left), name.as_deref()), 0)
-        }
-        Station::Anvil => {
-            let (a, b) = (slot(0), slot(1));
-            if a.is_empty() {
-                return none;
-            }
-            let Some((da, old_name)) = read(&a) else { return none };
-            let wanted = rename.map(str::trim).filter(|n| !n.is_empty() && n.len() <= 50);
-            let renamed = wanted.is_some() && wanted != old_name.as_deref();
-            let name = if renamed { wanted } else { old_name.as_deref() };
-            if b.is_empty() {
-                return if renamed { (Stack { count: a.count, ..build(a.item, da, name) }, 1) } else { none };
-            }
-            let Some(max) = durability(a.item) else { return none };
-            if crate::iteminfo::mends(a.item, b.item) {
-                // Each piece of the material gives a quarter of the tool's life back.
-                let units = material_units(max, da, b.count);
-                if units == 0 {
-                    return none;
-                }
-                let repaired = da.saturating_sub(units as u32 * (max / 4).max(1));
-                return (build(a.item, repaired, name), units + i32::from(renamed));
-            }
-            if a.item != b.item {
-                return none;
-            }
-            let Some((db, _)) = read(&b) else { return none };
-            if da == 0 && !renamed {
-                return none;
-            }
-            // The second tool's uses go into the first, and 12% on top.
-            let repaired = da.saturating_sub((max - db.min(max)) + max * 12 / 100);
-            (build(a.item, repaired, name), 2 + i32::from(renamed))
-        }
+        Station::Grindstone => grindstone(&slot(0), &slot(1)),
+        Station::Anvil => anvil(&slot(0), &slot(1), rename).map_or(none, |(made, cost, _)| (made, cost)),
     }
 }
 
-/// How many pieces of material mending takes: enough to finish the job, or all there are.
-fn material_units(max: u32, damage: u32, have: i32) -> i32 {
-    let each = (max / 4).max(1);
-    (damage.div_ceil(each) as i32).min(have).max(0)
+/// `GrindstoneMenu.createResult`: an item (or two of a kind, their uses put
+/// together with 5% on top) with all but its curses taken off.
+fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
+    use crate::enchant;
+    let none = (Stack::EMPTY, 0);
+    let (one, other) = match (a.is_empty(), b.is_empty()) {
+        (true, true) => return none,
+        (false, true) => (a, None),
+        (true, false) => (b, None),
+        (false, false) if a.item == b.item && durability(a.item).is_some() => (a, Some(b)),
+        _ => return none,
+    };
+    if !enchant::understood(one) || other.is_some_and(|o| !enchant::understood(o)) {
+        return none;
+    }
+    let curse = |list: Vec<(i32, i32)>| list.into_iter().filter(|(id, _)| enchant::in_tag(*id, "curse")).collect::<Vec<_>>();
+    let mut kept = curse(enchant::of(one));
+    let mut made = one.clone();
+    if let Some(other) = other {
+        // Nothing to do for two plain, unworn items.
+        let max = durability(one.item).unwrap_or(0);
+        let left = (max - enchant::damage(one).min(max)) + (max - enchant::damage(other).min(max)) + max * 5 / 100;
+        made = enchant::with_damage(&Stack { count: 1, ..made }, max.saturating_sub(left));
+        for c in curse(enchant::of(other)) {
+            if !kept.iter().any(|k| k.0 == c.0) {
+                kept.push(c);
+            }
+        }
+    } else if enchant::of(one).len() == kept.len() {
+        return none;
+    }
+    let mut made = enchant::replace(&made, &kept);
+    // An enchanted book with nothing left on it is a plain book again.
+    if crate::drops::item_name(made.item) == Some("enchanted_book") && kept.is_empty() {
+        made = Stack::new(crate::drops::item_named("book").unwrap_or(made.item), made.count);
+    }
+    // The anvil's cost starts again, from what is left.
+    let cost = kept.iter().fold(0, |c, _| c * 2 + 1);
+    (enchant::with_repair_cost(&made, cost), 0)
+}
+
+/// `AnvilMenu.createResult`: repairing with material or a second item,
+/// putting enchantments together (from an item or a book), and naming. The
+/// result, its cost in levels, and how much material it used (0: all of the
+/// second item).
+pub fn anvil(a: &Stack, b: &Stack, rename: Option<&str>) -> Option<(Stack, i32, i32)> {
+    use crate::enchant;
+    if a.is_empty() || !enchant::understood(a) || (!b.is_empty() && !enchant::understood(b)) {
+        return None;
+    }
+    let mut result = a.clone();
+    let mut enchantments = enchant::of(a);
+    let mut price = 0;
+    let base = enchant::repair_cost(a) + if b.is_empty() { 0 } else { enchant::repair_cost(b) };
+    let mut material = 0;
+    if !b.is_empty() {
+        let book = crate::drops::item_name(b.item) == Some("enchanted_book");
+        let max = durability(a.item);
+        if let (Some(max), true) = (max, crate::iteminfo::mends(a.item, b.item)) {
+            // Each piece of the material gives a quarter of the tool's life back.
+            let mut damage = enchant::damage(&result);
+            let mut repair = damage.min(max / 4);
+            if repair == 0 {
+                return None;
+            }
+            while repair > 0 && material < b.count {
+                damage -= repair;
+                price += 1;
+                material += 1;
+                repair = damage.min(max / 4);
+            }
+            result = enchant::with_damage(&result, damage);
+        } else {
+            if !book && (a.item != b.item || max.is_none()) {
+                return None;
+            }
+            if let (Some(max), false) = (max, book) {
+                // The second item's uses go into the first, and 12% on top.
+                let left = (max - enchant::damage(a).min(max)) + (max - enchant::damage(b).min(max)) + max * 12 / 100;
+                let damage = max.saturating_sub(left);
+                if damage < enchant::damage(&result) {
+                    result = enchant::with_damage(&result, damage);
+                    price += 2;
+                }
+            }
+            let (mut any_fits, mut any_clashes) = (false, false);
+            let target_is_book = crate::drops::item_name(a.item) == Some("enchanted_book");
+            for (id, level) in enchant::of(b) {
+                let Some(e) = enchant::get(id) else { continue };
+                let current = enchantments.iter().find(|(i, _)| *i == id).map_or(0, |(_, l)| *l);
+                let level = if current == level { level + 1 } else { level.max(current) };
+                let mut fits = target_is_book || e.supports(a.item);
+                for (other, _) in &enchantments {
+                    if *other != id && enchant::get(*other).is_some_and(|o| !e.compatible(o)) {
+                        fits = false;
+                        price += 1;
+                    }
+                }
+                if !fits {
+                    any_clashes = true;
+                    continue;
+                }
+                any_fits = true;
+                let level = level.min(e.max_level);
+                match enchantments.iter_mut().find(|(i, _)| *i == id) {
+                    Some(existing) => existing.1 = level,
+                    None => enchantments.push((id, level)),
+                }
+                let fee = if book { (e.anvil_cost / 2).max(1) } else { e.anvil_cost };
+                price += fee * level;
+                if a.count > 1 {
+                    price = 40;
+                }
+            }
+            if any_clashes && !any_fits {
+                return None;
+            }
+        }
+    }
+    // Naming: a new name, or taking the old one off with an empty box.
+    let old = enchant::name(a);
+    let wanted = rename.map(str::trim).filter(|n| n.len() <= 50);
+    let mut naming = 0;
+    match wanted {
+        Some("") if old.is_some() => {
+            naming = 1;
+            result = enchant::with_name(&result, None);
+        }
+        Some(name) if !name.is_empty() && Some(name) != old.as_deref() => {
+            naming = 1;
+            result = enchant::with_name(&result, Some(name));
+        }
+        _ => {}
+    }
+    price += naming;
+    let mut cost = base + price;
+    if price <= 0 {
+        return None;
+    }
+    if naming == price && naming > 0 && cost >= 40 {
+        cost = 39;
+    }
+    // Too expensive (except in creative, which the caller allows for).
+    if cost >= 40 {
+        return None;
+    }
+    let mut repair = enchant::repair_cost(&result);
+    if !b.is_empty() {
+        repair = repair.max(enchant::repair_cost(b));
+    }
+    if naming != price || naming == 0 {
+        repair = repair * 2 + 1;
+    }
+    result = enchant::replace(&enchant::with_repair_cost(&result, repair), &enchantments);
+    Some((result, cost, material))
 }
 
 /// Uses up the inputs after the result was taken.
@@ -247,10 +307,7 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
         Station::Smithing => inputs.iter_mut().for_each(one_less),
         Station::Anvil if inputs.len() >= 2 && crate::iteminfo::mends(inputs[0].item, inputs[1].item) => {
             // Only as much material as the mending took.
-            let used = match (durability(inputs[0].item), read(&inputs[0])) {
-                (Some(max), Some((damage, _))) => material_units(max, damage, inputs[1].count),
-                _ => inputs[1].count,
-            };
+            let used = anvil(&inputs[0], &inputs[1], None).map_or(inputs[1].count, |(_, _, used)| used);
             inputs[0] = Stack::EMPTY;
             inputs[1].count -= used;
             if inputs[1].count <= 0 {
@@ -325,6 +382,35 @@ mod tests {
         assert_eq!(result(Station::Stonecutter, &[Stack::new(item("stone"), 5)], pick, None).0, Stack::new(item("stone_slab"), 2));
         assert!(result(Station::Stonecutter, &[Stack::new(item("stone"), 5)], -1, None).0.is_empty(), "nothing chosen yet");
         assert!(cuts(item("dirt")).is_empty());
+    }
+
+    pub(super) fn build(item: i32, damage: u32, name: Option<&str>) -> Stack {
+        crate::enchant::with_name(&crate::enchant::with_damage(&Stack::new(item, 1), damage), name)
+    }
+
+    /// The damage and name of a stack.
+    fn read(stack: &Stack) -> Option<(u32, Option<String>)> {
+        crate::enchant::understood(stack).then(|| (crate::enchant::damage(stack), crate::enchant::name(stack)))
+    }
+
+    #[test]
+    fn an_anvil_puts_enchantments_together_and_a_grindstone_takes_them_off() {
+        use crate::enchant;
+        let sharp = enchant::named("sharpness").unwrap().id;
+        let smite = enchant::named("smite").unwrap().id;
+        let sword = Stack::new(item("diamond_sword"), 1);
+        let book = |id, level| enchant::apply(&Stack::new(item("book"), 1), &[(id, level)]);
+        // A book's enchantment goes on the sword, at a cost.
+        let (made, cost) = result(Station::Anvil, &[sword.clone(), book(sharp, 3)], 0, None);
+        assert_eq!((enchant::level(&made, "sharpness"), cost > 0), (3, true));
+        // Two books of the same level make the next level.
+        let (both, _) = result(Station::Anvil, &[book(sharp, 3), book(sharp, 3)], 0, None);
+        assert_eq!(enchant::level(&both, "sharpness"), 4);
+        // Sharpness and smite do not go together.
+        assert!(result(Station::Anvil, &[made.clone(), book(smite, 1)], 0, None).0.is_empty());
+        // The grindstone takes it off again.
+        let (plain, _) = result(Station::Grindstone, &[made, Stack::EMPTY], 0, None);
+        assert!(enchant::of(&plain).is_empty() && plain.item == item("diamond_sword"));
     }
 
     #[test]
@@ -487,7 +573,7 @@ mod box_tests {
         let shulker = crate::drops::item_named("shulker_box").unwrap();
         let mut contents = vec![vec![0u8]; 27];
         contents[0] = Stack::new(1, 64).to_raw();
-        contents[5] = build(crate::drops::item_named("iron_pickaxe").unwrap(), 17, Some("Digger")).to_raw();
+        contents[5] = super::tests::build(crate::drops::item_named("iron_pickaxe").unwrap(), 17, Some("Digger")).to_raw();
         let packed = pack_box(shulker, &contents);
         assert_eq!(unpack_box(&packed, 27), Some(contents));
         // An empty box is a plain item, and unpacks to nothing.

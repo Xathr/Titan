@@ -66,7 +66,7 @@ P 1 1
 I 20 golden_apple 1 1
 I 1 enchanted_golden_apple 1 1
 I 30 name_tag 1 1
-I 10 book 1 1
+I 10 book 1 1 R:#on_random_loot
 I 5 iron_pickaxe 1 1
 N 5
 P 2 4
@@ -94,26 +94,26 @@ I 1 enchanted_golden_apple 1 2
 I 1 music_disc_otherside 1 1
 I 2 compass 1 1
 I 2 sculk_catalyst 1 2
-I 2 diamond_hoe 1 1
+I 2 diamond_hoe 1 1 L:30:50:#on_random_loot
 I 2 lead 1 1
 I 2 diamond_horse_armor 1 1
 I 2 leather 1 5
 I 2 music_disc_13 1 1
 I 2 music_disc_cat 1 1
-I 2 diamond_leggings 1 1
-I 3 book 1 1
+I 2 diamond_leggings 1 1 L:30:50:#on_random_loot
+I 3 book 1 1 R:swift_sneak
 I 3 sculk 4 10
 I 3 sculk_sensor 1 3
 I 3 candle 1 4
 I 3 amethyst_shard 1 15
 I 3 experience_bottle 1 3
 I 3 glow_berries 1 15
-I 3 iron_leggings 1 1
+I 3 iron_leggings 1 1 L:20:39:#on_random_loot
 I 3 chiseled_soulshale 1 1
 I 4 echo_shard 1 3
 I 4 disc_fragment_5 1 3
 I 5 potion 1 3
-I 5 book 1 1
+I 5 book 1 1 R:#on_random_loot
 I 5 book 3 10
 I 5 bone 1 15
 I 5 soul_torch 1 15
@@ -133,7 +133,7 @@ T chests/bastion_bridge
 P 1 1
 I 1 lodestone 1 1
 P 1 2
-I 1 crossbow 1 1
+I 1 crossbow 1 1 R:#on_random_loot
 I 1 spectral_arrow 10 28
 I 1 gilded_blackstone 8 12
 I 1 crying_obsidian 3 8
@@ -141,11 +141,11 @@ I 1 gold_block 1 1
 I 1 gold_ingot 4 9
 I 1 iron_ingot 4 9
 I 1 golden_sword 1 1
-I 1 golden_chestplate 1 1
-I 1 golden_helmet 1 1
-I 1 golden_leggings 1 1
-I 1 golden_boots 1 1
-I 1 golden_axe 1 1
+I 1 golden_chestplate 1 1 R:#on_random_loot
+I 1 golden_helmet 1 1 R:#on_random_loot
+I 1 golden_leggings 1 1 R:#on_random_loot
+I 1 golden_boots 1 1 R:#on_random_loot
+I 1 golden_axe 1 1 R:#on_random_loot
 P 2 4
 I 1 string 1 6
 I 1 leather 1 3
@@ -160,8 +160,8 @@ N 9
 I 1 netherite_upgrade_smithing_template 1 1
 T chests/bastion_hoglin_stable
 P 1 1
-I 15 diamond_shovel 1 1
-I 12 diamond_pickaxe 1 1
+I 15 diamond_shovel 1 1 R:#on_random_loot
+I 12 diamond_pickaxe 1 1 R:#on_random_loot
 I 8 netherite_scrap 1 1
 I 12 ancient_debris 1 1
 I 5 ancient_debris 2 2
@@ -170,7 +170,7 @@ I 16 gold_block 2 4
 I 10 golden_carrot 8 17
 I 10 golden_apple 1 1
 P 3 4
-I 1 golden_axe 1 1
+I 1 golden_axe 1 1 R:#on_random_loot
 I 1 crying_obsidian 1 5
 I 1 glowstone 3 6
 I 1 gilded_blackstone 2 5
@@ -192,9 +192,9 @@ N 9
 I 1 netherite_upgrade_smithing_template 1 1
 T chests/bastion_other
 P 1 1
-I 6 diamond_pickaxe 1 1
+I 6 diamond_pickaxe 1 1 R:#on_random_loot
 I 6 diamond_shovel 1 1
-I 6 crossbow 1 1
+I 6 crossbow 1 1 R:#on_random_loot
 I 12 ancient_debris 1 1
 I 4 netherite_scrap 1 1
 I 10 spectral_arrow 10 22
@@ -202,12 +202,12 @@ I 9 piglin_banner_pattern 1 1
 I 5 music_disc_pigstep 1 1
 I 12 golden_carrot 6 17
 I 9 golden_apple 1 1
-I 10 book 1 1
+I 10 book 1 1 R:soul_speed
 P 2 2
-I 2 iron_sword 1 1
+I 2 iron_sword 1 1 R:#on_random_loot
 I 2 iron_block 1 1
-I 1 golden_boots 1 1
-I 1 golden_axe 1 1
+I 1 golden_boots 1 1 R:soul_speed
+I 1 golden_axe 1 1 R:#on_random_loot
 I 2 gold_block 1 1
 I 1 crossbow 1 1
 I 2 gold_ingot 1 6
@@ -241,12 +241,12 @@ I 15 netherite_ingot 1 1
 I 10 ancient_debris 1 1
 I 8 netherite_scrap 1 1
 I 4 ancient_debris 2 2
-I 6 diamond_sword 1 1
-I 6 diamond_spear 1 1
-I 6 diamond_chestplate 1 1
-I 6 diamond_helmet 1 1
-I 6 diamond_leggings 1 1
-I 6 diamond_boots 1 1
+I 6 diamond_sword 1 1 R:#on_random_loot
+I 6 diamond_spear 1 1 R:#on_random_loot
+I 6 diamond_chestplate 1 1 R:#on_random_loot
+I 6 diamond_helmet 1 1 R:#on_random_loot
+I 6 diamond_leggings 1 1 R:#on_random_loot
+I 6 diamond_boots 1 1 R:#on_random_loot
 I 6 diamond_sword 1 1
 I 6 diamond_spear 1 1
 I 5 diamond_chestplate 1 1
@@ -310,7 +310,7 @@ I 15 copper_horse_armor 1 1
 I 15 iron_horse_armor 1 1
 I 10 golden_horse_armor 1 1
 I 5 diamond_horse_armor 1 1
-I 20 book 1 1
+I 20 book 1 1 R:#on_random_loot
 I 20 golden_apple 1 1
 I 2 enchanted_golden_apple 1 1
 N 15
@@ -335,21 +335,21 @@ I 1 copper_horse_armor 1 1
 I 1 iron_horse_armor 1 1
 I 1 golden_horse_armor 1 1
 I 1 diamond_horse_armor 1 1
-I 3 diamond_sword 1 1
-I 3 diamond_spear 1 1
-I 3 diamond_boots 1 1
-I 3 diamond_chestplate 1 1
-I 3 diamond_leggings 1 1
-I 3 diamond_helmet 1 1
-I 3 diamond_pickaxe 1 1
-I 3 diamond_shovel 1 1
-I 3 iron_sword 1 1
-I 3 iron_boots 1 1
-I 3 iron_chestplate 1 1
-I 3 iron_leggings 1 1
-I 3 iron_helmet 1 1
-I 3 iron_pickaxe 1 1
-I 3 iron_shovel 1 1
+I 3 diamond_sword 1 1 L:20:39:#on_random_loot
+I 3 diamond_spear 1 1 L:20:39:#on_random_loot
+I 3 diamond_boots 1 1 L:20:39:#on_random_loot
+I 3 diamond_chestplate 1 1 L:20:39:#on_random_loot
+I 3 diamond_leggings 1 1 L:20:39:#on_random_loot
+I 3 diamond_helmet 1 1 L:20:39:#on_random_loot
+I 3 diamond_pickaxe 1 1 L:20:39:#on_random_loot
+I 3 diamond_shovel 1 1 L:20:39:#on_random_loot
+I 3 iron_sword 1 1 L:20:39:#on_random_loot
+I 3 iron_boots 1 1 L:20:39:#on_random_loot
+I 3 iron_chestplate 1 1 L:20:39:#on_random_loot
+I 3 iron_leggings 1 1 L:20:39:#on_random_loot
+I 3 iron_helmet 1 1 L:20:39:#on_random_loot
+I 3 iron_pickaxe 1 1 L:20:39:#on_random_loot
+I 3 iron_shovel 1 1 L:20:39:#on_random_loot
 P 1 1
 N 14
 I 1 spire_armor_trim_smithing_template 1 1
@@ -380,7 +380,7 @@ I 1 copper_horse_armor 1 1
 I 1 iron_horse_armor 1 1
 I 1 golden_horse_armor 1 1
 I 1 diamond_horse_armor 1 1
-I 1 book 1 1
+I 1 book 1 1 L:30:30:#on_random_loot
 P 1 1
 N 2
 I 1 wild_armor_trim_smithing_template 2 2
@@ -420,7 +420,7 @@ I 4 string 1 6
 I 4 arrow 2 7
 I 3 tripwire_hook 1 3
 I 3 iron_ingot 1 3
-I 1 book 1 1
+I 1 book 1 1 R:#on_random_loot
 P 0 1
 I 1 goat_horn 1 1
 P 1 1
@@ -435,15 +435,15 @@ I 40 flint_and_steel 1 1
 I 40 fire_charge 1 1
 I 15 golden_apple 1 1
 I 15 gold_nugget 4 24
-I 15 golden_sword 1 1
-I 15 golden_axe 1 1
-I 15 golden_hoe 1 1
-I 15 golden_shovel 1 1
-I 15 golden_pickaxe 1 1
-I 15 golden_boots 1 1
-I 15 golden_chestplate 1 1
-I 15 golden_helmet 1 1
-I 15 golden_leggings 1 1
+I 15 golden_sword 1 1 R:#on_random_loot
+I 15 golden_axe 1 1 R:#on_random_loot
+I 15 golden_hoe 1 1 R:#on_random_loot
+I 15 golden_shovel 1 1 R:#on_random_loot
+I 15 golden_pickaxe 1 1 R:#on_random_loot
+I 15 golden_boots 1 1 R:#on_random_loot
+I 15 golden_chestplate 1 1 R:#on_random_loot
+I 15 golden_helmet 1 1 R:#on_random_loot
+I 15 golden_leggings 1 1 R:#on_random_loot
 I 5 glistering_melon_slice 4 12
 I 5 golden_horse_armor 1 1
 I 5 light_weighted_pressure_plate 1 1
@@ -490,10 +490,10 @@ I 2 pumpkin 1 3
 I 2 bamboo 1 3
 I 3 gunpowder 1 5
 I 1 tnt 1 2
-I 3 leather_helmet 1 1
-I 3 leather_chestplate 1 1
-I 3 leather_leggings 1 1
-I 3 leather_boots 1 1
+I 3 leather_helmet 1 1 R:#on_random_loot
+I 3 leather_chestplate 1 1 R:#on_random_loot
+I 3 leather_leggings 1 1 R:#on_random_loot
+I 3 leather_boots 1 1 R:#on_random_loot
 P 1 1
 N 5
 I 1 coast_armor_trim_smithing_template 2 2
@@ -536,7 +536,7 @@ I 10 golden_horse_armor 1 1
 I 15 copper_horse_armor 1 1
 I 15 iron_horse_armor 1 1
 I 5 diamond_horse_armor 1 1
-I 10 book 1 1
+I 10 book 1 1 R:#on_random_loot
 P 1 4
 I 10 iron_ingot 1 4
 I 5 gold_ingot 1 4
@@ -596,7 +596,7 @@ I 1 iron_horse_armor 1 1
 I 1 golden_horse_armor 1 1
 I 1 diamond_horse_armor 1 1
 I 1 music_disc_otherside 1 1
-I 1 book 1 1
+I 1 book 1 1 L:30:30:#on_random_loot
 P 1 1
 N 9
 I 1 eye_armor_trim_smithing_template 1 1
@@ -609,19 +609,19 @@ I 10 coal 3 8
 I 15 bread 1 3
 I 15 apple 1 3
 I 1 iron_pickaxe 1 1
-I 1 book 1 1
+I 1 book 1 1 L:30:30:#on_random_loot
 T chests/stronghold_library
 P 2 10
 I 20 book 1 3
 I 20 paper 2 7
 I 1 map 1 1
 I 1 compass 1 1
-I 10 book 1 1
+I 10 book 1 1 L:30:30:#on_random_loot
 P 1 1
 I 1 eye_armor_trim_smithing_template 1 1
 T chests/trial_chambers/corridor
 P 1 3
-I 1 iron_axe 1 1
+I 1 iron_axe 1 1 R:#on_random_loot
 I 1 honeycomb 2 8
 I 2 stone_axe 1 1
 I 2 stone_pickaxe 1 1
@@ -650,7 +650,7 @@ I 20 amethyst_shard 8 20
 I 20 iron_block 1 2
 T chests/trial_chambers/intersection_barrel
 P 1 3
-I 1 diamond_axe 1 1
+I 1 diamond_axe 1 1 R:#on_random_loot
 I 1 diamond_pickaxe 1 1
 I 1 diamond 1 3
 I 1 compass 1 1
@@ -697,13 +697,13 @@ T chests/trial_chambers/reward_ominous_rare
 P 1 1
 I 5 emerald_block 1 1
 I 4 iron_block 1 1
-I 4 crossbow 1 1
+I 4 crossbow 1 1 L:5:20:#on_random_loot
 I 3 golden_apple 1 1
-I 3 diamond_axe 1 1
-I 3 diamond_chestplate 1 1
-I 2 book 1 1
-I 2 book 1 1
-I 2 book 1 1
+I 3 diamond_axe 1 1 L:10:20:#on_random_loot
+I 3 diamond_chestplate 1 1 L:10:20:#on_random_loot
+I 2 book 1 1 R:knockback+punch+smite+looting+multishot
+I 2 book 1 1 R:breach+density
+I 2 book 1 1 S:wind_burst:1
 I 1 diamond_block 1 1
 T chests/trial_chambers/reward_ominous_unique
 P 1 1
@@ -716,15 +716,15 @@ T chests/trial_chambers/reward_rare
 P 1 1
 I 3 emerald 2 4
 I 3 shield 1 1
-I 3 bow 1 1
-I 2 crossbow 1 1
-I 2 iron_axe 1 1
-I 2 iron_chestplate 1 1
+I 3 bow 1 1 L:5:15:#on_random_loot
+I 2 crossbow 1 1 L:5:20:#on_random_loot
+I 2 iron_axe 1 1 L:0:10:#on_random_loot
+I 2 iron_chestplate 1 1 L:0:10:#on_random_loot
 I 2 golden_carrot 1 2
-I 2 book 1 1
-I 2 book 1 1
-I 1 diamond_chestplate 1 1
-I 1 diamond_axe 1 1
+I 2 book 1 1 R:sharpness+bane_of_arthropods+efficiency+fortune+silk_touch+feather_falling
+I 2 book 1 1 R:riptide+loyalty+channeling+impaling+mending
+I 1 diamond_chestplate 1 1 L:5:15:#on_random_loot
+I 1 diamond_axe 1 1 L:5:15:#on_random_loot
 T chests/trial_chambers/reward_unique
 P 1 1
 I 4 golden_apple 1 1
@@ -757,10 +757,10 @@ I 2 stone_spear 1 1
 I 10 wheat 2 3
 P 1 1
 I 1 golden_apple 1 1
-I 5 book 1 1
+I 5 book 1 1 R:#on_random_loot
 I 1 leather_chestplate 1 1
 I 1 golden_helmet 1 1
-I 5 fishing_rod 1 1
+I 5 fishing_rod 1 1 R:#on_random_loot
 I 10 buried_treasure_map 1 1
 P 1 1
 N 148
@@ -779,7 +779,7 @@ I 10 wheat 2 3
 P 1 1
 I 1 leather_chestplate 1 1
 I 1 golden_helmet 1 1
-I 5 fishing_rod 1 1
+I 5 fishing_rod 1 1 R:#on_random_loot
 I 5 buried_treasure_map 1 1
 P 1 1
 N 148
@@ -989,7 +989,7 @@ I 15 music_disc_cat 1 1
 I 10 chainmail_chestplate 1 1
 I 15 diamond_hoe 1 1
 I 5 diamond_chestplate 1 1
-I 10 book 1 1
+I 10 book 1 1 R:#on_random_loot
 P 1 4
 I 10 iron_ingot 1 4
 I 5 gold_ingot 1 4
