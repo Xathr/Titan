@@ -70,6 +70,7 @@ pub async fn run(shared: Arc<Shared>) {
         crate::explosion::tick(&shared, ticks);
         crate::fire::tick(&shared, ticks);
         crate::arrows::tick(&shared);
+        shared.plugins.tick(&shared, ticks);
         if ticks % 20 == 0 {
             shared.plugins.on_second(&shared);
         }

@@ -162,6 +162,7 @@ happened by returning `1`; `0` lets it go ahead.
 | `on_respawn` | player | | A player is coming back after dying. |
 | `on_second` | | | Once a second while players are online. |
 | `on_server_stop` | | | The server is stopping (players are still online). |
+| `on_timer` | id | | A timer set with `schedule` has gone off. |
 | `titan_alloc` | len | pointer | Needed by any plugin with events that take text. |
 | `titan_free` | pointer, len | | Optional: called when the server is done with text it handed over. |
 
@@ -190,6 +191,8 @@ happened by returning `1`; `0` lets it go ahead.
 | `storage_get` | key, out pointer, capacity | length, or -1 | Reads a value this plugin saved; -1 if there is none. Written into the plugin's memory if it fits. |
 | `storage_set` | key, value | | Saves a value under a key. Kept in `plugins/<name>.data`, so it lasts across restarts and reloads. |
 | `storage_remove` | key | | Forgets a key. |
+| `schedule` | id, delay, period | | Sets a timer: `on_timer(id)` is called after `delay` ticks (20 a second), then every `period` ticks if `period` is above 0. Setting the same id again replaces the timer. |
+| `cancel_timer` | id | | Stops a timer. |
 | `online_players` | out pointer, capacity | length | Writes the names of the players online, one per line, into the plugin's memory if they fit in `capacity` bytes, and returns how many bytes they need (call again with more room if that is more than you gave). |
 
 Chat text may use `§` colour codes, for example `§a` for green and `§c` for red.
@@ -215,6 +218,9 @@ and exported functions works; the module must not need WASI. Some notes:
   long as the server runs. What must last across restarts goes in its storage
   (`storage_set` / `storage_get`), saved in `plugins/<name>.data` as plain
   text, one `key<TAB>value` a line. Each plugin sees only its own storage.
+- Timers count the server's ticks, which only run while someone is online:
+  a timer waits while the server is empty. `reload` clears all timers (set
+  them again in `on_load`).
 - `reload` in the console loads the plugins again, from scratch.
 - Players who were online before a `reload` see new commands in tab
   completion after they rejoin (the commands work at once either way).

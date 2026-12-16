@@ -26,6 +26,7 @@ unsafe extern "C" {
     fn is_op(player: *const u8, player_len: usize) -> i32;
     fn storage_get(key: *const u8, key_len: usize, out: *mut u8, capacity: usize) -> i32;
     fn storage_set(key: *const u8, key_len: usize, value: *const u8, value_len: usize);
+    fn schedule(id: i32, delay: i32, period: i32);
 }
 
 // Small safe wrappers, so the rest of the plugin reads plainly.
@@ -117,6 +118,8 @@ pub extern "C" fn on_load() {
     add_command("spawnpillar", "build a small pillar of gold at 0 64 0", true);
     add_command("sethome", "remember where you stand as your home", false);
     add_command("home", "go back to your home", false);
+    // A tip for everyone every five minutes (20 ticks a second), the first after one.
+    unsafe { schedule(TIP_TIMER, 20 * 60, 20 * 60 * 5) };
     say_to_console("example plugin ready");
 }
 
@@ -203,4 +206,13 @@ pub extern "C" fn on_command_any(player: *const u8, player_len: usize, line: *co
         return 1;
     }
     0
+}
+
+const TIP_TIMER: i32 = 1;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn on_timer(id: i32) {
+    if id == TIP_TIMER {
+        tell_everyone("§7Tip: /sethome remembers a spot, and /home takes you back to it.");
+    }
 }

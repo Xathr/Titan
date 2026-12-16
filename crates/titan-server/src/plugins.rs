@@ -36,6 +36,17 @@ pub enum Action {
     GameMode { player: String, mode: i32 },
     Give { player: String, item: String, count: i32 },
     Hotbar { player: String, text: String },
+    /// Call the plugin's `on_timer(id)` after `delay` ticks, then every `period` ticks if that is above 0.
+    Schedule { id: i32, delay: i32, period: i32 },
+    Cancel { id: i32 },
+}
+
+/// A plugin's timer waiting to go off.
+struct Timer {
+    plugin: String,
+    id: i32,
+    due: i64,
+    period: i64,
 }
 
 /// What a plugin's host functions see while it runs.
@@ -119,6 +130,9 @@ pub struct Plugins {
     loaded: Mutex<Vec<Plugin>>,
     /// Every event some plugin has, so events none has cost nothing.
     exported: Mutex<HashSet<String>>,
+    /// Timers plugins have set, and the tick it is now (by the server's count).
+    timers: Mutex<Vec<Timer>>,
+    now: std::sync::atomic::AtomicI64,
     shared: OnceLock<Weak<Shared>>,
 }
 
@@ -225,6 +239,12 @@ fn linker(engine: &Engine) -> Linker<Host> {
             }
         }
     });
+    let _ = linker.func_wrap("titan", "schedule", move |mut c: Caller<'_, Host>, id: i32, delay: i32, period: i32| {
+        push(&mut c, Some(Action::Schedule { id, delay: delay.max(1), period: period.max(0) }));
+    });
+    let _ = linker.func_wrap("titan", "cancel_timer", move |mut c: Caller<'_, Host>, id: i32| {
+        push(&mut c, Some(Action::Cancel { id }));
+    });
     let _ = linker.func_wrap("titan", "storage_remove", |mut c: Caller<'_, Host>, kp: i32, kl: i32| {
         if let Some(key) = read_text(&c, kp, kl) {
             let host = c.data_mut();
@@ -328,14 +348,14 @@ thread_local! {
 impl Plugins {
     /// No plugins.
     pub fn none() -> Self {
-        Self { engine: Engine::new(&Config::default()), dir: None, loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), shared: OnceLock::new() }
+        Self { engine: Engine::new(&Config::default()), dir: None, loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), shared: OnceLock::new() }
     }
 
     /// Loads every `.wasm` file in `dir` (making the folder if it is not there).
     pub fn load(dir: &Path) -> Self {
         let mut config = Config::default();
         config.consume_fuel(true);
-        let plugins = Self { engine: Engine::new(&config), dir: Some(dir.to_owned()), loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), shared: OnceLock::new() };
+        let plugins = Self { engine: Engine::new(&config), dir: Some(dir.to_owned()), loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), shared: OnceLock::new() };
         plugins.reload_files();
         plugins
     }
@@ -356,6 +376,7 @@ impl Plugins {
             }
         }
         *self.exported.lock().unwrap_or_else(|e| e.into_inner()) = loaded.iter().flat_map(Plugin::exports).collect();
+        self.timers.lock().unwrap_or_else(|e| e.into_inner()).clear();
         *self.loaded.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
     }
 
@@ -403,6 +424,11 @@ impl Plugins {
 
     /// Calls every plugin that has `export`; true if any returned non-zero (asked to cancel).
     fn each(&self, shared: &Shared, export: &str, texts: &[&str], numbers: &[i32]) -> bool {
+        self.each_in(shared, None, export, texts, numbers)
+    }
+
+    /// Like [`each`](Self::each), for one plugin only when `only` names it.
+    fn each_in(&self, shared: &Shared, only: Option<&str>, export: &str, texts: &[&str], numbers: &[i32]) -> bool {
         if DEPTH.get() >= 4 || !self.wants(export) {
             return false;
         }
@@ -415,20 +441,11 @@ impl Plugins {
             if loaded.is_empty() {
                 return false;
             }
-            for plugin in loaded.iter_mut() {
+            let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
+            for plugin in loaded.iter_mut().filter(|p| only.is_none_or(|name| p.name == name)) {
                 plugin.store.data_mut().shared = weak.clone();
                 cancelled |= plugin.call(export, texts, numbers, &online).is_some_and(|r| r != 0);
-                let asked = std::mem::take(&mut plugin.store.data_mut().actions);
-                for action in asked {
-                    match action {
-                        Action::Register { name, help, op_only } => {
-                            if !plugin.commands.iter().any(|c| c.name == name) {
-                                plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone() });
-                            }
-                        }
-                        other => actions.push((plugin.name.clone(), other)),
-                    }
-                }
+                actions.extend(self.take_actions(plugin, now));
             }
         }
         DEPTH.set(DEPTH.get() + 1);
@@ -489,6 +506,55 @@ impl Plugins {
         self.each(shared, "on_server_stop", &[], &[]);
     }
 
+    /// What a plugin asked for in its last call: commands and timers are noted
+    /// here, the rest returned to be carried out.
+    fn take_actions(&self, plugin: &mut Plugin, now: i64) -> Vec<(String, Action)> {
+        let mut out = Vec::new();
+        for action in std::mem::take(&mut plugin.store.data_mut().actions) {
+            match action {
+                Action::Register { name, help, op_only } => {
+                    if !plugin.commands.iter().any(|c| c.name == name) {
+                        plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone() });
+                    }
+                }
+                Action::Schedule { id, delay, period } => {
+                    let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
+                    timers.retain(|t| !(t.plugin == plugin.name && t.id == id));
+                    if timers.len() < 10_000 {
+                        timers.push(Timer { plugin: plugin.name.clone(), id, due: now + i64::from(delay), period: i64::from(period) });
+                    }
+                }
+                Action::Cancel { id } => self.timers.lock().unwrap_or_else(|e| e.into_inner()).retain(|t| !(t.plugin == plugin.name && t.id == id)),
+                other => out.push((plugin.name.clone(), other)),
+            }
+        }
+        out
+    }
+
+    /// Every tick: notes the time and sets off the timers that are due.
+    pub fn tick(&self, shared: &Shared, now: i64) {
+        self.now.store(now, std::sync::atomic::Ordering::Relaxed);
+        let due: Vec<(String, i32)> = {
+            let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
+            if timers.is_empty() {
+                return;
+            }
+            let mut due = Vec::new();
+            timers.retain_mut(|t| {
+                if t.due > now {
+                    return true;
+                }
+                due.push((t.plugin.clone(), t.id));
+                t.due = now + t.period;
+                t.period > 0
+            });
+            due
+        };
+        for (plugin, id) in due {
+            self.each_in(shared, Some(&plugin), "on_timer", &[], &[id]);
+        }
+    }
+
     /// Once a second, while players are online.
     pub fn on_second(&self, shared: &Shared) {
         self.each(shared, "on_second", &[], &[]);
@@ -508,7 +574,7 @@ impl Plugins {
             let plugin = loaded.iter_mut().find(|p| p.name == command.plugin)?;
             plugin.store.data_mut().shared = self.shared.get().cloned().unwrap_or_default();
             plugin.call("on_command", &[player, line], &[], &online);
-            actions.extend(std::mem::take(&mut plugin.store.data_mut().actions).into_iter().map(|a| (plugin.name.clone(), a)));
+            actions.extend(self.take_actions(plugin, self.now.load(std::sync::atomic::Ordering::Relaxed)));
         }
         if DEPTH.get() < 4 {
             DEPTH.set(DEPTH.get() + 1);
@@ -575,7 +641,7 @@ fn apply(shared: &Shared, plugin: &str, action: Action) {
                 shared.players.send_to(entity_id, crate::players::frame(&SystemChat { text, color: None, overlay: true }));
             }
         }
-        Action::Register { .. } => {}
+        Action::Register { .. } | Action::Schedule { .. } | Action::Cancel { .. } => {}
     }
 }
 
@@ -662,6 +728,32 @@ mod tests {
         let again = Plugin::load(&engine, &linker, &path).unwrap();
         assert_eq!(again.store.data().storage.get("home").map(String::as_str), Some("10 64 -3"));
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn timers_are_set_repeat_and_can_be_cancelled() {
+        const TIMER: &str = r#"
+            (module
+              (import "titan" "schedule" (func $schedule (param i32 i32 i32)))
+              (import "titan" "cancel_timer" (func $cancel (param i32)))
+              (func (export "on_load")
+                (call $schedule (i32.const 7) (i32.const 40) (i32.const 20))
+                (call $schedule (i32.const 8) (i32.const 5) (i32.const 0)))
+              (func (export "on_second") (call $cancel (i32.const 7))))
+        "#;
+        let plugins = Plugins::none();
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let linker = linker(&engine);
+        let mut plugin = Plugin::from_bytes(&engine, &linker, "timer", &wat::parse_str(TIMER).unwrap()).unwrap();
+        plugin.call("on_load", &[], &[], &[]);
+        assert!(plugins.take_actions(&mut plugin, 100).is_empty());
+        let timers = |p: &Plugins| p.timers.lock().unwrap().iter().map(|t| (t.id, t.due, t.period)).collect::<Vec<_>>();
+        assert_eq!(timers(&plugins), vec![(7, 140, 20), (8, 105, 0)]);
+        plugin.call("on_second", &[], &[], &[]);
+        plugins.take_actions(&mut plugin, 120);
+        assert_eq!(timers(&plugins), vec![(8, 105, 0)], "cancelled");
     }
 
     #[test]
