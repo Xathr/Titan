@@ -49,24 +49,18 @@ refresh rather than a code change.
 
 ## Known gaps in the play state
 
-* The world clock, weather and command tree are not sent yet.
 * Movement is not validated beyond rejecting non-finite or out-of-range
   coordinates.
 
 ## Known gaps in building
 
-* Blocks are placed in their default state: stairs, logs, doors, slabs and
-  other orientation-dependent blocks do not face the way the player does.
-* Only items that share a name with their block can be placed. Redstone, signs,
-  buckets, seeds and similar are not placeable yet.
-* Only signs have block entities (text, kept in `blockentities.json`). Chests, banners and the rest do not yet.
+* Banners and wall hanging signs are not placeable yet.
 * Light spreads like vanilla within a chunk: sky light falls through clear
   blocks and spreads sideways, leaves and water dim it, and torches, glowstone
   and other glowing blocks light their surroundings. Across chunk borders only
   daylight is carried over (from the neighbour's column heights), so a torch
   next to a border does not light the chunk on the other side, and partial
   blocks such as slabs and stairs do not shade light by their shape.
-* Fluids do not flow and nothing falls (no gravity blocks, no physics).
 * Every player receives every block change, however far away. Fine for a small
   server; it will be limited to players who can see the chunk.
 
@@ -74,7 +68,6 @@ refresh rather than a code change.
 
 * Only sneaking and sprinting are shown. Swimming, gliding, sleeping and
   riding are not, so other players stay upright in water.
-* Only the main-hand swing is relayed; the off hand is not.
 * Status effects such as being on fire or invisible are not modelled.
 
 ## Known gaps in saving
@@ -84,7 +77,6 @@ refresh rather than a code change.
 * A save rewrites each changed region file (up to 32 by 32 chunks) in full.
 * The blocks are saved in region files; each player's position, game mode and
   inventory are saved in `playerdata/` when they leave and at every autosave.
-* The world has no seed or settings file yet; it is always the flat world.
 
 ## Resource goals
 

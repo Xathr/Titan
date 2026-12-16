@@ -976,6 +976,13 @@ impl PlayerSlot<'_> {
         self.players.broadcast_except(frame(&swing), self.entity_id);
     }
 
+    /// Shows everyone else the player swinging the off-hand arm, which the
+    /// client does not report: it uses an item held there.
+    pub fn swing_off_hand(&self) {
+        let swing = SwingAnimation { entity_id: self.entity_id, off_hand: true };
+        self.players.broadcast_except(frame(&swing), self.entity_id);
+    }
+
     /// Where the player's feet are, as last reported by the client.
     /// Moves the player before they have joined (to a safe place to stand).
     pub fn set_start_height(&self, y: f64) {

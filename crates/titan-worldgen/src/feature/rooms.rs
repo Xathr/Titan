@@ -141,6 +141,7 @@ pub(super) fn place_room(m: &MonsterRoom, region: &mut Region, random: &mut Wg, 
             };
             if replaceable(region, x, y, z) {
                 region.set(x, y, z, m.chests[facing]);
+                region.note_loot((x, y, z), "chests/simple_dungeon");
             }
             // The loot table's seed.
             random.next_long();

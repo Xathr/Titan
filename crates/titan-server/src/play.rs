@@ -479,6 +479,9 @@ where
                     serverbound::USE_ITEM => {
                         let used: UseItem = packet.decode()?;
                         building::handle_use_item(shared, slot, &used);
+                        if used.off_hand && slot.inventory().is_some_and(|inv| crate::container::item_of(&inv[45]).is_some()) {
+                            slot.swing_off_hand();
+                        }
                         if !used.off_hand && crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                             if let Some(item) = slot.held_item() {
                                 if crate::iteminfo::food_of(item).is_some_and(|f| vitals.can_eat(f.always)) {
@@ -488,7 +491,11 @@ where
                         }
                     }
                     serverbound::USE_ITEM_ON => {
-                        building::handle_use(shared, slot, &hotbar, &packet.decode::<UseItemOn>()?);
+                        let used: UseItemOn = packet.decode()?;
+                        building::handle_use(shared, slot, &hotbar, &used);
+                        if used.off_hand && slot.inventory().is_some_and(|inv| crate::container::item_of(&inv[45]).is_some()) {
+                            slot.swing_off_hand();
+                        }
                     }
                     serverbound::ATTACK => {
                         let hit: titan_protocol::packets::play::Attack = packet.decode()?;

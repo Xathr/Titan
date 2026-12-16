@@ -429,6 +429,7 @@ pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, 
             }
         }
         Kind::SwampHut => swamp_hut(&mut canvas),
+        Kind::BuriedTreasure => buried_treasure(&mut canvas, random),
         Kind::DesertPyramid => {
             desert_pyramid(&mut canvas, random);
             canvas.hide_in_sand();
@@ -877,6 +878,39 @@ fn jungle_temple(c: &mut Canvas<'_>, random: &mut Wg) {
     c.place("sticky_piston[facing=west]", 10, -1, 8);
     c.place("repeater[facing=north]", 10, -2, 10);
     c.chest(9, -3, 10, "chests/jungle_temple", random);
+}
+
+/// `BuriedTreasurePiece.postProcess`: down from the sea floor to the first
+/// stone (or sandstone, granite, diorite, andesite) and the chest just above
+/// it, walled in with sand where it would be open.
+fn buried_treasure(c: &mut Canvas<'_>, random: &mut Wg) {
+    let (x, z) = (c.bounds[0], c.bounds[2]);
+    if !c.inside((x, 0, z)) {
+        return;
+    }
+    // OCEAN_FLOOR_WG: just above the highest block that stops movement.
+    let Some(top) = (MIN_Y..=319).rev().find(|&y| c.ctx.full_collision(c.region.get(x, y, z))) else { return };
+    let (sand, water, lava) = (c.ctx.ids.get("sand").copied(), c.ctx.water, c.ctx.ids.get("lava").copied());
+    let open = |id: u16| id == AIR || matches!(c.ctx.name(id), "cave_air" | "void_air") || id == water || Some(id) == lava;
+    let mut y = top + 1;
+    while y > MIN_Y {
+        let here = c.region.get(x, y, z);
+        let below = c.region.get(x, y - 1, z);
+        if matches!(c.ctx.name(below), "sandstone" | "stone" | "andesite" | "granite" | "diorite") {
+            let soft = if open(here) { sand.unwrap_or(here) } else { here };
+            for (dx, dy, dz) in [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)] {
+                let (nx, ny, nz) = (x + dx, y + dy, z + dz);
+                if !open(c.region.get(nx, ny, nz)) || !c.inside((nx, ny, nz)) {
+                    continue;
+                }
+                let fill = if open(c.region.get(nx, ny - 1, nz)) && dy != 1 { below } else { soft };
+                c.region.set(nx, ny, nz, fill);
+            }
+            c.chest(0, y - c.bounds[1], 0, "chests/buried_treasure", random);
+            return;
+        }
+        y -= 1;
+    }
 }
 
 /// The witch's hut: spruce planks on four oak posts, with a porch.

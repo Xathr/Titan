@@ -55,6 +55,7 @@ pub enum Kind {
     Stronghold,
     Monument,
     Mansion,
+    BuriedTreasure,
 }
 
 /// How a ruined portal is set in the land.
@@ -288,6 +289,11 @@ impl Set {
         if self.frequency >= 1.0 {
             return true;
         }
+        if self.reduction == 2 {
+            // `legacyArbitrarySaltProbabilityReducer`: one fixed salt, whatever the set's.
+            let seed = i64::from(chunk_x).wrapping_mul(341_873_128_712).wrapping_add(i64::from(chunk_z).wrapping_mul(132_897_987_541)).wrapping_add(seed).wrapping_add(10_387_320);
+            return LegacyRandom::new(seed).next_float() < self.frequency;
+        }
         if self.reduction == 3 {
             return large_feature_random(seed, chunk_x, chunk_z).next_double() < f64::from(self.frequency);
         }
@@ -382,6 +388,7 @@ impl Structures {
                     "stronghold" => Some(Kind::Stronghold),
                     "ocean_monument" => Some(Kind::Monument),
                     "woodland_mansion" => Some(Kind::Mansion),
+                    "buried_treasure" => Some(Kind::BuriedTreasure),
                     _ => None,
                 };
                 let setups = def["setups"]
@@ -417,7 +424,7 @@ impl Structures {
                 let placement = &set["placement"];
                 // Sets placed in rings come later.
                 let method = placement.get("frequency_reduction_method").and_then(Value::as_str).unwrap_or("default");
-                if bare(placement["type"].as_str()?) != "random_spread" || !matches!(method, "default" | "legacy_type_1" | "legacy_type_3") {
+                if bare(placement["type"].as_str()?) != "random_spread" || !matches!(method, "default" | "legacy_type_1" | "legacy_type_2" | "legacy_type_3") {
                     return None;
                 }
                 let entries: Vec<(usize, i32)> = set["structures"].as_array()?.iter().map(|e| Some((definitions.iter().position(|d| Some(d.name.as_str()) == e["structure"].as_str().map(bare))?, e["weight"].as_i64()? as i32))).collect::<Option<_>>()?;
@@ -427,6 +434,7 @@ impl Structures {
                     exclusion: placement.get("exclusion_zone").and_then(|zone| Some((usize::MAX, zone["chunk_count"].as_i64()? as i32))),
                     reduction: match method {
                         "legacy_type_1" => 1,
+                        "legacy_type_2" => 2,
                         "legacy_type_3" => 3,
                         _ => 0,
                     },
@@ -728,6 +736,15 @@ impl Structures {
                     .into_iter()
                     .map(|part| Built { template: part.template, position: part.position, rotation: part.rotation, pivot: (0, 0), keep_air: true, waterlog: true, integrity: None, hides_in: None, large: false, mirror: part.mirror, portal: None }.piece(Kind::Mansion))
                     .collect::<Option<Vec<_>>>()?
+            }
+            Kind::BuriedTreasure => {
+                // `onTopOfChunkCenter`: the middle of the chunk is its eighth block.
+                let (x, z) = (min_x + 8, min_z + 8);
+                if !definition.biomes.contains(&land.biome(x, land.floor_y(x, z), z)) {
+                    return None;
+                }
+                let at = (min_x + 9, min_z + 9);
+                vec![Piece { kind: Kind::BuriedTreasure, bounds: [at.0, 90, at.1, at.0, 90, at.1], orientation: 2, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None }]
             }
             Kind::Stronghold => {
                 if !definition.biomes.contains(&land.biome(min_x, 0, min_z)) {
