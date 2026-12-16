@@ -28,6 +28,7 @@ mod mobs;
 mod multiversion;
 mod logging;
 mod login;
+mod loot;
 mod nature;
 mod nbt;
 mod menu;

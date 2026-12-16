@@ -332,6 +332,12 @@ impl Generator {
         self.kind
     }
 
+    /// The loot table of the container a generated structure put at a spot, if one did.
+    pub fn loot_table_at(&self, pos: (i32, i32, i32)) -> Option<String> {
+        let vanilla = self.vanilla.as_ref()?;
+        vanilla.overworld.chunk_loot(pos.0 >> 4, pos.2 >> 4).into_iter().find(|(at, _)| *at == pos).map(|(_, table)| table)
+    }
+
     pub fn seed(&self) -> u64 {
         self.seed
     }

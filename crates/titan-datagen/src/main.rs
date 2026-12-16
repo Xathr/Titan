@@ -150,7 +150,14 @@ fn templates(dir: &Path) -> Result<Vec<u8>> {
                         states.insert(last);
                     }
                     None => {
-                        let extra = if data.is_some() { " n" } else { "" };
+                        // A block with data, and the loot table of a chest or barrel that has one.
+                        let extra = match data {
+                            Some(data) => match data["LootTable"].as_str() {
+                                Some(table) => format!(" n {}", table.trim_start_matches("minecraft:")),
+                                None => " n".to_owned(),
+                            },
+                            None => String::new(),
+                        };
                         let _ = writeln!(out, "B {} {} {} {state}{extra}", pos[0], pos[1], pos[2]);
                     }
                 }
@@ -188,6 +195,66 @@ fn nbt_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// The loot of chests and other containers, from the game's loot tables: `T`
+/// names a table, `P min max` starts a pool with its number of rolls, and
+/// each entry of the pool follows with its weight: `I weight item min max`
+/// for an item and how many, `N weight` for nothing, `R weight table` for
+/// another table's loot. (What else the game does to the items, such as
+/// enchanting them, is left out.)
+fn loot_tables(dir: &Path) -> Result<String> {
+    fn count_of(modifier: &Value) -> Option<(i64, i64)> {
+        match modifier {
+            Value::Array(list) => list.iter().find_map(count_of),
+            Value::Object(map) => {
+                if map.get("type").and_then(Value::as_str).is_some_and(|t| t.ends_with("set_count")) {
+                    return Some(range(&map["count"]));
+                }
+                map.values().find_map(count_of)
+            }
+            _ => None,
+        }
+    }
+    fn range(v: &Value) -> (i64, i64) {
+        match v {
+            Value::Object(map) => (map.get("min").and_then(Value::as_f64).unwrap_or(1.0) as i64, map.get("max").and_then(Value::as_f64).unwrap_or(1.0) as i64),
+            other => {
+                let n = other.as_f64().unwrap_or(1.0) as i64;
+                (n, n)
+            }
+        }
+    }
+    let mut out = String::new();
+    for group in ["chests", "dispensers"] {
+        let mut tables = serde_json::Map::new();
+        if dir.join(group).is_dir() {
+            collect_json(&dir.join(group), &format!("{group}/"), &mut tables)?;
+        }
+        for (name, table) in &tables {
+            let _ = writeln!(out, "T {}", name.trim_start_matches("minecraft:"));
+            for pool in table["pools"].as_array().into_iter().flatten() {
+                let (min, max) = range(&pool["rolls"]);
+                let _ = writeln!(out, "P {min} {max}");
+                for entry in pool["entries"].as_array().into_iter().flatten() {
+                    let weight = entry["weight"].as_i64().unwrap_or(1);
+                    match entry["type"].as_str().unwrap_or("").trim_start_matches("minecraft:") {
+                        "item" => {
+                            let (min, max) = entry.get("modifier").or_else(|| entry.get("functions")).and_then(count_of).unwrap_or((1, 1));
+                            let _ = writeln!(out, "I {weight} {} {min} {max}", entry["name"].as_str().unwrap_or("").trim_start_matches("minecraft:"));
+                        }
+                        "loot_table" => {
+                            let _ = writeln!(out, "R {weight} {}", entry["value"].as_str().unwrap_or("").trim_start_matches("minecraft:"));
+                        }
+                        _ => {
+                            let _ = writeln!(out, "N {weight}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(out)
 }
 
 /// The biomes an entry of a biome list stands for: itself, or everything in the tag it names.
@@ -407,6 +474,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("recipes.txt"), &crafting_recipes(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("stations.txt"), &stations(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("smelting.txt"), &smelting(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
+    write(output.join("loot.txt"), &loot_tables(&data.join("loot_table"))?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
     let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
     write(output.join("mining.txt"), &mining(input, block_ids, tags.get("block").ok_or("no block tags")?)?)?;

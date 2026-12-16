@@ -751,6 +751,17 @@ impl World {
     }
 
     /// Signs and other blocks with data.
+    /// Fills the chest, barrel or dispenser at a spot with its loot, if a
+    /// generated structure put it there and nobody has looked inside yet.
+    pub fn fill_loot(&self, pos: (i32, i32, i32), slots: usize) {
+        if self.entities.chest(pos).is_some() {
+            return;
+        }
+        let Some(table) = self.generator.loot_table_at(pos) else { return };
+        self.entities.create_box(pos, slots);
+        self.entities.set_chest(pos, crate::loot::fill(&table, self.generator.seed(), pos, slots));
+    }
+
     pub fn entities(&self) -> &crate::blockentity::BlockEntities {
         &self.entities
     }

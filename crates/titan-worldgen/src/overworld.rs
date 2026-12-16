@@ -440,6 +440,18 @@ impl Overworld {
         self.decorator.decorate_with(region, &self.structures.reaching(cx, cz, self));
     }
 
+    /// The chests and other containers structures put in a chunk, each with
+    /// the loot table it is to be filled from.
+    pub fn chunk_loot(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
+        let starts = self.structures.reaching(cx, cz, self);
+        if starts.is_empty() {
+            return Vec::new();
+        }
+        let mut region = self.region_around(cx, cz);
+        self.decorator.decorate_with(&mut region, &starts);
+        region.take_loot()
+    }
+
     /// The structures that start in a chunk.
     pub fn structures_starting_in(&self, cx: i32, cz: i32) -> crate::structure::Starts {
         self.structures.starting_in(cx, cz, self)
@@ -1158,6 +1170,24 @@ mod tests {
         let count = |name: &str| blocks.iter().filter(|&&b| palette.name(b).starts_with(name)).count();
         // The numbers the game's own code gives for this chunk.
         assert_eq!((count("dirt_path"), count("cobblestone")), (153, 103));
+    }
+
+    /// Structures' chests come with the loot tables they are filled from.
+    #[test]
+    fn structure_chests_name_their_loot() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 777);
+        // The four chests of the desert pyramid's chamber.
+        let pyramid: Vec<_> = [(119, -76), (120, -76), (119, -75), (120, -75)].into_iter().flat_map(|(cx, cz)| world.chunk_loot(cx, cz)).collect();
+        assert_eq!(pyramid.iter().filter(|(_, table)| table == "chests/desert_pyramid").count(), 4);
+        // The temple's two chests and two dispensers.
+        let temple = world.chunk_loot(-89, -144);
+        assert_eq!((temple.iter().filter(|(_, t)| t == "chests/jungle_temple").count(), temple.iter().filter(|(_, t)| t == "chests/jungle_temple_dispenser").count()), (2, 2));
+        // Village houses have chests too.
+        let village: Vec<_> = (36..=41).flat_map(|cx| (20..=25).map(move |cz| (cx, cz))).flat_map(|(cx, cz)| world.chunk_loot(cx, cz)).collect();
+        assert!(village.iter().any(|(_, t)| t.starts_with("chests/village/")), "{village:?}");
+        // Where there is no structure there is no loot.
+        assert!(world.chunk_loot(0, 0).is_empty());
     }
 
     /// Every feature a village piece can be is made.

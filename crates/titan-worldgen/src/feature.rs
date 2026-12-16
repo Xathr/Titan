@@ -526,6 +526,8 @@ pub struct Region {
     changes: Vec<(u8, u32, u16)>,
     /// The world's own random for the chunk being made, which a few blocks ask instead of their feature's.
     level_random: Option<crate::random::Random>,
+    /// Containers placed, with the loot table each is to be filled from.
+    loot: Vec<((i32, i32, i32), String)>,
 }
 
 fn column_index(x: i32, y: i32, z: i32) -> usize {
@@ -553,7 +555,7 @@ impl Region {
     pub fn new(center: (i32, i32), chunks: Vec<ChunkInput>, zoom_seed: i64, flags: std::sync::Arc<Vec<u8>>) -> Self {
         assert_eq!(chunks.len(), 9);
         let chunks = chunks.into_iter().map(|c| Chunk { blocks: c.blocks, biomes: c.biomes, heights: c.heights, snapshots: Default::default() }).collect();
-        Self { center, chunks, zoom_seed, flags, changes: Vec::new(), level_random: None }
+        Self { center, chunks, zoom_seed, flags, changes: Vec::new(), level_random: None, loot: Vec::new() }
     }
 
     /// Takes the chunk's own random out for use (made on first use, at the middle chunk's corner).
@@ -684,6 +686,16 @@ impl Region {
     }
 
     /// Every block the features wrote, in order (a later write wins).
+    /// Remembers that the container at a spot holds a loot table's loot.
+    pub fn note_loot(&mut self, pos: (i32, i32, i32), table: &str) {
+        self.loot.push((pos, table.to_owned()));
+    }
+
+    /// The containers placed and their loot tables.
+    pub fn take_loot(&mut self) -> Vec<((i32, i32, i32), String)> {
+        std::mem::take(&mut self.loot)
+    }
+
     pub fn into_changes(self) -> Vec<(u8, u32, u16)> {
         self.changes
     }

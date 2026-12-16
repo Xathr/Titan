@@ -1,0 +1,1032 @@
+T chests/abandoned_camp_common_chest
+P 4 6
+I 1 arrow 4 4
+I 1 map 1 1
+I 1 bone 2 4
+I 1 cobweb 1 1
+I 1 compass 1 1
+I 1 map 1 2
+I 1 gunpowder 2 4
+I 1 fishing_rod 1 1
+I 1 flint_and_steel 1 1
+I 1 glass_bottle 1 4
+I 1 lead 1 3
+I 1 leather 1 4
+I 1 bundle 1 1
+I 1 rabbit_hide 1 4
+I 1 saddle 1 1
+I 1 white_candle 1 3
+P 2 2
+I 1 bow 1 1
+I 1 bucket 1 1
+I 1 copper_axe 1 1
+I 1 copper_boots 1 1
+I 1 copper_chestplate 1 1
+I 1 copper_leggings 1 1
+I 1 copper_spear 1 1
+I 1 copper_sword 1 1
+I 1 spyglass 1 1
+I 1 shears 1 1
+P 1 1
+I 1 abandoned_camp_map 1 1
+I 1 abandoned_camp_map 1 1
+I 1 abandoned_camp_map 1 1
+I 1 abandoned_camp_map 1 1
+I 1 abandoned_camp_map 1 1
+I 1 abandoned_camp_map 1 1
+I 1 abandoned_camp_map 1 1
+I 1 abandoned_camp_map 1 1
+T chests/abandoned_camp_secret_chest
+P 2 2
+I 1 diamond 1 1
+I 1 potion 1 1
+I 1 potion 1 1
+I 1 potion 1 1
+I 1 potion 1 1
+P 4 6
+I 1 map 1 1
+I 1 copper_ingot 1 2
+I 1 gold_ingot 1 2
+I 1 iron_ingot 1 1
+P 0 1
+I 1 iron_axe 1 1
+I 1 iron_boots 1 1
+I 1 iron_leggings 1 1
+I 1 iron_spear 1 1
+P 1 1
+I 1 buried_ancient_city_map 1 1
+I 1 buried_trial_chambers_map 1 1
+I 1 buried_mineshaft_map 1 1
+I 1 desert_pyramid_map 1 1
+I 1 jungle_pyramid_map 1 1
+I 1 warm_ocean_ruins_map 1 1
+I 1 woodland_mansion_map 1 1
+T chests/abandoned_mineshaft
+P 1 1
+I 20 golden_apple 1 1
+I 1 enchanted_golden_apple 1 1
+I 30 name_tag 1 1
+I 10 book 1 1
+I 5 iron_pickaxe 1 1
+N 5
+P 2 4
+I 10 iron_ingot 1 5
+I 5 gold_ingot 1 3
+I 5 redstone 4 9
+I 5 lapis_lazuli 4 9
+I 3 diamond 1 2
+I 10 coal 3 8
+I 15 bread 1 3
+I 15 glow_berries 3 6
+I 10 melon_seeds 2 4
+I 10 pumpkin_seeds 2 4
+I 10 beetroot_seeds 2 4
+P 3 3
+I 20 rail 4 8
+I 5 powered_rail 1 4
+I 5 detector_rail 1 4
+I 5 activator_rail 1 4
+I 15 torch 1 16
+I 10 music_disc_bounce 1 1
+T chests/ancient_city
+P 5 10
+I 1 enchanted_golden_apple 1 2
+I 1 music_disc_otherside 1 1
+I 2 compass 1 1
+I 2 sculk_catalyst 1 2
+I 2 diamond_hoe 1 1
+I 2 lead 1 1
+I 2 diamond_horse_armor 1 1
+I 2 leather 1 5
+I 2 music_disc_13 1 1
+I 2 music_disc_cat 1 1
+I 2 diamond_leggings 1 1
+I 3 book 1 1
+I 3 sculk 4 10
+I 3 sculk_sensor 1 3
+I 3 candle 1 4
+I 3 amethyst_shard 1 15
+I 3 experience_bottle 1 3
+I 3 glow_berries 1 15
+I 3 iron_leggings 1 1
+I 3 chiseled_soulshale 1 1
+I 4 echo_shard 1 3
+I 4 disc_fragment_5 1 3
+I 5 potion 1 3
+I 5 book 1 1
+I 5 book 3 10
+I 5 bone 1 15
+I 5 soul_torch 1 15
+I 7 coal 6 15
+P 1 1
+N 75
+I 4 ward_armor_trim_smithing_template 1 1
+I 1 silence_armor_trim_smithing_template 1 1
+T chests/ancient_city_ice_box
+P 4 10
+I 1 suspicious_stew 2 6
+I 1 golden_carrot 1 10
+I 1 baked_potato 1 10
+I 2 packed_ice 2 6
+I 4 snowball 2 6
+T chests/bastion_bridge
+P 1 1
+I 1 lodestone 1 1
+P 1 2
+I 1 crossbow 1 1
+I 1 spectral_arrow 10 28
+I 1 gilded_blackstone 8 12
+I 1 crying_obsidian 3 8
+I 1 gold_block 1 1
+I 1 gold_ingot 4 9
+I 1 iron_ingot 4 9
+I 1 golden_sword 1 1
+I 1 golden_chestplate 1 1
+I 1 golden_helmet 1 1
+I 1 golden_leggings 1 1
+I 1 golden_boots 1 1
+I 1 golden_axe 1 1
+P 2 4
+I 1 string 1 6
+I 1 leather 1 3
+I 1 arrow 5 17
+I 1 iron_nugget 2 6
+I 1 gold_nugget 2 6
+P 1 1
+N 11
+I 1 snout_armor_trim_smithing_template 1 1
+P 1 1
+N 9
+I 1 netherite_upgrade_smithing_template 1 1
+T chests/bastion_hoglin_stable
+P 1 1
+I 15 diamond_shovel 1 1
+I 12 diamond_pickaxe 1 1
+I 8 netherite_scrap 1 1
+I 12 ancient_debris 1 1
+I 5 ancient_debris 2 2
+I 12 saddle 1 1
+I 16 gold_block 2 4
+I 10 golden_carrot 8 17
+I 10 golden_apple 1 1
+P 3 4
+I 1 golden_axe 1 1
+I 1 crying_obsidian 1 5
+I 1 glowstone 3 6
+I 1 gilded_blackstone 2 5
+I 1 soul_sand 2 7
+I 1 crimson_nylium 2 7
+I 1 gold_nugget 2 8
+I 1 leather 1 3
+I 1 arrow 5 17
+I 1 string 3 8
+I 1 porkchop 2 5
+I 1 cooked_porkchop 2 5
+I 1 crimson_fungus 2 7
+I 1 crimson_roots 2 7
+P 1 1
+N 11
+I 1 snout_armor_trim_smithing_template 1 1
+P 1 1
+N 9
+I 1 netherite_upgrade_smithing_template 1 1
+T chests/bastion_other
+P 1 1
+I 6 diamond_pickaxe 1 1
+I 6 diamond_shovel 1 1
+I 6 crossbow 1 1
+I 12 ancient_debris 1 1
+I 4 netherite_scrap 1 1
+I 10 spectral_arrow 10 22
+I 9 piglin_banner_pattern 1 1
+I 5 music_disc_pigstep 1 1
+I 12 golden_carrot 6 17
+I 9 golden_apple 1 1
+I 10 book 1 1
+P 2 2
+I 2 iron_sword 1 1
+I 2 iron_block 1 1
+I 1 golden_boots 1 1
+I 1 golden_axe 1 1
+I 2 gold_block 1 1
+I 1 crossbow 1 1
+I 2 gold_ingot 1 6
+I 2 iron_ingot 1 6
+I 1 golden_sword 1 1
+I 1 golden_chestplate 1 1
+I 1 golden_helmet 1 1
+I 1 golden_leggings 1 1
+I 1 golden_boots 1 1
+I 2 crying_obsidian 1 5
+P 3 4
+I 2 gilded_blackstone 1 5
+I 1 iron_chain 2 10
+I 2 magma_cream 2 6
+I 1 bone_block 3 6
+I 1 iron_nugget 2 8
+I 1 obsidian 4 6
+I 1 gold_nugget 2 8
+I 1 string 4 6
+I 2 arrow 5 17
+I 1 cooked_porkchop 1 1
+P 1 1
+N 11
+I 1 snout_armor_trim_smithing_template 1 1
+P 1 1
+N 9
+I 1 netherite_upgrade_smithing_template 1 1
+T chests/bastion_treasure
+P 3 3
+I 15 netherite_ingot 1 1
+I 10 ancient_debris 1 1
+I 8 netherite_scrap 1 1
+I 4 ancient_debris 2 2
+I 6 diamond_sword 1 1
+I 6 diamond_spear 1 1
+I 6 diamond_chestplate 1 1
+I 6 diamond_helmet 1 1
+I 6 diamond_leggings 1 1
+I 6 diamond_boots 1 1
+I 6 diamond_sword 1 1
+I 6 diamond_spear 1 1
+I 5 diamond_chestplate 1 1
+I 5 diamond_helmet 1 1
+I 5 diamond_boots 1 1
+I 5 diamond_leggings 1 1
+I 5 diamond 2 6
+I 2 enchanted_golden_apple 1 1
+P 3 4
+I 1 spectral_arrow 12 25
+I 1 gold_block 2 5
+I 1 iron_block 2 5
+I 1 gold_ingot 3 9
+I 1 iron_ingot 3 9
+I 1 crying_obsidian 3 5
+I 1 quartz 8 23
+I 1 gilded_blackstone 5 15
+I 1 magma_cream 3 8
+P 1 1
+N 11
+I 1 snout_armor_trim_smithing_template 1 1
+P 1 1
+I 1 netherite_upgrade_smithing_template 1 1
+T chests/buried_treasure
+P 1 1
+I 1 heart_of_the_sea 1 1
+P 5 8
+I 20 iron_ingot 1 4
+I 10 gold_ingot 1 4
+I 5 tnt 1 2
+P 1 3
+I 5 emerald 4 8
+I 5 diamond 1 2
+I 5 prismarine_crystals 1 5
+P 0 1
+I 1 leather_chestplate 1 1
+I 1 iron_sword 1 1
+I 1 iron_spear 1 1
+P 2 2
+I 1 cooked_cod 2 4
+I 1 cooked_salmon 2 4
+P 0 2
+I 1 potion 1 1
+P 1 1
+N 148
+I 20 copper_nautilus_armor 1 1
+I 10 iron_nautilus_armor 1 1
+I 5 golden_nautilus_armor 1 1
+I 2 diamond_nautilus_armor 1 1
+T chests/desert_pyramid
+P 2 4
+I 5 diamond 1 3
+I 15 iron_ingot 1 5
+I 15 gold_ingot 2 7
+I 15 emerald 1 3
+I 25 bone 4 6
+I 25 spider_eye 1 3
+I 25 rotten_flesh 3 7
+I 20 leather 1 5
+I 15 copper_horse_armor 1 1
+I 15 iron_horse_armor 1 1
+I 10 golden_horse_armor 1 1
+I 5 diamond_horse_armor 1 1
+I 20 book 1 1
+I 20 golden_apple 1 1
+I 2 enchanted_golden_apple 1 1
+N 15
+P 4 4
+I 10 bone 1 8
+I 10 gunpowder 1 8
+I 10 rotten_flesh 1 8
+I 10 string 1 8
+I 10 sand 1 8
+P 1 1
+N 6
+I 1 dune_armor_trim_smithing_template 2 2
+T chests/end_city_treasure
+P 2 6
+I 5 diamond 2 7
+I 10 iron_ingot 4 8
+I 15 gold_ingot 2 7
+I 2 emerald 2 6
+I 5 beetroot_seeds 1 10
+I 3 saddle 1 1
+I 1 copper_horse_armor 1 1
+I 1 iron_horse_armor 1 1
+I 1 golden_horse_armor 1 1
+I 1 diamond_horse_armor 1 1
+I 3 diamond_sword 1 1
+I 3 diamond_spear 1 1
+I 3 diamond_boots 1 1
+I 3 diamond_chestplate 1 1
+I 3 diamond_leggings 1 1
+I 3 diamond_helmet 1 1
+I 3 diamond_pickaxe 1 1
+I 3 diamond_shovel 1 1
+I 3 iron_sword 1 1
+I 3 iron_boots 1 1
+I 3 iron_chestplate 1 1
+I 3 iron_leggings 1 1
+I 3 iron_helmet 1 1
+I 3 iron_pickaxe 1 1
+I 3 iron_shovel 1 1
+P 1 1
+N 14
+I 1 spire_armor_trim_smithing_template 1 1
+T chests/igloo_chest
+P 2 8
+I 15 apple 1 3
+I 15 coal 1 4
+I 10 gold_nugget 1 3
+I 2 stone_axe 1 1
+I 10 rotten_flesh 1 1
+I 1 emerald 1 1
+I 10 wheat 2 3
+P 1 1
+I 1 golden_apple 1 1
+P 1 1
+I 1 music_disc_flurry 1 1
+T chests/jungle_temple
+P 2 6
+I 3 diamond 1 3
+I 10 iron_ingot 1 5
+I 15 gold_ingot 2 7
+I 15 bamboo 1 3
+I 2 emerald 1 3
+I 20 bone 4 6
+I 16 rotten_flesh 3 7
+I 3 leather 1 5
+I 1 copper_horse_armor 1 1
+I 1 iron_horse_armor 1 1
+I 1 golden_horse_armor 1 1
+I 1 diamond_horse_armor 1 1
+I 1 book 1 1
+P 1 1
+N 2
+I 1 wild_armor_trim_smithing_template 2 2
+T chests/jungle_temple_dispenser
+P 1 2
+I 30 arrow 2 7
+T chests/nether_bridge
+P 2 4
+I 5 diamond 1 3
+I 5 iron_ingot 1 5
+I 15 gold_ingot 1 3
+I 5 golden_sword 1 1
+I 5 golden_chestplate 1 1
+I 5 flint_and_steel 1 1
+I 5 nether_wart 3 7
+I 10 saddle 1 1
+I 8 golden_horse_armor 1 1
+I 5 copper_horse_armor 1 1
+I 5 iron_horse_armor 1 1
+I 3 diamond_horse_armor 1 1
+I 2 obsidian 2 4
+P 1 1
+N 14
+I 1 rib_armor_trim_smithing_template 1 1
+T chests/pillager_outpost
+P 0 1
+I 1 crossbow 1 1
+P 2 3
+I 7 wheat 3 5
+I 5 potato 2 5
+I 5 carrot 3 5
+P 1 3
+I 1 dark_oak_log 2 3
+P 2 3
+I 7 experience_bottle 1 1
+I 4 string 1 6
+I 4 arrow 2 7
+I 3 tripwire_hook 1 3
+I 3 iron_ingot 1 3
+I 1 book 1 1
+P 0 1
+I 1 goat_horn 1 1
+P 1 1
+N 3
+I 1 sentry_armor_trim_smithing_template 2 2
+T chests/ruined_portal
+P 4 8
+I 40 obsidian 1 2
+I 40 flint 1 4
+I 40 iron_nugget 9 18
+I 40 flint_and_steel 1 1
+I 40 fire_charge 1 1
+I 15 golden_apple 1 1
+I 15 gold_nugget 4 24
+I 15 golden_sword 1 1
+I 15 golden_axe 1 1
+I 15 golden_hoe 1 1
+I 15 golden_shovel 1 1
+I 15 golden_pickaxe 1 1
+I 15 golden_boots 1 1
+I 15 golden_chestplate 1 1
+I 15 golden_helmet 1 1
+I 15 golden_leggings 1 1
+I 5 glistering_melon_slice 4 12
+I 5 golden_horse_armor 1 1
+I 5 light_weighted_pressure_plate 1 1
+I 5 golden_carrot 4 12
+I 5 clock 1 1
+I 5 gold_ingot 2 8
+I 1 bell 1 1
+I 1 enchanted_golden_apple 1 1
+I 1 gold_block 1 2
+P 1 1
+N 1
+I 2 lodestone 1 2
+T chests/shipwreck_map
+P 1 1
+I 1 buried_treasure_map 1 1
+P 3 3
+I 1 compass 1 1
+I 1 map 1 1
+I 1 clock 1 1
+I 20 paper 1 10
+I 10 feather 1 5
+I 5 book 1 5
+P 1 1
+N 5
+I 1 coast_armor_trim_smithing_template 2 2
+P 1 1
+N 148
+I 20 copper_nautilus_armor 1 1
+I 10 iron_nautilus_armor 1 1
+I 5 golden_nautilus_armor 1 1
+I 2 diamond_nautilus_armor 1 1
+T chests/shipwreck_supply
+P 3 10
+I 8 paper 1 12
+I 7 potato 2 6
+I 7 moss_block 1 4
+I 7 poisonous_potato 2 6
+I 7 carrot 4 8
+I 7 wheat 8 21
+I 10 suspicious_stew 1 1
+I 6 coal 2 8
+I 5 rotten_flesh 5 24
+I 2 pumpkin 1 3
+I 2 bamboo 1 3
+I 3 gunpowder 1 5
+I 1 tnt 1 2
+I 3 leather_helmet 1 1
+I 3 leather_chestplate 1 1
+I 3 leather_leggings 1 1
+I 3 leather_boots 1 1
+P 1 1
+N 5
+I 1 coast_armor_trim_smithing_template 2 2
+P 1 1
+N 148
+I 20 copper_nautilus_armor 1 1
+I 10 iron_nautilus_armor 1 1
+I 5 golden_nautilus_armor 1 1
+I 2 diamond_nautilus_armor 1 1
+T chests/shipwreck_treasure
+P 3 6
+I 90 iron_ingot 1 5
+I 10 gold_ingot 1 5
+I 40 emerald 1 5
+I 5 diamond 1 1
+I 5 experience_bottle 1 1
+P 2 5
+I 50 iron_nugget 1 10
+I 10 gold_nugget 1 10
+I 20 lapis_lazuli 1 10
+P 1 1
+N 5
+I 1 coast_armor_trim_smithing_template 2 2
+P 1 1
+N 148
+I 20 copper_nautilus_armor 1 1
+I 10 iron_nautilus_armor 1 1
+I 5 golden_nautilus_armor 1 1
+I 2 diamond_nautilus_armor 1 1
+T chests/simple_dungeon
+P 1 3
+I 20 leather 1 5
+I 15 golden_apple 1 1
+I 2 enchanted_golden_apple 1 1
+I 2 music_disc_otherside 1 1
+I 15 music_disc_13 1 1
+I 15 music_disc_cat 1 1
+I 20 name_tag 1 1
+I 10 golden_horse_armor 1 1
+I 15 copper_horse_armor 1 1
+I 15 iron_horse_armor 1 1
+I 5 diamond_horse_armor 1 1
+I 10 book 1 1
+P 1 4
+I 10 iron_ingot 1 4
+I 5 gold_ingot 1 4
+I 20 bread 1 1
+I 20 wheat 1 4
+I 10 bucket 1 1
+I 15 redstone 1 4
+I 15 coal 1 4
+I 10 melon_seeds 2 4
+I 10 pumpkin_seeds 2 4
+I 10 beetroot_seeds 2 4
+P 3 3
+I 10 bone 1 8
+I 10 gunpowder 1 8
+I 10 rotten_flesh 1 8
+I 10 string 1 8
+T chests/spawn_bonus_chest
+P 1 1
+I 1 stone_axe 1 1
+I 3 wooden_axe 1 1
+P 1 1
+I 1 stone_pickaxe 1 1
+I 3 wooden_pickaxe 1 1
+P 3 3
+I 5 apple 1 2
+I 3 bread 1 2
+I 3 salmon 1 2
+P 4 4
+I 10 stick 1 12
+I 10 oak_planks 1 12
+I 3 oak_log 1 3
+I 3 spruce_log 1 3
+I 3 birch_log 1 3
+I 3 jungle_log 1 3
+I 3 acacia_log 1 3
+I 3 dark_oak_log 1 3
+I 3 mangrove_log 1 3
+T chests/stronghold_corridor
+P 2 3
+I 10 ender_pearl 1 1
+I 3 diamond 1 3
+I 10 iron_ingot 1 5
+I 5 gold_ingot 1 3
+I 5 redstone 4 9
+I 15 bread 1 3
+I 15 apple 1 3
+I 5 iron_pickaxe 1 1
+I 5 iron_sword 1 1
+I 5 iron_chestplate 1 1
+I 5 iron_helmet 1 1
+I 5 iron_leggings 1 1
+I 5 iron_boots 1 1
+I 1 golden_apple 1 1
+I 1 leather 1 5
+I 1 copper_horse_armor 1 1
+I 1 iron_horse_armor 1 1
+I 1 golden_horse_armor 1 1
+I 1 diamond_horse_armor 1 1
+I 1 music_disc_otherside 1 1
+I 1 book 1 1
+P 1 1
+N 9
+I 1 eye_armor_trim_smithing_template 1 1
+T chests/stronghold_crossing
+P 1 4
+I 10 iron_ingot 1 5
+I 5 gold_ingot 1 3
+I 5 redstone 4 9
+I 10 coal 3 8
+I 15 bread 1 3
+I 15 apple 1 3
+I 1 iron_pickaxe 1 1
+I 1 book 1 1
+T chests/stronghold_library
+P 2 10
+I 20 book 1 3
+I 20 paper 2 7
+I 1 map 1 1
+I 1 compass 1 1
+I 10 book 1 1
+P 1 1
+I 1 eye_armor_trim_smithing_template 1 1
+T chests/trial_chambers/corridor
+P 1 3
+I 1 iron_axe 1 1
+I 1 honeycomb 2 8
+I 2 stone_axe 1 1
+I 2 stone_pickaxe 1 1
+I 2 ender_pearl 1 2
+I 2 bamboo_hanging_sign 1 4
+I 2 bamboo_planks 3 6
+I 2 scaffolding 2 10
+I 2 torch 3 6
+I 3 tuff 8 20
+T chests/trial_chambers/entrance
+P 2 3
+I 1 trial_key 1 1
+I 5 stick 2 5
+I 10 wooden_axe 1 1
+I 10 honeycomb 2 8
+I 10 arrow 5 10
+T chests/trial_chambers/intersection
+P 1 3
+I 1 diamond_block 1 1
+I 5 emerald_block 1 3
+I 5 diamond_axe 1 1
+I 5 diamond_pickaxe 1 1
+I 10 diamond 1 2
+I 20 cake 1 4
+I 20 amethyst_shard 8 20
+I 20 iron_block 1 2
+T chests/trial_chambers/intersection_barrel
+P 1 3
+I 1 diamond_axe 1 1
+I 1 diamond_pickaxe 1 1
+I 1 diamond 1 3
+I 1 compass 1 1
+I 1 bucket 1 2
+I 4 golden_axe 1 1
+I 4 golden_pickaxe 1 1
+I 10 bamboo_planks 5 15
+I 10 baked_potato 6 10
+T chests/trial_chambers/reward
+P 1 1
+R 8 chests/trial_chambers/reward_rare
+R 2 chests/trial_chambers/reward_common
+P 1 3
+R 1 chests/trial_chambers/reward_common
+P 1 1
+R 1 chests/trial_chambers/reward_unique
+T chests/trial_chambers/reward_common
+P 1 1
+I 4 arrow 2 8
+I 4 tipped_arrow 2 8
+I 4 emerald 2 4
+I 3 wind_charge 1 3
+I 3 iron_ingot 1 4
+I 3 honey_bottle 1 2
+I 2 ominous_bottle 1 1
+I 1 wind_charge 4 12
+I 1 diamond 1 2
+T chests/trial_chambers/reward_ominous
+P 1 1
+R 8 chests/trial_chambers/reward_ominous_rare
+R 2 chests/trial_chambers/reward_ominous_common
+P 1 3
+R 1 chests/trial_chambers/reward_ominous_common
+P 1 1
+R 1 chests/trial_chambers/reward_ominous_unique
+T chests/trial_chambers/reward_ominous_common
+P 1 1
+I 5 emerald 4 10
+I 4 wind_charge 8 12
+I 3 tipped_arrow 4 12
+I 2 diamond 2 3
+I 1 ominous_bottle 1 1
+T chests/trial_chambers/reward_ominous_rare
+P 1 1
+I 5 emerald_block 1 1
+I 4 iron_block 1 1
+I 4 crossbow 1 1
+I 3 golden_apple 1 1
+I 3 diamond_axe 1 1
+I 3 diamond_chestplate 1 1
+I 2 book 1 1
+I 2 book 1 1
+I 2 book 1 1
+I 1 diamond_block 1 1
+T chests/trial_chambers/reward_ominous_unique
+P 1 1
+I 3 enchanted_golden_apple 1 1
+I 3 flow_armor_trim_smithing_template 1 1
+I 2 flow_banner_pattern 1 1
+I 1 music_disc_creator 1 1
+I 1 heavy_core 1 1
+T chests/trial_chambers/reward_rare
+P 1 1
+I 3 emerald 2 4
+I 3 shield 1 1
+I 3 bow 1 1
+I 2 crossbow 1 1
+I 2 iron_axe 1 1
+I 2 iron_chestplate 1 1
+I 2 golden_carrot 1 2
+I 2 book 1 1
+I 2 book 1 1
+I 1 diamond_chestplate 1 1
+I 1 diamond_axe 1 1
+T chests/trial_chambers/reward_unique
+P 1 1
+I 4 golden_apple 1 1
+I 3 bolt_armor_trim_smithing_template 1 1
+I 2 guster_banner_pattern 1 1
+I 2 music_disc_precipice 1 1
+I 1 trident 1 1
+T chests/trial_chambers/supply
+P 3 5
+I 2 arrow 4 14
+I 1 tipped_arrow 4 8
+I 1 tipped_arrow 4 8
+I 2 baked_potato 2 4
+I 2 glow_berries 2 10
+I 1 acacia_planks 3 6
+I 1 moss_block 2 5
+I 1 bone_meal 2 5
+I 1 tuff 5 10
+I 1 torch 3 6
+I 1 potion 2 2
+I 1 potion 2 2
+I 2 stone_pickaxe 1 1
+I 1 milk_bucket 1 1
+T chests/underwater_ruin_big
+P 2 8
+I 10 coal 1 4
+I 10 gold_nugget 1 3
+I 1 emerald 1 1
+I 2 stone_spear 1 1
+I 10 wheat 2 3
+P 1 1
+I 1 golden_apple 1 1
+I 5 book 1 1
+I 1 leather_chestplate 1 1
+I 1 golden_helmet 1 1
+I 5 fishing_rod 1 1
+I 10 buried_treasure_map 1 1
+P 1 1
+N 148
+I 20 copper_nautilus_armor 1 1
+I 10 iron_nautilus_armor 1 1
+I 5 golden_nautilus_armor 1 1
+I 2 diamond_nautilus_armor 1 1
+T chests/underwater_ruin_small
+P 2 8
+I 10 coal 1 4
+I 2 stone_axe 1 1
+I 2 stone_spear 1 1
+I 5 rotten_flesh 1 1
+I 1 emerald 1 1
+I 10 wheat 2 3
+P 1 1
+I 1 leather_chestplate 1 1
+I 1 golden_helmet 1 1
+I 5 fishing_rod 1 1
+I 5 buried_treasure_map 1 1
+P 1 1
+N 148
+I 20 copper_nautilus_armor 1 1
+I 10 iron_nautilus_armor 1 1
+I 5 golden_nautilus_armor 1 1
+I 2 diamond_nautilus_armor 1 1
+T chests/village/village_armorer
+P 1 5
+I 2 iron_ingot 1 3
+I 4 bread 1 4
+I 1 iron_helmet 1 1
+I 1 emerald 1 1
+T chests/village/village_butcher
+P 1 5
+I 1 emerald 1 1
+I 6 porkchop 1 3
+I 6 wheat 1 3
+I 6 beef 1 3
+I 6 mutton 1 3
+I 3 coal 1 3
+T chests/village/village_cartographer
+P 1 5
+I 10 map 1 3
+I 15 paper 1 5
+I 5 compass 1 1
+I 15 bread 1 4
+I 5 stick 1 2
+P 1 1
+I 1 bundle 1 1
+N 2
+T chests/village/village_desert_house
+P 3 8
+I 1 clay_ball 1 1
+I 1 green_dye 1 1
+I 10 cactus 1 4
+I 10 wheat 1 7
+I 10 bread 1 4
+I 1 book 1 1
+I 2 dead_bush 1 3
+I 1 emerald 1 3
+P 1 1
+I 1 bundle 1 1
+N 2
+T chests/village/village_fisher
+P 1 5
+I 1 emerald 1 1
+I 2 cod 1 3
+I 1 salmon 1 3
+I 1 water_bucket 1 3
+I 1 barrel 1 3
+I 3 wheat_seeds 1 3
+I 2 coal 1 3
+T chests/village/village_fletcher
+P 1 5
+I 1 emerald 1 1
+I 2 arrow 1 3
+I 6 feather 1 3
+I 2 egg 1 3
+I 6 flint 1 3
+I 6 stick 1 3
+T chests/village/village_mason
+P 1 5
+I 1 clay_ball 1 3
+I 1 flower_pot 1 1
+I 2 stone 1 1
+I 2 stone_bricks 1 1
+I 4 bread 1 4
+I 1 yellow_dye 1 1
+I 1 smooth_stone 1 1
+I 1 emerald 1 1
+T chests/village/village_plains_house
+P 3 8
+I 1 gold_nugget 1 3
+I 2 dandelion 1 1
+I 1 poppy 1 1
+I 10 potato 1 7
+I 10 bread 1 4
+I 10 apple 1 5
+I 1 book 1 1
+I 1 feather 1 1
+I 2 emerald 1 4
+I 5 oak_sapling 1 2
+P 1 1
+I 1 bundle 1 1
+N 2
+T chests/village/village_savanna_house
+P 3 8
+I 1 gold_nugget 1 3
+I 5 short_grass 1 1
+I 5 tall_grass 1 1
+I 10 bread 1 4
+I 10 wheat_seeds 1 5
+I 2 emerald 1 4
+I 10 acacia_sapling 1 2
+I 1 saddle 1 1
+I 1 torch 1 2
+I 1 bucket 1 1
+P 1 1
+I 1 bundle 1 1
+N 2
+T chests/village/village_shepherd
+P 1 5
+I 6 white_wool 1 8
+I 3 black_wool 1 3
+I 2 gray_wool 1 3
+I 2 brown_wool 1 3
+I 2 light_gray_wool 1 3
+I 1 emerald 1 1
+I 1 shears 1 1
+I 6 wheat 1 6
+T chests/village/village_snowy_house
+P 3 8
+I 1 blue_ice 1 1
+I 4 snow_block 1 1
+I 10 potato 1 7
+I 10 bread 1 4
+I 10 beetroot_seeds 1 5
+I 1 beetroot_soup 1 1
+I 1 furnace 1 1
+I 1 emerald 1 4
+I 10 snowball 1 7
+I 5 coal 1 4
+P 1 1
+I 1 bundle 1 1
+N 2
+T chests/village/village_taiga_house
+P 3 8
+I 1 iron_nugget 1 5
+I 2 fern 1 1
+I 2 large_fern 1 1
+I 10 potato 1 7
+I 5 sweet_berries 1 7
+I 10 bread 1 4
+I 5 pumpkin_seeds 1 5
+I 1 pumpkin_pie 1 1
+I 2 emerald 1 4
+I 5 spruce_sapling 1 5
+I 1 spruce_sign 1 1
+I 10 spruce_log 1 5
+P 1 1
+I 1 bundle 1 1
+N 2
+T chests/village/village_tannery
+P 1 5
+I 1 leather 1 3
+I 2 leather_chestplate 1 1
+I 2 leather_boots 1 1
+I 2 leather_helmet 1 1
+I 5 bread 1 4
+I 2 leather_leggings 1 1
+I 1 saddle 1 1
+I 1 emerald 1 4
+P 1 1
+I 1 bundle 1 1
+N 2
+T chests/village/village_temple
+P 3 8
+I 2 redstone 1 4
+I 7 bread 1 4
+I 7 rotten_flesh 1 4
+I 1 lapis_lazuli 1 4
+I 1 gold_ingot 1 4
+I 1 emerald 1 4
+T chests/village/village_toolsmith
+P 3 8
+I 1 diamond 1 3
+I 5 iron_ingot 1 5
+I 1 gold_ingot 1 3
+I 15 bread 1 3
+I 5 iron_pickaxe 1 1
+I 1 coal 1 3
+I 20 stick 1 3
+I 5 iron_shovel 1 1
+T chests/village/village_weaponsmith
+P 3 8
+I 3 diamond 1 3
+I 10 iron_ingot 1 5
+I 5 gold_ingot 1 3
+I 15 bread 1 3
+I 15 apple 1 3
+I 5 iron_pickaxe 1 1
+I 5 iron_sword 1 1
+I 5 iron_spear 1 1
+I 7 copper_spear 1 1
+I 5 iron_chestplate 1 1
+I 5 iron_helmet 1 1
+I 5 iron_leggings 1 1
+I 5 iron_boots 1 1
+I 5 obsidian 3 7
+I 5 oak_sapling 3 7
+I 3 saddle 1 1
+I 1 copper_horse_armor 1 1
+I 1 iron_horse_armor 1 1
+I 1 golden_horse_armor 1 1
+I 1 diamond_horse_armor 1 1
+P 1 1
+I 1 bundle 1 1
+N 2
+T chests/woodland_mansion
+P 1 3
+I 20 lead 1 1
+I 15 golden_apple 1 1
+I 2 enchanted_golden_apple 1 1
+I 15 music_disc_13 1 1
+I 15 music_disc_cat 1 1
+I 10 chainmail_chestplate 1 1
+I 15 diamond_hoe 1 1
+I 5 diamond_chestplate 1 1
+I 10 book 1 1
+P 1 4
+I 10 iron_ingot 1 4
+I 5 gold_ingot 1 4
+I 20 bread 1 1
+I 20 wheat 1 4
+I 10 bucket 1 1
+I 15 redstone 1 4
+I 15 coal 1 4
+I 10 melon_seeds 2 4
+I 10 pumpkin_seeds 2 4
+I 10 beetroot_seeds 2 4
+I 50 resin_clump 2 4
+P 3 3
+I 10 bone 1 8
+I 10 gunpowder 1 8
+I 10 rotten_flesh 1 8
+I 10 string 1 8
+P 1 1
+N 1
+I 1 vex_armor_trim_smithing_template 1 1
+T dispensers/trial_chambers/chamber
+P 1 1
+I 4 water_bucket 1 1
+I 4 arrow 4 8
+I 6 snowball 4 8
+I 2 egg 4 8
+I 6 fire_charge 4 8
+I 1 splash_potion 2 5
+I 1 splash_potion 2 5
+I 1 splash_potion 2 5
+I 1 lingering_potion 2 5
+I 1 lingering_potion 2 5
+I 1 lingering_potion 2 5
+I 1 lingering_potion 2 5
+T dispensers/trial_chambers/corridor
+P 1 1
+I 1 arrow 4 8
+T dispensers/trial_chambers/water
+P 1 1
+I 1 water_bucket 1 1

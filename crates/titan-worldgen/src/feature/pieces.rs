@@ -225,8 +225,8 @@ impl Canvas<'_> {
         }
     }
 
-    /// A chest, turned away from the wall behind it. (Its loot is not made yet.)
-    fn chest(&mut self, x: i32, y: i32, z: i32, random: &mut Wg) {
+    /// A chest, turned away from the wall behind it, to be filled from a loot table.
+    fn chest(&mut self, x: i32, y: i32, z: i32, table: &str, random: &mut Wg) {
         let pos = self.world(x, y, z);
         if !self.inside(pos) || self.ctx.name(self.region.get(pos.0, pos.1, pos.2)) == "chest" {
             return;
@@ -271,6 +271,7 @@ impl Canvas<'_> {
         }
         if let Some(&id) = self.ctx.ids.get(&format!("chest[facing={}]", FACINGS[facing])) {
             self.region.set(pos.0, pos.1, pos.2, id);
+            self.region.note_loot(pos, table);
         }
         // The game rolls the seed of the chest's loot here.
         random.next_long();
@@ -280,6 +281,7 @@ impl Canvas<'_> {
         let pos = self.world(x, y, z);
         if self.inside(pos) && self.ctx.name(self.region.get(pos.0, pos.1, pos.2)) != "dispenser" {
             self.place(&format!("dispenser[facing={facing}]"), x, y, z);
+            self.region.note_loot(pos, "chests/jungle_temple_dispenser");
             // The game rolls the seed of what the dispenser holds here. (The
             // comparison harness has no dispenser to give a seed to, so it does not.)
             #[cfg(test)]
@@ -608,7 +610,7 @@ fn desert_pyramid(c: &mut Canvas<'_>, random: &mut Wg) {
     c.place("chiseled_sandstone", 10, -10, 13);
     c.place("cut_sandstone", 10, -11, 13);
     for (xo, zo) in [(0, -2), (2, 0), (0, 2), (-2, 0)] {
-        c.chest(10 + xo, -11, 10 + zo, random);
+        c.chest(10 + xo, -11, 10 + zo, "chests/desert_pyramid", random);
     }
     // The buried room beside it.
     let mut loose_random = LegacyRandom::new(c.seed).fork_positional().at(c.bounds[0], c.bounds[1], c.bounds[2]);
@@ -802,7 +804,7 @@ fn jungle_temple(c: &mut Canvas<'_>, random: &mut Wg) {
     c.dispenser(9, -2, 3, "west", random);
     c.place("vine[east=true]", 8, -1, 3);
     c.place("vine[east=true]", 8, -2, 3);
-    c.chest(8, -3, 3, random);
+    c.chest(8, -3, 3, "chests/jungle_temple", random);
     c.place("mossy_cobblestone", 9, -3, 2);
     c.place("mossy_cobblestone", 8, -3, 1);
     c.place("mossy_cobblestone", 4, -3, 5);
@@ -831,7 +833,7 @@ fn jungle_temple(c: &mut Canvas<'_>, random: &mut Wg) {
     c.place("sticky_piston[facing=west]", 10, -2, 8);
     c.place("sticky_piston[facing=west]", 10, -1, 8);
     c.place("repeater[facing=north]", 10, -2, 10);
-    c.chest(9, -3, 10, random);
+    c.chest(9, -3, 10, "chests/jungle_temple", random);
 }
 
 /// The witch's hut: spruce planks on four oak posts, with a porch.

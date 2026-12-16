@@ -153,6 +153,13 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     .is_some_and(|s| !shared.world.blocks().is_air(s));
             // Creative mode breaks blocks instantly.
             let old = shared.world.block_at(pos.0, pos.1, pos.2);
+            // A structure's container that was never opened still gives up its loot.
+            if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
+                let slots = if matches!(name, "chest" | "trapped_chest") { Some(crate::blockentity::CHEST_SLOTS) } else { crate::container::box_of(name).map(|b| b.0) };
+                if let Some(slots) = slots {
+                    shared.world.fill_loot(pos, slots);
+                }
+            }
             let mut chest = shared.world.entities().chest(pos);
             if let Some(furnace) = shared.world.entities().furnace(pos) {
                 chest = Some(furnace.items.to_vec());
@@ -398,6 +405,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
             n if crate::container::box_of(n).is_some() => crate::container::open_box(shared, slot, hotbar, click.pos, n),
             n if crate::container::bench_of(n).is_some() => crate::container::open_bench(shared, slot, hotbar, n),
             "chest" | "trapped_chest" => {
+                shared.world.fill_loot(click.pos, crate::blockentity::CHEST_SLOTS);
                 shared.world.entities().create_chest(click.pos);
                 crate::container::open_chest(shared, slot, hotbar, click.pos);
             }

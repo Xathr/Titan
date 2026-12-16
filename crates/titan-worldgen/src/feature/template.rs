@@ -59,6 +59,8 @@ struct Block {
     wet: Option<[u16; 4]>,
     /// A chest or the like, whose contents the game seeds as it is placed.
     container: bool,
+    /// The loot table it is filled from, if it has one.
+    loot: Option<std::sync::Arc<str>>,
 }
 
 pub(super) struct Template {
@@ -84,9 +86,9 @@ impl Template {
             .map(|&(pos, state, data)| {
                 let spec = &raw.palette[state];
                 let group = if data { 2 } else if full_block(super::base_name(spec)) { 0 } else { 1 };
-                (group, Block { pos, states: id(spec), wet: wet_of(spec), container: data && container(spec) })
+                (group, Block { pos, states: id(spec), wet: wet_of(spec), container: data && container(spec), loot: raw.loot.get(&pos).map(|t| t.as_str().into()) })
             })
-            .chain(raw.jigsaws.iter().map(|j| (2, Block { pos: j.pos, states: id(&j.final_state), wet: wet_of(&j.final_state), container: false })))
+            .chain(raw.jigsaws.iter().map(|j| (2, Block { pos: j.pos, states: id(&j.final_state), wet: wet_of(&j.final_state), container: false, loot: None })))
             .collect();
         blocks.sort_by_key(|(group, b)| (*group, b.pos.1, b.pos.0, b.pos.2));
         Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, b)| b).collect() })
@@ -119,7 +121,7 @@ impl Template {
         let mut order: Vec<&(Pos, usize, bool)> = raw.blocks.iter().collect();
         let group = |b: &(Pos, usize, bool)| if b.2 { 2 } else if full_block(super::base_name(&raw.palette[b.1])) { 0 } else { 1 };
         order.sort_by_key(|b| (group(b), b.0.1, b.0.0, b.0.2));
-        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false }).collect() })
+        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false, loot: None }).collect() })
     }
 
     fn size(&self, rotation: usize) -> Pos {
@@ -280,7 +282,7 @@ fn stamp_with(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos
         return false;
     }
     // First decide every block, then place them: the choices do not see the blocks placed.
-    let mut chosen: Vec<(Pos, u16, Option<u16>, bool)> = Vec::with_capacity(template.blocks.len());
+    let mut chosen: Vec<(Pos, u16, Option<u16>, &Block)> = Vec::with_capacity(template.blocks.len());
     'blocks: for block in &template.blocks {
         let turned = turn(block.pos, rotation);
         let mut pos = (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2);
@@ -330,12 +332,12 @@ fn stamp_with(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos
                 }
             }
         }
-        chosen.push((pos, states[rotation], wets.map(|w| w[rotation]), block.container));
+        chosen.push((pos, states[rotation], wets.map(|w| w[rotation]), block));
     }
     let mut placed: Vec<Pos> = Vec::with_capacity(chosen.len());
     let mut to_fill: Vec<(Pos, u16)> = Vec::new();
     let mut locked: HashSet<Pos> = HashSet::new();
-    for (pos, state, wet, container) in chosen {
+    for (pos, state, wet, block) in chosen {
         if !(MIN_Y..=MAX_GEN_Y).contains(&pos.1) {
             continue;
         }
@@ -344,7 +346,10 @@ fn stamp_with(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos
             continue;
         }
         placed.push(pos);
-        if container {
+        if let Some(table) = &block.loot {
+            region.note_loot(pos, table);
+        }
+        if block.container {
             // The seed of what it will hold. (The comparison harness has no
             // containers to seed in a village, so it does not roll.)
             #[cfg(test)]
