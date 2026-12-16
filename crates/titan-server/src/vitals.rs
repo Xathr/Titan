@@ -110,6 +110,11 @@ impl Vitals {
         *self = Self::default();
     }
 
+    /// How far the player has fallen so far, if they are falling.
+    pub fn fallen(&self, y: f64) -> f64 {
+        self.peak.map_or(0.0, |peak| peak - y)
+    }
+
     /// The player moved to height `y`. Returns the damage from landing after
     /// a long fall, or from the void. `soft` is true in water or when flying.
     pub fn moved(&mut self, y: f64, on_ground: bool, soft: bool) -> f32 {

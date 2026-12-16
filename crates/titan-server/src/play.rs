@@ -419,6 +419,10 @@ where
                                     }
                                 }
                                 last_move = Some(((x, y, z), mv.on_ground));
+                                // Jumping or falling onto farmland tramples it back to dirt, and what grew on it comes loose.
+                                if mv.on_ground && vitals.fallen(y) > 0.6 {
+                                    crate::farming::trample(shared, (bx, by, bz));
+                                }
                                 let damage = vitals.moved(y, mv.on_ground, soft || !shared.config.fall_damage && y > -64.0);
                                 if damage > 0.0 {
                                     let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else { "fall" };

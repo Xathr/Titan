@@ -60,6 +60,7 @@ pub async fn run(shared: Arc<Shared>) {
         }
         if ticks % 20 == 0 {
             crate::farming::tick(&shared);
+            crate::nature::tick(&shared);
         }
         shared.drops.tick(&shared);
         if let Some((cx, cz)) = shared.mobs.tick(&shared, ticks) {

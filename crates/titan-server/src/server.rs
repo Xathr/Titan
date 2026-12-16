@@ -1040,6 +1040,39 @@ mod tests {
         assert!(loot.iter().any(|(i, _)| *i == item("wheat")), "{loot:?}");
     }
 
+    /// A sapling gets ready, then becomes a tree: a trunk with leaves round its top.
+    #[tokio::test]
+    async fn a_sapling_grows_into_a_tree() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let _s = login_and_join(addr, "Alice").await;
+        let blocks = shared.world.blocks();
+        let name = |pos: (i32, i32, i32)| blocks.name_of(shared.world.block_at(pos.0, pos.1, pos.2).unwrap()).to_owned();
+        for (i, kind) in ["oak", "spruce"].into_iter().enumerate() {
+            let at = (40 + 12 * i as i32, -60, 40);
+            shared.edit_block(at, blocks.state_of(&format!("{kind}_sapling")).unwrap()).unwrap();
+            assert!(crate::nature::advance_sapling(&shared, at), "first it gets ready");
+            assert_eq!(name(at), format!("{kind}_sapling"));
+            assert!(crate::nature::advance_sapling(&shared, at), "then it grows");
+            let trunk = (0..12).take_while(|dy| name((at.0, at.1 + dy, at.2)) == format!("{kind}_log")).count();
+            assert!((4..=8).contains(&trunk), "{kind} trunk of {trunk}");
+            let leaves = (-3..=3).flat_map(|dx| (-3..=3).flat_map(move |dz| (0..12).map(move |dy| (dx, dy, dz)))).filter(|(dx, dy, dz)| name((at.0 + dx, at.1 + dy, at.2 + dz)) == format!("{kind}_leaves")).count();
+            assert!(leaves > 15, "{kind} has {leaves} leaves");
+        }
+        // A sapling with a roof over it stays a sapling.
+        let at = (40, -60, 60);
+        shared.edit_block(at, blocks.state_of("oak_sapling").unwrap()).unwrap();
+        shared.edit_block((at.0, at.1 + 2, at.2), 1).unwrap();
+        crate::nature::advance_sapling(&shared, at);
+        assert!(!crate::nature::advance_sapling(&shared, at));
+        assert_eq!(name(at), "oak_sapling");
+    }
+
     /// Sand put in mid-air falls to the ground, and sand above it follows.
     #[tokio::test]
     async fn sand_falls_until_something_holds_it() {
