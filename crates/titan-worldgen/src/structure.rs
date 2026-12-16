@@ -49,6 +49,7 @@ pub enum Kind {
     DesertPyramid,
     JungleTemple,
     RuinedPortal,
+    Mineshaft,
 }
 
 /// How a ruined portal is set in the land.
@@ -101,6 +102,8 @@ pub struct Piece {
     pub built: Option<Built>,
     /// For a piece from a pool: what it is and how it lies.
     pub pool: Option<Arc<crate::jigsaw::Placed>>,
+    /// For a piece of a mineshaft: what it is.
+    pub shaft: Option<Arc<crate::mineshaft::Shaft>>,
 }
 
 /// One template of a structure built in code: where its corner goes and how it is turned.
@@ -149,7 +152,7 @@ impl Built {
     }
 
     fn piece(self, kind: Kind) -> Option<Piece> {
-        Some(Piece { kind, bounds: self.bounds()?, orientation: self.rotation, lowest_ground: None, quiet_roll: false, pool: None, built: Some(self) })
+        Some(Piece { kind, bounds: self.bounds()?, orientation: self.rotation, lowest_ground: None, quiet_roll: false, pool: None, built: Some(self), shaft: None })
     }
 }
 
@@ -225,6 +228,8 @@ struct Definition {
     warm: bool,
     large_probability: f32,
     cluster_probability: f32,
+    /// For mineshafts: of the badlands kind.
+    mesa: bool,
     /// For ruined portals: the ways they can come out.
     setups: Vec<PortalSetup>,
     shapes_land: bool,
@@ -240,7 +245,8 @@ struct Set {
     /// No structure within this many chunks of a place of another set (by its place in the list).
     exclusion: Option<(usize, i32)>,
     /// The older way of leaving places out, which pillager outposts keep.
-    legacy_reduction: bool,
+    /// 1: the old way pillager outposts keep; 3: the old way mineshafts keep; 0 the usual one.
+    reduction: u8,
     spacing: i32,
     separation: i32,
     salt: i32,
@@ -265,7 +271,10 @@ impl Set {
         if self.frequency >= 1.0 {
             return true;
         }
-        if self.legacy_reduction {
+        if self.reduction == 3 {
+            return large_feature_random(seed, chunk_x, chunk_z).next_double() < f64::from(self.frequency);
+        }
+        if self.reduction == 1 {
             let (cx, cz) = (chunk_x >> 4, chunk_z >> 4);
             let mut random = LegacyRandom::new(i64::from(cx ^ (cz << 4)) ^ seed);
             random.next_int();
@@ -348,6 +357,7 @@ impl Structures {
                     "desert_pyramid" => Some(Kind::DesertPyramid),
                     "jungle_temple" => Some(Kind::JungleTemple),
                     "ruined_portal" => Some(Kind::RuinedPortal),
+                    "mineshaft" => Some(Kind::Mineshaft),
                     _ => None,
                 };
                 let setups = def["setups"]
@@ -371,7 +381,7 @@ impl Structures {
                         weight: setup["weight"].as_f64().unwrap_or(1.0) as f32,
                     })
                     .collect();
-                Definition { setups, name: bare(name).to_owned(), warm: def.get("biome_temp").is_some_and(|t| t == "warm"), large_probability: def.get("large_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, cluster_probability: def.get("cluster_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
+                Definition { setups, mesa: def.get("mineshaft_type").is_some_and(|t| t == "mesa"), name: bare(name).to_owned(), warm: def.get("biome_temp").is_some_and(|t| t == "warm"), large_probability: def.get("large_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, cluster_probability: def.get("cluster_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
             })
             .collect();
         let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
@@ -383,7 +393,7 @@ impl Structures {
                 let placement = &set["placement"];
                 // Sets placed in rings come later.
                 let method = placement.get("frequency_reduction_method").and_then(Value::as_str).unwrap_or("default");
-                if bare(placement["type"].as_str()?) != "random_spread" || !matches!(method, "default" | "legacy_type_1") {
+                if bare(placement["type"].as_str()?) != "random_spread" || !matches!(method, "default" | "legacy_type_1" | "legacy_type_3") {
                     return None;
                 }
                 let entries: Vec<(usize, i32)> = set["structures"].as_array()?.iter().map(|e| Some((definitions.iter().position(|d| Some(d.name.as_str()) == e["structure"].as_str().map(bare))?, e["weight"].as_i64()? as i32))).collect::<Option<_>>()?;
@@ -391,7 +401,11 @@ impl Structures {
                 entries.iter().any(|(d, _)| definitions[*d].kind.is_some()).then_some(Set {
                     name: bare(name).to_owned(),
                     exclusion: placement.get("exclusion_zone").and_then(|zone| Some((usize::MAX, zone["chunk_count"].as_i64()? as i32))),
-                    legacy_reduction: method == "legacy_type_1",
+                    reduction: match method {
+                        "legacy_type_1" => 1,
+                        "legacy_type_3" => 3,
+                        _ => 0,
+                    },
                     spacing: placement["spacing"].as_i64()? as i32,
                     separation: placement["separation"].as_i64()? as i32,
                     salt: placement["salt"].as_i64()? as i32,
@@ -430,7 +444,8 @@ impl Structures {
 
     /// The structures with a piece in a chunk.
     pub fn reaching(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Vec<Arc<Start>> {
-        let mut found = Vec::new();
+        // Every start whose box covers the chunk, from the chunks round it west to east, north to south in each.
+        let mut near = Vec::new();
         for set in &self.sets {
             for cell_x in (chunk_x - REACH).div_euclid(set.spacing)..=(chunk_x + REACH).div_euclid(set.spacing) {
                 for cell_z in (chunk_z - REACH).div_euclid(set.spacing)..=(chunk_z + REACH).div_euclid(set.spacing) {
@@ -438,12 +453,21 @@ impl Structures {
                     if (x - chunk_x).abs() > REACH || (z - chunk_z).abs() > REACH || !set.kept(self.seed, x, z) {
                         continue;
                     }
-                    found.extend(self.starting_in(x, z, land).iter().filter(|s| s.reaches(chunk_x, chunk_z)).cloned());
+                    near.extend(self.starting_in(x, z, land).iter().filter(|s| s.box_touches(chunk_x, chunk_z)).cloned());
                 }
             }
         }
-        found.sort_by_key(|s| (s.step, s.index, s.chunk));
-        found.dedup_by(|a, b| Arc::ptr_eq(a, b));
+        near.sort_by_key(|s| (s.step, s.index, s.chunk));
+        near.dedup_by(|a, b| Arc::ptr_eq(a, b));
+        // The game keeps the starts of each kind of structure in a hash set of
+        // their chunks and places them in the order that set is walked in.
+        let mut found = Vec::new();
+        for group in near.chunk_by(|a, b| (a.step, a.index) == (b.step, b.index)) {
+            let keys: Vec<i64> = group.iter().map(|s| chunk_key(s.chunk.0, s.chunk.1)).collect();
+            for key in hash_set_order(&keys) {
+                found.extend(group.iter().filter(|s| chunk_key(s.chunk.0, s.chunk.1) == key && s.reaches(chunk_x, chunk_z)).cloned());
+            }
+        }
         found
     }
 
@@ -562,7 +586,7 @@ impl Structures {
                 if !biome_ok(judged_at.0, judged_at.1, judged_at.2) {
                     return None;
                 }
-                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)) }).collect()
+                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)), shaft: None }).collect()
             }
             Kind::Igloo => {
                 let (x, z) = (min_x + 8, min_z + 8);
@@ -621,6 +645,13 @@ impl Structures {
                     piece.quiet_roll = true;
                 }
                 vec![piece]
+            }
+            Kind::Mineshaft => {
+                let (laid, judged_y) = crate::mineshaft::layout(&mut random, chunk_x, chunk_z, definition.mesa, &|x, z| land.top_y(x, z) + 1);
+                if !definition.biomes.contains(&land.biome(min_x + 7, judged_y, min_z)) {
+                    return None;
+                }
+                laid.into_iter().map(|l| Piece { kind: Kind::Mineshaft, bounds: l.bounds, orientation: l.shaft.orientation.unwrap_or(0), lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: Some(Arc::new(l.shaft)) }).collect()
             }
             Kind::RuinedPortal => {
                 let setup = if definition.setups.len() > 1 {
@@ -782,7 +813,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None };
+                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None };
                 settle_on_ground(&mut piece, chunk_x, chunk_z, land, 0);
                 vec![piece]
             }
@@ -798,7 +829,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None };
+                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None };
                 if kind == Kind::DesertPyramid {
                     piece.lowest_ground = Some(lowest_ground(&piece, land));
                 } else {
@@ -829,6 +860,64 @@ fn lowest_ground(piece: &Piece, land: &dyn Land) -> i32 {
 }
 
 /// `WorldgenRandom.setLargeFeatureSeed`.
+/// `ChunkPos.pack`.
+fn chunk_key(x: i32, z: i32) -> i64 {
+    (i64::from(x) & 0xFFFF_FFFF) | ((i64::from(z) & 0xFFFF_FFFF) << 32)
+}
+
+/// The order a `LongOpenHashSet` (as the game's chunks hold their structure
+/// references in) gives back numbers added to it in the order given.
+fn hash_set_order(keys: &[i64]) -> Vec<i64> {
+    let mix = |x: i64| {
+        let h = x.wrapping_mul(-7_046_029_254_386_353_131);
+        let h = h ^ ((h as u64) >> 32) as i64;
+        (h ^ ((h as u64) >> 16) as i64) as i32
+    };
+    let array_size = |expected: usize| ((expected as f64 / 0.75).ceil() as usize).next_power_of_two().max(2);
+    let mut n = array_size(16);
+    let mut table = vec![0i64; n];
+    let (mut size, mut has_zero) = (0usize, false);
+    let place = |table: &mut Vec<i64>, n: usize, key: i64| -> bool {
+        let mask = n - 1;
+        let mut pos = mix(key) as usize & mask;
+        while table[pos] != 0 {
+            if table[pos] == key {
+                return false;
+            }
+            pos = (pos + 1) & mask;
+        }
+        table[pos] = key;
+        true
+    };
+    for &key in keys {
+        if key == 0 {
+            if has_zero {
+                continue;
+            }
+            has_zero = true;
+        } else if !place(&mut table, n, key) {
+            continue;
+        }
+        let max_fill = ((n as f64 * 0.75).ceil() as usize).min(n - 1);
+        size += 1;
+        if size > max_fill {
+            // Grown: the old entries go in again, walked from the top of the old table down.
+            let old: Vec<i64> = table.iter().rev().copied().filter(|k| *k != 0).collect();
+            n = array_size(size + 1);
+            table = vec![0; n];
+            for key in old {
+                place(&mut table, n, key);
+            }
+        }
+    }
+    let mut order: Vec<i64> = Vec::with_capacity(size);
+    if has_zero {
+        order.push(0);
+    }
+    order.extend(table.iter().rev().copied().filter(|k| *k != 0));
+    order
+}
+
 fn large_feature_random(seed: i64, chunk_x: i32, chunk_z: i32) -> LegacyRandom {
     let mut random = LegacyRandom::new(seed);
     let (x_scale, z_scale) = (random.next_long(), random.next_long());
@@ -924,5 +1013,15 @@ impl Beard {
             value += beard_contribution(x - jx, y - jy, z - jz, y - jy) * 0.4;
         }
         value
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    /// Checked against the real `LongOpenHashSet`, with a key of 0 and enough keys to make it grow.
+    #[test]
+    fn hash_set_order_follows_the_game() {
+        assert_eq!(super::hash_set_order(&[38654705661,17179869191,0,-25769803784,17179869181]), [0,17179869191,-25769803784,38654705661,17179869181]);
+        assert_eq!(super::hash_set_order(&[-8589934585,21474836472,0,-21474836474,-17179869186,25769803779,-30064771071,-17179869180,-25769803780,-30064771074,-4294967299,-12884901892,-34359738360,38654705658,-30064771079,-25769803783,21474836474,-4,-30064771074,-12884901882,21474836472,21474836483,30064771073,12884901888,8589934598,-17179869191,17179869179,1,-4294967299,17179869180]), [0,-34359738360,17179869179,-21474836474,38654705658,21474836474,-12884901882,-30064771079,25769803779,21474836483,-17179869186,-12884901892,8589934598,12884901888,-17179869180,-8589934585,17179869180,-30064771071,30064771073,-17179869191,1,21474836472,-4294967299,-25769803783,-25769803780,-4,-30064771074]);
     }
 }

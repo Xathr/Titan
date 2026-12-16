@@ -48,6 +48,11 @@ pub struct Random {
 }
 
 impl Random {
+    #[cfg(test)]
+    pub fn lo_for_trace(&self) -> i64 {
+        self.lo as i64
+    }
+
     pub fn new(seed: Seed128) -> Self {
         Self::from_halves(seed.lo, seed.hi)
     }
@@ -176,6 +181,10 @@ impl LegacyRandom {
 
     pub fn next_float(&mut self) -> f32 {
         self.next(24) as f32 * 5.960_464_5e-8_f32
+    }
+
+    pub fn next_boolean(&mut self) -> bool {
+        self.next(1) != 0
     }
 
     pub fn next_long(&mut self) -> i64 {

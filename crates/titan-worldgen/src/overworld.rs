@@ -1368,6 +1368,28 @@ mod tests {
         assert!(cold[0].pieces.len() > 3 && cold[0].pieces.len() % 3 == 0, "{} pieces", cold[0].pieces.len());
     }
 
+    /// Mineshafts are laid out as the game lays them out, and dug through the stone.
+    #[test]
+    fn mineshafts_run_where_the_game_digs_them() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 1);
+        let start = world.structures_starting_in(8, -23);
+        assert_eq!((start[0].name.as_str(), start[0].pieces[0].bounds), ("mineshaft", [130, -46, -366, 137, -39, -356]));
+        let (mut low, mut high) = ([i32::MAX; 3], [i32::MIN; 3]);
+        for piece in &start[0].pieces {
+            for i in 0..3 {
+                low[i] = low[i].min(piece.bounds[i]);
+                high[i] = high[i].max(piece.bounds[i + 3]);
+            }
+        }
+        // The whole of it, as the game gives its box.
+        assert_eq!((low, high), ([65, -56, -428], [193, -34, -278]));
+        let palette = world.palette();
+        let blocks = world.finished_chunk(8, -23);
+        let count = |name: &str| blocks.iter().filter(|id| palette.name(**id).split('[').next() == Some(name)).count();
+        assert_eq!((count("oak_planks"), count("iron_chain")), (103, 230));
+    }
+
     /// Ruined portals start where the game starts them, stand whole though
     /// built from one chunk, and spill netherrack into the chunks beside it.
     #[test]

@@ -21,6 +21,7 @@ mod growth;
 mod javaset;
 mod sculk;
 mod moss;
+mod mineshaft;
 mod pieces;
 mod pile;
 mod mushroom;
@@ -845,6 +846,8 @@ struct Ctx {
     cannot_support_seagrass: HashSet<String>,
     cannot_replace_below: HashSet<String>,
     features_cannot_replace: HashSet<String>,
+    /// The biome no mineshaft is dug through (the deep dark).
+    mineshaft_blocking: Option<u16>,
     /// The leaf blocks trees make, by palette entry.
     leaf_info: tree::LeafInfo,
     carpet: moss::Carpet,
@@ -871,7 +874,7 @@ impl Ctx {
             return false;
         }
         let name = self.name(id);
-        !(name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_fence") || name.ends_with("_wall") || name == "cactus" || name == "bamboo" || name == "snow" || name == "pointed_dripstone" || name == "sea_pickle" || name == "lily_pad" || name == "sculk_sensor" || name == "sculk_shrieker" || name == "sculk_vein" || name == "glow_lichen" || name == "amethyst_cluster" || name.ends_with("_amethyst_bud"))
+        !(name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_fence") || name.ends_with("_wall") || name == "cactus" || name == "bamboo" || name == "snow" || name == "pointed_dripstone" || name == "sea_pickle" || name == "lily_pad" || name == "sculk_sensor" || name == "sculk_shrieker" || name == "sculk_vein" || name == "glow_lichen" || name == "amethyst_cluster" || name.ends_with("_amethyst_bud") || name.ends_with("chain") || name == "iron_bars" || name.ends_with("_pane") || name.ends_with("lantern"))
     }
 
     /// Whether one face of a block is whole (0 down, 1 up, then the sides).
@@ -1854,6 +1857,7 @@ impl Decorator {
             cannot_support_seagrass: tag("cannot_support_seagrass"),
             cannot_replace_below: tag("cannot_replace_below_tree_trunk"),
             features_cannot_replace: tag("features_cannot_replace"),
+            mineshaft_blocking: biomes.iter().position(|b| b.trim_start_matches("minecraft:") == "deep_dark").map(|i| i as u16),
             leaf_info,
             carpet,
             ids: (0..palette.len()).map(|i| (palette.name(i as u16).to_owned(), i as u16)).collect(),
@@ -1949,8 +1953,13 @@ impl Decorator {
         for step in 0..self.steps.len().max(11) {
             // Structures come first in each step.
             region.placing_structure = true;
+            // One random for each kind of structure, carried on from one of its starts to the next.
+            let mut seeded_for = None;
             for start in structures.iter().filter(|s| s.step == step) {
-                random.reseed(decoration_seed.wrapping_add(start.index as i64).wrapping_add(10_000 * step as i64));
+                if seeded_for != Some(start.index) {
+                    random.reseed(decoration_seed.wrapping_add(start.index as i64).wrapping_add(10_000 * step as i64));
+                    seeded_for = Some(start.index);
+                }
                 for piece in &start.pieces {
                     let mut piece = piece.clone();
                     if let Some(ground) = piece.lowest_ground {
@@ -1976,6 +1985,10 @@ impl Decorator {
                     let b = &piece.bounds;
                     if !(b[3] >= origin_x && b[0] <= origin_x + 15 && b[5] >= origin_z && b[2] <= origin_z + 15) {
                         continue;
+                    }
+                    #[cfg(test)]
+                    if std::env::var("TRACE").is_ok() {
+                        println!("TR {} {} {} {}", b[0], b[1], b[2], random.0.lo_for_trace());
                     }
                     match piece.pool.as_deref() {
                         None if piece.built.is_some() => pieces::place_built(&piece, &self.piece_templates, region, &self.ctx, (origin_x, origin_z), &mut random, self.seed),

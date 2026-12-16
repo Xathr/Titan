@@ -56,6 +56,7 @@ const SHAPES: [&str; 5] = ["straight", "inner_left", "inner_right", "outer_left"
 
 /// Makes every block state the pieces can place known.
 pub(super) fn register(palette: &mut Palette) {
+    super::mineshaft::register(palette);
     for plain in ["spruce_planks", "oak_log[axis=y]", "potted_red_mushroom", "crafting_table", "cauldron"] {
         palette.id(plain);
     }
@@ -93,7 +94,7 @@ fn stairs_spec(name: &str, facing: &str, shape: &str) -> String {
 }
 
 /// A fence joined to the sides given as bits: north, east, south, west.
-fn fence_spec(name: &str, sides: u8) -> String {
+pub(super) fn fence_spec(name: &str, sides: u8) -> String {
     let on = |bit: u8| sides & (1 << bit) != 0;
     format!("{name}[east={},north={},south={},waterlogged=false,west={}]", on(1), on(0), on(2), on(3))
 }
@@ -101,7 +102,7 @@ fn fence_spec(name: &str, sides: u8) -> String {
 /// A block state as a piece facing `orientation` places it: mirrored front
 /// to back when the piece faces south or west, then turned a quarter
 /// clockwise when it faces east or west.
-fn turned(spec: &str, orientation: u8) -> String {
+pub(super) fn turned(spec: &str, orientation: u8) -> String {
     let Some((name, rest)) = spec.split_once('[') else { return spec.to_owned() };
     let mut props: Vec<(String, String)> = rest.trim_end_matches(']').split(',').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
     let side = |name: &str| FACINGS.iter().position(|f| *f == name);
@@ -132,6 +133,12 @@ fn turned(spec: &str, orientation: u8) -> String {
                 if let Some(f) = side(value) {
                     *value = FACINGS[(f + 1) % 4].to_owned();
                 }
+            } else if key == "shape" && name.ends_with("rail") {
+                *value = match value.as_str() {
+                    "north_south" => "east_west".to_owned(),
+                    "east_west" => "north_south".to_owned(),
+                    other => other.to_owned(),
+                };
             } else if key == "axis" {
                 *value = match value.as_str() {
                     "x" => "z".to_owned(),
@@ -362,22 +369,27 @@ impl Canvas<'_> {
         if std::env::var("LOOSE_FENCES").is_ok() {
             return;
         }
-        for pos in std::mem::take(&mut self.fences) {
-            let name = self.ctx.name(self.region.get(pos.0, pos.1, pos.2)).to_owned();
-            if !name.ends_with("_fence") {
-                continue;
+        join_fences(self.region, self.ctx, std::mem::take(&mut self.fences));
+    }
+}
+
+/// Joins fences to the blocks beside them, as the game does when the chunk is finished.
+pub(super) fn join_fences(region: &mut Region, ctx: &Ctx, fences: Vec<Pos>) {
+    for pos in fences {
+        let name = ctx.name(region.get(pos.0, pos.1, pos.2)).to_owned();
+        if !name.ends_with("_fence") {
+            continue;
+        }
+        let mut sides = 0u8;
+        for (bit, (dx, dz)) in [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().enumerate() {
+            let beside = region.get(pos.0 + dx, pos.1, pos.2 + dz);
+            let beside_name = ctx.name(beside);
+            if beside_name.ends_with("_fence") && !beside_name.contains("nether_brick") || ctx.full_collision(beside) && !beside_name.ends_with("leaves") {
+                sides |= 1 << bit;
             }
-            let mut sides = 0u8;
-            for (bit, (dx, dz)) in [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().enumerate() {
-                let beside = self.region.get(pos.0 + dx, pos.1, pos.2 + dz);
-                let beside_name = self.ctx.name(beside);
-                if beside_name.ends_with("_fence") && !beside_name.contains("nether_brick") || self.ctx.full_collision(beside) && !beside_name.ends_with("leaves") {
-                    sides |= 1 << bit;
-                }
-            }
-            if let Some(&id) = self.ctx.ids.get(&fence_spec(&name, sides)) {
-                self.region.set(pos.0, pos.1, pos.2, id);
-            }
+        }
+        if let Some(&id) = ctx.ids.get(&fence_spec(&name, sides)) {
+            region.set(pos.0, pos.1, pos.2, id);
         }
     }
 }
@@ -389,6 +401,7 @@ pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, 
     match piece.kind {
         // Pieces from pools are templates, placed elsewhere.
         Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin | Kind::RuinedPortal => {}
+        Kind::Mineshaft => super::mineshaft::place(piece, canvas.region, ctx, chunk, random),
         Kind::SwampHut => swamp_hut(&mut canvas),
         Kind::DesertPyramid => {
             desert_pyramid(&mut canvas, random);
