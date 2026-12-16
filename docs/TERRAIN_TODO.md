@@ -38,7 +38,14 @@ made. Still to do, roughly easiest first:
 
 1. The last single-piece building written in code: buried treasure.
 2. Buildings made of templates: ruined portal (igloos, shipwrecks and
-   ocean ruins are done).
+   ocean ruins are done). A portal is placed whole by the chunk its middle
+   lies in. It still needs: templates placed mirrored as well as turned;
+   the choice of setup and height (on land, half buried, in a mountain,
+   underground, on the sea floor) from the bare land's columns; the
+   processors that age it (mossy and cracked bricks, crying obsidian,
+   gold swapped for air, blackstone variants, lava cooled under water);
+   and what is done after placing (netherrack and magma spread round it
+   and dripping below, vines and leaves on overgrown ones).
 3. Many-piece buildings written in code: mineshaft, stronghold (placed in
    rings), ocean monument, woodland mansion.
 4. The other buildings assembled from template pools: ancient cities,
