@@ -16,15 +16,15 @@ const UP: usize = 1;
 /// The four sides in the game's order: north, east, south, west.
 const HORIZONTAL: [usize; 4] = [2, 5, 3, 4];
 
-fn opposite(direction: usize) -> usize {
+pub(super) fn opposite(direction: usize) -> usize {
     direction ^ 1
 }
 
-fn axis(direction: usize) -> usize {
+pub(super) fn axis(direction: usize) -> usize {
     direction / 2
 }
 
-fn step(pos: (i32, i32, i32), direction: usize) -> (i32, i32, i32) {
+pub(super) fn step(pos: (i32, i32, i32), direction: usize) -> (i32, i32, i32) {
     (pos.0 + DIRS[direction].0, pos.1 + DIRS[direction].1, pos.2 + DIRS[direction].2)
 }
 
@@ -146,6 +146,8 @@ pub(super) struct Multiface {
     directions: Vec<usize>,
     spread_chance: f32,
     placed_on: HashSet<String>,
+    /// Sculk veins are fussier about where they creep to.
+    sculk: bool,
 }
 
 pub(super) fn parse_multiface(config: &Value, palette: &mut Palette) -> Option<Multiface> {
@@ -161,47 +163,54 @@ pub(super) fn parse_multiface(config: &Value, palette: &mut Palette) -> Option<M
     if flag("can_place_on_wall") {
         directions.extend(HORIZONTAL);
     }
-    let names = ["down", "up", "north", "south", "west", "east"];
-    let mut states = Vec::new();
-    let mut by_state = HashMap::new();
-    for waterlogged in [false, true] {
-        for mask in 0..64u8 {
-            let mut props: Vec<(&str, bool)> = names.iter().enumerate().map(|(i, n)| (*n, mask & (1 << i) != 0)).collect();
-            props.push(("waterlogged", waterlogged));
-            props.sort_by_key(|p| p.0);
-            let list: Vec<String> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
-            let id = palette.id(&format!("{block}[{}]", list.join(",")));
-            states.push(id);
-            by_state.insert(id, (mask, waterlogged));
-        }
-    }
-    let placed_on = config["can_be_placed_on"].as_array()?.iter().filter_map(|n| n.as_str().map(|n| bare(n).to_owned())).collect();
-    Some(Multiface {
-        states,
-        by_state,
-        search_range: config["search_range"].as_i64().unwrap_or(10) as i32,
-        directions,
-        spread_chance: config.get("chance_of_spreading").and_then(Value::as_f64).unwrap_or(0.5) as f32,
-        placed_on,
-    })
+    let mut multiface = Multiface::of(&block, palette);
+    multiface.placed_on = config["can_be_placed_on"].as_array()?.iter().filter_map(|n| n.as_str().map(|n| bare(n).to_owned())).collect();
+    multiface.search_range = config["search_range"].as_i64().unwrap_or(10) as i32;
+    multiface.directions = directions;
+    multiface.spread_chance = config.get("chance_of_spreading").and_then(Value::as_f64).unwrap_or(0.5) as f32;
+    Some(multiface)
 }
 
 impl Multiface {
-    fn state(&self, mask: u8, waterlogged: bool) -> u16 {
+    /// Every state of a block that clings to faces.
+    pub(super) fn of(block: &str, palette: &mut Palette) -> Self {
+        let names = ["down", "up", "north", "south", "west", "east"];
+        let mut states = Vec::new();
+        let mut by_state = HashMap::new();
+        for waterlogged in [false, true] {
+            for mask in 0..64u8 {
+                let mut props: Vec<(&str, bool)> = names.iter().enumerate().map(|(i, n)| (*n, mask & (1 << i) != 0)).collect();
+                props.push(("waterlogged", waterlogged));
+                props.sort_by_key(|p| p.0);
+                let list: Vec<String> = props.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                let id = palette.id(&format!("{block}[{}]", list.join(",")));
+                states.push(id);
+                by_state.insert(id, (mask, waterlogged));
+            }
+        }
+        Self { states, by_state, search_range: 10, directions: Vec::new(), spread_chance: 0.5, placed_on: HashSet::new(), sculk: block == "sculk_vein" }
+    }
+
+    /// The faces a state has (a bit each) and whether it holds water, if it is this block.
+    pub(super) fn faces(&self, id: u16) -> Option<(u8, bool)> {
+        self.by_state.get(&id).copied()
+    }
+
+    pub(super) fn state(&self, mask: u8, waterlogged: bool) -> u16 {
         self.states[usize::from(mask) + if waterlogged { 64 } else { 0 }]
     }
 
-    fn has_face(&self, id: u16, direction: usize) -> bool {
+    pub(super) fn has_face(&self, id: u16, direction: usize) -> bool {
         self.by_state.get(&id).is_some_and(|(mask, _)| mask & (1 << direction) != 0)
     }
 
     /// `MultifaceBlock.getStateForPlacement`: the block with a face added, if it can hold there.
-    fn state_for_placement(&self, old: u16, region: &Region, ctx: &Ctx, pos: (i32, i32, i32), direction: usize) -> Option<u16> {
+    pub(super) fn state_for_placement(&self, old: u16, region: &Region, ctx: &Ctx, pos: (i32, i32, i32), direction: usize) -> Option<u16> {
         if self.has_face(old, direction) {
             return None;
         }
         let neighbor = step(pos, direction);
-        if !ctx.full_collision(region.get(neighbor.0, neighbor.1, neighbor.2)) {
+        if !ctx.face_full(region.get(neighbor.0, neighbor.1, neighbor.2), opposite(direction)) {
             return None;
         }
         let (mask, waterlogged) = match self.by_state.get(&old) {
@@ -213,6 +222,36 @@ impl Multiface {
 
     fn can_be_replaced(&self, id: u16, ctx: &Ctx) -> bool {
         id == AIR || self.by_state.contains_key(&id) || ctx.is_source_water(id)
+    }
+
+    /// `SculkVeinSpreaderConfig.stateCanBeReplaced`.
+    pub(super) fn vein_can_replace(&self, region: &Region, ctx: &Ctx, source: (i32, i32, i32), target: (i32, i32, i32), face: usize) -> bool {
+        let against = step(target, face);
+        if matches!(ctx.name(region.get(against.0, against.1, against.2)), "sculk" | "sculk_catalyst" | "moving_piston") {
+            return false;
+        }
+        let distance = (source.0 - target.0).abs() + (source.1 - target.1).abs() + (source.2 - target.2).abs();
+        if distance == 2 {
+            let corner = step(source, opposite(face));
+            if ctx.face_full(region.get(corner.0, corner.1, corner.2), face) {
+                return false;
+            }
+        }
+        let existing = region.get(target.0, target.1, target.2);
+        if ctx.fluid_of(existing) > 1 || ctx.name(existing).ends_with("fire") {
+            return false;
+        }
+        ctx.replaceable.contains(ctx.name(existing)) || self.can_be_replaced(existing, ctx)
+    }
+
+    /// `SpreadConfig.canSpreadInto`.
+    pub(super) fn can_spread_into(&self, region: &Region, ctx: &Ctx, source: (i32, i32, i32), target: (i32, i32, i32), face: usize) -> bool {
+        let existing = region.get(target.0, target.1, target.2);
+        let replace = if self.sculk { self.vein_can_replace(region, ctx, source, target, face) } else { self.can_be_replaced(existing, ctx) };
+        replace && !self.has_face(existing, face) && {
+            let neighbor = step(target, face);
+            ctx.face_full(region.get(neighbor.0, neighbor.1, neighbor.2), opposite(face))
+        }
     }
 
     /// `MultifaceSpreader.spreadFromFaceTowardRandomDirection`.
@@ -232,13 +271,7 @@ impl Multiface {
                 (step(pos, spread_direction), from_face),
                 (step(step(pos, spread_direction), from_face), opposite(spread_direction)),
             ];
-            let Some(&(target, face)) = candidates.iter().find(|(target, face)| {
-                let existing = region.get(target.0, target.1, target.2);
-                self.can_be_replaced(existing, ctx) && !self.has_face(existing, *face) && {
-                    let neighbor = step(*target, *face);
-                    ctx.full_collision(region.get(neighbor.0, neighbor.1, neighbor.2))
-                }
-            }) else {
+            let Some(&(target, face)) = candidates.iter().find(|(target, face)| self.can_spread_into(region, ctx, pos, *target, *face)) else {
                 continue;
             };
             let old = region.get(target.0, target.1, target.2);

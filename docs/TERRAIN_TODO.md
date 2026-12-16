@@ -35,8 +35,7 @@ Things you can see on the surface:
 
 Things below the surface:
 
-3. **Deep dark**: sculk patches, sculk veins, catalysts, shriekers.
-4. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
+3. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
     sulfur springs.
 
 Not started: **structures** (villages, strongholds, mineshafts, temples,

@@ -17,6 +17,7 @@ mod freeze;
 mod geode;
 mod growth;
 mod javaset;
+mod sculk;
 mod moss;
 mod mushroom;
 mod rooms;
@@ -730,7 +731,7 @@ fn plant_named(base: &str) -> Option<Plant> {
         "short_grass" | "fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "bush" | "sweet_berry_bush" | "wildflowers" | "red_shrub" | "closed_eyeblossom" | "open_eyeblossom" | "pink_petals" => single(Needs::Vegetation),
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => single(Needs::Dry),
         "leaf_litter" => single(Needs::Sturdy),
-        "melon" | "pumpkin" => single(Needs::Nothing),
+        "melon" | "pumpkin" | "sculk_catalyst" => single(Needs::Nothing),
         "sugar_cane" => single(Needs::Cane),
         "cactus" => single(Needs::Cactus),
         "lily_pad" => single(Needs::LilyPad),
@@ -807,7 +808,15 @@ impl Ctx {
             return false;
         }
         let name = self.name(id);
-        !(name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_fence") || name.ends_with("_wall") || name == "cactus" || name == "bamboo" || name == "snow" || name == "pointed_dripstone" || name == "sea_pickle" || name == "lily_pad")
+        !(name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_fence") || name.ends_with("_wall") || name == "cactus" || name == "bamboo" || name == "snow" || name == "pointed_dripstone" || name == "sea_pickle" || name == "lily_pad" || name == "sculk_sensor" || name == "sculk_shrieker" || name == "sculk_vein" || name == "glow_lichen" || name == "amethyst_cluster" || name.ends_with("_amethyst_bud"))
+    }
+
+    /// Whether one face of a block is whole (0 down, 1 up, then the sides).
+    fn face_full(&self, id: u16, face: usize) -> bool {
+        match self.name(id) {
+            "sculk_sensor" | "sculk_shrieker" => face == 0,
+            _ => self.full_collision(id),
+        }
     }
 
     /// A block with a full top face (kelp, seagrass and the like stand on it).
@@ -816,7 +825,7 @@ impl Ctx {
             return false;
         }
         let name = self.name(id);
-        !(name.ends_with("leaves") || name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_fence") || name.ends_with("_wall") || name.contains("glass") || name == "cactus" || name == "bamboo" || name == "pointed_dripstone")
+        !(name.ends_with("leaves") || name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_fence") || name.ends_with("_wall") || name.contains("glass") || name == "cactus" || name == "bamboo" || name == "pointed_dripstone" || name == "sculk_vein" || name == "glow_lichen" || name == "sculk_sensor" || name == "sculk_shrieker" || name == "amethyst_cluster" || name.ends_with("_amethyst_bud"))
     }
 
     /// Water that is a full block of it (a source or falling).
@@ -1224,6 +1233,7 @@ enum Feature {
     Iceberg(blobs::Iceberg),
     Vines(growth::Vines),
     Multiface(growth::Multiface),
+    Sculk(Box<sculk::SculkPatch>),
     UnderwaterMagma(growth::UnderwaterMagma),
     /// One of the features, at random.
     Random(Vec<Placed>),
@@ -1440,6 +1450,7 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "ore" => Feature::Ore(parse_ore(data, configured, palette)?),
         "scattered_ore" => Feature::ScatteredOre(parse_ore(data, configured, palette)?),
         "simple_block" => Feature::Simple(parse_simple_block(data, configured, palette)?),
+        "sculk_patch" => Feature::Sculk(Box::new(sculk::parse(data, configured, palette)?)),
         "root_system" => Feature::Roots(Box::new(moss::parse_roots(data, configured, palette)?)),
         "vegetation_patch" => Feature::Patch(Box::new(moss::parse_patch(data, configured, palette, false)?)),
         "waterlogged_vegetation_patch" => Feature::Patch(Box::new(moss::parse_patch(data, configured, palette, true)?)),
@@ -1514,7 +1525,7 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "geode" => Feature::Geode(Box::new(geode::parse_geode(data, configured, palette)?)),
         "bamboo" => Feature::Bamboo(growth::parse_bamboo(data, configured, palette)?),
         "vines" => Feature::Vines(growth::parse_vines(palette)),
-        "multiface_growth" if bare(configured["block"].as_str().unwrap_or("")) == "glow_lichen" => Feature::Multiface(growth::parse_multiface(configured, palette)?),
+        "multiface_growth" => Feature::Multiface(growth::parse_multiface(configured, palette)?),
         "underwater_magma" => Feature::UnderwaterMagma(growth::parse_underwater_magma(configured, palette)?),
         "simple_random_selector" => {
             let list = configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?;
@@ -2005,6 +2016,7 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Bamboo(b) => growth::place_bamboo(b, region, random, origin, ctx),
         Feature::Vines(v) => growth::place_vines(v, region, origin, ctx),
         Feature::Multiface(m) => growth::place_multiface(m, region, random, origin, ctx),
+        Feature::Sculk(patch) => sculk::place(patch, region, random, origin, ctx),
         Feature::UnderwaterMagma(m) => growth::place_underwater_magma(m, region, random, origin, ctx),
         Feature::Selector { .. } | Feature::Sequence(_) | Feature::Random(_) | Feature::Boolean(_) | Feature::Weighted(..) => unreachable!("selectors and sequences are placed by the decorator"),
         Feature::Ore(ore) => place_ore(ore, region, random, origin, ctx),
