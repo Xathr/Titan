@@ -117,7 +117,7 @@ pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32) {
         if shared.edit_block(*pos, 0).is_err() {
             continue;
         }
-        let property = |p: &str| blocks.def_of(state).and_then(|d| d.get(state, p)).map(str::to_owned);
+        let property = |p: &str| blocks.property(state, p).map(str::to_owned);
         for (item, count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
             *loot.entry(item).or_default() += count;
         }

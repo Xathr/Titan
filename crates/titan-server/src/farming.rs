@@ -43,18 +43,23 @@ fn roll(shared: &Shared, pos: Pos, salt: u64) -> u64 {
     x
 }
 
+/// Whether there is water within four blocks of farmland at `pos` (level with it or one above).
+pub fn water_near(shared: &Shared, pos: Pos) -> bool {
+    let blocks = shared.world.blocks();
+    (-4..=4).any(|dx| (-4..=4).any(|dz| (0..=1).any(|dy| shared.world.block_at(pos.0 + dx, pos.1 + dy, pos.2 + dz).is_some_and(|s| blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)))))
+}
+
 /// Moves a crop on by `stages` (not past fully grown). True if it grew.
 fn grow(shared: &Shared, pos: Pos, stages: u32) -> bool {
     let blocks = shared.world.blocks();
     let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return false };
-    let Some(def) = blocks.def_of(state) else { return false };
-    let Some(full) = full_age(&def.name) else { return false };
-    let age: u32 = def.get(state, "age").and_then(|a| a.parse().ok()).unwrap_or(0);
+    let Some(full) = full_age(blocks.name_of(state)) else { return false };
+    let age: u32 = blocks.property(state, "age").and_then(|a| a.parse().ok()).unwrap_or(0);
     if age >= full {
         return false;
     }
     let next = (age + stages).min(full).to_string();
-    shared.edit_block(pos, def.with(state, &[("age", &next)])).is_ok()
+    shared.edit_block(pos, blocks.changed(state, &[("age", &next)])).is_ok()
 }
 
 /// Using the held item on a block: a hoe tills, seeds are planted, bone meal
@@ -79,12 +84,11 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
     let air_above = shared.world.block_at(above.0, above.1, above.2).is_some_and(|s| blocks.is_air(s));
     if held.ends_with("_hoe") && click.face != 0 && air_above {
         let tilled = match name {
-            "dirt" | "grass_block" | "dirt_path" => blocks.def_named("farmland").map(|d| {
+            "dirt" | "grass_block" | "dirt_path" => blocks.state_of("farmland").map(|farmland| {
                 // Soil near water is wet from the start.
-                let wet = (-4..=4).any(|dx| (-4..=4).any(|dz| (0..=1).any(|dy| shared.world.block_at(x + dx, y + dy, z + dz).is_some_and(|s| blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)))));
-                d.with(d.default_state(), &[("moisture", if wet { "7" } else { "0" })])
+                blocks.changed(farmland, &[("moisture", if water_near(shared, click.pos) { "7" } else { "0" })])
             }),
-            "coarse_dirt" | "rooted_dirt" => blocks.def_named("dirt").map(|d| d.default_state()).or_else(|| blocks.state_for_item(crate::drops::item_named("dirt")?)),
+            "coarse_dirt" | "rooted_dirt" => blocks.state_of("dirt"),
             _ => None,
         };
         if let Some(tilled) = tilled {
@@ -99,8 +103,8 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
     }
     if let Some(crop) = crop_of(held) {
         if name == "farmland" && click.face == 1 && air_above {
-            if let Some(def) = blocks.def_named(crop) {
-                if shared.edit_block(above, def.default_state()).is_ok() {
+            if let Some(planted) = blocks.state_of(crop) {
+                if shared.edit_block(above, planted).is_ok() {
                     shared.world.entities().add_crop(above);
                     play(shared, "item.crop.plant", above);
                     if slot.game_mode() == 0 {

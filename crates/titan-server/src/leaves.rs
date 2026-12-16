@@ -41,7 +41,7 @@ pub fn log_removed(shared: &Shared, pos: Pos) {
                     logs.push((x, pos.1 + dy, z));
                 } else if name.ends_with("_leaves") {
                     // Leaves a player put down stay for good.
-                    let kept = blocks.def_of(state).and_then(|d| d.get(state, "persistent")) == Some("true");
+                    let kept = blocks.property(state, "persistent") == Some("true");
                     if !kept {
                         leaves.insert((x, pos.1 + dy, z));
                     }
@@ -98,7 +98,7 @@ pub fn tick(shared: &Shared, now: i64) {
             continue;
         }
         if shared.edit_block(pos, 0).is_ok() {
-            let property = |p: &str| blocks.def_of(state).and_then(|d| d.get(state, p)).map(str::to_owned);
+            let property = |p: &str| blocks.property(state, p).map(str::to_owned);
             let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.25, f64::from(pos.2) + 0.5);
             for (item, count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(item, count));

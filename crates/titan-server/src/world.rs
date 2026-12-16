@@ -189,6 +189,21 @@ impl WorldBlocks {
         Ok(def.with(state, &changes))
     }
 
+    /// Any block's usual state, by name.
+    pub fn state_of(&self, name: &str) -> Option<u16> {
+        crate::anvil::States::get().default_of(name)
+    }
+
+    /// One property of any block state.
+    pub fn property(&self, state: u16, key: &str) -> Option<&'static str> {
+        crate::anvil::States::get().property(state, key)
+    }
+
+    /// Any block state with some properties changed.
+    pub fn changed(&self, state: u16, changes: &[(&str, &str)]) -> u16 {
+        crate::anvil::States::get().with(state, changes)
+    }
+
     pub fn def_named(&self, name: &str) -> Option<&BlockDef> {
         self.defs.iter().find(|d| d.name == name)
     }

@@ -225,7 +225,7 @@ fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), conte
         let blocks = shared.world.blocks();
         let name = blocks.name_of(state);
         if crate::mining::can_harvest(name, tool) {
-            let property = |p: &str| blocks.def_of(state).and_then(|d| d.get(state, p)).map(str::to_owned);
+            let property = |p: &str| blocks.property(state, p).map(str::to_owned);
             for (item, count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
                 stacks.push(crate::drops::stack_of(item, count));
             }

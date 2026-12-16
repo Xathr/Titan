@@ -64,6 +64,46 @@ impl States {
         self.blocks.get(index).map_or("air", |b| b.name.as_str())
     }
 
+    fn block_of(&self, state: u16) -> Option<&Block> {
+        let id = u32::from(state);
+        self.blocks.get(self.blocks.partition_point(|b| b.first <= id).saturating_sub(1))
+    }
+
+    /// The state a block is in when nothing has been set on it.
+    pub fn default_of(&self, name: &str) -> Option<u16> {
+        self.by_name.get(name).map(|&i| self.blocks[i].default as u16)
+    }
+
+    /// What one property of a state is set to (`age` of wheat, say).
+    pub fn property(&self, state: u16, key: &str) -> Option<&str> {
+        let block = self.block_of(state)?;
+        let mut rest = u32::from(state) - block.first;
+        for (name, values) in block.props.iter().rev() {
+            let n = values.len() as u32;
+            if name == key {
+                return values.get((rest % n) as usize).map(String::as_str);
+            }
+            rest /= n;
+        }
+        None
+    }
+
+    /// `state` with the given properties changed; ones the block does not have are skipped.
+    pub fn with(&self, state: u16, changes: &[(&str, &str)]) -> u16 {
+        let Some(block) = self.block_of(state) else { return state };
+        let mut id = u32::from(state);
+        let mut stride = 1u32;
+        for (name, values) in block.props.iter().rev() {
+            let n = values.len() as u32;
+            if let Some(v) = changes.iter().find(|(k, _)| k == name).and_then(|(_, v)| values.iter().position(|x| x == v)) {
+                let current = ((id - block.first) / stride) % n;
+                id = id - current * stride + v as u32 * stride;
+            }
+            stride *= n;
+        }
+        id as u16
+    }
+
     /// A state as a palette entry: `{id, properties} (older worlds say Name and Properties)`.
     fn entry(&self, state: u16) -> Tag {
         let id = u32::from(state);

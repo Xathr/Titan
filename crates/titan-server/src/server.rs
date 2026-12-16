@@ -1002,6 +1002,44 @@ mod tests {
         assert!(shared.primed.lock().unwrap().is_empty(), "and has gone off too");
     }
 
+    /// A hoe tills grass, seeds go in, bone meal makes them grow, and ripe wheat gives wheat.
+    #[tokio::test]
+    async fn a_field_is_tilled_planted_and_fed() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut s = login_and_join(addr, "Alice").await;
+        let blocks = shared.world.blocks();
+        let at = |pos: (i32, i32, i32)| shared.world.block_at(pos.0, pos.1, pos.2).unwrap();
+        let item = |name: &str| crate::drops::item_named(name).unwrap();
+        pick_item(&mut s, 36, item("iron_hoe")).await;
+        pick_item(&mut s, 37, item("wheat_seeds")).await;
+        pick_item(&mut s, 38, item("bone_meal")).await;
+        let settle = || tokio::time::sleep(Duration::from_millis(150));
+        select_slot(&mut s, 0).await;
+        right_click(&mut s, (3, -61, 3), 1, 1).await;
+        settle().await;
+        assert_eq!(blocks.name_of(at((3, -61, 3))), "farmland");
+        select_slot(&mut s, 1).await;
+        right_click(&mut s, (3, -61, 3), 1, 2).await;
+        settle().await;
+        assert_eq!((blocks.name_of(at((3, -60, 3))), blocks.property(at((3, -60, 3)), "age")), ("wheat", Some("0")));
+        select_slot(&mut s, 2).await;
+        for sequence in 3..12 {
+            right_click(&mut s, (3, -60, 3), 1, sequence).await;
+        }
+        settle().await;
+        let ripe = at((3, -60, 3));
+        assert_eq!(blocks.property(ripe, "age"), Some("7"), "bone meal brought it all the way");
+        // Ripe wheat gives wheat (and seeds); young wheat would give only a seed.
+        let loot = crate::drops::drops_for_block("wheat", |p| blocks.property(ripe, p).map(str::to_owned), || 0.5);
+        assert!(loot.iter().any(|(i, _)| *i == item("wheat")), "{loot:?}");
+    }
+
     /// Sand put in mid-air falls to the ground, and sand above it follows.
     #[tokio::test]
     async fn sand_falls_until_something_holds_it() {
