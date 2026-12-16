@@ -1099,6 +1099,14 @@ mod tests {
         }
     }
 
+    /// Every feature a village piece can be is made.
+    #[test]
+    fn village_features_are_all_known() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 1);
+        assert_eq!(world.decorator().pool_feature_names(), ["acacia", "flower_plain", "oak", "patch_berry_bush", "patch_cactus", "patch_taiga_grass", "pile_hay", "pile_ice", "pile_melon", "pile_pumpkin", "pile_snow", "pine", "spruce"]);
+    }
+
     /// Lists the structures starting within RANGE chunks of the origin for SEED.
     #[test]
     #[ignore = "debugging aid"]
@@ -1107,9 +1115,23 @@ mod tests {
         let seed: i64 = std::env::var("SEED").unwrap().parse().unwrap();
         let range: i32 = std::env::var("RANGE").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
         let world = Overworld::new(&data, seed);
-        for cz in -range..=range {
-            for cx in -range..=range {
+        let at = |key: &str| std::env::var(key).ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+        let (x0, z0) = (at("CX0"), at("CZ0"));
+        for cz in z0 - range..=z0 + range {
+            for cx in x0 - range..=x0 + range {
                 for start in world.structures_starting_in(cx, cz).iter() {
+                    if std::env::var("PIECES").is_ok() {
+                        println!("START {} {cx} {cz}", start.name);
+                        for piece in start.pieces.iter().filter_map(|p| p.pool.as_ref()) {
+                            let what = match &*piece.element {
+                                crate::jigsaw::Element::Template { location, .. } => format!("Single[Left[minecraft:{location}]]"),
+                                crate::jigsaw::Element::Feature { feature, .. } => format!("Feature[{feature}]"),
+                                crate::jigsaw::Element::Empty => "Empty".to_owned(),
+                            };
+                            println!("JPIECE {what} {} {} {} {} {}", piece.position.0, piece.position.1, piece.position.2, piece.rotation, piece.ground_level_delta);
+                        }
+                        continue;
+                    }
                     println!("START {} {cx} {cz} {:?}", start.name, start.pieces.iter().map(|p| (p.bounds, p.orientation)).collect::<Vec<_>>());
                 }
             }

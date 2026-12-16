@@ -381,6 +381,8 @@ impl Canvas<'_> {
 pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg, seed: i64) {
     let mut canvas = Canvas { region, ctx, chunk, bounds: piece.bounds, orientation: piece.orientation, fences: Vec::new(), sand: Vec::new(), roof_spot: None, seed };
     match piece.kind {
+        // Pieces from pools are templates, placed elsewhere.
+        Kind::Jigsaw => {}
         Kind::SwampHut => swamp_hut(&mut canvas),
         Kind::DesertPyramid => {
             desert_pyramid(&mut canvas, random);

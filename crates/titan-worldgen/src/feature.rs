@@ -22,6 +22,7 @@ mod javaset;
 mod sculk;
 mod moss;
 mod pieces;
+mod pile;
 mod mushroom;
 mod rooms;
 mod speleothem;
@@ -1255,6 +1256,7 @@ enum Feature {
     Vines(growth::Vines),
     Multiface(growth::Multiface),
     Crevasse(Box<crevasse::Crevasse>),
+    Pile(pile::Pile),
     Template(Box<template::TemplateFeature>),
     Fossil(Box<template::Fossil>),
     /// Several features at one spot, whether or not each takes.
@@ -1615,6 +1617,7 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         }
         "template" => Feature::Template(Box::new(template::parse(data, configured, palette)?)),
         "fossil" => Feature::Fossil(Box::new(template::parse_fossil(data, configured, palette)?)),
+        "block_pile" => Feature::Pile(pile::parse(configured, palette)?),
         "crevasse" => Feature::Crevasse(Box::new(crevasse::parse(data, configured, palette)?)),
         "overlay" => Feature::Overlay(configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?),
         "no_op" => Feature::NoOp,
@@ -1691,6 +1694,11 @@ pub struct Decorator {
     ctx: Ctx,
     /// The slow noise the game uses to vary counts over the world.
     info_noise: crate::legacy_noise::Simplex,
+    /// For the pieces of assembled structures: their templates, the lists of
+    /// processors pools name, and the features some pieces are.
+    piece_templates: template::PieceTemplates,
+    processor_lists: HashMap<String, Vec<template::Processor>>,
+    pool_features: HashMap<String, Placed>,
     /// Features outside any biome's list, made only for the comparison tests.
     #[cfg(test)]
     extra: Vec<(String, Option<Placed>)>,
@@ -1759,6 +1767,20 @@ impl Decorator {
             freeze::Blocks { ice, snow, snowy }
         };
         let mut leaf_info = tree::LeafInfo::new();
+        pieces::register(palette);
+        template::register_states(palette);
+        let processor_lists: HashMap<String, Vec<template::Processor>> = data.processor_lists().iter().filter_map(|(name, list)| Some((bare(name).to_owned(), template::parse_processors(data, list, palette)?))).collect();
+        let mut pool_features = HashMap::new();
+        for pool in data.template_pools().values() {
+            for entry in pool["elements"].as_array().into_iter().flatten() {
+                let Some(name) = entry["element"].get("feature").and_then(Value::as_str).map(bare) else { continue };
+                if !pool_features.contains_key(name) {
+                    if let Some(placed) = parse_placed(data, name, palette) {
+                        pool_features.insert(name.to_owned(), placed);
+                    }
+                }
+            }
+        }
         let leaf_bases: BTreeSet<String> = (0..palette.len()).filter_map(|i| palette.name(i as u16).split_once("[distance=").map(|(base, _)| base.to_owned())).collect();
         for base in leaf_bases {
             if let Some(leaves) = tree::Leaves::register(&Value::String(base), palette) {
@@ -1766,7 +1788,6 @@ impl Decorator {
             }
         }
         // Before anything is measured off the palette: every shape of the moss carpet.
-        pieces::register(palette);
         let carpet = moss::Carpet::register(palette);
         let water = palette.id("water");
         let solid_names = data.solid_blocks();
@@ -1798,7 +1819,7 @@ impl Decorator {
             freeze_blocks,
         };
         let info_noise = crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(2345));
-        Self { seed, steps, biome_steps, biome_features, zoom_seed, ctx, info_noise, #[cfg(test)] extra }
+        Self { seed, steps, biome_steps, biome_features, zoom_seed, ctx, info_noise, piece_templates: template::PieceTemplates::default(), processor_lists, pool_features, #[cfg(test)] extra }
     }
 
     pub fn zoom_seed(&self) -> i64 {
@@ -1826,6 +1847,13 @@ impl Decorator {
 
     /// Places one feature by name at `origin`, with the generator seeded by
     /// `seed` (for checking features one at a time).
+    /// The features pieces of assembled structures can be, by name.
+    pub fn pool_feature_names(&self) -> Vec<&str> {
+        let mut names: Vec<&str> = self.pool_features.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        names
+    }
+
     pub fn place_named(&self, name: &str, region: &mut Region, seed: i64, origin: (i32, i32, i32)) -> bool {
         #[cfg(test)]
         let found = self.steps.iter().flatten().chain(self.extra.iter()).find(|(n, _)| n == name);
@@ -1872,8 +1900,26 @@ impl Decorator {
                         println!("RS PIECEY {}", piece.bounds[1]);
                     }
                     let b = &piece.bounds;
-                    if b[3] >= origin_x && b[0] <= origin_x + 15 && b[5] >= origin_z && b[2] <= origin_z + 15 {
-                        pieces::place(&piece, region, &self.ctx, region.center, &mut random, self.seed);
+                    if !(b[3] >= origin_x && b[0] <= origin_x + 15 && b[5] >= origin_z && b[2] <= origin_z + 15) {
+                        continue;
+                    }
+                    match piece.pool.as_deref() {
+                        None => pieces::place(&piece, region, &self.ctx, region.center, &mut random, self.seed),
+                        Some(pool) => match &*pool.element {
+                            crate::jigsaw::Element::Template { location, processors, rigid, .. } => {
+                                let list = match processors {
+                                    Value::String(name) => self.processor_lists.get(bare(name)).map_or(&[][..], Vec::as_slice),
+                                    _ => &[][..],
+                                };
+                                template::place_piece(&self.piece_templates, location, list, *rigid, pool.position, pool.rotation, region, &self.ctx, (origin_x, origin_z), &mut random);
+                            }
+                            crate::jigsaw::Element::Feature { feature, .. } => {
+                                if let Some(placed) = self.pool_features.get(feature) {
+                                    self.run(placed, 0, region, &mut random, pool.position);
+                                }
+                            }
+                            crate::jigsaw::Element::Empty => {}
+                        },
                     }
                 }
             }
@@ -2170,6 +2216,7 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Vines(v) => growth::place_vines(v, region, origin, ctx),
         Feature::Multiface(m) => growth::place_multiface(m, region, random, origin, ctx),
         Feature::Crevasse(c) => crevasse::place(c, region, random, origin, ctx),
+        Feature::Pile(p) => pile::place(p, region, random, origin, ctx),
         Feature::Template(t) => template::place(t, region, random, origin, ctx),
         Feature::Fossil(f) => template::place_fossil(f, region, random, origin, ctx),
         Feature::Sculk(patch) => sculk::place(patch, region, random, origin, ctx),

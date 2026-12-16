@@ -49,7 +49,7 @@ You need the Java version the server jar requires (Java 25 for Minecraft
    repository.
 
    For the world generation data, also copy the folders `spring`,
-   `desert_well` and `fossil` from `data/minecraft/structure` inside the
+   `desert_well`, `fossil` and `village` from `data/minecraft/structure` inside the
    server jar into a `structure` folder in the generator's output directory.
    They are the structure templates a few features are built from.
 
@@ -60,7 +60,7 @@ You need the Java version the server jar requires (Java 25 for Minecraft
    ```
 
    The third argument is optional; it also writes the world generation data
-   (`worldgen.json`, `templates.txt` and a copy of `biome_params.txt`).
+   (`worldgen.json`, `templates.bin` and a copy of `biome_params.txt`).
 
 6. Refresh the block state IDs used by the flat world in
    `crates/titan-server/src/world.rs` from `generated/reports/blocks.json`

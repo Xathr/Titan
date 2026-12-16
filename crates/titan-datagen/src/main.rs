@@ -78,45 +78,116 @@ fn main() -> ExitCode {
     }
 }
 
-/// The structure templates world generation places as features (sulfur
-/// springs, the desert well, fossils), as text: `T name sizes`, then `P` lines
-/// for the template's block states and `B x y z state [n]` for its blocks
-/// (`n` marks one that carries extra data). The templates are the `.nbt`
-/// files under `data/minecraft/structure` in the server jar.
-fn templates(dir: &Path) -> Result<String> {
-    let mut out = String::new();
-    for group in ["spring", "desert_well", "fossil"] {
+/// A block state from a template or a jigsaw, as Titan names states: no
+/// namespace, properties in order.
+fn state_spec(id: &str, properties: Option<&serde_json::Map<String, Value>>) -> String {
+    let name = id.trim_start_matches("minecraft:");
+    let props: BTreeMap<&String, &Value> = properties.into_iter().flatten().collect();
+    if props.is_empty() {
+        name.to_owned()
+    } else {
+        let list: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default())).collect();
+        format!("{name}[{}]", list.join(","))
+    }
+}
+
+/// A state written the way commands write it (`minecraft:oak_log[axis=y]`), as above.
+fn state_from_text(text: &str) -> String {
+    let (id, rest) = text.split_once('[').map_or((text, ""), |(i, r)| (i, r.trim_end_matches(']')));
+    let mut props: Vec<&str> = rest.split(',').filter(|p| !p.is_empty()).collect();
+    props.sort_unstable();
+    let name = id.trim_start_matches("minecraft:");
+    if props.is_empty() { name.to_owned() } else { format!("{name}[{}]", props.join(",")) }
+}
+
+fn deflate(data: &[u8]) -> Result<Vec<u8>> {
+    let mut encoder = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+    std::io::Write::write_all(&mut encoder, data).map_err(|e| e.to_string())?;
+    encoder.finish().map_err(|e| e.to_string())
+}
+
+/// The structure templates world generation places (the `.nbt` files under
+/// `data/minecraft/structure` in the server jar), packed into one file that
+/// is read a template at a time: a count; for each template its name and
+/// where its part lies; the list of every block state any template uses;
+/// then the parts. A part is compressed text: `T name sizes`, `P` lines for
+/// the template's block states, `B x y z state [n]` for its blocks (`n`
+/// marks one that carries extra data) and `J x y z state joint name pool
+/// target placement selection final` for its jigsaw connectors.
+fn templates(dir: &Path) -> Result<Vec<u8>> {
+    let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut states: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
+    for group in ["spring", "desert_well", "fossil", "village"] {
         let folder = dir.join(group);
-        let read = std::fs::read_dir(&folder).map_err(|e| format!("{}: {e} (copy it from the server jar, see docs/DATAGEN.md)", folder.display()))?;
-        let mut files: Vec<PathBuf> = read.filter_map(|e| e.ok().map(|e| e.path())).filter(|f| f.extension().is_some_and(|e| e == "nbt")).collect();
+        let mut files = Vec::new();
+        nbt_files(&folder, &mut files).map_err(|e| format!("{e} (copy it from the server jar, see docs/DATAGEN.md)"))?;
         files.sort();
         for file in &files {
             let packed = std::fs::read(file).map_err(|e| e.to_string())?;
             let mut raw = Vec::new();
             std::io::Read::read_to_end(&mut flate2::read::GzDecoder::new(packed.as_slice()), &mut raw).map_err(|e| format!("{}: {e}", file.display()))?;
             let root = read_nbt(&raw).ok_or_else(|| format!("{}: not a structure template", file.display()))?;
-            let stem = file.file_stem().and_then(|s| s.to_str()).unwrap_or_default();
+            let name = file.strip_prefix(dir).map_err(|e| e.to_string())?.with_extension("").to_string_lossy().replace('\\', "/");
             let ints = |v: &Value| -> Vec<i64> { v.as_array().map(|a| a.iter().filter_map(Value::as_i64).collect()).unwrap_or_default() };
             let size = ints(&root["size"]);
-            let _ = writeln!(out, "T {group}/{stem} {} {} {}", size[0], size[1], size[2]);
+            let mut out = String::new();
+            let _ = writeln!(out, "T {name} {} {} {}", size[0], size[1], size[2]);
             for state in root["palette"].as_array().into_iter().flatten() {
-                let name = state["id"].as_str().unwrap_or_default().trim_start_matches("minecraft:");
-                let props: BTreeMap<&String, &Value> = state["properties"].as_object().into_iter().flatten().collect();
-                if props.is_empty() {
-                    let _ = writeln!(out, "P {name}");
-                } else {
-                    let list: Vec<String> = props.iter().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default())).collect();
-                    let _ = writeln!(out, "P {name}[{}]", list.join(","));
-                }
+                let spec = state_spec(state["id"].as_str().unwrap_or_default(), state["properties"].as_object());
+                let _ = writeln!(out, "P {spec}");
+                states.insert(spec);
             }
+            let short = |v: &Value, default: &str| v.as_str().unwrap_or(default).trim_start_matches("minecraft:").to_owned();
             for block in root["blocks"].as_array().into_iter().flatten() {
                 let pos = ints(&block["pos"]);
-                let extra = if block.get("nbt").is_some() { " n" } else { "" };
-                let _ = writeln!(out, "B {} {} {} {}{extra}", pos[0], pos[1], pos[2], block["state"].as_i64().unwrap_or(0));
+                let state = block["state"].as_i64().unwrap_or(0);
+                let data = block.get("nbt");
+                match data.filter(|d| d["id"] == "minecraft:jigsaw") {
+                    Some(jigsaw) => {
+                        let last = state_from_text(jigsaw["final_state"].as_str().unwrap_or("minecraft:air"));
+                        let number = |key: &str| jigsaw[key].as_i64().unwrap_or(0);
+                        let _ = writeln!(out, "J {} {} {} {state} {} {} {} {} {} {} {last}", pos[0], pos[1], pos[2], short(&jigsaw["joint"], "-"), short(&jigsaw["name"], "empty"), short(&jigsaw["pool"], "empty"), short(&jigsaw["target"], "empty"), number("placement_priority"), number("selection_priority"));
+                        states.insert(last);
+                    }
+                    None => {
+                        let extra = if data.is_some() { " n" } else { "" };
+                        let _ = writeln!(out, "B {} {} {} {state}{extra}", pos[0], pos[1], pos[2]);
+                    }
+                }
             }
+            parts.push((name, deflate(out.as_bytes())?));
         }
     }
-    Ok(out)
+    let state_list = deflate(states.into_iter().collect::<Vec<_>>().join("\n").as_bytes())?;
+    let mut file = Vec::new();
+    file.extend((parts.len() as u32).to_le_bytes());
+    let mut offset = 0u32;
+    for (name, part) in &parts {
+        file.extend((name.len() as u16).to_le_bytes());
+        file.extend(name.as_bytes());
+        file.extend(offset.to_le_bytes());
+        file.extend((part.len() as u32).to_le_bytes());
+        offset += part.len() as u32;
+    }
+    file.extend((state_list.len() as u32).to_le_bytes());
+    file.extend(state_list);
+    for (_, part) in parts {
+        file.extend(part);
+    }
+    Ok(file)
+}
+
+/// Every `.nbt` file under a folder.
+fn nbt_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        if path.is_dir() {
+            nbt_files(&path, out)?;
+        } else if path.extension().is_some_and(|e| e == "nbt") {
+            out.push(path);
+        }
+    }
+    Ok(())
 }
 
 /// The biomes an entry of a biome list stands for: itself, or everything in the tag it names.
@@ -268,17 +339,20 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
         }
         structure_biomes.insert(name.clone(), Value::from(biomes));
     }
-    // Only the processor lists features use (the fossils'); structures have many more.
+    // What is done to the blocks of templates as they are placed.
     let mut processors = serde_json::Map::new();
     collect_json(&base.join("processor_list"), "", &mut processors)?;
-    processors.retain(|name, _| name.contains("fossil"));
-    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers, "processor_list": processors, "structure_set": structure_sets, "structure": structures, "structure_biomes": structure_biomes });
+    // The pools villages are assembled from.
+    let mut pools = serde_json::Map::new();
+    collect_json(&base.join("template_pool"), "", &mut pools)?;
+    pools.retain(|name, _| name.starts_with("minecraft:village/") || name == "minecraft:empty");
+    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers, "processor_list": processors, "template_pool": pools, "structure_set": structure_sets, "structure": structures, "structure_biomes": structure_biomes });
     let text = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     std::fs::write(output.join("worldgen.json"), text).map_err(|e| e.to_string())?;
     std::fs::copy(input.join("biome_params.txt"), output.join("biome_params.txt"))
         .map_err(|e| format!("biome_params.txt is missing from the generator output: {e}"))?;
-    std::fs::write(output.join("templates.txt"), templates(&input.join("structure"))?).map_err(|e| e.to_string())?;
+    std::fs::write(output.join("templates.bin"), templates(&input.join("structure"))?).map_err(|e| e.to_string())?;
     std::fs::copy(input.join("solid.txt"), output.join("solid.txt")).map_err(|e| format!("solid.txt is missing from the generator output: {e}"))?;
     Ok(())
 }

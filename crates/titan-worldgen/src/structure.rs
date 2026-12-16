@@ -31,6 +31,8 @@ pub trait Land {
 /// The kinds of structure made so far.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    /// Assembled from pools of templates (villages).
+    Jigsaw,
     SwampHut,
     DesertPyramid,
     JungleTemple,
@@ -45,6 +47,8 @@ pub struct Piece {
     pub orientation: u8,
     /// For a piece that settles on the lowest ground under it when placed: that height.
     pub lowest_ground: Option<i32>,
+    /// For a piece from a pool: what it is and how it lies.
+    pub pool: Option<Arc<crate::jigsaw::Placed>>,
 }
 
 /// A structure, laid out.
@@ -65,8 +69,18 @@ impl Start {
     }
 }
 
+/// How a structure assembled from pools starts.
+struct JigsawStart {
+    start_pool: String,
+    size: i32,
+    max_distance: i32,
+    expansion_hack: bool,
+    project_to_surface: bool,
+}
+
 struct Definition {
     name: String,
+    jigsaw: Option<JigsawStart>,
     kind: Option<Kind>,
     step: usize,
     index: usize,
@@ -113,6 +127,7 @@ pub struct Structures {
     seed: i64,
     definitions: Vec<Definition>,
     sets: Vec<Set>,
+    pools: HashMap<String, crate::jigsaw::Pool>,
     /// The structures starting in a chunk, once worked out.
     starts: Mutex<HashMap<(i32, i32), Starts>>,
 }
@@ -131,6 +146,7 @@ impl Structures {
         // place among those of its step seeds the random its blocks are placed with.
         let mut names: Vec<&String> = data.structures().keys().collect();
         names.sort();
+        let pools = crate::jigsaw::pools(data);
         let mut counts = [0usize; STEPS.len()];
         let definitions: Vec<Definition> = names
             .iter()
@@ -140,13 +156,23 @@ impl Structures {
                 let index = counts[step];
                 counts[step] += 1;
                 let allowed: HashSet<&str> = data.structure_biomes(name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
+                let start_pool = bare(def["start_pool"].as_str().unwrap_or("")).to_owned();
+                // Only plain assemblies whose pools are in the data: no named start connector, no pool aliases.
+                let jigsaw = (def["type"] == "minecraft:jigsaw" && pools.contains_key(&start_pool) && def.get("start_jigsaw_name").is_none() && def.get("pool_aliases").is_none() && def["start_height"].get("absolute").is_some()).then(|| JigsawStart {
+                    start_pool,
+                    size: def["size"].as_i64().unwrap_or(0) as i32,
+                    max_distance: def["max_distance_from_center"].as_i64().unwrap_or(80) as i32,
+                    expansion_hack: def["use_expansion_hack"].as_bool().unwrap_or(false),
+                    project_to_surface: def.get("project_start_to_heightmap").is_some(),
+                });
                 let kind = match bare(def["type"].as_str().unwrap_or("")) {
+                    "jigsaw" if jigsaw.is_some() => Some(Kind::Jigsaw),
                     "swamp_hut" => Some(Kind::SwampHut),
                     "desert_pyramid" => Some(Kind::DesertPyramid),
                     "jungle_temple" => Some(Kind::JungleTemple),
                     _ => None,
                 };
-                Definition { name: bare(name).to_owned(), kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
+                Definition { name: bare(name).to_owned(), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
             })
             .collect();
         let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
@@ -172,7 +198,7 @@ impl Structures {
                 })
             })
             .collect();
-        Self { seed, definitions, sets, starts: Mutex::new(HashMap::new()) }
+        Self { seed, definitions, sets, pools, starts: Mutex::new(HashMap::new()) }
     }
 
     /// The structures with a piece in a chunk.
@@ -249,6 +275,16 @@ impl Structures {
         let mut random = large_feature_random(self.seed, chunk_x, chunk_z);
         let (min_x, min_z) = (chunk_x * 16, chunk_z * 16);
         let pieces = match definition.kind? {
+            Kind::Jigsaw => {
+                let start = definition.jigsaw.as_ref()?;
+                let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: &start.start_pool, max_depth: start.size, max_distance: start.max_distance, expansion_hack: start.expansion_hack, project_to_surface: start.project_to_surface };
+                let biome_ok = |x: i32, y: i32, z: i32| definition.biomes.contains(&land.biome(x, y, z));
+                let (placed, judged_at) = crate::jigsaw::assemble(&settings, (min_x, 0, min_z), &mut random, land, &biome_ok)?;
+                if !biome_ok(judged_at.0, judged_at.1, judged_at.2) {
+                    return None;
+                }
+                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, pool: Some(Arc::new(p)) }).collect()
+            }
             Kind::SwampHut => {
                 // On top of the middle of the chunk, if the biome there is right.
                 let (x, z) = (min_x + 8, min_z + 8);
@@ -256,7 +292,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None };
+                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, pool: None };
                 settle_on_ground(&mut piece, chunk_x, chunk_z, land, 0);
                 vec![piece]
             }
@@ -272,7 +308,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None };
+                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, pool: None };
                 if kind == Kind::DesertPyramid {
                     piece.lowest_ground = Some(lowest_ground(&piece, land));
                 } else {
@@ -286,6 +322,8 @@ impl Structures {
 }
 
 const SEA_LEVEL: i32 = 63;
+pub const MIN_Y: i32 = -64;
+pub const MAX_Y: i32 = 319;
 
 /// The lowest ground under any column of a piece.
 fn lowest_ground(piece: &Piece, land: &dyn Land) -> i32 {

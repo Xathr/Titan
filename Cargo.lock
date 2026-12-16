@@ -1177,6 +1177,7 @@ dependencies = [
 name = "titan-worldgen"
 version = "0.80.0"
 dependencies = [
+ "flate2",
  "md-5",
  "serde_json",
  "sha2",

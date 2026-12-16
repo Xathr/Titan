@@ -2,8 +2,7 @@
 //! and stamps into the world, turned one of four ways. Sulfur springs, the
 //! desert well and fossils are made of them.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::OnceLock;
+use std::collections::HashSet;
 
 use serde_json::Value;
 
@@ -13,72 +12,38 @@ use crate::surface::{AIR, Palette};
 
 type Pos = (i32, i32, i32);
 
-/// A template as it is stored: its size, the states it uses and its blocks.
-struct Raw {
-    size: Pos,
-    palette: Vec<String>,
-    /// Position, state, and whether the block carries extra data.
-    blocks: Vec<(Pos, usize, bool)>,
-}
-
-fn raw_templates() -> &'static HashMap<String, Raw> {
-    static ALL: OnceLock<HashMap<String, Raw>> = OnceLock::new();
-    ALL.get_or_init(|| {
-        let mut all = HashMap::new();
-        let mut current: Option<(String, Raw)> = None;
-        for line in include_str!("../../data/templates.txt").lines() {
-            let mut parts = line.split(' ');
-            let kind = parts.next().unwrap_or("");
-            let mut int = || parts.next().and_then(|p| p.parse::<i32>().ok()).unwrap_or(0);
-            match kind {
-                "T" => {
-                    if let Some((name, raw)) = current.take() {
-                        all.insert(name, raw);
-                    }
-                    let name = line.split(' ').nth(1).unwrap_or("").to_owned();
-                    let _ = int();
-                    current = Some((name, Raw { size: (int(), int(), int()), palette: Vec::new(), blocks: Vec::new() }));
-                }
-                "P" => {
-                    if let Some((_, raw)) = &mut current {
-                        raw.palette.push(line[2..].to_owned());
-                    }
-                }
-                "B" => {
-                    let pos = (int(), int(), int());
-                    let state = int() as usize;
-                    if let Some((_, raw)) = &mut current {
-                        raw.blocks.push((pos, state, line.ends_with(" n")));
-                    }
-                }
-                _ => {}
-            }
-        }
-        if let Some((name, raw)) = current {
-            all.insert(name, raw);
-        }
-        all
-    })
-}
-
 /// A block state turned a quarter, a half or three quarters round (clockwise).
 fn rotated(spec: &str, rotation: usize) -> String {
-    if rotation % 2 == 1 {
-        if spec.contains("axis=x") {
-            return spec.replace("axis=x", "axis=z");
+    if spec.contains("axis=") {
+        if rotation % 2 == 1 {
+            if spec.contains("axis=x") {
+                return spec.replace("axis=x", "axis=z");
+            }
+            if spec.contains("axis=z") {
+                return spec.replace("axis=z", "axis=x");
+            }
         }
-        if spec.contains("axis=z") {
-            return spec.replace("axis=z", "axis=x");
-        }
+        return spec.to_owned();
     }
     const ROUND: [&str; 4] = ["north", "east", "south", "west"];
-    for (i, side) in ROUND.iter().enumerate() {
-        let from = format!("facing={side}");
-        if spec.contains(&from) {
-            return spec.replace(&from, &format!("facing={}", ROUND[(i + rotation) % 4]));
-        }
+    let Some((name, rest)) = spec.split_once('[') else { return spec.to_owned() };
+    if rotation == 0 || !(rest.contains("facing=") || ROUND.iter().any(|s| rest.contains(&format!("{s}=")))) {
+        return spec.to_owned();
     }
-    spec.to_owned()
+    let side = |name: &str| ROUND.iter().position(|s| *s == name);
+    // What faces or joins one side now does so a turn further round.
+    let mut props: Vec<(String, String)> = rest
+        .trim_end_matches(']')
+        .split(',')
+        .filter_map(|p| p.split_once('='))
+        .map(|(key, value)| match (key, side(key), side(value)) {
+            ("facing", _, Some(f)) => (key.to_owned(), ROUND[(f + rotation) % 4].to_owned()),
+            (_, Some(k), _) => (ROUND[(k + rotation) % 4].to_owned(), value.to_owned()),
+            _ => (key.to_owned(), value.to_owned()),
+        })
+        .collect();
+    props.sort();
+    format!("{name}[{}]", props.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
 }
 
 /// Whether the game sorts a block among the full ones (they are placed first).
@@ -92,6 +57,8 @@ struct Block {
     states: [u16; 4],
     /// The same with water in it, for blocks that can hold water.
     wet: Option<[u16; 4]>,
+    /// A chest or the like, whose contents the game seeds as it is placed.
+    container: bool,
 }
 
 pub(super) struct Template {
@@ -100,8 +67,33 @@ pub(super) struct Template {
 }
 
 impl Template {
+    /// A template whose states are already known (made so by [`register_states`]),
+    /// with its connectors as the blocks they turn into.
+    fn known(name: &str, ctx: &Ctx) -> Option<Self> {
+        let raw = crate::templates::raw(name)?;
+        let id = |spec: &str| {
+            let spec = spec.strip_suffix("[level=0]").unwrap_or(spec);
+            [0, 1, 2, 3].map(|r| if spec == "air" { AIR } else { ctx.ids.get(&rotated(spec, r)).copied().unwrap_or(AIR) })
+        };
+        let wet_of = |spec: &str| spec.contains("waterlogged=false").then(|| id(&spec.replace("waterlogged=false", "waterlogged=true")));
+        let container = |spec: &str| matches!(super::base_name(spec), "chest" | "trapped_chest" | "barrel" | "dispenser" | "dropper" | "hopper") || super::base_name(spec).ends_with("shulker_box");
+        // Full blocks first, then the rest, then those with data (connectors among them); each by height, then x, then z.
+        let mut blocks: Vec<(u8, Block)> = raw
+            .blocks
+            .iter()
+            .map(|&(pos, state, data)| {
+                let spec = &raw.palette[state];
+                let group = if data { 2 } else if full_block(super::base_name(spec)) { 0 } else { 1 };
+                (group, Block { pos, states: id(spec), wet: wet_of(spec), container: data && container(spec) })
+            })
+            .chain(raw.jigsaws.iter().map(|j| (2, Block { pos: j.pos, states: id(&j.final_state), wet: wet_of(&j.final_state), container: false })))
+            .collect();
+        blocks.sort_by_key(|(group, b)| (*group, b.pos.1, b.pos.0, b.pos.2));
+        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, b)| b).collect() })
+    }
+
     fn load(name: &str, palette: &mut Palette) -> Option<Self> {
-        let raw = raw_templates().get(bare(name))?;
+        let raw = crate::templates::raw(name)?;
         let id = |palette: &mut Palette, spec: &str| {
             // The plain fluid block is a source, as the terrain places it.
             let spec = spec.strip_suffix("[level=0]").unwrap_or(spec);
@@ -127,7 +119,7 @@ impl Template {
         let mut order: Vec<&(Pos, usize, bool)> = raw.blocks.iter().collect();
         let group = |b: &(Pos, usize, bool)| if b.2 { 2 } else if full_block(super::base_name(&raw.palette[b.1])) { 0 } else { 1 };
         order.sort_by_key(|b| (group(b), b.0.1, b.0.0, b.0.2));
-        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1 }).collect() })
+        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false }).collect() })
     }
 
     fn size(&self, rotation: usize) -> Pos {
@@ -145,17 +137,45 @@ fn turn(pos: Pos, rotation: usize) -> Pos {
     }
 }
 
+/// What a rule looks for in the template's block.
+enum Input {
+    Always,
+    Block(String),
+    /// The block, a share of the time.
+    RandomBlock(String, f32),
+    /// Exactly this state.
+    State(u16),
+    Tag(HashSet<String>),
+}
+
+/// What a rule looks for in the world where the block will go.
+enum Location {
+    Always,
+    Block(String),
+}
+
+pub(super) struct Rule {
+    input: Input,
+    location: Location,
+    /// The block put in its place, for each of the four turns.
+    output: [u16; 4],
+}
+
 /// What the game does to each block of a template before placing it.
-enum Processor {
+pub(super) enum Processor {
     /// Leaves blocks out at random.
     Rot(f32),
     /// Leaves alone what is already there, if it is one of these.
     Protected(HashSet<String>),
-    /// Swaps one block for another.
-    Rule(Vec<(String, u16)>),
+    /// Swaps blocks for others: the first rule that fits.
+    Rule(Vec<Rule>),
+    /// Sets each block on the ground of its column, keeping its height within the template.
+    Gravity,
+    /// Leaves the template's air out.
+    IgnoreAir,
 }
 
-fn parse_processors(data: &Data, value: &Value, palette: &mut Palette) -> Option<Vec<Processor>> {
+pub(super) fn parse_processors(data: &Data, value: &Value, palette: &mut Palette) -> Option<Vec<Processor>> {
     let list = match value {
         Value::String(name) => data.processor_list(name)?,
         inline => inline,
@@ -176,13 +196,36 @@ fn parse_processors(data: &Data, value: &Value, palette: &mut Palette) -> Option
                         .as_array()?
                         .iter()
                         .map(|rule| {
-                            let always = bare(rule["location_predicate"]["predicate_type"].as_str()?) == "always_true";
-                            let block = bare(rule["input_predicate"]["predicate_type"].as_str()?) == "block_match";
-                            let output = match &rule["output_state"] {
-                                Value::String(name) => bare(name).to_owned(),
-                                state => state_spec(state)?,
+                            if rule.get("position_predicate").is_some_and(|p| bare(p["predicate_type"].as_str().unwrap_or("")) != "always_true") {
+                                return None;
+                            }
+                            let spec_of = |state: &Value| match state {
+                                Value::String(name) => Some(bare(name).to_owned()),
+                                state => state_spec(state),
                             };
-                            (always && block && rule.get("position_predicate").is_none()).then(|| Some((bare(rule["input_predicate"]["block"].as_str()?).to_owned(), palette.id(&output))))?
+                            let block = |v: &Value| v["block"].as_str().map(|b| bare(b).to_owned());
+                            let input = &rule["input_predicate"];
+                            let input = match bare(input["predicate_type"].as_str()?) {
+                                "always_true" => Input::Always,
+                                "block_match" => Input::Block(block(input)?),
+                                "random_block_match" => Input::RandomBlock(block(input)?, input["probability"].as_f64()? as f32),
+                                "blockstate_match" => Input::State(palette.id(&spec_of(&input["block_state"])?)),
+                                "tag_match" => {
+                                    let mut set = HashSet::new();
+                                    tag_members(data, bare(input["tag"].as_str()?.trim_start_matches('#')), &mut set);
+                                    Input::Tag(set)
+                                }
+                                _ => return None,
+                            };
+                            let location = &rule["location_predicate"];
+                            let location = match bare(location["predicate_type"].as_str()?) {
+                                "always_true" => Location::Always,
+                                "block_match" => Location::Block(block(location)?),
+                                _ => return None,
+                            };
+                            let output = spec_of(&rule["output_state"])?;
+                            let output = output.strip_suffix("[level=0]").unwrap_or(&output);
+                            Some(Rule { input, location, output: [0, 1, 2, 3].map(|r| palette.id(&rotated(output, r))) })
                         })
                         .collect::<Option<_>>()?,
                 ),
@@ -190,6 +233,23 @@ fn parse_processors(data: &Data, value: &Value, palette: &mut Palette) -> Option
             })
         })
         .collect()
+}
+
+/// Makes every state the packed templates use known, turned each way and (where a block can hold water) wet and dry.
+pub(super) fn register_states(palette: &mut Palette) {
+    for spec in crate::templates::all_states() {
+        if spec == "air" || spec.starts_with("jigsaw") || spec.starts_with("structure_") {
+            continue;
+        }
+        let spec = spec.strip_suffix("[level=0]").unwrap_or(&spec);
+        for rotation in 0..4 {
+            let turned = rotated(spec, rotation);
+            if turned.contains("waterlogged=false") {
+                palette.id(&turned.replace("waterlogged=false", "waterlogged=true"));
+            }
+            palette.id(&turned);
+        }
+    }
 }
 
 /// 0 nothing, 1 a source of water, 2 a source of lava.
@@ -203,21 +263,32 @@ fn source(ctx: &Ctx, id: u16) -> u8 {
 
 /// `StructureTemplate.placeInWorld`.
 #[allow(clippy::too_many_arguments)]
-fn stamp(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos, rotation: usize, bounds: Option<[i32; 4]>, processors: &[Processor], random: &mut Wg) -> bool {
-    // The game picks one of the template's palettes; there is only ever one, but the pick is still rolled.
-    random.next_int_bounded(1);
+fn stamp(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos, rotation: usize, bounds: Option<[i32; 4]>, processors: &[Processor], random: &mut Wg, piece: bool) -> bool {
+    let all: Vec<&Processor> = processors.iter().collect();
+    stamp_with(template, region, ctx, position, rotation, bounds, &all, random, piece)
+}
+
+/// `StructureTemplate.placeInWorld`.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn stamp_with(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos, rotation: usize, bounds: Option<[i32; 4]>, processors: &[&Processor], random: &mut Wg, piece: bool) -> bool {
+    // The game picks one of the template's palettes; there is only ever one, but the pick is still rolled
+    // (for a piece of a larger structure, with a random of its own).
+    if !piece {
+        random.next_int_bounded(1);
+    }
     if template.blocks.is_empty() {
         return false;
     }
     // First decide every block, then place them: the choices do not see the blocks placed.
-    let mut chosen: Vec<(Pos, u16, Option<u16>)> = Vec::with_capacity(template.blocks.len());
+    let mut chosen: Vec<(Pos, u16, Option<u16>, bool)> = Vec::with_capacity(template.blocks.len());
     'blocks: for block in &template.blocks {
         let turned = turn(block.pos, rotation);
-        let pos = (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2);
+        let mut pos = (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2);
         if bounds.is_some_and(|b| pos.0 < b[0] || pos.2 < b[1] || pos.0 > b[2] || pos.2 > b[3]) {
             continue;
         }
-        let (mut state, mut wet) = (block.states[rotation], block.wet.map(|w| w[rotation]));
+        // Rules judge the block as the template has it, before it is turned.
+        let (mut states, mut wets) = (block.states, block.wet);
         for processor in processors {
             match processor {
                 Processor::Rot(integrity) => {
@@ -231,18 +302,40 @@ fn stamp(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos, rot
                     }
                 }
                 Processor::Rule(rules) => {
-                    if let Some((_, output)) = rules.iter().find(|(input, _)| input == ctx.name(state)) {
-                        (state, wet) = (*output, None);
+                    let mut roll = crate::random::LegacyRandom::new(crate::random::position_seed(pos.0, pos.1, pos.2));
+                    let name = ctx.name(states[0]);
+                    let fits = |rule: &&Rule| {
+                        let input = match &rule.input {
+                            Input::Always => true,
+                            Input::Block(block) => block == name,
+                            Input::RandomBlock(block, share) => block == name && roll.next_float() < *share,
+                            Input::State(state) => *state == states[0],
+                            Input::Tag(set) => set.contains(name),
+                        };
+                        input
+                            && match &rule.location {
+                                Location::Always => true,
+                                Location::Block(block) => block == ctx.name(region.get(pos.0, pos.1, pos.2)),
+                            }
+                    };
+                    if let Some(rule) = rules.iter().find(fits) {
+                        (states, wets) = (rule.output, None);
+                    }
+                }
+                Processor::Gravity => pos.1 = region.height(Heightmap::SurfaceWg, pos.0, pos.2) - 1 + block.pos.1,
+                Processor::IgnoreAir => {
+                    if states[0] == AIR {
+                        continue 'blocks;
                     }
                 }
             }
         }
-        chosen.push((pos, state, wet));
+        chosen.push((pos, states[rotation], wets.map(|w| w[rotation]), block.container));
     }
     let mut placed: Vec<Pos> = Vec::with_capacity(chosen.len());
     let mut to_fill: Vec<(Pos, u16)> = Vec::new();
     let mut locked: HashSet<Pos> = HashSet::new();
-    for (pos, state, wet) in chosen {
+    for (pos, state, wet, container) in chosen {
         if !(MIN_Y..=MAX_GEN_Y).contains(&pos.1) {
             continue;
         }
@@ -251,6 +344,15 @@ fn stamp(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos, rot
             continue;
         }
         placed.push(pos);
+        if container {
+            // The seed of what it will hold. (The comparison harness has no
+            // containers to seed in a village, so it does not roll.)
+            #[cfg(test)]
+            if std::env::var("NO_CONTAINERS").is_ok() {
+                continue;
+            }
+            random.next_long();
+        }
         if source(ctx, state) != 0 {
             locked.insert(pos);
         } else if let Some(wet) = wet {
@@ -291,7 +393,7 @@ fn stamp(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos, rot
     }
     // Last, each new block settles against its neighbours: spikes standing on
     // one another take the shape of their place in the stack.
-    for pos in placed {
+    for pos in placed.into_iter().filter(|_| !piece) {
         let id = region.get(pos.0, pos.1, pos.2);
         if let Some(settled) = settled_spike(region, ctx, pos, id) {
             if settled != id {
@@ -376,7 +478,7 @@ pub(super) fn place(feature: &TemplateFeature, region: &mut Region, random: &mut
         3 => (-half_z, half_x),
         _ => (-half_x, -half_z),
     };
-    stamp(template, region, ctx, (origin.0 + dx, origin.1, origin.2 + dz), rotation, None, &feature.processors, random)
+    stamp(template, region, ctx, (origin.0 + dx, origin.1, origin.2 + dz), rotation, None, &feature.processors, random, false)
 }
 
 // --- fossils ----------------------------------------------------------------------------
@@ -442,7 +544,45 @@ pub(super) fn place_fossil(fossil: &Fossil, region: &mut Region, random: &mut Wg
     if empty > fossil.max_empty_corners {
         return false;
     }
-    stamp(bones, region, ctx, target, rotation, Some(bounds), &fossil.bone_processors, random);
-    stamp(overlay, region, ctx, target, rotation, Some(bounds), &fossil.overlay_processors, random);
+    stamp(bones, region, ctx, target, rotation, Some(bounds), &fossil.bone_processors, random, false);
+    stamp(overlay, region, ctx, target, rotation, Some(bounds), &fossil.overlay_processors, random, false);
     true
+}
+
+// --- pieces of assembled structures -----------------------------------------------------
+
+/// The templates of pool pieces, made ready as they are first needed.
+#[derive(Default)]
+pub(super) struct PieceTemplates {
+    ready: std::sync::Mutex<std::collections::HashMap<String, std::sync::Arc<Template>>>,
+}
+
+impl PieceTemplates {
+    fn get(&self, name: &str, ctx: &Ctx) -> Option<std::sync::Arc<Template>> {
+        if let Some(found) = self.ready.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
+            return Some(found.clone());
+        }
+        let made = std::sync::Arc::new(Template::known(name, ctx)?);
+        let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
+        if ready.len() >= 128 {
+            ready.clear();
+        }
+        ready.insert(name.to_owned(), made.clone());
+        Some(made)
+    }
+}
+
+/// Places the part of a template piece that lies in the chunk at `chunk` (its corner block).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn place_piece(templates: &PieceTemplates, location: &str, processors: &[Processor], rigid: bool, position: Pos, rotation: u8, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) {
+    let Some(template) = templates.get(location, ctx) else { return };
+    // Connectors are already the blocks they turn into; then the piece's own
+    // processors, the ground-following of pieces that are not rigid, and no air.
+    let mut all: Vec<&Processor> = processors.iter().collect();
+    let (gravity, ignore_air) = (Processor::Gravity, Processor::IgnoreAir);
+    if !rigid {
+        all.push(&gravity);
+    }
+    all.push(&ignore_air);
+    stamp_with(&template, region, ctx, position, usize::from(rotation), Some([chunk.0, chunk.1, chunk.0 + 15, chunk.1 + 15]), &all, random, true);
 }
