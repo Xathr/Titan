@@ -68,6 +68,7 @@ use crate::server::Server;
 const CONFIG_PATH: &str = "titan.toml";
 
 fn main() -> ExitCode {
+    let _ = logging::STARTED.set(std::time::Instant::now());
     let console = logging::Console::new();
     banner(console.colour());
     tracing_subscriber::fmt()
@@ -128,7 +129,7 @@ async fn run(config: Config) -> ExitCode {
         }
     };
 
-    server.run(shutdown_signal()).await;
+    server.run_with_console(shutdown_signal(), Some(server::console_lines())).await;
     ExitCode::SUCCESS
 }
 

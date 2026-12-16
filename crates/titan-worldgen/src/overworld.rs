@@ -1158,6 +1158,35 @@ mod tests {
     /// Run with `cargo test --release -p titan-worldgen -- --ignored --nocapture chunk_timing`.
     #[test]
     #[ignore = "measurement"]
+    fn finished_chunk_timing() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 1);
+        let n = 8;
+        let t = std::time::Instant::now();
+        for cz in 0..n {
+            for cx in 0..n {
+                let _ = world.structures.reaching(cx + 5, cz - 25, &world);
+            }
+        }
+        println!("structures reaching a chunk: {:?} each", t.elapsed() / (n * n) as u32);
+        let t = std::time::Instant::now();
+        for cz in 0..n {
+            for cx in 0..n {
+                let _ = world.structures.reaching(cx + 5, cz - 25, &world);
+            }
+        }
+        println!("again, with the starts known: {:?} each", t.elapsed() / (n * n) as u32);
+        let t = std::time::Instant::now();
+        for cz in 0..n {
+            for cx in 0..n {
+                let _ = world.finished_chunk(cx + 5, cz - 25);
+            }
+        }
+        println!("finished chunk: {:?} each", t.elapsed() / (n * n) as u32);
+    }
+
+    #[test]
+    #[ignore = "measurement"]
     fn chunk_timing() {
         let data = Data::load();
         let world = Overworld::with_table(&data, 42, std::sync::Arc::new(BiomeTable::load()));

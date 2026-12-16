@@ -94,6 +94,10 @@ pub struct Shared {
     pub primed: std::sync::Mutex<Vec<crate::explosion::Primed>>,
     /// Leaves that have lost their tree, and when each goes.
     pub decaying: std::sync::Mutex<Vec<crate::leaves::Decaying>>,
+    /// Set by `/stop`: the server saves and stops.
+    pub stop_requested: tokio::sync::Notify,
+    /// Set by `/save-all`: the world and players are saved now.
+    pub save_requested: tokio::sync::Notify,
 }
 
 impl Shared {
@@ -158,7 +162,19 @@ impl Shared {
             arrows: std::sync::Mutex::default(),
             stats: crate::stats::Stats::new(),
             next_entity_id: AtomicI32::new(1),
+            stop_requested: tokio::sync::Notify::new(),
+            save_requested: tokio::sync::Notify::new(),
         })
+    }
+
+    /// Asks the server to save and stop.
+    pub fn request_stop(&self) {
+        self.stop_requested.notify_one();
+    }
+
+    /// Asks the server to save everything now.
+    pub fn request_save(&self) {
+        self.save_requested.notify_one();
     }
 
     pub fn next_entity_id(&self) -> i32 {

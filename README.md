@@ -24,7 +24,7 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 
 - **Light:** about 5 MB of RAM and no CPU when idle; a 1.9 MB binary with no runtime dependencies.
 - **Vanilla terrain, ported:** biomes, caves, ores, trees, geodes, dripstone, lakes and more are checked chunk by chunk against the real game for the same seed. What is left is listed in [docs/TERRAIN_TODO.md](docs/TERRAIN_TODO.md).
-- **Real play:** chat, tab list, other players with held items and armour, block building with light, signs, and `/help`, `/gamemode`, `/give`, `/tp`, `/time`, `/weather`, `/fill`, `/setblock` and more.
+- **Real play:** chat, tab list, other players with held items and armour, block building with light, signs, and `/help`, `/gamemode`, `/give`, `/tp`, `/time`, `/weather`, `/fill`, `/setblock`, `/msg`, `/kick`, `/ban`, `/whitelist`, `/op` and more, typed in chat or in the server console.
 - **Safe saving:** world, signs and player data (position, game mode, inventory) are saved every `autosave_seconds` and on shutdown.
 - **Editable text:** `lang.toml` holds the player-facing messages, so you can translate or reword them.
 - **Other versions:** clients on Minecraft 1.16 to 26.3 can join too; their protocol is translated inside the server. Switch it off or choose the versions in `titan.toml` (`multiversion`, `allowed_versions`).
@@ -82,6 +82,26 @@ allowed_versions = ["*"]  # or ["1.21.*", "26.1-26.3"]
 ```
 
 Titan also writes `lang.toml` (messages) next to it on first run. Delete a line in it to get the English text back.
+When a newer Titan adds settings, they are written into your `titan.toml` with your values kept.
+
+## Console and operators
+
+Type commands straight into the server window (no `/` needed), for example
+`op YourName`, `list`, `say hello`, `whitelist on`, `save-all` or `stop`.
+`help` lists them all.
+
+Operators may use every command; everyone else may use only the commands in
+`public_commands` in `titan.toml` (by default `help`, `list`, `me`, `msg`,
+`r`, `ping`, `version`, `plugins`, `tps`, `mspt` and `uptime`). Three plain
+text files, one name per line, sit next to `titan.toml`:
+
+| File | What it holds | Changed by |
+|---|---|---|
+| `ops.txt` | operators | `op`, `deop` |
+| `banned.txt` | players who may not join | `ban`, `pardon` |
+| `whitelist.txt` | who may join while the whitelist is on | `whitelist add`, `whitelist remove` |
+
+Editing a file by hand works too; `reload` reads them again.
 
 Set the `RUST_LOG` environment variable (for example `RUST_LOG=debug`) to
 change log verbosity.

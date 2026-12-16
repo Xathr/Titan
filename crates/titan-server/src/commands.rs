@@ -1,4 +1,4 @@
-//! The few built-in chat commands.
+//! The built-in commands, typed in chat by players or in the server console.
 
 use crate::players::Players;
 use titan_protocol::packets::play::{ArgType, Spec};
@@ -26,7 +26,12 @@ pub struct Context<'a> {
     pub latency: Option<u32>,
     /// The running server, for commands that change it (time, weather).
     pub server: Option<&'a crate::state::Shared>,
+    /// Whether whoever ran the command may use every command (an operator, or the console).
+    pub op: bool,
 }
+
+/// The name the console goes by.
+pub const CONSOLE: &str = "Server";
 
 /// `/give <player> <item> [count]`.
 fn give(command: &str, ctx: &Context) -> Vec<String> {
@@ -73,7 +78,7 @@ const FILL_LIMIT: i64 = 32_768;
 
 /// What each command takes, for tab completion: the client suggests the words
 /// and the kind of value that comes next.
-pub fn tree() -> Vec<Spec> {
+pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
     let player = || Spec::arg("player", ArgType::Player, vec![]);
     let modes = || {
         ["creative", "survival", "spectator", "adventure", "c", "s", "sp", "a"]
@@ -95,9 +100,17 @@ pub fn tree() -> Vec<Spec> {
     };
     let position = |name| Spec::arg(name, ArgType::Position, vec![]);
     let simple = |name| Spec::word(name, vec![]);
+    let one_player = |name| Spec::word(name, vec![player()]);
+    let player_then_text = |name, text| Spec::word_then(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg(text, ArgType::Text, vec![])])]);
     NAMES
         .iter()
+        .filter(|name| allowed(name))
         .map(|&name| match name {
+            "op" | "deop" | "pardon" | "unban" => one_player(name),
+            "kick" | "ban" => player_then_text(name, "reason"),
+            "msg" | "tell" | "w" => player_then_text(name, "message"),
+            "r" | "broadcast" | "bc" => Spec::word_then(name, vec![Spec::arg("message", ArgType::Text, vec![])]),
+            "whitelist" => Spec::word_then(name, vec![simple("on"), simple("off"), simple("list"), simple("reload"), Spec::word_then("add", vec![player()]), Spec::word_then("remove", vec![player()])]),
             "help" => Spec::word(name, vec![Spec::arg("page", ArgType::Integer, vec![])]),
             "gamemode" | "gm" => Spec::word_then(name, modes()),
             "gmc" | "gms" | "gmsp" | "gma" => Spec::word(name, vec![player()]),
@@ -137,12 +150,14 @@ pub fn tree() -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 36] = ["xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
+pub const NAMES: [&str; 56] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
 
 /// What `/help` lists, in order: how to type it and what it does.
-const HELP: [(&str, &str); 25] = [
+const HELP: [(&str, &str); 40] = [
     ("/help [page]", "this list, a few commands at a time"),
     ("/list", "who is online"),
+    ("/msg <player> <message>", "tell one player something privately (/tell and /w work too)"),
+    ("/r <message>", "answer whoever last messaged you"),
     ("/gamemode <mode> [player]", "change a game mode: creative, survival, spectator or adventure (/gm does the same)"),
     ("/gmc, /gms, /gmsp, /gma [player]", "shortcuts for creative, survival, spectator and adventure"),
     ("/tp <x y z | player> | <player> <x y z | player>", "teleport yourself or another player (/teleport works too; ~ means here)"),
@@ -166,6 +181,19 @@ const HELP: [(&str, &str); 25] = [
     ("/ping", "your connection delay to the server"),
     ("/version", "which Titan and which Minecraft version this is"),
     ("/me <action>", "say something about yourself"),
+    ("/plugins", "the plugins loaded (Titan has its features built in)"),
+    ("/op <player>", "make a player an operator, who may use every command (kept in ops.txt)"),
+    ("/deop <player>", "take a player's operator rights away"),
+    ("/ops", "list the operators"),
+    ("/kick <player> [reason]", "send a player off the server"),
+    ("/ban <player> [reason]", "keep a player off the server (kept in banned.txt)"),
+    ("/pardon <player>", "let a banned player back (/unban works too)"),
+    ("/banlist", "list the banned players"),
+    ("/whitelist <on|off|add|remove|list|reload> [player]", "who may join while the whitelist is on (kept in whitelist.txt)"),
+    ("/broadcast <message>", "announce something to everyone (/bc works too)"),
+    ("/save-all", "save the world and players now"),
+    ("/reload", "read ops.txt, banned.txt and whitelist.txt again"),
+    ("/stop", "save everything and stop the server"),
 ];
 
 /// How many commands one page of `/help` shows.
@@ -173,8 +201,12 @@ const HELP_PAGE: usize = 5;
 
 /// `/help [page]`: a page of the command list, each command with its use on one
 /// line and what it does on the next.
-fn help(command: &str) -> Vec<String> {
-    let pages = HELP.len().div_ceil(HELP_PAGE);
+fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    // Only what whoever asks may use.
+    let shown: Vec<&(&str, &str)> = HELP.iter().filter(|(usage, _)| allowed(usage.trim_start_matches('/').split([' ', ',']).next().unwrap_or_default(), ctx)).collect();
+    // The console has room for the whole list at once.
+    let per_page = if ctx.name == CONSOLE { shown.len().max(1) } else { HELP_PAGE };
+    let pages = shown.len().div_ceil(per_page).max(1);
     let page = match command.split_whitespace().nth(1) {
         None => 1,
         Some(word) => match word.parse::<usize>() {
@@ -183,7 +215,7 @@ fn help(command: &str) -> Vec<String> {
         },
     };
     let mut lines = vec![format!("# Titan help, page {page} of {pages}")];
-    for (usage, what) in HELP.iter().skip((page - 1) * HELP_PAGE).take(HELP_PAGE) {
+    for (usage, what) in shown.iter().skip((page - 1) * per_page).take(per_page) {
         lines.push(format!("§e{usage}"));
         lines.push(format!("  §7{what}"));
     }
@@ -225,7 +257,61 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
     // Commands may be typed in any letter case.
     let name = command.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
     match name.as_str() {
-        "help" | "?" => help(command),
+        _ if !allowed(&name, ctx) && !name.is_empty() && NAMES.contains(&name.as_str()) => vec![format!("! You may not use /{name}. Ask an operator (operators are listed in ops.txt).")],
+        "help" | "?" => help(command, ctx),
+        "op" | "deop" => op(command, ctx),
+        "ops" => {
+            let ops = crate::access::names_on(crate::access::List::Ops);
+            if ops.is_empty() {
+                return vec!["There are no operators. §7Type \"op <name>\" in the console to make one.".to_owned()];
+            }
+            vec![format!("There {} §a{}§r operator{}: §f{}", if ops.len() == 1 { "is" } else { "are" }, ops.len(), if ops.len() == 1 { "" } else { "s" }, ops.join("§r, §f"))]
+        }
+        "kick" => kick(command, ctx),
+        "ban" => ban(command, ctx),
+        "pardon" | "unban" => pardon(command),
+        "banlist" => {
+            let banned = crate::access::names_on(crate::access::List::Banned);
+            if banned.is_empty() {
+                return vec!["There are no bans".to_owned()];
+            }
+            vec![format!("There {} §a{}§r ban{}: §f{}", if banned.len() == 1 { "is" } else { "are" }, banned.len(), if banned.len() == 1 { "" } else { "s" }, banned.join("§r, §f"))]
+        }
+        "whitelist" => whitelist(command, ctx),
+        "msg" | "tell" | "w" | "r" => message(command, ctx),
+        "broadcast" | "bc" => {
+            let text = command.split_once(char::is_whitespace).map_or("", |(_, rest)| rest.trim());
+            if text.is_empty() {
+                return vec!["! Usage: /broadcast <message>".to_owned()];
+            }
+            tracing::info!("§d[Broadcast]§r {text}");
+            ctx.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("§d[Broadcast]§r {text}"))));
+            Vec::new()
+        }
+        "plugins" | "pl" => vec!["Server Plugins (0): §7Titan has its features built in; there is nothing to load.".to_owned()],
+        "stop" => match ctx.server {
+            Some(server) => {
+                server.request_stop();
+                if ctx.name == CONSOLE {
+                    Vec::new()
+                } else {
+                    tracing::info!("§7[{}: stopping the server]", ctx.name);
+                    vec!["Stopping the server...".to_owned()]
+                }
+            }
+            None => needs_server(),
+        },
+        "save-all" => match ctx.server {
+            Some(server) => {
+                server.request_save();
+                vec!["Saving the game (this may take a moment!)".to_owned()]
+            }
+            None => needs_server(),
+        },
+        "reload" => match crate::access::reload() {
+            Ok(()) => vec!["Read ops.txt, banned.txt and whitelist.txt again. §7(titan.toml is read when the server starts.)".to_owned()],
+            Err(err) => vec![format!("! {err}")],
+        },
         "list" => {
             let names = ctx.players.names();
             vec![format!(
@@ -280,6 +366,167 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "" => vec![crate::lang::tr("type_help")],
         other => vec![crate::lang::tr_with("unknown_command", &[("name", other)])],
     }
+}
+
+/// Whether whoever ran a command may use it.
+fn allowed(name: &str, ctx: &Context<'_>) -> bool {
+    ctx.op || ctx.server.map_or_else(|| crate::config::PUBLIC_COMMANDS.contains(&name), |s| s.config.is_public(name))
+}
+
+/// Sends a player the commands they may use and their operator level (which the F3 debug keys go by).
+pub fn send_permissions(server: &crate::state::Shared, name: &str) {
+    let Some((entity_id, spelt)) = server.players.entity_of(name) else { return };
+    let op = crate::access::is_op(&spelt);
+    let tree = tree(&|command| op || server.config.is_public(command));
+    server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::Commands { commands: tree }));
+    server.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::EntityEvent { entity_id, event: if op { 28 } else { 24 } }));
+}
+
+fn op(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let making = command.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("op"));
+    let Some(who) = command.split_whitespace().nth(1) else { return vec![format!("! Usage: /{} <player>", if making { "op" } else { "deop" })] };
+    // The name as the player spells it, when they are online.
+    let spelt = ctx.players.uuid_of(who).map_or_else(|| who.to_owned(), |(_, s)| s);
+    match crate::access::set(crate::access::List::Ops, &spelt, making) {
+        Ok(true) => {
+            if let Some(server) = ctx.server {
+                send_permissions(server, &spelt);
+                if let Some((entity_id, _)) = ctx.players.entity_of(&spelt) {
+                    let note = if making { "§eYou are now a server operator" } else { "§eYou are no longer a server operator" };
+                    ctx.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(note.to_owned())));
+                }
+            }
+            let line = if making { format!("Made §f{spelt}§r a server operator") } else { format!("Made §f{spelt}§r no longer a server operator") };
+            if ctx.name != CONSOLE {
+                tracing::info!("§7[{}: {}]", ctx.name, line.replace("§f", "").replace("§r", ""));
+            }
+            vec![line]
+        }
+        Ok(false) => vec![if making { format!("! {spelt} is already an operator") } else { format!("! {spelt} is not an operator") }],
+        Err(err) => vec![format!("! {err}")],
+    }
+}
+
+/// The text after the first `skip` words.
+fn rest_after(command: &str, skip: usize) -> &str {
+    let mut rest = command.trim();
+    for _ in 0..skip {
+        rest = rest.split_once(char::is_whitespace).map_or("", |(_, r)| r.trim_start());
+    }
+    rest.trim()
+}
+
+fn kick(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let Some(who) = command.split_whitespace().nth(1) else { return vec!["! Usage: /kick <player> [reason]".to_owned()] };
+    let reason = match rest_after(command, 2) {
+        "" => "Kicked by an operator",
+        text => text,
+    };
+    match ctx.players.kick(who, reason) {
+        Some(spelt) => vec![format!("Kicked §f{spelt}§r: {reason}")],
+        None => vec![crate::lang::tr_with("no_player", &[("name", who)])],
+    }
+}
+
+fn ban(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let Some(who) = command.split_whitespace().nth(1) else { return vec!["! Usage: /ban <player> [reason]".to_owned()] };
+    let spelt = ctx.players.uuid_of(who).map_or_else(|| who.to_owned(), |(_, s)| s);
+    let reason = match rest_after(command, 2) {
+        "" => crate::lang::tr("banned"),
+        text => text.to_owned(),
+    };
+    match crate::access::set(crate::access::List::Banned, &spelt, true) {
+        Ok(changed) => {
+            ctx.players.kick(&spelt, &reason);
+            vec![if changed { format!("Banned §f{spelt}§r: {reason}") } else { format!("! {spelt} is already banned") }]
+        }
+        Err(err) => vec![format!("! {err}")],
+    }
+}
+
+fn pardon(command: &str) -> Vec<String> {
+    let Some(who) = command.split_whitespace().nth(1) else { return vec!["! Usage: /pardon <player>".to_owned()] };
+    match crate::access::set(crate::access::List::Banned, who, false) {
+        Ok(true) => vec![format!("Unbanned §f{who}")],
+        Ok(false) => vec![format!("! {who} is not banned")],
+        Err(err) => vec![format!("! {err}")],
+    }
+}
+
+fn whitelist(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    use crate::access::List;
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    let lower: Vec<String> = words.iter().map(|w| w.to_ascii_lowercase()).collect();
+    match lower.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        ["on"] => {
+            crate::access::set_whitelist(true);
+            // Those online who are not on it go, if the server is set to do that.
+            if ctx.server.is_none_or(|s| s.config.enforce_whitelist) {
+                for name in ctx.players.names() {
+                    if !crate::access::is_whitelisted(&name) {
+                        ctx.players.kick(&name, &crate::lang::tr("not_whitelisted"));
+                    }
+                }
+            }
+            vec!["The whitelist is now §aon§r. §7(Until the server stops; set whitelist = true in titan.toml to keep it on.)".to_owned()]
+        }
+        ["off"] => {
+            crate::access::set_whitelist(false);
+            vec!["The whitelist is now §coff§r. §7(Until the server stops; titan.toml decides at the next start.)".to_owned()]
+        }
+        ["list"] => {
+            let names = crate::access::names_on(List::Whitelist);
+            vec![format!("The whitelist is {} and has §a{}§r player{}: §f{}", if crate::access::whitelist_on() { "§aon§r" } else { "§coff§r" }, names.len(), if names.len() == 1 { "" } else { "s" }, names.join("§r, §f"))]
+        }
+        ["reload"] => match crate::access::reload() {
+            Ok(()) => vec!["Read whitelist.txt again".to_owned()],
+            Err(err) => vec![format!("! {err}")],
+        },
+        [verb @ ("add" | "remove"), _] => {
+            let adding = *verb == "add";
+            let who = words[1];
+            match crate::access::set(List::Whitelist, who, adding) {
+                Ok(true) => vec![if adding { format!("Added §f{who}§r to the whitelist") } else { format!("Removed §f{who}§r from the whitelist") }],
+                Ok(false) => vec![if adding { format!("! {who} is already on the whitelist") } else { format!("! {who} is not on the whitelist") }],
+                Err(err) => vec![format!("! {err}")],
+            }
+        }
+        _ => vec!["! Usage: /whitelist <on|off|list|reload> or /whitelist <add|remove> <player>".to_owned()],
+    }
+}
+
+/// Who each player last swapped private messages with, for `/r`.
+static LAST_MESSAGED: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> = std::sync::Mutex::new(None);
+
+/// `/msg <player> <message>` and `/r <message>`.
+fn message(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let replying = command.split_whitespace().next().is_some_and(|w| w.eq_ignore_ascii_case("r"));
+    let (who, text) = if replying {
+        let last = LAST_MESSAGED.lock().unwrap_or_else(|e| e.into_inner()).as_ref().and_then(|m| m.get(&ctx.name.to_lowercase()).cloned());
+        let Some(who) = last else { return vec!["! Nobody has messaged you yet".to_owned()] };
+        (who, rest_after(command, 1))
+    } else {
+        let Some(who) = command.split_whitespace().nth(1) else { return vec!["! Usage: /msg <player> <message>".to_owned()] };
+        (who.to_owned(), rest_after(command, 2))
+    };
+    if text.is_empty() {
+        return vec![if replying { "! Usage: /r <message>".to_owned() } else { "! Usage: /msg <player> <message>".to_owned() }];
+    }
+    let to_console = who.eq_ignore_ascii_case(CONSOLE);
+    let spelt = if to_console {
+        CONSOLE.to_owned()
+    } else {
+        let Some((entity_id, spelt)) = ctx.players.entity_of(&who) else { return vec![crate::lang::tr_with("no_player", &[("name", &who)])] };
+        let line = format!("§7§o{} whispers to you: {text}", ctx.name);
+        ctx.players.send_to(entity_id, crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(line)));
+        spelt
+    };
+    tracing::info!("§7[{} -> {spelt}] {text}", ctx.name);
+    let mut last = LAST_MESSAGED.lock().unwrap_or_else(|e| e.into_inner());
+    let map = last.get_or_insert_with(Default::default);
+    map.insert(spelt.to_lowercase(), ctx.name.to_owned());
+    map.insert(ctx.name.to_lowercase(), spelt.clone());
+    vec![format!("§7§oYou whisper to {spelt}: {text}")]
 }
 
 const SPEED_USAGE: &str = "! Usage: /speed <0-10> [walk|fly] [player]";
@@ -565,6 +812,33 @@ fn build(command: &str, ctx: &Context<'_>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn players_who_are_not_operators_get_only_the_public_commands() {
+        let players = Players::new(4);
+        let world = World::new(0, crate::world::WorldBlocks::load());
+        let ctx = Context { players: &players, name: "Guest", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: false };
+        assert!(run("give Guest diamond 64", &ctx)[0].contains("You may not use /give"));
+        assert!(run("stop", &ctx)[0].contains("You may not use /stop"));
+        assert!(run("list", &ctx)[0].contains("players online"));
+        // Help lists only what they may use, and the client is told of only those.
+        let help = run("help", &ctx).join("\n");
+        assert!(help.contains("/list") && !help.contains("/gamemode"), "{help}");
+        let public = tree(&|c| crate::config::PUBLIC_COMMANDS.contains(&c));
+        assert_eq!(public.len(), crate::config::PUBLIC_COMMANDS.len());
+    }
+
+    #[test]
+    fn private_messages_go_to_the_one_player_and_can_be_answered() {
+        let players = Players::new(4);
+        let world = World::new(0, crate::world::WorldBlocks::load());
+        let ctx = Context { players: &players, name: "Amy", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: false };
+        assert!(run("msg Nobody hi", &ctx)[0].contains("Nobody"));
+        assert_eq!(run("msg Server hello there", &ctx), vec!["§7§oYou whisper to Server: hello there".to_owned()]);
+        let console = Context { name: CONSOLE, op: true, ..ctx };
+        // The console answers Amy, who is not online here.
+        assert_eq!(run("r and to you", &console), vec!["! No player called Amy is online".to_owned()]);
+    }
     use crate::world::WorldBlocks;
     use uuid::Uuid;
 
@@ -577,7 +851,7 @@ mod tests {
     fn list_and_help_and_unknown() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: true };
         let a = players.reserve(Uuid::from_u128(1), "Zed", 1).unwrap();
         let b = players.reserve(Uuid::from_u128(2), "Amy", 2).unwrap();
         let _rx = players.subscribe();
@@ -599,7 +873,7 @@ mod tests {
     fn new_commands_check_their_words() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: true };
         assert!(run("speed", &ctx)[0].starts_with("! Usage"));
         assert!(run("speed 11", &ctx)[0].starts_with("! Usage"));
         assert!(run("speed 2 nobody", &ctx)[0].contains("No player called nobody"));
@@ -614,7 +888,7 @@ mod tests {
     fn light_reports_the_light_at_the_players_feet() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let at = |position| Context { players: &players, name: "Tester", world: &world, position, edit: None, stats: None, latency: None, server: None };
+        let at = |position| Context { players: &players, name: "Tester", world: &world, position, edit: None, stats: None, latency: None, server: None, op: true };
         let outside = run("light", &at((0.5, -60.0, 0.5)));
         assert!(plain(outside.clone())[0].contains("-60") && plain(outside.clone())[0].contains("sky 15, block 0"), "{outside:?}");
         let buried = run("light", &at((0.5, -62.5, 0.5)));
@@ -631,7 +905,7 @@ mod tests {
             log.borrow_mut().extend_from_slice(cells);
             cells.len()
         };
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (10.5, -60.0, 20.5), edit: Some(&edit), stats: None, latency: None, server: None };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (10.5, -60.0, 20.5), edit: Some(&edit), stats: None, latency: None, server: None, op: true };
         assert_eq!(plain(run("setblock ~ ~1 ~-2 stone", &ctx)), ["Changed 1 blocks."]);
         assert_eq!(log.borrow().as_slice(), [((10, -59, 18), 1)]);
         log.borrow_mut().clear();
@@ -653,7 +927,7 @@ mod tests {
     fn gamemode_checks_its_words() {
         let players = Players::new(2);
         let world = World::new(0, WorldBlocks::load());
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: true };
         assert!(run("gamemode", &ctx)[0].starts_with("! Usage"));
         assert!(run("GAMEMODE C", &ctx)[0].contains("No player called Tester"), "any letter case");
         assert!(run("GmSp", &ctx)[0].contains("No player called Tester"));
@@ -670,7 +944,7 @@ mod tests {
     fn give_fills_the_inventory_by_stack_size_and_checks_its_words() {
         let world = World::new(5, crate::world::WorldBlocks::load());
         let players = Players::new(8);
-        let ctx = Context { players: &players, name: "Zed", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None };
+        let ctx = Context { players: &players, name: "Zed", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: true };
         let a = players.reserve(Uuid::from_u128(1), "Zed", 1).unwrap();
         let _rx = players.subscribe();
         a.announce();

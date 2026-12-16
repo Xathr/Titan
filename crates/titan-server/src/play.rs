@@ -236,7 +236,10 @@ where
         &mut out,
         &PlayerAbilities::for_game_mode(game_mode),
     )?;
-    encode_typed(&mut out, &Commands { commands: commands::tree() })?;
+    // The commands this player may use, and their operator level (which the F3 debug keys go by).
+    let is_op = crate::access::is_op(name);
+    encode_typed(&mut out, &Commands { commands: commands::tree(&|command| is_op || shared.config.is_public(command)) })?;
+    encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: if is_op { 28 } else { 24 } })?;
     // What stonecutters cut and what fits in smithing and furnace slots.
     titan_protocol::encode_frame(&mut out, 0x89, shared.recipes())?;
     encode_typed(
@@ -298,6 +301,10 @@ where
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
+    let (x, y, z) = slot.position();
+    let address = slot.address().map_or_else(String::new, |a| format!("/{a}"));
+    let rank = if crate::access::is_op(name) { ", an operator" } else { "" };
+    info!("§7{name}[{address}] logged in with entity id {} at ({x:.1}, {y:.1}, {z:.1}){rank}", slot.entity_id());
 
     // Keep-alive bookkeeping. `next_packet` is cancel-safe, so it can share a
     // `select!` with the timer.
@@ -664,7 +671,9 @@ where
                             }
                             ChatVerdict::Kick => return kick(w, name, &crate::lang::tr("kick_spam")).await,
                         }
-                        info!("§e{name}§r ran §b/{}", clean_chat(&command.command));
+                        if shared.config.log_commands {
+                            info!("§e{name}§r issued server command: §b/{}", clean_chat(&command.command));
+                        }
                         let lines = {
                             let edit = |cells: &[((i32, i32, i32), u16)]| shared.edit_many(cells);
                             let ctx = commands::Context {
@@ -676,6 +685,7 @@ where
                                 stats: Some(&shared.stats),
                                 latency: slot.latency(),
                                 server: Some(&**shared),
+                                op: crate::access::is_op(name),
                             };
                             commands::run(clean_chat(&command.command).as_str(), &ctx)
                         };

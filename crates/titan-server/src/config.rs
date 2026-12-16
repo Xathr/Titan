@@ -83,7 +83,21 @@ pub struct Config {
     pub allowed_versions: Vec<String>,
     /// The session server used to check accounts in online mode.
     pub session_server: String,
+    /// Commands players who are not operators may use. Operators (listed in
+    /// `ops.txt`) and the console may use every command.
+    pub public_commands: Vec<String>,
+    /// Whether the commands players run are written to the console.
+    pub log_commands: bool,
+    /// When the whitelist is turned on with `/whitelist on`, players already
+    /// online who are not on it are sent away.
+    pub enforce_whitelist: bool,
+    /// Warn in the console when the server falls this many milliseconds behind
+    /// (0 turns the warning off).
+    pub slow_tick_warning_ms: u64,
 }
+
+/// What players who are not operators may use, unless `titan.toml` says otherwise.
+pub const PUBLIC_COMMANDS: [&str; 13] = ["help", "list", "me", "msg", "tell", "w", "r", "ping", "version", "plugins", "tps", "mspt", "uptime"];
 
 impl Default for Config {
     fn default() -> Self {
@@ -114,6 +128,10 @@ impl Default for Config {
             multiversion: true,
             allowed_versions: vec!["*".to_owned()],
             session_server: "https://sessionserver.mojang.com".to_owned(),
+            public_commands: PUBLIC_COMMANDS.iter().map(|c| (*c).to_owned()).collect(),
+            log_commands: true,
+            enforce_whitelist: true,
+            slow_tick_warning_ms: 2000,
         }
     }
 }
@@ -132,8 +150,17 @@ impl Config {
         let text = std::fs::read_to_string(path)
             .map_err(|source| ConfigError::Read { path: shown.clone(), source })?;
         let config: Self =
-            toml::from_str(&text).map_err(|source| ConfigError::Parse { path: shown, source })?;
+            toml::from_str(&text).map_err(|source| ConfigError::Parse { path: shown.clone(), source })?;
         config.validate()?;
+        // Settings added in a newer version are written into the file, with the
+        // values already there kept, so the file always shows every setting.
+        let missing = config.missing_from(&text);
+        if !missing.is_empty() {
+            match std::fs::write(path, config.render()) {
+                Ok(()) => tracing::info!("Added new settings to {shown}: {}", missing.join(", ")),
+                Err(err) => tracing::warn!("could not add new settings to {shown}: {err}"),
+            }
+        }
         Ok(config)
     }
 
@@ -238,6 +265,24 @@ allowed_versions = {allowed_versions}
 # know why you are changing it.
 session_server = {session}
 
+# --- Commands and admin ------------------------------------
+
+# Commands every player may use. Operators may use them all; make someone an
+# operator by typing "op <name>" in the server console (they are kept in
+# ops.txt). The console may always use every command.
+public_commands = {public_commands}
+
+# true = write each command players run to the console.
+log_commands = {log_commands}
+
+# true = turning the whitelist on with "/whitelist on" sends away players
+# who are online but not on it.
+enforce_whitelist = {enforce_whitelist}
+
+# Warn in the console ("Can't keep up!") when the server falls this many
+# milliseconds behind. 0 = never warn.
+slow_tick_warning_ms = {slow_tick}
+
 # --- World -------------------------------------------------
 
 # Folder the world is saved in. Leave it as "" to never save
@@ -292,7 +337,23 @@ seed = {seed}
             world_type = self.world_type,
             seed = self.seed,
             gen_threads = self.generation_threads,
+            public_commands = toml::Value::Array(self.public_commands.iter().cloned().map(toml::Value::String).collect()),
+            log_commands = self.log_commands,
+            enforce_whitelist = self.enforce_whitelist,
+            slow_tick = self.slow_tick_warning_ms,
         )
+    }
+
+    /// The settings a file does not mention.
+    fn missing_from(&self, text: &str) -> Vec<String> {
+        let Ok(toml::Value::Table(have)) = toml::from_str::<toml::Value>(text) else { return Vec::new() };
+        let Ok(toml::Value::Table(all)) = toml::Value::try_from(self) else { return Vec::new() };
+        all.keys().filter(|key| !have.contains_key(*key)).cloned().collect()
+    }
+
+    /// Whether a command may be used by players who are not operators.
+    pub fn is_public(&self, command: &str) -> bool {
+        self.public_commands.iter().any(|c| c.trim_start_matches('/').eq_ignore_ascii_case(command))
     }
 
     /// `default_gamemode` as the game's number for it.
@@ -363,6 +424,20 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("titan-config-test-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn new_settings_are_added_to_an_old_file() {
+        let dir = tempfile_dir().join("upgrade");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("titan.toml");
+        std::fs::write(&path, "port = 30001\nmotd = \"Old\"\n").unwrap();
+        let config = Config::load_or_create(&path).unwrap();
+        assert_eq!(config.port, 30001);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("port = 30001") && text.contains("motd = \"Old\"") && text.contains("public_commands = ["), "{text}");
+        assert!(config.missing_from(&text).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

@@ -456,6 +456,20 @@ impl Players {
         members.iter().find(|(_, m)| m.announced && m.name.eq_ignore_ascii_case(name)).map(|(id, m)| (*id, m.name.clone()))
     }
 
+    /// A player's entity id and their name as spelt.
+    pub fn entity_of(&self, name: &str) -> Option<(i32, String)> {
+        let members = self.members();
+        members.values().find(|m| m.announced && m.name.eq_ignore_ascii_case(name)).map(|m| (m.entity_id, m.name.clone()))
+    }
+
+    /// Sends a player off the server with a reason. Returns their name as spelt.
+    pub fn kick(&self, name: &str, reason: &str) -> Option<String> {
+        let (entity_id, spelt) = self.entity_of(name)?;
+        tracing::info!("§c! §f{spelt}§r was kicked: §c{reason}");
+        self.send_to(entity_id, frame(&titan_protocol::packets::play::PlayDisconnect { reason: reason.to_owned() }));
+        Some(spelt)
+    }
+
     /// Where every visible player stands.
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
         self.members().values().filter(|m| m.announced).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()

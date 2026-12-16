@@ -35,7 +35,13 @@ impl Server {
     }
 
     /// Accepts connections until `shutdown` resolves.
+    #[cfg(test)]
     pub async fn run(self, shutdown: impl Future<Output = ()>) {
+        self.run_with_console(shutdown, None).await;
+    }
+
+    /// Like [`run`](Self::run), also running each line typed in the console as a command.
+    pub async fn run_with_console(self, shutdown: impl Future<Output = ()>, mut console: Option<tokio::sync::mpsc::UnboundedReceiver<String>>) {
         let config = &self.shared.config;
         let world = if config.world_dir.as_os_str().is_empty() {
             "in memory only".to_owned()
@@ -52,7 +58,12 @@ impl Server {
         if config.compression_threshold >= 0 {
             info!("Compression on above {} bytes", config.compression_threshold);
         }
-        info!("§7Press Ctrl+C to stop and save");
+        if console.is_some() {
+            let took = crate::logging::STARTED.get().map_or(0.0, |t| t.elapsed().as_secs_f64());
+            info!("Done ({took:.3}s)! For help, type \"help\"; \"stop\" or Ctrl+C saves and stops.");
+        } else {
+            info!("§7Press Ctrl+C to stop and save");
+        }
         let ticker = tokio::spawn(tick::run(self.shared.clone()));
         let autosave = match self.shared.config.autosave_seconds {
             0 => None,
@@ -62,6 +73,17 @@ impl Server {
         loop {
             tokio::select! {
                 () = &mut shutdown => break,
+                () = self.shared.stop_requested.notified() => break,
+                () = self.shared.save_requested.notified() => {
+                    info!("Saving the game...");
+                    save_world(&self.shared).await;
+                    info!("Saved the game");
+                }
+                line = async { match console.as_mut() { Some(lines) => lines.recv().await, None => std::future::pending().await } } => match line {
+                    Some(line) => run_console_command(&self.shared, &line),
+                    // The console was closed (the server runs without one): carry on without it.
+                    None => console = None,
+                },
                 accepted = self.listener.accept() => match accepted {
                     Ok((stream, peer)) => {
                         tokio::spawn(connection::handle(stream, peer, self.shared.clone()));
@@ -74,9 +96,63 @@ impl Server {
         if let Some(autosave) = autosave {
             autosave.abort();
         }
+        info!("Stopping the server");
+        // Everyone is told why they are leaving.
+        for name in self.shared.players.names() {
+            self.shared.players.kick(&name, "Server closed");
+        }
+        info!("Saving players and worlds");
         save_world(&self.shared).await;
         info!("Shutting down...");
     }
+}
+
+/// Runs one line typed in the console, as an operator, and writes the answer there.
+fn run_console_command(shared: &Arc<Shared>, line: &str) {
+    let command = line.trim().trim_start_matches('/');
+    if command.is_empty() {
+        return;
+    }
+    let edit = |cells: &[((i32, i32, i32), u16)]| shared.edit_many(cells);
+    let ctx = crate::commands::Context {
+        players: &shared.players,
+        name: crate::commands::CONSOLE,
+        world: &shared.world,
+        position: shared.world.spawn(),
+        edit: Some(&edit),
+        stats: Some(&shared.stats),
+        latency: None,
+        server: Some(&**shared),
+        op: true,
+    };
+    for answer in crate::commands::run(command, &ctx) {
+        match (answer.strip_prefix("# "), answer.strip_prefix("! ")) {
+            (Some(heading), _) => info!("§6{heading}"),
+            (_, Some(problem)) => info!("§c{problem}"),
+            _ => info!("{answer}"),
+        }
+    }
+}
+
+/// Reads the console line by line on a thread of its own (reading it would
+/// otherwise hold up the server), for [`Server::run_with_console`].
+pub fn console_lines() -> tokio::sync::mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let _ = std::thread::Builder::new().name("console".to_owned()).spawn(move || {
+        let mut line = String::new();
+        loop {
+            line.clear();
+            match std::io::stdin().read_line(&mut line) {
+                Ok(0) | Err(_) => break,
+                Ok(_) => {
+                    if tx.send(line.trim_end().to_owned()).is_err() {
+                        break;
+                    }
+                }
+            }
+        }
+    });
+    rx
 }
 
 /// Saves the world every `every`, when anything has changed.
@@ -127,6 +203,8 @@ mod tests {
             autosave_seconds: 0,
             online_mode: false,
             world_type: "flat".to_owned(),
+            // The players of these tests may use every command.
+            public_commands: crate::commands::NAMES.iter().map(|c| (*c).to_owned()).collect(),
             ..Config::default()
         }
     }

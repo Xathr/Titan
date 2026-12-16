@@ -21,14 +21,27 @@ pub async fn run(shared: Arc<Shared>) {
     let mut ticker = interval(shared.timing.tick_interval);
     // If the server falls behind, skip ticks instead of bursting to catch up.
     ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // When the last tick began, and when the server last said it was falling behind.
+    let (mut last_tick, mut last_warning): (Option<Instant>, Option<Instant>) = (None, None);
     loop {
         if shared.players.is_empty() {
             // Nobody to send chunks to: let go of the cached encodings.
             shared.world.trim_caches();
             shared.players.wait_for_players().await;
             ticker.reset();
+            last_tick = None;
         }
         ticker.tick().await;
+        let now = Instant::now();
+        if let Some(previous) = last_tick.replace(now) {
+            let behind = now.duration_since(previous).saturating_sub(shared.timing.tick_interval);
+            let limit = shared.config.slow_tick_warning_ms;
+            if limit > 0 && behind.as_millis() >= u128::from(limit) && last_warning.is_none_or(|w| now.duration_since(w).as_secs() >= 15) {
+                last_warning = Some(now);
+                let ticks = behind.as_millis() / shared.timing.tick_interval.as_millis().max(1);
+                tracing::warn!("Can't keep up! Is the server overloaded? Running {}ms or {ticks} ticks behind", behind.as_millis());
+            }
+        }
 
         let started = Instant::now();
         let ticks = shared.advance_world();
