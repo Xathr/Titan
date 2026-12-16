@@ -938,6 +938,27 @@ mod tests {
         assert_eq!(checked, 8 * 24 * 4096);
     }
 
+    /// Finds chunks near a place that hold a block (for making checking data).
+    #[test]
+    #[ignore = "searches for chunks"]
+    fn find_chunks_with_block() {
+        let data = Data::load();
+        let seed: i64 = std::env::var("SEED").unwrap().parse().unwrap();
+        let (cx, cz): (i32, i32) = (std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
+        let wanted = std::env::var("BLOCK").unwrap();
+        let world = Overworld::with_table(&data, seed, std::sync::Arc::new(BiomeTable::load()));
+        let palette = world.palette();
+        for dz in -5..=5 {
+            for dx in -5..=5 {
+                let blocks = world.finished_chunk(cx + dx, cz + dz);
+                let count = blocks.iter().filter(|b| palette.name(**b).starts_with(&wanted)).count();
+                if count > 0 {
+                    println!("FOUND {seed} {} {} {count}", cx + dx, cz + dz);
+                }
+            }
+        }
+    }
+
     /// Where the time goes when chunks are made.
     /// Run with `cargo test --release -p titan-worldgen -- --ignored --nocapture chunk_timing`.
     #[test]

@@ -16,6 +16,7 @@ mod blobs;
 mod freeze;
 mod geode;
 mod growth;
+mod javaset;
 mod moss;
 mod mushroom;
 mod rooms;
@@ -694,6 +695,10 @@ enum Needs {
     Ceiling,
     /// On a sturdy block below.
     SturdyBelow,
+    /// A small dripleaf: on clay or moss, or in water on anything plants grow on.
+    SmallDripleaf,
+    /// An azalea bush: on what supports azaleas.
+    Azalea,
     /// A carpet: on anything but air.
     OnSomething,
     /// A mangrove propagule: on anything that supports vegetation, or clay.
@@ -739,7 +744,9 @@ fn plant_named(base: &str) -> Option<Plant> {
         "sea_pickle" => single(Needs::SeaPickle),
         sapling if sapling.ends_with("_sapling") => single(Needs::Vegetation),
         "mangrove_propagule" => single(Needs::Propagule),
-        "pale_moss_carpet" => single(Needs::OnSomething),
+        "pale_moss_carpet" | "moss_carpet" => single(Needs::OnSomething),
+        "azalea" | "flowering_azalea" => single(Needs::Azalea),
+        "small_dripleaf" => Some(Plant { needs: Needs::SmallDripleaf, double: true }),
         _ => None,
     }
 }
@@ -764,6 +771,7 @@ struct Ctx {
     plants: Vec<Option<Plant>>,
     supports_vegetation: HashSet<String>,
     supports_dry_vegetation: HashSet<String>,
+    supports_azalea: HashSet<String>,
     replaceable: HashSet<String>,
     supports_sugar_cane: HashSet<String>,
     supports_cactus: HashSet<String>,
@@ -776,6 +784,9 @@ struct Ctx {
     /// The leaf blocks trees make, by palette entry.
     leaf_info: tree::LeafInfo,
     carpet: moss::Carpet,
+    /// Palette entry by full name, for turning one state into another.
+    ids: HashMap<String, u16>,
+    supports_small_dripleaf: HashSet<String>,
     /// Makes each chunk's own random.
     region_factory: crate::random::PositionalFactory,
 }
@@ -805,7 +816,7 @@ impl Ctx {
             return false;
         }
         let name = self.name(id);
-        !(name.ends_with("leaves") || name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_fence") || name.ends_with("_wall") || name.contains("glass") || name == "cactus" || name == "bamboo")
+        !(name.ends_with("leaves") || name.ends_with("_slab") || name.ends_with("_stairs") || name.ends_with("_fence") || name.ends_with("_wall") || name.contains("glass") || name == "cactus" || name == "bamboo" || name == "pointed_dripstone")
     }
 
     /// Water that is a full block of it (a source or falling).
@@ -835,6 +846,16 @@ impl Ctx {
         matches!(self.name(id), "water" | "lava")
     }
 
+    /// The same block with water in it (or without), if it comes both ways.
+    fn waterlogged(&self, id: u16, wet: bool) -> u16 {
+        let name = self.names.get(usize::from(id)).map_or("", String::as_str);
+        let (from, to) = if wet { ("waterlogged=false", "waterlogged=true") } else { ("waterlogged=true", "waterlogged=false") };
+        if !name.contains(from) {
+            return id;
+        }
+        self.ids.get(&name.replace(from, to)).copied().unwrap_or(id)
+    }
+
     /// Whether a plant could stay where it is put (the block under it holds it up).
     fn survives(&self, plant: Plant, region: &Region, x: i32, y: i32, z: i32) -> bool {
         let below = region.get(x, y - 1, z);
@@ -842,6 +863,8 @@ impl Ctx {
             Needs::Vegetation => self.supports_vegetation.contains(self.name(below)),
             Needs::Dry => self.supports_dry_vegetation.contains(self.name(below)),
             Needs::OnSomething => below != AIR,
+            Needs::Azalea => self.supports_azalea.contains(self.name(below)),
+            Needs::SmallDripleaf => self.supports_small_dripleaf.contains(self.name(below)) || self.is_source_water(region.get(x, y, z)) && self.supports_vegetation.contains(self.name(below)),
             Needs::Propagule => self.supports_vegetation.contains(self.name(below)) || self.name(below) == "clay",
             Needs::Sturdy => self.flags[usize::from(below)] & FLAG_GROUND != 0,
             Needs::Nothing => true,
@@ -1180,6 +1203,7 @@ enum Feature {
     ScatteredOre(Ore),
     Simple(SimpleBlock),
     Patch(Box<moss::Patch>),
+    Roots(Box<moss::RootSystem>),
     Tree(Box<tree::Tree>),
     Mushroom(mushroom::Mushroom),
     Fallen(tree::Fallen),
@@ -1275,7 +1299,15 @@ fn parse_plant(state: &Value, palette: &mut Palette) -> Option<(u16, Option<u16>
     let spec = state_spec(state)?;
     let base = base_name(&spec).to_owned();
     let plant = plant_named(&base)?;
-    if plant.double {
+    if base == "small_dripleaf" {
+        // It keeps the way it faces, and comes with water in it or without.
+        let facing = state.get("properties").or_else(|| state.get("Properties")).and_then(|p| p.get("facing")).and_then(Value::as_str).unwrap_or("north");
+        let id = |palette: &mut Palette, half: &str, wet: bool| palette.id(&format!("small_dripleaf[facing={facing},half={half},waterlogged={wet}]"));
+        for half in ["lower", "upper"] {
+            id(palette, half, true);
+        }
+        Some((id(palette, "lower", false), Some(id(palette, "upper", false))))
+    } else if plant.double {
         Some((palette.id(&format!("{base}[half=lower]")), Some(palette.id(&format!("{base}[half=upper]")))))
     } else {
         Some((palette.id(&spec), None))
@@ -1408,7 +1440,9 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "ore" => Feature::Ore(parse_ore(data, configured, palette)?),
         "scattered_ore" => Feature::ScatteredOre(parse_ore(data, configured, palette)?),
         "simple_block" => Feature::Simple(parse_simple_block(data, configured, palette)?),
-        "vegetation_patch" => Feature::Patch(Box::new(moss::parse_patch(data, configured, palette)?)),
+        "root_system" => Feature::Roots(Box::new(moss::parse_roots(data, configured, palette)?)),
+        "vegetation_patch" => Feature::Patch(Box::new(moss::parse_patch(data, configured, palette, false)?)),
+        "waterlogged_vegetation_patch" => Feature::Patch(Box::new(moss::parse_patch(data, configured, palette, true)?)),
         "freeze_top_layer" => Feature::FreezeTop,
         "block_column" => {
             let down = match configured["direction"].as_str()? {
@@ -1648,6 +1682,7 @@ impl Decorator {
             plants: (0..palette.len()).map(|i| plant_named(base_name(palette.name(i as u16)))).collect(),
             supports_vegetation: tag("supports_vegetation"),
             supports_dry_vegetation: tag("supports_dry_vegetation"),
+            supports_azalea: tag("supports_azalea"),
             replaceable: tag("replaceable"),
             supports_sugar_cane: tag("supports_sugar_cane"),
             supports_cactus: tag("supports_cactus"),
@@ -1659,6 +1694,8 @@ impl Decorator {
             cannot_replace_below: tag("cannot_replace_below_tree_trunk"),
             leaf_info,
             carpet,
+            ids: (0..palette.len()).map(|i| (palette.name(i as u16).to_owned(), i as u16)).collect(),
+            supports_small_dripleaf: tag("supports_small_dripleaf"),
             region_factory: crate::random::Random::from_world_seed(seed).fork_positional().from_hash_of("minecraft:worldgen_region_random").fork_positional(),
             climate: freeze::Climate { temps: biomes.iter().map(|b| data.biome_temperature(b).unwrap_or((0.8, false))).collect(), noise: crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(1234)), frozen: crate::legacy_noise::FrozenTemperature::new() },
             freeze_blocks,
@@ -1799,6 +1836,8 @@ impl Decorator {
                     }
                     true
                 }
+                Feature::Roots(roots) => moss::place_roots(roots, region, random, pos, &self.ctx, &mut |inner, region, random, at| self.run(inner, 0, region, random, at)),
+                Feature::Patch(patch) => moss::place_patch(patch, region, random, pos, &self.ctx, &mut |inner, region, random, at| self.run(inner, 0, region, random, at)),
                 other => place_plain_feature(other, region, random, pos, &self.ctx),
             };
         }
@@ -1971,7 +2010,8 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Ore(ore) => place_ore(ore, region, random, origin, ctx),
         Feature::ScatteredOre(ore) => place_scattered_ore(ore, region, random, origin, ctx),
         Feature::Simple(block) => place_simple_block(block, region, random, origin, ctx),
-        Feature::Patch(patch) => moss::place_patch(patch, region, random, origin, ctx),
+        // Patches place other features, so they are handled where features are run.
+        Feature::Patch(_) | Feature::Roots(_) => false,
     }
 }
 
@@ -2297,6 +2337,9 @@ fn place_simple_block(block: &SimpleBlock, region: &mut Region, random: &mut Wg,
             if above != AIR && (ctx.fluid_of(above) != ctx.fluid_of(lower) || !(ctx.replaceable.contains(ctx.name(above)) || ctx.is_fluid(above))) {
                 return false;
             }
+            // Each half takes in the water it stands in, if it is a block that can.
+            let wet = |region: &Region, y: i32| matches!(ctx.fluid_of(region.get(x, y, z)), 1 | 2);
+            let (lower, upper) = (ctx.waterlogged(lower, wet(region, y)), ctx.waterlogged(upper, wet(region, y + 1)));
             region.set(x, y, z, lower);
             region.set(x, y + 1, z, upper);
         }

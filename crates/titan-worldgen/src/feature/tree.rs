@@ -77,6 +77,7 @@ enum Trunk {
     Giant,
     Cherry,
     Upwards,
+    Bending,
 }
 
 #[derive(Debug, Clone)]
@@ -152,6 +153,12 @@ pub(super) struct Tree {
     cherry: Option<CherryTrunk>,
     upwards: Option<Upwards>,
     roots: Option<Roots>,
+    /// The bending trunk (azalea): how far it leans over and from what height it has leaves.
+    bending: Option<(IntProvider, i32)>,
+    /// Leaves picked by weight for each one placed (azalea: some in flower).
+    mixed_leaves: Vec<(Leaves, u32)>,
+    /// Whether the block under the trunk is replaced whatever it is.
+    soil_always: bool,
     ignore_vines: bool,
     /// Whether a block of dirt goes under the trunk (the `soil_beneath_tree` provider).
     soil: Option<u16>,
@@ -220,6 +227,7 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
         "giant_trunk_placer" => Trunk::Giant,
         "cherry_trunk_placer" => Trunk::Cherry,
         "upwards_branching_trunk_placer" => Trunk::Upwards,
+        "bending_trunk_placer" => Trunk::Bending,
         _ => return None,
     };
     let placer = &config["foliage_placer"];
@@ -264,7 +272,7 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
                 ground: decorator["ground_probability"].as_f64()? as f32,
                 trunk: decorator["trunk_probability"].as_f64()? as f32,
                 leaves: decorator["leaves_probability"].as_f64()? as f32,
-                patch: std::sync::Arc::new(super::moss::parse_patch(data, data.configured_feature("minecraft:pale_moss_patch")?, palette)?),
+                patch: std::sync::Arc::new(super::moss::parse_patch(data, data.configured_feature("minecraft:pale_moss_patch")?, palette, false)?),
                 hanging: [palette.id("pale_hanging_moss[tip=false]"), palette.id("pale_hanging_moss[tip=true]")],
             },
             "creaking_heart" => Decor::CreakingHeart(decorator["probability"].as_f64()? as f32, palette.id("creaking_heart[axis=y,creaking_heart_state=dormant,natural=true]")),
@@ -320,14 +328,31 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
             _ => return None,
         });
     }
+    let mut soil_always = false;
     let soil = match config.get("below_trunk_provider") {
         Some(Value::String(name)) if bare(name) == "soil_beneath_tree" => Some(palette.id("dirt")),
+        // A plain block goes under the trunk whatever was there.
+        Some(block @ Value::Object(_)) if block.get("type").is_none() => {
+            soil_always = true;
+            Some(palette.id(&super::state_spec(block)?))
+        }
         None => None,
         _ => return None,
     };
+    // Leaves may be one block, or several picked by weight.
+    let foliage_provider = &config["foliage_provider"];
+    let mut mixed_leaves = Vec::new();
+    if type_of(foliage_provider) == "weighted" {
+        for entry in foliage_provider["entries"].as_array()? {
+            mixed_leaves.push((Leaves::register(&entry["data"], palette)?, entry["weight"].as_u64()? as u32));
+        }
+    }
     let log_name = super::block_name(&config["trunk_provider"])?.to_owned();
     let log = [palette.id(&format!("{log_name}[axis=y]")), palette.id(&format!("{log_name}[axis=x]")), palette.id(&format!("{log_name}[axis=z]"))];
-    let leaves = Leaves::register(&config["foliage_provider"], palette)?;
+    let leaves = match mixed_leaves.first() {
+        Some((first, _)) => *first,
+        None => Leaves::register(foliage_provider, palette)?,
+    };
     Some(Tree {
         log,
         trunk: trunk_kind,
@@ -359,6 +384,9 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
             None
         },
         roots,
+        bending: if trunk_kind == Trunk::Bending { Some((provider(trunk, "bend_length")?, int(trunk, "min_height_for_leaves", 1))) } else { None },
+        mixed_leaves,
+        soil_always,
         cherry: if trunk_kind == Trunk::Cherry {
             Some(CherryTrunk {
                 branch_count: provider(trunk, "branch_count")?,
@@ -493,6 +521,29 @@ impl Placement<'_> {
         true
     }
 
+    /// Like `try_place_leaf`, for trees whose leaves are picked by weight each time.
+    fn try_place_leaf_picked(&mut self, tree: &Tree, random: &mut Wg, pos: Pos) -> bool {
+        if tree.mixed_leaves.is_empty() {
+            return self.try_place_leaf(tree, pos);
+        }
+        if !self.valid_tree_pos(pos) {
+            return false;
+        }
+        let total: u32 = tree.mixed_leaves.iter().map(|l| l.1).sum();
+        let mut pick = random.next_int_bounded(total as i32);
+        let mut chosen = tree.mixed_leaves[0].0;
+        for (leaves, weight) in &tree.mixed_leaves {
+            pick -= *weight as i32;
+            if pick < 0 {
+                chosen = *leaves;
+                break;
+            }
+        }
+        let water = self.ctx.name(self.region.get(pos.0, pos.1, pos.2)) == "water";
+        self.set_leaf(pos, chosen.state(7, water));
+        true
+    }
+
     fn leaves_row(&mut self, tree: &Tree, random: &mut Wg, origin: Pos, radius: i32, y: i32, double_trunk: bool) {
         let extra = i32::from(double_trunk);
         for dx in -radius..=radius + extra {
@@ -593,7 +644,7 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
         for &(dx, dz) in below_spots {
             let below = (origin.0 + dx, origin.1 - 1, origin.2 + dz);
             let current = p.region.get(below.0, below.1, below.2);
-            if !p.ctx.cannot_replace_below.contains(p.ctx.name(current)) {
+            if tree.soil_always || !p.ctx.cannot_replace_below.contains(p.ctx.name(current)) {
                 p.set_trunk(below, dirt);
             }
         }
@@ -606,6 +657,8 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
         cherry_trunk(tree, &mut p, random, clipped, origin)
     } else if tree.trunk == Trunk::Upwards {
         upwards_trunk(tree, &mut p, random, clipped, trunk_origin)
+    } else if tree.trunk == Trunk::Bending {
+        bending_trunk(tree, &mut p, random, clipped, origin)
     } else if tree.trunk == Trunk::Giant {
         for hh in 0..clipped {
             let spots: &[(i32, i32)] = if hh < clipped - 1 { &[(0, 0), (1, 0), (1, 1), (0, 1)] } else { &[(0, 0)] };
@@ -674,7 +727,7 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
                     let x = spread(random, leaf_radius);
                     let y = spread(random, foliage_height);
                     let z = spread(random, leaf_radius);
-                    p.try_place_leaf(tree, (top.0 + x, top.1 + y, top.2 + z));
+                    p.try_place_leaf_picked(tree, random, (top.0 + x, top.1 + y, top.2 + z));
                 }
             }
             Foliage::MegaPine { .. } => {
@@ -861,6 +914,36 @@ fn held_update(p: &Placement<'_>, pos: Pos, state: u16, direction: (i32, i32, i3
     None
 }
 
+/// The game's `BendingTrunkPlacer` (azalea): straight up, then leaning over to one side.
+fn bending_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_height: i32, origin: Pos) -> Vec<(Pos, i32, bool)> {
+    const SIDES: [(i32, i32); 4] = [(0, -1), (1, 0), (0, 1), (-1, 0)];
+    let Some((bend, min_for_leaves)) = &tree.bending else { return Vec::new() };
+    let dir = SIDES[random.next_int_bounded(4) as usize];
+    let log_height = tree_height - 1;
+    let mut pos = origin;
+    let mut points = Vec::new();
+    for i in 0..=log_height {
+        if i + 1 >= log_height + random.next_int_bounded(2) {
+            pos = (pos.0 + dir.0, pos.1, pos.2 + dir.1);
+        }
+        if p.valid_tree_pos(pos) {
+            p.set_trunk(pos, tree.log[0]);
+        }
+        if i >= *min_for_leaves {
+            points.push((pos, 0, false));
+        }
+        pos.1 += 1;
+    }
+    for _ in 0..=bend.sample(random) {
+        if p.valid_tree_pos(pos) {
+            p.set_trunk(pos, tree.log[0]);
+        }
+        points.push((pos, 0, false));
+        pos = (pos.0 + dir.0, pos.1, pos.2 + dir.1);
+    }
+    points
+}
+
 /// The game's `PaleMossDecorator`.
 fn pale_moss(p: &mut Placement<'_>, random: &mut Wg, (ground, trunk, leaves): (f32, f32, f32), patch: &super::moss::Patch, hanging: [u16; 2]) {
     let logs = sorted_logs(p);
@@ -869,7 +952,12 @@ fn pale_moss(p: &mut Placement<'_>, random: &mut Wg, (ground, trunk, leaves): (f
     // The lowest log, the first of them in the shuffled order.
     let Some(&origin) = shuffled.iter().min_by_key(|pos| pos.1) else { return };
     if random.next_float() < ground {
-        super::moss::place_patch(patch, p.region, random, (origin.0, origin.1 + 1, origin.2), p.ctx);
+        let ctx = p.ctx;
+        // The pale moss patch grows single blocks only.
+        super::moss::place_patch(patch, p.region, random, (origin.0, origin.1 + 1, origin.2), ctx, &mut |inner, region, random, at| match &inner.feature {
+            super::Feature::Simple(block) => super::place_simple_block(block, region, random, at, ctx),
+            _ => false,
+        });
     }
     let hang = |p: &mut Placement<'_>, random: &mut Wg, from: Pos, chance: f32| {
         let mut pos = (from.0, from.1 - 1, from.2);
@@ -1268,46 +1356,7 @@ fn mega_jungle_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_h
     attachments
 }
 
-/// A set of positions that iterates in the order Java's `HashSet` would: by
-/// bucket of the hash table (which grows as the set does and never shrinks),
-/// then by when each position was added. The game's leaf update depends on
-/// this order, so it has to be the same.
-#[derive(Default)]
-pub(super) struct JavaSet {
-    capacity: usize,
-    items: Vec<(Pos, u64)>,
-    next: u64,
-}
-
-impl JavaSet {
-    fn bucket(&self, &(x, y, z): &Pos) -> usize {
-        let hash = y.wrapping_add(z.wrapping_mul(31)).wrapping_mul(31).wrapping_add(x);
-        let spread = hash ^ ((hash as u32) >> 16) as i32;
-        (spread as u32 as usize) & (self.capacity - 1)
-    }
-
-    pub(super) fn insert(&mut self, pos: Pos) -> bool {
-        if self.items.iter().any(|(p, _)| *p == pos) {
-            return false;
-        }
-        if self.capacity == 0 {
-            self.capacity = 16;
-        }
-        self.items.push((pos, self.next));
-        self.next += 1;
-        if self.items.len() > self.capacity * 3 / 4 {
-            self.capacity *= 2;
-        }
-        true
-    }
-
-    /// All positions in iteration order.
-    pub(super) fn in_order(&self) -> Vec<Pos> {
-        let mut all: Vec<&(Pos, u64)> = self.items.iter().collect();
-        all.sort_by_key(|(p, seq)| (self.bucket(p), *seq));
-        all.into_iter().map(|(p, _)| *p).collect()
-    }
-}
+pub(super) use super::javaset::JavaSet;
 
 /// Gives each leaf its distance to the nearest log (the game's `updateLeaves`, as
 /// rewritten in 26.4: a breadth-first walk out from the logs, taken from the end of
