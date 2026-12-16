@@ -1855,9 +1855,25 @@ impl Decorator {
             for start in structures.iter().filter(|s| s.step == step) {
                 random.reseed(decoration_seed.wrapping_add(start.index as i64).wrapping_add(10_000 * step as i64));
                 for piece in &start.pieces {
+                    let mut piece = piece.clone();
+                    if let Some(ground) = piece.lowest_ground {
+                        // The game sinks it up to two blocks, by the roll of the first
+                        // chunk made; here that is always the chunk it starts in.
+                        random.next_int_bounded(3);
+                        let (start_x, start_z) = (start.chunk.0 * 16, start.chunk.1 * 16);
+                        let start_seed = i64::from(start_x).wrapping_mul(x_scale).wrapping_add(i64::from(start_z).wrapping_mul(z_scale)) ^ self.seed;
+                        let mut roll = Wg::seeded(start_seed.wrapping_add(start.index as i64).wrapping_add(10_000 * step as i64));
+                        let lift = ground - piece.bounds[1] - roll.next_int_bounded(3);
+                        piece.bounds[1] += lift;
+                        piece.bounds[4] += lift;
+                    }
+                    #[cfg(test)]
+                    if std::env::var("STRUCTURES").is_ok() {
+                        println!("RS PIECEY {}", piece.bounds[1]);
+                    }
                     let b = &piece.bounds;
                     if b[3] >= origin_x && b[0] <= origin_x + 15 && b[5] >= origin_z && b[2] <= origin_z + 15 {
-                        pieces::place(piece, region, &self.ctx, region.center);
+                        pieces::place(&piece, region, &self.ctx, region.center, &mut random, self.seed);
                     }
                 }
             }

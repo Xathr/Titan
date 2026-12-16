@@ -278,6 +278,11 @@ impl LegacyRandom {
 }
 
 impl LegacyFactory {
+    /// A generator for a block position.
+    pub fn at(&self, x: i32, y: i32, z: i32) -> LegacyRandom {
+        LegacyRandom::new(position_seed(x, y, z) ^ self.seed)
+    }
+
     /// A generator seeded from a name: Java's `String.hashCode` xor the factory's seed.
     pub fn from_hash_of(&self, name: &str) -> LegacyRandom {
         let hash = name.encode_utf16().fold(0i32, |h, c| h.wrapping_mul(31).wrapping_add(i32::from(c)));

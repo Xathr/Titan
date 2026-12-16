@@ -1082,6 +1082,23 @@ mod tests {
         assert_eq!((count("spruce_planks"), count("spruce_stairs"), count("oak_fence"), count("cauldron")), (84, 26, 4, 1));
     }
 
+    /// A desert pyramid and a jungle temple start where the game starts them.
+    #[test]
+    fn pyramids_and_temples_start_where_the_game_starts_them() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 777);
+        let pyramid = world.structures_starting_in(119, -76);
+        assert_eq!((pyramid[0].name.as_str(), pyramid[0].pieces[0].bounds, pyramid[0].pieces[0].orientation), ("desert_pyramid", [1904, 64, -1216, 1924, 78, -1196], 1));
+        let temple = world.structures_starting_in(-89, -144);
+        assert_eq!((temple[0].name.as_str(), temple[0].pieces[0].bounds, temple[0].pieces[0].orientation), ("jungle_pyramid", [-1424, 77, -2304, -1410, 86, -2293], 3));
+        // The pyramid reaches into the three chunks beside its own.
+        let palette = world.palette();
+        for (cx, cz) in [(119, -76), (120, -76), (119, -75), (120, -75)] {
+            let blocks = world.finished_chunk(cx, cz);
+            assert!(blocks.iter().filter(|&&b| palette.name(b) == "sandstone").count() > 1000, "chunk {cx} {cz}");
+        }
+    }
+
     /// Lists the structures starting within RANGE chunks of the origin for SEED.
     #[test]
     #[ignore = "debugging aid"]

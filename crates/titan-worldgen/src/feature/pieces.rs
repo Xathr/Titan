@@ -2,13 +2,56 @@
 //! north; where it faces another way, positions and block states are turned
 //! (and for two of the four ways, mirrored) to match, as the game does it.
 
-use super::{Ctx, MIN_Y, Region};
+use super::{Ctx, MIN_Y, Region, Wg};
+use crate::random::LegacyRandom;
 use crate::structure::{Bounds, Kind, Piece};
 use crate::surface::{AIR, Palette};
 
 type Pos = (i32, i32, i32);
 
 const FACINGS: [&str; 4] = ["north", "east", "south", "west"];
+/// Every block state the pieces written out below place (each is also made known turned every way).
+const SPECS: &[&str] = &[
+    "blue_terracotta",
+    "chiseled_sandstone",
+    "chiseled_stone_bricks",
+    "cobblestone_stairs[facing=east]",
+    "cobblestone_stairs[facing=north]",
+    "cobblestone_stairs[facing=south]",
+    "cobblestone_stairs[facing=west]",
+    "cut_sandstone",
+    "lever[face=wall,facing=north]",
+    "mossy_cobblestone",
+    "orange_terracotta",
+    "redstone_wire[east=side,north=side,south=side,west=side]",
+    "redstone_wire[east=side,west=side]",
+    "redstone_wire[north=side,south=side]",
+    "redstone_wire[north=side,south=up]",
+    "redstone_wire[north=side,west=side]",
+    "redstone_wire[south=side,west=side]",
+    "repeater[facing=north]",
+    "sand",
+    "sandstone",
+    "sandstone_slab",
+    "sandstone_stairs",
+    "sandstone_stairs[facing=east]",
+    "sandstone_stairs[facing=north]",
+    "sandstone_stairs[facing=south]",
+    "sandstone_stairs[facing=west]",
+    "sticky_piston[facing=up]",
+    "sticky_piston[facing=west]",
+    "stone_pressure_plate",
+    "tnt",
+    "tripwire[attached=true,east=true,west=true]",
+    "tripwire[attached=true,north=true,south=true]",
+    "tripwire_hook[attached=true,facing=east]",
+    "tripwire_hook[attached=true,facing=north]",
+    "tripwire_hook[attached=true,facing=south]",
+    "tripwire_hook[attached=true,facing=west]",
+    "vine[east=true]",
+    "vine[south=true]",
+];
+
 const SHAPES: [&str; 5] = ["straight", "inner_left", "inner_right", "outer_left", "outer_right"];
 
 /// Makes every block state the pieces can place known.
@@ -23,6 +66,17 @@ pub(super) fn register(palette: &mut Palette) {
             }
         }
     }
+    for spec in SPECS {
+        for orientation in 0..4 {
+            palette.id(&turned(spec, orientation));
+        }
+    }
+    for facing in FACINGS {
+        palette.id(&format!("chest[facing={facing}]"));
+        palette.id(&format!("dispenser[facing={facing}]"));
+    }
+    palette.id("suspicious_sand");
+    palette.id("cobblestone");
     for fence in ["oak_fence"] {
         for sides in 0..16u8 {
             palette.id(&fence_spec(fence, sides));
@@ -40,29 +94,53 @@ fn fence_spec(name: &str, sides: u8) -> String {
     format!("{name}[east={},north={},south={},waterlogged=false,west={}]", on(1), on(0), on(2), on(3))
 }
 
-/// A block state as a piece facing `orientation` places it.
+/// A block state as a piece facing `orientation` places it: mirrored front
+/// to back when the piece faces south or west, then turned a quarter
+/// clockwise when it faces east or west.
 fn turned(spec: &str, orientation: u8) -> String {
-    let mut spec = spec.to_owned();
-    let facing = FACINGS.iter().position(|f| spec.contains(&format!("facing={f}")));
-    let mut facing_now = facing;
-    // Facing south or west, the piece is mirrored front to back.
+    let Some((name, rest)) = spec.split_once('[') else { return spec.to_owned() };
+    let mut props: Vec<(String, String)> = rest.trim_end_matches(']').split(',').filter_map(|p| p.split_once('=')).map(|(k, v)| (k.to_owned(), v.to_owned())).collect();
+    let side = |name: &str| FACINGS.iter().position(|f| *f == name);
     if matches!(orientation, 2 | 3) {
-        if let Some(f) = facing_now.filter(|f| f % 2 == 0) {
-            facing_now = Some((f + 2) % 4);
-            for (from, to) in [("_left", "_LEFT"), ("_right", "_left"), ("_LEFT", "_right")] {
-                spec = spec.replace(&format!("shape=inner{from}"), &format!("shape=inner{to}")).replace(&format!("shape=outer{from}"), &format!("shape=outer{to}"));
+        let mut flipped = false;
+        for (key, value) in &mut props {
+            if key == "facing" {
+                if let Some(f) = side(value).filter(|f| f % 2 == 0) {
+                    *value = FACINGS[(f + 2) % 4].to_owned();
+                    flipped = true;
+                }
+            } else if let Some(f) = side(key).filter(|f| f % 2 == 0) {
+                *key = FACINGS[(f + 2) % 4].to_owned();
+            }
+        }
+        // Stairs that turn about also swap which side their corner is on.
+        if flipped && name.ends_with("_stairs") {
+            for (key, value) in &mut props {
+                if key == "shape" {
+                    *value = if let Some(kind) = value.strip_suffix("_left") { format!("{kind}_right") } else if let Some(kind) = value.strip_suffix("_right") { format!("{kind}_left") } else { value.clone() };
+                }
             }
         }
     }
-    // Facing east or west, it is turned a quarter clockwise.
     if matches!(orientation, 1 | 3) {
-        facing_now = facing_now.map(|f| (f + 1) % 4);
-        spec = if spec.contains("axis=x") { spec.replace("axis=x", "axis=z") } else { spec.replace("axis=z", "axis=x") };
+        for (key, value) in &mut props {
+            if key == "facing" {
+                if let Some(f) = side(value) {
+                    *value = FACINGS[(f + 1) % 4].to_owned();
+                }
+            } else if key == "axis" {
+                *value = match value.as_str() {
+                    "x" => "z".to_owned(),
+                    "z" => "x".to_owned(),
+                    other => other.to_owned(),
+                };
+            } else if let Some(f) = side(key) {
+                *key = FACINGS[(f + 1) % 4].to_owned();
+            }
+        }
     }
-    if let (Some(from), Some(to)) = (facing, facing_now) {
-        spec = spec.replace(&format!("facing={}", FACINGS[from]), &format!("facing={}", FACINGS[to]));
-    }
-    spec
+    props.sort();
+    format!("{name}[{}]", props.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
 }
 
 struct Canvas<'a> {
@@ -74,6 +152,11 @@ struct Canvas<'a> {
     orientation: u8,
     /// Fences placed, to be joined to their neighbours at the end.
     fences: Vec<Pos>,
+    /// Where loose sand lies, some of which hides something (all of it, in or out of the chunk).
+    sand: Vec<Pos>,
+    /// The spot of a fallen-in roof that always hides something.
+    roof_spot: Option<Pos>,
+    seed: i64,
 }
 
 impl Canvas<'_> {
@@ -97,11 +180,145 @@ impl Canvas<'_> {
         if !self.inside(pos) {
             return;
         }
-        let id = if spec == "air" { AIR } else { self.ctx.ids.get(&turned(spec, self.orientation)).copied().unwrap_or(AIR) };
+        let id = if spec == "air" {
+            AIR
+        } else {
+            let found = self.ctx.ids.get(&turned(spec, self.orientation)).copied();
+            debug_assert!(found.is_some(), "the piece block {spec} was not made known");
+            found.unwrap_or(AIR)
+        };
         self.region.set(pos.0, pos.1, pos.2, id);
         if spec.ends_with("_fence") || spec.contains("_fence[") {
             self.fences.push(pos);
         }
+    }
+
+    fn get(&self, x: i32, y: i32, z: i32) -> u16 {
+        let pos = self.world(x, y, z);
+        if self.inside(pos) { self.region.get(pos.0, pos.1, pos.2) } else { AIR }
+    }
+
+    /// A box with one block for its faces and another inside; `skip_air` leaves air as it is.
+    fn boxed(&mut self, from: Pos, to: Pos, edge: &str, fill: &str, skip_air: bool) {
+        for y in from.1..=to.1 {
+            for x in from.0..=to.0 {
+                for z in from.2..=to.2 {
+                    if skip_air && self.get(x, y, z) == AIR {
+                        continue;
+                    }
+                    let on_edge = y == from.1 || y == to.1 || x == from.0 || x == to.0 || z == from.2 || z == to.2;
+                    self.place(if on_edge { edge } else { fill }, x, y, z);
+                }
+            }
+        }
+    }
+
+    /// A box of cobblestone, more of it mossy than not, block by block at random.
+    fn mossy_box(&mut self, from: Pos, to: Pos, random: &mut Wg) {
+        for y in from.1..=to.1 {
+            for x in from.0..=to.0 {
+                for z in from.2..=to.2 {
+                    let block = if random.next_float() < 0.4 { "cobblestone" } else { "mossy_cobblestone" };
+                    self.place(block, x, y, z);
+                }
+            }
+        }
+    }
+
+    /// A chest, turned away from the wall behind it. (Its loot is not made yet.)
+    fn chest(&mut self, x: i32, y: i32, z: i32, random: &mut Wg) {
+        let pos = self.world(x, y, z);
+        if !self.inside(pos) || self.ctx.name(self.region.get(pos.0, pos.1, pos.2)) == "chest" {
+            return;
+        }
+        let beside = |c: &Self, side: usize| {
+            let (dx, dz) = [(0, -1), (1, 0), (0, 1), (-1, 0)][side];
+            c.region.get(pos.0 + dx, pos.1, pos.2 + dz)
+        };
+        let solid = |c: &Self, side: usize| c.ctx.full_collision(beside(c, side)) && !c.ctx.name(beside(c, side)).ends_with("leaves");
+        let mut facing = 0;
+        let mut only: Option<usize> = None;
+        let mut decided = false;
+        for side in 0..4 {
+            if self.ctx.name(beside(self, side)) == "chest" {
+                decided = true;
+                break;
+            }
+            if !solid(self, side) {
+                continue;
+            }
+            if only.is_none() {
+                only = Some(side);
+            } else {
+                only = None;
+                break;
+            }
+        }
+        if !decided {
+            if let Some(side) = only {
+                facing = (side + 2) % 4;
+            } else {
+                if solid(self, facing) {
+                    facing = (facing + 2) % 4;
+                }
+                if solid(self, facing) {
+                    facing = (facing + 1) % 4;
+                }
+                if solid(self, facing) {
+                    facing = (facing + 2) % 4;
+                }
+            }
+        }
+        if let Some(&id) = self.ctx.ids.get(&format!("chest[facing={}]", FACINGS[facing])) {
+            self.region.set(pos.0, pos.1, pos.2, id);
+        }
+        // The game rolls the seed of the chest's loot here.
+        random.next_long();
+    }
+
+    fn dispenser(&mut self, x: i32, y: i32, z: i32, facing: &str, random: &mut Wg) {
+        let pos = self.world(x, y, z);
+        if self.inside(pos) && self.ctx.name(self.region.get(pos.0, pos.1, pos.2)) != "dispenser" {
+            self.place(&format!("dispenser[facing={facing}]"), x, y, z);
+            // The game rolls the seed of what the dispenser holds here. (The
+            // comparison harness has no dispenser to give a seed to, so it does not.)
+            #[cfg(test)]
+            if std::env::var("LOOSE_FENCES").is_ok() {
+                return;
+            }
+            random.next_long();
+        }
+    }
+
+    fn sand(&mut self, x: i32, y: i32, z: i32) {
+        let pos = self.world(x, y, z);
+        self.sand.push(pos);
+    }
+
+    fn sand_box(&mut self, from: Pos, to: Pos) {
+        for y in from.1..=to.1 {
+            for x in from.0..=to.0 {
+                for z in from.2..=to.2 {
+                    self.sand(x, y, z);
+                }
+            }
+        }
+    }
+
+    /// A roof that has fallen in: sand with some sandstone left. The game
+    /// rolls this differently every time the world is made; here it follows the seed.
+    fn collapsed_roof(&mut self, from: Pos, to: (i32, i32), loose: &mut LegacyRandom) {
+        for x in from.0..=to.0 {
+            for z in from.2..=to.1 {
+                let block = if loose.next_float() < 0.33 { "sandstone" } else { "sand" };
+                self.place(block, x, from.1, z);
+            }
+        }
+        let corner = self.world(from.0, from.1, from.2);
+        let mut random = LegacyRandom::new(self.seed).fork_positional().at(corner.0, corner.1, corner.2);
+        let x = random.next_int_bounded(to.0 - from.0 + 1) + from.0;
+        let z = random.next_int_bounded(to.1 - from.2 + 1) + from.2;
+        self.roof_spot = Some(self.world(x, from.1, z));
     }
 
     /// A box of one block (the game can give its faces another; nothing here does).
@@ -160,12 +377,459 @@ impl Canvas<'_> {
 }
 
 /// Puts the part of a piece that lies in the middle chunk of `region` into it.
-pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, i32)) {
-    let mut canvas = Canvas { region, ctx, chunk, bounds: piece.bounds, orientation: piece.orientation, fences: Vec::new() };
+/// `random` is the chunk's random for the structure, `seed` the world's.
+pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg, seed: i64) {
+    let mut canvas = Canvas { region, ctx, chunk, bounds: piece.bounds, orientation: piece.orientation, fences: Vec::new(), sand: Vec::new(), roof_spot: None, seed };
     match piece.kind {
         Kind::SwampHut => swamp_hut(&mut canvas),
+        Kind::DesertPyramid => {
+            desert_pyramid(&mut canvas, random);
+            canvas.hide_in_sand();
+        }
+        Kind::JungleTemple => jungle_temple(&mut canvas, random),
     }
     canvas.join_fences();
+}
+
+impl Canvas<'_> {
+    /// `DesertPyramidStructure.afterPlace`: a few of the loose sand blocks, picked by the seed, hide something.
+    fn hide_in_sand(&mut self) {
+        let put = |c: &mut Self, pos: Pos, block: &str| {
+            if c.inside(pos) {
+                if let Some(&id) = c.ctx.ids.get(block) {
+                    c.region.set(pos.0, pos.1, pos.2, id);
+                }
+            }
+        };
+        if let Some(spot) = self.roof_spot {
+            put(self, spot, "suspicious_sand");
+        }
+        let mut spots = std::mem::take(&mut self.sand);
+        spots.sort_by_key(|p| (p.1, p.2, p.0));
+        spots.dedup();
+        let b = self.bounds;
+        let center = (b[0] + (b[3] - b[0] + 1) / 2, b[1] + (b[4] - b[1] + 1) / 2, b[2] + (b[5] - b[2] + 1) / 2);
+        let mut random = LegacyRandom::new(self.seed).fork_positional().at(center.0, center.1, center.2);
+        for i in (2..=spots.len()).rev() {
+            let swap_to = random.next_int_bounded(i as i32) as usize;
+            spots.swap(i - 1, swap_to);
+        }
+        let hidden = spots.len().min(5 + random.next_int_bounded(3) as usize);
+        for (i, pos) in spots.into_iter().enumerate() {
+            put(self, pos, if i < hidden { "suspicious_sand" } else { "sand" });
+        }
+    }
+}
+
+/// A state with one property set (added, or changed).
+#[allow(dead_code)]
+fn with(spec: &str, key: &str, value: &str) -> String {
+    let (name, rest) = spec.split_once('[').map_or((spec, ""), |(n, r)| (n, r.trim_end_matches(']')));
+    let mut props: Vec<(&str, &str)> = rest.split(',').filter_map(|p| p.split_once('=')).filter(|(k, _)| *k != key).collect();
+    props.push((key, value));
+    props.sort();
+    format!("{name}[{}]", props.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
+}
+
+/// The desert pyramid: sandstone, with towers at the front corners and a
+/// chamber of chests over a trap far below.
+#[allow(clippy::too_many_lines)]
+fn desert_pyramid(c: &mut Canvas<'_>, random: &mut Wg) {
+    let (w, d) = (21, 21);
+    c.boxed((0, -4, 0), (w - 1, 0, d - 1), "sandstone", "sandstone", false);
+    for pos in 1..=9 {
+        c.boxed((pos, pos, pos), (w - 1 - pos, pos, d - 1 - pos), "sandstone", "sandstone", false);
+        c.boxed((pos + 1, pos, pos + 1), (w - 2 - pos, pos, d - 2 - pos), "air", "air", false);
+    }
+    for x2 in 0..w {
+        for z in 0..d {
+            c.column_down("sandstone", x2, -5, z);
+        }
+    }
+    let north_stairs = "sandstone_stairs[facing=north]".to_owned();
+    let south_stairs = "sandstone_stairs[facing=south]".to_owned();
+    let east_stairs = "sandstone_stairs[facing=east]".to_owned();
+    let west_stairs = "sandstone_stairs[facing=west]".to_owned();
+    c.boxed((0, 0, 0), (4, 9, 4), "sandstone", "air", false);
+    c.boxed((1, 10, 1), (3, 10, 3), "sandstone", "sandstone", false);
+    c.place(&north_stairs, 2, 10, 0);
+    c.place(&south_stairs, 2, 10, 4);
+    c.place(&east_stairs, 0, 10, 2);
+    c.place(&west_stairs, 4, 10, 2);
+    c.boxed((w - 5, 0, 0), (w - 1, 9, 4), "sandstone", "air", false);
+    c.boxed((w - 4, 10, 1), (w - 2, 10, 3), "sandstone", "sandstone", false);
+    c.place(&north_stairs, w - 3, 10, 0);
+    c.place(&south_stairs, w - 3, 10, 4);
+    c.place(&east_stairs, w - 5, 10, 2);
+    c.place(&west_stairs, w - 1, 10, 2);
+    c.boxed((8, 0, 0), (12, 4, 4), "sandstone", "air", false);
+    c.boxed((9, 1, 0), (11, 3, 4), "air", "air", false);
+    c.place("cut_sandstone", 9, 1, 1);
+    c.place("cut_sandstone", 9, 2, 1);
+    c.place("cut_sandstone", 9, 3, 1);
+    c.place("cut_sandstone", 10, 3, 1);
+    c.place("cut_sandstone", 11, 3, 1);
+    c.place("cut_sandstone", 11, 2, 1);
+    c.place("cut_sandstone", 11, 1, 1);
+    c.boxed((4, 1, 1), (8, 3, 3), "sandstone", "air", false);
+    c.boxed((4, 1, 2), (8, 2, 2), "air", "air", false);
+    c.boxed((12, 1, 1), (16, 3, 3), "sandstone", "air", false);
+    c.boxed((12, 1, 2), (16, 2, 2), "air", "air", false);
+    c.boxed((5, 4, 5), (w - 6, 4, d - 6), "sandstone", "sandstone", false);
+    c.boxed((9, 4, 9), (11, 4, 11), "air", "air", false);
+    c.boxed((8, 1, 8), (8, 3, 8), "cut_sandstone", "cut_sandstone", false);
+    c.boxed((12, 1, 8), (12, 3, 8), "cut_sandstone", "cut_sandstone", false);
+    c.boxed((8, 1, 12), (8, 3, 12), "cut_sandstone", "cut_sandstone", false);
+    c.boxed((12, 1, 12), (12, 3, 12), "cut_sandstone", "cut_sandstone", false);
+    c.boxed((1, 1, 5), (4, 4, 11), "sandstone", "sandstone", false);
+    c.boxed((w - 5, 1, 5), (w - 2, 4, 11), "sandstone", "sandstone", false);
+    c.boxed((6, 7, 9), (6, 7, 11), "sandstone", "sandstone", false);
+    c.boxed((w - 7, 7, 9), (w - 7, 7, 11), "sandstone", "sandstone", false);
+    c.boxed((5, 5, 9), (5, 7, 11), "cut_sandstone", "cut_sandstone", false);
+    c.boxed((w - 6, 5, 9), (w - 6, 7, 11), "cut_sandstone", "cut_sandstone", false);
+    c.place("air", 5, 5, 10);
+    c.place("air", 5, 6, 10);
+    c.place("air", 6, 6, 10);
+    c.place("air", w - 6, 5, 10);
+    c.place("air", w - 6, 6, 10);
+    c.place("air", w - 7, 6, 10);
+    c.boxed((2, 4, 4), (2, 6, 4), "air", "air", false);
+    c.boxed((w - 3, 4, 4), (w - 3, 6, 4), "air", "air", false);
+    c.place(&north_stairs, 2, 4, 5);
+    c.place(&north_stairs, 2, 3, 4);
+    c.place(&north_stairs, w - 3, 4, 5);
+    c.place(&north_stairs, w - 3, 3, 4);
+    c.boxed((1, 1, 3), (2, 2, 3), "sandstone", "sandstone", false);
+    c.boxed((w - 3, 1, 3), (w - 2, 2, 3), "sandstone", "sandstone", false);
+    c.place("sandstone", 1, 1, 2);
+    c.place("sandstone", w - 2, 1, 2);
+    c.place("sandstone_slab", 1, 2, 2);
+    c.place("sandstone_slab", w - 2, 2, 2);
+    c.place(&west_stairs, 2, 1, 2);
+    c.place(&east_stairs, w - 3, 1, 2);
+    c.boxed((4, 3, 5), (4, 3, 17), "sandstone", "sandstone", false);
+    c.boxed((w - 5, 3, 5), (w - 5, 3, 17), "sandstone", "sandstone", false);
+    c.boxed((3, 1, 5), (4, 2, 16), "air", "air", false);
+    c.boxed((w - 6, 1, 5), (w - 5, 2, 16), "air", "air", false);
+    for z in (5..=17).step_by(2) {
+        c.place("cut_sandstone", 4, 1, z);
+        c.place("chiseled_sandstone", 4, 2, z);
+        c.place("cut_sandstone", w - 5, 1, z);
+        c.place("chiseled_sandstone", w - 5, 2, z);
+    }
+    c.place("orange_terracotta", 10, 0, 7);
+    c.place("orange_terracotta", 10, 0, 8);
+    c.place("orange_terracotta", 9, 0, 9);
+    c.place("orange_terracotta", 11, 0, 9);
+    c.place("orange_terracotta", 8, 0, 10);
+    c.place("orange_terracotta", 12, 0, 10);
+    c.place("orange_terracotta", 7, 0, 10);
+    c.place("orange_terracotta", 13, 0, 10);
+    c.place("orange_terracotta", 9, 0, 11);
+    c.place("orange_terracotta", 11, 0, 11);
+    c.place("orange_terracotta", 10, 0, 12);
+    c.place("orange_terracotta", 10, 0, 13);
+    c.place("blue_terracotta", 10, 0, 10);
+    for x in (0..=w - 1).step_by((w - 1) as usize) {
+        c.place("cut_sandstone", x, 2, 1);
+        c.place("orange_terracotta", x, 2, 2);
+        c.place("cut_sandstone", x, 2, 3);
+        c.place("cut_sandstone", x, 3, 1);
+        c.place("orange_terracotta", x, 3, 2);
+        c.place("cut_sandstone", x, 3, 3);
+        c.place("orange_terracotta", x, 4, 1);
+        c.place("chiseled_sandstone", x, 4, 2);
+        c.place("orange_terracotta", x, 4, 3);
+        c.place("cut_sandstone", x, 5, 1);
+        c.place("orange_terracotta", x, 5, 2);
+        c.place("cut_sandstone", x, 5, 3);
+        c.place("orange_terracotta", x, 6, 1);
+        c.place("chiseled_sandstone", x, 6, 2);
+        c.place("orange_terracotta", x, 6, 3);
+        c.place("orange_terracotta", x, 7, 1);
+        c.place("orange_terracotta", x, 7, 2);
+        c.place("orange_terracotta", x, 7, 3);
+        c.place("cut_sandstone", x, 8, 1);
+        c.place("cut_sandstone", x, 8, 2);
+        c.place("cut_sandstone", x, 8, 3);
+    }
+    for x in (2..=w - 3).step_by((w - 3 - 2) as usize) {
+        c.place("cut_sandstone", x - 1, 2, 0);
+        c.place("orange_terracotta", x, 2, 0);
+        c.place("cut_sandstone", x + 1, 2, 0);
+        c.place("cut_sandstone", x - 1, 3, 0);
+        c.place("orange_terracotta", x, 3, 0);
+        c.place("cut_sandstone", x + 1, 3, 0);
+        c.place("orange_terracotta", x - 1, 4, 0);
+        c.place("chiseled_sandstone", x, 4, 0);
+        c.place("orange_terracotta", x + 1, 4, 0);
+        c.place("cut_sandstone", x - 1, 5, 0);
+        c.place("orange_terracotta", x, 5, 0);
+        c.place("cut_sandstone", x + 1, 5, 0);
+        c.place("orange_terracotta", x - 1, 6, 0);
+        c.place("chiseled_sandstone", x, 6, 0);
+        c.place("orange_terracotta", x + 1, 6, 0);
+        c.place("orange_terracotta", x - 1, 7, 0);
+        c.place("orange_terracotta", x, 7, 0);
+        c.place("orange_terracotta", x + 1, 7, 0);
+        c.place("cut_sandstone", x - 1, 8, 0);
+        c.place("cut_sandstone", x, 8, 0);
+        c.place("cut_sandstone", x + 1, 8, 0);
+    }
+    c.boxed((8, 4, 0), (12, 6, 0), "cut_sandstone", "cut_sandstone", false);
+    c.place("air", 8, 6, 0);
+    c.place("air", 12, 6, 0);
+    c.place("orange_terracotta", 9, 5, 0);
+    c.place("chiseled_sandstone", 10, 5, 0);
+    c.place("orange_terracotta", 11, 5, 0);
+    c.boxed((8, -14, 8), (12, -11, 12), "cut_sandstone", "cut_sandstone", false);
+    c.boxed((8, -10, 8), (12, -10, 12), "chiseled_sandstone", "chiseled_sandstone", false);
+    c.boxed((8, -9, 8), (12, -9, 12), "cut_sandstone", "cut_sandstone", false);
+    c.boxed((8, -8, 8), (12, -1, 12), "sandstone", "sandstone", false);
+    c.boxed((9, -11, 9), (11, -1, 11), "air", "air", false);
+    c.place("stone_pressure_plate", 10, -11, 10);
+    c.boxed((9, -13, 9), (11, -13, 11), "tnt", "air", false);
+    c.place("air", 8, -11, 10);
+    c.place("air", 8, -10, 10);
+    c.place("chiseled_sandstone", 7, -10, 10);
+    c.place("cut_sandstone", 7, -11, 10);
+    c.place("air", 12, -11, 10);
+    c.place("air", 12, -10, 10);
+    c.place("chiseled_sandstone", 13, -10, 10);
+    c.place("cut_sandstone", 13, -11, 10);
+    c.place("air", 10, -11, 8);
+    c.place("air", 10, -10, 8);
+    c.place("chiseled_sandstone", 10, -10, 7);
+    c.place("cut_sandstone", 10, -11, 7);
+    c.place("air", 10, -11, 12);
+    c.place("air", 10, -10, 12);
+    c.place("chiseled_sandstone", 10, -10, 13);
+    c.place("cut_sandstone", 10, -11, 13);
+    for (xo, zo) in [(0, -2), (2, 0), (0, 2), (-2, 0)] {
+        c.chest(10 + xo, -11, 10 + zo, random);
+    }
+    // The buried room beside it.
+    let mut loose_random = LegacyRandom::new(c.seed).fork_positional().at(c.bounds[0], c.bounds[1], c.bounds[2]);
+    let loose = &mut loose_random;
+    let (x, y, z) = (16, -4, 13);
+    c.place("sandstone_stairs[facing=west]", 13, -1, 17);
+    c.place("sandstone_stairs[facing=west]", 14, -2, 17);
+    c.place("sandstone_stairs[facing=west]", 15, -3, 17);
+    let sand = "sand".to_owned();
+    let sand_stone = "sandstone".to_owned();
+    let variant = loose.next_float() < 0.5;
+    c.place(&sand, x - 4, y + 4, z + 4);
+    c.place(&sand, x - 3, y + 4, z + 4);
+    c.place(&sand, x - 2, y + 4, z + 4);
+    c.place(&sand, x - 1, y + 4, z + 4);
+    c.place(&sand, x, y + 4, z + 4);
+    c.place(&sand, x - 2, y + 3, z + 4);
+    c.place(if variant { &sand } else { &sand_stone }, x - 1, y + 3, z + 4);
+    c.place(if !variant { &sand } else { &sand_stone }, x, y + 3, z + 4);
+    c.place(&sand, x - 1, y + 2, z + 4);
+    c.place(&sand_stone, x, y + 2, z + 4);
+    c.place(&sand, x, y + 1, z + 4);
+    let cut_sand_stone = "cut_sandstone".to_owned();
+    let hieroglyphs_sand_stone = "chiseled_sandstone".to_owned();
+    c.boxed((x - 3, y + 1, z - 3), (x - 3, y + 1, z + 2), &cut_sand_stone, &cut_sand_stone, true);
+    c.boxed((x + 3, y + 1, z - 3), (x + 3, y + 1, z + 2), &cut_sand_stone, &cut_sand_stone, true);
+    c.boxed((x - 3, y + 1, z - 3), (x + 3, y + 1, z - 2), &cut_sand_stone, &cut_sand_stone, true);
+    c.boxed((x - 3, y + 1, z + 3), (x + 3, y + 1, z + 3), &cut_sand_stone, &cut_sand_stone, true);
+    c.boxed((x - 3, y + 2, z - 3), (x - 3, y + 2, z + 2), &hieroglyphs_sand_stone, &hieroglyphs_sand_stone, true);
+    c.boxed((x + 3, y + 2, z - 3), (x + 3, y + 2, z + 2), &hieroglyphs_sand_stone, &hieroglyphs_sand_stone, true);
+    c.boxed((x - 3, y + 2, z - 3), (x + 3, y + 2, z - 2), &hieroglyphs_sand_stone, &hieroglyphs_sand_stone, true);
+    c.boxed((x - 3, y + 2, z + 3), (x + 3, y + 2, z + 3), &hieroglyphs_sand_stone, &hieroglyphs_sand_stone, true);
+    c.boxed((x - 3, -1, z - 3), (x - 3, -1, z + 2), &cut_sand_stone, &cut_sand_stone, true);
+    c.boxed((x + 3, -1, z - 3), (x + 3, -1, z + 2), &cut_sand_stone, &cut_sand_stone, true);
+    c.boxed((x - 3, -1, z - 3), (x + 3, -1, z - 2), &cut_sand_stone, &cut_sand_stone, true);
+    c.boxed((x - 3, -1, z + 3), (x + 3, -1, z + 3), &cut_sand_stone, &cut_sand_stone, true);
+    c.sand_box((x - 2, y + 1, z - 2), (x + 2, y + 3, z + 2));
+    c.collapsed_roof((x - 2, y + 4, z - 2), (x + 2, z + 2), loose);
+    let orange_teracotta = "orange_terracotta".to_owned();
+    let blue_teracotta = "blue_terracotta".to_owned();
+    c.place(&blue_teracotta, x, y, z);
+    c.place(&orange_teracotta, x + 1, y, z - 1);
+    c.place(&orange_teracotta, x + 1, y, z + 1);
+    c.place(&orange_teracotta, x - 1, y, z - 1);
+    c.place(&orange_teracotta, x - 1, y, z + 1);
+    c.place(&orange_teracotta, x + 2, y, z);
+    c.place(&orange_teracotta, x - 2, y, z);
+    c.place(&orange_teracotta, x, y, z + 2);
+    c.place(&orange_teracotta, x, y, z - 2);
+    c.place(&orange_teracotta, x + 3, y, z);
+    c.sand(x + 3, y + 1, z);
+    c.sand(x + 3, y + 2, z);
+    c.place(&cut_sand_stone, x + 4, y + 1, z);
+    c.place(&hieroglyphs_sand_stone, x + 4, y + 2, z);
+    c.place(&orange_teracotta, x - 3, y, z);
+    c.sand(x - 3, y + 1, z);
+    c.sand(x - 3, y + 2, z);
+    c.place(&cut_sand_stone, x - 4, y + 1, z);
+    c.place(&hieroglyphs_sand_stone, x - 4, y + 2, z);
+    c.place(&orange_teracotta, x, y, z + 3);
+    c.sand(x, y + 1, z + 3);
+    c.sand(x, y + 2, z + 3);
+    c.place(&orange_teracotta, x, y, z - 3);
+    c.sand(x, y + 1, z - 3);
+    c.sand(x, y + 2, z - 3);
+    c.place(&cut_sand_stone, x, y + 1, z - 4);
+    c.place(&hieroglyphs_sand_stone, x, -2, z - 4);
+}
+
+/// The jungle temple: mossy cobblestone, three floors, two traps and two chests.
+#[allow(clippy::too_many_lines)]
+fn jungle_temple(c: &mut Canvas<'_>, random: &mut Wg) {
+    let (w, d) = (12, 15);
+    c.mossy_box((0, -4, 0), (w - 1, 0, d - 1), random);
+    c.mossy_box((2, 1, 2), (9, 2, 2), random);
+    c.mossy_box((2, 1, 12), (9, 2, 12), random);
+    c.mossy_box((2, 1, 3), (2, 2, 11), random);
+    c.mossy_box((9, 1, 3), (9, 2, 11), random);
+    c.mossy_box((1, 3, 1), (10, 6, 1), random);
+    c.mossy_box((1, 3, 13), (10, 6, 13), random);
+    c.mossy_box((1, 3, 2), (1, 6, 12), random);
+    c.mossy_box((10, 3, 2), (10, 6, 12), random);
+    c.mossy_box((2, 3, 2), (9, 3, 12), random);
+    c.mossy_box((2, 6, 2), (9, 6, 12), random);
+    c.mossy_box((3, 7, 3), (8, 7, 11), random);
+    c.mossy_box((4, 8, 4), (7, 8, 10), random);
+    c.boxed((3, 1, 3), (8, 2, 11), "air", "air", false);
+    c.boxed((4, 3, 6), (7, 3, 9), "air", "air", false);
+    c.boxed((2, 4, 2), (9, 5, 12), "air", "air", false);
+    c.boxed((4, 6, 5), (7, 6, 9), "air", "air", false);
+    c.boxed((5, 7, 6), (6, 7, 8), "air", "air", false);
+    c.boxed((5, 1, 2), (6, 2, 2), "air", "air", false);
+    c.boxed((5, 2, 12), (6, 2, 12), "air", "air", false);
+    c.boxed((5, 5, 1), (6, 5, 1), "air", "air", false);
+    c.boxed((5, 5, 13), (6, 5, 13), "air", "air", false);
+    c.place("air", 1, 5, 5);
+    c.place("air", 10, 5, 5);
+    c.place("air", 1, 5, 9);
+    c.place("air", 10, 5, 9);
+    for z2 in (0..=14).step_by(14) {
+        c.mossy_box((2, 4, z2), (2, 5, z2), random);
+        c.mossy_box((4, 4, z2), (4, 5, z2), random);
+        c.mossy_box((7, 4, z2), (7, 5, z2), random);
+        c.mossy_box((9, 4, z2), (9, 5, z2), random);
+    }
+    c.mossy_box((5, 6, 0), (6, 6, 0), random);
+    for x in (0..=11).step_by(11) {
+        for z3 in (2..=12).step_by(2) {
+            c.mossy_box((x, 4, z3), (x, 5, z3), random);
+        }
+        c.mossy_box((x, 6, 5), (x, 6, 5), random);
+        c.mossy_box((x, 6, 9), (x, 6, 9), random);
+    }
+    c.mossy_box((2, 7, 2), (2, 9, 2), random);
+    c.mossy_box((9, 7, 2), (9, 9, 2), random);
+    c.mossy_box((2, 7, 12), (2, 9, 12), random);
+    c.mossy_box((9, 7, 12), (9, 9, 12), random);
+    c.mossy_box((4, 9, 4), (4, 9, 4), random);
+    c.mossy_box((7, 9, 4), (7, 9, 4), random);
+    c.mossy_box((4, 9, 10), (4, 9, 10), random);
+    c.mossy_box((7, 9, 10), (7, 9, 10), random);
+    c.mossy_box((5, 9, 7), (6, 9, 7), random);
+    let east_stairs = "cobblestone_stairs[facing=east]".to_owned();
+    let west_stairs = "cobblestone_stairs[facing=west]".to_owned();
+    let south_stairs = "cobblestone_stairs[facing=south]".to_owned();
+    let north_stairs = "cobblestone_stairs[facing=north]".to_owned();
+    c.place(&north_stairs, 5, 9, 6);
+    c.place(&north_stairs, 6, 9, 6);
+    c.place(&south_stairs, 5, 9, 8);
+    c.place(&south_stairs, 6, 9, 8);
+    c.place(&north_stairs, 4, 0, 0);
+    c.place(&north_stairs, 5, 0, 0);
+    c.place(&north_stairs, 6, 0, 0);
+    c.place(&north_stairs, 7, 0, 0);
+    c.place(&north_stairs, 4, 1, 8);
+    c.place(&north_stairs, 4, 2, 9);
+    c.place(&north_stairs, 4, 3, 10);
+    c.place(&north_stairs, 7, 1, 8);
+    c.place(&north_stairs, 7, 2, 9);
+    c.place(&north_stairs, 7, 3, 10);
+    c.mossy_box((4, 1, 9), (4, 1, 9), random);
+    c.mossy_box((7, 1, 9), (7, 1, 9), random);
+    c.mossy_box((4, 1, 10), (7, 2, 10), random);
+    c.mossy_box((5, 4, 5), (6, 4, 5), random);
+    c.place(&east_stairs, 4, 4, 5);
+    c.place(&west_stairs, 7, 4, 5);
+    for i in 0..4 {
+        c.place(&south_stairs, 5, 0 - i, 6 + i);
+        c.place(&south_stairs, 6, 0 - i, 6 + i);
+        c.boxed((5, 0 - i, 7 + i), (6, 0 - i, 9 + i), "air", "air", false);
+    }
+    c.boxed((1, -3, 12), (10, -1, 13), "air", "air", false);
+    c.boxed((1, -3, 1), (3, -1, 13), "air", "air", false);
+    c.boxed((1, -3, 1), (9, -1, 5), "air", "air", false);
+    for z in (1..=13).step_by(2) {
+        c.mossy_box((1, -3, z), (1, -2, z), random);
+    }
+    for z in (2..=12).step_by(2) {
+        c.mossy_box((1, -1, z), (3, -1, z), random);
+    }
+    c.mossy_box((2, -2, 1), (5, -2, 1), random);
+    c.mossy_box((7, -2, 1), (9, -2, 1), random);
+    c.mossy_box((6, -3, 1), (6, -3, 1), random);
+    c.mossy_box((6, -1, 1), (6, -1, 1), random);
+    c.place("tripwire_hook[attached=true,facing=east]", 1, -3, 8);
+    c.place("tripwire_hook[attached=true,facing=west]", 4, -3, 8);
+    c.place("tripwire[attached=true,east=true,west=true]", 2, -3, 8);
+    c.place("tripwire[attached=true,east=true,west=true]", 3, -3, 8);
+    let redstone_wire_n_s = "redstone_wire[north=side,south=side]".to_owned();
+    c.place(&redstone_wire_n_s, 5, -3, 7);
+    c.place(&redstone_wire_n_s, 5, -3, 6);
+    c.place(&redstone_wire_n_s, 5, -3, 5);
+    c.place(&redstone_wire_n_s, 5, -3, 4);
+    c.place(&redstone_wire_n_s, 5, -3, 3);
+    c.place(&redstone_wire_n_s, 5, -3, 2);
+    c.place("redstone_wire[north=side,west=side]", 5, -3, 1);
+    c.place("redstone_wire[east=side,west=side]", 4, -3, 1);
+    c.place("mossy_cobblestone", 3, -3, 1);
+    c.dispenser(3, -2, 1, "north", random);
+    c.place("vine[south=true]", 3, -2, 2);
+    c.place("tripwire_hook[attached=true,facing=north]", 7, -3, 1);
+    c.place("tripwire_hook[attached=true,facing=south]", 7, -3, 5);
+    c.place("tripwire[attached=true,north=true,south=true]", 7, -3, 2);
+    c.place("tripwire[attached=true,north=true,south=true]", 7, -3, 3);
+    c.place("tripwire[attached=true,north=true,south=true]", 7, -3, 4);
+    c.place("redstone_wire[east=side,west=side]", 8, -3, 6);
+    c.place("redstone_wire[south=side,west=side]", 9, -3, 6);
+    c.place("redstone_wire[north=side,south=up]", 9, -3, 5);
+    c.place("mossy_cobblestone", 9, -3, 4);
+    c.place(&redstone_wire_n_s, 9, -2, 4);
+    c.dispenser(9, -2, 3, "west", random);
+    c.place("vine[east=true]", 8, -1, 3);
+    c.place("vine[east=true]", 8, -2, 3);
+    c.chest(8, -3, 3, random);
+    c.place("mossy_cobblestone", 9, -3, 2);
+    c.place("mossy_cobblestone", 8, -3, 1);
+    c.place("mossy_cobblestone", 4, -3, 5);
+    c.place("mossy_cobblestone", 5, -2, 5);
+    c.place("mossy_cobblestone", 5, -1, 5);
+    c.place("mossy_cobblestone", 6, -3, 5);
+    c.place("mossy_cobblestone", 7, -2, 5);
+    c.place("mossy_cobblestone", 7, -1, 5);
+    c.place("mossy_cobblestone", 8, -3, 5);
+    c.mossy_box((9, -1, 1), (9, -1, 5), random);
+    c.boxed((8, -3, 8), (10, -1, 10), "air", "air", false);
+    c.place("chiseled_stone_bricks", 8, -2, 11);
+    c.place("chiseled_stone_bricks", 9, -2, 11);
+    c.place("chiseled_stone_bricks", 10, -2, 11);
+    let lever = "lever[face=wall,facing=north]".to_owned();
+    c.place(&lever, 8, -2, 12);
+    c.place(&lever, 9, -2, 12);
+    c.place(&lever, 10, -2, 12);
+    c.mossy_box((8, -3, 8), (8, -3, 10), random);
+    c.mossy_box((10, -3, 8), (10, -3, 10), random);
+    c.place("mossy_cobblestone", 10, -2, 9);
+    c.place(&redstone_wire_n_s, 8, -2, 9);
+    c.place(&redstone_wire_n_s, 8, -2, 10);
+    c.place("redstone_wire[east=side,north=side,south=side,west=side]", 10, -1, 9);
+    c.place("sticky_piston[facing=up]", 9, -2, 8);
+    c.place("sticky_piston[facing=west]", 10, -2, 8);
+    c.place("sticky_piston[facing=west]", 10, -1, 8);
+    c.place("repeater[facing=north]", 10, -2, 10);
+    c.chest(9, -3, 10, random);
 }
 
 /// The witch's hut: spruce planks on four oak posts, with a porch.

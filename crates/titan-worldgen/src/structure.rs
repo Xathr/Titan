@@ -32,6 +32,8 @@ pub trait Land {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     SwampHut,
+    DesertPyramid,
+    JungleTemple,
 }
 
 /// One part of a structure.
@@ -41,6 +43,8 @@ pub struct Piece {
     pub bounds: Bounds,
     /// Which way it faces: 0 north, 1 east, 2 south, 3 west.
     pub orientation: u8,
+    /// For a piece that settles on the lowest ground under it when placed: that height.
+    pub lowest_ground: Option<i32>,
 }
 
 /// A structure, laid out.
@@ -138,6 +142,8 @@ impl Structures {
                 let allowed: HashSet<&str> = data.structure_biomes(name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
                 let kind = match bare(def["type"].as_str().unwrap_or("")) {
                     "swamp_hut" => Some(Kind::SwampHut),
+                    "desert_pyramid" => Some(Kind::DesertPyramid),
+                    "jungle_temple" => Some(Kind::JungleTemple),
                     _ => None,
                 };
                 Definition { name: bare(name).to_owned(), kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
@@ -250,13 +256,48 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation };
+                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None };
                 settle_on_ground(&mut piece, chunk_x, chunk_z, land, 0);
+                vec![piece]
+            }
+            kind @ (Kind::DesertPyramid | Kind::JungleTemple) => {
+                let (width, height, depth) = if kind == Kind::DesertPyramid { (21, 15, 21) } else { (12, 10, 15) };
+                // On top of the middle of the chunk, in the right biome, with all four corners above the sea.
+                let (x, z) = (min_x + 8, min_z + 8);
+                if !definition.biomes.contains(&land.biome(x, land.top_y(x, z), z)) {
+                    return None;
+                }
+                let corners = [(min_x, min_z), (min_x, min_z + depth), (min_x + width, min_z), (min_x + width, min_z + depth)];
+                if corners.iter().map(|&(x, z)| land.top_y(x, z)).min().unwrap_or(0) < SEA_LEVEL {
+                    return None;
+                }
+                let orientation = random.next_int_bounded(4) as u8;
+                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None };
+                if kind == Kind::DesertPyramid {
+                    piece.lowest_ground = Some(lowest_ground(&piece, land));
+                } else {
+                    settle_on_ground(&mut piece, chunk_x, chunk_z, land, 0);
+                }
                 vec![piece]
             }
         };
         Some(Start { name: definition.name.clone(), step: definition.step, index: definition.index, chunk: (chunk_x, chunk_z), pieces })
     }
+}
+
+const SEA_LEVEL: i32 = 63;
+
+/// The lowest ground under any column of a piece.
+fn lowest_ground(piece: &Piece, land: &dyn Land) -> i32 {
+    let mut lowest = i32::MAX;
+    let mut chunks: HashMap<(i32, i32), [i32; 256]> = HashMap::new();
+    for z in piece.bounds[2]..=piece.bounds[5] {
+        for x in piece.bounds[0]..=piece.bounds[3] {
+            let heights = chunks.entry((x >> 4, z >> 4)).or_insert_with(|| land.heights(x >> 4, z >> 4));
+            lowest = lowest.min(heights[((z & 15) * 16 + (x & 15)) as usize]);
+        }
+    }
+    lowest
 }
 
 /// `WorldgenRandom.setLargeFeatureSeed`.
