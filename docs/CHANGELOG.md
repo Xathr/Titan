@@ -1,6 +1,7 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Compression on by default, where it helps.** Players over the internet now get compressed packets (`compression_threshold = 256`), which cuts what they download to about a quarter. Players on the same machine or the local network are still sent plain, since there it only costs CPU (`compress_local = true` compresses them too). Chunks sent to several players are compressed once and shared, and the link the server keeps for players on older versions is never compressed twice. An existing `titan.toml` keeps its own setting.
 - **Fixed: clients on other versions were turned away** with "Your client does not have the data for Minecraft 26.4". A client that does not have 26.4's built-in data is now sent every registry in full (biomes, dimensions, damage types and the rest), which is what older clients need. Checked with a 1.21.4 login that goes through configuration and receives chunks.
 - New settings in `titan.toml`: `default_gamemode`, `hunger`, `fall_damage`, `item_despawn_seconds`, `spawn_animals`, `spawn_monsters`, `animals_per_player`, `monsters_per_player`. An existing file keeps working; delete it (or add the lines) to see them.
 - **Clear disconnect reasons.** When the server drops a player it now tells them why on their screen and prints the same in the console, instead of a bare "Disconnected". For players on other versions, a packet that cannot be translated is skipped and reported with its number rather than costing them the connection.

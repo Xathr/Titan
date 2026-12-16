@@ -53,6 +53,9 @@ pub struct Config {
     /// compression off, which is best on a home network or the same machine
     /// and uses the least CPU. Around 256 saves bandwidth over the internet.
     pub compression_threshold: i32,
+    /// Whether players on this machine or the local network are compressed
+    /// too. Off: they are sent plain, which saves CPU where bandwidth is free.
+    pub compress_local: bool,
     /// Check every player's account with Mojang and encrypt connections.
     /// Included in a normal build.
     pub online_mode: bool,
@@ -115,7 +118,8 @@ impl Default for Config {
             world_type: "vanilla".to_owned(),
             generation_threads: 0,
             seed: 0,
-            compression_threshold: -1,
+            compression_threshold: 256,
+            compress_local: false,
             online_mode: true,
             whitelist: false,
             pvp: true,
@@ -203,10 +207,15 @@ view_distance = {view_distance}
 # Background threads. 0 picks automatically (your CPU count, at most 2).
 worker_threads = {worker_threads}
 
-# Compress packets at least this many bytes long.
-#   -1  = off: least CPU, best at home or on the same machine
-#   256 = on:  saves bandwidth for players over the internet
+# Compress packets at least this many bytes long, for players over the
+# internet (cuts their download to about a quarter).
+#   -1  = off: least CPU
+#   256 = on
 compression_threshold = {compression}
+
+# Also compress players on this machine or the local network. Off sends
+# them plain, which saves CPU where bandwidth costs nothing.
+compress_local = {compress_local}
 
 # --- Accounts ----------------------------------------------
 
@@ -325,6 +334,7 @@ seed = {seed}
             view_distance = self.view_distance,
             worker_threads = self.worker_threads,
             compression = self.compression_threshold,
+            compress_local = self.compress_local,
             online = self.online_mode,
             whitelist = self.whitelist,
             pvp = self.pvp,

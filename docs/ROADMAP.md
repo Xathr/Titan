@@ -49,9 +49,6 @@ refresh rather than a code change.
 
 ## Known gaps in the play state
 
-* Network compression is not enabled. Chunks are small (about 7 KB) but a full
-  view-distance-8 join sends about 2 MB per player; compression would cut that
-  by more than 90% for a flat world.
 * The world clock, weather and command tree are not sent yet.
 * Movement is not validated beyond rejecting non-finite or out-of-range
   coordinates.

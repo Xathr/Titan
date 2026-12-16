@@ -353,7 +353,7 @@ mod tests {
         use titan_protocol::{FrameReader, FrameWriter};
         use tokio::io::AsyncWriteExt;
 
-        let config = Config { compression_threshold: 64, ..test_config() };
+        let config = Config { compression_threshold: 64, compress_local: true, ..test_config() };
         let server = Server::bind_with_timing(config, PlayTiming::default()).await.unwrap();
         let addr = server.local_addr().unwrap();
         let (_stop, rx) = oneshot::channel::<()>();

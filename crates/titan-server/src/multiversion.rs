@@ -65,12 +65,12 @@ fn keys() -> &'static ServerKeys {
     KEYS.get_or_init(ServerKeys::deferred)
 }
 
-fn translator_config(shared: &Shared) -> titan_multiversion::config::Config {
+fn translator_config(shared: &Shared, peer: SocketAddr) -> titan_multiversion::config::Config {
     let mut cfg = titan_multiversion::config::Config::default();
     cfg.auth.online_mode = shared.config.online_mode;
     cfg.auth.session_server = shared.config.session_server.clone();
     cfg.versions.allow = shared.config.allowed_versions.clone();
-    cfg.limits.compression_threshold = shared.config.compression_threshold;
+    cfg.limits.compression_threshold = crate::connection::threshold_for(&shared.config, peer.ip());
     cfg
 }
 
@@ -102,7 +102,7 @@ fn check_session(url: String) -> AuthOutcome {
 /// Serves a client that is on another version until it leaves.
 pub async fn serve(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
     let (mut client_read, mut client_write) = stream.into_split();
-    let cfg = translator_config(&shared);
+    let cfg = translator_config(&shared, peer);
     let ctx = conn::Shared { config: &cfg, keys: keys(), backend_addr: SocketAddr::from(([127, 0, 0, 1], shared.config.port)), cached_status: None };
     let mut conn = Connection::new(0, peer);
     // The inner connection to the server, once the player is through login.

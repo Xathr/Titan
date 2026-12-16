@@ -75,7 +75,8 @@ worker_threads = 0        # 0 = automatic (CPU count, at most 2)
 view_distance = 8         # chunks sent around each player (2-32)
 world_dir = "world"       # where the world is saved (empty = never save)
 autosave_seconds = 30     # how often changes are written (0 = only on shutdown)
-compression_threshold = -1  # -1 = off; 256 compresses packets over 256 bytes (saves bandwidth online)
+compression_threshold = 256 # compress packets over 256 bytes for players over the internet; -1 = off
+compress_local = false     # players on this machine or the LAN are sent plain (saves CPU)
 online_mode = true        # check accounts with Mojang; false lets anyone join with any name
 multiversion = true       # let Minecraft 1.16 to 26.3 join too (translated)
 allowed_versions = ["*"]  # or ["1.21.*", "26.1-26.3"]

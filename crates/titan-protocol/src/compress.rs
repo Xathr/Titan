@@ -49,13 +49,51 @@ fn compress_frame(out: &mut Vec<u8>, packet: &[u8], threshold: i32) {
         out.extend_from_slice(packet);
         return;
     }
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-    encoder.write_all(packet).expect("writing to a Vec cannot fail");
-    let data = encoder.finish().expect("writing to a Vec cannot fail");
+    let data = deflated(packet);
     let size = packet.len() as i32;
     varint::write(out, (varint::encoded_len(size) + data.len()) as i32);
     varint::write(out, size);
     out.extend_from_slice(&data);
+}
+
+/// Packets this long or longer (chunks, mostly) are kept compressed for a
+/// while, so players near one another cost one compression, not one each.
+const SHARED_FROM: usize = 2048;
+const SHARED_KEPT: usize = 256;
+
+/// `packet` compressed, from the shared store when it was compressed lately.
+fn deflated(packet: &[u8]) -> std::sync::Arc<[u8]> {
+    use std::collections::HashMap;
+    use std::hash::{Hash, Hasher};
+    use std::sync::{Arc, Mutex, OnceLock};
+    let compress = || -> Arc<[u8]> {
+        let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
+        encoder.write_all(packet).expect("writing to a Vec cannot fail");
+        encoder.finish().expect("writing to a Vec cannot fail").into()
+    };
+    if packet.len() < SHARED_FROM {
+        return compress();
+    }
+    // Two independent 64-bit hashes and the length: a mix-up is out of the question.
+    let hash = |salt: u64| {
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        salt.hash(&mut h);
+        packet.hash(&mut h);
+        h.finish()
+    };
+    let key = (hash(0x5157_4e41_5449_5431), hash(0x7469_7461_6e21_2121), packet.len());
+    static KEPT: OnceLock<Mutex<HashMap<(u64, u64, usize), Arc<[u8]>>>> = OnceLock::new();
+    let kept = KEPT.get_or_init(Default::default);
+    if let Some(found) = kept.lock().unwrap_or_else(|e| e.into_inner()).get(&key) {
+        return found.clone();
+    }
+    let made = compress();
+    let mut kept = kept.lock().unwrap_or_else(|e| e.into_inner());
+    if kept.len() >= SHARED_KEPT {
+        kept.clear();
+    }
+    kept.insert(key, made.clone());
+    made
 }
 
 /// An [`AsyncWrite`] that turns plain frames into compressed ones once

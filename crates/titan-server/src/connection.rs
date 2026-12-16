@@ -167,6 +167,8 @@ where
     // Online mode proves the account with Mojang. Offline mode trusts the
     // claimed name and derives the UUID from it.
     // The translator has already checked a player on another version.
+    // The translator's own link to the server is in memory: never compressed.
+    let internal = trusted.is_some();
     let handed_over = trusted.as_ref().map(|t| t.lock().unwrap_or_else(|e| e.into_inner()).take());
     let (uuid, name, properties) = match handed_over {
         Some(profile) => {
@@ -208,7 +210,7 @@ where
     debug!(%name, %uuid, "player logging in");
     // The threshold is announced now but only takes effect once the player has
     // confirmed the login (the options byte of the login packet says so).
-    let threshold = shared.config.compression_threshold;
+    let threshold = if internal { -1 } else { threshold_for(&shared.config, peer.ip()) };
     let options = if threshold >= 0 { OPTION_COMPRESSION } else { 0 };
     if threshold >= 0 {
         write_typed(w, &SetCompression { threshold }).await?;
@@ -227,6 +229,16 @@ where
     }
 
     serve_configuration(r, w, shared, &slot).await
+}
+
+/// The compression threshold for a player at `ip`: off for players on this
+/// machine or the local network unless `compress_local` asks for it.
+pub(crate) fn threshold_for(config: &crate::config::Config, ip: std::net::IpAddr) -> i32 {
+    let local = match ip {
+        std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        std::net::IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local()) || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
+    };
+    if local && !config.compress_local { -1 } else { config.compression_threshold }
 }
 
 /// Does the key exchange, asks Mojang who the player is and then encrypts the
@@ -404,4 +416,21 @@ where
     let drain = async { while r.next_packet().await.is_ok() {} };
     let _ = timeout(Duration::from_secs(1), drain).await;
     Ok(())
+}
+
+#[cfg(test)]
+mod compression_tests {
+    use super::threshold_for;
+    use crate::config::Config;
+
+    #[test]
+    fn players_nearby_are_sent_plain_unless_asked() {
+        let config = Config::default();
+        for local in ["127.0.0.1", "192.168.1.20", "10.0.0.5", "::1", "fe80::1"] {
+            assert_eq!(threshold_for(&config, local.parse().unwrap()), -1, "{local}");
+        }
+        assert_eq!(threshold_for(&config, "8.8.8.8".parse().unwrap()), 256);
+        let always = Config { compress_local: true, ..Config::default() };
+        assert_eq!(threshold_for(&always, "127.0.0.1".parse().unwrap()), 256);
+    }
 }
