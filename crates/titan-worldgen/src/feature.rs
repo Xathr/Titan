@@ -528,6 +528,8 @@ pub struct Region {
     level_random: Option<crate::random::Random>,
     /// Containers placed, with the loot table each is to be filled from.
     loot: Vec<((i32, i32, i32), String)>,
+    /// The creatures structures come with: where each stands and its kind.
+    creatures: Vec<((i32, i32, i32), String)>,
 }
 
 fn column_index(x: i32, y: i32, z: i32) -> usize {
@@ -555,7 +557,7 @@ impl Region {
     pub fn new(center: (i32, i32), chunks: Vec<ChunkInput>, zoom_seed: i64, flags: std::sync::Arc<Vec<u8>>) -> Self {
         assert_eq!(chunks.len(), 9);
         let chunks = chunks.into_iter().map(|c| Chunk { blocks: c.blocks, biomes: c.biomes, heights: c.heights, snapshots: Default::default() }).collect();
-        Self { center, chunks, zoom_seed, flags, changes: Vec::new(), level_random: None, loot: Vec::new() }
+        Self { center, chunks, zoom_seed, flags, changes: Vec::new(), level_random: None, loot: Vec::new(), creatures: Vec::new() }
     }
 
     /// Takes the chunk's own random out for use (made on first use, at the middle chunk's corner).
@@ -689,6 +691,16 @@ impl Region {
     /// Remembers that the container at a spot holds a loot table's loot.
     pub fn note_loot(&mut self, pos: (i32, i32, i32), table: &str) {
         self.loot.push((pos, table.to_owned()));
+    }
+
+    /// Remembers that a structure comes with a creature at a spot.
+    pub fn note_creature(&mut self, pos: (i32, i32, i32), kind: &str) {
+        self.creatures.push((pos, kind.to_owned()));
+    }
+
+    /// The creatures structures come with.
+    pub fn take_creatures(&mut self) -> Vec<((i32, i32, i32), String)> {
+        std::mem::take(&mut self.creatures)
     }
 
     /// The containers placed and their loot tables.

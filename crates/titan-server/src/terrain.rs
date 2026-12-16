@@ -332,6 +332,11 @@ impl Generator {
         self.kind
     }
 
+    /// The creatures the structures in a chunk come with: where each stands and its kind.
+    pub fn creatures_in(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
+        self.vanilla.as_ref().map_or_else(Vec::new, |v| v.overworld.chunk_creatures(cx, cz))
+    }
+
     /// The loot table of the container a generated structure put at a spot, if one did.
     pub fn loot_table_at(&self, pos: (i32, i32, i32)) -> Option<String> {
         let vanilla = self.vanilla.as_ref()?;

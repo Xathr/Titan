@@ -66,6 +66,8 @@ struct Block {
 pub(super) struct Template {
     size: Pos,
     blocks: Vec<Block>,
+    /// The creatures it comes with.
+    creatures: Vec<(Pos, String)>,
 }
 
 impl Template {
@@ -91,7 +93,7 @@ impl Template {
             .chain(raw.jigsaws.iter().map(|j| (2, Block { pos: j.pos, states: id(&j.final_state), wet: wet_of(&j.final_state), container: false, loot: None })))
             .collect();
         blocks.sort_by_key(|(group, b)| (*group, b.pos.1, b.pos.0, b.pos.2));
-        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, b)| b).collect() })
+        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, b)| b).collect(), creatures: raw.creatures.clone() })
     }
 
     fn load(name: &str, palette: &mut Palette) -> Option<Self> {
@@ -121,7 +123,7 @@ impl Template {
         let mut order: Vec<&(Pos, usize, bool)> = raw.blocks.iter().collect();
         let group = |b: &(Pos, usize, bool)| if b.2 { 2 } else if full_block(super::base_name(&raw.palette[b.1])) { 0 } else { 1 };
         order.sort_by_key(|b| (group(b), b.0.1, b.0.0, b.0.2));
-        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false, loot: None }).collect() })
+        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false, loot: None }).collect(), creatures: Vec::new() })
     }
 
     fn size(&self, rotation: usize) -> Pos {
@@ -592,4 +594,11 @@ pub(super) fn place_piece(templates: &PieceTemplates, location: &str, processors
     }
     all.push(&ignore_air);
     stamp_with(&template, region, ctx, position, usize::from(rotation), Some([chunk.0, chunk.1, chunk.0 + 15, chunk.1 + 15]), &all, random, true);
+    for (at, kind) in &template.creatures {
+        let turned = turn(*at, usize::from(rotation));
+        let pos = (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2);
+        if pos.0 >= chunk.0 && pos.0 <= chunk.0 + 15 && pos.2 >= chunk.1 && pos.2 <= chunk.1 + 15 {
+            region.note_creature(pos, kind);
+        }
+    }
 }

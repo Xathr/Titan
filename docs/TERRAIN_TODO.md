@@ -44,9 +44,10 @@ villages, pillager outposts and abandoned camps are made. Still to do, roughly e
    camps are done; these
    need their pools and templates added to the data, and a few more
    processors and pool features).
-5. What lives in them: chest loot, spawners, and the creatures that come
-   with a structure (villagers, cats, golems and animals in villages; the
-   hut's witch and cat).
+5. What lives in them: chest loot and village creatures are done. Still
+   missing: enchanted loot, villager trades, spawners, the pillagers of an
+   outpost and the hut's witch and cat, and keeping creatures across a
+   restart.
 
 Smaller known differences:
 

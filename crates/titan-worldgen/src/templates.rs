@@ -37,6 +37,8 @@ pub struct Raw {
     pub blocks: Vec<(Pos, usize, bool)>,
     /// The loot tables of the chests and barrels that have one, by position.
     pub loot: HashMap<Pos, String>,
+    /// The creatures it comes with: where, and what kind.
+    pub creatures: Vec<(Pos, String)>,
     /// In the game's order: by height, then x, then z.
     pub jigsaws: Vec<Jigsaw>,
 }
@@ -94,7 +96,7 @@ pub fn raw(name: &str) -> Option<Arc<Raw>> {
         return Some(found.clone());
     }
     let &(at, len) = index().parts.get(name)?;
-    let mut raw = Raw { size: (0, 0, 0), palette: Vec::new(), blocks: Vec::new(), loot: HashMap::new(), jigsaws: Vec::new() };
+    let mut raw = Raw { size: (0, 0, 0), palette: Vec::new(), blocks: Vec::new(), loot: HashMap::new(), creatures: Vec::new(), jigsaws: Vec::new() };
     for line in inflate(&PACKED[at..at + len]).lines() {
         let mut parts = line.split(' ');
         let kind = parts.next().unwrap_or("");
@@ -114,6 +116,11 @@ pub fn raw(name: &str) -> Option<Arc<Raw>> {
                     raw.loot.insert(pos, table.to_owned());
                 }
                 raw.blocks.push((pos, state, data));
+            }
+            "E" => {
+                let mut int = || parts.next().and_then(|p| p.parse::<i32>().ok()).unwrap_or(0);
+                let pos = (int(), int(), int());
+                raw.creatures.push((pos, parts.next().unwrap_or("").to_owned()));
             }
             "J" => {
                 let int = |parts: &mut std::str::Split<'_, char>| parts.next().and_then(|p| p.parse::<i32>().ok()).unwrap_or(0);

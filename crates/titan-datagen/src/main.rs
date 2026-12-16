@@ -111,8 +111,9 @@ fn deflate(data: &[u8]) -> Result<Vec<u8>> {
 /// is read a template at a time: a count; for each template its name and
 /// where its part lies; the list of every block state any template uses;
 /// then the parts. A part is compressed text: `T name sizes`, `P` lines for
-/// the template's block states, `B x y z state [n]` for its blocks (`n`
-/// marks one that carries extra data) and `J x y z state joint name pool
+/// the template's block states, `B x y z state [n [loot table]]` for its
+/// blocks (`n` marks one that carries extra data), `E x y z kind` for the
+/// creatures it comes with and `J x y z state joint name pool
 /// target placement selection final` for its jigsaw connectors.
 fn templates(dir: &Path) -> Result<Vec<u8>> {
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
@@ -160,6 +161,14 @@ fn templates(dir: &Path) -> Result<Vec<u8>> {
                         };
                         let _ = writeln!(out, "B {} {} {} {state}{extra}", pos[0], pos[1], pos[2]);
                     }
+                }
+            }
+            // The creatures a template comes with (those Titan can make).
+            for entity in root["entities"].as_array().into_iter().flatten() {
+                let kind = short(&entity["nbt"]["id"], "");
+                if matches!(kind.as_str(), "villager" | "zombie_villager" | "cat" | "horse" | "sheep" | "cow" | "pig" | "iron_golem") {
+                    let pos = ints(&entity["blockPos"]);
+                    let _ = writeln!(out, "E {} {} {} {kind}", pos[0], pos[1], pos[2]);
                 }
             }
             parts.push((name, deflate(out.as_bytes())?));

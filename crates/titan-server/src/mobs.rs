@@ -55,10 +55,35 @@ enum Kind {
     Spider,
     Creeper,
     Skeleton,
+    /// Those that live in villages: they come with the place, not out of the wild.
+    Villager,
+    IronGolem,
+    Cat,
+    Horse,
 }
 
 impl Kind {
     const ANIMALS: [Kind; 4] = [Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken];
+
+    /// Whether it belongs to a structure (and so does not count against the wild animals).
+    fn resident(self) -> bool {
+        matches!(self, Kind::Villager | Kind::IronGolem | Kind::Cat | Kind::Horse)
+    }
+
+    /// The kind a structure's creature is, by the game's name for it.
+    fn of_structure(name: &str) -> Option<Self> {
+        Some(match name {
+            "villager" => Kind::Villager,
+            "iron_golem" => Kind::IronGolem,
+            "cat" => Kind::Cat,
+            "horse" => Kind::Horse,
+            "sheep" => Kind::Sheep,
+            "cow" => Kind::Cow,
+            "pig" => Kind::Pig,
+            "zombie_villager" => Kind::Zombie,
+            _ => return None,
+        })
+    }
 
     fn hostile(self) -> bool {
         matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton)
@@ -75,6 +100,10 @@ impl Kind {
             Kind::Spider => 129,
             Kind::Creeper => 32,
             Kind::Skeleton => 120,
+            Kind::Villager => 145,
+            Kind::IronGolem => 73,
+            Kind::Cat => 21,
+            Kind::Horse => 68,
         }
     }
 
@@ -98,6 +127,11 @@ impl Kind {
             // Creepers make no sound until it is too late; this only names their cries of pain.
             Kind::Creeper => "entity.creeper.ambient",
             Kind::Skeleton => "entity.skeleton.ambient",
+            Kind::Villager => "entity.villager.ambient",
+            // A golem is quiet; this only names its cries of pain.
+            Kind::IronGolem => "entity.iron_golem.ambient",
+            Kind::Cat => "entity.cat.ambient",
+            Kind::Horse => "entity.horse.ambient",
         }
     }
 
@@ -108,6 +142,10 @@ impl Kind {
             Kind::Chicken => 4.0,
             Kind::Zombie | Kind::Creeper | Kind::Skeleton => 20.0,
             Kind::Spider => 16.0,
+            Kind::Villager => 20.0,
+            Kind::IronGolem => 100.0,
+            Kind::Cat => 10.0,
+            Kind::Horse => 22.0,
         }
     }
 
@@ -132,6 +170,10 @@ impl Kind {
             Kind::Spider => &[("string", 0, 2)],
             Kind::Creeper => &[("gunpowder", 0, 2)],
             Kind::Skeleton => &[("bone", 0, 2), ("arrow", 0, 2)],
+            Kind::Villager => &[],
+            Kind::IronGolem => &[("iron_ingot", 3, 5), ("poppy", 0, 2)],
+            Kind::Cat => &[("string", 0, 2)],
+            Kind::Horse => &[("leather", 0, 2)],
         }
     }
 }
@@ -198,6 +240,8 @@ impl Rng {
 struct State {
     list: Vec<Mob>,
     rng: Rng,
+    /// The chunks whose structures' creatures have been put there since players were last about.
+    peopled: std::collections::HashSet<(i32, i32)>,
 }
 
 pub struct Mobs {
@@ -207,7 +251,7 @@ pub struct Mobs {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed) }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: std::collections::HashSet::new() }) }
     }
 }
 
@@ -256,6 +300,10 @@ impl Mobs {
             Kind::Spider => "spider_spawn_egg",
             Kind::Creeper => "creeper_spawn_egg",
             Kind::Skeleton => "skeleton_spawn_egg",
+            Kind::Villager => "villager_spawn_egg",
+            Kind::IronGolem => "iron_golem_spawn_egg",
+            Kind::Cat => "cat_spawn_egg",
+            Kind::Horse => "horse_spawn_egg",
         };
         crate::drops::item_named(name)
     }
@@ -316,7 +364,7 @@ impl Mobs {
     /// Hurts one creature from `from`, by a player if `by` is given.
     fn hurt(&self, shared: &Shared, from: (f64, f64, f64), by: Option<(Uuid, i32)>, entity_id: i32, damage: f32, reach: f64) -> bool {
         let mut state = self.state();
-        let State { list, rng } = &mut *state;
+        let State { list, rng, .. } = &mut *state;
         let mut drops: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
         let mut reward = 0;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
@@ -389,9 +437,14 @@ impl Mobs {
                 let gone: Vec<i32> = state.list.drain(..).map(|m| m.id).collect();
                 shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
             }
+            // With nobody about the creatures are gone; they come back with the players.
+            state.peopled.clear();
             return None;
         }
-        let State { list, rng } = &mut *state;
+        let State { list, rng, peopled } = &mut *state;
+        if ticks % PEOPLE_EVERY == 0 {
+            people_structures(shared, &players, list, rng, peopled);
+        }
         let mut gone = Vec::new();
         // Two fed animals of a kind that meet have a baby.
         let mut born: Vec<(Kind, (f64, f64, f64))> = Vec::new();
@@ -534,7 +587,7 @@ impl Mobs {
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
         let zombies = list.iter().filter(|m| m.kind.hostile()).count();
-        let animals = list.len() - zombies;
+        let animals = list.iter().filter(|m| !m.kind.hostile() && !m.kind.resident()).count();
         let mut wanted = None;
         if shared.config.spawn_animals && ticks % SPAWN_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
             wanted = spawn_pack(shared, &players, list, rng);
@@ -743,6 +796,43 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
     None
 }
 
+/// Ticks between looks for structures whose creatures are yet to be put there.
+const PEOPLE_EVERY: i64 = 40;
+/// How many chunks from a player a structure's creatures appear.
+const PEOPLE_REACH: i32 = 3;
+
+/// Puts the creatures of the structures near players where they belong: a
+/// village's villagers, cats, golems and animals. Each chunk is done once,
+/// when a player first comes near it.
+fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng, peopled: &mut std::collections::HashSet<(i32, i32)>) {
+    for player in players {
+        let (px, pz) = (cell(player.0) >> 4, cell(player.2) >> 4);
+        for cx in px - PEOPLE_REACH..=px + PEOPLE_REACH {
+            for cz in pz - PEOPLE_REACH..=pz + PEOPLE_REACH {
+                // Only once the chunk is there to stand in; one new chunk a look keeps this light.
+                if peopled.contains(&(cx, cz)) || !shared.world.is_resident(cx, cz) {
+                    continue;
+                }
+                peopled.insert((cx, cz));
+                let creatures = shared.world.structure_creatures(cx, cz);
+                for ((x, y, z), name) in &creatures {
+                    let Some(kind) = Kind::of_structure(name) else { continue };
+                    if kind.hostile() && !shared.config.spawn_monsters {
+                        continue;
+                    }
+                    let at = (f64::from(*x) + 0.5, f64::from(*y), f64::from(*z) + 0.5);
+                    list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0 });
+                    let m = list.last().expect("just pushed");
+                    shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
+                }
+                if !creatures.is_empty() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
 fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
     let origin = players[(rng.next() % players.len() as u64) as usize];
     let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
@@ -788,6 +878,12 @@ mod tests {
     fn entity_types_match_the_game() {
         assert_eq!(Kind::ANIMALS.map(Kind::entity_type), [103, 30, 116, 26]);
         assert_eq!(Kind::Zombie.entity_type(), 156);
+        assert_eq!([Kind::Villager, Kind::IronGolem, Kind::Cat, Kind::Horse].map(Kind::entity_type), [145, 73, 21, 68]);
+        // Every creature a structure can come with is one of ours, and none of the residents counts as wild.
+        for name in ["villager", "zombie_villager", "cat", "horse", "sheep", "cow", "pig", "iron_golem"] {
+            assert!(Kind::of_structure(name).is_some(), "{name}");
+        }
+        assert!(Kind::Villager.resident() && !Kind::Cow.resident() && !Kind::Villager.hostile());
         // Each animal has its own food; monsters are not fed.
         assert!(Kind::Cow.eats("wheat") && Kind::Sheep.eats("wheat") && Kind::Pig.eats("carrot") && Kind::Chicken.eats("wheat_seeds"));
         assert!(!Kind::Cow.eats("carrot") && !Kind::Zombie.eats("wheat") && !Kind::Chicken.eats("wheat"));

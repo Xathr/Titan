@@ -452,6 +452,18 @@ impl Overworld {
         region.take_loot()
     }
 
+    /// The creatures the structures in a chunk come with (a village's
+    /// villagers, cats, golems and animals): where each stands and its kind.
+    pub fn chunk_creatures(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
+        let starts = self.structures.reaching(cx, cz, self);
+        if starts.is_empty() {
+            return Vec::new();
+        }
+        let mut region = self.region_around(cx, cz);
+        self.decorator.decorate_with(&mut region, &starts);
+        region.take_creatures()
+    }
+
     /// The structures that start in a chunk.
     pub fn structures_starting_in(&self, cx: i32, cz: i32) -> crate::structure::Starts {
         self.structures.starting_in(cx, cz, self)
@@ -1188,6 +1200,18 @@ mod tests {
         assert!(village.iter().any(|(_, t)| t.starts_with("chests/village/")), "{village:?}");
         // Where there is no structure there is no loot.
         assert!(world.chunk_loot(0, 0).is_empty());
+    }
+
+    /// A village comes with its villagers, golem and cats, each in the chunk it stands in.
+    #[test]
+    fn a_village_comes_with_its_people() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 777);
+        let all: Vec<_> = (34..=43).flat_map(|cx| (17..=27).map(move |cz| (cx, cz))).flat_map(|(cx, cz)| world.chunk_creatures(cx, cz).into_iter().map(move |c| (cx, cz, c))).collect();
+        let count = |kind: &str| all.iter().filter(|(_, _, (_, k))| k == kind).count();
+        assert!(count("villager") >= 5 && count("iron_golem") == 1 && count("cat") >= 1, "{} villagers, {} golems, {} cats", count("villager"), count("iron_golem"), count("cat"));
+        assert!(all.iter().all(|(cx, cz, ((x, _, z), _))| x >> 4 == *cx && z >> 4 == *cz));
+        assert!(world.chunk_creatures(0, 0).is_empty());
     }
 
     /// Every feature a piece of a village, outpost or camp can be is made.

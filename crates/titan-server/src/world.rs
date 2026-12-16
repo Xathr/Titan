@@ -751,6 +751,11 @@ impl World {
     }
 
     /// Signs and other blocks with data.
+    /// The creatures the structures in a chunk come with.
+    pub fn structure_creatures(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
+        self.generator.creatures_in(cx, cz)
+    }
+
     /// Fills the chest, barrel or dispenser at a spot with its loot, if a
     /// generated structure put it there and nobody has looked inside yet.
     pub fn fill_loot(&self, pos: (i32, i32, i32), slots: usize) {
