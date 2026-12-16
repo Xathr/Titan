@@ -7,6 +7,7 @@ mod combat;
 mod commands;
 mod config;
 mod drops;
+mod explosion;
 mod container;
 mod connect;
 mod crafting;

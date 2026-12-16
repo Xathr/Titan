@@ -1,1314 +1,1314 @@
-b air 0.0 0
-b stone 1.5 1
-b granite 1.5 1
-b polished_granite 1.5 1
-b diorite 1.5 1
-b polished_diorite 1.5 1
-b andesite 1.5 1
-b polished_andesite 1.5 1
-b grass_block 0.6 0
-b dirt 0.5 0
-b coarse_dirt 0.5 0
-b podzol 0.5 0
-b cobblestone 2.0 1
-b oak_planks 2.0 0
-b spruce_planks 2.0 0
-b birch_planks 2.0 0
-b jungle_planks 2.0 0
-b acacia_planks 2.0 0
-b cherry_planks 2.0 0
-b dark_oak_planks 2.0 0
-b pale_oak_wood 2.0 0
-b pale_oak_planks 2.0 0
-b mangrove_planks 2.0 0
-b poplar_planks 2.0 0
-b bamboo_planks 2.0 0
-b bamboo_mosaic 2.0 0
-b oak_sapling 0.0 0
-b spruce_sapling 0.0 0
-b birch_sapling 0.0 0
-b jungle_sapling 0.0 0
-b acacia_sapling 0.0 0
-b cherry_sapling 0.0 0
-b dark_oak_sapling 0.0 0
-b pale_oak_sapling 0.0 0
-b mangrove_propagule 0.0 0
-b poplar_sapling 0.0 0
-b bedrock -1.0 0
-b water 100.0 0
-b lava 100.0 0
-b sand 0.5 0
-b suspicious_sand 0.25 0
-b red_sand 0.5 0
-b gravel 0.6 0
-b suspicious_gravel 0.25 0
-b gold_ore 3.0 1
-b deepslate_gold_ore 4.5 1
-b iron_ore 3.0 1
-b deepslate_iron_ore 4.5 1
-b coal_ore 3.0 1
-b deepslate_coal_ore 4.5 1
-b nether_gold_ore 3.0 1
-b oak_log 2.0 0
-b spruce_log 2.0 0
-b birch_log 2.0 0
-b jungle_log 2.0 0
-b acacia_log 2.0 0
-b cherry_log 2.0 0
-b dark_oak_log 2.0 0
-b pale_oak_log 2.0 0
-b mangrove_log 2.0 0
-b poplar_log 2.0 0
-b mangrove_roots 0.7 0
-b muddy_mangrove_roots 0.7 0
-b bamboo_block 2.0 0
-b stripped_spruce_log 2.0 0
-b stripped_birch_log 2.0 0
-b stripped_jungle_log 2.0 0
-b stripped_acacia_log 2.0 0
-b stripped_cherry_log 2.0 0
-b stripped_dark_oak_log 2.0 0
-b stripped_pale_oak_log 2.0 0
-b stripped_oak_log 2.0 0
-b stripped_mangrove_log 2.0 0
-b stripped_poplar_log 2.0 0
-b stripped_bamboo_block 2.0 0
-b oak_wood 2.0 0
-b spruce_wood 2.0 0
-b birch_wood 2.0 0
-b jungle_wood 2.0 0
-b acacia_wood 2.0 0
-b cherry_wood 2.0 0
-b dark_oak_wood 2.0 0
-b mangrove_wood 2.0 0
-b poplar_wood 2.0 0
-b stripped_oak_wood 2.0 0
-b stripped_spruce_wood 2.0 0
-b stripped_birch_wood 2.0 0
-b stripped_jungle_wood 2.0 0
-b stripped_acacia_wood 2.0 0
-b stripped_cherry_wood 2.0 0
-b stripped_dark_oak_wood 2.0 0
-b stripped_pale_oak_wood 2.0 0
-b stripped_mangrove_wood 2.0 0
-b stripped_poplar_wood 2.0 0
-b oak_leaves 0.2 0
-b spruce_leaves 0.2 0
-b birch_leaves 0.2 0
-b jungle_leaves 0.2 0
-b acacia_leaves 0.2 0
-b cherry_leaves 0.2 0
-b dark_oak_leaves 0.2 0
-b pale_oak_leaves 0.2 0
-b mangrove_leaves 0.2 0
-b red_poplar_leaves 0.2 0
-b orange_poplar_leaves 0.2 0
-b yellow_poplar_leaves 0.2 0
-b azalea_leaves 0.2 0
-b flowering_azalea_leaves 0.2 0
-b sponge 0.6 0
-b wet_sponge 0.6 0
-b glass 0.3 0
-b lapis_ore 3.0 1
-b deepslate_lapis_ore 4.5 1
-b lapis_block 3.0 1
-b dispenser 3.5 1
-b sandstone 0.8 1
-b chiseled_sandstone 0.8 1
-b cut_sandstone 0.8 1
-b note_block 0.8 0
-b white_bed 0.2 0
-b orange_bed 0.2 0
-b magenta_bed 0.2 0
-b light_blue_bed 0.2 0
-b yellow_bed 0.2 0
-b lime_bed 0.2 0
-b pink_bed 0.2 0
-b gray_bed 0.2 0
-b light_gray_bed 0.2 0
-b cyan_bed 0.2 0
-b purple_bed 0.2 0
-b blue_bed 0.2 0
-b brown_bed 0.2 0
-b green_bed 0.2 0
-b red_bed 0.2 0
-b black_bed 0.2 0
-b straw_bed 0.2 0
-b powered_rail 0.7 0
-b detector_rail 0.7 0
-b sticky_piston 1.5 0
-b cobweb 4.0 1
-b short_grass 0.0 0
-b fern 0.0 0
-b dead_bush 0.0 0
-b bush 0.0 0
-b red_shrub 0.0 0
-b short_dry_grass 0.0 0
-b tall_dry_grass 0.0 0
-b seagrass 0.0 0
-b tall_seagrass 0.0 0
-b piston 1.5 0
-b piston_head 1.5 0
-b white_wool 0.8 0
-b orange_wool 0.8 0
-b magenta_wool 0.8 0
-b light_blue_wool 0.8 0
-b yellow_wool 0.8 0
-b lime_wool 0.8 0
-b pink_wool 0.8 0
-b gray_wool 0.8 0
-b light_gray_wool 0.8 0
-b cyan_wool 0.8 0
-b purple_wool 0.8 0
-b blue_wool 0.8 0
-b brown_wool 0.8 0
-b green_wool 0.8 0
-b red_wool 0.8 0
-b black_wool 0.8 0
-b white_wool_stairs 0.8 0
-b orange_wool_stairs 0.8 0
-b magenta_wool_stairs 0.8 0
-b light_blue_wool_stairs 0.8 0
-b yellow_wool_stairs 0.8 0
-b lime_wool_stairs 0.8 0
-b pink_wool_stairs 0.8 0
-b gray_wool_stairs 0.8 0
-b light_gray_wool_stairs 0.8 0
-b cyan_wool_stairs 0.8 0
-b purple_wool_stairs 0.8 0
-b blue_wool_stairs 0.8 0
-b brown_wool_stairs 0.8 0
-b green_wool_stairs 0.8 0
-b red_wool_stairs 0.8 0
-b black_wool_stairs 0.8 0
-b white_wool_slab 0.8 0
-b orange_wool_slab 0.8 0
-b magenta_wool_slab 0.8 0
-b light_blue_wool_slab 0.8 0
-b yellow_wool_slab 0.8 0
-b lime_wool_slab 0.8 0
-b pink_wool_slab 0.8 0
-b gray_wool_slab 0.8 0
-b light_gray_wool_slab 0.8 0
-b cyan_wool_slab 0.8 0
-b purple_wool_slab 0.8 0
-b blue_wool_slab 0.8 0
-b brown_wool_slab 0.8 0
-b green_wool_slab 0.8 0
-b red_wool_slab 0.8 0
-b black_wool_slab 0.8 0
-b moving_piston -1.0 0
-b dandelion 0.0 0
-b golden_dandelion 0.0 0
-b torchflower 0.0 0
-b poppy 0.0 0
-b blue_orchid 0.0 0
-b allium 0.0 0
-b azure_bluet 0.0 0
-b red_tulip 0.0 0
-b orange_tulip 0.0 0
-b white_tulip 0.0 0
-b pink_tulip 0.0 0
-b oxeye_daisy 0.0 0
-b cornflower 0.0 0
-b wither_rose 0.0 0
-b lily_of_the_valley 0.0 0
-b brown_mushroom 0.0 0
-b red_mushroom 0.0 0
-b gold_block 3.0 1
-b iron_block 5.0 1
-b bricks 2.0 1
-b tnt 0.0 0
-b bookshelf 1.5 0
-b chiseled_bookshelf 1.5 0
-b acacia_shelf 2.0 0
-b bamboo_shelf 2.0 0
-b birch_shelf 2.0 0
-b cherry_shelf 2.0 0
-b crimson_shelf 2.0 0
-b dark_oak_shelf 2.0 0
-b jungle_shelf 2.0 0
-b mangrove_shelf 2.0 0
-b oak_shelf 2.0 0
-b pale_oak_shelf 2.0 0
-b poplar_shelf 2.0 0
-b spruce_shelf 2.0 0
-b warped_shelf 2.0 0
-b mossy_cobblestone 2.0 1
-b obsidian 50.0 1
-b torch 0.0 0
-b wall_torch 0.0 0
-b fire 0.0 0
-b soul_fire 0.0 0
-b spawner 5.0 1
-b creaking_heart 10.0 0
-b oak_stairs 2.0 0
-b chest 2.5 0
-b redstone_wire 0.0 0
-b diamond_ore 3.0 1
-b deepslate_diamond_ore 4.5 1
-b diamond_block 5.0 1
-b crafting_table 2.5 0
-b wheat 0.0 0
-b farmland 0.6 0
-b furnace 3.5 1
-b oak_sign 1.0 0
-b spruce_sign 1.0 0
-b birch_sign 1.0 0
-b acacia_sign 1.0 0
-b cherry_sign 1.0 0
-b jungle_sign 1.0 0
-b dark_oak_sign 1.0 0
-b pale_oak_sign 1.0 0
-b mangrove_sign 1.0 0
-b poplar_sign 1.0 0
-b bamboo_sign 1.0 0
-b oak_door 3.0 0
-b ladder 0.4 0
-b rail 0.7 0
-b cobblestone_stairs 2.0 1
-b oak_wall_sign 1.0 0
-b spruce_wall_sign 1.0 0
-b birch_wall_sign 1.0 0
-b acacia_wall_sign 1.0 0
-b cherry_wall_sign 1.0 0
-b jungle_wall_sign 1.0 0
-b dark_oak_wall_sign 1.0 0
-b pale_oak_wall_sign 1.0 0
-b mangrove_wall_sign 1.0 0
-b poplar_wall_sign 1.0 0
-b bamboo_wall_sign 1.0 0
-b oak_hanging_sign 1.0 0
-b spruce_hanging_sign 1.0 0
-b birch_hanging_sign 1.0 0
-b acacia_hanging_sign 1.0 0
-b cherry_hanging_sign 1.0 0
-b jungle_hanging_sign 1.0 0
-b dark_oak_hanging_sign 1.0 0
-b pale_oak_hanging_sign 1.0 0
-b crimson_hanging_sign 1.0 0
-b warped_hanging_sign 1.0 0
-b mangrove_hanging_sign 1.0 0
-b poplar_hanging_sign 1.0 0
-b bamboo_hanging_sign 1.0 0
-b oak_wall_hanging_sign 1.0 0
-b spruce_wall_hanging_sign 1.0 0
-b birch_wall_hanging_sign 1.0 0
-b acacia_wall_hanging_sign 1.0 0
-b cherry_wall_hanging_sign 1.0 0
-b jungle_wall_hanging_sign 1.0 0
-b dark_oak_wall_hanging_sign 1.0 0
-b pale_oak_wall_hanging_sign 1.0 0
-b mangrove_wall_hanging_sign 1.0 0
-b poplar_wall_hanging_sign 1.0 0
-b crimson_wall_hanging_sign 1.0 0
-b warped_wall_hanging_sign 1.0 0
-b bamboo_wall_hanging_sign 1.0 0
-b lever 0.5 0
-b stone_pressure_plate 0.5 0
-b iron_door 5.0 0
-b oak_pressure_plate 0.5 0
-b spruce_pressure_plate 0.5 0
-b birch_pressure_plate 0.5 0
-b jungle_pressure_plate 0.5 0
-b acacia_pressure_plate 0.5 0
-b cherry_pressure_plate 0.5 0
-b dark_oak_pressure_plate 0.5 0
-b pale_oak_pressure_plate 0.5 0
-b mangrove_pressure_plate 0.5 0
-b poplar_pressure_plate 0.5 0
-b bamboo_pressure_plate 0.5 0
-b redstone_ore 3.0 1
-b deepslate_redstone_ore 4.5 1
-b redstone_torch 0.0 0
-b redstone_wall_torch 0.0 0
-b stone_button 0.5 0
-b snow 0.1 1
-b ice 0.5 0
-b snow_block 0.2 1
-b snow_bricks 0.6 1
-b snow_brick_slab 0.6 1
-b snow_brick_stairs 0.6 1
-b snow_brick_wall 0.6 1
-b cactus 0.4 0
-b cactus_flower 0.0 0
-b clay 0.6 0
-b sugar_cane 0.0 0
-b jukebox 2.0 0
-b oak_fence 2.0 0
-b netherrack 0.4 1
-b soul_sand 0.5 0
-b soul_soil 0.5 0
-b basalt 1.25 1
-b polished_basalt 1.25 1
-b soul_torch 0.0 0
-b soul_wall_torch 0.0 0
-b copper_torch 0.0 0
-b copper_wall_torch 0.0 0
-b glowstone 0.3 0
-b nether_portal -1.0 0
-b carved_pumpkin 1.0 0
-b jack_o_lantern 1.0 0
-b cake 0.5 0
-b repeater 0.0 0
-b white_stained_glass 0.3 0
-b orange_stained_glass 0.3 0
-b magenta_stained_glass 0.3 0
-b light_blue_stained_glass 0.3 0
-b yellow_stained_glass 0.3 0
-b lime_stained_glass 0.3 0
-b pink_stained_glass 0.3 0
-b gray_stained_glass 0.3 0
-b light_gray_stained_glass 0.3 0
-b cyan_stained_glass 0.3 0
-b purple_stained_glass 0.3 0
-b blue_stained_glass 0.3 0
-b brown_stained_glass 0.3 0
-b green_stained_glass 0.3 0
-b red_stained_glass 0.3 0
-b black_stained_glass 0.3 0
-b oak_trapdoor 3.0 0
-b spruce_trapdoor 3.0 0
-b birch_trapdoor 3.0 0
-b jungle_trapdoor 3.0 0
-b acacia_trapdoor 3.0 0
-b cherry_trapdoor 3.0 0
-b dark_oak_trapdoor 3.0 0
-b pale_oak_trapdoor 3.0 0
-b mangrove_trapdoor 3.0 0
-b poplar_trapdoor 3.0 0
-b bamboo_trapdoor 3.0 0
-b stone_bricks 1.5 1
-b mossy_stone_bricks 1.5 1
-b cracked_stone_bricks 1.5 1
-b chiseled_stone_bricks 1.5 1
-b packed_mud 1.0 0
-b mud_bricks 1.5 1
-b infested_stone 0.75 0
-b infested_cobblestone 1.0 0
-b infested_stone_bricks 0.75 0
-b infested_mossy_stone_bricks 0.75 0
-b infested_cracked_stone_bricks 0.75 0
-b infested_chiseled_stone_bricks 0.75 0
-b brown_mushroom_block 0.2 0
-b red_mushroom_block 0.2 0
-b mushroom_stem 0.2 0
-b iron_bars 5.0 1
-b copper_bars 5.0 1
-b exposed_copper_bars 5.0 1
-b weathered_copper_bars 5.0 1
-b oxidized_copper_bars 5.0 1
-b waxed_copper_bars 5.0 1
-b waxed_exposed_copper_bars 5.0 1
-b waxed_weathered_copper_bars 5.0 1
-b waxed_oxidized_copper_bars 5.0 1
-b iron_chain 5.0 1
-b copper_chain 5.0 1
-b exposed_copper_chain 5.0 1
-b weathered_copper_chain 5.0 1
-b oxidized_copper_chain 5.0 1
-b waxed_copper_chain 5.0 1
-b waxed_exposed_copper_chain 5.0 1
-b waxed_weathered_copper_chain 5.0 1
-b waxed_oxidized_copper_chain 5.0 1
-b glass_pane 0.3 0
-b pumpkin 1.0 0
-b melon 1.0 0
-b attached_pumpkin_stem 0.0 0
-b attached_melon_stem 0.0 0
-b pumpkin_stem 0.0 0
-b melon_stem 0.0 0
-b vine 0.2 0
-b glow_lichen 0.2 0
-b resin_clump 0.0 0
-b oak_fence_gate 2.0 0
-b brick_stairs 2.0 1
-b stone_brick_stairs 1.5 1
-b mud_brick_stairs 1.5 1
-b mycelium 0.6 0
-b lily_pad 0.0 0
-b resin_block 0.0 0
-b resin_bricks 1.5 1
-b resin_brick_stairs 1.5 1
-b resin_brick_slab 1.5 1
-b resin_brick_wall 1.5 1
-b chiseled_resin_bricks 1.5 1
-b nether_bricks 2.0 1
-b nether_brick_fence 2.0 1
-b nether_brick_stairs 2.0 1
-b nether_wart 0.0 0
-b enchanting_table 5.0 1
-b brewing_stand 0.5 0
-b cauldron 2.0 1
-b water_cauldron 2.0 1
-b lava_cauldron 2.0 1
-b powder_snow_cauldron 2.0 1
-b end_portal -1.0 0
-b end_portal_frame -1.0 0
-b end_stone 3.0 1
-b dragon_egg 3.0 0
-b redstone_lamp 0.3 0
-b cocoa 0.2 0
-b shelf_mushroom 0.0 0
-b sandstone_stairs 0.8 1
-b emerald_ore 3.0 1
-b deepslate_emerald_ore 4.5 1
-b ender_chest 22.5 0
-b tripwire_hook 0.0 0
-b tripwire 0.0 0
-b emerald_block 5.0 1
-b spruce_stairs 2.0 0
-b birch_stairs 2.0 0
-b jungle_stairs 2.0 0
-b command_block -1.0 1
-b beacon 3.0 0
-b cobblestone_wall 2.0 1
-b mossy_cobblestone_wall 2.0 1
-b flower_pot 0.0 0
-b potted_torchflower 0.0 0
-b potted_oak_sapling 0.0 0
-b potted_spruce_sapling 0.0 0
-b potted_birch_sapling 0.0 0
-b potted_jungle_sapling 0.0 0
-b potted_acacia_sapling 0.0 0
-b potted_cherry_sapling 0.0 0
-b potted_dark_oak_sapling 0.0 0
-b potted_pale_oak_sapling 0.0 0
-b potted_poplar_sapling 0.0 0
-b potted_mangrove_propagule 0.0 0
-b potted_fern 0.0 0
-b potted_dandelion 0.0 0
-b potted_golden_dandelion 0.0 0
-b potted_poppy 0.0 0
-b potted_blue_orchid 0.0 0
-b potted_allium 0.0 0
-b potted_azure_bluet 0.0 0
-b potted_red_tulip 0.0 0
-b potted_orange_tulip 0.0 0
-b potted_white_tulip 0.0 0
-b potted_pink_tulip 0.0 0
-b potted_oxeye_daisy 0.0 0
-b potted_cornflower 0.0 0
-b potted_lily_of_the_valley 0.0 0
-b potted_wither_rose 0.0 0
-b potted_red_mushroom 0.0 0
-b potted_brown_mushroom 0.0 0
-b potted_dead_bush 0.0 0
-b potted_cactus 0.0 0
-b carrots 0.0 0
-b potatoes 0.0 0
-b oak_button 0.5 0
-b spruce_button 0.5 0
-b birch_button 0.5 0
-b jungle_button 0.5 0
-b acacia_button 0.5 0
-b cherry_button 0.5 0
-b dark_oak_button 0.5 0
-b pale_oak_button 0.5 0
-b mangrove_button 0.5 0
-b poplar_button 0.5 0
-b bamboo_button 0.5 0
-b skeleton_skull 1.0 0
-b skeleton_wall_skull 1.0 0
-b wither_skeleton_skull 1.0 0
-b wither_skeleton_wall_skull 1.0 0
-b zombie_head 1.0 0
-b zombie_wall_head 1.0 0
-b player_head 1.0 0
-b player_wall_head 1.0 0
-b creeper_head 1.0 0
-b creeper_wall_head 1.0 0
-b dragon_head 1.0 0
-b dragon_wall_head 1.0 0
-b piglin_head 1.0 0
-b piglin_wall_head 1.0 0
-b anvil 5.0 1
-b chipped_anvil 5.0 1
-b damaged_anvil 5.0 1
-b trapped_chest 2.5 0
-b light_weighted_pressure_plate 0.5 0
-b heavy_weighted_pressure_plate 0.5 0
-b comparator 0.0 0
-b daylight_detector 0.2 0
-b redstone_block 5.0 1
-b nether_quartz_ore 3.0 1
-b hopper 3.0 1
-b quartz_block 0.8 1
-b chiseled_quartz_block 0.8 1
-b quartz_pillar 0.8 1
-b quartz_stairs 0.8 1
-b activator_rail 0.7 0
-b dropper 3.5 1
-b white_terracotta 1.25 1
-b orange_terracotta 1.25 1
-b magenta_terracotta 1.25 1
-b light_blue_terracotta 1.25 1
-b yellow_terracotta 1.25 1
-b lime_terracotta 1.25 1
-b pink_terracotta 1.25 1
-b gray_terracotta 1.25 1
-b light_gray_terracotta 1.25 1
-b cyan_terracotta 1.25 1
-b purple_terracotta 1.25 1
-b blue_terracotta 1.25 1
-b brown_terracotta 1.25 1
-b green_terracotta 1.25 1
-b red_terracotta 1.25 1
-b black_terracotta 1.25 1
-b white_stained_glass_pane 0.3 0
-b orange_stained_glass_pane 0.3 0
-b magenta_stained_glass_pane 0.3 0
-b light_blue_stained_glass_pane 0.3 0
-b yellow_stained_glass_pane 0.3 0
-b lime_stained_glass_pane 0.3 0
-b pink_stained_glass_pane 0.3 0
-b gray_stained_glass_pane 0.3 0
-b light_gray_stained_glass_pane 0.3 0
-b cyan_stained_glass_pane 0.3 0
-b purple_stained_glass_pane 0.3 0
-b blue_stained_glass_pane 0.3 0
-b brown_stained_glass_pane 0.3 0
-b green_stained_glass_pane 0.3 0
-b red_stained_glass_pane 0.3 0
-b black_stained_glass_pane 0.3 0
-b acacia_stairs 2.0 0
-b cherry_stairs 2.0 0
-b dark_oak_stairs 2.0 0
-b pale_oak_stairs 2.0 0
-b mangrove_stairs 2.0 0
-b poplar_stairs 2.0 0
-b bamboo_stairs 2.0 0
-b bamboo_mosaic_stairs 2.0 0
-b slime_block 0.0 0
-b barrier -1.0 0
-b light -1.0 0
-b iron_trapdoor 5.0 1
-b prismarine 1.5 1
-b prismarine_bricks 1.5 1
-b dark_prismarine 1.5 1
-b prismarine_stairs 1.5 1
-b prismarine_brick_stairs 1.5 1
-b dark_prismarine_stairs 1.5 1
-b prismarine_slab 1.5 1
-b prismarine_brick_slab 1.5 1
-b dark_prismarine_slab 1.5 1
-b sea_lantern 0.3 0
-b hay_block 0.5 0
-b white_carpet 0.1 0
-b orange_carpet 0.1 0
-b magenta_carpet 0.1 0
-b light_blue_carpet 0.1 0
-b yellow_carpet 0.1 0
-b lime_carpet 0.1 0
-b pink_carpet 0.1 0
-b gray_carpet 0.1 0
-b light_gray_carpet 0.1 0
-b cyan_carpet 0.1 0
-b purple_carpet 0.1 0
-b blue_carpet 0.1 0
-b brown_carpet 0.1 0
-b green_carpet 0.1 0
-b red_carpet 0.1 0
-b black_carpet 0.1 0
-b terracotta 1.25 1
-b coal_block 5.0 1
-b packed_ice 0.5 0
-b packed_ice_bricks 0.5 1
-b packed_ice_brick_slab 0.5 1
-b packed_ice_brick_stairs 0.5 1
-b packed_ice_brick_wall 0.5 1
-b chiseled_packed_ice 0.5 1
-b sunflower 0.0 0
-b lilac 0.0 0
-b rose_bush 0.0 0
-b peony 0.0 0
-b tall_grass 0.0 0
-b large_fern 0.0 0
-b white_banner 1.0 0
-b orange_banner 1.0 0
-b magenta_banner 1.0 0
-b light_blue_banner 1.0 0
-b yellow_banner 1.0 0
-b lime_banner 1.0 0
-b pink_banner 1.0 0
-b gray_banner 1.0 0
-b light_gray_banner 1.0 0
-b cyan_banner 1.0 0
-b purple_banner 1.0 0
-b blue_banner 1.0 0
-b brown_banner 1.0 0
-b green_banner 1.0 0
-b red_banner 1.0 0
-b black_banner 1.0 0
-b white_wall_banner 1.0 0
-b orange_wall_banner 1.0 0
-b magenta_wall_banner 1.0 0
-b light_blue_wall_banner 1.0 0
-b yellow_wall_banner 1.0 0
-b lime_wall_banner 1.0 0
-b pink_wall_banner 1.0 0
-b gray_wall_banner 1.0 0
-b light_gray_wall_banner 1.0 0
-b cyan_wall_banner 1.0 0
-b purple_wall_banner 1.0 0
-b blue_wall_banner 1.0 0
-b brown_wall_banner 1.0 0
-b green_wall_banner 1.0 0
-b red_wall_banner 1.0 0
-b black_wall_banner 1.0 0
-b red_sandstone 0.8 1
-b chiseled_red_sandstone 0.8 1
-b cut_red_sandstone 0.8 1
-b red_sandstone_stairs 0.8 1
-b oak_slab 2.0 0
-b spruce_slab 2.0 0
-b birch_slab 2.0 0
-b jungle_slab 2.0 0
-b acacia_slab 2.0 0
-b cherry_slab 2.0 0
-b dark_oak_slab 2.0 0
-b pale_oak_slab 2.0 0
-b mangrove_slab 2.0 0
-b poplar_slab 2.0 0
-b bamboo_slab 2.0 0
-b bamboo_mosaic_slab 2.0 0
-b stone_slab 2.0 1
-b sandstone_slab 2.0 1
-b cut_sandstone_slab 2.0 1
-b petrified_oak_slab 2.0 1
-b cobblestone_slab 2.0 1
-b brick_slab 2.0 1
-b stone_brick_slab 2.0 1
-b mud_brick_slab 1.5 1
-b nether_brick_slab 2.0 1
-b quartz_slab 2.0 1
-b red_sandstone_slab 2.0 1
-b cut_red_sandstone_slab 2.0 1
-b smooth_stone 2.0 1
-b smooth_stone_slab 2.0 1
-b smooth_sandstone 2.0 1
-b smooth_quartz 2.0 1
-b smooth_red_sandstone 2.0 1
-b spruce_fence_gate 2.0 0
-b birch_fence_gate 2.0 0
-b jungle_fence_gate 2.0 0
-b acacia_fence_gate 2.0 0
-b cherry_fence_gate 2.0 0
-b dark_oak_fence_gate 2.0 0
-b pale_oak_fence_gate 2.0 0
-b mangrove_fence_gate 2.0 0
-b poplar_fence_gate 2.0 0
-b bamboo_fence_gate 2.0 0
-b spruce_fence 2.0 0
-b birch_fence 2.0 0
-b jungle_fence 2.0 0
-b acacia_fence 2.0 0
-b cherry_fence 2.0 0
-b dark_oak_fence 2.0 0
-b pale_oak_fence 2.0 0
-b mangrove_fence 2.0 0
-b poplar_fence 2.0 0
-b bamboo_fence 2.0 0
-b spruce_door 3.0 0
-b birch_door 3.0 0
-b jungle_door 3.0 0
-b acacia_door 3.0 0
-b cherry_door 3.0 0
-b dark_oak_door 3.0 0
-b pale_oak_door 3.0 0
-b mangrove_door 3.0 0
-b poplar_door 3.0 0
-b bamboo_door 3.0 0
-b end_rod 0.0 0
-b chorus_plant 0.4 0
-b chorus_flower 0.4 0
-b purpur_block 1.5 1
-b purpur_slab 2.0 1
-b purpur_pillar 1.5 1
-b purpur_stairs 1.5 1
-b end_stone_bricks 3.0 1
-b torchflower_crop 0.0 0
-b pitcher_crop 0.0 0
-b pitcher_plant 0.0 0
-b beetroots 0.0 0
-b dirt_path 0.65 0
-b end_gateway -1.0 0
-b repeating_command_block -1.0 1
-b chain_command_block -1.0 1
-b frosted_ice 0.5 0
-b brittle_ice 0.5 0
-b magma_block 0.5 1
-b nether_wart_block 1.0 0
-b red_nether_bricks 2.0 1
-b bone_block 2.0 1
-b structure_void 0.0 0
-b observer 3.0 1
-b shulker_box 2.0 0
-b white_shulker_box 2.0 0
-b orange_shulker_box 2.0 0
-b magenta_shulker_box 2.0 0
-b light_blue_shulker_box 2.0 0
-b yellow_shulker_box 2.0 0
-b lime_shulker_box 2.0 0
-b pink_shulker_box 2.0 0
-b gray_shulker_box 2.0 0
-b light_gray_shulker_box 2.0 0
-b cyan_shulker_box 2.0 0
-b purple_shulker_box 2.0 0
-b blue_shulker_box 2.0 0
-b brown_shulker_box 2.0 0
-b green_shulker_box 2.0 0
-b red_shulker_box 2.0 0
-b black_shulker_box 2.0 0
-b white_glazed_terracotta 1.4 1
-b orange_glazed_terracotta 1.4 1
-b magenta_glazed_terracotta 1.4 1
-b light_blue_glazed_terracotta 1.4 1
-b yellow_glazed_terracotta 1.4 1
-b lime_glazed_terracotta 1.4 1
-b pink_glazed_terracotta 1.4 1
-b gray_glazed_terracotta 1.4 1
-b light_gray_glazed_terracotta 1.4 1
-b cyan_glazed_terracotta 1.4 1
-b purple_glazed_terracotta 1.4 1
-b blue_glazed_terracotta 1.4 1
-b brown_glazed_terracotta 1.4 1
-b green_glazed_terracotta 1.4 1
-b red_glazed_terracotta 1.4 1
-b black_glazed_terracotta 1.4 1
-b white_concrete 1.8 1
-b orange_concrete 1.8 1
-b magenta_concrete 1.8 1
-b light_blue_concrete 1.8 1
-b yellow_concrete 1.8 1
-b lime_concrete 1.8 1
-b pink_concrete 1.8 1
-b gray_concrete 1.8 1
-b light_gray_concrete 1.8 1
-b cyan_concrete 1.8 1
-b purple_concrete 1.8 1
-b blue_concrete 1.8 1
-b brown_concrete 1.8 1
-b green_concrete 1.8 1
-b red_concrete 1.8 1
-b black_concrete 1.8 1
-b white_concrete_stairs 1.8 1
-b orange_concrete_stairs 1.8 1
-b magenta_concrete_stairs 1.8 1
-b light_blue_concrete_stairs 1.8 1
-b yellow_concrete_stairs 1.8 1
-b lime_concrete_stairs 1.8 1
-b pink_concrete_stairs 1.8 1
-b gray_concrete_stairs 1.8 1
-b light_gray_concrete_stairs 1.8 1
-b cyan_concrete_stairs 1.8 1
-b purple_concrete_stairs 1.8 1
-b blue_concrete_stairs 1.8 1
-b brown_concrete_stairs 1.8 1
-b green_concrete_stairs 1.8 1
-b red_concrete_stairs 1.8 1
-b black_concrete_stairs 1.8 1
-b white_concrete_slab 1.8 1
-b orange_concrete_slab 1.8 1
-b magenta_concrete_slab 1.8 1
-b light_blue_concrete_slab 1.8 1
-b yellow_concrete_slab 1.8 1
-b lime_concrete_slab 1.8 1
-b pink_concrete_slab 1.8 1
-b gray_concrete_slab 1.8 1
-b light_gray_concrete_slab 1.8 1
-b cyan_concrete_slab 1.8 1
-b purple_concrete_slab 1.8 1
-b blue_concrete_slab 1.8 1
-b brown_concrete_slab 1.8 1
-b green_concrete_slab 1.8 1
-b red_concrete_slab 1.8 1
-b black_concrete_slab 1.8 1
-b white_concrete_powder 0.5 0
-b orange_concrete_powder 0.5 0
-b magenta_concrete_powder 0.5 0
-b light_blue_concrete_powder 0.5 0
-b yellow_concrete_powder 0.5 0
-b lime_concrete_powder 0.5 0
-b pink_concrete_powder 0.5 0
-b gray_concrete_powder 0.5 0
-b light_gray_concrete_powder 0.5 0
-b cyan_concrete_powder 0.5 0
-b purple_concrete_powder 0.5 0
-b blue_concrete_powder 0.5 0
-b brown_concrete_powder 0.5 0
-b green_concrete_powder 0.5 0
-b red_concrete_powder 0.5 0
-b black_concrete_powder 0.5 0
-b kelp 0.0 0
-b kelp_plant 0.0 0
-b dried_kelp_block 0.5 0
-b turtle_egg 0.5 0
-b sniffer_egg 0.5 0
-b dried_ghast 0.0 0
-b dead_tube_coral_block 1.5 1
-b dead_brain_coral_block 1.5 1
-b dead_bubble_coral_block 1.5 1
-b dead_fire_coral_block 1.5 1
-b dead_horn_coral_block 1.5 1
-b tube_coral_block 1.5 1
-b brain_coral_block 1.5 1
-b bubble_coral_block 1.5 1
-b fire_coral_block 1.5 1
-b horn_coral_block 1.5 1
-b dead_tube_coral 0.0 1
-b dead_brain_coral 0.0 1
-b dead_bubble_coral 0.0 1
-b dead_fire_coral 0.0 1
-b dead_horn_coral 0.0 1
-b tube_coral 0.0 0
-b brain_coral 0.0 0
-b bubble_coral 0.0 0
-b fire_coral 0.0 0
-b horn_coral 0.0 0
-b dead_tube_coral_fan 0.0 1
-b dead_brain_coral_fan 0.0 1
-b dead_bubble_coral_fan 0.0 1
-b dead_fire_coral_fan 0.0 1
-b dead_horn_coral_fan 0.0 1
-b tube_coral_fan 0.0 0
-b brain_coral_fan 0.0 0
-b bubble_coral_fan 0.0 0
-b fire_coral_fan 0.0 0
-b horn_coral_fan 0.0 0
-b dead_tube_coral_wall_fan 0.0 1
-b dead_brain_coral_wall_fan 0.0 1
-b dead_bubble_coral_wall_fan 0.0 1
-b dead_fire_coral_wall_fan 0.0 1
-b dead_horn_coral_wall_fan 0.0 1
-b tube_coral_wall_fan 0.0 0
-b brain_coral_wall_fan 0.0 0
-b bubble_coral_wall_fan 0.0 0
-b fire_coral_wall_fan 0.0 0
-b horn_coral_wall_fan 0.0 0
-b sea_pickle 0.0 0
-b blue_ice 2.8 0
-b conduit 3.0 0
-b bamboo_sapling 1.0 0
-b bamboo 1.0 0
-b potted_bamboo 0.0 0
-b void_air 0.0 0
-b cave_air 0.0 0
-b bubble_column 0.0 0
-b polished_granite_stairs 1.5 1
-b smooth_red_sandstone_stairs 2.0 1
-b mossy_stone_brick_stairs 1.5 1
-b polished_diorite_stairs 1.5 1
-b mossy_cobblestone_stairs 2.0 1
-b end_stone_brick_stairs 3.0 1
-b stone_stairs 1.5 1
-b smooth_sandstone_stairs 2.0 1
-b smooth_quartz_stairs 2.0 1
-b granite_stairs 1.5 1
-b andesite_stairs 1.5 1
-b red_nether_brick_stairs 2.0 1
-b polished_andesite_stairs 1.5 1
-b diorite_stairs 1.5 1
-b polished_granite_slab 1.5 1
-b smooth_red_sandstone_slab 2.0 1
-b mossy_stone_brick_slab 1.5 1
-b polished_diorite_slab 1.5 1
-b mossy_cobblestone_slab 2.0 1
-b end_stone_brick_slab 3.0 1
-b smooth_sandstone_slab 2.0 1
-b smooth_quartz_slab 2.0 1
-b granite_slab 1.5 1
-b andesite_slab 1.5 1
-b red_nether_brick_slab 2.0 1
-b polished_andesite_slab 1.5 1
-b diorite_slab 1.5 1
-b brick_wall 2.0 1
-b prismarine_wall 1.5 1
-b red_sandstone_wall 0.8 1
-b mossy_stone_brick_wall 1.5 1
-b granite_wall 1.5 1
-b stone_brick_wall 1.5 1
-b mud_brick_wall 1.5 1
-b nether_brick_wall 2.0 1
-b andesite_wall 1.5 1
-b red_nether_brick_wall 2.0 1
-b sandstone_wall 0.8 1
-b end_stone_brick_wall 3.0 1
-b diorite_wall 1.5 1
-b scaffolding 0.0 0
-b loom 2.5 0
-b barrel 2.5 0
-b smoker 3.5 1
-b blast_furnace 3.5 1
-b cartography_table 2.5 0
-b fletching_table 2.5 0
-b grindstone 2.0 1
-b lectern 2.5 0
-b smithing_table 2.5 0
-b stonecutter 3.5 1
-b bell 5.0 0
-b lantern 3.5 0
-b soul_lantern 3.5 0
-b copper_lantern 3.5 0
-b exposed_copper_lantern 3.5 0
-b weathered_copper_lantern 3.5 0
-b oxidized_copper_lantern 3.5 0
-b waxed_copper_lantern 3.5 0
-b waxed_exposed_copper_lantern 3.5 0
-b waxed_weathered_copper_lantern 3.5 0
-b waxed_oxidized_copper_lantern 3.5 0
-b campfire 2.0 0
-b soul_campfire 2.0 0
-b sweet_berry_bush 0.0 0
-b warped_stem 2.0 0
-b stripped_warped_stem 2.0 0
-b warped_hyphae 2.0 0
-b stripped_warped_hyphae 2.0 0
-b warped_nylium 0.4 1
-b warped_fungus 0.0 0
-b warped_wart_block 1.0 0
-b warped_roots 0.0 0
-b nether_sprouts 0.0 0
-b crimson_stem 2.0 0
-b stripped_crimson_stem 2.0 0
-b crimson_hyphae 2.0 0
-b stripped_crimson_hyphae 2.0 0
-b crimson_nylium 0.4 1
-b crimson_fungus 0.0 0
-b shroomlight 1.0 0
-b weeping_vines 0.0 0
-b weeping_vines_plant 0.0 0
-b twisting_vines 0.0 0
-b twisting_vines_plant 0.0 0
-b crimson_roots 0.0 0
-b crimson_planks 2.0 0
-b warped_planks 2.0 0
-b crimson_slab 2.0 0
-b warped_slab 2.0 0
-b crimson_pressure_plate 0.5 0
-b warped_pressure_plate 0.5 0
-b crimson_fence 2.0 0
-b warped_fence 2.0 0
-b crimson_trapdoor 3.0 0
-b warped_trapdoor 3.0 0
-b crimson_fence_gate 2.0 0
-b warped_fence_gate 2.0 0
-b crimson_stairs 2.0 0
-b warped_stairs 2.0 0
-b crimson_button 0.5 0
-b warped_button 0.5 0
-b crimson_door 3.0 0
-b warped_door 3.0 0
-b crimson_sign 1.0 0
-b warped_sign 1.0 0
-b crimson_wall_sign 1.0 0
-b warped_wall_sign 1.0 0
-b structure_block -1.0 1
-b jigsaw -1.0 1
-b test_block -1.0 0
-b test_instance_block -1.0 0
-b composter 0.6 0
-b target 0.5 0
-b bee_nest 0.3 0
-b beehive 0.6 0
-b honey_block 0.0 0
-b honeycomb_block 0.6 0
-b netherite_block 50.0 1
-b ancient_debris 30.0 1
-b crying_obsidian 50.0 1
-b respawn_anchor 50.0 1
-b potted_crimson_fungus 0.0 0
-b potted_warped_fungus 0.0 0
-b potted_crimson_roots 0.0 0
-b potted_warped_roots 0.0 0
-b lodestone 3.5 1
-b blackstone 1.5 1
-b blackstone_stairs 1.5 1
-b blackstone_wall 1.5 1
-b blackstone_slab 2.0 1
-b polished_blackstone 2.0 1
-b polished_blackstone_bricks 1.5 1
-b cracked_polished_blackstone_bricks 1.5 1
-b chiseled_polished_blackstone 1.5 1
-b polished_blackstone_brick_slab 2.0 1
-b polished_blackstone_brick_stairs 1.5 1
-b polished_blackstone_brick_wall 1.5 1
-b gilded_blackstone 1.5 1
-b polished_blackstone_stairs 2.0 1
-b polished_blackstone_slab 2.0 1
-b polished_blackstone_pressure_plate 0.5 0
-b polished_blackstone_button 0.5 0
-b polished_blackstone_wall 2.0 1
-b chiseled_nether_bricks 2.0 1
-b cracked_nether_bricks 2.0 1
-b quartz_bricks 0.8 1
-b candle 0.1 0
-b white_candle 0.1 0
-b orange_candle 0.1 0
-b magenta_candle 0.1 0
-b light_blue_candle 0.1 0
-b yellow_candle 0.1 0
-b lime_candle 0.1 0
-b pink_candle 0.1 0
-b gray_candle 0.1 0
-b light_gray_candle 0.1 0
-b cyan_candle 0.1 0
-b purple_candle 0.1 0
-b blue_candle 0.1 0
-b brown_candle 0.1 0
-b green_candle 0.1 0
-b red_candle 0.1 0
-b black_candle 0.1 0
-b candle_cake 0.5 0
-b white_candle_cake 0.5 0
-b orange_candle_cake 0.5 0
-b magenta_candle_cake 0.5 0
-b light_blue_candle_cake 0.5 0
-b yellow_candle_cake 0.5 0
-b lime_candle_cake 0.5 0
-b pink_candle_cake 0.5 0
-b gray_candle_cake 0.5 0
-b light_gray_candle_cake 0.5 0
-b cyan_candle_cake 0.5 0
-b purple_candle_cake 0.5 0
-b blue_candle_cake 0.5 0
-b brown_candle_cake 0.5 0
-b green_candle_cake 0.5 0
-b red_candle_cake 0.5 0
-b black_candle_cake 0.5 0
-b amethyst_block 1.5 1
-b ice_crystal 1.5 0
-b budding_amethyst 1.5 1
-b amethyst_cluster 1.5 0
-b large_amethyst_bud 1.5 0
-b medium_amethyst_bud 1.5 0
-b small_amethyst_bud 1.5 0
-b tuff 1.5 1
-b tuff_slab 1.5 1
-b tuff_stairs 1.5 1
-b tuff_wall 1.5 1
-b polished_tuff 1.5 1
-b polished_tuff_slab 1.5 1
-b polished_tuff_stairs 1.5 1
-b polished_tuff_wall 1.5 1
-b chiseled_tuff 1.5 1
-b tuff_bricks 1.5 1
-b tuff_brick_slab 1.5 1
-b tuff_brick_stairs 1.5 1
-b tuff_brick_wall 1.5 1
-b chiseled_tuff_bricks 1.5 1
-b sulfur 1.5 1
-b potent_sulfur 1.5 1
-b sulfur_slab 1.5 1
-b sulfur_stairs 1.5 1
-b sulfur_wall 1.5 1
-b polished_sulfur 1.5 1
-b polished_sulfur_slab 1.5 1
-b polished_sulfur_stairs 1.5 1
-b polished_sulfur_wall 1.5 1
-b sulfur_bricks 1.5 1
-b sulfur_brick_slab 1.5 1
-b sulfur_brick_stairs 1.5 1
-b sulfur_brick_wall 1.5 1
-b chiseled_sulfur 1.5 1
-b cinnabar 1.5 1
-b cinnabar_slab 1.5 1
-b cinnabar_stairs 1.5 1
-b cinnabar_wall 1.5 1
-b polished_cinnabar 1.5 1
-b polished_cinnabar_slab 1.5 1
-b polished_cinnabar_stairs 1.5 1
-b polished_cinnabar_wall 1.5 1
-b cinnabar_bricks 1.5 1
-b cinnabar_brick_slab 1.5 1
-b cinnabar_brick_stairs 1.5 1
-b cinnabar_brick_wall 1.5 1
-b chiseled_cinnabar 1.5 1
-b calcite 0.75 1
-b calcite_pillar 0.75 1
-b calcite_slab 0.75 1
-b calcite_stairs 0.75 1
-b calcite_wall 0.75 1
-b polished_calcite 0.75 1
-b polished_calcite_slab 0.75 1
-b polished_calcite_stairs 0.75 1
-b polished_calcite_wall 0.75 1
-b polished_calcite_bricks 0.75 1
-b polished_calcite_brick_slab 0.75 1
-b polished_calcite_brick_stairs 0.75 1
-b polished_calcite_brick_wall 0.75 1
-b tinted_glass 0.3 0
-b powder_snow 0.25 0
-b sculk_sensor 1.5 0
-b calibrated_sculk_sensor 1.5 0
-b sculk 0.2 0
-b sculk_vein 0.2 0
-b sculk_catalyst 3.0 0
-b sculk_shrieker 3.0 0
-b chiseled_soulshale 2.0 0
-b copper_block 3.0 1
-b exposed_copper 3.0 1
-b weathered_copper 3.0 1
-b oxidized_copper 3.0 1
-b waxed_copper_block 3.0 1
-b waxed_exposed_copper 3.0 1
-b waxed_weathered_copper 3.0 1
-b waxed_oxidized_copper 3.0 1
-b copper_ore 3.0 1
-b deepslate_copper_ore 4.5 1
-b cut_copper 3.0 1
-b exposed_cut_copper 3.0 1
-b weathered_cut_copper 3.0 1
-b oxidized_cut_copper 3.0 1
-b waxed_cut_copper 3.0 1
-b waxed_exposed_cut_copper 3.0 1
-b waxed_weathered_cut_copper 3.0 1
-b waxed_oxidized_cut_copper 3.0 1
-b chiseled_copper 3.0 1
-b exposed_chiseled_copper 3.0 1
-b weathered_chiseled_copper 3.0 1
-b oxidized_chiseled_copper 3.0 1
-b waxed_chiseled_copper 3.0 1
-b waxed_exposed_chiseled_copper 3.0 1
-b waxed_weathered_chiseled_copper 3.0 1
-b waxed_oxidized_chiseled_copper 3.0 1
-b cut_copper_stairs 3.0 1
-b exposed_cut_copper_stairs 3.0 1
-b weathered_cut_copper_stairs 3.0 1
-b oxidized_cut_copper_stairs 3.0 1
-b waxed_cut_copper_stairs 3.0 1
-b waxed_exposed_cut_copper_stairs 3.0 1
-b waxed_weathered_cut_copper_stairs 3.0 1
-b waxed_oxidized_cut_copper_stairs 3.0 1
-b cut_copper_slab 3.0 1
-b exposed_cut_copper_slab 3.0 1
-b weathered_cut_copper_slab 3.0 1
-b oxidized_cut_copper_slab 3.0 1
-b waxed_cut_copper_slab 3.0 1
-b waxed_exposed_cut_copper_slab 3.0 1
-b waxed_weathered_cut_copper_slab 3.0 1
-b waxed_oxidized_cut_copper_slab 3.0 1
-b copper_door 3.0 0
-b exposed_copper_door 3.0 0
-b weathered_copper_door 3.0 0
-b oxidized_copper_door 3.0 0
-b waxed_copper_door 3.0 0
-b waxed_exposed_copper_door 3.0 0
-b waxed_weathered_copper_door 3.0 0
-b waxed_oxidized_copper_door 3.0 0
-b copper_trapdoor 3.0 1
-b exposed_copper_trapdoor 3.0 1
-b weathered_copper_trapdoor 3.0 1
-b oxidized_copper_trapdoor 3.0 1
-b waxed_copper_trapdoor 3.0 1
-b waxed_exposed_copper_trapdoor 3.0 1
-b waxed_weathered_copper_trapdoor 3.0 1
-b waxed_oxidized_copper_trapdoor 3.0 1
-b copper_grate 3.0 1
-b exposed_copper_grate 3.0 1
-b weathered_copper_grate 3.0 1
-b oxidized_copper_grate 3.0 1
-b waxed_copper_grate 3.0 1
-b waxed_exposed_copper_grate 3.0 1
-b waxed_weathered_copper_grate 3.0 1
-b waxed_oxidized_copper_grate 3.0 1
-b copper_bulb 3.0 1
-b exposed_copper_bulb 3.0 1
-b weathered_copper_bulb 3.0 1
-b oxidized_copper_bulb 3.0 1
-b waxed_copper_bulb 3.0 1
-b waxed_exposed_copper_bulb 3.0 1
-b waxed_weathered_copper_bulb 3.0 1
-b waxed_oxidized_copper_bulb 3.0 1
-b copper_chest 3.0 1
-b exposed_copper_chest 3.0 1
-b weathered_copper_chest 3.0 1
-b oxidized_copper_chest 3.0 1
-b waxed_copper_chest 3.0 1
-b waxed_exposed_copper_chest 3.0 1
-b waxed_weathered_copper_chest 3.0 1
-b waxed_oxidized_copper_chest 3.0 1
-b copper_golem_statue 3.0 0
-b exposed_copper_golem_statue 3.0 0
-b weathered_copper_golem_statue 3.0 0
-b oxidized_copper_golem_statue 3.0 0
-b waxed_copper_golem_statue 3.0 0
-b waxed_exposed_copper_golem_statue 3.0 0
-b waxed_weathered_copper_golem_statue 3.0 0
-b waxed_oxidized_copper_golem_statue 3.0 0
-b lightning_rod 3.0 1
-b exposed_lightning_rod 3.0 1
-b weathered_lightning_rod 3.0 1
-b oxidized_lightning_rod 3.0 1
-b waxed_lightning_rod 3.0 1
-b waxed_exposed_lightning_rod 3.0 1
-b waxed_weathered_lightning_rod 3.0 1
-b waxed_oxidized_lightning_rod 3.0 1
-b dripstone_block 1.5 1
-b icicle 0.5 0
-b pointed_dripstone 1.5 0
-b sulfur_spike 1.5 0
-b cave_vines 0.0 0
-b cave_vines_plant 0.0 0
-b spore_blossom 0.0 0
-b azalea 0.0 0
-b flowering_azalea 0.0 0
-b moss_carpet 0.1 0
-b pink_petals 0.0 0
-b wildflowers 0.0 0
-b leaf_litter 0.0 0
-b moss_block 0.1 0
-b big_dripleaf 0.1 0
-b big_dripleaf_stem 0.1 0
-b small_dripleaf 0.0 0
-b hanging_roots 0.0 0
-b rooted_dirt 0.5 0
-b mud 0.5 0
-b deepslate 3.0 1
-b cobbled_deepslate 3.5 1
-b cobbled_deepslate_stairs 3.5 1
-b cobbled_deepslate_slab 3.5 1
-b cobbled_deepslate_wall 3.5 1
-b polished_deepslate 3.5 1
-b polished_deepslate_stairs 3.5 1
-b polished_deepslate_slab 3.5 1
-b polished_deepslate_wall 3.5 1
-b deepslate_tiles 3.5 1
-b deepslate_tile_stairs 3.5 1
-b deepslate_tile_slab 3.5 1
-b deepslate_tile_wall 3.5 1
-b deepslate_bricks 3.5 1
-b deepslate_brick_stairs 3.5 1
-b deepslate_brick_slab 3.5 1
-b deepslate_brick_wall 3.5 1
-b chiseled_deepslate 3.5 1
-b cracked_deepslate_bricks 3.5 1
-b cracked_deepslate_tiles 3.5 1
-b infested_deepslate 1.5 0
-b smooth_basalt 1.25 1
-b raw_iron_block 5.0 1
-b raw_copper_block 5.0 1
-b raw_gold_block 5.0 1
-b potted_azalea_bush 0.0 0
-b potted_flowering_azalea_bush 0.0 0
-b ochre_froglight 0.3 0
-b verdant_froglight 0.3 0
-b pearlescent_froglight 0.3 0
-b frogspawn 0.0 0
-b reinforced_deepslate 55.0 0
-b decorated_pot 0.0 0
-b crafter 1.5 0
-b trial_spawner 50.0 0
-b vault 50.0 0
-b heavy_core 10.0 0
-b pale_moss_block 0.1 0
-b pale_moss_carpet 0.1 0
-b pale_hanging_moss 0.0 0
-b open_eyeblossom 0.0 0
-b closed_eyeblossom 0.0 0
-b potted_open_eyeblossom 0.0 0
-b potted_closed_eyeblossom 0.0 0
-b firefly_bush 0.0 0
+b air 0.0 0 0.0
+b stone 1.5 1 6.0
+b granite 1.5 1 6.0
+b polished_granite 1.5 1 6.0
+b diorite 1.5 1 6.0
+b polished_diorite 1.5 1 6.0
+b andesite 1.5 1 6.0
+b polished_andesite 1.5 1 6.0
+b grass_block 0.6 0 0.6
+b dirt 0.5 0 0.5
+b coarse_dirt 0.5 0 0.5
+b podzol 0.5 0 0.5
+b cobblestone 2.0 1 6.0
+b oak_planks 2.0 0 3.0
+b spruce_planks 2.0 0 3.0
+b birch_planks 2.0 0 3.0
+b jungle_planks 2.0 0 3.0
+b acacia_planks 2.0 0 3.0
+b cherry_planks 2.0 0 3.0
+b dark_oak_planks 2.0 0 3.0
+b pale_oak_wood 2.0 0 2.0
+b pale_oak_planks 2.0 0 3.0
+b mangrove_planks 2.0 0 3.0
+b poplar_planks 2.0 0 3.0
+b bamboo_planks 2.0 0 3.0
+b bamboo_mosaic 2.0 0 3.0
+b oak_sapling 0.0 0 0.0
+b spruce_sapling 0.0 0 0.0
+b birch_sapling 0.0 0 0.0
+b jungle_sapling 0.0 0 0.0
+b acacia_sapling 0.0 0 0.0
+b cherry_sapling 0.0 0 0.0
+b dark_oak_sapling 0.0 0 0.0
+b pale_oak_sapling 0.0 0 0.0
+b mangrove_propagule 0.0 0 0.0
+b poplar_sapling 0.0 0 0.0
+b bedrock -1.0 0 3600000.0
+b water 100.0 0 100.0
+b lava 100.0 0 100.0
+b sand 0.5 0 0.5
+b suspicious_sand 0.25 0 0.25
+b red_sand 0.5 0 0.5
+b gravel 0.6 0 0.6
+b suspicious_gravel 0.25 0 0.25
+b gold_ore 3.0 1 3.0
+b deepslate_gold_ore 4.5 1 3.0
+b iron_ore 3.0 1 3.0
+b deepslate_iron_ore 4.5 1 3.0
+b coal_ore 3.0 1 3.0
+b deepslate_coal_ore 4.5 1 3.0
+b nether_gold_ore 3.0 1 3.0
+b oak_log 2.0 0 2.0
+b spruce_log 2.0 0 2.0
+b birch_log 2.0 0 2.0
+b jungle_log 2.0 0 2.0
+b acacia_log 2.0 0 2.0
+b cherry_log 2.0 0 2.0
+b dark_oak_log 2.0 0 2.0
+b pale_oak_log 2.0 0 2.0
+b mangrove_log 2.0 0 2.0
+b poplar_log 2.0 0 2.0
+b mangrove_roots 0.7 0 0.7
+b muddy_mangrove_roots 0.7 0 0.7
+b bamboo_block 2.0 0 2.0
+b stripped_spruce_log 2.0 0 2.0
+b stripped_birch_log 2.0 0 2.0
+b stripped_jungle_log 2.0 0 2.0
+b stripped_acacia_log 2.0 0 2.0
+b stripped_cherry_log 2.0 0 2.0
+b stripped_dark_oak_log 2.0 0 2.0
+b stripped_pale_oak_log 2.0 0 2.0
+b stripped_oak_log 2.0 0 2.0
+b stripped_mangrove_log 2.0 0 2.0
+b stripped_poplar_log 2.0 0 2.0
+b stripped_bamboo_block 2.0 0 2.0
+b oak_wood 2.0 0 2.0
+b spruce_wood 2.0 0 2.0
+b birch_wood 2.0 0 2.0
+b jungle_wood 2.0 0 2.0
+b acacia_wood 2.0 0 2.0
+b cherry_wood 2.0 0 2.0
+b dark_oak_wood 2.0 0 2.0
+b mangrove_wood 2.0 0 2.0
+b poplar_wood 2.0 0 2.0
+b stripped_oak_wood 2.0 0 2.0
+b stripped_spruce_wood 2.0 0 2.0
+b stripped_birch_wood 2.0 0 2.0
+b stripped_jungle_wood 2.0 0 2.0
+b stripped_acacia_wood 2.0 0 2.0
+b stripped_cherry_wood 2.0 0 2.0
+b stripped_dark_oak_wood 2.0 0 2.0
+b stripped_pale_oak_wood 2.0 0 2.0
+b stripped_mangrove_wood 2.0 0 2.0
+b stripped_poplar_wood 2.0 0 2.0
+b oak_leaves 0.2 0 0.2
+b spruce_leaves 0.2 0 0.2
+b birch_leaves 0.2 0 0.2
+b jungle_leaves 0.2 0 0.2
+b acacia_leaves 0.2 0 0.2
+b cherry_leaves 0.2 0 0.2
+b dark_oak_leaves 0.2 0 0.2
+b pale_oak_leaves 0.2 0 0.2
+b mangrove_leaves 0.2 0 0.2
+b red_poplar_leaves 0.2 0 0.2
+b orange_poplar_leaves 0.2 0 0.2
+b yellow_poplar_leaves 0.2 0 0.2
+b azalea_leaves 0.2 0 0.2
+b flowering_azalea_leaves 0.2 0 0.2
+b sponge 0.6 0 0.6
+b wet_sponge 0.6 0 0.6
+b glass 0.3 0 0.3
+b lapis_ore 3.0 1 3.0
+b deepslate_lapis_ore 4.5 1 3.0
+b lapis_block 3.0 1 3.0
+b dispenser 3.5 1 3.5
+b sandstone 0.8 1 0.8
+b chiseled_sandstone 0.8 1 0.8
+b cut_sandstone 0.8 1 0.8
+b note_block 0.8 0 0.8
+b white_bed 0.2 0 0.2
+b orange_bed 0.2 0 0.2
+b magenta_bed 0.2 0 0.2
+b light_blue_bed 0.2 0 0.2
+b yellow_bed 0.2 0 0.2
+b lime_bed 0.2 0 0.2
+b pink_bed 0.2 0 0.2
+b gray_bed 0.2 0 0.2
+b light_gray_bed 0.2 0 0.2
+b cyan_bed 0.2 0 0.2
+b purple_bed 0.2 0 0.2
+b blue_bed 0.2 0 0.2
+b brown_bed 0.2 0 0.2
+b green_bed 0.2 0 0.2
+b red_bed 0.2 0 0.2
+b black_bed 0.2 0 0.2
+b straw_bed 0.2 0 0.2
+b powered_rail 0.7 0 0.7
+b detector_rail 0.7 0 0.7
+b sticky_piston 1.5 0 1.5
+b cobweb 4.0 1 4.0
+b short_grass 0.0 0 0.0
+b fern 0.0 0 0.0
+b dead_bush 0.0 0 0.0
+b bush 0.0 0 0.0
+b red_shrub 0.0 0 0.0
+b short_dry_grass 0.0 0 0.0
+b tall_dry_grass 0.0 0 0.0
+b seagrass 0.0 0 0.0
+b tall_seagrass 0.0 0 0.0
+b piston 1.5 0 1.5
+b piston_head 1.5 0 1.5
+b white_wool 0.8 0 0.8
+b orange_wool 0.8 0 0.8
+b magenta_wool 0.8 0 0.8
+b light_blue_wool 0.8 0 0.8
+b yellow_wool 0.8 0 0.8
+b lime_wool 0.8 0 0.8
+b pink_wool 0.8 0 0.8
+b gray_wool 0.8 0 0.8
+b light_gray_wool 0.8 0 0.8
+b cyan_wool 0.8 0 0.8
+b purple_wool 0.8 0 0.8
+b blue_wool 0.8 0 0.8
+b brown_wool 0.8 0 0.8
+b green_wool 0.8 0 0.8
+b red_wool 0.8 0 0.8
+b black_wool 0.8 0 0.8
+b white_wool_stairs 0.8 0 0.8
+b orange_wool_stairs 0.8 0 0.8
+b magenta_wool_stairs 0.8 0 0.8
+b light_blue_wool_stairs 0.8 0 0.8
+b yellow_wool_stairs 0.8 0 0.8
+b lime_wool_stairs 0.8 0 0.8
+b pink_wool_stairs 0.8 0 0.8
+b gray_wool_stairs 0.8 0 0.8
+b light_gray_wool_stairs 0.8 0 0.8
+b cyan_wool_stairs 0.8 0 0.8
+b purple_wool_stairs 0.8 0 0.8
+b blue_wool_stairs 0.8 0 0.8
+b brown_wool_stairs 0.8 0 0.8
+b green_wool_stairs 0.8 0 0.8
+b red_wool_stairs 0.8 0 0.8
+b black_wool_stairs 0.8 0 0.8
+b white_wool_slab 0.8 0 0.8
+b orange_wool_slab 0.8 0 0.8
+b magenta_wool_slab 0.8 0 0.8
+b light_blue_wool_slab 0.8 0 0.8
+b yellow_wool_slab 0.8 0 0.8
+b lime_wool_slab 0.8 0 0.8
+b pink_wool_slab 0.8 0 0.8
+b gray_wool_slab 0.8 0 0.8
+b light_gray_wool_slab 0.8 0 0.8
+b cyan_wool_slab 0.8 0 0.8
+b purple_wool_slab 0.8 0 0.8
+b blue_wool_slab 0.8 0 0.8
+b brown_wool_slab 0.8 0 0.8
+b green_wool_slab 0.8 0 0.8
+b red_wool_slab 0.8 0 0.8
+b black_wool_slab 0.8 0 0.8
+b moving_piston -1.0 0 0.0
+b dandelion 0.0 0 0.0
+b golden_dandelion 0.0 0 0.0
+b torchflower 0.0 0 0.0
+b poppy 0.0 0 0.0
+b blue_orchid 0.0 0 0.0
+b allium 0.0 0 0.0
+b azure_bluet 0.0 0 0.0
+b red_tulip 0.0 0 0.0
+b orange_tulip 0.0 0 0.0
+b white_tulip 0.0 0 0.0
+b pink_tulip 0.0 0 0.0
+b oxeye_daisy 0.0 0 0.0
+b cornflower 0.0 0 0.0
+b wither_rose 0.0 0 0.0
+b lily_of_the_valley 0.0 0 0.0
+b brown_mushroom 0.0 0 0.0
+b red_mushroom 0.0 0 0.0
+b gold_block 3.0 1 6.0
+b iron_block 5.0 1 6.0
+b bricks 2.0 1 6.0
+b tnt 0.0 0 0.0
+b bookshelf 1.5 0 1.5
+b chiseled_bookshelf 1.5 0 1.5
+b acacia_shelf 2.0 0 3.0
+b bamboo_shelf 2.0 0 3.0
+b birch_shelf 2.0 0 3.0
+b cherry_shelf 2.0 0 3.0
+b crimson_shelf 2.0 0 3.0
+b dark_oak_shelf 2.0 0 3.0
+b jungle_shelf 2.0 0 3.0
+b mangrove_shelf 2.0 0 3.0
+b oak_shelf 2.0 0 3.0
+b pale_oak_shelf 2.0 0 3.0
+b poplar_shelf 2.0 0 3.0
+b spruce_shelf 2.0 0 3.0
+b warped_shelf 2.0 0 3.0
+b mossy_cobblestone 2.0 1 6.0
+b obsidian 50.0 1 1200.0
+b torch 0.0 0 0.0
+b wall_torch 0.0 0 0.0
+b fire 0.0 0 0.0
+b soul_fire 0.0 0 0.0
+b spawner 5.0 1 5.0
+b creaking_heart 10.0 0 10.0
+b oak_stairs 2.0 0 3.0
+b chest 2.5 0 2.5
+b redstone_wire 0.0 0 0.0
+b diamond_ore 3.0 1 3.0
+b deepslate_diamond_ore 4.5 1 3.0
+b diamond_block 5.0 1 6.0
+b crafting_table 2.5 0 2.5
+b wheat 0.0 0 0.0
+b farmland 0.6 0 0.6
+b furnace 3.5 1 3.5
+b oak_sign 1.0 0 1.0
+b spruce_sign 1.0 0 1.0
+b birch_sign 1.0 0 1.0
+b acacia_sign 1.0 0 1.0
+b cherry_sign 1.0 0 1.0
+b jungle_sign 1.0 0 1.0
+b dark_oak_sign 1.0 0 1.0
+b pale_oak_sign 1.0 0 1.0
+b mangrove_sign 1.0 0 1.0
+b poplar_sign 1.0 0 1.0
+b bamboo_sign 1.0 0 1.0
+b oak_door 3.0 0 3.0
+b ladder 0.4 0 0.4
+b rail 0.7 0 0.7
+b cobblestone_stairs 2.0 1 6.0
+b oak_wall_sign 1.0 0 1.0
+b spruce_wall_sign 1.0 0 1.0
+b birch_wall_sign 1.0 0 1.0
+b acacia_wall_sign 1.0 0 1.0
+b cherry_wall_sign 1.0 0 1.0
+b jungle_wall_sign 1.0 0 1.0
+b dark_oak_wall_sign 1.0 0 1.0
+b pale_oak_wall_sign 1.0 0 1.0
+b mangrove_wall_sign 1.0 0 1.0
+b poplar_wall_sign 1.0 0 1.0
+b bamboo_wall_sign 1.0 0 1.0
+b oak_hanging_sign 1.0 0 1.0
+b spruce_hanging_sign 1.0 0 1.0
+b birch_hanging_sign 1.0 0 1.0
+b acacia_hanging_sign 1.0 0 1.0
+b cherry_hanging_sign 1.0 0 1.0
+b jungle_hanging_sign 1.0 0 1.0
+b dark_oak_hanging_sign 1.0 0 1.0
+b pale_oak_hanging_sign 1.0 0 1.0
+b crimson_hanging_sign 1.0 0 1.0
+b warped_hanging_sign 1.0 0 1.0
+b mangrove_hanging_sign 1.0 0 1.0
+b poplar_hanging_sign 1.0 0 1.0
+b bamboo_hanging_sign 1.0 0 1.0
+b oak_wall_hanging_sign 1.0 0 1.0
+b spruce_wall_hanging_sign 1.0 0 1.0
+b birch_wall_hanging_sign 1.0 0 1.0
+b acacia_wall_hanging_sign 1.0 0 1.0
+b cherry_wall_hanging_sign 1.0 0 1.0
+b jungle_wall_hanging_sign 1.0 0 1.0
+b dark_oak_wall_hanging_sign 1.0 0 1.0
+b pale_oak_wall_hanging_sign 1.0 0 1.0
+b mangrove_wall_hanging_sign 1.0 0 1.0
+b poplar_wall_hanging_sign 1.0 0 1.0
+b crimson_wall_hanging_sign 1.0 0 1.0
+b warped_wall_hanging_sign 1.0 0 1.0
+b bamboo_wall_hanging_sign 1.0 0 1.0
+b lever 0.5 0 0.5
+b stone_pressure_plate 0.5 0 0.5
+b iron_door 5.0 0 5.0
+b oak_pressure_plate 0.5 0 0.5
+b spruce_pressure_plate 0.5 0 0.5
+b birch_pressure_plate 0.5 0 0.5
+b jungle_pressure_plate 0.5 0 0.5
+b acacia_pressure_plate 0.5 0 0.5
+b cherry_pressure_plate 0.5 0 0.5
+b dark_oak_pressure_plate 0.5 0 0.5
+b pale_oak_pressure_plate 0.5 0 0.5
+b mangrove_pressure_plate 0.5 0 0.5
+b poplar_pressure_plate 0.5 0 0.5
+b bamboo_pressure_plate 0.5 0 0.5
+b redstone_ore 3.0 1 3.0
+b deepslate_redstone_ore 4.5 1 3.0
+b redstone_torch 0.0 0 0.0
+b redstone_wall_torch 0.0 0 0.0
+b stone_button 0.5 0 0.5
+b snow 0.1 1 0.1
+b ice 0.5 0 0.5
+b snow_block 0.2 1 0.2
+b snow_bricks 0.6 1 0.6
+b snow_brick_slab 0.6 1 0.6
+b snow_brick_stairs 0.6 1 0.6
+b snow_brick_wall 0.6 1 0.6
+b cactus 0.4 0 0.4
+b cactus_flower 0.0 0 0.0
+b clay 0.6 0 0.6
+b sugar_cane 0.0 0 0.0
+b jukebox 2.0 0 6.0
+b oak_fence 2.0 0 3.0
+b netherrack 0.4 1 0.4
+b soul_sand 0.5 0 0.5
+b soul_soil 0.5 0 0.5
+b basalt 1.25 1 4.2
+b polished_basalt 1.25 1 4.2
+b soul_torch 0.0 0 0.0
+b soul_wall_torch 0.0 0 0.0
+b copper_torch 0.0 0 0.0
+b copper_wall_torch 0.0 0 0.0
+b glowstone 0.3 0 0.3
+b nether_portal -1.0 0 0.0
+b carved_pumpkin 1.0 0 1.0
+b jack_o_lantern 1.0 0 1.0
+b cake 0.5 0 0.5
+b repeater 0.0 0 0.0
+b white_stained_glass 0.3 0 0.3
+b orange_stained_glass 0.3 0 0.3
+b magenta_stained_glass 0.3 0 0.3
+b light_blue_stained_glass 0.3 0 0.3
+b yellow_stained_glass 0.3 0 0.3
+b lime_stained_glass 0.3 0 0.3
+b pink_stained_glass 0.3 0 0.3
+b gray_stained_glass 0.3 0 0.3
+b light_gray_stained_glass 0.3 0 0.3
+b cyan_stained_glass 0.3 0 0.3
+b purple_stained_glass 0.3 0 0.3
+b blue_stained_glass 0.3 0 0.3
+b brown_stained_glass 0.3 0 0.3
+b green_stained_glass 0.3 0 0.3
+b red_stained_glass 0.3 0 0.3
+b black_stained_glass 0.3 0 0.3
+b oak_trapdoor 3.0 0 3.0
+b spruce_trapdoor 3.0 0 3.0
+b birch_trapdoor 3.0 0 3.0
+b jungle_trapdoor 3.0 0 3.0
+b acacia_trapdoor 3.0 0 3.0
+b cherry_trapdoor 3.0 0 3.0
+b dark_oak_trapdoor 3.0 0 3.0
+b pale_oak_trapdoor 3.0 0 3.0
+b mangrove_trapdoor 3.0 0 3.0
+b poplar_trapdoor 3.0 0 3.0
+b bamboo_trapdoor 3.0 0 3.0
+b stone_bricks 1.5 1 6.0
+b mossy_stone_bricks 1.5 1 6.0
+b cracked_stone_bricks 1.5 1 6.0
+b chiseled_stone_bricks 1.5 1 6.0
+b packed_mud 1.0 0 3.0
+b mud_bricks 1.5 1 3.0
+b infested_stone 0.75 0 0.75
+b infested_cobblestone 1.0 0 0.75
+b infested_stone_bricks 0.75 0 0.75
+b infested_mossy_stone_bricks 0.75 0 0.75
+b infested_cracked_stone_bricks 0.75 0 0.75
+b infested_chiseled_stone_bricks 0.75 0 0.75
+b brown_mushroom_block 0.2 0 0.2
+b red_mushroom_block 0.2 0 0.2
+b mushroom_stem 0.2 0 0.2
+b iron_bars 5.0 1 6.0
+b copper_bars 5.0 1 6.0
+b exposed_copper_bars 5.0 1 6.0
+b weathered_copper_bars 5.0 1 6.0
+b oxidized_copper_bars 5.0 1 6.0
+b waxed_copper_bars 5.0 1 6.0
+b waxed_exposed_copper_bars 5.0 1 6.0
+b waxed_weathered_copper_bars 5.0 1 6.0
+b waxed_oxidized_copper_bars 5.0 1 6.0
+b iron_chain 5.0 1 6.0
+b copper_chain 5.0 1 6.0
+b exposed_copper_chain 5.0 1 6.0
+b weathered_copper_chain 5.0 1 6.0
+b oxidized_copper_chain 5.0 1 6.0
+b waxed_copper_chain 5.0 1 6.0
+b waxed_exposed_copper_chain 5.0 1 6.0
+b waxed_weathered_copper_chain 5.0 1 6.0
+b waxed_oxidized_copper_chain 5.0 1 6.0
+b glass_pane 0.3 0 0.3
+b pumpkin 1.0 0 1.0
+b melon 1.0 0 1.0
+b attached_pumpkin_stem 0.0 0 0.0
+b attached_melon_stem 0.0 0 0.0
+b pumpkin_stem 0.0 0 0.0
+b melon_stem 0.0 0 0.0
+b vine 0.2 0 0.2
+b glow_lichen 0.2 0 0.2
+b resin_clump 0.0 0 0.0
+b oak_fence_gate 2.0 0 3.0
+b brick_stairs 2.0 1 6.0
+b stone_brick_stairs 1.5 1 6.0
+b mud_brick_stairs 1.5 1 3.0
+b mycelium 0.6 0 0.6
+b lily_pad 0.0 0 0.0
+b resin_block 0.0 0 0.0
+b resin_bricks 1.5 1 6.0
+b resin_brick_stairs 1.5 1 6.0
+b resin_brick_slab 1.5 1 6.0
+b resin_brick_wall 1.5 1 6.0
+b chiseled_resin_bricks 1.5 1 6.0
+b nether_bricks 2.0 1 6.0
+b nether_brick_fence 2.0 1 6.0
+b nether_brick_stairs 2.0 1 6.0
+b nether_wart 0.0 0 0.0
+b enchanting_table 5.0 1 1200.0
+b brewing_stand 0.5 0 0.5
+b cauldron 2.0 1 2.0
+b water_cauldron 2.0 1 2.0
+b lava_cauldron 2.0 1 2.0
+b powder_snow_cauldron 2.0 1 2.0
+b end_portal -1.0 0 3600000.0
+b end_portal_frame -1.0 0 3600000.0
+b end_stone 3.0 1 9.0
+b dragon_egg 3.0 0 9.0
+b redstone_lamp 0.3 0 0.3
+b cocoa 0.2 0 3.0
+b shelf_mushroom 0.0 0 0.0
+b sandstone_stairs 0.8 1 0.8
+b emerald_ore 3.0 1 3.0
+b deepslate_emerald_ore 4.5 1 3.0
+b ender_chest 22.5 0 600.0
+b tripwire_hook 0.0 0 0.0
+b tripwire 0.0 0 0.0
+b emerald_block 5.0 1 6.0
+b spruce_stairs 2.0 0 3.0
+b birch_stairs 2.0 0 3.0
+b jungle_stairs 2.0 0 3.0
+b command_block -1.0 1 3600000.0
+b beacon 3.0 0 3.0
+b cobblestone_wall 2.0 1 6.0
+b mossy_cobblestone_wall 2.0 1 6.0
+b flower_pot 0.0 0 0.0
+b potted_torchflower 0.0 0 0.0
+b potted_oak_sapling 0.0 0 0.0
+b potted_spruce_sapling 0.0 0 0.0
+b potted_birch_sapling 0.0 0 0.0
+b potted_jungle_sapling 0.0 0 0.0
+b potted_acacia_sapling 0.0 0 0.0
+b potted_cherry_sapling 0.0 0 0.0
+b potted_dark_oak_sapling 0.0 0 0.0
+b potted_pale_oak_sapling 0.0 0 0.0
+b potted_poplar_sapling 0.0 0 0.0
+b potted_mangrove_propagule 0.0 0 0.0
+b potted_fern 0.0 0 0.0
+b potted_dandelion 0.0 0 0.0
+b potted_golden_dandelion 0.0 0 0.0
+b potted_poppy 0.0 0 0.0
+b potted_blue_orchid 0.0 0 0.0
+b potted_allium 0.0 0 0.0
+b potted_azure_bluet 0.0 0 0.0
+b potted_red_tulip 0.0 0 0.0
+b potted_orange_tulip 0.0 0 0.0
+b potted_white_tulip 0.0 0 0.0
+b potted_pink_tulip 0.0 0 0.0
+b potted_oxeye_daisy 0.0 0 0.0
+b potted_cornflower 0.0 0 0.0
+b potted_lily_of_the_valley 0.0 0 0.0
+b potted_wither_rose 0.0 0 0.0
+b potted_red_mushroom 0.0 0 0.0
+b potted_brown_mushroom 0.0 0 0.0
+b potted_dead_bush 0.0 0 0.0
+b potted_cactus 0.0 0 0.0
+b carrots 0.0 0 0.0
+b potatoes 0.0 0 0.0
+b oak_button 0.5 0 0.5
+b spruce_button 0.5 0 0.5
+b birch_button 0.5 0 0.5
+b jungle_button 0.5 0 0.5
+b acacia_button 0.5 0 0.5
+b cherry_button 0.5 0 0.5
+b dark_oak_button 0.5 0 0.5
+b pale_oak_button 0.5 0 0.5
+b mangrove_button 0.5 0 0.5
+b poplar_button 0.5 0 0.5
+b bamboo_button 0.5 0 0.5
+b skeleton_skull 1.0 0 1.0
+b skeleton_wall_skull 1.0 0 1.0
+b wither_skeleton_skull 1.0 0 1.0
+b wither_skeleton_wall_skull 1.0 0 1.0
+b zombie_head 1.0 0 1.0
+b zombie_wall_head 1.0 0 1.0
+b player_head 1.0 0 1.0
+b player_wall_head 1.0 0 1.0
+b creeper_head 1.0 0 1.0
+b creeper_wall_head 1.0 0 1.0
+b dragon_head 1.0 0 1.0
+b dragon_wall_head 1.0 0 1.0
+b piglin_head 1.0 0 1.0
+b piglin_wall_head 1.0 0 1.0
+b anvil 5.0 1 1200.0
+b chipped_anvil 5.0 1 1200.0
+b damaged_anvil 5.0 1 1200.0
+b trapped_chest 2.5 0 2.5
+b light_weighted_pressure_plate 0.5 0 0.5
+b heavy_weighted_pressure_plate 0.5 0 0.5
+b comparator 0.0 0 0.0
+b daylight_detector 0.2 0 0.2
+b redstone_block 5.0 1 6.0
+b nether_quartz_ore 3.0 1 3.0
+b hopper 3.0 1 4.8
+b quartz_block 0.8 1 0.8
+b chiseled_quartz_block 0.8 1 0.8
+b quartz_pillar 0.8 1 0.8
+b quartz_stairs 0.8 1 0.8
+b activator_rail 0.7 0 0.7
+b dropper 3.5 1 3.5
+b white_terracotta 1.25 1 4.2
+b orange_terracotta 1.25 1 4.2
+b magenta_terracotta 1.25 1 4.2
+b light_blue_terracotta 1.25 1 4.2
+b yellow_terracotta 1.25 1 4.2
+b lime_terracotta 1.25 1 4.2
+b pink_terracotta 1.25 1 4.2
+b gray_terracotta 1.25 1 4.2
+b light_gray_terracotta 1.25 1 4.2
+b cyan_terracotta 1.25 1 4.2
+b purple_terracotta 1.25 1 4.2
+b blue_terracotta 1.25 1 4.2
+b brown_terracotta 1.25 1 4.2
+b green_terracotta 1.25 1 4.2
+b red_terracotta 1.25 1 4.2
+b black_terracotta 1.25 1 4.2
+b white_stained_glass_pane 0.3 0 0.3
+b orange_stained_glass_pane 0.3 0 0.3
+b magenta_stained_glass_pane 0.3 0 0.3
+b light_blue_stained_glass_pane 0.3 0 0.3
+b yellow_stained_glass_pane 0.3 0 0.3
+b lime_stained_glass_pane 0.3 0 0.3
+b pink_stained_glass_pane 0.3 0 0.3
+b gray_stained_glass_pane 0.3 0 0.3
+b light_gray_stained_glass_pane 0.3 0 0.3
+b cyan_stained_glass_pane 0.3 0 0.3
+b purple_stained_glass_pane 0.3 0 0.3
+b blue_stained_glass_pane 0.3 0 0.3
+b brown_stained_glass_pane 0.3 0 0.3
+b green_stained_glass_pane 0.3 0 0.3
+b red_stained_glass_pane 0.3 0 0.3
+b black_stained_glass_pane 0.3 0 0.3
+b acacia_stairs 2.0 0 3.0
+b cherry_stairs 2.0 0 3.0
+b dark_oak_stairs 2.0 0 3.0
+b pale_oak_stairs 2.0 0 3.0
+b mangrove_stairs 2.0 0 3.0
+b poplar_stairs 2.0 0 3.0
+b bamboo_stairs 2.0 0 3.0
+b bamboo_mosaic_stairs 2.0 0 3.0
+b slime_block 0.0 0 0.0
+b barrier -1.0 0 3600000.8
+b light -1.0 0 3600000.8
+b iron_trapdoor 5.0 1 5.0
+b prismarine 1.5 1 6.0
+b prismarine_bricks 1.5 1 6.0
+b dark_prismarine 1.5 1 6.0
+b prismarine_stairs 1.5 1 6.0
+b prismarine_brick_stairs 1.5 1 6.0
+b dark_prismarine_stairs 1.5 1 6.0
+b prismarine_slab 1.5 1 6.0
+b prismarine_brick_slab 1.5 1 6.0
+b dark_prismarine_slab 1.5 1 6.0
+b sea_lantern 0.3 0 0.3
+b hay_block 0.5 0 0.5
+b white_carpet 0.1 0 0.1
+b orange_carpet 0.1 0 0.1
+b magenta_carpet 0.1 0 0.1
+b light_blue_carpet 0.1 0 0.1
+b yellow_carpet 0.1 0 0.1
+b lime_carpet 0.1 0 0.1
+b pink_carpet 0.1 0 0.1
+b gray_carpet 0.1 0 0.1
+b light_gray_carpet 0.1 0 0.1
+b cyan_carpet 0.1 0 0.1
+b purple_carpet 0.1 0 0.1
+b blue_carpet 0.1 0 0.1
+b brown_carpet 0.1 0 0.1
+b green_carpet 0.1 0 0.1
+b red_carpet 0.1 0 0.1
+b black_carpet 0.1 0 0.1
+b terracotta 1.25 1 4.2
+b coal_block 5.0 1 6.0
+b packed_ice 0.5 0 0.5
+b packed_ice_bricks 0.5 1 0.5
+b packed_ice_brick_slab 0.5 1 0.5
+b packed_ice_brick_stairs 0.5 1 0.5
+b packed_ice_brick_wall 0.5 1 0.5
+b chiseled_packed_ice 0.5 1 0.5
+b sunflower 0.0 0 0.0
+b lilac 0.0 0 0.0
+b rose_bush 0.0 0 0.0
+b peony 0.0 0 0.0
+b tall_grass 0.0 0 0.0
+b large_fern 0.0 0 0.0
+b white_banner 1.0 0 1.0
+b orange_banner 1.0 0 1.0
+b magenta_banner 1.0 0 1.0
+b light_blue_banner 1.0 0 1.0
+b yellow_banner 1.0 0 1.0
+b lime_banner 1.0 0 1.0
+b pink_banner 1.0 0 1.0
+b gray_banner 1.0 0 1.0
+b light_gray_banner 1.0 0 1.0
+b cyan_banner 1.0 0 1.0
+b purple_banner 1.0 0 1.0
+b blue_banner 1.0 0 1.0
+b brown_banner 1.0 0 1.0
+b green_banner 1.0 0 1.0
+b red_banner 1.0 0 1.0
+b black_banner 1.0 0 1.0
+b white_wall_banner 1.0 0 1.0
+b orange_wall_banner 1.0 0 1.0
+b magenta_wall_banner 1.0 0 1.0
+b light_blue_wall_banner 1.0 0 1.0
+b yellow_wall_banner 1.0 0 1.0
+b lime_wall_banner 1.0 0 1.0
+b pink_wall_banner 1.0 0 1.0
+b gray_wall_banner 1.0 0 1.0
+b light_gray_wall_banner 1.0 0 1.0
+b cyan_wall_banner 1.0 0 1.0
+b purple_wall_banner 1.0 0 1.0
+b blue_wall_banner 1.0 0 1.0
+b brown_wall_banner 1.0 0 1.0
+b green_wall_banner 1.0 0 1.0
+b red_wall_banner 1.0 0 1.0
+b black_wall_banner 1.0 0 1.0
+b red_sandstone 0.8 1 0.8
+b chiseled_red_sandstone 0.8 1 0.8
+b cut_red_sandstone 0.8 1 0.8
+b red_sandstone_stairs 0.8 1 0.8
+b oak_slab 2.0 0 3.0
+b spruce_slab 2.0 0 3.0
+b birch_slab 2.0 0 3.0
+b jungle_slab 2.0 0 3.0
+b acacia_slab 2.0 0 3.0
+b cherry_slab 2.0 0 3.0
+b dark_oak_slab 2.0 0 3.0
+b pale_oak_slab 2.0 0 3.0
+b mangrove_slab 2.0 0 3.0
+b poplar_slab 2.0 0 3.0
+b bamboo_slab 2.0 0 3.0
+b bamboo_mosaic_slab 2.0 0 3.0
+b stone_slab 2.0 1 6.0
+b sandstone_slab 2.0 1 6.0
+b cut_sandstone_slab 2.0 1 6.0
+b petrified_oak_slab 2.0 1 6.0
+b cobblestone_slab 2.0 1 6.0
+b brick_slab 2.0 1 6.0
+b stone_brick_slab 2.0 1 6.0
+b mud_brick_slab 1.5 1 3.0
+b nether_brick_slab 2.0 1 6.0
+b quartz_slab 2.0 1 0.8
+b red_sandstone_slab 2.0 1 0.8
+b cut_red_sandstone_slab 2.0 1 0.8
+b smooth_stone 2.0 1 6.0
+b smooth_stone_slab 2.0 1 6.0
+b smooth_sandstone 2.0 1 6.0
+b smooth_quartz 2.0 1 6.0
+b smooth_red_sandstone 2.0 1 6.0
+b spruce_fence_gate 2.0 0 3.0
+b birch_fence_gate 2.0 0 3.0
+b jungle_fence_gate 2.0 0 3.0
+b acacia_fence_gate 2.0 0 3.0
+b cherry_fence_gate 2.0 0 3.0
+b dark_oak_fence_gate 2.0 0 3.0
+b pale_oak_fence_gate 2.0 0 3.0
+b mangrove_fence_gate 2.0 0 3.0
+b poplar_fence_gate 2.0 0 3.0
+b bamboo_fence_gate 2.0 0 3.0
+b spruce_fence 2.0 0 3.0
+b birch_fence 2.0 0 3.0
+b jungle_fence 2.0 0 3.0
+b acacia_fence 2.0 0 3.0
+b cherry_fence 2.0 0 3.0
+b dark_oak_fence 2.0 0 3.0
+b pale_oak_fence 2.0 0 3.0
+b mangrove_fence 2.0 0 3.0
+b poplar_fence 2.0 0 3.0
+b bamboo_fence 2.0 0 3.0
+b spruce_door 3.0 0 3.0
+b birch_door 3.0 0 3.0
+b jungle_door 3.0 0 3.0
+b acacia_door 3.0 0 3.0
+b cherry_door 3.0 0 3.0
+b dark_oak_door 3.0 0 3.0
+b pale_oak_door 3.0 0 3.0
+b mangrove_door 3.0 0 3.0
+b poplar_door 3.0 0 3.0
+b bamboo_door 3.0 0 3.0
+b end_rod 0.0 0 0.0
+b chorus_plant 0.4 0 0.4
+b chorus_flower 0.4 0 0.4
+b purpur_block 1.5 1 6.0
+b purpur_slab 2.0 1 6.0
+b purpur_pillar 1.5 1 6.0
+b purpur_stairs 1.5 1 6.0
+b end_stone_bricks 3.0 1 9.0
+b torchflower_crop 0.0 0 0.0
+b pitcher_crop 0.0 0 0.0
+b pitcher_plant 0.0 0 0.0
+b beetroots 0.0 0 0.0
+b dirt_path 0.65 0 0.65
+b end_gateway -1.0 0 3600000.0
+b repeating_command_block -1.0 1 3600000.0
+b chain_command_block -1.0 1 3600000.0
+b frosted_ice 0.5 0 0.5
+b brittle_ice 0.5 0 0.5
+b magma_block 0.5 1 0.5
+b nether_wart_block 1.0 0 1.0
+b red_nether_bricks 2.0 1 6.0
+b bone_block 2.0 1 2.0
+b structure_void 0.0 0 0.0
+b observer 3.0 1 3.0
+b shulker_box 2.0 0 2.0
+b white_shulker_box 2.0 0 2.0
+b orange_shulker_box 2.0 0 2.0
+b magenta_shulker_box 2.0 0 2.0
+b light_blue_shulker_box 2.0 0 2.0
+b yellow_shulker_box 2.0 0 2.0
+b lime_shulker_box 2.0 0 2.0
+b pink_shulker_box 2.0 0 2.0
+b gray_shulker_box 2.0 0 2.0
+b light_gray_shulker_box 2.0 0 2.0
+b cyan_shulker_box 2.0 0 2.0
+b purple_shulker_box 2.0 0 2.0
+b blue_shulker_box 2.0 0 2.0
+b brown_shulker_box 2.0 0 2.0
+b green_shulker_box 2.0 0 2.0
+b red_shulker_box 2.0 0 2.0
+b black_shulker_box 2.0 0 2.0
+b white_glazed_terracotta 1.4 1 1.4
+b orange_glazed_terracotta 1.4 1 1.4
+b magenta_glazed_terracotta 1.4 1 1.4
+b light_blue_glazed_terracotta 1.4 1 1.4
+b yellow_glazed_terracotta 1.4 1 1.4
+b lime_glazed_terracotta 1.4 1 1.4
+b pink_glazed_terracotta 1.4 1 1.4
+b gray_glazed_terracotta 1.4 1 1.4
+b light_gray_glazed_terracotta 1.4 1 1.4
+b cyan_glazed_terracotta 1.4 1 1.4
+b purple_glazed_terracotta 1.4 1 1.4
+b blue_glazed_terracotta 1.4 1 1.4
+b brown_glazed_terracotta 1.4 1 1.4
+b green_glazed_terracotta 1.4 1 1.4
+b red_glazed_terracotta 1.4 1 1.4
+b black_glazed_terracotta 1.4 1 1.4
+b white_concrete 1.8 1 1.8
+b orange_concrete 1.8 1 1.8
+b magenta_concrete 1.8 1 1.8
+b light_blue_concrete 1.8 1 1.8
+b yellow_concrete 1.8 1 1.8
+b lime_concrete 1.8 1 1.8
+b pink_concrete 1.8 1 1.8
+b gray_concrete 1.8 1 1.8
+b light_gray_concrete 1.8 1 1.8
+b cyan_concrete 1.8 1 1.8
+b purple_concrete 1.8 1 1.8
+b blue_concrete 1.8 1 1.8
+b brown_concrete 1.8 1 1.8
+b green_concrete 1.8 1 1.8
+b red_concrete 1.8 1 1.8
+b black_concrete 1.8 1 1.8
+b white_concrete_stairs 1.8 1 1.8
+b orange_concrete_stairs 1.8 1 1.8
+b magenta_concrete_stairs 1.8 1 1.8
+b light_blue_concrete_stairs 1.8 1 1.8
+b yellow_concrete_stairs 1.8 1 1.8
+b lime_concrete_stairs 1.8 1 1.8
+b pink_concrete_stairs 1.8 1 1.8
+b gray_concrete_stairs 1.8 1 1.8
+b light_gray_concrete_stairs 1.8 1 1.8
+b cyan_concrete_stairs 1.8 1 1.8
+b purple_concrete_stairs 1.8 1 1.8
+b blue_concrete_stairs 1.8 1 1.8
+b brown_concrete_stairs 1.8 1 1.8
+b green_concrete_stairs 1.8 1 1.8
+b red_concrete_stairs 1.8 1 1.8
+b black_concrete_stairs 1.8 1 1.8
+b white_concrete_slab 1.8 1 1.8
+b orange_concrete_slab 1.8 1 1.8
+b magenta_concrete_slab 1.8 1 1.8
+b light_blue_concrete_slab 1.8 1 1.8
+b yellow_concrete_slab 1.8 1 1.8
+b lime_concrete_slab 1.8 1 1.8
+b pink_concrete_slab 1.8 1 1.8
+b gray_concrete_slab 1.8 1 1.8
+b light_gray_concrete_slab 1.8 1 1.8
+b cyan_concrete_slab 1.8 1 1.8
+b purple_concrete_slab 1.8 1 1.8
+b blue_concrete_slab 1.8 1 1.8
+b brown_concrete_slab 1.8 1 1.8
+b green_concrete_slab 1.8 1 1.8
+b red_concrete_slab 1.8 1 1.8
+b black_concrete_slab 1.8 1 1.8
+b white_concrete_powder 0.5 0 0.5
+b orange_concrete_powder 0.5 0 0.5
+b magenta_concrete_powder 0.5 0 0.5
+b light_blue_concrete_powder 0.5 0 0.5
+b yellow_concrete_powder 0.5 0 0.5
+b lime_concrete_powder 0.5 0 0.5
+b pink_concrete_powder 0.5 0 0.5
+b gray_concrete_powder 0.5 0 0.5
+b light_gray_concrete_powder 0.5 0 0.5
+b cyan_concrete_powder 0.5 0 0.5
+b purple_concrete_powder 0.5 0 0.5
+b blue_concrete_powder 0.5 0 0.5
+b brown_concrete_powder 0.5 0 0.5
+b green_concrete_powder 0.5 0 0.5
+b red_concrete_powder 0.5 0 0.5
+b black_concrete_powder 0.5 0 0.5
+b kelp 0.0 0 0.0
+b kelp_plant 0.0 0 0.0
+b dried_kelp_block 0.5 0 2.5
+b turtle_egg 0.5 0 0.5
+b sniffer_egg 0.5 0 0.5
+b dried_ghast 0.0 0 0.0
+b dead_tube_coral_block 1.5 1 6.0
+b dead_brain_coral_block 1.5 1 6.0
+b dead_bubble_coral_block 1.5 1 6.0
+b dead_fire_coral_block 1.5 1 6.0
+b dead_horn_coral_block 1.5 1 6.0
+b tube_coral_block 1.5 1 6.0
+b brain_coral_block 1.5 1 6.0
+b bubble_coral_block 1.5 1 6.0
+b fire_coral_block 1.5 1 6.0
+b horn_coral_block 1.5 1 6.0
+b dead_tube_coral 0.0 1 0.0
+b dead_brain_coral 0.0 1 0.0
+b dead_bubble_coral 0.0 1 0.0
+b dead_fire_coral 0.0 1 0.0
+b dead_horn_coral 0.0 1 0.0
+b tube_coral 0.0 0 0.0
+b brain_coral 0.0 0 0.0
+b bubble_coral 0.0 0 0.0
+b fire_coral 0.0 0 0.0
+b horn_coral 0.0 0 0.0
+b dead_tube_coral_fan 0.0 1 0.0
+b dead_brain_coral_fan 0.0 1 0.0
+b dead_bubble_coral_fan 0.0 1 0.0
+b dead_fire_coral_fan 0.0 1 0.0
+b dead_horn_coral_fan 0.0 1 0.0
+b tube_coral_fan 0.0 0 0.0
+b brain_coral_fan 0.0 0 0.0
+b bubble_coral_fan 0.0 0 0.0
+b fire_coral_fan 0.0 0 0.0
+b horn_coral_fan 0.0 0 0.0
+b dead_tube_coral_wall_fan 0.0 1 0.0
+b dead_brain_coral_wall_fan 0.0 1 0.0
+b dead_bubble_coral_wall_fan 0.0 1 0.0
+b dead_fire_coral_wall_fan 0.0 1 0.0
+b dead_horn_coral_wall_fan 0.0 1 0.0
+b tube_coral_wall_fan 0.0 0 0.0
+b brain_coral_wall_fan 0.0 0 0.0
+b bubble_coral_wall_fan 0.0 0 0.0
+b fire_coral_wall_fan 0.0 0 0.0
+b horn_coral_wall_fan 0.0 0 0.0
+b sea_pickle 0.0 0 0.0
+b blue_ice 2.8 0 2.8
+b conduit 3.0 0 3.0
+b bamboo_sapling 1.0 0 1.0
+b bamboo 1.0 0 1.0
+b potted_bamboo 0.0 0 0.0
+b void_air 0.0 0 0.0
+b cave_air 0.0 0 0.0
+b bubble_column 0.0 0 0.0
+b polished_granite_stairs 1.5 1 6.0
+b smooth_red_sandstone_stairs 2.0 1 6.0
+b mossy_stone_brick_stairs 1.5 1 6.0
+b polished_diorite_stairs 1.5 1 6.0
+b mossy_cobblestone_stairs 2.0 1 6.0
+b end_stone_brick_stairs 3.0 1 9.0
+b stone_stairs 1.5 1 6.0
+b smooth_sandstone_stairs 2.0 1 6.0
+b smooth_quartz_stairs 2.0 1 6.0
+b granite_stairs 1.5 1 6.0
+b andesite_stairs 1.5 1 6.0
+b red_nether_brick_stairs 2.0 1 6.0
+b polished_andesite_stairs 1.5 1 6.0
+b diorite_stairs 1.5 1 6.0
+b polished_granite_slab 1.5 1 6.0
+b smooth_red_sandstone_slab 2.0 1 6.0
+b mossy_stone_brick_slab 1.5 1 6.0
+b polished_diorite_slab 1.5 1 6.0
+b mossy_cobblestone_slab 2.0 1 6.0
+b end_stone_brick_slab 3.0 1 9.0
+b smooth_sandstone_slab 2.0 1 6.0
+b smooth_quartz_slab 2.0 1 6.0
+b granite_slab 1.5 1 6.0
+b andesite_slab 1.5 1 6.0
+b red_nether_brick_slab 2.0 1 6.0
+b polished_andesite_slab 1.5 1 6.0
+b diorite_slab 1.5 1 6.0
+b brick_wall 2.0 1 6.0
+b prismarine_wall 1.5 1 6.0
+b red_sandstone_wall 0.8 1 0.8
+b mossy_stone_brick_wall 1.5 1 6.0
+b granite_wall 1.5 1 6.0
+b stone_brick_wall 1.5 1 6.0
+b mud_brick_wall 1.5 1 3.0
+b nether_brick_wall 2.0 1 6.0
+b andesite_wall 1.5 1 6.0
+b red_nether_brick_wall 2.0 1 6.0
+b sandstone_wall 0.8 1 0.8
+b end_stone_brick_wall 3.0 1 9.0
+b diorite_wall 1.5 1 6.0
+b scaffolding 0.0 0 0.0
+b loom 2.5 0 2.5
+b barrel 2.5 0 2.5
+b smoker 3.5 1 3.5
+b blast_furnace 3.5 1 3.5
+b cartography_table 2.5 0 2.5
+b fletching_table 2.5 0 2.5
+b grindstone 2.0 1 6.0
+b lectern 2.5 0 2.5
+b smithing_table 2.5 0 2.5
+b stonecutter 3.5 1 3.5
+b bell 5.0 0 5.0
+b lantern 3.5 0 3.5
+b soul_lantern 3.5 0 3.5
+b copper_lantern 3.5 0 3.5
+b exposed_copper_lantern 3.5 0 3.5
+b weathered_copper_lantern 3.5 0 3.5
+b oxidized_copper_lantern 3.5 0 3.5
+b waxed_copper_lantern 3.5 0 3.5
+b waxed_exposed_copper_lantern 3.5 0 3.5
+b waxed_weathered_copper_lantern 3.5 0 3.5
+b waxed_oxidized_copper_lantern 3.5 0 3.5
+b campfire 2.0 0 2.0
+b soul_campfire 2.0 0 2.0
+b sweet_berry_bush 0.0 0 0.0
+b warped_stem 2.0 0 2.0
+b stripped_warped_stem 2.0 0 2.0
+b warped_hyphae 2.0 0 2.0
+b stripped_warped_hyphae 2.0 0 2.0
+b warped_nylium 0.4 1 0.4
+b warped_fungus 0.0 0 0.0
+b warped_wart_block 1.0 0 1.0
+b warped_roots 0.0 0 0.0
+b nether_sprouts 0.0 0 0.0
+b crimson_stem 2.0 0 2.0
+b stripped_crimson_stem 2.0 0 2.0
+b crimson_hyphae 2.0 0 2.0
+b stripped_crimson_hyphae 2.0 0 2.0
+b crimson_nylium 0.4 1 0.4
+b crimson_fungus 0.0 0 0.0
+b shroomlight 1.0 0 1.0
+b weeping_vines 0.0 0 0.0
+b weeping_vines_plant 0.0 0 0.0
+b twisting_vines 0.0 0 0.0
+b twisting_vines_plant 0.0 0 0.0
+b crimson_roots 0.0 0 0.0
+b crimson_planks 2.0 0 3.0
+b warped_planks 2.0 0 3.0
+b crimson_slab 2.0 0 3.0
+b warped_slab 2.0 0 3.0
+b crimson_pressure_plate 0.5 0 0.5
+b warped_pressure_plate 0.5 0 0.5
+b crimson_fence 2.0 0 3.0
+b warped_fence 2.0 0 3.0
+b crimson_trapdoor 3.0 0 3.0
+b warped_trapdoor 3.0 0 3.0
+b crimson_fence_gate 2.0 0 3.0
+b warped_fence_gate 2.0 0 3.0
+b crimson_stairs 2.0 0 3.0
+b warped_stairs 2.0 0 3.0
+b crimson_button 0.5 0 0.5
+b warped_button 0.5 0 0.5
+b crimson_door 3.0 0 3.0
+b warped_door 3.0 0 3.0
+b crimson_sign 1.0 0 1.0
+b warped_sign 1.0 0 1.0
+b crimson_wall_sign 1.0 0 1.0
+b warped_wall_sign 1.0 0 1.0
+b structure_block -1.0 1 3600000.0
+b jigsaw -1.0 1 3600000.0
+b test_block -1.0 0 3600000.0
+b test_instance_block -1.0 0 3600000.0
+b composter 0.6 0 0.6
+b target 0.5 0 0.5
+b bee_nest 0.3 0 0.3
+b beehive 0.6 0 0.6
+b honey_block 0.0 0 0.0
+b honeycomb_block 0.6 0 0.6
+b netherite_block 50.0 1 1200.0
+b ancient_debris 30.0 1 1200.0
+b crying_obsidian 50.0 1 1200.0
+b respawn_anchor 50.0 1 1200.0
+b potted_crimson_fungus 0.0 0 0.0
+b potted_warped_fungus 0.0 0 0.0
+b potted_crimson_roots 0.0 0 0.0
+b potted_warped_roots 0.0 0 0.0
+b lodestone 3.5 1 3.5
+b blackstone 1.5 1 6.0
+b blackstone_stairs 1.5 1 6.0
+b blackstone_wall 1.5 1 6.0
+b blackstone_slab 2.0 1 6.0
+b polished_blackstone 2.0 1 6.0
+b polished_blackstone_bricks 1.5 1 6.0
+b cracked_polished_blackstone_bricks 1.5 1 6.0
+b chiseled_polished_blackstone 1.5 1 6.0
+b polished_blackstone_brick_slab 2.0 1 6.0
+b polished_blackstone_brick_stairs 1.5 1 6.0
+b polished_blackstone_brick_wall 1.5 1 6.0
+b gilded_blackstone 1.5 1 6.0
+b polished_blackstone_stairs 2.0 1 6.0
+b polished_blackstone_slab 2.0 1 6.0
+b polished_blackstone_pressure_plate 0.5 0 0.5
+b polished_blackstone_button 0.5 0 0.5
+b polished_blackstone_wall 2.0 1 6.0
+b chiseled_nether_bricks 2.0 1 6.0
+b cracked_nether_bricks 2.0 1 6.0
+b quartz_bricks 0.8 1 0.8
+b candle 0.1 0 0.1
+b white_candle 0.1 0 0.1
+b orange_candle 0.1 0 0.1
+b magenta_candle 0.1 0 0.1
+b light_blue_candle 0.1 0 0.1
+b yellow_candle 0.1 0 0.1
+b lime_candle 0.1 0 0.1
+b pink_candle 0.1 0 0.1
+b gray_candle 0.1 0 0.1
+b light_gray_candle 0.1 0 0.1
+b cyan_candle 0.1 0 0.1
+b purple_candle 0.1 0 0.1
+b blue_candle 0.1 0 0.1
+b brown_candle 0.1 0 0.1
+b green_candle 0.1 0 0.1
+b red_candle 0.1 0 0.1
+b black_candle 0.1 0 0.1
+b candle_cake 0.5 0 0.5
+b white_candle_cake 0.5 0 0.5
+b orange_candle_cake 0.5 0 0.5
+b magenta_candle_cake 0.5 0 0.5
+b light_blue_candle_cake 0.5 0 0.5
+b yellow_candle_cake 0.5 0 0.5
+b lime_candle_cake 0.5 0 0.5
+b pink_candle_cake 0.5 0 0.5
+b gray_candle_cake 0.5 0 0.5
+b light_gray_candle_cake 0.5 0 0.5
+b cyan_candle_cake 0.5 0 0.5
+b purple_candle_cake 0.5 0 0.5
+b blue_candle_cake 0.5 0 0.5
+b brown_candle_cake 0.5 0 0.5
+b green_candle_cake 0.5 0 0.5
+b red_candle_cake 0.5 0 0.5
+b black_candle_cake 0.5 0 0.5
+b amethyst_block 1.5 1 1.5
+b ice_crystal 1.5 0 1.5
+b budding_amethyst 1.5 1 1.5
+b amethyst_cluster 1.5 0 1.5
+b large_amethyst_bud 1.5 0 1.5
+b medium_amethyst_bud 1.5 0 1.5
+b small_amethyst_bud 1.5 0 1.5
+b tuff 1.5 1 6.0
+b tuff_slab 1.5 1 6.0
+b tuff_stairs 1.5 1 6.0
+b tuff_wall 1.5 1 6.0
+b polished_tuff 1.5 1 6.0
+b polished_tuff_slab 1.5 1 6.0
+b polished_tuff_stairs 1.5 1 6.0
+b polished_tuff_wall 1.5 1 6.0
+b chiseled_tuff 1.5 1 6.0
+b tuff_bricks 1.5 1 6.0
+b tuff_brick_slab 1.5 1 6.0
+b tuff_brick_stairs 1.5 1 6.0
+b tuff_brick_wall 1.5 1 6.0
+b chiseled_tuff_bricks 1.5 1 6.0
+b sulfur 1.5 1 6.0
+b potent_sulfur 1.5 1 6.0
+b sulfur_slab 1.5 1 6.0
+b sulfur_stairs 1.5 1 6.0
+b sulfur_wall 1.5 1 6.0
+b polished_sulfur 1.5 1 6.0
+b polished_sulfur_slab 1.5 1 6.0
+b polished_sulfur_stairs 1.5 1 6.0
+b polished_sulfur_wall 1.5 1 6.0
+b sulfur_bricks 1.5 1 6.0
+b sulfur_brick_slab 1.5 1 6.0
+b sulfur_brick_stairs 1.5 1 6.0
+b sulfur_brick_wall 1.5 1 6.0
+b chiseled_sulfur 1.5 1 6.0
+b cinnabar 1.5 1 6.0
+b cinnabar_slab 1.5 1 6.0
+b cinnabar_stairs 1.5 1 6.0
+b cinnabar_wall 1.5 1 6.0
+b polished_cinnabar 1.5 1 6.0
+b polished_cinnabar_slab 1.5 1 6.0
+b polished_cinnabar_stairs 1.5 1 6.0
+b polished_cinnabar_wall 1.5 1 6.0
+b cinnabar_bricks 1.5 1 6.0
+b cinnabar_brick_slab 1.5 1 6.0
+b cinnabar_brick_stairs 1.5 1 6.0
+b cinnabar_brick_wall 1.5 1 6.0
+b chiseled_cinnabar 1.5 1 6.0
+b calcite 0.75 1 0.75
+b calcite_pillar 0.75 1 0.75
+b calcite_slab 0.75 1 0.75
+b calcite_stairs 0.75 1 0.75
+b calcite_wall 0.75 1 0.75
+b polished_calcite 0.75 1 0.75
+b polished_calcite_slab 0.75 1 0.75
+b polished_calcite_stairs 0.75 1 0.75
+b polished_calcite_wall 0.75 1 0.75
+b polished_calcite_bricks 0.75 1 0.75
+b polished_calcite_brick_slab 0.75 1 0.75
+b polished_calcite_brick_stairs 0.75 1 0.75
+b polished_calcite_brick_wall 0.75 1 0.75
+b tinted_glass 0.3 0 0.3
+b powder_snow 0.25 0 0.25
+b sculk_sensor 1.5 0 1.5
+b calibrated_sculk_sensor 1.5 0 1.5
+b sculk 0.2 0 0.2
+b sculk_vein 0.2 0 0.2
+b sculk_catalyst 3.0 0 3.0
+b sculk_shrieker 3.0 0 3.0
+b chiseled_soulshale 2.0 0 6.0
+b copper_block 3.0 1 6.0
+b exposed_copper 3.0 1 6.0
+b weathered_copper 3.0 1 6.0
+b oxidized_copper 3.0 1 6.0
+b waxed_copper_block 3.0 1 6.0
+b waxed_exposed_copper 3.0 1 6.0
+b waxed_weathered_copper 3.0 1 6.0
+b waxed_oxidized_copper 3.0 1 6.0
+b copper_ore 3.0 1 3.0
+b deepslate_copper_ore 4.5 1 3.0
+b cut_copper 3.0 1 6.0
+b exposed_cut_copper 3.0 1 6.0
+b weathered_cut_copper 3.0 1 6.0
+b oxidized_cut_copper 3.0 1 6.0
+b waxed_cut_copper 3.0 1 6.0
+b waxed_exposed_cut_copper 3.0 1 6.0
+b waxed_weathered_cut_copper 3.0 1 6.0
+b waxed_oxidized_cut_copper 3.0 1 6.0
+b chiseled_copper 3.0 1 6.0
+b exposed_chiseled_copper 3.0 1 6.0
+b weathered_chiseled_copper 3.0 1 6.0
+b oxidized_chiseled_copper 3.0 1 6.0
+b waxed_chiseled_copper 3.0 1 6.0
+b waxed_exposed_chiseled_copper 3.0 1 6.0
+b waxed_weathered_chiseled_copper 3.0 1 6.0
+b waxed_oxidized_chiseled_copper 3.0 1 6.0
+b cut_copper_stairs 3.0 1 6.0
+b exposed_cut_copper_stairs 3.0 1 6.0
+b weathered_cut_copper_stairs 3.0 1 6.0
+b oxidized_cut_copper_stairs 3.0 1 6.0
+b waxed_cut_copper_stairs 3.0 1 6.0
+b waxed_exposed_cut_copper_stairs 3.0 1 6.0
+b waxed_weathered_cut_copper_stairs 3.0 1 6.0
+b waxed_oxidized_cut_copper_stairs 3.0 1 6.0
+b cut_copper_slab 3.0 1 6.0
+b exposed_cut_copper_slab 3.0 1 6.0
+b weathered_cut_copper_slab 3.0 1 6.0
+b oxidized_cut_copper_slab 3.0 1 6.0
+b waxed_cut_copper_slab 3.0 1 6.0
+b waxed_exposed_cut_copper_slab 3.0 1 6.0
+b waxed_weathered_cut_copper_slab 3.0 1 6.0
+b waxed_oxidized_cut_copper_slab 3.0 1 6.0
+b copper_door 3.0 0 6.0
+b exposed_copper_door 3.0 0 6.0
+b weathered_copper_door 3.0 0 6.0
+b oxidized_copper_door 3.0 0 6.0
+b waxed_copper_door 3.0 0 6.0
+b waxed_exposed_copper_door 3.0 0 6.0
+b waxed_weathered_copper_door 3.0 0 6.0
+b waxed_oxidized_copper_door 3.0 0 6.0
+b copper_trapdoor 3.0 1 6.0
+b exposed_copper_trapdoor 3.0 1 6.0
+b weathered_copper_trapdoor 3.0 1 6.0
+b oxidized_copper_trapdoor 3.0 1 6.0
+b waxed_copper_trapdoor 3.0 1 6.0
+b waxed_exposed_copper_trapdoor 3.0 1 6.0
+b waxed_weathered_copper_trapdoor 3.0 1 6.0
+b waxed_oxidized_copper_trapdoor 3.0 1 6.0
+b copper_grate 3.0 1 6.0
+b exposed_copper_grate 3.0 1 6.0
+b weathered_copper_grate 3.0 1 6.0
+b oxidized_copper_grate 3.0 1 6.0
+b waxed_copper_grate 3.0 1 6.0
+b waxed_exposed_copper_grate 3.0 1 6.0
+b waxed_weathered_copper_grate 3.0 1 6.0
+b waxed_oxidized_copper_grate 3.0 1 6.0
+b copper_bulb 3.0 1 6.0
+b exposed_copper_bulb 3.0 1 6.0
+b weathered_copper_bulb 3.0 1 6.0
+b oxidized_copper_bulb 3.0 1 6.0
+b waxed_copper_bulb 3.0 1 6.0
+b waxed_exposed_copper_bulb 3.0 1 6.0
+b waxed_weathered_copper_bulb 3.0 1 6.0
+b waxed_oxidized_copper_bulb 3.0 1 6.0
+b copper_chest 3.0 1 6.0
+b exposed_copper_chest 3.0 1 6.0
+b weathered_copper_chest 3.0 1 6.0
+b oxidized_copper_chest 3.0 1 6.0
+b waxed_copper_chest 3.0 1 6.0
+b waxed_exposed_copper_chest 3.0 1 6.0
+b waxed_weathered_copper_chest 3.0 1 6.0
+b waxed_oxidized_copper_chest 3.0 1 6.0
+b copper_golem_statue 3.0 0 6.0
+b exposed_copper_golem_statue 3.0 0 6.0
+b weathered_copper_golem_statue 3.0 0 6.0
+b oxidized_copper_golem_statue 3.0 0 6.0
+b waxed_copper_golem_statue 3.0 0 6.0
+b waxed_exposed_copper_golem_statue 3.0 0 6.0
+b waxed_weathered_copper_golem_statue 3.0 0 6.0
+b waxed_oxidized_copper_golem_statue 3.0 0 6.0
+b lightning_rod 3.0 1 6.0
+b exposed_lightning_rod 3.0 1 6.0
+b weathered_lightning_rod 3.0 1 6.0
+b oxidized_lightning_rod 3.0 1 6.0
+b waxed_lightning_rod 3.0 1 6.0
+b waxed_exposed_lightning_rod 3.0 1 6.0
+b waxed_weathered_lightning_rod 3.0 1 6.0
+b waxed_oxidized_lightning_rod 3.0 1 6.0
+b dripstone_block 1.5 1 1.0
+b icicle 0.5 0 0.5
+b pointed_dripstone 1.5 0 3.0
+b sulfur_spike 1.5 0 3.0
+b cave_vines 0.0 0 0.0
+b cave_vines_plant 0.0 0 0.0
+b spore_blossom 0.0 0 0.0
+b azalea 0.0 0 0.0
+b flowering_azalea 0.0 0 0.0
+b moss_carpet 0.1 0 0.1
+b pink_petals 0.0 0 0.0
+b wildflowers 0.0 0 0.0
+b leaf_litter 0.0 0 0.0
+b moss_block 0.1 0 0.1
+b big_dripleaf 0.1 0 0.1
+b big_dripleaf_stem 0.1 0 0.1
+b small_dripleaf 0.0 0 0.0
+b hanging_roots 0.0 0 0.0
+b rooted_dirt 0.5 0 0.5
+b mud 0.5 0 0.5
+b deepslate 3.0 1 6.0
+b cobbled_deepslate 3.5 1 6.0
+b cobbled_deepslate_stairs 3.5 1 6.0
+b cobbled_deepslate_slab 3.5 1 6.0
+b cobbled_deepslate_wall 3.5 1 6.0
+b polished_deepslate 3.5 1 6.0
+b polished_deepslate_stairs 3.5 1 6.0
+b polished_deepslate_slab 3.5 1 6.0
+b polished_deepslate_wall 3.5 1 6.0
+b deepslate_tiles 3.5 1 6.0
+b deepslate_tile_stairs 3.5 1 6.0
+b deepslate_tile_slab 3.5 1 6.0
+b deepslate_tile_wall 3.5 1 6.0
+b deepslate_bricks 3.5 1 6.0
+b deepslate_brick_stairs 3.5 1 6.0
+b deepslate_brick_slab 3.5 1 6.0
+b deepslate_brick_wall 3.5 1 6.0
+b chiseled_deepslate 3.5 1 6.0
+b cracked_deepslate_bricks 3.5 1 6.0
+b cracked_deepslate_tiles 3.5 1 6.0
+b infested_deepslate 1.5 0 0.75
+b smooth_basalt 1.25 1 4.2
+b raw_iron_block 5.0 1 6.0
+b raw_copper_block 5.0 1 6.0
+b raw_gold_block 5.0 1 6.0
+b potted_azalea_bush 0.0 0 0.0
+b potted_flowering_azalea_bush 0.0 0 0.0
+b ochre_froglight 0.3 0 0.3
+b verdant_froglight 0.3 0 0.3
+b pearlescent_froglight 0.3 0 0.3
+b frogspawn 0.0 0 0.0
+b reinforced_deepslate 55.0 0 1200.0
+b decorated_pot 0.0 0 0.0
+b crafter 1.5 0 3.5
+b trial_spawner 50.0 0 50.0
+b vault 50.0 0 50.0
+b heavy_core 10.0 0 1200.0
+b pale_moss_block 0.1 0 0.1
+b pale_moss_carpet 0.1 0 0.1
+b pale_hanging_moss 0.0 0 0.0
+b open_eyeblossom 0.0 0 0.0
+b closed_eyeblossom 0.0 0 0.0
+b potted_open_eyeblossom 0.0 0 0.0
+b potted_closed_eyeblossom 0.0 0 0.0
+b firefly_bush 0.0 0 0.0
 t copper_axe #incorrect_for_copper_tool:-:0;#mineable/axe:5:1
 t copper_hoe #incorrect_for_copper_tool:-:0;#mineable/hoe:5:1
 t copper_pickaxe #incorrect_for_copper_tool:-:0;#mineable/pickaxe:5:1

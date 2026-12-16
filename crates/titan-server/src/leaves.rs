@@ -9,6 +9,9 @@ use crate::state::Shared;
 
 type Pos = (i32, i32, i32);
 
+/// A leaf that will go: when, and where it is.
+pub type Decaying = (i64, Pos);
+
 /// How far a leaf may be from a log, counted through leaves.
 const REACH: i32 = 6;
 

@@ -226,6 +226,29 @@ impl Mobs {
 
     /// A player hit a creature. Returns true if it was one of ours.
     pub fn attack(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32) -> bool {
+        self.hurt(shared, from, Some(by), entity_id, damage, ATTACK_REACH)
+    }
+
+    /// An explosion at `center`: every creature near it is hurt and thrown back, less the further away it is.
+    pub fn blast(&self, shared: &Shared, center: (f64, f64, f64), power: f32) {
+        let reach = f64::from(power) * 2.0;
+        let caught: Vec<(i32, f32)> = self
+            .state()
+            .list
+            .iter()
+            .filter(|m| m.dead == 0)
+            .filter_map(|m| {
+                let distance = ((m.pos.0 - center.0).powi(2) + (m.pos.1 - center.1).powi(2) + (m.pos.2 - center.2).powi(2)).sqrt();
+                (distance < reach).then(|| (m.id, crate::explosion::damage_at(distance, power)))
+            })
+            .collect();
+        for (id, damage) in caught {
+            self.hurt(shared, center, None, id, damage, reach);
+        }
+    }
+
+    /// Hurts one creature from `from`, by a player if `by` is given.
+    fn hurt(&self, shared: &Shared, from: (f64, f64, f64), by: Option<(Uuid, i32)>, entity_id: i32, damage: f32, reach: f64) -> bool {
         let mut state = self.state();
         let State { list, rng } = &mut *state;
         let mut drops: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
@@ -233,14 +256,14 @@ impl Mobs {
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
         // Out of reach, or still flinching from the last hit.
-        if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > ATTACK_REACH || m.hurt > 0 {
+        if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach || m.hurt > 0 {
             return true;
         }
         m.health -= damage;
         m.hurt = HURT_TICKS;
         let away = dz.atan2(dx);
         let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
-        shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: Some(by.1) }));
+        shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: by.map(|b| b.1) }));
         shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
         // The cry of pain, or the last one: clients do not make these on their own.
         let cry = m.kind.ambient().replace(".ambient", if m.health <= 0.0 { ".death" } else { ".hurt" });
@@ -273,7 +296,7 @@ impl Mobs {
             m.wait = 0;
         }
         drop(state);
-        if reward > 0 {
+        if let (true, Some(by)) = (reward > 0, by) {
             shared.players.award_xp(by.0, reward);
         }
         for (pos, name, count) in drops {

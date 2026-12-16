@@ -942,6 +942,7 @@ mod tests {
             let stack = crate::station::pack_box(crate::drops::item_named("shulker_box").unwrap(), &contents);
             encode_typed(o, &titan_protocol::packets::play::ContainerSetSlot { window: 0, state_id: 0, slot: 36, stack }).unwrap()
         });
+        add("Explode", &|o| o.extend_from_slice(&crate::explosion::packet((1.5, 70.0, -2.5), 4.0, 12)));
         add("BlockChangedAck", &|o| encode_typed(o, &BlockChangedAck { sequence: 9 }).unwrap());
         add("BlockUpdate", &|o| encode_typed(o, &BlockUpdate { pos: (1, 70, -2), state: 9 }).unwrap());
         add("ChunkBatchStart", &|o| encode_typed(o, &ChunkBatchStart).unwrap());

@@ -17,6 +17,8 @@ struct Rule {
 struct Data {
     /// Block name to hardness and whether it needs the right tool to drop anything.
     blocks: HashMap<&'static str, (f32, bool)>,
+    /// Block name to how well it stands up to explosions.
+    blast: HashMap<&'static str, f32>,
     tools: HashMap<&'static str, Vec<Rule>>,
     tags: HashMap<&'static str, HashSet<&'static str>>,
 }
@@ -25,6 +27,7 @@ fn data() -> &'static Data {
     static DATA: OnceLock<Data> = OnceLock::new();
     DATA.get_or_init(|| {
         let (mut blocks, mut tools, mut tags) = (HashMap::new(), HashMap::new(), HashMap::new());
+        let mut blast = HashMap::new();
         for line in include_str!("../data/mining.txt").lines() {
             let p: Vec<&'static str> = line.splitn(3, ' ').collect();
             match p.as_slice() {
@@ -32,6 +35,9 @@ fn data() -> &'static Data {
                     let mut it = rest.split(' ');
                     if let (Some(h), Some(r)) = (it.next().and_then(|h| h.parse().ok()), it.next()) {
                         blocks.insert(*name, (h, r == "1"));
+                        if let Some(resistance) = it.next().and_then(|v| v.parse().ok()) {
+                            blast.insert(*name, resistance);
+                        }
                     }
                 }
                 ["t", item, rules] => {
@@ -55,7 +61,7 @@ fn data() -> &'static Data {
                 _ => {}
             }
         }
-        Data { blocks, tools, tags }
+        Data { blocks, tools, tags, blast }
     })
 }
 
@@ -64,6 +70,11 @@ fn matches(rule: &Rule, block: &str) -> bool {
         Some(tag) => data().tags.get(tag).is_some_and(|set| set.contains(block)),
         None => rule.names.contains(&block),
     }
+}
+
+/// How well a block stands up to explosions (stone 6, obsidian 1200).
+pub fn blast_resistance(block: &str) -> f32 {
+    data().blast.get(block).copied().unwrap_or(0.0)
 }
 
 /// Whether a block can be mined at all in survival.

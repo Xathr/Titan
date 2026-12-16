@@ -972,6 +972,36 @@ mod tests {
         assert_eq!((leaves_at(10), leaves_at(20)), (0, 3), "the felled tree's leaves went, the other tree kept its own");
     }
 
+    /// Lit TNT goes off after its fuse: the ground around it is gone, and TNT caught in the blast goes off too.
+    #[tokio::test]
+    async fn tnt_blows_a_hole_and_sets_off_its_neighbour() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let _s = login_and_join(addr, "Alice").await;
+        let blocks = shared.world.blocks();
+        let tnt = blocks.state_for_item(crate::drops::item_named("tnt").unwrap()).unwrap();
+        // One lit on the grass, another unlit two blocks along.
+        shared.edit_block((30, -60, 30), tnt).unwrap();
+        shared.edit_block((32, -60, 30), tnt).unwrap();
+        assert!(crate::explosion::ignite(&shared, "flint_and_steel", (30, -60, 30)));
+        let air = |pos: (i32, i32, i32)| shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| blocks.is_air(s));
+        assert!(air((30, -60, 30)), "the lit block is gone at once");
+        for _ in 0..200 {
+            if air((30, -61, 30)) && air((32, -60, 30)) && shared.primed.lock().unwrap().is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(air((30, -61, 30)), "the grass under it was blown away");
+        assert!(air((32, -60, 30)), "the second TNT was set off");
+        assert!(shared.primed.lock().unwrap().is_empty(), "and has gone off too");
+    }
+
     /// Sand put in mid-air falls to the ground, and sand above it follows.
     #[tokio::test]
     async fn sand_falls_until_something_holds_it() {
