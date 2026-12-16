@@ -54,13 +54,14 @@ enum Kind {
     Zombie,
     Spider,
     Creeper,
+    Skeleton,
 }
 
 impl Kind {
     const ANIMALS: [Kind; 4] = [Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken];
 
     fn hostile(self) -> bool {
-        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper)
+        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton)
     }
 
     /// The id in the entity type registry.
@@ -73,13 +74,14 @@ impl Kind {
             Kind::Zombie => 156,
             Kind::Spider => 129,
             Kind::Creeper => 32,
+            Kind::Skeleton => 120,
         }
     }
 
     /// Experience for killing it: animals give a little, zombies five.
     fn experience(self) -> u32 {
         match self {
-            Kind::Zombie | Kind::Spider | Kind::Creeper => 5,
+            Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton => 5,
             _ => 2,
         }
     }
@@ -95,6 +97,7 @@ impl Kind {
             Kind::Spider => "entity.spider.ambient",
             // Creepers make no sound until it is too late; this only names their cries of pain.
             Kind::Creeper => "entity.creeper.ambient",
+            Kind::Skeleton => "entity.skeleton.ambient",
         }
     }
 
@@ -103,7 +106,7 @@ impl Kind {
             Kind::Pig | Kind::Cow => 10.0,
             Kind::Sheep => 8.0,
             Kind::Chicken => 4.0,
-            Kind::Zombie | Kind::Creeper => 20.0,
+            Kind::Zombie | Kind::Creeper | Kind::Skeleton => 20.0,
             Kind::Spider => 16.0,
         }
     }
@@ -128,6 +131,7 @@ impl Kind {
             Kind::Zombie => &[("rotten_flesh", 0, 2)],
             Kind::Spider => &[("string", 0, 2)],
             Kind::Creeper => &[("gunpowder", 0, 2)],
+            Kind::Skeleton => &[("bone", 0, 2), ("arrow", 0, 2)],
         }
     }
 }
@@ -251,6 +255,7 @@ impl Mobs {
             Kind::Zombie => "zombie_spawn_egg",
             Kind::Spider => "spider_spawn_egg",
             Kind::Creeper => "creeper_spawn_egg",
+            Kind::Skeleton => "skeleton_spawn_egg",
         };
         crate::drops::item_named(name)
     }
@@ -441,7 +446,7 @@ impl Mobs {
                     m.cooldown -= 1;
                 }
                 // Sunlight burns zombies away.
-                if m.kind == Kind::Zombie && !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
+                if matches!(m.kind, Kind::Zombie | Kind::Skeleton) && !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
                     gone.push(m.id);
                     continue;
                 }
@@ -450,7 +455,22 @@ impl Mobs {
                 if let Some((id, p, d2)) = prey {
                     m.target = Some((p.0, p.2));
                     m.panic = 0;
-                    if m.kind == Kind::Creeper {
+                    if m.kind == Kind::Skeleton {
+                        // A skeleton keeps its distance and shoots every couple of seconds.
+                        if d2 < 100.0 {
+                            m.target = None;
+                            m.path.clear();
+                        }
+                        if d2 < 256.0 && m.cooldown == 0 {
+                            m.cooldown = 40;
+                            let from = (m.pos.0, m.pos.1 + 1.5, m.pos.2);
+                            crate::arrows::shoot(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), 3.0);
+                            m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
+                            if let Some(sound) = crate::sounds::id("entity.skeleton.shoot") {
+                                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                            }
+                        }
+                    } else if m.kind == Kind::Creeper {
                         // A creeper swells when it gets close, and calms down again if its prey gets away.
                         let near = d2 < 9.0 && (p.1 - m.pos.1).abs() < 3.0;
                         if m.fuse == 0 && near {
@@ -712,8 +732,9 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
     }
     // Mostly zombies, with spiders and creepers among them.
     let kind = match rng.unit() {
-        r if r < 0.5 => Kind::Zombie,
-        r if r < 0.75 => Kind::Spider,
+        r if r < 0.4 => Kind::Zombie,
+        r if r < 0.6 => Kind::Spider,
+        r if r < 0.8 => Kind::Skeleton,
         _ => Kind::Creeper,
     };
     let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0 };

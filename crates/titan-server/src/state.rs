@@ -86,6 +86,8 @@ pub struct Shared {
     scheduled: std::sync::Mutex<Schedule>,
     /// Sand, gravel and the like on their way down.
     pub falling: std::sync::Mutex<Vec<crate::gravity::Falling>>,
+    /// Arrows in flight.
+    pub arrows: std::sync::Mutex<Vec<crate::arrows::Arrow>>,
     /// Fires that are burning.
     pub burning: std::sync::Mutex<Vec<crate::fire::Burning>>,
     /// TNT that has been lit.
@@ -153,6 +155,7 @@ impl Shared {
             decaying: std::sync::Mutex::default(),
             primed: std::sync::Mutex::default(),
             burning: std::sync::Mutex::default(),
+            arrows: std::sync::Mutex::default(),
             stats: crate::stats::Stats::new(),
             next_entity_id: AtomicI32::new(1),
         })

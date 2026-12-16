@@ -4,6 +4,11 @@
 - **Fixed: clients on other versions were turned away** with "Your client does not have the data for Minecraft 26.4". A client that does not have 26.4's built-in data is now sent every registry in full (biomes, dimensions, damage types and the rest), which is what older clients need. Checked with a 1.21.4 login that goes through configuration and receives chunks.
 - New settings in `titan.toml`: `default_gamemode`, `hunger`, `fall_damage`, `item_despawn_seconds`, `spawn_animals`, `spawn_monsters`, `animals_per_player`, `monsters_per_player`. An existing file keeps working; delete it (or add the lines) to see them.
 - **Clear disconnect reasons.** When the server drops a player it now tells them why on their screen and prints the same in the console, instead of a bare "Disconnected". For players on other versions, a packet that cannot be translated is skipped and reported with its number rather than costing them the connection.
+- **Fixed: farming did nothing.** Tilling, planting, crop growth and crop loot used block data that only some blocks have, so hoes and seeds silently failed. They now work, checked by a test that tills, plants and feeds a crop with real clicks.
+- **Saplings grow into trees** on their own or with bone meal, if there is room above them.
+- **Grass spreads** onto dirt beside it and dies under solid blocks; **farmland** soaks near water, dries out away from it, and is trampled back to dirt when jumped on.
+- **Fire.** Flint and steel lights it; it burns for a few seconds, may take wood, leaves or wool beside it, and goes out. Standing in fire or lava hurts (lava did nothing before).
+- **Skeletons** keep their distance and shoot arrows; they burn in daylight like zombies.
 - **Breeding.** Feed two cows or sheep wheat, two pigs a carrot, potato or beetroot, or two chickens seeds, and they have a baby, which grows up in time (faster if fed). Babies drop nothing.
 - **Creepers and spiders** join the zombies at night. A creeper swells and hisses when it gets close and explodes if you do not get away; it calms down if you do. Spiders bite. Neither burns in daylight.
 - **TNT.** Flint and steel lights it; after its fuse it blows a hole the way the game does (tough blocks hold, obsidian is untouched), drops what the blocks drop, hurts and throws back players and creatures, and sets off other TNT it catches.

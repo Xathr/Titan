@@ -152,7 +152,7 @@ pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32) {
 pub fn prime(shared: &Shared, pos: Pos, fuse: i64) {
     let id = shared.next_entity_id();
     let at = (f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5);
-    shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::from_u128(0x7E47_0000_0000_0000_0000_0000_0000_0000 | id as u128), kind: TNT, x: at.0, y: at.1, z: at.2, data: 0 }));
+    shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::from_u128(0x7E47_0000_0000_0000_0000_0000_0000_0000 | id as u128), kind: TNT, x: at.0, y: at.1, z: at.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
     if let Some(sound) = crate::sounds::id("entity.tnt.primed") {
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 1.0, pitch: 1.0 }), pos.0, pos.2);
     }

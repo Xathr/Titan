@@ -54,7 +54,7 @@ pub fn check(shared: &Shared, pos: Pos) {
         return;
     }
     let id = shared.next_entity_id();
-    shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::from_u128(0xFA11_0000_0000_0000_0000_0000_0000_0000 | id as u128), kind: FALLING_BLOCK, x: f64::from(pos.0) + 0.5, y: f64::from(pos.1), z: f64::from(pos.2) + 0.5, data: i32::from(state) }));
+    shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::from_u128(0xFA11_0000_0000_0000_0000_0000_0000_0000 | id as u128), kind: FALLING_BLOCK, x: f64::from(pos.0) + 0.5, y: f64::from(pos.1), z: f64::from(pos.2) + 0.5, data: i32::from(state), velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
     let due = shared.world_ticks() + fall_ticks(pos.1 - land);
     shared.falling.lock().unwrap_or_else(|e| e.into_inner()).push((due, id, (pos.0, land, pos.2), state));
 }

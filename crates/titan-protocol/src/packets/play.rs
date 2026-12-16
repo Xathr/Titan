@@ -2231,6 +2231,10 @@ pub struct SpawnObject {
     pub y: f64,
     pub z: f64,
     pub data: i32,
+    /// Blocks a tick.
+    pub velocity: (f64, f64, f64),
+    pub yaw: f32,
+    pub pitch: f32,
 }
 
 impl Packet for SpawnObject {
@@ -2245,10 +2249,10 @@ impl Encode for SpawnObject {
         out.write_f64(self.x);
         out.write_f64(self.y);
         out.write_f64(self.z);
-        out.write_u8(0); // no velocity
-        out.write_u8(0);
-        out.write_u8(0);
-        out.write_u8(0);
+        write_lp_vec3(out, self.velocity);
+        out.write_u8(pack_angle(self.pitch));
+        out.write_u8(pack_angle(self.yaw));
+        out.write_u8(pack_angle(self.yaw));
         out.write_varint(self.data);
     }
 }

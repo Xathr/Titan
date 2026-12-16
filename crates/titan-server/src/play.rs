@@ -970,6 +970,7 @@ mod tests {
         });
         add("Explode", &|o| o.extend_from_slice(&crate::explosion::packet((1.5, 70.0, -2.5), 4.0, 12)));
         add("CreeperSwell", &|o| encode_typed(o, &SetEntityData { entity_id: 9, entries: vec![DataEntry::Int(16, 1)] }).unwrap());
+        add("ArrowSpawn", &|o| encode_typed(o, &titan_protocol::packets::play::SpawnObject { entity_id: 12, uuid: uuid::Uuid::from_u128(3), kind: 6, x: 1.0, y: 65.5, z: -2.0, data: 0, velocity: (1.2, 0.3, -0.4), yaw: 90.0, pitch: 10.0 }).unwrap());
         add("BlockChangedAck", &|o| encode_typed(o, &BlockChangedAck { sequence: 9 }).unwrap());
         add("BlockUpdate", &|o| encode_typed(o, &BlockUpdate { pos: (1, 70, -2), state: 9 }).unwrap());
         add("ChunkBatchStart", &|o| encode_typed(o, &ChunkBatchStart).unwrap());
