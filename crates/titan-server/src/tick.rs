@@ -55,6 +55,7 @@ pub async fn run(shared: Arc<Shared>) {
         crate::gravity::tick(&shared, ticks);
         crate::leaves::tick(&shared, ticks);
         crate::explosion::tick(&shared, ticks);
+        crate::fire::tick(&shared, ticks);
         if ticks % crate::hopper::EVERY == 0 {
             crate::hopper::tick(&shared);
         }

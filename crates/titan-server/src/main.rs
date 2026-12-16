@@ -14,6 +14,7 @@ mod crafting;
 mod config_data;
 mod connection;
 mod farming;
+mod fire;
 mod fluid;
 mod gravity;
 mod hopper;

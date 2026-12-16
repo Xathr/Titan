@@ -1073,6 +1073,34 @@ mod tests {
         assert_eq!(name(at), "oak_sapling");
     }
 
+    /// Fire lit on the ground burns for a while and goes out; next to wood it may take the wood with it.
+    #[tokio::test]
+    async fn fire_burns_out() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let _s = login_and_join(addr, "Alice").await;
+        let blocks = shared.world.blocks();
+        let name = |pos: (i32, i32, i32)| blocks.name_of(shared.world.block_at(pos.0, pos.1, pos.2).unwrap()).to_owned();
+        // On the top face of the grass at (50, -61, 50).
+        assert!(crate::fire::ignite(&shared, "flint_and_steel", (50, -61, 50), 1));
+        assert_eq!(name((50, -60, 50)), "fire");
+        assert_eq!(crate::fire::heat(&shared, (50, -60, 50)), 1.0);
+        for _ in 0..200 {
+            if name((50, -60, 50)) == "air" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(name((50, -60, 50)), "air", "it went out");
+        assert!(shared.burning.lock().unwrap().is_empty());
+        assert!(!crate::fire::ignite(&shared, "stick", (50, -61, 50), 1), "a stick lights nothing");
+    }
+
     /// Sand put in mid-air falls to the ground, and sand above it follows.
     #[tokio::test]
     async fn sand_falls_until_something_holds_it() {

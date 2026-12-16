@@ -329,6 +329,7 @@ where
     let mut last_attack = Instant::now();
     // After being hit a player cannot be hit again for half a second.
     let mut last_hit: Option<Instant> = None;
+    let mut scorch = false;
     heal_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
 
@@ -696,6 +697,15 @@ where
             _ = heal_ticker.tick() => {
                 let now = Instant::now();
                 let mut changed = false;
+                // Standing in fire or lava burns, every other time round (twice a second).
+                scorch = !scorch;
+                if scorch && crate::vitals::Vitals::vulnerable(slot.game_mode()) {
+                    let (x, y, z) = slot.position();
+                    let heat = crate::fire::heat(shared, (x.floor() as i32, y.floor() as i32, z.floor() as i32));
+                    if heat > 0.0 {
+                        shared.players.hurt_player(slot.uuid(), heat);
+                    }
+                }
                 let (dealt, hit_by) = slot.take_damage();
                 let shielded = hit_by.is_some() && last_hit.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500));
                 if dealt > 0.0 && !shielded && crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {

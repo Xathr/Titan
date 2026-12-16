@@ -80,6 +80,12 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         }
         return true;
     }
+    if crate::fire::ignite(shared, held, click.pos, click.face) {
+        if slot.game_mode() == 0 {
+            crate::building::wear_held_tool(shared, slot, |_| 1);
+        }
+        return true;
+    }
     let above = (x, y + 1, z);
     let air_above = shared.world.block_at(above.0, above.1, above.2).is_some_and(|s| blocks.is_air(s));
     if held.ends_with("_hoe") && click.face != 0 && air_above {
