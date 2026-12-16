@@ -1401,6 +1401,28 @@ mod tests {
         assert!(cold[0].pieces.len() > 3 && cold[0].pieces.len() % 3 == 0, "{} pieces", cold[0].pieces.len());
     }
 
+    /// Ocean monuments stand where the game puts them, with their gold, lanterns and sponges.
+    #[test]
+    fn ocean_monuments_stand_where_the_game_puts_them() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 1);
+        let start = world.structures_starting_in(76, -76);
+        assert_eq!((start[0].name.as_str(), start[0].pieces[0].bounds), ("monument", [1187, 39, -1245, 1244, 61, -1188]));
+        let monument = start[0].pieces[0].monument.as_ref().unwrap();
+        assert!(monument.children.len() > 20, "{} rooms", monument.children.len());
+        let palette = world.palette();
+        let mut counts = std::collections::HashMap::new();
+        for cz in -78..=-75 {
+            for cx in 74..=77 {
+                for id in world.finished_chunk(cx, cz) {
+                    *counts.entry(palette.name(id).split('[').next().unwrap_or("").to_owned()).or_insert(0) += 1;
+                }
+            }
+        }
+        assert_eq!(counts.get("gold_block"), Some(&8), "the core's eight blocks of gold");
+        assert!(counts.get("prismarine_bricks").copied().unwrap_or(0) > 1000 && counts.get("sea_lantern").copied().unwrap_or(0) > 20);
+    }
+
     /// Strongholds are placed on the game's rings, laid out as it lays them out, and built.
     #[test]
     fn strongholds_stand_where_the_game_puts_them() {

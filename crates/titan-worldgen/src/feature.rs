@@ -22,6 +22,7 @@ mod javaset;
 mod sculk;
 mod moss;
 mod mineshaft;
+mod monument;
 mod pieces;
 mod pile;
 mod mushroom;

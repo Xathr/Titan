@@ -58,6 +58,7 @@ const SHAPES: [&str; 5] = ["straight", "inner_left", "inner_right", "outer_left"
 pub(super) fn register(palette: &mut Palette) {
     super::mineshaft::register(palette);
     super::stronghold::register(palette);
+    super::monument::register(palette);
     for plain in ["spruce_planks", "oak_log[axis=y]", "potted_red_mushroom", "crafting_table", "cauldron"] {
         palette.id(plain);
     }
@@ -413,6 +414,11 @@ pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, 
         // Pieces from pools are templates, placed elsewhere.
         Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin | Kind::RuinedPortal => {}
         Kind::Mineshaft => super::mineshaft::place(piece, canvas.region, ctx, chunk, random),
+        Kind::Monument => {
+            if let Some(monument) = piece.monument.as_deref() {
+                super::monument::place(piece, monument, canvas.region, ctx, chunk, random);
+            }
+        }
         Kind::Stronghold => {
             if let Some(hall) = piece.hall.as_deref() {
                 super::stronghold::place(&mut canvas, hall, random);

@@ -53,6 +53,7 @@ pub enum Kind {
     RuinedPortal,
     Mineshaft,
     Stronghold,
+    Monument,
 }
 
 /// How a ruined portal is set in the land.
@@ -109,6 +110,8 @@ pub struct Piece {
     pub shaft: Option<Arc<crate::mineshaft::Shaft>>,
     /// For a piece of a stronghold: what it is.
     pub hall: Option<Arc<crate::stronghold::Hall>>,
+    /// For an ocean monument: its rooms and the pieces inside it.
+    pub monument: Option<Arc<crate::monument::Monument>>,
 }
 
 /// One template of a structure built in code: where its corner goes and how it is turned.
@@ -157,7 +160,7 @@ impl Built {
     }
 
     fn piece(self, kind: Kind) -> Option<Piece> {
-        Some(Piece { kind, bounds: self.bounds()?, orientation: self.rotation, lowest_ground: None, quiet_roll: false, pool: None, built: Some(self), shaft: None, hall: None })
+        Some(Piece { kind, bounds: self.bounds()?, orientation: self.rotation, lowest_ground: None, quiet_roll: false, pool: None, built: Some(self), shaft: None, hall: None, monument: None })
     }
 }
 
@@ -309,6 +312,8 @@ pub struct Structures {
     pools: HashMap<String, crate::jigsaw::Pool>,
     /// Structures placed in rings round the middle of the world (strongholds).
     rings: Option<Rings>,
+    /// The biomes an ocean monument must have all round it.
+    monument_surroundings: HashSet<u16>,
     /// The structures starting in a chunk, once worked out.
     starts: Mutex<HashMap<(i32, i32), Starts>>,
 }
@@ -372,6 +377,7 @@ impl Structures {
                     "ruined_portal" => Some(Kind::RuinedPortal),
                     "mineshaft" => Some(Kind::Mineshaft),
                     "stronghold" => Some(Kind::Stronghold),
+                    "ocean_monument" => Some(Kind::Monument),
                     _ => None,
                 };
                 let setups = def["setups"]
@@ -454,7 +460,9 @@ impl Structures {
             }
         }
         let rings = Rings::new(data, seed, &definitions, biomes);
-        Self { seed, definitions, sets, pools, rings, starts: Mutex::new(HashMap::new()) }
+        let around: HashSet<&str> = data.structure_biomes("minecraft:tag/required_ocean_monument_surrounding").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
+        let monument_surroundings = biomes.iter().enumerate().filter(|(_, b)| around.contains(bare(b))).map(|(i, _)| i as u16).collect();
+        Self { seed, definitions, sets, pools, rings, monument_surroundings, starts: Mutex::new(HashMap::new()) }
     }
 
     /// The structures with a piece in a chunk.
@@ -612,7 +620,7 @@ impl Structures {
                 if !biome_ok(judged_at.0, judged_at.1, judged_at.2) {
                     return None;
                 }
-                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)), shaft: None, hall: None }).collect()
+                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)), shaft: None, hall: None, monument: None }).collect()
             }
             Kind::Igloo => {
                 let (x, z) = (min_x + 8, min_z + 8);
@@ -677,7 +685,27 @@ impl Structures {
                 if !definition.biomes.contains(&land.biome(min_x + 7, judged_y, min_z)) {
                     return None;
                 }
-                laid.into_iter().map(|l| Piece { kind: Kind::Mineshaft, bounds: l.bounds, orientation: l.shaft.orientation.unwrap_or(0), lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: Some(Arc::new(l.shaft)), hall: None }).collect()
+                laid.into_iter().map(|l| Piece { kind: Kind::Mineshaft, bounds: l.bounds, orientation: l.shaft.orientation.unwrap_or(0), lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: Some(Arc::new(l.shaft)), hall: None, monument: None }).collect()
+            }
+            Kind::Monument => {
+                // Ocean, and only ocean, all round where it will stand.
+                let (x, z) = (min_x + 9, min_z + 9);
+                for qz in (z - 29) >> 2..=(z + 29) >> 2 {
+                    for qx in (x - 29) >> 2..=(x + 29) >> 2 {
+                        for qy in (SEA_LEVEL - 29) >> 2..=(SEA_LEVEL + 29) >> 2 {
+                            if !self.monument_surroundings.contains(&land.noise_biome(qx, qy, qz)) {
+                                return None;
+                            }
+                        }
+                    }
+                }
+                let (mx, mz) = (min_x + 7, min_z + 7);
+                if !definition.biomes.contains(&land.biome(mx, land.floor_y(mx, mz), mz)) {
+                    return None;
+                }
+                let orientation = random.next_int_bounded(4) as u8;
+                let monument = crate::monument::layout(&mut random, min_x - 29, min_z - 29, orientation);
+                vec![Piece { kind: Kind::Monument, bounds: crate::monument::building_box(min_x - 29, min_z - 29), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: Some(Arc::new(monument)) }]
             }
             Kind::Stronghold => {
                 if !definition.biomes.contains(&land.biome(min_x, 0, min_z)) {
@@ -685,7 +713,7 @@ impl Structures {
                 }
                 crate::stronghold::layout(self.seed, chunk_x, chunk_z)
                     .into_iter()
-                    .map(|l| Piece { kind: Kind::Stronghold, bounds: l.bounds, orientation: l.hall.orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: Some(Arc::new(l.hall)) })
+                    .map(|l| Piece { kind: Kind::Stronghold, bounds: l.bounds, orientation: l.hall.orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: Some(Arc::new(l.hall)), monument: None })
                     .collect()
             }
             Kind::RuinedPortal => {
@@ -848,7 +876,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None };
+                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None };
                 settle_on_ground(&mut piece, chunk_x, chunk_z, land, 0);
                 vec![piece]
             }
@@ -864,7 +892,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None };
+                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None };
                 if kind == Kind::DesertPyramid {
                     piece.lowest_ground = Some(lowest_ground(&piece, land));
                 } else {

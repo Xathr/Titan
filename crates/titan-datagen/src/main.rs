@@ -430,6 +430,12 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
         }
         structure_biomes.insert(name.clone(), Value::from(biomes));
     }
+    // Biome tags structures check beyond their own biomes (an ocean monument
+    // needs ocean all round it), listed under `tag/<name>`.
+    let tag = "required_ocean_monument_surrounding";
+    let mut biomes = Vec::new();
+    biome_tag_members(&biome_tags_dir, &format!("#minecraft:{tag}"), &mut biomes)?;
+    structure_biomes.insert(format!("minecraft:tag/{tag}"), Value::from(biomes));
     // Ring placements (strongholds) prefer some biomes: their tag, resolved to the biomes in it.
     for set in structure_sets.values_mut() {
         if let Some(tag) = set["placement"].get("preferred_biomes").and_then(Value::as_str).map(str::to_owned) {
