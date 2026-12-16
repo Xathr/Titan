@@ -756,6 +756,31 @@ impl World {
     }
 
     /// Signs and other blocks with data.
+    /// The kind of villager that lives at a spot, by its biome (`villager_type`:
+    /// 0 desert, 1 jungle, 2 plains, 3 savanna, 4 snow, 5 swamp, 6 taiga).
+    pub fn villager_kind_at(&self, x: i32, y: i32, z: i32) -> i32 {
+        let sections = self.generator.biomes(x >> 4, z >> 4);
+        let Some(section) = sections.get(((y + 64) >> 4).clamp(0, sections.len() as i32 - 1) as usize) else { return 2 };
+        let Some(&id) = section.get((((y & 15) * 16 + (z & 15)) * 16 + (x & 15)) as usize) else { return 2 };
+        let name = crate::config_data::registry_entry_name("worldgen/biome", id).unwrap_or_default();
+        let name = name.trim_start_matches("minecraft:");
+        if name == "desert" || name.contains("badlands") {
+            0
+        } else if name.contains("jungle") || name == "bamboo_jungle" {
+            1
+        } else if name.contains("savanna") {
+            3
+        } else if name.contains("snowy") || name.contains("frozen") || name.contains("ice") || name == "grove" || name.ends_with("_peaks") {
+            4
+        } else if name.contains("swamp") {
+            5
+        } else if name.contains("taiga") {
+            6
+        } else {
+            2
+        }
+    }
+
     /// The creatures the structures in a chunk come with.
     pub fn structure_creatures(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
         self.generator.creatures_in(cx, cz)

@@ -513,6 +513,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("stations.txt"), &stations(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("smelting.txt"), &smelting(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("loot.txt"), &loot_tables(&data.join("loot_table"))?)?;
+    write(output.join("trades.txt"), &villager_trades(&data)?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
     let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
     write(output.join("mining.txt"), &mining(input, block_ids, tags.get("block").ok_or("no block tags")?)?)?;
@@ -950,6 +951,54 @@ fn ingredient(v: &Value, items: &HashMap<String, i32>, tags: &BTreeMap<String, V
 /// The crafting recipes with a plain grid: `S width height count result | cells`
 /// for shaped ones (row by row, `_` for an empty cell) and `L count result | cells`
 /// for shapeless ones. A cell is the item ids that fit it, separated by commas.
+/// The villagers' trades: for each profession and level how many offers a
+/// villager gets, and the trades they are drawn from. Trades that need more
+/// than items (enchantments, maps, potions, a kind of villager) are left out.
+///
+/// `L profession level amount` and
+/// `T profession level name wants count also|- count gives count max_uses xp discount`.
+fn villager_trades(data: &Path) -> Result<String> {
+    let mut out = String::from("# Villager trades, from the game's trade_set and villager_trade data.\n");
+    let read = |path: &Path| -> Result<Value> { serde_json::from_str(&std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?).map_err(|e| e.to_string()) };
+    let bare = |s: &str| s.trim_start_matches("minecraft:").to_owned();
+    let mut professions: Vec<_> = std::fs::read_dir(data.join("trade_set")).map_err(|e| e.to_string())?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+    professions.sort();
+    for profession in professions.iter().filter(|p| *p != "wandering_trader") {
+        for level in 1..=5 {
+            let set = read(&data.join(format!("trade_set/{profession}/level_{level}.json")))?;
+            let amount = set["amount"].as_i64().unwrap_or(2);
+            out.push_str(&format!("L {profession} {level} {amount}\n"));
+            let tag = set["trades"].as_str().unwrap_or("").trim_start_matches('#');
+            let tag_path = data.join(format!("tags/villager_trade/{}.json", bare(tag)));
+            let mut names: Vec<String> = Vec::new();
+            for entry in read(&tag_path)?["values"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if let Some(inner) = entry.strip_prefix('#') {
+                    for e in read(&data.join(format!("tags/villager_trade/{}.json", bare(inner))))?["values"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                        names.push(bare(e));
+                    }
+                } else {
+                    names.push(bare(entry));
+                }
+            }
+            for name in names {
+                let trade = read(&data.join(format!("villager_trade/{name}.json")))?;
+                if trade.get("given_item_modifier").is_some() || trade.get("merchant_predicate").is_some() || trade["wants"].get("components").is_some() {
+                    continue;
+                }
+                let stack = |v: &Value| (bare(v["id"].as_str().unwrap_or("air")), v["count"].as_i64().unwrap_or(1));
+                let (wants, wants_count) = stack(&trade["wants"]);
+                let (also, also_count) = trade.get("additional_wants").map_or(("-".to_owned(), 0), stack);
+                let (gives, gives_count) = stack(&trade["gives"]);
+                let max_uses = trade["max_uses"].as_i64().unwrap_or(4);
+                let xp = trade["xp"].as_i64().unwrap_or(1);
+                let discount = trade["reputation_discount"].as_f64().unwrap_or(0.0);
+                out.push_str(&format!("T {profession} {level} {name} {wants} {wants_count} {also} {also_count} {gives} {gives_count} {max_uses} {xp} {discount}\n"));
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn crafting_recipes(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
     let mut files = Vec::new();
     walk(dir, &mut files)?;

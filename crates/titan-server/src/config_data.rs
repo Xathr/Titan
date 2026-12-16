@@ -28,6 +28,12 @@ pub fn registry_entry_id(registry: &str, entry: &str) -> Option<i32> {
     lines.iter().position(|(_, line)| *line == entry).map(|i| i as i32)
 }
 
+/// The name of an entry of a synchronized registry, from its id.
+pub fn registry_entry_name(registry: &str, id: i32) -> Option<String> {
+    let (_, lines) = sections("registry_data.txt", REGISTRY_DATA).ok()?.into_iter().find(|(name, _)| *name == registry)?;
+    lines.get(usize::try_from(id).ok()?).map(|(_, line)| (*line).to_owned())
+}
+
 /// Pre-encoded configuration packets.
 pub struct ConfigData {
     /// All Registry Data packets followed by Update Tags, back to back.

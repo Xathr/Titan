@@ -110,6 +110,8 @@ pub enum Kind {
     Ender,
     /// A workstation with this many slots; what is left in it comes back when it is closed.
     Bench { station: crate::station::Station, slots: usize, pick: i32, rename: Option<String> },
+    /// Trading with a villager (its entity id): the offer picked, and the two payments and the result.
+    Merchant { villager: i32, pick: i32 },
 }
 
 /// Blocks that keep items: how many stacks, which window, and its title.
@@ -189,6 +191,69 @@ pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name:
     let Some((slots, menu, title)) = bench_of(name) else { return };
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); slots], menu, title);
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None });
+}
+
+/// The merchant window in the menu registry.
+const MERCHANT_MENU: i32 = 20;
+
+/// Opens a villager's trading window and shows its offers.
+pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, villager: i32, trader: &crate::trades::Trader) {
+    let job = crate::trades::PROFESSIONS[usize::from(trader.profession)];
+    let title: String = job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect();
+    let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, &title);
+    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, trader)));
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None });
+}
+
+/// The player picked an offer in a trading window: what lay in the payment
+/// slots goes back, and what the offer asks for is brought from their
+/// inventory, as `MerchantMenu.tryMoveItems` does.
+pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, index: i32) {
+    let mut guard = hotbar.window.borrow_mut();
+    let Some(w) = guard.as_mut() else { return };
+    let Kind::Merchant { villager, pick } = &mut w.kind else { return };
+    let Some(Some(trader)) = shared.mobs.trader(*villager) else { return };
+    let Some(offer) = usize::try_from(index).ok().and_then(|i| trader.offers.get(i)) else { return };
+    *pick = index;
+    let returned: Vec<Vec<u8>> = w.grid.drain(..2).collect();
+    w.grid.splice(0..0, [EMPTY.to_vec(), EMPTY.to_vec()]);
+    let window = w.id;
+    let wants = [Some(offer.trade.wants), offer.trade.also];
+    drop(guard);
+    return_items(shared, slot, returned);
+    let mut inventory = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
+    let mut payments = [Stack::EMPTY, Stack::EMPTY];
+    for (k, want) in wants.iter().enumerate() {
+        let Some((item, _)) = want else { continue };
+        // The bag first, then the hotbar, as the window lists them.
+        for (i, raw) in inventory.iter_mut().enumerate().take(45).skip(9) {
+            let stack = Stack::from_raw(raw);
+            if stack.is_empty() || stack.item != *item || stack.data != [0, 0] {
+                continue;
+            }
+            let room = crate::iteminfo::max_stack(*item).min(64) as i32 - payments[k].count;
+            let n = room.min(stack.count);
+            if n <= 0 {
+                break;
+            }
+            payments[k] = Stack::new(*item, payments[k].count + n);
+            let left = Stack::new(*item, stack.count - n);
+            *raw = if left.count > 0 { left.to_raw() } else { EMPTY.to_vec() };
+            slot.record_stack(i as i16, raw);
+        }
+    }
+    let mut guard = hotbar.window.borrow_mut();
+    let Some(w) = guard.as_mut().filter(|w| w.id == window) else { return };
+    w.grid[0] = payments[0].to_raw();
+    w.grid[1] = payments[1].to_raw();
+    let mut menu = Menu::new(MenuKind::Station(crate::station::Station::Merchant, 3, index), w.grid.iter().map(|s| Stack::from_raw(s)).collect(), Stack::EMPTY, Stack::EMPTY, false, Default::default());
+    menu.offers = trader.offers.clone();
+    menu.refresh_result();
+    let mut stacks: Vec<Vec<u8>> = menu.slots.iter().take(3).map(Stack::to_raw).collect();
+    let at = player_stacks(slot);
+    stacks.extend((9..=35).map(&at));
+    stacks.extend((36..=44).map(&at));
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window, state_id: 0, stacks, carried: w.carried.clone() }));
 }
 
 /// A container the player has open.
@@ -390,6 +455,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         },
         Some(Kind::Ender) => (MenuKind::Chest(CHEST_SLOTS), shared.world.entities().ender(&slot.uuid().to_string()).iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Bench { station, slots, pick, .. }) => (MenuKind::Station(*station, *slots, *pick), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
+        Some(Kind::Merchant { pick, .. }) => (MenuKind::Station(crate::station::Station::Merchant, 3, *pick), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Chest(parts)) => {
             let mut slots = Vec::new();
             for part in parts {
@@ -418,6 +484,18 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             menu.refresh_result();
         }
     }
+    // A villager's offers, as they stand now; it may have gone (or died) since the window opened.
+    let villager = match guard.as_ref().map(|w| &w.kind) {
+        Some(Kind::Merchant { villager, .. }) => match shared.mobs.trader(*villager) {
+            Some(Some(trader)) => {
+                menu.offers = trader.offers;
+                menu.refresh_result();
+                Some(*villager)
+            }
+            _ => return close(&mut guard),
+        },
+        _ => None,
+    };
     let cost_before = menu.cost;
     let before = menu.slots.clone();
     menu.click(click.slot, click.button, click.mode);
@@ -437,6 +515,12 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             w.carried = menu.carried.to_raw();
             match &mut w.kind {
                 Kind::Table => w.grid = raw(1..10),
+                Kind::Merchant { .. } => {
+                    // The result is worked out from the offers, never kept.
+                    let mut grid = raw(0..3);
+                    grid[2] = EMPTY.to_vec();
+                    w.grid = grid;
+                }
                 Kind::Bench { station, slots, pick, .. } => {
                     let mut grid = raw(0..*slots);
                     if station.makes_something() {
@@ -471,6 +555,14 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     }
     let window = click.window;
     drop(guard);
+    // Trades made: the villager learns from them and the player gains a little experience each.
+    if let (Some(villager), false) = (villager, menu.trades_made.is_empty()) {
+        if let Some(trader) = shared.mobs.record_trades(shared, villager, &menu.trades_made) {
+            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader)));
+        }
+        let xp: u32 = menu.trades_made.iter().map(|_| 3 + (shared.next_entity_id().unsigned_abs() % 4)).sum();
+        shared.players.award_xp(slot.uuid(), xp);
+    }
     for (i, stack) in menu.slots.iter().enumerate() {
         if let Some(p) = player_slot(kind, i).filter(|_| *stack != before[i]) {
             slot.record_stack(i16::from(p), &stack.to_raw());

@@ -53,6 +53,7 @@ pub mod serverbound {
     pub const RENAME_ITEM: i32 = 0x31;
     pub const CONTAINER_CLICK: i32 = 0x12;
     pub const CONTAINER_CLOSE: i32 = 0x13;
+    pub const SELECT_TRADE: i32 = 0x34;
 }
 
 /// Clientbound, Play state, ID 0x20.
@@ -1269,6 +1270,8 @@ pub enum DataEntry {
     Int(u8, i32),
     /// A yes or no at the given place (whether an animal is a baby).
     Bool(u8, bool),
+    /// A villager's look: its kind (by biome), job and level.
+    Villager { kind: i32, profession: i32, level: i32 },
 }
 
 impl DataEntry {
@@ -1407,6 +1410,14 @@ impl Encode for SetEntityData {
                     out.write_u8(index);
                     out.write_varint(1);
                     out.write_varint(v);
+                }
+                DataEntry::Villager { kind, profession, level } => {
+                    // Entity 0-7, living 8-14, mob 15, ageable 16-17, abstract villager 18, then its data.
+                    out.write_u8(19);
+                    out.write_varint(18); // the villager data serializer
+                    out.write_varint(kind);
+                    out.write_varint(profession);
+                    out.write_varint(level);
                 }
             }
         }
@@ -1911,6 +1922,67 @@ impl Packet for ContainerCloseRequest {
 impl Decode for ContainerCloseRequest {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         Ok(Self { window: r.read_varint()? })
+    }
+}
+
+/// One offer in a [`MerchantOffers`] packet.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MerchantOffer {
+    /// Item id and count of the first price.
+    pub cost_a: (i32, i32),
+    /// The item stack given, as the client writes stacks.
+    pub result: Vec<u8>,
+    pub cost_b: Option<(i32, i32)>,
+    pub out_of_stock: bool,
+    pub uses: i32,
+    pub max_uses: i32,
+    pub xp: i32,
+    pub price_multiplier: f32,
+}
+
+/// Clientbound, Play state, ID 0x36 (Merchant Offers): what a villager trades.
+#[derive(Debug, Clone, PartialEq)]
+pub struct MerchantOffers {
+    pub window: i32,
+    pub offers: Vec<MerchantOffer>,
+    pub level: i32,
+    pub xp: i32,
+    pub show_progress: bool,
+    pub can_restock: bool,
+}
+
+impl Packet for MerchantOffers {
+    const ID: i32 = 0x36;
+}
+
+impl Encode for MerchantOffers {
+    fn encode(&self, out: &mut Vec<u8>) {
+        let cost = |out: &mut Vec<u8>, (item, count): (i32, i32)| {
+            out.write_varint(item);
+            out.write_varint(count);
+            out.write_varint(0); // no components asked for
+        };
+        out.write_varint(self.window);
+        out.write_varint(self.offers.len() as i32);
+        for o in &self.offers {
+            cost(out, o.cost_a);
+            out.extend_from_slice(&o.result);
+            out.write_bool(o.cost_b.is_some());
+            if let Some(b) = o.cost_b {
+                cost(out, b);
+            }
+            out.write_bool(o.out_of_stock);
+            out.write_i32(o.uses);
+            out.write_i32(o.max_uses);
+            out.write_i32(o.xp);
+            out.write_i32(0); // special price
+            out.write_f32(o.price_multiplier);
+            out.write_i32(0); // demand
+        }
+        out.write_varint(self.level);
+        out.write_varint(self.xp);
+        out.write_bool(self.show_progress);
+        out.write_bool(self.can_restock);
     }
 }
 

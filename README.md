@@ -47,6 +47,7 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 | Health, hunger and eating, experience, fall and void damage, death and respawn | working |
 | Banners, wall hanging signs | not yet |
 | Animals (pigs, cows, sheep, chickens): wandering, hitting, drops | working |
+| Villagers: jobs from nearby workstations, trading, levels | working |
 | Zombies (chase and hit), armour, weapon cooldowns, PvP | working |
 | Skeletons, spiders, creepers; structures with their mobs (vindicators, evokers, pillagers, witches, drowned, guardians) and spawners | working |
 

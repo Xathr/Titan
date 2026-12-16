@@ -49,8 +49,8 @@ made, and ruined portals. Still to do, roughly easiest first:
    need their pools and templates added to the data, and a few more
    processors and pool features).
 5. What lives in them: chest loot, village creatures, the monsters of
-   structures, spawners and keeping them across a restart are done. Still
-   missing: enchanted loot and villager trades.
+   structures, spawners, keeping them across a restart and villager trades
+   are done. Still missing: enchanted loot (and the trades that need it).
 
 Smaller known differences:
 

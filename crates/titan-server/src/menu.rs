@@ -136,6 +136,12 @@ pub struct Menu {
     pub locked: bool,
     /// Whether this click took a workstation's result.
     pub took_result: bool,
+    /// A villager's offers, in its trading window.
+    pub offers: Vec<crate::trades::Offer>,
+    /// The offers taken by this click, one entry each time.
+    pub trades_made: Vec<usize>,
+    /// The offer the payments match, and whether they lie the other way round.
+    active: Option<(usize, bool)>,
     drag: Drag,
 }
 
@@ -149,7 +155,7 @@ pub struct DragState {
 
 impl Menu {
     pub fn new(kind: MenuKind, slots: Vec<Stack>, carried: Stack, offhand: Stack, creative: bool, drag: DragState) -> Self {
-        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
+        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, offers: Vec::new(), trades_made: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
         menu.refresh_result();
         menu
     }
@@ -228,6 +234,14 @@ impl Menu {
 
     /// Sets the result slot from what is in the grid.
     pub fn refresh_result(&mut self) {
+        if let MenuKind::Station(crate::station::Station::Merchant, _, pick) = self.kind {
+            self.active = self.matching_offer(pick);
+            self.slots[2] = match self.active {
+                Some((i, _)) => self.offers[i].result(),
+                None => Stack::EMPTY,
+            };
+            return;
+        }
         if let MenuKind::Station(station, n, pick) = self.kind {
             if let Some(r) = self.result_slot() {
                 let (made, cost) = crate::station::result(station, &self.slots[..n - 1], pick, self.rename.as_deref());
@@ -244,8 +258,41 @@ impl Menu {
         };
     }
 
+    /// `MerchantContainer.updateSellItem`: the offer the two payments buy,
+    /// the chosen one first, then either way round.
+    fn matching_offer(&self, pick: i32) -> Option<(usize, bool)> {
+        let (a, b) = (&self.slots[0], &self.slots[1]);
+        if a.is_empty() && b.is_empty() {
+            return None;
+        }
+        let find = |a: &Stack, b: &Stack| -> Option<usize> {
+            match usize::try_from(pick).ok().filter(|p| *p > 0 && *p < self.offers.len()) {
+                Some(p) => self.offers[p].paid_by(a, b).then_some(p),
+                None => self.offers.iter().position(|o| o.paid_by(a, b)),
+            }
+        };
+        match find(a, b) {
+            Some(i) if !self.offers[i].out_of_stock() => Some((i, false)),
+            _ => find(b, a).filter(|i| !self.offers[*i].out_of_stock()).map(|i| (i, true)),
+        }
+    }
+
     /// The player took what was in slot `i`.
     fn on_take(&mut self, i: usize) {
+        if let (MenuKind::Station(crate::station::Station::Merchant, ..), Some(2), Some((offer, swapped))) = (self.kind, Some(i), self.active) {
+            // The payments are taken and the offer counts one more use.
+            let (first, second) = if swapped { (1, 0) } else { (0, 1) };
+            let trade = self.offers[offer].trade.clone();
+            self.slots[first].split(trade.wants.1);
+            if let Some((_, count)) = trade.also {
+                self.slots[second].split(count);
+            }
+            self.offers[offer].uses += 1;
+            self.trades_made.push(offer);
+            self.took_result = true;
+            self.refresh_result();
+            return;
+        }
         if self.result_slot() == Some(i) {
             if let MenuKind::Station(station, n, _) = self.kind {
                 crate::station::take(station, &mut self.slots[..n - 1]);
@@ -645,6 +692,27 @@ mod tests {
 
     fn item(name: &str) -> i32 {
         crate::drops::item_named(name).unwrap()
+    }
+
+    #[test]
+    fn trading_takes_the_price_and_stops_when_the_offer_runs_out() {
+        use crate::trades::{Offer, Trade};
+        let (emerald, bread) = (item("emerald"), item("bread"));
+        let offer = Offer { trade: Trade { name: "farmer/1/emerald_bread".into(), wants: (emerald, 1), also: None, gives: (bread, 6), max_uses: 3, xp: 1, discount: 0.05 }, uses: 0 };
+        let mut slots = vec![Stack::new(emerald, 10), Stack::EMPTY, Stack::EMPTY];
+        slots.extend(vec![Stack::EMPTY; 36]);
+        let mut menu = Menu::new(MenuKind::Station(crate::station::Station::Merchant, 3, 0), slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());
+        menu.offers = vec![offer];
+        menu.refresh_result();
+        assert_eq!(menu.slots[2], Stack::new(bread, 6));
+        // Taking it pays one emerald.
+        menu.click(2, 0, 0);
+        assert_eq!((menu.carried.clone(), menu.slots[0].count, menu.trades_made.clone()), (Stack::new(bread, 6), 9, vec![0]));
+        // Shift-clicking buys until the villager has none left to sell.
+        menu.carried = Stack::EMPTY;
+        menu.click(2, 0, 1);
+        assert_eq!((menu.slots[0].count, menu.trades_made.len()), (7, 3));
+        assert!(menu.slots[2].is_empty() && menu.offers[0].out_of_stock());
     }
 
     fn chest() -> Menu {

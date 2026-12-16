@@ -341,6 +341,10 @@ struct Mob {
     rest: u32,
     /// The chunk of the structure it belongs to, which keeps it when players go.
     home: Option<(i32, i32)>,
+    /// A villager's job and offers.
+    trader: Option<Box<crate::trades::Trader>>,
+    /// A villager's kind, by the biome it lives in (its `villager_type`; 2 is plains).
+    look: i32,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -372,21 +376,31 @@ struct State {
     away: std::collections::HashMap<(i32, i32), Vec<Kept>>,
     /// Spawners: what each makes and ticks until it next does.
     spawners: std::collections::HashMap<(i32, i32, i32), (Kind, u32)>,
+    /// Workstations a villager has taken.
+    claimed: std::collections::HashSet<(i32, i32, i32)>,
 }
 
 /// A structure creature put away while nobody is near.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct Kept {
     kind: Kind,
     pos: (f64, f64, f64),
     health: f32,
+    look: i32,
+    trader: Option<Box<crate::trades::Trader>>,
+}
+
+impl Kept {
+    fn of(m: &Mob) -> Self {
+        Self { kind: m.kind, pos: m.pos, health: m.health, look: m.look, trader: m.trader.clone() }
+    }
 }
 
 impl State {
     /// Keeps a structure's creature until a player comes back; others are let go.
     fn put_away(&mut self, m: &Mob) {
         if let (Some(home), 0) = (m.home, m.dead) {
-            self.away.entry(home).or_default().push(Kept { kind: m.kind, pos: m.pos, health: m.health });
+            self.away.entry(home).or_default().push(Kept::of(m));
         }
     }
 
@@ -400,10 +414,11 @@ impl State {
         for (cx, cz) in settled {
             let _ = writeln!(out, "S {cx} {cz}");
         }
-        let living = self.list.iter().filter(|m| m.dead == 0).filter_map(|m| Some((m.home?, Kept { kind: m.kind, pos: m.pos, health: m.health })));
-        let kept = self.away.iter().flat_map(|(home, list)| list.iter().map(move |k| (*home, *k)));
+        let living = self.list.iter().filter(|m| m.dead == 0).filter_map(|m| Some((m.home?, Kept::of(m))));
+        let kept = self.away.iter().flat_map(|(home, list)| list.iter().map(move |k| (*home, k.clone())));
         for ((cx, cz), k) in living.chain(kept) {
-            let _ = writeln!(out, "C {cx} {cz} {} {:.2} {:.2} {:.2} {:.1}", k.kind.name(), k.pos.0, k.pos.1, k.pos.2, k.health);
+            let trader = k.trader.as_ref().map_or_else(|| "-".to_owned(), |t| t.to_token());
+            let _ = writeln!(out, "C {cx} {cz} {} {:.2} {:.2} {:.2} {:.1} {} {trader}", k.kind.name(), k.pos.0, k.pos.1, k.pos.2, k.health, k.look);
         }
         let mut spawners: Vec<_> = self.spawners.iter().collect();
         spawners.sort_unstable_by_key(|(pos, _)| **pos);
@@ -428,7 +443,9 @@ impl State {
                 }
                 Some(&"C") => {
                     if let (Some(cx), Some(cz), Some(kind), Some(x), Some(y), Some(z), Some(health)) = (int(1), int(2), parts.get(3).and_then(|n| Kind::of_structure(n)), float(4), float(5), float(6), float(7)) {
-                        self.away.entry((cx, cz)).or_default().push(Kept { kind, pos: (x, y, z), health: health as f32 });
+                        let look = int(8).unwrap_or(2);
+                        let trader = parts.get(9).and_then(|t| crate::trades::Trader::from_token(t)).map(Box::new);
+                        self.away.entry((cx, cz)).or_default().push(Kept { kind, pos: (x, y, z), health: health as f32, look, trader });
                     }
                 }
                 Some(&"W") => {
@@ -455,7 +472,7 @@ pub struct Mobs {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default() }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), claimed: Default::default() }) }
     }
 }
 
@@ -509,6 +526,43 @@ impl Mobs {
         }
     }
 
+    /// A villager's job and offers, if this is a villager; `None` inside for one with nothing to trade.
+    pub fn trader(&self, entity_id: i32) -> Option<Option<crate::trades::Trader>> {
+        let state = self.state();
+        let m = state.list.iter().find(|m| m.id == entity_id && m.dead == 0 && m.kind == Kind::Villager)?;
+        Some(m.trader.as_deref().filter(|t| t.trades()).cloned())
+    }
+
+    /// A player made these trades with a villager: it learns from them, and
+    /// may reach a new level with new offers. Returns what it offers now.
+    pub fn record_trades(&self, shared: &Shared, entity_id: i32, made: &[usize]) -> Option<crate::trades::Trader> {
+        let mut state = self.state();
+        let State { list, rng, .. } = &mut *state;
+        let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0)?;
+        let trader = m.trader.as_mut()?;
+        let mut levelled = false;
+        for &offer in made {
+            levelled |= trader.traded(offer, &mut |n| (rng.next() % n as u64) as usize);
+        }
+        let now = (**trader).clone();
+        let sound = if levelled { "entity.villager.celebrate" } else { "entity.villager.trade" };
+        if let Some(sound) = crate::sounds::id(sound) {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+        }
+        if levelled {
+            show_villager(shared, m);
+        }
+        Some(now)
+    }
+
+    /// A villager's "no" when it has nothing to trade.
+    pub fn refuse(&self, shared: &Shared, entity_id: i32) {
+        let state = self.state();
+        if let (Some(m), Some(sound)) = (state.list.iter().find(|m| m.id == entity_id), crate::sounds::id("entity.villager.no")) {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+        }
+    }
+
     /// The spawn egg of the creature with this entity id.
     pub fn spawn_egg(&self, entity_id: i32) -> Option<i32> {
         let state = self.state();
@@ -546,6 +600,9 @@ impl Mobs {
             titan_protocol::encode_typed(out, &SpawnMob { entity_id: m.id, uuid: m.uuid, kind: m.kind.entity_type(), x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw })?;
             if m.baby > 0 {
                 titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] })?;
+            }
+            if m.kind == Kind::Villager {
+                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![villager_data(m)] })?;
             }
         }
         Ok(())
@@ -680,6 +737,15 @@ impl Mobs {
         if ticks % PEOPLE_EVERY == 0 {
             people_structures(shared, &players, &mut state);
         }
+        // Villagers restock their offers twice a day.
+        if ticks % 12_000 == 0 {
+            for t in state.list.iter_mut().filter_map(|m| m.trader.as_mut()) {
+                t.restock();
+            }
+            for t in state.away.values_mut().flatten().filter_map(|k| k.trader.as_mut()) {
+                t.restock();
+            }
+        }
         let State { list, rng, away, spawners, .. } = &mut *state;
         if shared.config.spawn_monsters {
             run_spawners(shared, &players, list, rng, spawners);
@@ -702,7 +768,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -720,7 +786,7 @@ impl Mobs {
             let near = players.iter().any(|p| ((p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2)).sqrt() < DESPAWN_DISTANCE);
             if !near {
                 if let (Some(home), true) = (m.home, m.dead == 0) {
-                    away.entry(home).or_default().push(Kept { kind: m.kind, pos: m.pos, health: m.health });
+                    away.entry(home).or_default().push(Kept::of(m));
                 }
                 gone.push(m.id);
                 continue;
@@ -1059,7 +1125,7 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
         r if r < 0.8 => Kind::Skeleton,
         _ => Kind::Creeper,
     };
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     list.push(m);
     None
@@ -1086,7 +1152,9 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 if let Some(kept) = state.away.remove(&(cx, cz)) {
                     for k in kept {
                         let m = make(shared, k.kind, k.pos, Some((cx, cz)), &mut state.rng);
-                        state.list.push(Mob { health: k.health, ..m });
+                        let m = Mob { health: k.health, look: k.look, trader: k.trader, ..m };
+                        show_villager(shared, &m);
+                        state.list.push(m);
                     }
                     continue;
                 }
@@ -1107,7 +1175,17 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                         continue;
                     }
                     let at = (f64::from(*x) + 0.5, f64::from(*y), f64::from(*z) + 0.5);
-                    let m = make(shared, kind, at, Some((cx, cz)), &mut state.rng);
+                    let mut m = make(shared, kind, at, Some((cx, cz)), &mut state.rng);
+                    if kind == Kind::Villager {
+                        // It takes the job of a workstation near it that nobody else has.
+                        m.look = shared.world.villager_kind_at(*x, *y, *z);
+                        if let Some((pos, profession)) = free_workstation(shared, (*x, *y, *z), &state.claimed) {
+                            state.claimed.insert(pos);
+                            let rng = &mut state.rng;
+                            m.trader = Some(Box::new(crate::trades::Trader::new(profession, &mut |n| (rng.next() % n as u64) as usize)));
+                        }
+                        show_villager(shared, &m);
+                    }
                     state.list.push(m);
                 }
                 if !creatures.is_empty() {
@@ -1119,9 +1197,46 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
     }
 }
 
+/// How far round a villager it looks for a workstation.
+const WORK_REACH: i32 = 12;
+
+/// The nearest workstation to `at` that no villager has taken, and the job it gives.
+fn free_workstation(shared: &Shared, at: (i32, i32, i32), claimed: &std::collections::HashSet<(i32, i32, i32)>) -> Option<((i32, i32, i32), u8)> {
+    let blocks = shared.world.blocks();
+    let mut best: Option<(i32, (i32, i32, i32), u8)> = None;
+    for dy in -4..=4 {
+        for dz in -WORK_REACH..=WORK_REACH {
+            for dx in -WORK_REACH..=WORK_REACH {
+                let pos = (at.0 + dx, at.1 + dy, at.2 + dz);
+                let far = dx * dx + dy * dy + dz * dz;
+                if best.is_some_and(|b| b.0 <= far) || claimed.contains(&pos) {
+                    continue;
+                }
+                let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { continue };
+                if let Some(profession) = crate::trades::profession_of_workstation(blocks.name_of(state)) {
+                    best = Some((far, pos, profession));
+                }
+            }
+        }
+    }
+    best.map(|(_, pos, profession)| (pos, profession))
+}
+
+/// Shows a villager's kind, job and level.
+fn show_villager(shared: &Shared, m: &Mob) {
+    if m.kind == Kind::Villager {
+        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![villager_data(m)] }));
+    }
+}
+
+fn villager_data(m: &Mob) -> DataEntry {
+    let (profession, level) = m.trader.as_ref().map_or((0, 1), |t| (i32::from(t.profession), i32::from(t.level)));
+    DataEntry::Villager { kind: m.look, profession, level }
+}
+
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     m
 }
@@ -1181,7 +1296,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         if !(passable(shared, x, y, z) && passable(shared, x, y + 1, z)) {
             continue;
         }
-        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None });
+        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2 });
         let m = list.last().expect("just pushed");
         shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
@@ -1219,15 +1334,15 @@ mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default() };
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), claimed: Default::default() };
         state.settled.insert((3, -4));
-        state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0 }]);
+        state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), claimed: Default::default() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
-        assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0 }]);
+        assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None }]);
         assert_eq!(back.spawners[&(10, 20, 30)].0, Kind::CaveSpider);
     }
 
@@ -1247,7 +1362,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2 }
     }
 
     #[test]

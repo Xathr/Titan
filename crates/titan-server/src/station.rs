@@ -15,6 +15,8 @@ pub enum Station {
     Smithing,
     /// A window whose slots only hold items (loom, cartography table, ...).
     Plain,
+    /// A villager's trading window: two payments and what they buy.
+    Merchant,
 }
 
 impl Station {
@@ -158,7 +160,8 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
     let none = (Stack::EMPTY, 0);
     let slot = |i: usize| inputs.get(i).cloned().unwrap_or(Stack::EMPTY);
     match station {
-        Station::Plain => none,
+        // A villager's window works out its result from the villager's offers.
+        Station::Plain | Station::Merchant => none,
         Station::Stonecutter => {
             let input = slot(0);
             if input.is_empty() {
@@ -239,7 +242,7 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
         }
     };
     match station {
-        Station::Plain => {}
+        Station::Plain | Station::Merchant => {}
         Station::Stonecutter => inputs.iter_mut().take(1).for_each(one_less),
         Station::Smithing => inputs.iter_mut().for_each(one_less),
         Station::Anvil if inputs.len() >= 2 && crate::iteminfo::mends(inputs[0].item, inputs[1].item) => {

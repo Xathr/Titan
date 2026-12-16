@@ -592,10 +592,16 @@ where
                         container::handle_click(shared, slot, &mut hotbar, &packet.decode::<titan_protocol::packets::play::ContainerClick>()?);
                     }
                     serverbound::INTERACT => {
-                        // Holding food out to an animal.
+                        // Holding food out to an animal, or trading with a villager.
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let (entity, hand) = (r.read_varint()?, r.read_varint()?);
-                        if hand == 0 && slot.game_mode() != 3 {
+                        let trader = if hand == 0 && slot.game_mode() != 3 { shared.mobs.trader(entity) } else { None };
+                        if let Some(trader) = trader {
+                            match trader {
+                                Some(trader) => container::open_merchant(shared, slot, &hotbar, entity, &trader),
+                                None => shared.mobs.refuse(shared, entity),
+                            }
+                        } else if hand == 0 && slot.game_mode() != 3 {
                             if let Some(food) = slot.held_item().and_then(crate::drops::item_name) {
                                 if shared.mobs.feed(shared, entity, food) && slot.game_mode() == 0 {
                                     let _ = slot.use_one(slot.selected_hotbar());
@@ -607,6 +613,10 @@ where
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let (window, button) = (r.read_varint()?, r.read_varint()?);
                         container::handle_button(shared, slot, &hotbar, window, button);
+                    }
+                    serverbound::SELECT_TRADE => {
+                        let index = titan_protocol::Reader::new(&packet.body).read_varint()?;
+                        container::handle_select_trade(shared, slot, &hotbar, index);
                     }
                     serverbound::RENAME_ITEM => {
                         let text = titan_protocol::Reader::new(&packet.body).read_string(100)?;

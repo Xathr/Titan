@@ -47,6 +47,7 @@ mod smelting;
 mod sounds;
 mod state;
 mod station;
+mod trades;
 mod storage;
 mod stats;
 mod status;
