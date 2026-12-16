@@ -48,7 +48,7 @@ You can join, explore terrain, build, chat and see other players. Mobs and survi
 | Banners, wall hanging signs | not yet |
 | Animals (pigs, cows, sheep, chickens): wandering, hitting, drops | working |
 | Zombies (chase and hit), armour, weapon cooldowns, PvP | working |
-| Other hostile mobs, structures | not yet (see the [roadmap](docs/ROADMAP.md)) |
+| Skeletons, spiders, creepers; structures with their mobs (vindicators, evokers, pillagers, witches, drowned, guardians) and spawners | working |
 
 ## Quick start
 

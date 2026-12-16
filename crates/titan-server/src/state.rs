@@ -140,15 +140,17 @@ impl Shared {
         players.set_default_game_mode(config.default_game_mode().unwrap_or(1));
         players.set_world_seed(world.seed() as i64);
         let config_plugins = config.plugins;
+        let mobs = crate::mobs::Mobs::default();
         if !config.world_dir.as_os_str().is_empty() {
             players.set_data_dir(config.world_dir.join("playerdata"));
+            mobs.load(&config.world_dir);
         }
         Ok(Self {
             #[cfg(feature = "online")]
             auth,
             players,
             drops: crate::drops::Drops::default(),
-            mobs: crate::mobs::Mobs::default(),
+            mobs,
             config,
             config_data,
             world,

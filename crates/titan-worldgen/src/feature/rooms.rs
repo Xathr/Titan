@@ -149,6 +149,9 @@ pub(super) fn place_room(m: &MonsterRoom, region: &mut Region, random: &mut Wg, 
     }
     if replaceable(region, origin.0, origin.1, origin.2) {
         region.set(origin.0, origin.1, origin.2, m.spawner);
+        // `randomEntityId`: what the spawner makes.
+        let kind = ["skeleton", "zombie", "zombie", "spider"][random.next_int_bounded(4) as usize];
+        region.note_creature(origin, &format!("{kind}_spawner"));
     }
     true
 }

@@ -145,6 +145,9 @@ impl M<'_> {
         let p = self.world(x, y, z);
         if self.inside(p) {
             self.region.note_creature(p, "elder_guardian");
+            // The game keeps guardians swimming about a monument; two keep each elder company.
+            self.region.note_creature(p, "guardian");
+            self.region.note_creature(p, "guardian");
         }
     }
 

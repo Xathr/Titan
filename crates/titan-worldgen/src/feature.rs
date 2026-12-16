@@ -1906,6 +1906,18 @@ impl Decorator {
                     _ => &[][..],
                 };
                 template::place_piece(&self.piece_templates, location, list, *rigid, position, rotation, region, &self.ctx, chunk, random);
+                // The game keeps pillagers about an outpost; a few stand at the foot of the tower.
+                if location.starts_with("pillager_outpost/watchtower") {
+                    if let Some(size) = crate::templates::raw(location).map(|r| r.size) {
+                        let middle = template::turned_about((size.0 / 2, 1, size.2 / 2), rotation, (0, 0));
+                        let at = (position.0 + middle.0, position.1 + 1, position.2 + middle.2);
+                        if at.0 >> 4 == chunk.0 >> 4 && at.2 >> 4 == chunk.1 >> 4 {
+                            for _ in 0..3 {
+                                region.note_creature(at, "pillager");
+                            }
+                        }
+                    }
+                }
             }
             crate::jigsaw::Element::Feature { feature, .. } => {
                 if let Some(placed) = self.pool_features.get(feature) {

@@ -172,6 +172,12 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
 async fn save_world(shared: &Arc<Shared>) {
     let players = shared.clone();
     let _ = tokio::task::spawn_blocking(move || players.players.save_all()).await;
+    if !shared.config.world_dir.as_os_str().is_empty() {
+        let mobs = shared.clone();
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || mobs.mobs.save(&mobs.config.world_dir)).await {
+            error!(%err, "could not save the creatures of structures");
+        }
+    }
     let world = shared.clone();
     match tokio::task::spawn_blocking(move || world.world.save()).await {
         Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {

@@ -916,6 +916,11 @@ fn swamp_hut(c: &mut Canvas<'_>) {
         for x in [1, 5] {
             c.column_down(log, x, -1, z);
         }
+    }    // A witch lives here, with her black cat.
+    let home = c.world(2, 2, 5);
+    if c.inside(home) {
+        c.region.note_creature(home, "witch");
+        c.region.note_creature(home, "cat");
     }
 }
 

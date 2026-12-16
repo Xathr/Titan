@@ -60,6 +60,30 @@ enum Kind {
     IronGolem,
     Cat,
     Horse,
+    /// Those that guard or haunt structures.
+    Vindicator,
+    Evoker,
+    Pillager,
+    Witch,
+    Drowned,
+    Guardian,
+    ElderGuardian,
+    Allay,
+    /// What spawners make.
+    CaveSpider,
+    Silverfish,
+}
+
+/// How a monster fights.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Style {
+    /// Walks up and hits, this hard.
+    Melee(f32),
+    /// Keeps its distance and shoots arrows, with this sound.
+    Arrows(&'static str),
+    /// Keeps its distance and hurts from afar: damage, ticks between, reach, sound.
+    Spell(f32, u32, f64, &'static str),
+    Explodes,
 }
 
 impl Kind {
@@ -67,7 +91,52 @@ impl Kind {
 
     /// Whether it belongs to a structure (and so does not count against the wild animals).
     fn resident(self) -> bool {
-        matches!(self, Kind::Villager | Kind::IronGolem | Kind::Cat | Kind::Horse)
+        matches!(self, Kind::Villager | Kind::IronGolem | Kind::Cat | Kind::Horse | Kind::Allay)
+    }
+
+    /// The game's name for it (as [`of_structure`](Self::of_structure) reads it).
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Pig => "pig",
+            Kind::Cow => "cow",
+            Kind::Sheep => "sheep",
+            Kind::Chicken => "chicken",
+            Kind::Zombie => "zombie",
+            Kind::Spider => "spider",
+            Kind::Creeper => "creeper",
+            Kind::Skeleton => "skeleton",
+            Kind::Villager => "villager",
+            Kind::IronGolem => "iron_golem",
+            Kind::Cat => "cat",
+            Kind::Horse => "horse",
+            Kind::Vindicator => "vindicator",
+            Kind::Evoker => "evoker",
+            Kind::Pillager => "pillager",
+            Kind::Witch => "witch",
+            Kind::Drowned => "drowned",
+            Kind::Guardian => "guardian",
+            Kind::ElderGuardian => "elder_guardian",
+            Kind::Allay => "allay",
+            Kind::CaveSpider => "cave_spider",
+            Kind::Silverfish => "silverfish",
+        }
+    }
+
+    /// How it fights, if it is a monster.
+    fn style(self) -> Style {
+        match self {
+            Kind::Skeleton => Style::Arrows("entity.skeleton.shoot"),
+            Kind::Pillager => Style::Arrows("item.crossbow.shoot"),
+            Kind::Creeper => Style::Explodes,
+            Kind::Evoker => Style::Spell(6.0, 100, 12.0, "entity.evoker.cast_spell"),
+            Kind::Witch => Style::Spell(4.0, 60, 8.0, "entity.witch.throw"),
+            Kind::Guardian => Style::Spell(6.0, 80, 14.0, "entity.guardian.attack"),
+            Kind::ElderGuardian => Style::Spell(8.0, 80, 14.0, "entity.elder_guardian.curse"),
+            Kind::Spider | Kind::CaveSpider => Style::Melee(2.0),
+            Kind::Silverfish => Style::Melee(1.0),
+            Kind::Vindicator => Style::Melee(8.0),
+            _ => Style::Melee(HIT_DAMAGE),
+        }
     }
 
     /// The kind a structure's creature is, by the game's name for it.
@@ -81,12 +150,27 @@ impl Kind {
             "cow" => Kind::Cow,
             "pig" => Kind::Pig,
             "zombie_villager" => Kind::Zombie,
+            "zombie" => Kind::Zombie,
+            "chicken" => Kind::Chicken,
+            "creeper" => Kind::Creeper,
+            "skeleton" => Kind::Skeleton,
+            "spider" => Kind::Spider,
+            "vindicator" => Kind::Vindicator,
+            "evoker" => Kind::Evoker,
+            "pillager" => Kind::Pillager,
+            "witch" => Kind::Witch,
+            "drowned" => Kind::Drowned,
+            "guardian" => Kind::Guardian,
+            "elder_guardian" => Kind::ElderGuardian,
+            "allay" => Kind::Allay,
+            "cave_spider" => Kind::CaveSpider,
+            "silverfish" => Kind::Silverfish,
             _ => return None,
         })
     }
 
     fn hostile(self) -> bool {
-        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton)
+        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish)
     }
 
     /// The id in the entity type registry.
@@ -104,13 +188,25 @@ impl Kind {
             Kind::IronGolem => 73,
             Kind::Cat => 21,
             Kind::Horse => 68,
+            Kind::Vindicator => 146,
+            Kind::Evoker => 47,
+            Kind::Pillager => 106,
+            Kind::Witch => 150,
+            Kind::Drowned => 39,
+            Kind::Guardian => 65,
+            Kind::ElderGuardian => 41,
+            Kind::Allay => 2,
+            Kind::CaveSpider => 22,
+            Kind::Silverfish => 119,
         }
     }
 
     /// Experience for killing it: animals give a little, zombies five.
     fn experience(self) -> u32 {
         match self {
-            Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton => 5,
+            Kind::Evoker | Kind::ElderGuardian => 10,
+            Kind::Allay => 0,
+            kind if kind.hostile() => 5,
             _ => 2,
         }
     }
@@ -132,6 +228,16 @@ impl Kind {
             Kind::IronGolem => "entity.iron_golem.ambient",
             Kind::Cat => "entity.cat.ambient",
             Kind::Horse => "entity.horse.ambient",
+            Kind::Vindicator => "entity.vindicator.ambient",
+            Kind::Evoker => "entity.evoker.ambient",
+            Kind::Pillager => "entity.pillager.ambient",
+            Kind::Witch => "entity.witch.ambient",
+            Kind::Drowned => "entity.drowned.ambient",
+            Kind::Guardian => "entity.guardian.ambient",
+            Kind::ElderGuardian => "entity.elder_guardian.ambient",
+            Kind::Allay => "entity.allay.ambient_without_item",
+            Kind::CaveSpider => "entity.spider.ambient",
+            Kind::Silverfish => "entity.silverfish.ambient",
         }
     }
 
@@ -146,6 +252,13 @@ impl Kind {
             Kind::IronGolem => 100.0,
             Kind::Cat => 10.0,
             Kind::Horse => 22.0,
+            Kind::Vindicator | Kind::Evoker | Kind::Pillager => 24.0,
+            Kind::Witch => 26.0,
+            Kind::Drowned | Kind::Allay => 20.0,
+            Kind::Guardian => 30.0,
+            Kind::ElderGuardian => 80.0,
+            Kind::CaveSpider => 12.0,
+            Kind::Silverfish => 8.0,
         }
     }
 
@@ -174,6 +287,15 @@ impl Kind {
             Kind::IronGolem => &[("iron_ingot", 3, 5), ("poppy", 0, 2)],
             Kind::Cat => &[("string", 0, 2)],
             Kind::Horse => &[("leather", 0, 2)],
+            Kind::Vindicator => &[("emerald", 0, 1)],
+            Kind::Evoker => &[("totem_of_undying", 1, 1), ("emerald", 0, 1)],
+            Kind::Pillager => &[("arrow", 0, 2)],
+            Kind::Witch => &[("glass_bottle", 0, 2), ("redstone", 0, 2), ("glowstone_dust", 0, 2), ("sugar", 0, 2), ("stick", 0, 2)],
+            Kind::Drowned => &[("rotten_flesh", 0, 2)],
+            Kind::Guardian => &[("prismarine_shard", 0, 2), ("cod", 0, 1)],
+            Kind::ElderGuardian => &[("prismarine_shard", 0, 2), ("wet_sponge", 1, 1), ("cod", 0, 1)],
+            Kind::Allay | Kind::Silverfish => &[],
+            Kind::CaveSpider => &[("string", 0, 2)],
         }
     }
 }
@@ -217,6 +339,8 @@ struct Mob {
     baby: u32,
     /// Ticks before an animal can be fed into love again.
     rest: u32,
+    /// The chunk of the structure it belongs to, which keeps it when players go.
+    home: Option<(i32, i32)>,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -240,9 +364,89 @@ impl Rng {
 struct State {
     list: Vec<Mob>,
     rng: Rng,
-    /// The chunks whose structures' creatures have been put there since players were last about.
+    /// The chunks whose structures' creatures have been made (once each, ever).
     peopled: std::collections::HashSet<(i32, i32)>,
+    /// Of those, the ones that had any: these are saved.
+    settled: std::collections::HashSet<(i32, i32)>,
+    /// Structure creatures nobody is near, by the chunk they belong to.
+    away: std::collections::HashMap<(i32, i32), Vec<Kept>>,
+    /// Spawners: what each makes and ticks until it next does.
+    spawners: std::collections::HashMap<(i32, i32, i32), (Kind, u32)>,
 }
+
+/// A structure creature put away while nobody is near.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Kept {
+    kind: Kind,
+    pos: (f64, f64, f64),
+    health: f32,
+}
+
+impl State {
+    /// Keeps a structure's creature until a player comes back; others are let go.
+    fn put_away(&mut self, m: &Mob) {
+        if let (Some(home), 0) = (m.home, m.dead) {
+            self.away.entry(home).or_default().push(Kept { kind: m.kind, pos: m.pos, health: m.health });
+        }
+    }
+
+    /// The lines of `creatures.txt`: chunks whose creatures were made, the
+    /// creatures of structures, and spawners.
+    fn to_text(&self) -> String {
+        use std::fmt::Write;
+        let mut out = String::from("# Titan: the creatures that belong to structures, and spawners\n");
+        let mut settled: Vec<_> = self.settled.iter().collect();
+        settled.sort_unstable();
+        for (cx, cz) in settled {
+            let _ = writeln!(out, "S {cx} {cz}");
+        }
+        let living = self.list.iter().filter(|m| m.dead == 0).filter_map(|m| Some((m.home?, Kept { kind: m.kind, pos: m.pos, health: m.health })));
+        let kept = self.away.iter().flat_map(|(home, list)| list.iter().map(move |k| (*home, *k)));
+        for ((cx, cz), k) in living.chain(kept) {
+            let _ = writeln!(out, "C {cx} {cz} {} {:.2} {:.2} {:.2} {:.1}", k.kind.name(), k.pos.0, k.pos.1, k.pos.2, k.health);
+        }
+        let mut spawners: Vec<_> = self.spawners.iter().collect();
+        spawners.sort_unstable_by_key(|(pos, _)| **pos);
+        for ((x, y, z), (kind, _)) in spawners {
+            let _ = writeln!(out, "W {x} {y} {z} {}", kind.name());
+        }
+        out
+    }
+
+    /// Reads what [`to_text`](Self::to_text) wrote; lines it does not understand are skipped.
+    fn read_text(&mut self, text: &str) {
+        for line in text.lines() {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let int = |i: usize| parts.get(i).and_then(|v| v.parse::<i32>().ok());
+            let float = |i: usize| parts.get(i).and_then(|v| v.parse::<f64>().ok());
+            match parts.first() {
+                Some(&"S") => {
+                    if let (Some(cx), Some(cz)) = (int(1), int(2)) {
+                        self.settled.insert((cx, cz));
+                        self.peopled.insert((cx, cz));
+                    }
+                }
+                Some(&"C") => {
+                    if let (Some(cx), Some(cz), Some(kind), Some(x), Some(y), Some(z), Some(health)) = (int(1), int(2), parts.get(3).and_then(|n| Kind::of_structure(n)), float(4), float(5), float(6), float(7)) {
+                        self.away.entry((cx, cz)).or_default().push(Kept { kind, pos: (x, y, z), health: health as f32 });
+                    }
+                }
+                Some(&"W") => {
+                    if let (Some(x), Some(y), Some(z), Some(kind)) = (int(1), int(2), int(3), parts.get(4).and_then(|n| Kind::of_structure(n))) {
+                        let delay = self.rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
+                        self.spawners.insert((x, y, z), (kind, delay));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+/// How near a player must be for a spawner to work, as in the game.
+const SPAWNER_REACH: f64 = 16.0;
+/// Ticks between a spawner's goes: the game picks from 200 to 800.
+const SPAWNER_DELAY: (f64, f64) = (200.0, 800.0);
 
 pub struct Mobs {
     state: Mutex<State>,
@@ -251,7 +455,7 @@ pub struct Mobs {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: std::collections::HashSet::new() }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default() }) }
     }
 }
 
@@ -289,6 +493,22 @@ impl Mobs {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Writes the creatures of structures and the spawners to `creatures.txt` in `dir`.
+    pub fn save(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        let text = self.state().to_text();
+        let path = dir.join("creatures.txt");
+        let temporary = dir.join("creatures.txt.tmp");
+        std::fs::write(&temporary, text)?;
+        std::fs::rename(temporary, path)
+    }
+
+    /// Reads them back, when the server starts.
+    pub fn load(&self, dir: &std::path::Path) {
+        if let Ok(text) = std::fs::read_to_string(dir.join("creatures.txt")) {
+            self.state().read_text(&text);
+        }
+    }
+
     /// The spawn egg of the creature with this entity id.
     pub fn spawn_egg(&self, entity_id: i32) -> Option<i32> {
         let state = self.state();
@@ -306,6 +526,16 @@ impl Mobs {
             Kind::IronGolem => "iron_golem_spawn_egg",
             Kind::Cat => "cat_spawn_egg",
             Kind::Horse => "horse_spawn_egg",
+            Kind::Vindicator => "vindicator_spawn_egg",
+            Kind::Evoker => "evoker_spawn_egg",
+            Kind::Pillager => "pillager_spawn_egg",
+            Kind::Witch => "witch_spawn_egg",
+            Kind::Drowned => "drowned_spawn_egg",
+            Kind::Guardian => "guardian_spawn_egg",
+            Kind::ElderGuardian => "elder_guardian_spawn_egg",
+            Kind::Allay => "allay_spawn_egg",
+            Kind::CaveSpider => "cave_spider_spawn_egg",
+            Kind::Silverfish => "silverfish_spawn_egg",
         };
         crate::drops::item_named(name)
     }
@@ -382,7 +612,8 @@ impl Mobs {
         shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: by.map(|b| b.1) }));
         shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
         // The cry of pain, or the last one: clients do not make these on their own.
-        let cry = m.kind.ambient().replace(".ambient", if m.health <= 0.0 { ".death" } else { ".hurt" });
+        let base = m.kind.ambient().split(".ambient").next().unwrap_or_default();
+        let cry = format!("{base}{}", if m.health <= 0.0 { ".death" } else { ".hurt" });
         if let Some(sound) = crate::sounds::id(&cry) {
             let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
             shared.players.broadcast(frame(&EntitySound { sound, source, entity_id, volume: 1.0, pitch: 1.0 }));
@@ -436,16 +667,22 @@ impl Mobs {
         let mut state = self.state();
         if players.is_empty() {
             if !state.list.is_empty() {
-                let gone: Vec<i32> = state.list.drain(..).map(|m| m.id).collect();
+                // With nobody about the wild creatures are gone; those of structures wait for the players.
+                let list = std::mem::take(&mut state.list);
+                let gone: Vec<i32> = list.iter().map(|m| m.id).collect();
+                for m in list {
+                    state.put_away(&m);
+                }
                 shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
             }
-            // With nobody about the creatures are gone; they come back with the players.
-            state.peopled.clear();
             return None;
         }
-        let State { list, rng, peopled } = &mut *state;
         if ticks % PEOPLE_EVERY == 0 {
-            people_structures(shared, &players, list, rng, peopled);
+            people_structures(shared, &players, &mut state);
+        }
+        let State { list, rng, away, spawners, .. } = &mut *state;
+        if shared.config.spawn_monsters {
+            run_spawners(shared, &players, list, rng, spawners);
         }
         let mut gone = Vec::new();
         // Two fed animals of a kind that meet have a baby.
@@ -465,7 +702,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -482,6 +719,9 @@ impl Mobs {
             }
             let near = players.iter().any(|p| ((p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2)).sqrt() < DESPAWN_DISTANCE);
             if !near {
+                if let (Some(home), true) = (m.home, m.dead == 0) {
+                    away.entry(home).or_default().push(Kept { kind: m.kind, pos: m.pos, health: m.health });
+                }
                 gone.push(m.id);
                 continue;
             }
@@ -510,46 +750,73 @@ impl Mobs {
                 if let Some((id, p, d2)) = prey {
                     m.target = Some((p.0, p.2));
                     m.panic = 0;
-                    if m.kind == Kind::Skeleton {
-                        // A skeleton keeps its distance and shoots every couple of seconds.
-                        if d2 < 100.0 {
-                            m.target = None;
-                            m.path.clear();
-                        }
-                        if d2 < 256.0 && m.cooldown == 0 {
-                            m.cooldown = 40;
-                            let from = (m.pos.0, m.pos.1 + 1.5, m.pos.2);
-                            crate::arrows::shoot(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), 3.0);
-                            m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
-                            if let Some(sound) = crate::sounds::id("entity.skeleton.shoot") {
-                                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                    let style = m.kind.style();
+                    // Guardians keep to their water; they only turn to look.
+                    if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) {
+                        m.target = None;
+                        m.path.clear();
+                    }
+                    match style {
+                        Style::Arrows(sound_name) => {
+                            // An archer keeps its distance and shoots every couple of seconds.
+                            if d2 < 100.0 {
+                                m.target = None;
+                                m.path.clear();
+                            }
+                            if d2 < 256.0 && m.cooldown == 0 {
+                                m.cooldown = 40;
+                                let from = (m.pos.0, m.pos.1 + 1.5, m.pos.2);
+                                crate::arrows::shoot(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), 3.0);
+                                m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
+                                if let Some(sound) = crate::sounds::id(sound_name) {
+                                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                                }
                             }
                         }
-                    } else if m.kind == Kind::Creeper {
-                        // A creeper swells when it gets close, and calms down again if its prey gets away.
-                        let near = d2 < 9.0 && (p.1 - m.pos.1).abs() < 3.0;
-                        if m.fuse == 0 && near {
-                            m.fuse = 1;
-                            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, 1)] }), cell(m.pos.0), cell(m.pos.2));
-                            if let Some(sound) = crate::sounds::id("entity.creeper.primed") {
-                                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 0.5 }), cell(m.pos.0), cell(m.pos.2));
+                        Style::Spell(damage, every, reach, sound_name) => {
+                            // A caster keeps a little way off and strikes from there.
+                            if d2 < 36.0 {
+                                m.target = None;
+                                m.path.clear();
                             }
-                        } else if m.fuse > 0 && d2 > 49.0 {
-                            m.fuse = 0;
-                            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, -1)] }), cell(m.pos.0), cell(m.pos.2));
-                        } else if m.fuse > 0 {
-                            m.fuse += 1;
-                            if m.fuse >= CREEPER_FUSE {
-                                booms.push(m.pos);
-                                gone.push(m.id);
-                                continue;
+                            if d2 < reach * reach && (p.1 - m.pos.1).abs() < reach && m.cooldown == 0 {
+                                m.cooldown = every;
+                                m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
+                                let far = d2.sqrt().max(0.01);
+                                shared.players.hit_player(id, damage, m.id, ((p.0 - m.pos.0) / far * 0.3, (p.2 - m.pos.2) / far * 0.3));
+                                if let Some(sound) = crate::sounds::id(sound_name) {
+                                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                                }
                             }
                         }
-                    } else if d2 < HIT_RANGE * HIT_RANGE && (p.1 - m.pos.1).abs() < 1.6 && m.cooldown == 0 {
-                        m.cooldown = HIT_EVERY;
-                        let far = d2.sqrt().max(0.01);
-                        let damage = if m.kind == Kind::Spider { 2.0 } else { HIT_DAMAGE };
-                        shared.players.hit_player(id, damage, m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                        Style::Explodes => {
+                            // A creeper swells when it gets close, and calms down again if its prey gets away.
+                            let near = d2 < 9.0 && (p.1 - m.pos.1).abs() < 3.0;
+                            if m.fuse == 0 && near {
+                                m.fuse = 1;
+                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, 1)] }), cell(m.pos.0), cell(m.pos.2));
+                                if let Some(sound) = crate::sounds::id("entity.creeper.primed") {
+                                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 0.5 }), cell(m.pos.0), cell(m.pos.2));
+                                }
+                            } else if m.fuse > 0 && d2 > 49.0 {
+                                m.fuse = 0;
+                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, -1)] }), cell(m.pos.0), cell(m.pos.2));
+                            } else if m.fuse > 0 {
+                                m.fuse += 1;
+                                if m.fuse >= CREEPER_FUSE {
+                                    booms.push(m.pos);
+                                    gone.push(m.id);
+                                    continue;
+                                }
+                            }
+                        }
+                        Style::Melee(damage) => {
+                            if d2 < HIT_RANGE * HIT_RANGE && (p.1 - m.pos.1).abs() < 1.6 && m.cooldown == 0 {
+                                m.cooldown = HIT_EVERY;
+                                let far = d2.sqrt().max(0.01);
+                                shared.players.hit_player(id, damage, m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                            }
+                        }
                     }
                 } else if m.fuse > 0 {
                     m.fuse = 0;
@@ -588,8 +855,8 @@ impl Mobs {
             list.retain(|m| !gone.contains(&m.id));
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
-        let zombies = list.iter().filter(|m| m.kind.hostile()).count();
-        let animals = list.iter().filter(|m| !m.kind.hostile() && !m.kind.resident()).count();
+        let zombies = list.iter().filter(|m| m.kind.hostile() && m.home.is_none()).count();
+        let animals = list.iter().filter(|m| !m.kind.hostile() && !m.kind.resident() && m.home.is_none()).count();
         let mut wanted = None;
         if shared.config.spawn_animals && ticks % SPAWN_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
             wanted = spawn_pack(shared, &players, list, rng);
@@ -792,7 +1059,7 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
         r if r < 0.8 => Kind::Skeleton,
         _ => Kind::Creeper,
     };
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     list.push(m);
     None
@@ -806,33 +1073,91 @@ const PEOPLE_REACH: i32 = 3;
 /// Puts the creatures of the structures near players where they belong: a
 /// village's villagers, cats, golems and animals. Each chunk is done once,
 /// when a player first comes near it.
-fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng, peopled: &mut std::collections::HashSet<(i32, i32)>) {
+fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut State) {
     for player in players {
         let (px, pz) = (cell(player.0) >> 4, cell(player.2) >> 4);
         for cx in px - PEOPLE_REACH..=px + PEOPLE_REACH {
             for cz in pz - PEOPLE_REACH..=pz + PEOPLE_REACH {
-                // Only once the chunk is there to stand in; one new chunk a look keeps this light.
-                if peopled.contains(&(cx, cz)) || !shared.world.is_resident(cx, cz) {
+                // Only once the chunk is there to stand in.
+                if !shared.world.is_resident(cx, cz) {
                     continue;
                 }
-                peopled.insert((cx, cz));
+                // Those put away when players left come back as they were.
+                if let Some(kept) = state.away.remove(&(cx, cz)) {
+                    for k in kept {
+                        let m = make(shared, k.kind, k.pos, Some((cx, cz)), &mut state.rng);
+                        state.list.push(Mob { health: k.health, ..m });
+                    }
+                    continue;
+                }
+                if state.peopled.contains(&(cx, cz)) {
+                    continue;
+                }
+                // One new chunk a look keeps this light.
+                state.peopled.insert((cx, cz));
                 let creatures = shared.world.structure_creatures(cx, cz);
                 for ((x, y, z), name) in &creatures {
+                    if let Some(kind) = name.strip_suffix("_spawner").and_then(Kind::of_structure) {
+                        let delay = state.rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
+                        state.spawners.insert((*x, *y, *z), (kind, delay));
+                        continue;
+                    }
                     let Some(kind) = Kind::of_structure(name) else { continue };
                     if kind.hostile() && !shared.config.spawn_monsters {
                         continue;
                     }
                     let at = (f64::from(*x) + 0.5, f64::from(*y), f64::from(*z) + 0.5);
-                    list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0 });
-                    let m = list.last().expect("just pushed");
-                    shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
+                    let m = make(shared, kind, at, Some((cx, cz)), &mut state.rng);
+                    state.list.push(m);
                 }
                 if !creatures.is_empty() {
+                    state.settled.insert((cx, cz));
                     return;
                 }
             }
         }
     }
+}
+
+/// A new creature, shown to everyone.
+fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home };
+    shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
+    m
+}
+
+/// `BaseSpawner`: with a player near, now and then a spawner makes from one
+/// to four of its creature round it, unless six are about already.
+fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng, spawners: &mut std::collections::HashMap<(i32, i32, i32), (Kind, u32)>) {
+    for (&(x, y, z), (kind, delay)) in spawners.iter_mut() {
+        let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5);
+        let near = players.iter().any(|p| (p.0 - centre.0).powi(2) + (p.1 - centre.1).powi(2) + (p.2 - centre.2).powi(2) < SPAWNER_REACH * SPAWNER_REACH);
+        if !near || !shared.world.is_resident(x >> 4, z >> 4) {
+            continue;
+        }
+        if *delay > 0 {
+            *delay -= 1;
+            continue;
+        }
+        *delay = rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
+        // The spawner is gone (broken): it makes nothing more.
+        if shared.world.block_at_resident(x, y, z).is_none_or(|s| shared.world.blocks().name_of(s) != "spawner") {
+            *delay = u32::MAX;
+            continue;
+        }
+        let about = list.iter().filter(|m| m.kind == *kind && m.dead == 0 && (m.pos.0 - centre.0).abs() < 9.0 && (m.pos.1 - centre.1).abs() < 5.0 && (m.pos.2 - centre.2).abs() < 9.0).count();
+        if about >= 6 {
+            continue;
+        }
+        for _ in 0..4 {
+            let (sx, sy, sz) = (x + rng.range(-4.0, 5.0) as i32, y + rng.range(-1.0, 2.0) as i32, z + rng.range(-4.0, 5.0) as i32);
+            if passable(shared, sx, sy, sz) && passable(shared, sx, sy + 1, sz) && firm(shared, sx, sy - 1, sz) {
+                let m = make(shared, *kind, (f64::from(sx) + 0.5, f64::from(sy), f64::from(sz) + 0.5), None, rng);
+                list.push(m);
+            }
+        }
+    }
+    spawners.retain(|_, (_, delay)| *delay != u32::MAX);
 }
 
 fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
@@ -856,7 +1181,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         if !(passable(shared, x, y, z) && passable(shared, x, y + 1, z)) {
             continue;
         }
-        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0 });
+        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None });
         let m = list.last().expect("just pushed");
         shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
@@ -892,13 +1217,37 @@ mod tests {
         assert!(Kind::Creeper.hostile() && Kind::Spider.hostile() && !Kind::Pig.hostile());
     }
 
+    #[test]
+    fn structure_creatures_and_spawners_are_kept_in_a_file() {
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default() };
+        state.settled.insert((3, -4));
+        state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0 }]);
+        state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
+        let text = state.to_text();
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default() };
+        back.read_text(&text);
+        assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
+        assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0 }]);
+        assert_eq!(back.spawners[&(10, 20, 30)].0, Kind::CaveSpider);
+    }
+
+    #[test]
+    fn structure_monsters_fight_their_own_way() {
+        for kind in [Kind::Vindicator, Kind::Evoker, Kind::Pillager, Kind::Witch, Kind::Drowned, Kind::Guardian, Kind::ElderGuardian, Kind::CaveSpider, Kind::Silverfish] {
+            assert!(kind.hostile() && Kind::of_structure(kind.name()) == Some(kind), "{kind:?}");
+        }
+        assert_eq!([Kind::Vindicator, Kind::Evoker, Kind::Pillager, Kind::Witch, Kind::Drowned, Kind::Guardian, Kind::ElderGuardian, Kind::Allay].map(Kind::entity_type), [146, 47, 106, 150, 39, 65, 41, 2]);
+        assert!(matches!(Kind::Pillager.style(), Style::Arrows(_)) && matches!(Kind::Evoker.style(), Style::Spell(..)) && Kind::Vindicator.style() == Style::Melee(8.0));
+        assert!(!Kind::Allay.hostile() && Kind::Allay.resident());
+    }
+
     fn flat() -> Shared {
         let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
         Shared::new(config, Default::default()).unwrap()
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None }
     }
 
     #[test]

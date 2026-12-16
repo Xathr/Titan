@@ -41,17 +41,16 @@ made, and ruined portals. Still to do, roughly easiest first:
    shipwrecks, ocean ruins, ruined portals). The portals of the nether
    wait for the nether itself.
 3. Many-piece buildings written in code are done (mineshafts, strongholds,
-   ocean monuments, woodland mansions); the minecarts in mineshafts and the
-   evokers, vindicators and allays of mansions are not spawned yet.
+   ocean monuments, woodland mansions); the chest minecarts in mineshafts are
+   not made yet.
 4. The other buildings assembled from template pools: ancient cities,
    trail ruins, trial chambers (villages, pillager outposts and abandoned
    camps are done; these
    need their pools and templates added to the data, and a few more
    processors and pool features).
-5. What lives in them: chest loot and village creatures are done. Still
-   missing: enchanted loot, villager trades, spawners, the pillagers of an
-   outpost and the hut's witch and cat, and keeping creatures across a
-   restart.
+5. What lives in them: chest loot, village creatures, the monsters of
+   structures, spawners and keeping them across a restart are done. Still
+   missing: enchanted loot and villager trades.
 
 Smaller known differences:
 

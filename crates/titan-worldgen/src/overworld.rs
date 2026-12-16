@@ -1450,6 +1450,9 @@ mod tests {
         }
         assert!(counts.get("dark_oak_planks").copied().unwrap_or(0) > 1000 && counts.get("birch_planks").copied().unwrap_or(0) > 500, "{counts:?}");
         assert!(counts.contains_key("chest") && counts.contains_key("cobblestone_wall"));
+        // Its evokers and vindicators are noted for the server to bring to life.
+        let residents: Vec<String> = (12..=16).flat_map(|cz| (117..=122).map(move |cx| (cx, cz))).flat_map(|(cx, cz)| world.chunk_creatures(cx, cz)).map(|(_, name)| name).collect();
+        assert!(residents.iter().any(|n| n == "vindicator" || n == "evoker"), "{residents:?}");
     }
 
     /// Strongholds are placed on the game's rings, laid out as it lays them out, and built.
