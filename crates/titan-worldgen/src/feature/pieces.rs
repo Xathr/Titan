@@ -57,6 +57,7 @@ const SHAPES: [&str; 5] = ["straight", "inner_left", "inner_right", "outer_left"
 /// Makes every block state the pieces can place known.
 pub(super) fn register(palette: &mut Palette) {
     super::mineshaft::register(palette);
+    super::stronghold::register(palette);
     for plain in ["spruce_planks", "oak_log[axis=y]", "potted_red_mushroom", "crafting_table", "cauldron"] {
         palette.id(plain);
     }
@@ -118,6 +119,14 @@ pub(super) fn turned(spec: &str, orientation: u8) -> String {
                 *key = FACINGS[(f + 2) % 4].to_owned();
             }
         }
+        // A door seen in a mirror hangs on its other side.
+        if name.ends_with("_door") {
+            for (key, value) in &mut props {
+                if key == "hinge" {
+                    *value = if value == "left" { "right".to_owned() } else { "left".to_owned() };
+                }
+            }
+        }
         // Stairs that turn about also swap which side their corner is on.
         if flipped && name.ends_with("_stairs") {
             for (key, value) in &mut props {
@@ -154,24 +163,24 @@ pub(super) fn turned(spec: &str, orientation: u8) -> String {
     format!("{name}[{}]", props.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
 }
 
-struct Canvas<'a> {
-    region: &'a mut Region,
-    ctx: &'a Ctx,
+pub(super) struct Canvas<'a> {
+    pub(super) region: &'a mut Region,
+    pub(super) ctx: &'a Ctx,
     /// The chunk being made: only its blocks are written.
-    chunk: (i32, i32),
-    bounds: Bounds,
-    orientation: u8,
+    pub(super) chunk: (i32, i32),
+    pub(super) bounds: Bounds,
+    pub(super) orientation: u8,
     /// Fences placed, to be joined to their neighbours at the end.
-    fences: Vec<Pos>,
+    pub(super) fences: Vec<Pos>,
     /// Where loose sand lies, some of which hides something (all of it, in or out of the chunk).
-    sand: Vec<Pos>,
+    pub(super) sand: Vec<Pos>,
     /// The spot of a fallen-in roof that always hides something.
-    roof_spot: Option<Pos>,
-    seed: i64,
+    pub(super) roof_spot: Option<Pos>,
+    pub(super) seed: i64,
 }
 
 impl Canvas<'_> {
-    fn world(&self, x: i32, y: i32, z: i32) -> Pos {
+    pub(super) fn world(&self, x: i32, y: i32, z: i32) -> Pos {
         let b = &self.bounds;
         let (wx, wz) = match self.orientation {
             0 => (b[0] + x, b[5] - z),
@@ -182,11 +191,11 @@ impl Canvas<'_> {
         (wx, y + b[1], wz)
     }
 
-    fn inside(&self, pos: Pos) -> bool {
+    pub(super) fn inside(&self, pos: Pos) -> bool {
         pos.0 >> 4 == self.chunk.0 && pos.2 >> 4 == self.chunk.1
     }
 
-    fn place(&mut self, spec: &str, x: i32, y: i32, z: i32) {
+    pub(super) fn place(&mut self, spec: &str, x: i32, y: i32, z: i32) {
         let pos = self.world(x, y, z);
         if !self.inside(pos) {
             return;
@@ -199,22 +208,22 @@ impl Canvas<'_> {
             found.unwrap_or(AIR)
         };
         self.region.set(pos.0, pos.1, pos.2, id);
-        if spec.ends_with("_fence") || spec.contains("_fence[") {
+        if spec.ends_with("_fence") || spec.contains("_fence[") || spec.starts_with("iron_bars") {
             self.fences.push(pos);
         }
     }
 
-    fn get(&self, x: i32, y: i32, z: i32) -> u16 {
+    pub(super) fn get(&self, x: i32, y: i32, z: i32) -> u16 {
         let pos = self.world(x, y, z);
         if self.inside(pos) { self.region.get(pos.0, pos.1, pos.2) } else { AIR }
     }
 
     /// A box with one block for its faces and another inside; `skip_air` leaves air as it is.
-    fn boxed(&mut self, from: Pos, to: Pos, edge: &str, fill: &str, skip_air: bool) {
+    pub(super) fn boxed(&mut self, from: Pos, to: Pos, edge: &str, fill: &str, skip_air: bool) {
         for y in from.1..=to.1 {
             for x in from.0..=to.0 {
                 for z in from.2..=to.2 {
-                    if skip_air && self.get(x, y, z) == AIR {
+                    if skip_air && matches!(self.ctx.name(self.get(x, y, z)), "air" | "cave_air" | "void_air") {
                         continue;
                     }
                     let on_edge = y == from.1 || y == to.1 || x == from.0 || x == to.0 || z == from.2 || z == to.2;
@@ -237,7 +246,7 @@ impl Canvas<'_> {
     }
 
     /// A chest, turned away from the wall behind it, to be filled from a loot table.
-    fn chest(&mut self, x: i32, y: i32, z: i32, table: &str, random: &mut Wg) {
+    pub(super) fn chest(&mut self, x: i32, y: i32, z: i32, table: &str, random: &mut Wg) {
         let pos = self.world(x, y, z);
         if !self.inside(pos) || self.ctx.name(self.region.get(pos.0, pos.1, pos.2)) == "chest" {
             return;
@@ -335,7 +344,7 @@ impl Canvas<'_> {
     }
 
     /// A box of one block (the game can give its faces another; nothing here does).
-    fn fill(&mut self, from: Pos, to: Pos, spec: &str) {
+    pub(super) fn fill(&mut self, from: Pos, to: Pos, spec: &str) {
         for y in from.1..=to.1 {
             for x in from.0..=to.0 {
                 for z in from.2..=to.2 {
@@ -364,7 +373,7 @@ impl Canvas<'_> {
     }
 
     /// Joins the fences placed to the blocks beside them, as the game does when the chunk is finished.
-    fn join_fences(&mut self) {
+    pub(super) fn join_fences(&mut self) {
         #[cfg(test)]
         if std::env::var("LOOSE_FENCES").is_ok() {
             return;
@@ -377,14 +386,16 @@ impl Canvas<'_> {
 pub(super) fn join_fences(region: &mut Region, ctx: &Ctx, fences: Vec<Pos>) {
     for pos in fences {
         let name = ctx.name(region.get(pos.0, pos.1, pos.2)).to_owned();
-        if !name.ends_with("_fence") {
+        let bars = name == "iron_bars" || name.ends_with("_pane");
+        if !name.ends_with("_fence") && !bars {
             continue;
         }
         let mut sides = 0u8;
         for (bit, (dx, dz)) in [(0, -1), (1, 0), (0, 1), (-1, 0)].into_iter().enumerate() {
             let beside = region.get(pos.0 + dx, pos.1, pos.2 + dz);
             let beside_name = ctx.name(beside);
-            if beside_name.ends_with("_fence") && !beside_name.contains("nether_brick") || ctx.full_collision(beside) && !beside_name.ends_with("leaves") {
+            let family = if bars { beside_name == "iron_bars" || beside_name.ends_with("_pane") || beside_name.ends_with("_wall") } else { beside_name.ends_with("_fence") && !beside_name.contains("nether_brick") };
+            if family || ctx.full_collision(beside) && !beside_name.ends_with("leaves") {
                 sides |= 1 << bit;
             }
         }
@@ -402,6 +413,11 @@ pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, 
         // Pieces from pools are templates, placed elsewhere.
         Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin | Kind::RuinedPortal => {}
         Kind::Mineshaft => super::mineshaft::place(piece, canvas.region, ctx, chunk, random),
+        Kind::Stronghold => {
+            if let Some(hall) = piece.hall.as_deref() {
+                super::stronghold::place(&mut canvas, hall, random);
+            }
+        }
         Kind::SwampHut => swamp_hut(&mut canvas),
         Kind::DesertPyramid => {
             desert_pyramid(&mut canvas, random);

@@ -27,6 +27,7 @@ mod pile;
 mod mushroom;
 mod rooms;
 mod speleothem;
+mod stronghold;
 mod template;
 mod tree;
 
@@ -1989,6 +1990,9 @@ impl Decorator {
                     #[cfg(test)]
                     if std::env::var("TRACE").is_ok() {
                         println!("TR {} {} {} {}", b[0], b[1], b[2], random.0.lo_for_trace());
+                        if std::env::var("TRACE").is_ok_and(|v| v == "2") {
+                            println!("TRP {:?} {:?} {:?} {:?}", piece.kind, piece.bounds, piece.hall, piece.shaft);
+                        }
                     }
                     match piece.pool.as_deref() {
                         None if piece.built.is_some() => pieces::place_built(&piece, &self.piece_templates, region, &self.ctx, (origin_x, origin_z), &mut random, self.seed),

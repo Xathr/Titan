@@ -34,6 +34,8 @@ pub trait Land {
     fn ground_at_or_below(&self, x: i32, y: i32, z: i32) -> i32;
     /// A column of the bare land from the bottom of the world up: 0 for air, 1 for water or lava, 2 for ground.
     fn bare_column(&self, x: i32, z: i32) -> Vec<u8>;
+    /// The biome of one 4 by 4 by 4 cell, straight from the climate (no smoothing between cells).
+    fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u16;
 }
 
 /// The kinds of structure made so far.
@@ -50,6 +52,7 @@ pub enum Kind {
     JungleTemple,
     RuinedPortal,
     Mineshaft,
+    Stronghold,
 }
 
 /// How a ruined portal is set in the land.
@@ -104,6 +107,8 @@ pub struct Piece {
     pub pool: Option<Arc<crate::jigsaw::Placed>>,
     /// For a piece of a mineshaft: what it is.
     pub shaft: Option<Arc<crate::mineshaft::Shaft>>,
+    /// For a piece of a stronghold: what it is.
+    pub hall: Option<Arc<crate::stronghold::Hall>>,
 }
 
 /// One template of a structure built in code: where its corner goes and how it is turned.
@@ -152,7 +157,7 @@ impl Built {
     }
 
     fn piece(self, kind: Kind) -> Option<Piece> {
-        Some(Piece { kind, bounds: self.bounds()?, orientation: self.rotation, lowest_ground: None, quiet_roll: false, pool: None, built: Some(self), shaft: None })
+        Some(Piece { kind, bounds: self.bounds()?, orientation: self.rotation, lowest_ground: None, quiet_roll: false, pool: None, built: Some(self), shaft: None, hall: None })
     }
 }
 
@@ -194,15 +199,19 @@ pub struct Start {
     pub pieces: Vec<Piece>,
     /// Whether the land is shaped to it (a thin beard of ground under each piece).
     pub shapes_land: bool,
+    /// Whether, instead, ground is filled in round its pieces.
+    pub bury: bool,
 }
 
 impl Start {
     /// Whether the box round all its pieces touches a chunk.
     fn box_touches(&self, chunk_x: i32, chunk_z: i32) -> bool {
-        let (x, z) = (chunk_x * 16, chunk_z * 16);
+        // The game counts twelve blocks more round a structure that shapes the land.
+        let grow = if self.shapes_land { 12 } else { 0 };
+        let (x, z) = (chunk_x * 16 - grow, chunk_z * 16 - grow);
         let low = |i: usize| self.pieces.iter().map(|p| p.bounds[i]).min().unwrap_or(0);
         let high = |i: usize| self.pieces.iter().map(|p| p.bounds[i]).max().unwrap_or(0);
-        high(3) >= x && low(0) <= x + 15 && high(5) >= z && low(2) <= z + 15
+        high(3) >= x && low(0) <= x + 15 + 2 * grow && high(5) >= z && low(2) <= z + 15 + 2 * grow
     }
 
     fn reaches(&self, chunk_x: i32, chunk_z: i32) -> bool {
@@ -233,6 +242,8 @@ struct Definition {
     /// For ruined portals: the ways they can come out.
     setups: Vec<PortalSetup>,
     shapes_land: bool,
+    /// The land is filled in round its pieces (strongholds), rather than shaped to meet them.
+    bury: bool,
     jigsaw: Option<JigsawStart>,
     kind: Option<Kind>,
     step: usize,
@@ -296,6 +307,8 @@ pub struct Structures {
     definitions: Vec<Definition>,
     sets: Vec<Set>,
     pools: HashMap<String, crate::jigsaw::Pool>,
+    /// Structures placed in rings round the middle of the world (strongholds).
+    rings: Option<Rings>,
     /// The structures starting in a chunk, once worked out.
     starts: Mutex<HashMap<(i32, i32), Starts>>,
 }
@@ -358,6 +371,7 @@ impl Structures {
                     "jungle_temple" => Some(Kind::JungleTemple),
                     "ruined_portal" => Some(Kind::RuinedPortal),
                     "mineshaft" => Some(Kind::Mineshaft),
+                    "stronghold" => Some(Kind::Stronghold),
                     _ => None,
                 };
                 let setups = def["setups"]
@@ -381,7 +395,7 @@ impl Structures {
                         weight: setup["weight"].as_f64().unwrap_or(1.0) as f32,
                     })
                     .collect();
-                Definition { setups, mesa: def.get("mineshaft_type").is_some_and(|t| t == "mesa"), name: bare(name).to_owned(), warm: def.get("biome_temp").is_some_and(|t| t == "warm"), large_probability: def.get("large_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, cluster_probability: def.get("cluster_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
+                Definition { setups, mesa: def.get("mineshaft_type").is_some_and(|t| t == "mesa"), name: bare(name).to_owned(), warm: def.get("biome_temp").is_some_and(|t| t == "warm"), large_probability: def.get("large_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, cluster_probability: def.get("cluster_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin" || t == "bury"), bury: def.get("terrain_adaptation").is_some_and(|t| t == "bury"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
             })
             .collect();
         let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
@@ -439,7 +453,8 @@ impl Structures {
                 set.exclusion = other.map(|o| (o, count));
             }
         }
-        Self { seed, definitions, sets, pools, starts: Mutex::new(HashMap::new()) }
+        let rings = Rings::new(data, seed, &definitions, biomes);
+        Self { seed, definitions, sets, pools, rings, starts: Mutex::new(HashMap::new()) }
     }
 
     /// The structures with a piece in a chunk.
@@ -456,6 +471,9 @@ impl Structures {
                     near.extend(self.starting_in(x, z, land).iter().filter(|s| s.box_touches(chunk_x, chunk_z)).cloned());
                 }
             }
+        }
+        for (x, z) in self.ring_places_near(chunk_x, chunk_z, land) {
+            near.extend(self.starting_in(x, z, land).iter().filter(|s| s.box_touches(chunk_x, chunk_z)).cloned());
         }
         near.sort_by_key(|s| (s.step, s.index, s.chunk));
         near.dedup_by(|a, b| Arc::ptr_eq(a, b));
@@ -475,12 +493,6 @@ impl Structures {
     pub fn beard(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Option<Beard> {
         let (min_x, min_z) = (chunk_x * 16, chunk_z * 16);
         let mut beard = Beard { rigid: Vec::new(), junctions: Vec::new(), affected: [i32::MAX, i32::MAX, i32::MAX, i32::MIN, i32::MIN, i32::MIN] };
-        let include = |b: &Bounds, affected: &mut Bounds| {
-            for i in 0..3 {
-                affected[i] = affected[i].min(b[i]);
-                affected[i + 3] = affected[i + 3].max(b[i + 3]);
-            }
-        };
         for set in &self.sets {
             if !set.entries.iter().any(|(d, _)| self.definitions[*d].shapes_land) {
                 continue;
@@ -492,26 +504,14 @@ impl Structures {
                         continue;
                     }
                     for start in self.starting_in(x, z, land).iter().filter(|s| s.shapes_land && s.box_touches(chunk_x, chunk_z)) {
-                        for piece in &start.pieces {
-                            let b = &piece.bounds;
-                            if !(b[3] >= min_x - 12 && b[0] <= min_x + 27 && b[5] >= min_z - 12 && b[2] <= min_z + 27) {
-                                continue;
-                            }
-                            let Some(pool) = &piece.pool else { continue };
-                            if pool.element.rigid() {
-                                beard.rigid.push((*b, pool.ground_level_delta));
-                                include(b, &mut beard.affected);
-                            }
-                            for junction in &pool.junctions {
-                                if junction.x <= min_x - 12 || junction.z <= min_z - 12 || junction.x >= min_x + 27 || junction.z >= min_z + 27 {
-                                    continue;
-                                }
-                                beard.junctions.push((junction.x, junction.ground_y, junction.z));
-                                include(&[junction.x, junction.ground_y, junction.z, junction.x, junction.ground_y, junction.z], &mut beard.affected);
-                            }
-                        }
+                        beard.add(start, min_x, min_z);
                     }
                 }
+            }
+        }
+        for (x, z) in self.ring_places_near(chunk_x, chunk_z, land) {
+            for start in self.starting_in(x, z, land).iter().filter(|s| s.shapes_land && s.box_touches(chunk_x, chunk_z)) {
+                beard.add(start, min_x, min_z);
             }
         }
         if beard.affected[0] == i32::MAX {
@@ -524,6 +524,27 @@ impl Structures {
         Some(beard)
     }
 
+    /// The guess and the place of one of the ring structures (strongholds), for checking.
+    #[cfg(test)]
+    pub(crate) fn ring_place(&self, index: usize, land: &dyn Land) -> Option<((i32, i32), (i32, i32))> {
+        let rings = self.rings.as_ref()?;
+        Some((rings.guesses.get(index)?.0, rings.place(index, land)))
+    }
+
+    /// The places of ring structures (strongholds) within reach of a chunk.
+    fn ring_places_near(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Vec<(i32, i32)> {
+        let Some(rings) = &self.rings else { return Vec::new() };
+        // A place is searched for at most seven chunks from its first guess.
+        (0..rings.guesses.len())
+            .filter(|&i| {
+                let (x, z) = rings.guesses[i].0;
+                (x - chunk_x).abs() <= REACH + 8 && (z - chunk_z).abs() <= REACH + 8
+            })
+            .map(|i| rings.place(i, land))
+            .filter(|(x, z)| (x - chunk_x).abs() <= REACH && (z - chunk_z).abs() <= REACH)
+            .collect()
+    }
+
     /// The structures that start in a chunk.
     pub fn starting_in(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Starts {
         if let Some(known) = self.starts.lock().unwrap_or_else(|e| e.into_inner()).get(&(chunk_x, chunk_z)) {
@@ -533,6 +554,11 @@ impl Structures {
         for set in &self.sets {
             if self.is_place(set, chunk_x, chunk_z) {
                 starts.extend(self.start_of_set(set, chunk_x, chunk_z, land).map(Arc::new));
+            }
+        }
+        if let Some(rings) = &self.rings {
+            if self.ring_places_near(chunk_x, chunk_z, land).contains(&(chunk_x, chunk_z)) {
+                starts.extend(self.start(&self.definitions[rings.definition], chunk_x, chunk_z, land).map(Arc::new));
             }
         }
         let made = Arc::new(starts);
@@ -586,7 +612,7 @@ impl Structures {
                 if !biome_ok(judged_at.0, judged_at.1, judged_at.2) {
                     return None;
                 }
-                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)), shaft: None }).collect()
+                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)), shaft: None, hall: None }).collect()
             }
             Kind::Igloo => {
                 let (x, z) = (min_x + 8, min_z + 8);
@@ -651,7 +677,16 @@ impl Structures {
                 if !definition.biomes.contains(&land.biome(min_x + 7, judged_y, min_z)) {
                     return None;
                 }
-                laid.into_iter().map(|l| Piece { kind: Kind::Mineshaft, bounds: l.bounds, orientation: l.shaft.orientation.unwrap_or(0), lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: Some(Arc::new(l.shaft)) }).collect()
+                laid.into_iter().map(|l| Piece { kind: Kind::Mineshaft, bounds: l.bounds, orientation: l.shaft.orientation.unwrap_or(0), lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: Some(Arc::new(l.shaft)), hall: None }).collect()
+            }
+            Kind::Stronghold => {
+                if !definition.biomes.contains(&land.biome(min_x, 0, min_z)) {
+                    return None;
+                }
+                crate::stronghold::layout(self.seed, chunk_x, chunk_z)
+                    .into_iter()
+                    .map(|l| Piece { kind: Kind::Stronghold, bounds: l.bounds, orientation: l.hall.orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: Some(Arc::new(l.hall)) })
+                    .collect()
             }
             Kind::RuinedPortal => {
                 let setup = if definition.setups.len() > 1 {
@@ -813,7 +848,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None };
+                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None };
                 settle_on_ground(&mut piece, chunk_x, chunk_z, land, 0);
                 vec![piece]
             }
@@ -829,7 +864,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None };
+                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None };
                 if kind == Kind::DesertPyramid {
                     piece.lowest_ground = Some(lowest_ground(&piece, land));
                 } else {
@@ -838,7 +873,7 @@ impl Structures {
                 vec![piece]
             }
         };
-        Some(Start { name: definition.name.clone(), step: definition.step, index: definition.index, chunk: (chunk_x, chunk_z), pieces, shapes_land: definition.shapes_land })
+        Some(Start { name: definition.name.clone(), step: definition.step, index: definition.index, chunk: (chunk_x, chunk_z), pieces, shapes_land: definition.shapes_land, bury: definition.bury })
     }
 }
 
@@ -918,7 +953,7 @@ fn hash_set_order(keys: &[i64]) -> Vec<i64> {
     order
 }
 
-fn large_feature_random(seed: i64, chunk_x: i32, chunk_z: i32) -> LegacyRandom {
+pub(crate) fn large_feature_random(seed: i64, chunk_x: i32, chunk_z: i32) -> LegacyRandom {
     let mut random = LegacyRandom::new(seed);
     let (x_scale, z_scale) = (random.next_long(), random.next_long());
     random.set_seed(i64::from(chunk_x).wrapping_mul(x_scale) ^ i64::from(chunk_z).wrapping_mul(z_scale) ^ seed);
@@ -949,12 +984,82 @@ fn settle_on_ground(piece: &mut Piece, chunk_x: i32, chunk_z: i32, land: &dyn La
     }
 }
 
+/// Structures placed in rings round the middle of the world (`ConcentricRingsStructurePlacement`):
+/// each place is first guessed on its ring, then moved to a preferred biome nearby.
+struct Rings {
+    definition: usize,
+    preferred: HashSet<u16>,
+    /// Each place's first guess (a chunk) and the seed of the search round it.
+    guesses: Vec<((i32, i32), i64)>,
+    /// The places searched for so far.
+    found: Mutex<HashMap<usize, (i32, i32)>>,
+}
+
+impl Rings {
+    fn new(data: &Data, seed: i64, definitions: &[Definition], biomes: &[String]) -> Option<Self> {
+        let (_, set) = data.structure_sets().iter().find(|(_, set)| set["placement"]["type"].as_str().map(bare) == Some("concentric_rings"))?;
+        let placement = &set["placement"];
+        let structure = bare(set["structures"].as_array()?.first()?["structure"].as_str()?);
+        let definition = definitions.iter().position(|d| d.name == structure && d.kind.is_some())?;
+        let names: HashSet<&str> = placement["preferred_biomes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
+        let preferred = biomes.iter().enumerate().filter(|(_, b)| names.contains(bare(b))).map(|(i, _)| i as u16).collect();
+        let (distance, count, mut spread) = (placement["distance"].as_i64()? as i32, placement["count"].as_i64()? as i32, placement["spread"].as_i64()? as i32);
+        // `ChunkGeneratorStructureState.generateRingPositions`.
+        let mut random = LegacyRandom::new(seed);
+        let mut angle = random.next_double() * std::f64::consts::PI * 2.0;
+        let (mut in_circle, mut circle) = (0, 0);
+        let mut guesses = Vec::with_capacity(count.max(0) as usize);
+        for i in 0..count {
+            let dist = f64::from(4 * distance + distance * circle * 6) + (random.next_double() - 0.5) * (f64::from(distance) * 2.5);
+            let round = |v: f64| (v + 0.5).floor() as i64 as i32;
+            let guess = (round(angle.cos() * dist), round(angle.sin() * dist));
+            guesses.push((guess, random.next_long()));
+            angle += std::f64::consts::PI * 2.0 / f64::from(spread);
+            in_circle += 1;
+            if in_circle == spread {
+                in_circle = 0;
+                circle += 1;
+                spread += 2 * spread / (circle + 1);
+                spread = spread.min(count - i);
+                angle += random.next_double() * std::f64::consts::PI * 2.0;
+            }
+        }
+        Some(Self { definition, preferred, guesses, found: Mutex::new(HashMap::new()) })
+    }
+
+    /// `BiomeSource.findBiomeHorizontal` round a guess: one of the cells of a
+    /// preferred biome within 112 blocks, each as likely as the others.
+    fn place(&self, index: usize, land: &dyn Land) -> (i32, i32) {
+        if let Some(found) = self.found.lock().unwrap_or_else(|e| e.into_inner()).get(&index) {
+            return *found;
+        }
+        let ((gx, gz), fork) = self.guesses[index];
+        let (center_x, center_z) = ((gx * 16 + 8) >> 2, (gz * 16 + 8) >> 2);
+        let mut random = LegacyRandom::new(fork);
+        let (mut result, mut found) = (None, 0);
+        for z in -28..=28 {
+            for x in -28..=28 {
+                if !self.preferred.contains(&land.noise_biome(center_x + x, 0, center_z + z)) {
+                    continue;
+                }
+                if result.is_none() || random.next_int_bounded(found + 1) == 0 {
+                    result = Some(((center_x + x) << 2, (center_z + z) << 2));
+                }
+                found += 1;
+            }
+        }
+        let place = result.map_or((gx, gz), |(x, z): (i32, i32)| (x >> 4, z >> 4));
+        self.found.lock().unwrap_or_else(|e| e.into_inner()).insert(index, place);
+        place
+    }
+}
+
 /// The shaping of the land under and around a structure's pieces: ground is
 /// added below the level each piece stands on and cleared above it, more
 /// strongly the nearer the piece (the game's `Beardifier`).
 pub struct Beard {
-    /// Rigid pieces: their boxes and how far above the box's bottom their ground is.
-    rigid: Vec<(Bounds, i32)>,
+    /// Rigid pieces: their boxes, how far above the box's bottom their ground is, and whether they are buried.
+    rigid: Vec<(Bounds, i32, bool)>,
     /// Where pieces join: block positions at ground level.
     junctions: Vec<(i32, i32, i32)>,
     affected: Bounds,
@@ -995,7 +1100,49 @@ fn beard_contribution(dx: i32, dy: i32, dz: i32, y_to_ground: i32) -> f32 {
     value * kernel()[(zi * 24 * 24 + xi * 24 + yi) as usize]
 }
 
+fn include(b: &Bounds, affected: &mut Bounds) {
+    for i in 0..3 {
+        affected[i] = affected[i].min(b[i]);
+        affected[i + 3] = affected[i + 3].max(b[i + 3]);
+    }
+}
+
+/// `getBuryContribution`: ground filled in, most near the piece, none from six blocks off.
+fn bury_contribution(dx: f32, dy: f32, dz: f32) -> f32 {
+    let distance_sq = dx * dx + dy * dy + dz * dz;
+    if distance_sq >= 36.0 {
+        return 0.0;
+    }
+    1.0 - distance_sq.sqrt() / 6.0
+}
+
 impl Beard {
+    /// Adds the pieces of a start near the chunk at `(min_x, min_z)` (its corner block).
+    fn add(&mut self, start: &Start, min_x: i32, min_z: i32) {
+        for piece in &start.pieces {
+            let b = &piece.bounds;
+            if !(b[3] >= min_x - 12 && b[0] <= min_x + 27 && b[5] >= min_z - 12 && b[2] <= min_z + 27) {
+                continue;
+            }
+            let Some(pool) = &piece.pool else {
+                self.rigid.push((*b, 0, start.bury));
+                include(b, &mut self.affected);
+                continue;
+            };
+            if pool.element.rigid() {
+                self.rigid.push((*b, pool.ground_level_delta, start.bury));
+                include(b, &mut self.affected);
+            }
+            for junction in &pool.junctions {
+                if junction.x <= min_x - 12 || junction.z <= min_z - 12 || junction.x >= min_x + 27 || junction.z >= min_z + 27 {
+                    continue;
+                }
+                self.junctions.push((junction.x, junction.ground_y, junction.z));
+                include(&[junction.x, junction.ground_y, junction.z, junction.x, junction.ground_y, junction.z], &mut self.affected);
+            }
+        }
+    }
+
     /// What is added to the land's density at a block.
     pub fn at(&self, x: i32, y: i32, z: i32) -> f32 {
         let a = &self.affected;
@@ -1003,11 +1150,11 @@ impl Beard {
             return 0.0;
         }
         let mut value = 0.0f32;
-        for (b, ground_level_delta) in &self.rigid {
+        for (b, ground_level_delta, bury) in &self.rigid {
             let dx = (b[0] - x).max(x - b[3]).max(0);
             let dz = (b[2] - z).max(z - b[5]).max(0);
             let dy = y - (b[1] + ground_level_delta);
-            value += beard_contribution(dx, dy, dz, dy) * 0.8;
+            value += if *bury { bury_contribution(dx as f32, dy as f32 / 2.0, dz as f32) } else { beard_contribution(dx, dy, dz, dy) * 0.8 };
         }
         for &(jx, jy, jz) in &self.junctions {
             value += beard_contribution(x - jx, y - jy, z - jz, y - jy) * 0.4;

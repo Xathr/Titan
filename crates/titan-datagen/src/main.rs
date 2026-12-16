@@ -430,6 +430,14 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
         }
         structure_biomes.insert(name.clone(), Value::from(biomes));
     }
+    // Ring placements (strongholds) prefer some biomes: their tag, resolved to the biomes in it.
+    for set in structure_sets.values_mut() {
+        if let Some(tag) = set["placement"].get("preferred_biomes").and_then(Value::as_str).map(str::to_owned) {
+            let mut biomes = Vec::new();
+            biome_tag_members(&biome_tags_dir, &tag, &mut biomes)?;
+            set["placement"]["preferred_biomes"] = Value::from(biomes);
+        }
+    }
     // What is done to the blocks of templates as they are placed.
     let mut processors = serde_json::Map::new();
     collect_json(&base.join("processor_list"), "", &mut processors)?;

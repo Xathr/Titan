@@ -218,6 +218,10 @@ impl crate::structure::Land for Overworld {
         self.terrain(chunk_x, chunk_z).heights[0]
     }
 
+    fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u16 {
+        self.biomes.table.find_index(&self.biomes.climate.sample(quart_x, quart_y, quart_z)) as u16
+    }
+
     fn bare_column(&self, x: i32, z: i32) -> Vec<u8> {
         let fill = self.fill_chunk(x >> 4, z >> 4);
         let volume = Volume::new([16, HEIGHT, 16], [(x >> 4) * 16, MIN_Y, (z >> 4) * 16], [1, 1, 1]);
@@ -1397,6 +1401,22 @@ mod tests {
         assert!(cold[0].pieces.len() > 3 && cold[0].pieces.len() % 3 == 0, "{} pieces", cold[0].pieces.len());
     }
 
+    /// Strongholds are placed on the game's rings, laid out as it lays them out, and built.
+    #[test]
+    fn strongholds_stand_where_the_game_puts_them() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 1);
+        // The first ring place, moved from its guess to a preferred biome (as the game moves it).
+        assert_eq!(world.structures.ring_place(0, &world), Some(((-14, -120), (-9, -113))));
+        let start = world.structures_starting_in(-9, -113);
+        assert_eq!((start[0].name.as_str(), start[0].pieces.len()), ("stronghold", 186));
+        let rooms = |want: fn(&crate::stronghold::Room) -> bool| start[0].pieces.iter().filter(|p| p.hall.as_ref().is_some_and(|h| want(&h.room))).count();
+        assert_eq!(rooms(|r| matches!(r, crate::stronghold::Room::PortalRoom)), 1);
+        let palette = world.palette();
+        let frames = world.finished_chunk(-7, -112).iter().chain(world.finished_chunk(-6, -112).iter()).filter(|id| palette.name(**id).starts_with("end_portal_frame")).count();
+        assert_eq!(frames, 12, "the portal room's frame is whole");
+    }
+
     /// Mineshafts are laid out as the game lays them out, and dug through the stone.
     #[test]
     fn mineshafts_run_where_the_game_digs_them() {
@@ -1446,6 +1466,29 @@ mod tests {
         named.dedup();
         assert!(named.len() > 30, "{named:?}");
         assert_eq!(world.decorator().pool_feature_names(), named);
+    }
+
+    /// Lists the first places of strongholds for SEED, and what starts there.
+    #[test]
+    #[ignore = "debugging aid"]
+    fn find_strongholds() {
+        let data = Data::load();
+        let seed: i64 = std::env::var("SEED").unwrap().parse().unwrap();
+        let world = Overworld::new(&data, seed);
+        for i in 0..std::env::var("N").ok().and_then(|n| n.parse().ok()).unwrap_or(3) {
+            let (guess, place) = world.structures.ring_place(i, &world).unwrap();
+            let start = world.structures_starting_in(place.0, place.1);
+            for s in start.iter() {
+                for p in &s.pieces {
+                    if let Some(hall) = &p.hall {
+                        if matches!(hall.room, crate::stronghold::Room::PortalRoom | crate::stronghold::Room::Library { .. }) {
+                            println!("ROOM {:?} {:?} chunk {} {}", hall.room, p.bounds, (p.bounds[0] + 5) >> 4, (p.bounds[2] + 5) >> 4);
+                        }
+                    }
+                }
+            }
+            println!("RING {i} guess {guess:?} place {place:?} {:?}", start.iter().map(|s| (s.name.clone(), s.pieces.len(), s.pieces.iter().fold([i32::MAX, i32::MAX, i32::MAX, i32::MIN, i32::MIN, i32::MIN], |mut a, p| { for k in 0..3 { a[k] = a[k].min(p.bounds[k]); a[k + 3] = a[k + 3].max(p.bounds[k + 3]); } a }))).collect::<Vec<_>>());
+        }
     }
 
     /// Lists the structures starting within RANGE chunks of the origin for SEED.

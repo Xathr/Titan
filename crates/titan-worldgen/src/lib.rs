@@ -15,6 +15,7 @@ pub mod mineshaft;
 pub mod noise;
 pub mod overworld;
 pub mod random;
+pub mod stronghold;
 pub mod structure;
 pub mod surface;
 pub mod templates;
