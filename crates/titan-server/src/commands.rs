@@ -284,6 +284,12 @@ fn gamemode(command: &str, ctx: &Context<'_>) -> Vec<String> {
 pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
     // Commands may be typed in any letter case.
     let name = command.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
+    // A plugin may stop any command before it runs.
+    if let Some(server) = ctx.server {
+        if !name.is_empty() && server.plugins.on_command_any(server, ctx.name, command) {
+            return Vec::new();
+        }
+    }
     match name.as_str() {
         _ if !allowed(&name, ctx) && !name.is_empty() && NAMES.contains(&name.as_str()) => vec![format!("! You may not use /{name}. Ask an operator (operators are listed in ops.txt).")],
         "help" | "?" => help(command, ctx),

@@ -154,6 +154,11 @@ impl WorldBlocks {
     /// The definition of the block a state belongs to, if it has one.
     /// The name of the block a state belongs to. Every block has one;
     /// [`WorldBlocks::def_of`] knows only the blocks with properties that matter for placing.
+    /// A state written out in full, as `/setblock` takes it.
+    pub fn describe(&self, state: u16) -> String {
+        self.def_of(state).map_or_else(|| self.name_of(state).to_owned(), |def| def.describe(state))
+    }
+
     pub fn name_of(&self, state: u16) -> &'static str {
         crate::anvil::States::get().name(state)
     }

@@ -334,6 +334,7 @@ where
     // Eating: when it began, which item, from which hotbar slot.
     let mut eating: Option<(Instant, i32, u8)> = None;
     let mut last_move: Option<((f64, f64, f64), bool)> = None;
+    let mut last_block: Option<(i32, i32, i32)> = None;
     let mut last_attack = Instant::now();
     // After being hit a player cannot be hit again for half a second.
     let mut last_hit: Option<Instant> = None;
@@ -414,6 +415,14 @@ where
                             return kick(w, name, &crate::lang::tr("kick_bad_move")).await;
                         }
                         slot.apply_move(&mv);
+                        // Plugins hear of each step into another block.
+                        if let Some((x, y, z)) = mv.position.filter(|_| shared.plugins.wants("on_move")) {
+                            let block = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+                            if last_block != Some(block) {
+                                last_block = Some(block);
+                                shared.plugins.on_move(shared, name, block);
+                            }
+                        }
                         if let Some((x, y, z)) = mv.position {
                             if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                                 let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
@@ -543,6 +552,7 @@ where
                         let command: titan_protocol::packets::play::ClientCommand = packet.decode()?;
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
+                            shared.plugins.on_respawn(shared, name);
                             slot.reset_xp();
                             // Back to their bed if it is still there, or to the world's spawn.
                             let bed = slot.bed().filter(|b| shared.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| shared.world.blocks().name_of(s).ends_with("_bed")));
@@ -819,6 +829,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
         write_typed(w, &titan_protocol::packets::play::PlayerDied { entity_id: slot.entity_id(), message: crate::lang::tr_with("player_died", &[("name", name)]) }).await?;
         shared.players.broadcast(frame(&SystemChat::colored(crate::lang::tr_with("player_died", &[("name", name)]), "white")));
         info!("§c! §f{name}§r died");
+        shared.plugins.on_death(shared, name);
     }
     Ok(())
 }

@@ -98,6 +98,7 @@ impl Server {
             autosave.abort();
         }
         info!("Stopping the server");
+        self.shared.plugins.on_server_stop(&self.shared);
         // Everyone is told why they are leaving.
         for name in self.shared.players.names() {
             self.shared.players.kick(&name, "Server closed");

@@ -16,6 +16,15 @@ pub struct BlockDef {
 }
 
 impl BlockDef {
+    /// A state written out as the game writes it: `name[key=value,...]`.
+    pub fn describe(&self, state: u16) -> String {
+        if self.props.is_empty() {
+            return self.name.clone();
+        }
+        let props: Vec<String> = self.props.iter().filter_map(|(key, _)| Some(format!("{key}={}", self.get(state, key)?))).collect();
+        format!("{}[{}]", self.name, props.join(","))
+    }
+
     /// Parses `block NAME FIRST DEFAULT prop=a,b,c ...` (without the leading word).
     pub(crate) fn parse<'a>(mut parts: impl Iterator<Item = &'a str>) -> Option<Self> {
         let name = parts.next()?.to_owned();

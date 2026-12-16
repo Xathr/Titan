@@ -20,6 +20,12 @@ unsafe extern "C" {
     fn register_command(name: *const u8, name_len: usize, help: *const u8, help_len: usize, op_only: i32);
     fn player_count() -> i32;
     fn online_players(out: *mut u8, capacity: usize) -> i32;
+    fn teleport(player: *const u8, player_len: usize, x: f64, y: f64, z: f64);
+    fn get_player_position(player: *const u8, player_len: usize, out: *mut f64) -> i32;
+    fn send_action_bar(player: *const u8, player_len: usize, text: *const u8, len: usize);
+    fn is_op(player: *const u8, player_len: usize) -> i32;
+    fn storage_get(key: *const u8, key_len: usize, out: *mut u8, capacity: usize) -> i32;
+    fn storage_set(key: *const u8, key_len: usize, value: *const u8, value_len: usize);
 }
 
 // Small safe wrappers, so the rest of the plugin reads plainly.
@@ -51,6 +57,33 @@ fn players() -> Vec<String> {
     buffer.truncate(needed);
     String::from_utf8(buffer).unwrap_or_default().lines().map(str::to_owned).collect()
 }
+fn position(player: &str) -> Option<(f64, f64, f64)> {
+    let mut xyz = [0f64; 3];
+    (unsafe { get_player_position(player.as_ptr(), player.len(), xyz.as_mut_ptr()) } == 1).then_some((xyz[0], xyz[1], xyz[2]))
+}
+fn action_bar(player: &str, text: &str) {
+    unsafe { send_action_bar(player.as_ptr(), player.len(), text.as_ptr(), text.len()) }
+}
+fn operator(player: &str) -> bool {
+    unsafe { is_op(player.as_ptr(), player.len()) == 1 }
+}
+fn remember(key: &str, value: &str) {
+    unsafe { storage_set(key.as_ptr(), key.len(), value.as_ptr(), value.len()) }
+}
+fn recall(key: &str) -> Option<String> {
+    let mut buffer = vec![0u8; 256];
+    let needed = unsafe { storage_get(key.as_ptr(), key.len(), buffer.as_mut_ptr(), buffer.len()) };
+    if needed < 0 {
+        return None;
+    }
+    if needed as usize > buffer.len() {
+        buffer = vec![0u8; needed as usize];
+        unsafe { storage_get(key.as_ptr(), key.len(), buffer.as_mut_ptr(), buffer.len()) };
+    }
+    buffer.truncate(needed as usize);
+    String::from_utf8(buffer).ok()
+}
+
 #[allow(dead_code)]
 fn send_away(player: &str, reason: &str) {
     unsafe { kick(player.as_ptr(), player.len(), reason.as_ptr(), reason.len()) }
@@ -82,6 +115,8 @@ pub extern "C" fn titan_free(ptr: *mut u8, len: usize) {
 pub extern "C" fn on_load() {
     add_command("hello", "say hello, and see who is online", false);
     add_command("spawnpillar", "build a small pillar of gold at 0 64 0", true);
+    add_command("sethome", "remember where you stand as your home", false);
+    add_command("home", "go back to your home", false);
     say_to_console("example plugin ready");
 }
 
@@ -119,6 +154,27 @@ pub extern "C" fn on_command(player: *const u8, player_len: usize, line: *const 
             tell_everyone(&format!("§e{name} built a golden pillar at the middle of the world"));
             command("say the pillar is up");
         }
+        // Homes are kept in the plugin's storage, so they last across restarts.
+        Some("sethome") => match position(name) {
+            Some((x, y, z)) => {
+                remember(&format!("home.{name}"), &format!("{x} {y} {z}"));
+                action_bar(name, "§aHome set");
+            }
+            None => tell(name, "§cOnly players have a home"),
+        },
+        Some("home") => {
+            let home = recall(&format!("home.{name}")).and_then(|t| {
+                let v: Vec<f64> = t.split(' ').filter_map(|n| n.parse().ok()).collect();
+                (v.len() == 3).then(|| (v[0], v[1], v[2]))
+            });
+            match home {
+                Some((x, y, z)) => {
+                    unsafe { teleport(name.as_ptr(), name.len(), x, y, z) };
+                    action_bar(name, "§aWelcome home");
+                }
+                None => tell(name, "§cYou have no home yet: /sethome"),
+            }
+        }
         _ => {}
     }
 }
@@ -128,6 +184,22 @@ pub extern "C" fn on_command(player: *const u8, player_len: usize, line: *const 
 pub extern "C" fn on_block_break(player: *const u8, len: usize, x: i32, y: i32, z: i32) -> i32 {
     if y <= -60 {
         tell(text(player, len), &format!("§cThe ground at {x} {y} {z} is protected"));
+        return 1;
+    }
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn on_death(player: *const u8, len: usize) {
+    tell(text(player, len), "§7You died. Type /home after respawning to go back home.");
+}
+
+/// Any command, before it runs. Only operators may use /kill here.
+#[unsafe(no_mangle)]
+pub extern "C" fn on_command_any(player: *const u8, player_len: usize, line: *const u8, len: usize) -> i32 {
+    let name = text(player, player_len);
+    if text(line, len).starts_with("kill") && name != "Server" && !operator(name) {
+        tell(name, "§cOnly operators may use /kill on this server");
         return 1;
     }
     0

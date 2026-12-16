@@ -8,8 +8,9 @@
 //! while it runs and carried out once it has returned, so a plugin never
 //! runs inside another plugin's call or in the middle of the server's work.
 
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Mutex, OnceLock, Weak};
 
 use tracing::{info, warn};
 use wasmi::{Caller, Config, Engine, Extern, Instance, Linker, Memory, Module, Store, Val};
@@ -31,6 +32,10 @@ pub enum Action {
     Kick { player: String, reason: String },
     SetBlock { pos: (i32, i32, i32), state: String },
     Register { name: String, help: String, op_only: bool },
+    Teleport { player: String, to: (f64, f64, f64) },
+    GameMode { player: String, mode: i32 },
+    Give { player: String, item: String, count: i32 },
+    Hotbar { player: String, text: String },
 }
 
 /// What a plugin's host functions see while it runs.
@@ -39,6 +44,55 @@ struct Host {
     actions: Vec<Action>,
     /// The players online when the call began, by name.
     online: Vec<String>,
+    /// The server, for the calls that read from it while the plugin runs.
+    shared: Weak<Shared>,
+    /// What the plugin keeps between restarts, and where.
+    storage: BTreeMap<String, String>,
+    storage_file: Option<PathBuf>,
+    storage_changed: bool,
+}
+
+/// The file a plugin's storage is kept in: one `key<TAB>value` a line, with
+/// tabs, line breaks and backslashes written as `\t`, `\n` and `\\`.
+fn read_storage(path: &Path) -> BTreeMap<String, String> {
+    let unescape = |s: &str| {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('t') => out.push('\t'),
+                    Some('n') => out.push('\n'),
+                    Some(other) => out.push(other),
+                    None => {}
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(|line| line.split_once('\t')).map(|(k, v)| (unescape(k), unescape(v))).collect()
+}
+
+fn write_storage(path: &Path, storage: &BTreeMap<String, String>) {
+    let escape = |s: &str| s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n");
+    let text: String = storage.iter().map(|(k, v)| format!("{}\t{}\n", escape(k), escape(v))).collect();
+    let temp = path.with_extension("data.tmp");
+    if std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path)).is_err() {
+        warn!("could not save {}", path.display());
+    }
+}
+
+/// Writes bytes into a plugin's memory if they fit in `capacity`; returns how many it needs.
+fn give_back(caller: &mut Caller<'_, Host>, out: i32, capacity: i32, bytes: &[u8]) -> i32 {
+    let needed = bytes.len() as i32;
+    if needed <= capacity {
+        if let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) {
+            let _ = memory.write(caller, out.max(0) as usize, bytes);
+        }
+    }
+    needed
 }
 
 /// A command a plugin added.
@@ -63,6 +117,9 @@ pub struct Plugins {
     engine: Engine,
     dir: Option<PathBuf>,
     loaded: Mutex<Vec<Plugin>>,
+    /// Every event some plugin has, so events none has cost nothing.
+    exported: Mutex<HashSet<String>>,
+    shared: OnceLock<Weak<Shared>>,
 }
 
 /// Reads text a plugin points at in its memory.
@@ -117,13 +174,62 @@ fn linker(engine: &Engine) -> Linker<Host> {
     // memory if they fit; the length they need is returned either way.
     let _ = linker.func_wrap("titan", "online_players", |mut c: Caller<'_, Host>, out: i32, capacity: i32| -> i32 {
         let text = c.data().online.join("\n");
-        let needed = text.len() as i32;
-        if needed <= capacity {
-            if let Some(memory) = c.get_export("memory").and_then(Extern::into_memory) {
-                let _ = memory.write(&mut c, out.max(0) as usize, text.as_bytes());
+        give_back(&mut c, out, capacity, text.as_bytes())
+    });
+    let _ = linker.func_wrap("titan", "teleport", move |mut c: Caller<'_, Host>, np: i32, nl: i32, x: f64, y: f64, z: f64| {
+        let a = read_text(&c, np, nl).map(|player| Action::Teleport { player, to: (x, y, z) });
+        push(&mut c, a);
+    });
+    let _ = linker.func_wrap("titan", "set_game_mode", move |mut c: Caller<'_, Host>, np: i32, nl: i32, mode: i32| {
+        let a = read_text(&c, np, nl).filter(|_| (0..=3).contains(&mode)).map(|player| Action::GameMode { player, mode });
+        push(&mut c, a);
+    });
+    let _ = linker.func_wrap("titan", "give_item", move |mut c: Caller<'_, Host>, np: i32, nl: i32, ip: i32, il: i32, count: i32| {
+        let a = read_text(&c, np, nl).zip(read_text(&c, ip, il)).map(|(player, item)| Action::Give { player, item, count });
+        push(&mut c, a);
+    });
+    let _ = linker.func_wrap("titan", "send_action_bar", move |mut c: Caller<'_, Host>, np: i32, nl: i32, tp: i32, tl: i32| {
+        let a = read_text(&c, np, nl).zip(read_text(&c, tp, tl)).map(|(player, text)| Action::Hotbar { player, text });
+        push(&mut c, a);
+    });
+    // Where a player stands: three little-endian f64s (x, y, z) written at `out`; 1 if they are online.
+    let _ = linker.func_wrap("titan", "get_player_position", |mut c: Caller<'_, Host>, np: i32, nl: i32, out: i32| -> i32 {
+        let Some(name) = read_text(&c, np, nl) else { return 0 };
+        let Some(shared) = c.data().shared.upgrade() else { return 0 };
+        let Some((_, (x, y, z))) = shared.players.position_of(&name) else { return 0 };
+        let bytes: Vec<u8> = [x, y, z].iter().flat_map(|v| v.to_le_bytes()).collect();
+        give_back(&mut c, out, 24, &bytes);
+        1
+    });
+    // A block, written out in full (`oak_stairs[facing=east,...]`); returns the length it needs, or -1 outside the world.
+    let _ = linker.func_wrap("titan", "get_block", |mut c: Caller<'_, Host>, x: i32, y: i32, z: i32, out: i32, capacity: i32| -> i32 {
+        let Some(shared) = c.data().shared.upgrade() else { return -1 };
+        let Some(state) = shared.world.block_at(x, y, z) else { return -1 };
+        let text = shared.world.blocks().describe(state);
+        give_back(&mut c, out, capacity, text.as_bytes())
+    });
+    let _ = linker.func_wrap("titan", "is_op", |c: Caller<'_, Host>, np: i32, nl: i32| -> i32 { read_text(&c, np, nl).is_some_and(|n| crate::access::is_op(&n)).into() });
+    let _ = linker.func_wrap("titan", "world_time", |c: Caller<'_, Host>| -> i64 { c.data().shared.upgrade().map_or(0, |s| s.day_time()) });
+    // Storage kept between restarts, one set for each plugin.
+    let _ = linker.func_wrap("titan", "storage_get", |mut c: Caller<'_, Host>, kp: i32, kl: i32, out: i32, capacity: i32| -> i32 {
+        let Some(key) = read_text(&c, kp, kl) else { return -1 };
+        let Some(value) = c.data().storage.get(&key).cloned() else { return -1 };
+        give_back(&mut c, out, capacity, value.as_bytes())
+    });
+    let _ = linker.func_wrap("titan", "storage_set", |mut c: Caller<'_, Host>, kp: i32, kl: i32, vp: i32, vl: i32| {
+        if let Some((key, value)) = read_text(&c, kp, kl).zip(read_text(&c, vp, vl)) {
+            let host = c.data_mut();
+            if host.storage.len() < 100_000 || host.storage.contains_key(&key) {
+                host.storage.insert(key, value);
+                host.storage_changed = true;
             }
         }
-        needed
+    });
+    let _ = linker.func_wrap("titan", "storage_remove", |mut c: Caller<'_, Host>, kp: i32, kl: i32| {
+        if let Some(key) = read_text(&c, kp, kl) {
+            let host = c.data_mut();
+            host.storage_changed |= host.storage.remove(&key).is_some();
+        }
     });
     linker
 }
@@ -131,7 +237,28 @@ fn linker(engine: &Engine) -> Linker<Host> {
 impl Plugin {
     fn load(engine: &Engine, linker: &Linker<Host>, path: &Path) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("could not read it: {e}"))?;
-        Self::from_bytes(engine, linker, &plugin_name(path), &bytes)
+        let mut plugin = Self::from_bytes(engine, linker, &plugin_name(path), &bytes)?;
+        let file = path.with_extension("data");
+        let host = plugin.store.data_mut();
+        host.storage = read_storage(&file);
+        host.storage_file = Some(file);
+        Ok(plugin)
+    }
+
+    /// Writes the plugin's storage if it changed.
+    fn save_storage(&mut self) {
+        let host = self.store.data_mut();
+        if host.storage_changed {
+            host.storage_changed = false;
+            if let Some(file) = &host.storage_file {
+                write_storage(file, &host.storage);
+            }
+        }
+    }
+
+    /// The names of the events the plugin has.
+    fn exports(&self) -> Vec<String> {
+        self.instance.exports(&self.store).map(|e| e.name().to_owned()).collect()
     }
 
     fn from_bytes(engine: &Engine, linker: &Linker<Host>, name: &str, bytes: &[u8]) -> Result<Self, String> {
@@ -178,6 +305,7 @@ impl Plugin {
                 let _ = free.call(&mut self.store, (ptr, len));
             }
         }
+        self.save_storage();
         match outcome {
             Ok(()) => Some(results.first().and_then(Val::i32).unwrap_or(0)),
             Err(err) => {
@@ -200,14 +328,14 @@ thread_local! {
 impl Plugins {
     /// No plugins.
     pub fn none() -> Self {
-        Self { engine: Engine::new(&Config::default()), dir: None, loaded: Mutex::new(Vec::new()) }
+        Self { engine: Engine::new(&Config::default()), dir: None, loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), shared: OnceLock::new() }
     }
 
     /// Loads every `.wasm` file in `dir` (making the folder if it is not there).
     pub fn load(dir: &Path) -> Self {
         let mut config = Config::default();
         config.consume_fuel(true);
-        let plugins = Self { engine: Engine::new(&config), dir: Some(dir.to_owned()), loaded: Mutex::new(Vec::new()) };
+        let plugins = Self { engine: Engine::new(&config), dir: Some(dir.to_owned()), loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), shared: OnceLock::new() };
         plugins.reload_files();
         plugins
     }
@@ -227,11 +355,22 @@ impl Plugins {
                 Err(err) => warn!("could not load plugin {}: {err}", path.display()),
             }
         }
+        *self.exported.lock().unwrap_or_else(|e| e.into_inner()) = loaded.iter().flat_map(Plugin::exports).collect();
         *self.loaded.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
     }
 
+    /// Whether any plugin has an event.
+    pub fn wants(&self, export: &str) -> bool {
+        self.exported.lock().unwrap_or_else(|e| e.into_inner()).contains(export)
+    }
+
     /// Starts the plugins (their `on_load`), carrying out what they ask for.
-    pub fn start(&self, shared: &Shared) {
+    pub fn start(&self, shared: &std::sync::Arc<Shared>) {
+        let _ = self.shared.set(std::sync::Arc::downgrade(shared));
+        self.start_loaded(shared);
+    }
+
+    fn start_loaded(&self, shared: &Shared) {
         let count = self.loaded.lock().unwrap_or_else(|e| e.into_inner()).len();
         if count == 0 {
             return;
@@ -250,7 +389,7 @@ impl Plugins {
     /// Reads the folder again and starts what is there.
     pub fn reload(&self, shared: &Shared) {
         self.reload_files();
-        self.start(shared);
+        self.start_loaded(shared);
     }
 
     pub fn names(&self) -> Vec<String> {
@@ -264,10 +403,11 @@ impl Plugins {
 
     /// Calls every plugin that has `export`; true if any returned non-zero (asked to cancel).
     fn each(&self, shared: &Shared, export: &str, texts: &[&str], numbers: &[i32]) -> bool {
-        if DEPTH.get() >= 4 {
+        if DEPTH.get() >= 4 || !self.wants(export) {
             return false;
         }
         let online = shared.players.names();
+        let weak = self.shared.get().cloned().unwrap_or_default();
         let mut cancelled = false;
         let mut actions = Vec::new();
         {
@@ -276,6 +416,7 @@ impl Plugins {
                 return false;
             }
             for plugin in loaded.iter_mut() {
+                plugin.store.data_mut().shared = weak.clone();
                 cancelled |= plugin.call(export, texts, numbers, &online).is_some_and(|r| r != 0);
                 let asked = std::mem::take(&mut plugin.store.data_mut().actions);
                 for action in asked {
@@ -321,6 +462,33 @@ impl Plugins {
         self.each(shared, "on_block_place", &[player, block], &[pos.0, pos.1, pos.2])
     }
 
+    pub fn on_death(&self, shared: &Shared, player: &str) {
+        self.each(shared, "on_death", &[player], &[]);
+    }
+
+    pub fn on_respawn(&self, shared: &Shared, player: &str) {
+        self.each(shared, "on_respawn", &[player], &[]);
+    }
+
+    /// True if a plugin stopped the right-click on a block (a door, a chest, a lever...).
+    pub fn on_interact(&self, shared: &Shared, player: &str, pos: (i32, i32, i32), block: &str) -> bool {
+        self.each(shared, "on_interact", &[player, block], &[pos.0, pos.1, pos.2])
+    }
+
+    /// True if a plugin stopped a command before it ran (any command, typed by anyone).
+    pub fn on_command_any(&self, shared: &Shared, player: &str, line: &str) -> bool {
+        self.each(shared, "on_command_any", &[player, line], &[])
+    }
+
+    /// A player has stepped into another block.
+    pub fn on_move(&self, shared: &Shared, player: &str, pos: (i32, i32, i32)) {
+        self.each(shared, "on_move", &[player], &[pos.0, pos.1, pos.2]);
+    }
+
+    pub fn on_server_stop(&self, shared: &Shared) {
+        self.each(shared, "on_server_stop", &[], &[]);
+    }
+
     /// Once a second, while players are online.
     pub fn on_second(&self, shared: &Shared) {
         self.each(shared, "on_second", &[], &[]);
@@ -338,6 +506,7 @@ impl Plugins {
         {
             let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
             let plugin = loaded.iter_mut().find(|p| p.name == command.plugin)?;
+            plugin.store.data_mut().shared = self.shared.get().cloned().unwrap_or_default();
             plugin.call("on_command", &[player, line], &[], &online);
             actions.extend(std::mem::take(&mut plugin.store.data_mut().actions).into_iter().map(|a| (plugin.name.clone(), a)));
         }
@@ -378,6 +547,34 @@ fn apply(shared: &Shared, plugin: &str, action: Action) {
             }
             Err(err) => warn!("plugin {plugin} asked for a block that does not exist ({state}): {err}"),
         },
+        Action::Teleport { player, to } => {
+            shared.players.teleport(&player, to);
+        }
+        Action::GameMode { player, mode } => {
+            shared.players.set_game_mode(&player, mode);
+        }
+        Action::Give { player, item, count } => {
+            let name = item.trim_start_matches("minecraft:");
+            match (crate::drops::item_named(name), shared.players.uuid_of(&player)) {
+                (Some(id), Some((uuid, _))) => {
+                    let (mut left, size) = (count.clamp(0, 2304) as u32, crate::iteminfo::max_stack(id));
+                    while left > 0 {
+                        let n = left.min(size);
+                        if !shared.players.give(uuid, &crate::drops::stack_of(id, n)) {
+                            break;
+                        }
+                        left -= n;
+                    }
+                }
+                (None, _) => warn!("plugin {plugin} asked to give {item}, which is not an item"),
+                _ => {}
+            }
+        }
+        Action::Hotbar { player, text } => {
+            if let Some((entity_id, _)) = shared.players.entity_of(&player) {
+                shared.players.send_to(entity_id, crate::players::frame(&SystemChat { text, color: None, overlay: true }));
+            }
+        }
         Action::Register { .. } => {}
     }
 }
@@ -431,6 +628,53 @@ mod tests {
         assert_eq!(plugin.call("on_chat", &["Amy", "xyz"], &[], &[]), Some(1), "stopped");
         assert_eq!(plugin.call("on_chat", &["Amy", "hi"], &[], &[]), Some(0), "let through");
         assert_eq!(plugin.call("on_missing", &[], &[], &[]), None);
+    }
+
+    /// Keeps a value, reads it back into memory and logs what it read.
+    const KEEPER: &str = r#"
+        (module
+          (import "titan" "log" (func $log (param i32 i32)))
+          (import "titan" "storage_set" (func $set (param i32 i32 i32 i32)))
+          (import "titan" "storage_get" (func $get (param i32 i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "home")
+          (data (i32.const 8) "10 64 -3")
+          (func (export "on_load") (call $set (i32.const 0) (i32.const 4) (i32.const 8) (i32.const 8)))
+          (func (export "on_second")
+            (call $log (i32.const 100) (call $get (i32.const 0) (i32.const 4) (i32.const 100) (i32.const 50)))))
+    "#;
+
+    #[test]
+    fn a_plugin_keeps_and_reads_back_storage() {
+        let dir = std::env::temp_dir().join(format!("titan-plugin-keep-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("keeper.wasm");
+        std::fs::write(&path, wat::parse_str(KEEPER).unwrap()).unwrap();
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let linker = linker(&engine);
+        let mut plugin = Plugin::load(&engine, &linker, &path).unwrap();
+        plugin.call("on_load", &[], &[], &[]);
+        plugin.call("on_second", &[], &[], &[]);
+        assert_eq!(plugin.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Log("10 64 -3".into())]);
+        // Saved to disk, and there when the plugin is loaded again.
+        let again = Plugin::load(&engine, &linker, &path).unwrap();
+        assert_eq!(again.store.data().storage.get("home").map(String::as_str), Some("10 64 -3"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn storage_keeps_awkward_text() {
+        let dir = std::env::temp_dir().join(format!("titan-plugin-store-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.data");
+        let mut map = BTreeMap::new();
+        map.insert("home\tAmy".to_owned(), "1 2 3\nback\\slash".to_owned());
+        map.insert("plain".to_owned(), String::new());
+        write_storage(&file, &map);
+        assert_eq!(read_storage(&file), map);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

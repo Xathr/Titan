@@ -312,6 +312,13 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
+    // A plugin may stop the click (on a door, a chest, a lever...).
+    let clicked = shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).map(|s| shared.world.blocks().name_of(s)).unwrap_or("air");
+    if !click.off_hand && shared.plugins.on_interact(shared, slot.name(), click.pos, clicked) {
+        resync(shared, slot, click.pos);
+        acknowledge(shared, slot, click.sequence);
+        return;
+    }
     let used = !click.off_hand && !slot.is_sneaking() && (interact(shared, slot, hotbar, click) || crate::farming::use_on(shared, slot, click));
     let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, click)).flatten();
     if used {

@@ -115,15 +115,21 @@ The plugin is `target/wasm32-unknown-unknown/release/my_plugin.wasm`; copy
 it into the server's `plugins` folder.
 
 The example in [`plugin-example/`](../plugin-example) uses every call below:
-it greets players, adds `/hello` (for everyone) and `/spawnpillar` (for
-operators), stops chat messages containing a word, and keeps the bottom of
-the world from being broken.
+it greets players, adds `/hello`, `/sethome` and `/home` (homes are kept in
+its storage, so they last across restarts) and `/spawnpillar` (for
+operators), stops chat messages containing a word, lets only operators use
+`/kill`, and keeps the bottom of the world from being broken.
 
 ## How the server and a plugin talk
 
 Everything passed is either a 32-bit integer or **text**: UTF-8 bytes given
 as a pointer into the plugin's memory and a length (two integers). Text the
-plugin gives the server may be up to 64 KiB.
+plugin gives the server may be up to 64 KiB. Numbers are `i32` unless the
+tables say `f64` or `i64`.
+
+When the server hands back text through an "out pointer, capacity" pair, it
+writes the text there only if it fits and always returns the length it
+needs, so call again with more room if the length is larger than what you gave.
 
 To give the plugin text (a player's name, a chat message), the server calls
 the plugin's `titan_alloc(len)`, writes the bytes there, and calls the event
@@ -149,7 +155,13 @@ happened by returning `1`; `0` lets it go ahead.
 | `on_command` | player, line | | Someone used a command this plugin registered. `line` is the whole command without the `/`, for example `warp home`. The player is `Server` when it was typed in the console. |
 | `on_block_break` | player, x, y, z | 1 to keep the block | A player breaks a block. |
 | `on_block_place` | player, block, x, y, z | 1 to stop it | A player places a block. `block` is its name, for example `oak_planks`. |
+| `on_interact` | player, block, x, y, z | 1 to stop it | A player right-clicks a block (a door, chest, lever, button...). |
+| `on_command_any` | player, line | 1 to stop it | Any command, built in or not, before it runs. `line` is without the `/`; the player is `Server` in the console. |
+| `on_move` | player, x, y, z | | A player steps into another block (the block their feet are in). Only plugins that have it are called, but keep it quick: it comes often. |
+| `on_death` | player | | A player has died. |
+| `on_respawn` | player | | A player is coming back after dying. |
 | `on_second` | | | Once a second while players are online. |
+| `on_server_stop` | | | The server is stopping (players are still online). |
 | `titan_alloc` | len | pointer | Needed by any plugin with events that take text. |
 | `titan_free` | pointer, len | | Optional: called when the server is done with text it handed over. |
 
@@ -167,6 +179,17 @@ happened by returning `1`; `0` lets it go ahead.
 | `set_block` | x, y, z, block | | Changes a block. `block` is a block state as in `/setblock`, for example `stone` or `oak_stairs[facing=east]`. |
 | `register_command` | name, help, op_only | | Adds `/name` to the server, shown in `/help` and tab completion. With `op_only` 1, only operators may use it. Call it from `on_load`. |
 | `player_count` | | count | How many players are online. |
+| `teleport` | player, x, y, z (`f64`) | | Moves a player. |
+| `set_game_mode` | player, mode | | 0 survival, 1 creative, 2 adventure, 3 spectator. |
+| `give_item` | player, item, count | | Puts items in a player's inventory, for example `diamond`, 3. |
+| `send_action_bar` | player, text | | Shows text above a player's hotbar for a moment. |
+| `get_player_position` | player, out pointer | 1 if online | Writes the player's x, y and z as three little-endian `f64`s (24 bytes) at the pointer. |
+| `get_block` | x, y, z, out pointer, capacity | length, or -1 | Writes the block there in full, for example `oak_stairs[facing=east,half=bottom,shape=straight,waterlogged=false]`, if it fits; -1 outside the world. |
+| `is_op` | player | 1 or 0 | Whether the player is an operator. |
+| `world_time` | | ticks (`i64`) | The time of day, as `/time query daytime` gives it. |
+| `storage_get` | key, out pointer, capacity | length, or -1 | Reads a value this plugin saved; -1 if there is none. Written into the plugin's memory if it fits. |
+| `storage_set` | key, value | | Saves a value under a key. Kept in `plugins/<name>.data`, so it lasts across restarts and reloads. |
+| `storage_remove` | key | | Forgets a key. |
 | `online_players` | out pointer, capacity | length | Writes the names of the players online, one per line, into the plugin's memory if they fit in `capacity` bytes, and returns how many bytes they need (call again with more room if that is more than you gave). |
 
 Chat text may use `§` colour codes, for example `§a` for green and `§c` for red.
@@ -188,10 +211,10 @@ and exported functions works; the module must not need WASI. Some notes:
 
 - Each event may do about twenty million WebAssembly instructions. That is
   plenty for ordinary work; an endless loop is stopped and logged.
-- A plugin keeps its memory between events, so it can remember things
-  (homes, warps, counters) for as long as the server runs. It cannot save to
-  disk; keep what must last in your own code's data and rebuild it in
-  `on_load`, or ask for a storage call.
+- A plugin keeps its memory between events, so it can remember things for as
+  long as the server runs. What must last across restarts goes in its storage
+  (`storage_set` / `storage_get`), saved in `plugins/<name>.data` as plain
+  text, one `key<TAB>value` a line. Each plugin sees only its own storage.
 - `reload` in the console loads the plugins again, from scratch.
 - Players who were online before a `reload` see new commands in tab
   completion after they rejoin (the commands work at once either way).
