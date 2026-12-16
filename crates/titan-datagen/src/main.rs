@@ -119,6 +119,23 @@ fn templates(dir: &Path) -> Result<String> {
     Ok(out)
 }
 
+/// The biomes an entry of a biome list stands for: itself, or everything in the tag it names.
+fn biome_tag_members(dir: &Path, entry: &str, out: &mut Vec<String>) -> Result<()> {
+    let Some(tag) = entry.strip_prefix('#') else {
+        if !out.iter().any(|b| b == entry) {
+            out.push(entry.to_owned());
+        }
+        return Ok(());
+    };
+    let file = read_json(&dir.join(format!("{}.json", tag.trim_start_matches("minecraft:"))))?;
+    for value in file["values"].as_array().into_iter().flatten() {
+        if let Some(inner) = value.as_str().or_else(|| value["id"].as_str()) {
+            biome_tag_members(dir, inner, out)?;
+        }
+    }
+    Ok(())
+}
+
 /// Reads binary NBT (uncompressed, with a named root) into JSON values.
 fn read_nbt(data: &[u8]) -> Option<Value> {
     fn take<'a>(data: &'a [u8], at: &mut usize, n: usize) -> Option<&'a [u8]> {
@@ -232,11 +249,30 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     collect_json(&base.join("noise"), "", &mut noise)?;
     collect_json(&base.join("density_function"), "", &mut density)?;
     collect_json(&base.join("noise_settings"), "", &mut settings)?;
+    // Structures: where each set puts its structures, what each structure is, and the biomes it may be in.
+    let (mut structure_sets, mut structures) = (serde_json::Map::new(), serde_json::Map::new());
+    collect_json(&base.join("structure_set"), "", &mut structure_sets)?;
+    collect_json(&base.join("structure"), "", &mut structures)?;
+    let biome_tags_dir = input.join("data/minecraft/tags/worldgen/biome");
+    let mut structure_biomes = serde_json::Map::new();
+    for (name, structure) in &structures {
+        let mut biomes = Vec::new();
+        match &structure["biomes"] {
+            Value::String(one) => biome_tag_members(&biome_tags_dir, one, &mut biomes)?,
+            Value::Array(list) => {
+                for entry in list.iter().filter_map(Value::as_str) {
+                    biome_tag_members(&biome_tags_dir, entry, &mut biomes)?;
+                }
+            }
+            _ => {}
+        }
+        structure_biomes.insert(name.clone(), Value::from(biomes));
+    }
     // Only the processor lists features use (the fossils'); structures have many more.
     let mut processors = serde_json::Map::new();
     collect_json(&base.join("processor_list"), "", &mut processors)?;
     processors.retain(|name, _| name.contains("fossil"));
-    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers, "processor_list": processors });
+    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers, "processor_list": processors, "structure_set": structure_sets, "structure": structures, "structure_biomes": structure_biomes });
     let text = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     std::fs::write(output.join("worldgen.json"), text).map_err(|e| e.to_string())?;

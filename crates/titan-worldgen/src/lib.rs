@@ -13,5 +13,6 @@ pub mod legacy_noise;
 pub mod noise;
 pub mod overworld;
 pub mod random;
+pub mod structure;
 pub mod surface;
 pub mod zoom;

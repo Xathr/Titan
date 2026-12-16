@@ -21,6 +21,7 @@ mod growth;
 mod javaset;
 mod sculk;
 mod moss;
+mod pieces;
 mod mushroom;
 mod rooms;
 mod speleothem;
@@ -1765,6 +1766,7 @@ impl Decorator {
             }
         }
         // Before anything is measured off the palette: every shape of the moss carpet.
+        pieces::register(palette);
         let carpet = moss::Carpet::register(palette);
         let water = palette.id("water");
         let solid_names = data.solid_blocks();
@@ -1836,13 +1838,32 @@ impl Decorator {
 
     /// Adds the features of the chunk at the middle of `region`.
     pub fn decorate(&self, region: &mut Region) {
+        self.decorate_with(region, &[]);
+    }
+
+    /// Adds the features of the chunk at the middle of `region`, and the parts
+    /// in it of the structures given (those with a piece reaching the chunk).
+    pub fn decorate_with(&self, region: &mut Region, structures: &[std::sync::Arc<crate::structure::Start>]) {
         let (origin_x, origin_z) = (region.center.0 * 16, region.center.1 * 16);
         let mut random = Wg::seeded(self.seed);
         let x_scale = random.next_long() | 1;
         let z_scale = random.next_long() | 1;
         let decoration_seed = i64::from(origin_x).wrapping_mul(x_scale).wrapping_add(i64::from(origin_z).wrapping_mul(z_scale)) ^ self.seed;
         let possible = region.all_biomes();
-        for step in 0..self.steps.len() {
+        for step in 0..self.steps.len().max(11) {
+            // Structures come first in each step.
+            for start in structures.iter().filter(|s| s.step == step) {
+                random.reseed(decoration_seed.wrapping_add(start.index as i64).wrapping_add(10_000 * step as i64));
+                for piece in &start.pieces {
+                    let b = &piece.bounds;
+                    if b[3] >= origin_x && b[0] <= origin_x + 15 && b[5] >= origin_z && b[2] <= origin_z + 15 {
+                        pieces::place(piece, region, &self.ctx, region.center);
+                    }
+                }
+            }
+            if step >= self.steps.len() {
+                continue;
+            }
             let mut indices = BTreeSet::new();
             for &biome in &possible {
                 if let Some(list) = self.biome_steps.get(usize::from(biome)).and_then(|s| s.get(step)) {

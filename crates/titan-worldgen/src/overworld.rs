@@ -68,6 +68,7 @@ pub struct Overworld {
     seed: i64,
     caves: bool,
     decorator: crate::feature::Decorator,
+    structures: crate::structure::Structures,
     terrain: std::sync::Mutex<TerrainCache>,
     noise_biomes: std::sync::Mutex<NoiseBiomeCache>,
     decorations: std::sync::Mutex<DecorationCache>,
@@ -187,6 +188,25 @@ struct TerrainCache {
     order: std::collections::VecDeque<(i32, i32)>,
 }
 
+impl crate::structure::Land for Overworld {
+    fn top_y(&self, x: i32, z: i32) -> i32 {
+        let (cx, cz) = (x >> 4, z >> 4);
+        let fill = self.fill_chunk(cx, cz);
+        let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        (0..HEIGHT).rev().find(|&y| !matches!(fill[volume.index(x & 15, y, z & 15)], Fill::Air)).map_or(MIN_Y - 1, |y| MIN_Y + y)
+    }
+
+    fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
+        let sections = self.noise_biomes(x >> 4, z >> 4);
+        let quart_y = ((y >> 2) - (MIN_Y >> 2)).clamp(0, sections.len() as i32 * 4 - 1);
+        sections[(quart_y / 4) as usize][((quart_y % 4) * 16 + ((z >> 2) & 3) * 4 + ((x >> 2) & 3)) as usize]
+    }
+
+    fn heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256] {
+        self.terrain(chunk_x, chunk_z).heights[1]
+    }
+}
+
 impl Overworld {
     pub fn new(data: &Data, seed: i64) -> Self {
         Self::with_table(data, seed, std::sync::Arc::new(BiomeTable::load()))
@@ -217,8 +237,9 @@ impl Overworld {
         let mut surface = SurfaceBuilder::new(data, &mut world, sea_level_for_surface);
         let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
+        let structures = crate::structure::Structures::new(data, seed, &biome_names);
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
@@ -324,7 +345,7 @@ impl Overworld {
             return found.clone();
         }
         let mut region = self.region_around(cx, cz);
-        self.decorator.decorate(&mut region);
+        self.decorator.decorate_with(&mut region, &self.structures.reaching(cx, cz, self));
         // Features often write the same block several times; only the last write
         // matters, and keeping just that makes this a fraction of the size.
         let mut last: std::collections::HashMap<(u8, u32), u16> = std::collections::HashMap::new();
@@ -380,6 +401,17 @@ impl Overworld {
     /// Adds the features of the middle chunk of a region.
     pub fn decorate(&self, region: &mut crate::feature::Region) {
         self.decorator.decorate(region);
+    }
+
+    /// Adds the features of chunk `(cx, cz)`, the middle of `region`, and the
+    /// parts of structures that lie in it.
+    pub fn decorate_with_structures(&self, region: &mut crate::feature::Region, cx: i32, cz: i32) {
+        self.decorator.decorate_with(region, &self.structures.reaching(cx, cz, self));
+    }
+
+    /// The structures that start in a chunk.
+    pub fn structures_starting_in(&self, cx: i32, cz: i32) -> crate::structure::Starts {
+        self.structures.starting_in(cx, cz, self)
     }
 
     /// Lets go of the kept terrain and feature changes if no chunk was made for
@@ -843,7 +875,7 @@ mod tests {
         let (cx, cz): (i32, i32) = (std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
         let mut region = world.region_around(cx, cz);
         if std::env::var("NODECOR").is_err() {
-            world.decorate(&mut region);
+            if std::env::var("STRUCTURES").is_ok() { world.decorate_with_structures(&mut region, cx, cz) } else { world.decorate(&mut region) }
         }
         if std::env::var("BIOMEDUMP").is_ok() {
             if std::env::var("CELLS").is_ok() {
@@ -886,7 +918,7 @@ mod tests {
                     if std::env::var("ALL").is_ok() {
                         let base = name.split('[').next().unwrap_or(name);
                         if MIN_Y + y >= std::env::var("YMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(55) && MIN_Y + y < std::env::var("YMAX").ok().and_then(|v| v.parse().ok()).unwrap_or(120) && (std::env::var("DUMPALL").is_ok() && base != "air" || !matches!(base, "air" | "stone" | "water" | "deepslate")) {
-                            let base = if std::env::var("PROPS").is_ok() && (base.starts_with("sculk") || base.contains("coral") || base == "sea_pickle") { name } else { base };
+                            let base = if std::env::var("PROPS").is_ok() && (std::env::var("PROPS").is_ok_and(|v| v == "all") || base.starts_with("sculk") || base.contains("coral") || base == "sea_pickle") { name } else { base };
                             println!("BL {} {} {} {base}", cx * 16 + x + 16 * (slot as i32 % 3 - 1), MIN_Y + y, cz * 16 + z + 16 * (slot as i32 / 3 - 1));
                         }
                     }
@@ -1032,6 +1064,41 @@ mod tests {
     }
 
     /// Places a feature in a flat grass world (for checking against the game's own code).
+    /// A swamp hut the game puts in this world: it starts in the right chunk,
+    /// faces the right way, sits at the right height, and its blocks are in the finished chunk.
+    #[test]
+    fn a_swamp_hut_stands_where_the_game_puts_it() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 777);
+        let starts = world.structures_starting_in(50, 6);
+        assert_eq!(starts.len(), 1);
+        assert_eq!(starts[0].name, "swamp_hut");
+        assert_eq!((starts[0].pieces[0].bounds, starts[0].pieces[0].orientation), ([800, 63, 96, 808, 69, 102], 1));
+        assert!(world.structures_starting_in(51, 6).is_empty());
+        let blocks = world.finished_chunk(50, 6);
+        let palette = world.palette();
+        let count = |name: &str| blocks.iter().filter(|&&b| palette.name(b).starts_with(name)).count();
+        // The numbers the game's own code gives for this hut.
+        assert_eq!((count("spruce_planks"), count("spruce_stairs"), count("oak_fence"), count("cauldron")), (84, 26, 4, 1));
+    }
+
+    /// Lists the structures starting within RANGE chunks of the origin for SEED.
+    #[test]
+    #[ignore = "debugging aid"]
+    fn find_structures() {
+        let data = Data::load();
+        let seed: i64 = std::env::var("SEED").unwrap().parse().unwrap();
+        let range: i32 = std::env::var("RANGE").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
+        let world = Overworld::new(&data, seed);
+        for cz in -range..=range {
+            for cx in -range..=range {
+                for start in world.structures_starting_in(cx, cz).iter() {
+                    println!("START {} {cx} {cz} {:?}", start.name, start.pieces.iter().map(|p| (p.bounds, p.orientation)).collect::<Vec<_>>());
+                }
+            }
+        }
+    }
+
     #[test]
     #[ignore = "debugging aid"]
     fn flat_feature() {

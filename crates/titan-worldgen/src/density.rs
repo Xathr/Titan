@@ -28,6 +28,9 @@ pub struct Data {
     block_tags: HashMap<String, Value>,
     providers: HashMap<String, Value>,
     processors: HashMap<String, Value>,
+    structure_sets: HashMap<String, Value>,
+    structures: HashMap<String, Value>,
+    structure_biomes: HashMap<String, Value>,
 }
 
 fn qualified(name: &str) -> String {
@@ -40,7 +43,7 @@ impl Data {
         let table = |key: &str| -> HashMap<String, Value> {
             bundle[key].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
         };
-        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider"), processors: table("processor_list") }
+        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider"), processors: table("processor_list"), structure_sets: table("structure_set"), structures: table("structure"), structure_biomes: table("structure_biomes") }
     }
 
     /// The blocks the game calls solid (`BlockState.isSolid`: a big enough collision box).
@@ -75,6 +78,21 @@ impl Data {
     /// A named block state provider.
     pub fn state_provider(&self, name: &str) -> Option<&Value> {
         self.providers.get(&qualified(name))
+    }
+
+    /// Every structure set, by name.
+    pub fn structure_sets(&self) -> &HashMap<String, Value> {
+        &self.structure_sets
+    }
+
+    /// Every structure, by name.
+    pub fn structures(&self) -> &HashMap<String, Value> {
+        &self.structures
+    }
+
+    /// The biomes a structure may start in.
+    pub fn structure_biomes(&self, name: &str) -> Option<&Value> {
+        self.structure_biomes.get(&qualified(name))
     }
 
     pub fn processor_list(&self, name: &str) -> Option<&Value> {

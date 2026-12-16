@@ -1,0 +1,292 @@
+//! Structures: the larger things the game builds across several chunks.
+//! This part decides where each one starts and lays out its pieces; the
+//! features code puts the pieces' blocks into each chunk they reach.
+//!
+//! The game works out some heights when the first chunk of a structure is
+//! made, so its result depends on the order chunks are made in. Here those
+//! heights always come from the chunk the structure starts in, so a world
+//! comes out the same whatever order it is explored in.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Mutex};
+
+use serde_json::Value;
+
+use crate::density::Data;
+use crate::random::LegacyRandom;
+
+/// A box of blocks: least x, y, z, then greatest.
+pub type Bounds = [i32; 6];
+
+/// What the layout of structures needs to know about the land.
+pub trait Land {
+    /// The highest block that is not air in a column of the bare land (no caves, no surface layers).
+    fn top_y(&self, x: i32, z: i32) -> i32;
+    /// The biome the game finds at a block when it places structures.
+    fn biome(&self, x: i32, y: i32, z: i32) -> u16;
+    /// The height of each column of a chunk's finished terrain, before features (row by row).
+    fn heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256];
+}
+
+/// The kinds of structure made so far.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    SwampHut,
+}
+
+/// One part of a structure.
+#[derive(Clone, Debug)]
+pub struct Piece {
+    pub kind: Kind,
+    pub bounds: Bounds,
+    /// Which way it faces: 0 north, 1 east, 2 south, 3 west.
+    pub orientation: u8,
+}
+
+/// A structure, laid out.
+#[derive(Debug)]
+pub struct Start {
+    pub name: String,
+    /// The step of chunk making its blocks are placed in, and its place among that step's structures.
+    pub step: usize,
+    pub index: usize,
+    pub chunk: (i32, i32),
+    pub pieces: Vec<Piece>,
+}
+
+impl Start {
+    fn reaches(&self, chunk_x: i32, chunk_z: i32) -> bool {
+        let (x, z) = (chunk_x * 16, chunk_z * 16);
+        self.pieces.iter().any(|p| p.bounds[3] >= x && p.bounds[0] <= x + 15 && p.bounds[5] >= z && p.bounds[2] <= z + 15)
+    }
+}
+
+struct Definition {
+    name: String,
+    kind: Option<Kind>,
+    step: usize,
+    index: usize,
+    biomes: HashSet<u16>,
+}
+
+struct Set {
+    spacing: i32,
+    separation: i32,
+    salt: i32,
+    triangular: bool,
+    frequency: f32,
+    /// The structures of the set and their weights.
+    entries: Vec<(usize, i32)>,
+}
+
+impl Set {
+    /// The one chunk of a grid cell the set may put a structure in.
+    fn chunk_of_cell(&self, seed: i64, cell_x: i32, cell_z: i32) -> (i32, i32) {
+        let mut random = LegacyRandom::new(i64::from(cell_x).wrapping_mul(341_873_128_712).wrapping_add(i64::from(cell_z).wrapping_mul(132_897_987_541)).wrapping_add(seed).wrapping_add(i64::from(self.salt)));
+        let limit = self.spacing - self.separation;
+        let mut spread = || if self.triangular { (random.next_int_bounded(limit) + random.next_int_bounded(limit)) / 2 } else { random.next_int_bounded(limit) };
+        let (dx, dz) = (spread(), spread());
+        (cell_x * self.spacing + dx, cell_z * self.spacing + dz)
+    }
+
+    /// Some sets leave out a share of their places.
+    fn kept(&self, seed: i64, chunk_x: i32, chunk_z: i32) -> bool {
+        if self.frequency >= 1.0 {
+            return true;
+        }
+        let mut random = LegacyRandom::new(i64::from(self.salt).wrapping_mul(341_873_128_712).wrapping_add(i64::from(chunk_x).wrapping_mul(132_897_987_541)).wrapping_add(seed).wrapping_add(i64::from(chunk_z)));
+        random.next_float() < self.frequency
+    }
+}
+
+const STEPS: [&str; 11] = ["raw_generation", "lakes", "local_modifications", "underground_structures", "surface_structures", "strongholds", "underground_ores", "underground_decoration", "fluid_springs", "vegetal_decoration", "top_layer_modification"];
+
+fn bare(name: &str) -> &str {
+    name.strip_prefix("minecraft:").unwrap_or(name)
+}
+
+pub struct Structures {
+    seed: i64,
+    definitions: Vec<Definition>,
+    sets: Vec<Set>,
+    /// The structures starting in a chunk, once worked out.
+    starts: Mutex<HashMap<(i32, i32), Starts>>,
+}
+
+/// The structures starting in one chunk.
+pub type Starts = Arc<Vec<Arc<Start>>>;
+
+/// How many chunks away a structure's pieces may reach.
+const REACH: i32 = 8;
+const KEPT_STARTS: usize = 4096;
+
+impl Structures {
+    /// `biomes` are the biome names in the order of the biome table.
+    pub fn new(data: &Data, seed: i64, biomes: &[String]) -> Self {
+        // The game keeps structures in the order of their names; a structure's
+        // place among those of its step seeds the random its blocks are placed with.
+        let mut names: Vec<&String> = data.structures().keys().collect();
+        names.sort();
+        let mut counts = [0usize; STEPS.len()];
+        let definitions: Vec<Definition> = names
+            .iter()
+            .map(|name| {
+                let def = &data.structures()[*name];
+                let step = STEPS.iter().position(|s| Some(*s) == def["step"].as_str()).unwrap_or(4);
+                let index = counts[step];
+                counts[step] += 1;
+                let allowed: HashSet<&str> = data.structure_biomes(name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
+                let kind = match bare(def["type"].as_str().unwrap_or("")) {
+                    "swamp_hut" => Some(Kind::SwampHut),
+                    _ => None,
+                };
+                Definition { name: bare(name).to_owned(), kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
+            })
+            .collect();
+        let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
+        set_names.sort();
+        let sets = set_names
+            .iter()
+            .filter_map(|name| {
+                let set = &data.structure_sets()[*name];
+                let placement = &set["placement"];
+                // Sets placed in rings, or kept away from other sets, come later.
+                if bare(placement["type"].as_str()?) != "random_spread" || placement.get("exclusion_zone").is_some() || placement.get("frequency_reduction_method").is_some_and(|m| m != "default") {
+                    return None;
+                }
+                let entries: Vec<(usize, i32)> = set["structures"].as_array()?.iter().map(|e| Some((definitions.iter().position(|d| Some(d.name.as_str()) == e["structure"].as_str().map(bare))?, e["weight"].as_i64()? as i32))).collect::<Option<_>>()?;
+                // Nothing to do for a set none of whose structures can be made yet.
+                entries.iter().any(|(d, _)| definitions[*d].kind.is_some()).then_some(Set {
+                    spacing: placement["spacing"].as_i64()? as i32,
+                    separation: placement["separation"].as_i64()? as i32,
+                    salt: placement["salt"].as_i64()? as i32,
+                    triangular: placement.get("spread_type").is_some_and(|t| t == "triangular"),
+                    frequency: placement.get("frequency").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                    entries,
+                })
+            })
+            .collect();
+        Self { seed, definitions, sets, starts: Mutex::new(HashMap::new()) }
+    }
+
+    /// The structures with a piece in a chunk.
+    pub fn reaching(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Vec<Arc<Start>> {
+        let mut found = Vec::new();
+        for set in &self.sets {
+            for cell_x in (chunk_x - REACH).div_euclid(set.spacing)..=(chunk_x + REACH).div_euclid(set.spacing) {
+                for cell_z in (chunk_z - REACH).div_euclid(set.spacing)..=(chunk_z + REACH).div_euclid(set.spacing) {
+                    let (x, z) = set.chunk_of_cell(self.seed, cell_x, cell_z);
+                    if (x - chunk_x).abs() > REACH || (z - chunk_z).abs() > REACH || !set.kept(self.seed, x, z) {
+                        continue;
+                    }
+                    found.extend(self.starting_in(x, z, land).iter().filter(|s| s.reaches(chunk_x, chunk_z)).cloned());
+                }
+            }
+        }
+        found.sort_by_key(|s| (s.step, s.index, s.chunk));
+        found.dedup_by(|a, b| Arc::ptr_eq(a, b));
+        found
+    }
+
+    /// The structures that start in a chunk.
+    pub fn starting_in(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Starts {
+        if let Some(known) = self.starts.lock().unwrap_or_else(|e| e.into_inner()).get(&(chunk_x, chunk_z)) {
+            return known.clone();
+        }
+        let mut starts = Vec::new();
+        for set in &self.sets {
+            let here = set.chunk_of_cell(self.seed, chunk_x.div_euclid(set.spacing), chunk_z.div_euclid(set.spacing)) == (chunk_x, chunk_z);
+            if here && set.kept(self.seed, chunk_x, chunk_z) {
+                starts.extend(self.start_of_set(set, chunk_x, chunk_z, land).map(Arc::new));
+            }
+        }
+        let made = Arc::new(starts);
+        let mut cache = self.starts.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= KEPT_STARTS {
+            cache.clear();
+        }
+        cache.insert((chunk_x, chunk_z), made.clone());
+        made
+    }
+
+    /// `StructureSet.tryGenerateStartInChunk`: one of the set's structures, by weight, trying the others if it will not go here.
+    fn start_of_set(&self, set: &Set, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Option<Start> {
+        if let [(only, _)] = set.entries.as_slice() {
+            return self.start(&self.definitions[*only], chunk_x, chunk_z, land);
+        }
+        let mut options = set.entries.clone();
+        let mut random = large_feature_random(self.seed, chunk_x, chunk_z);
+        let mut total: i32 = options.iter().map(|o| o.1).sum();
+        while !options.is_empty() {
+            let mut choice = random.next_int_bounded(total);
+            let mut index = 0;
+            for option in &options {
+                choice -= option.1;
+                if choice < 0 {
+                    break;
+                }
+                index += 1;
+            }
+            let (definition, weight) = options[index.min(options.len() - 1)];
+            // A kind that cannot be made yet might have taken the place; leave it empty rather than guess.
+            self.definitions[definition].kind?;
+            if let Some(start) = self.start(&self.definitions[definition], chunk_x, chunk_z, land) {
+                return Some(start);
+            }
+            options.remove(index.min(options.len() - 1));
+            total -= weight;
+        }
+        None
+    }
+
+    fn start(&self, definition: &Definition, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Option<Start> {
+        let mut random = large_feature_random(self.seed, chunk_x, chunk_z);
+        let (min_x, min_z) = (chunk_x * 16, chunk_z * 16);
+        let pieces = match definition.kind? {
+            Kind::SwampHut => {
+                // On top of the middle of the chunk, if the biome there is right.
+                let (x, z) = (min_x + 8, min_z + 8);
+                if !definition.biomes.contains(&land.biome(x, land.top_y(x, z), z)) {
+                    return None;
+                }
+                let orientation = random.next_int_bounded(4) as u8;
+                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation };
+                settle_on_ground(&mut piece, chunk_x, chunk_z, land, 0);
+                vec![piece]
+            }
+        };
+        Some(Start { name: definition.name.clone(), step: definition.step, index: definition.index, chunk: (chunk_x, chunk_z), pieces })
+    }
+}
+
+/// `WorldgenRandom.setLargeFeatureSeed`.
+fn large_feature_random(seed: i64, chunk_x: i32, chunk_z: i32) -> LegacyRandom {
+    let mut random = LegacyRandom::new(seed);
+    let (x_scale, z_scale) = (random.next_long(), random.next_long());
+    random.set_seed(i64::from(chunk_x).wrapping_mul(x_scale) ^ i64::from(chunk_z).wrapping_mul(z_scale) ^ seed);
+    random
+}
+
+/// The box of a piece that stands alone, at height 64 until it is settled.
+fn scattered_bounds(west: i32, north: i32, orientation: u8, width: i32, height: i32, depth: i32) -> Bounds {
+    if orientation % 2 == 0 { [west, 64, north, west + width - 1, 63 + height, north + depth - 1] } else { [west, 64, north, west + depth - 1, 63 + height, north + width - 1] }
+}
+
+/// Moves a piece to the average height of the ground under the part of it in the chunk it starts in.
+fn settle_on_ground(piece: &mut Piece, chunk_x: i32, chunk_z: i32, land: &dyn Land, offset: i32) {
+    let heights = land.heights(chunk_x, chunk_z);
+    let (mut total, mut count) = (0, 0);
+    for z in piece.bounds[2]..=piece.bounds[5] {
+        for x in piece.bounds[0]..=piece.bounds[3] {
+            if x >> 4 == chunk_x && z >> 4 == chunk_z {
+                total += heights[((z & 15) * 16 + (x & 15)) as usize];
+                count += 1;
+            }
+        }
+    }
+    if count > 0 {
+        let lift = total / count - piece.bounds[1] + offset;
+        piece.bounds[1] += lift;
+        piece.bounds[4] += lift;
+    }
+}

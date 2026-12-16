@@ -30,11 +30,20 @@ dripleaves, and rooted azalea trees with their rooted dirt and hanging roots.
 Every feature the overworld's biomes list is now made. What is left is
 structures.
 
-Not started: **structures** (villages, strongholds, mineshafts, temples,
-ocean monuments, ancient cities, trail ruins, igloos, shipwrecks, ruined
-portals and the rest). The structure template reader they need exists now (features built from
-templates use it); still missing are the jigsaw assembler and structure
-starts/references across chunks.
+**Structures.** The groundwork is done (placement grid, biome check, pieces
+laid out and placed across chunks) and swamp huts are made. Still to do,
+roughly easiest first:
+
+1. Other single-piece buildings written in code: desert pyramid, jungle
+   temple, buried treasure.
+2. Buildings made of templates: igloo, shipwreck, ocean ruin, ruined portal.
+3. Many-piece buildings written in code: mineshaft, stronghold (placed in
+   rings), ocean monument, woodland mansion.
+4. Buildings assembled from template pools (the jigsaw): villages, pillager
+   outposts, ancient cities, trail ruins, trial chambers. Villages also
+   reshape the land under them.
+5. What lives in them: chest loot, spawners, and the creatures that come
+   with a structure (the hut's witch and cat).
 
 Smaller known differences:
 
