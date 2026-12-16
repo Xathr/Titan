@@ -99,6 +99,11 @@ struct Definition {
 }
 
 struct Set {
+    name: String,
+    /// No structure within this many chunks of a place of another set (by its place in the list).
+    exclusion: Option<(usize, i32)>,
+    /// The older way of leaving places out, which pillager outposts keep.
+    legacy_reduction: bool,
     spacing: i32,
     separation: i32,
     salt: i32,
@@ -122,6 +127,12 @@ impl Set {
     fn kept(&self, seed: i64, chunk_x: i32, chunk_z: i32) -> bool {
         if self.frequency >= 1.0 {
             return true;
+        }
+        if self.legacy_reduction {
+            let (cx, cz) = (chunk_x >> 4, chunk_z >> 4);
+            let mut random = LegacyRandom::new(i64::from(cx ^ (cz << 4)) ^ seed);
+            random.next_int();
+            return random.next_int_bounded((1.0 / self.frequency) as i32) == 0;
         }
         let mut random = LegacyRandom::new(i64::from(self.salt).wrapping_mul(341_873_128_712).wrapping_add(i64::from(chunk_x).wrapping_mul(132_897_987_541)).wrapping_add(seed).wrapping_add(i64::from(chunk_z)));
         random.next_float() < self.frequency
@@ -151,6 +162,21 @@ const REACH: i32 = 8;
 const KEPT_STARTS: usize = 4096;
 
 impl Structures {
+    /// Whether a set may put a structure in a chunk: it is the chunk of its
+    /// grid cell, it was not left out, and it is not too near another set's places.
+    fn is_place(&self, set: &Set, chunk_x: i32, chunk_z: i32) -> bool {
+        if set.chunk_of_cell(self.seed, chunk_x.div_euclid(set.spacing), chunk_z.div_euclid(set.spacing)) != (chunk_x, chunk_z) || !set.kept(self.seed, chunk_x, chunk_z) {
+            return false;
+        }
+        match set.exclusion {
+            None => true,
+            Some((other, count)) => {
+                let other = &self.sets[other];
+                !(chunk_x - count..=chunk_x + count).any(|x| (chunk_z - count..=chunk_z + count).any(|z| other.chunk_of_cell(self.seed, x.div_euclid(other.spacing), z.div_euclid(other.spacing)) == (x, z) && other.kept(self.seed, x, z)))
+            }
+        }
+    }
+
     /// `biomes` are the biome names in the order of the biome table.
     pub fn new(data: &Data, seed: i64, biomes: &[String]) -> Self {
         // The game keeps structures in the order of their names; a structure's
@@ -193,13 +219,17 @@ impl Structures {
             .filter_map(|name| {
                 let set = &data.structure_sets()[*name];
                 let placement = &set["placement"];
-                // Sets placed in rings, or kept away from other sets, come later.
-                if bare(placement["type"].as_str()?) != "random_spread" || placement.get("exclusion_zone").is_some() || placement.get("frequency_reduction_method").is_some_and(|m| m != "default") {
+                // Sets placed in rings come later.
+                let method = placement.get("frequency_reduction_method").and_then(Value::as_str).unwrap_or("default");
+                if bare(placement["type"].as_str()?) != "random_spread" || !matches!(method, "default" | "legacy_type_1") {
                     return None;
                 }
                 let entries: Vec<(usize, i32)> = set["structures"].as_array()?.iter().map(|e| Some((definitions.iter().position(|d| Some(d.name.as_str()) == e["structure"].as_str().map(bare))?, e["weight"].as_i64()? as i32))).collect::<Option<_>>()?;
                 // Nothing to do for a set none of whose structures can be made yet.
                 entries.iter().any(|(d, _)| definitions[*d].kind.is_some()).then_some(Set {
+                    name: bare(name).to_owned(),
+                    exclusion: placement.get("exclusion_zone").and_then(|zone| Some((usize::MAX, zone["chunk_count"].as_i64()? as i32))),
+                    legacy_reduction: method == "legacy_type_1",
                     spacing: placement["spacing"].as_i64()? as i32,
                     separation: placement["separation"].as_i64()? as i32,
                     salt: placement["salt"].as_i64()? as i32,
@@ -208,7 +238,31 @@ impl Structures {
                     entries,
                 })
             })
-            .collect();
+            .collect::<Vec<Set>>();
+        // A set kept away from another names it; find each by name. (One whose other set is not made is left out.)
+        let names: Vec<String> = sets.iter().map(|s| s.name.clone()).collect();
+        let mut sets = sets;
+        sets.retain_mut(|set| match set.exclusion {
+            None => true,
+            Some((_, count)) => {
+                let other = data.structure_sets().iter().find(|(n, _)| bare(n) == set.name).and_then(|(_, def)| def["placement"]["exclusion_zone"]["other_set"].as_str()).map(bare);
+                match other.and_then(|o| names.iter().position(|n| n == o)) {
+                    Some(index) => {
+                        set.exclusion = Some((index, count));
+                        true
+                    }
+                    None => false,
+                }
+            }
+        });
+        // Leaving sets out moved the places the others were found at; find them again.
+        let names: Vec<String> = sets.iter().map(|s| s.name.clone()).collect();
+        for set in &mut sets {
+            if let Some((_, count)) = set.exclusion {
+                let other = data.structure_sets().iter().find(|(n, _)| bare(n) == set.name).and_then(|(_, def)| def["placement"]["exclusion_zone"]["other_set"].as_str()).map(bare).and_then(|o| names.iter().position(|n| n == o));
+                set.exclusion = other.map(|o| (o, count));
+            }
+        }
         Self { seed, definitions, sets, pools, starts: Mutex::new(HashMap::new()) }
     }
 
@@ -258,7 +312,7 @@ impl Structures {
                                 continue;
                             }
                             let Some(pool) = &piece.pool else { continue };
-                            if matches!(&*pool.element, crate::jigsaw::Element::Template { rigid: true, .. } | crate::jigsaw::Element::Feature { rigid: true, .. } | crate::jigsaw::Element::Empty) {
+                            if pool.element.rigid() {
                                 beard.rigid.push((*b, pool.ground_level_delta));
                                 include(b, &mut beard.affected);
                             }
@@ -291,8 +345,7 @@ impl Structures {
         }
         let mut starts = Vec::new();
         for set in &self.sets {
-            let here = set.chunk_of_cell(self.seed, chunk_x.div_euclid(set.spacing), chunk_z.div_euclid(set.spacing)) == (chunk_x, chunk_z);
-            if here && set.kept(self.seed, chunk_x, chunk_z) {
+            if self.is_place(set, chunk_x, chunk_z) {
                 starts.extend(self.start_of_set(set, chunk_x, chunk_z, land).map(Arc::new));
             }
         }

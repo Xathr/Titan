@@ -294,7 +294,9 @@ fn stamp_with(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos
         for processor in processors {
             match processor {
                 Processor::Rot(integrity) => {
-                    if random.next_float() > *integrity {
+                    // A piece of a larger structure rolls by the block's place; a feature with the feature's random.
+                    let roll = if piece { crate::random::LegacyRandom::new(crate::random::position_seed(pos.0, pos.1, pos.2)).next_float() } else { random.next_float() };
+                    if roll > *integrity {
                         continue 'blocks;
                     }
                 }

@@ -1190,12 +1190,16 @@ mod tests {
         assert!(world.chunk_loot(0, 0).is_empty());
     }
 
-    /// Every feature a village piece can be is made.
+    /// Every feature a piece of a village, outpost or camp can be is made.
     #[test]
-    fn village_features_are_all_known() {
+    fn pool_features_are_all_known() {
         let data = Data::load();
         let world = Overworld::new(&data, 1);
-        assert_eq!(world.decorator().pool_feature_names(), ["acacia", "flower_plain", "oak", "patch_berry_bush", "patch_cactus", "patch_taiga_grass", "pile_hay", "pile_ice", "pile_melon", "pile_pumpkin", "pile_snow", "pine", "spruce"]);
+        let mut named: Vec<String> = data.template_pools().values().flat_map(|p| p["elements"].as_array().into_iter().flatten()).filter_map(|e| e["element"].get("feature").and_then(serde_json::Value::as_str)).map(|f| f.trim_start_matches("minecraft:").to_owned()).collect();
+        named.sort();
+        named.dedup();
+        assert!(named.len() > 30, "{named:?}");
+        assert_eq!(world.decorator().pool_feature_names(), named);
     }
 
     /// Lists the structures starting within RANGE chunks of the origin for SEED.
@@ -1217,6 +1221,7 @@ mod tests {
                             let what = match &*piece.element {
                                 crate::jigsaw::Element::Template { location, .. } => format!("Single[Left[minecraft:{location}]]"),
                                 crate::jigsaw::Element::Feature { feature, .. } => format!("Feature[{feature}]"),
+                                crate::jigsaw::Element::List { elements, .. } => format!("List[{}]", elements.len()),
                                 crate::jigsaw::Element::Empty => "Empty".to_owned(),
                             };
                             println!("JPIECE {what} {} {} {} {} {}", piece.position.0, piece.position.1, piece.position.2, piece.rotation, piece.ground_level_delta);

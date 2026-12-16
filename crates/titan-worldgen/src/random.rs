@@ -165,6 +165,11 @@ impl LegacyRandom {
         }
     }
 
+    /// Java's `nextInt()`: any 32-bit number.
+    pub fn next_int(&mut self) -> i32 {
+        self.next(32)
+    }
+
     pub fn set_seed(&mut self, seed: i64) {
         self.seed = ((seed as u64) ^ 0x5_DEEC_E66D) & 0xFFFF_FFFF_FFFF;
     }

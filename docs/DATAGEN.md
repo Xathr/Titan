@@ -49,7 +49,8 @@ You need the Java version the server jar requires (Java 25 for Minecraft
    repository.
 
    For the world generation data, also copy the folders `spring`,
-   `desert_well`, `fossil` and `village` from `data/minecraft/structure` inside the
+   `desert_well`, `fossil`, `village`, `pillager_outpost` and
+   `abandoned_camp` from `data/minecraft/structure` inside the
    server jar into a `structure` folder in the generator's output directory.
    They are the structure templates a few features are built from.
 

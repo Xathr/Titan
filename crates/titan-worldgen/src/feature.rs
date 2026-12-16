@@ -1859,6 +1859,30 @@ impl Decorator {
 
     /// Places one feature by name at `origin`, with the generator seeded by
     /// `seed` (for checking features one at a time).
+    /// Places the part in a chunk of one element of a pool piece.
+    fn place_pool_element(&self, element: &crate::jigsaw::Element, position: (i32, i32, i32), rotation: u8, region: &mut Region, random: &mut Wg, chunk: (i32, i32)) {
+        match element {
+            crate::jigsaw::Element::Template { location, processors, rigid, .. } => {
+                let list = match processors {
+                    Value::String(name) => self.processor_lists.get(bare(name)).map_or(&[][..], Vec::as_slice),
+                    _ => &[][..],
+                };
+                template::place_piece(&self.piece_templates, location, list, *rigid, position, rotation, region, &self.ctx, chunk, random);
+            }
+            crate::jigsaw::Element::Feature { feature, .. } => {
+                if let Some(placed) = self.pool_features.get(feature) {
+                    self.run(placed, 0, region, random, position);
+                }
+            }
+            crate::jigsaw::Element::List { elements, .. } => {
+                for element in elements {
+                    self.place_pool_element(element, position, rotation, region, random, chunk);
+                }
+            }
+            crate::jigsaw::Element::Empty => {}
+        }
+    }
+
     /// The features pieces of assembled structures can be, by name.
     pub fn pool_feature_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self.pool_features.keys().map(String::as_str).collect();
@@ -1917,21 +1941,7 @@ impl Decorator {
                     }
                     match piece.pool.as_deref() {
                         None => pieces::place(&piece, region, &self.ctx, region.center, &mut random, self.seed),
-                        Some(pool) => match &*pool.element {
-                            crate::jigsaw::Element::Template { location, processors, rigid, .. } => {
-                                let list = match processors {
-                                    Value::String(name) => self.processor_lists.get(bare(name)).map_or(&[][..], Vec::as_slice),
-                                    _ => &[][..],
-                                };
-                                template::place_piece(&self.piece_templates, location, list, *rigid, pool.position, pool.rotation, region, &self.ctx, (origin_x, origin_z), &mut random);
-                            }
-                            crate::jigsaw::Element::Feature { feature, .. } => {
-                                if let Some(placed) = self.pool_features.get(feature) {
-                                    self.run(placed, 0, region, &mut random, pool.position);
-                                }
-                            }
-                            crate::jigsaw::Element::Empty => {}
-                        },
+                        Some(pool) => self.place_pool_element(&pool.element, pool.position, pool.rotation, region, &mut random, (origin_x, origin_z)),
                     }
                 }
             }

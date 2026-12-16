@@ -25,13 +25,15 @@ pub enum Element {
     Template { location: String, processors: Value, rigid: bool, legacy: bool },
     /// A feature placed at the spot.
     Feature { feature: String, rigid: bool },
+    /// Several elements placed together; the first gives the connectors.
+    List { elements: Vec<Arc<Element>>, rigid: bool },
     Empty,
 }
 
 impl Element {
-    fn rigid(&self) -> bool {
+    pub fn rigid(&self) -> bool {
         match self {
-            Self::Template { rigid, .. } | Self::Feature { rigid, .. } => *rigid,
+            Self::Template { rigid, .. } | Self::Feature { rigid, .. } | Self::List { rigid, .. } => *rigid,
             Self::Empty => true,
         }
     }
@@ -39,6 +41,7 @@ impl Element {
     fn size(&self) -> Pos {
         match self {
             Self::Template { location, .. } => templates::raw(location).map_or((0, 0, 0), |t| t.size),
+            Self::List { elements, .. } => elements.iter().map(|e| e.size()).fold((0, 0, 0), |a, b| (a.0.max(b.0), a.1.max(b.1), a.2.max(b.2))),
             _ => (0, 0, 0),
         }
     }
@@ -51,6 +54,12 @@ impl Element {
                 let far = turn((size.0 - 1, size.1 - 1, size.2 - 1), rotation);
                 [position.0 + far.0.min(0), position.1, position.2 + far.2.min(0), position.0 + far.0.max(0), position.1 + far.1, position.2 + far.2.max(0)]
             }
+            Self::List { elements, .. } => elements
+                .iter()
+                .filter(|e| !matches!(***e, Self::Empty))
+                .map(|e| e.bounds(position, rotation))
+                .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].min(b[2]), a[3].max(b[3]), a[4].max(b[4]), a[5].max(b[5])])
+                .unwrap_or([position.0, position.1, position.2, position.0, position.1, position.2]),
             _ => [position.0, position.1, position.2, position.0, position.1, position.2],
         }
     }
@@ -74,6 +83,7 @@ impl Element {
             }
             // A feature hangs from one connector pointing down.
             Self::Feature { .. } => vec![Jigsaw { pos: position, front: 0, top: 3, rollable: true, name: String::new(), pool: "empty".to_owned(), target: "empty".to_owned(), placement_priority: 0, selection_priority: 0, final_state: "air".to_owned() }],
+            Self::List { elements, .. } => elements.first().map_or_else(Vec::new, |e| e.jigsaws(position, rotation, random)),
             Self::Empty => Vec::new(),
         }
     }
@@ -136,6 +146,18 @@ fn bare(name: &str) -> &str {
     name.strip_prefix("minecraft:").unwrap_or(name)
 }
 
+/// One element of a pool; those of a list lie the way the list does.
+fn element_of(element: &Value, list_rigid: Option<bool>) -> Element {
+    let rigid = list_rigid.unwrap_or(element["projection"].as_str() != Some("terrain_matching"));
+    let kind = bare(element["element_type"].as_str().unwrap_or(""));
+    match kind {
+        "legacy_single_pool_element" | "single_pool_element" => Element::Template { location: bare(element["location"].as_str().unwrap_or("")).to_owned(), processors: element["processors"].clone(), rigid, legacy: kind.starts_with("legacy") },
+        "feature_pool_element" => Element::Feature { feature: bare(element["feature"].as_str().unwrap_or("")).to_owned(), rigid },
+        "list_pool_element" => Element::List { elements: element["elements"].as_array().into_iter().flatten().map(|e| Arc::new(element_of(e, Some(rigid)))).collect(), rigid },
+        _ => Element::Empty,
+    }
+}
+
 /// Every pool of the data, by name.
 pub fn pools(data: &Data) -> HashMap<String, Pool> {
     data.template_pools()
@@ -144,14 +166,7 @@ pub fn pools(data: &Data) -> HashMap<String, Pool> {
             let mut elements = Vec::new();
             let mut weighted = Vec::new();
             for entry in pool["elements"].as_array().into_iter().flatten() {
-                let element = &entry["element"];
-                let rigid = element["projection"].as_str() != Some("terrain_matching");
-                let kind = bare(element["element_type"].as_str().unwrap_or(""));
-                let made = match kind {
-                    "legacy_single_pool_element" | "single_pool_element" => Element::Template { location: bare(element["location"].as_str().unwrap_or("")).to_owned(), processors: element["processors"].clone(), rigid, legacy: kind.starts_with("legacy") },
-                    "feature_pool_element" => Element::Feature { feature: bare(element["feature"].as_str().unwrap_or("")).to_owned(), rigid },
-                    _ => Element::Empty,
-                };
+                let made = element_of(&entry["element"], None);
                 for _ in 0..entry["weight"].as_i64().unwrap_or(1) {
                     weighted.push(elements.len());
                 }
