@@ -60,9 +60,19 @@ pub struct Start {
     pub index: usize,
     pub chunk: (i32, i32),
     pub pieces: Vec<Piece>,
+    /// Whether the land is shaped to it (a thin beard of ground under each piece).
+    pub shapes_land: bool,
 }
 
 impl Start {
+    /// Whether the box round all its pieces touches a chunk.
+    fn box_touches(&self, chunk_x: i32, chunk_z: i32) -> bool {
+        let (x, z) = (chunk_x * 16, chunk_z * 16);
+        let low = |i: usize| self.pieces.iter().map(|p| p.bounds[i]).min().unwrap_or(0);
+        let high = |i: usize| self.pieces.iter().map(|p| p.bounds[i]).max().unwrap_or(0);
+        high(3) >= x && low(0) <= x + 15 && high(5) >= z && low(2) <= z + 15
+    }
+
     fn reaches(&self, chunk_x: i32, chunk_z: i32) -> bool {
         let (x, z) = (chunk_x * 16, chunk_z * 16);
         self.pieces.iter().any(|p| p.bounds[3] >= x && p.bounds[0] <= x + 15 && p.bounds[5] >= z && p.bounds[2] <= z + 15)
@@ -80,6 +90,7 @@ struct JigsawStart {
 
 struct Definition {
     name: String,
+    shapes_land: bool,
     jigsaw: Option<JigsawStart>,
     kind: Option<Kind>,
     step: usize,
@@ -172,7 +183,7 @@ impl Structures {
                     "jungle_temple" => Some(Kind::JungleTemple),
                     _ => None,
                 };
-                Definition { name: bare(name).to_owned(), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
+                Definition { name: bare(name).to_owned(), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
             })
             .collect();
         let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
@@ -218,6 +229,59 @@ impl Structures {
         found.sort_by_key(|s| (s.step, s.index, s.chunk));
         found.dedup_by(|a, b| Arc::ptr_eq(a, b));
         found
+    }
+
+    /// How the structures near a chunk shape the land in it, if any does.
+    pub fn beard(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Option<Beard> {
+        let (min_x, min_z) = (chunk_x * 16, chunk_z * 16);
+        let mut beard = Beard { rigid: Vec::new(), junctions: Vec::new(), affected: [i32::MAX, i32::MAX, i32::MAX, i32::MIN, i32::MIN, i32::MIN] };
+        let include = |b: &Bounds, affected: &mut Bounds| {
+            for i in 0..3 {
+                affected[i] = affected[i].min(b[i]);
+                affected[i + 3] = affected[i + 3].max(b[i + 3]);
+            }
+        };
+        for set in &self.sets {
+            if !set.entries.iter().any(|(d, _)| self.definitions[*d].shapes_land) {
+                continue;
+            }
+            for cell_x in (chunk_x - REACH).div_euclid(set.spacing)..=(chunk_x + REACH).div_euclid(set.spacing) {
+                for cell_z in (chunk_z - REACH).div_euclid(set.spacing)..=(chunk_z + REACH).div_euclid(set.spacing) {
+                    let (x, z) = set.chunk_of_cell(self.seed, cell_x, cell_z);
+                    if (x - chunk_x).abs() > REACH || (z - chunk_z).abs() > REACH || !set.kept(self.seed, x, z) {
+                        continue;
+                    }
+                    for start in self.starting_in(x, z, land).iter().filter(|s| s.shapes_land && s.box_touches(chunk_x, chunk_z)) {
+                        for piece in &start.pieces {
+                            let b = &piece.bounds;
+                            if !(b[3] >= min_x - 12 && b[0] <= min_x + 27 && b[5] >= min_z - 12 && b[2] <= min_z + 27) {
+                                continue;
+                            }
+                            let Some(pool) = &piece.pool else { continue };
+                            if matches!(&*pool.element, crate::jigsaw::Element::Template { rigid: true, .. } | crate::jigsaw::Element::Feature { rigid: true, .. } | crate::jigsaw::Element::Empty) {
+                                beard.rigid.push((*b, pool.ground_level_delta));
+                                include(b, &mut beard.affected);
+                            }
+                            for junction in &pool.junctions {
+                                if junction.x <= min_x - 12 || junction.z <= min_z - 12 || junction.x >= min_x + 27 || junction.z >= min_z + 27 {
+                                    continue;
+                                }
+                                beard.junctions.push((junction.x, junction.ground_y, junction.z));
+                                include(&[junction.x, junction.ground_y, junction.z, junction.x, junction.ground_y, junction.z], &mut beard.affected);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if beard.affected[0] == i32::MAX {
+            return None;
+        }
+        for i in 0..3 {
+            beard.affected[i] -= 24;
+            beard.affected[i + 3] += 24;
+        }
+        Some(beard)
     }
 
     /// The structures that start in a chunk.
@@ -317,7 +381,7 @@ impl Structures {
                 vec![piece]
             }
         };
-        Some(Start { name: definition.name.clone(), step: definition.step, index: definition.index, chunk: (chunk_x, chunk_z), pieces })
+        Some(Start { name: definition.name.clone(), step: definition.step, index: definition.index, chunk: (chunk_x, chunk_z), pieces, shapes_land: definition.shapes_land })
     }
 }
 
@@ -367,5 +431,72 @@ fn settle_on_ground(piece: &mut Piece, chunk_x: i32, chunk_z: i32, land: &dyn La
         let lift = total / count - piece.bounds[1] + offset;
         piece.bounds[1] += lift;
         piece.bounds[4] += lift;
+    }
+}
+
+/// The shaping of the land under and around a structure's pieces: ground is
+/// added below the level each piece stands on and cleared above it, more
+/// strongly the nearer the piece (the game's `Beardifier`).
+pub struct Beard {
+    /// Rigid pieces: their boxes and how far above the box's bottom their ground is.
+    rigid: Vec<(Bounds, i32)>,
+    /// Where pieces join: block positions at ground level.
+    junctions: Vec<(i32, i32, i32)>,
+    affected: Bounds,
+}
+
+fn kernel() -> &'static [f32] {
+    static KERNEL: std::sync::OnceLock<Vec<f32>> = std::sync::OnceLock::new();
+    KERNEL.get_or_init(|| {
+        let mut kernel = vec![0.0f32; 24 * 24 * 24];
+        for zi in 0..24i32 {
+            for xi in 0..24i32 {
+                for yi in 0..24i32 {
+                    let (dx, dy, dz) = (f64::from(xi - 12), f64::from(yi - 12) + 0.5, f64::from(zi - 12));
+                    kernel[(zi * 24 * 24 + xi * 24 + yi) as usize] = (-(dx * dx + dy * dy + dz * dz) / 16.0).exp() as f32;
+                }
+            }
+        }
+        kernel
+    })
+}
+
+/// The game's quick approximation of one over a square root.
+fn fast_inverse_sqrt(x: f64) -> f64 {
+    let half = 0.5 * x;
+    let bits = 6_910_469_410_427_058_090_i64.wrapping_sub((x.to_bits() as i64) >> 1);
+    let guess = f64::from_bits(bits as u64);
+    guess * (1.5 - half * guess * guess)
+}
+
+fn beard_contribution(dx: i32, dy: i32, dz: i32, y_to_ground: i32) -> f32 {
+    let (xi, yi, zi) = (dx + 12, dy + 12, dz + 12);
+    if !((0..24).contains(&xi) && (0..24).contains(&yi) && (0..24).contains(&zi)) {
+        return 0.0;
+    }
+    let dy_offset = y_to_ground as f32 + 0.5;
+    let distance_sq = dx as f32 * dx as f32 + dy_offset * dy_offset + dz as f32 * dz as f32;
+    let value = -dy_offset * fast_inverse_sqrt(f64::from(distance_sq / 2.0)) as f32 / 2.0;
+    value * kernel()[(zi * 24 * 24 + xi * 24 + yi) as usize]
+}
+
+impl Beard {
+    /// What is added to the land's density at a block.
+    pub fn at(&self, x: i32, y: i32, z: i32) -> f32 {
+        let a = &self.affected;
+        if x < a[0] || y < a[1] || z < a[2] || x > a[3] || y > a[4] || z > a[5] {
+            return 0.0;
+        }
+        let mut value = 0.0f32;
+        for (b, ground_level_delta) in &self.rigid {
+            let dx = (b[0] - x).max(x - b[3]).max(0);
+            let dz = (b[2] - z).max(z - b[5]).max(0);
+            let dy = y - (b[1] + ground_level_delta);
+            value += beard_contribution(dx, dy, dz, dy) * 0.8;
+        }
+        for &(jx, jy, jz) in &self.junctions {
+            value += beard_contribution(x - jx, y - jy, z - jz, y - jy) * 0.4;
+        }
+        value
     }
 }

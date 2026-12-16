@@ -68,6 +68,10 @@ pub struct Overworld {
     seed: i64,
     caves: bool,
     decorator: crate::feature::Decorator,
+    /// Whether the land is shaped to the structures on it.
+    shape_land: bool,
+    /// The top of each column of a chunk's bare land, for laying out structures.
+    bare_tops: std::sync::Mutex<BareTops>,
     structures: crate::structure::Structures,
     terrain: std::sync::Mutex<TerrainCache>,
     noise_biomes: std::sync::Mutex<NoiseBiomeCache>,
@@ -188,12 +192,31 @@ struct TerrainCache {
     order: std::collections::VecDeque<(i32, i32)>,
 }
 
+/// The tops of the columns of chunks of bare land, by chunk.
+type BareTops = std::collections::HashMap<(i32, i32), Arc<[i32; 256]>>;
+
 impl crate::structure::Land for Overworld {
     fn top_y(&self, x: i32, z: i32) -> i32 {
         let (cx, cz) = (x >> 4, z >> 4);
+        let at = ((z & 15) * 16 + (x & 15)) as usize;
+        if let Some(tops) = self.bare_tops.lock().unwrap_or_else(|e| e.into_inner()).get(&(cx, cz)) {
+            return tops[at];
+        }
+        // A village asks for many columns of the same few chunks, so each chunk's are kept.
         let fill = self.fill_chunk(cx, cz);
         let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
-        (0..HEIGHT).rev().find(|&y| !matches!(fill[volume.index(x & 15, y, z & 15)], Fill::Air)).map_or(MIN_Y - 1, |y| MIN_Y + y)
+        let mut tops = [0i32; 256];
+        for lz in 0..16 {
+            for lx in 0..16 {
+                tops[(lz * 16 + lx) as usize] = (0..HEIGHT).rev().find(|&y| !matches!(fill[volume.index(lx, y, lz)], Fill::Air)).map_or(MIN_Y - 1, |y| MIN_Y + y);
+            }
+        }
+        let mut kept = self.bare_tops.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() >= 64 {
+            kept.clear();
+        }
+        kept.insert((cx, cz), Arc::new(tops));
+        tops[at]
     }
 
     fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
@@ -239,13 +262,20 @@ impl Overworld {
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let structures = crate::structure::Structures::new(data, seed, &biome_names);
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
     #[must_use]
     pub fn without_caves(mut self) -> Self {
         self.caves = false;
+        self
+    }
+
+    /// Leaves the land as it is under structures (as the comparisons with the game's bare terrain need).
+    #[must_use]
+    pub fn without_land_shaping(mut self) -> Self {
+        self.shape_land = false;
         self
     }
 
@@ -258,7 +288,8 @@ impl Overworld {
     /// Like [`generate_chunk`](Self::generate_chunk), also giving the fluid
     /// blocks the game would tick once the chunk exists.
     pub fn generate_chunk_marked(&self, chunk_x: i32, chunk_z: i32) -> (Vec<u16>, Vec<(i32, i32, i32)>) {
-        let (fills, mut aquifer, _, mut marked) = self.shape_chunk(chunk_x, chunk_z);
+        let beard = if self.shape_land { self.structures.beard(chunk_x, chunk_z, self) } else { None };
+        let (fills, mut aquifer, _, mut marked) = self.shape_chunk(chunk_x, chunk_z, beard.as_ref());
         // The caves and canyons are worked out first; the layers are then made
         // in one pass that knows which blocks were dug.
         let carved = if self.caves {
@@ -568,11 +599,11 @@ impl Overworld {
     /// The blocks of a chunk, in the game's order: for each row `z`, each
     /// column `x`, from the bottom up.
     pub fn fill_chunk(&self, chunk_x: i32, chunk_z: i32) -> Vec<Fill> {
-        self.shape_chunk(chunk_x, chunk_z).0
+        self.shape_chunk(chunk_x, chunk_z, None).0
     }
 
     #[allow(clippy::type_complexity)]
-    fn shape_chunk(&self, chunk_x: i32, chunk_z: i32) -> (Vec<Fill>, Aquifer<'_>, Volume, Vec<(i32, i32, i32)>) {
+    fn shape_chunk(&self, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>) -> (Vec<Fill>, Aquifer<'_>, Volume, Vec<(i32, i32, i32)>) {
         let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
         let density = self.final_density.sample_volume(&volume);
         let mut aquifer = Aquifer::new(&self.aquifer, self.aquifer_random, self.global, &volume);
@@ -582,7 +613,12 @@ impl Overworld {
             for x in 0..16 {
                 for y in (0..HEIGHT).rev() {
                     let index = volume.index(x, y, z);
-                    let fill = aquifer.compute_substance(volume.block(0, x), volume.block(1, y), volume.block(2, z), f64::from(density[index]));
+                    // Near a village the land is shaped to its pieces.
+                    let shaped = match beard {
+                        Some(beard) => density[index] + beard.at(volume.block(0, x), volume.block(1, y), volume.block(2, z)),
+                        None => density[index],
+                    };
+                    let fill = aquifer.compute_substance(volume.block(0, x), volume.block(1, y), volume.block(2, z), f64::from(shaped));
                     blocks[index] = fill.unwrap_or(Fill::Stone);
                     if aquifer.should_schedule() && matches!(fill, Some(Fill::Water | Fill::Lava)) {
                         marked.push((volume.block(0, x), volume.block(1, y), volume.block(2, z)));
@@ -616,7 +652,7 @@ mod tests {
             let p: Vec<&str> = line.split(' ').collect();
             let (seed, cx, cz): (i64, i32, i32) = (p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
             let overworld = worlds.entry(seed).or_insert_with(|| {
-                let world = Overworld::with_table(&data, seed, table.clone());
+                let world = Overworld::with_table(&data, seed, table.clone()).without_land_shaping();
                 if caves { world } else { world.without_caves() }
             });
             let blocks = overworld.generate_chunk(cx, cz);
@@ -657,7 +693,7 @@ mod tests {
         let p: Vec<i64> = spec.split(',').map(|v| v.parse().unwrap()).collect();
         let (seed, cx, cz) = (p[0], p[1] as i32, p[2] as i32);
         let data = Data::load();
-        let overworld = Overworld::new(&data, seed).without_caves();
+        let overworld = Overworld::new(&data, seed).without_caves().without_land_shaping();
         let blocks = overworld.generate_chunk(cx, cz);
         let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
         for z in 0..16 {
@@ -726,7 +762,7 @@ mod tests {
             let (seed, cx, cz): (i64, i32, i32) = (p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
             let want_hash: u64 = p[4].parse().unwrap();
             let want_counts: Vec<usize> = p[5..9].iter().map(|c| c.parse().unwrap()).collect();
-            let overworld = worlds.entry(seed).or_insert_with(|| Overworld::new(&data, seed).without_caves());
+            let overworld = worlds.entry(seed).or_insert_with(|| Overworld::new(&data, seed).without_caves().without_land_shaping());
             let blocks = overworld.fill_chunk(cx, cz);
             let mut counts = [0usize; 4];
             let mut hash = 0xcbf2_9ce4_8422_2325_u64;
@@ -872,6 +908,7 @@ mod tests {
     fn dump_log_positions() {
         let data = Data::load();
         let world = Overworld::with_table(&data, std::env::var("SEED").unwrap().parse().unwrap(), std::sync::Arc::new(BiomeTable::load()));
+        let world = if std::env::var("STRUCTURES").is_ok() { world } else { world.without_land_shaping() };
         let (cx, cz): (i32, i32) = (std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
         let mut region = world.region_around(cx, cz);
         if std::env::var("NODECOR").is_err() {
@@ -942,7 +979,7 @@ mod tests {
         let table = std::sync::Arc::new(BiomeTable::load());
         let (mut borders, mut checked) = (0, 0);
         for (seed, chunks) in [(42i64, [(0, 0), (7, -3), (-20, 15), (100, 100)]), (-99, [(71, -51), (3, 3), (-8, 40), (250, -90)])] {
-            let world = Overworld::with_table(&data, seed, table.clone());
+            let world = Overworld::with_table(&data, seed, table.clone()).without_land_shaping();
             for (cx, cz) in chunks {
                 let cells: [Arc<Vec<[u16; 64]>>; 9] = std::array::from_fn(|slot| world.noise_biomes(cx + (slot as i32 % 3) - 1, cz + (slot as i32 / 3) - 1));
                 let quick = world.chunk_block_biomes(cx, cz);
@@ -1009,7 +1046,7 @@ mod tests {
         let t = std::time::Instant::now();
         for cz in 0..n {
             for cx in 0..n {
-                let _ = world.shape_chunk(cx, cz);
+                let _ = world.shape_chunk(cx, cz, None);
             }
         }
         let shape = t.elapsed();
@@ -1097,6 +1134,30 @@ mod tests {
             let blocks = world.finished_chunk(cx, cz);
             assert!(blocks.iter().filter(|&&b| palette.name(b) == "sandstone").count() > 1000, "chunk {cx} {cz}");
         }
+    }
+
+    /// A village the game puts in this world: assembled from the same pieces
+    /// in the same places, and its blocks are in the finished chunks.
+    #[test]
+    fn a_village_is_assembled_as_the_game_assembles_it() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 777);
+        let starts = world.structures_starting_in(38, 22);
+        assert_eq!((starts.len(), starts[0].name.as_str(), starts[0].pieces.len()), (1, "village_plains", 173));
+        let pool = |i: usize| starts[0].pieces[i].pool.clone().unwrap();
+        let location = |i: usize| match &*pool(i).element {
+            crate::jigsaw::Element::Template { location, .. } => location.clone(),
+            other => format!("{other:?}"),
+        };
+        // The first few and the last piece, as the game's own assembler lists them.
+        assert_eq!((location(0), pool(0).position, pool(0).rotation), ("village/plains/town_centers/plains_meeting_point_1".to_owned(), (608, 105, 352), 0));
+        assert_eq!((location(1), pool(1).position, pool(1).rotation), ("village/plains/streets/crossroad_04".to_owned(), (611, 107, 347), 0));
+        assert_eq!((location(5), pool(5).position, pool(5).rotation, pool(5).ground_level_delta), ("village/common/well_bottom".to_owned(), (614, 102, 352), 1, 4));
+        let blocks = world.finished_chunk(38, 22);
+        let palette = world.palette();
+        let count = |name: &str| blocks.iter().filter(|&&b| palette.name(b).starts_with(name)).count();
+        // The numbers the game's own code gives for this chunk.
+        assert_eq!((count("dirt_path"), count("cobblestone")), (153, 103));
     }
 
     /// Every feature a village piece can be is made.
@@ -1210,7 +1271,7 @@ mod tests {
             let p: Vec<&str> = line.split(' ').collect();
             if p[0] == "S" {
                 let step: usize = p[1].parse().unwrap();
-                let world = worlds.entry(1).or_insert_with(|| Overworld::with_table(&data, 1, table.clone()));
+                let world = worlds.entry(1).or_insert_with(|| Overworld::with_table(&data, 1, table.clone()).without_land_shaping());
                 let got = world.decorator().step_names(step).join(" ");
                 assert_eq!(got, p[2..].join(" "), "order of step {step}");
                 continue;
@@ -1227,7 +1288,7 @@ mod tests {
             }
         }
         for ((seed, _, _), _) in &groups {
-            worlds.entry(*seed).or_insert_with(|| Overworld::with_table(&data, *seed, table.clone()));
+            worlds.entry(*seed).or_insert_with(|| Overworld::with_table(&data, *seed, table.clone()).without_land_shaping());
         }
         let next = AtomicUsize::new(0);
         let results = std::sync::Mutex::new((0usize, Vec::<String>::new()));
