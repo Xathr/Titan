@@ -31,17 +31,23 @@ Every feature the overworld's biomes list is now made. What is left is
 structures.
 
 **Structures.** The groundwork is done (placement grid, biome check, pieces
-laid out and placed across chunks) and swamp huts are made. Still to do,
-roughly easiest first:
+laid out and placed across chunks) and swamp huts, desert pyramids and
+jungle temples are made. Still to do, roughly easiest first:
 
-1. Other single-piece buildings written in code: desert pyramid, jungle
-   temple, buried treasure.
+1. The last single-piece building written in code: buried treasure.
 2. Buildings made of templates: igloo, shipwreck, ocean ruin, ruined portal.
 3. Many-piece buildings written in code: mineshaft, stronghold (placed in
    rings), ocean monument, woodland mansion.
 4. Buildings assembled from template pools (the jigsaw): villages, pillager
-   outposts, ancient cities, trail ruins, trial chambers. Villages also
-   reshape the land under them.
+   outposts, ancient cities, trail ruins, trial chambers. This needs, in
+   order: the pools and all their templates in the data (about 480
+   templates for villages, kept compressed and read only when needed, with
+   each template's jigsaw connectors); the assembler that picks and fits
+   pieces (`JigsawPlacement`, which can be checked piece by piece against
+   the game before any block is placed); placing pieces with their
+   processors (mossing, paths that follow the ground, crops) and the
+   features some pieces are (hay piles, lamps, trees); and the reshaping of
+   the land under a village (the "beard" in the terrain's density).
 5. What lives in them: chest loot, spawners, and the creatures that come
    with a structure (the hut's witch and cat).
 
