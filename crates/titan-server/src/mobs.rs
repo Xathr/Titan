@@ -33,6 +33,11 @@ const HIT_EVERY: u32 = 20;
 const CREEPER_SWELL: u8 = 16;
 const CREEPER_FUSE: u32 = 30;
 const CREEPER_POWER: f32 = 3.0;
+/// Where an animal's "is a baby" is in its entity data; how long love, growing up and resting last.
+const BABY: u8 = 16;
+const LOVE_TICKS: u32 = 600;
+const GROW_TICKS: u32 = 24_000;
+const REST_TICKS: u32 = 6_000;
 /// Ticks a creature cannot be hurt again after a hit (half a second).
 const HURT_TICKS: u32 = 10;
 /// Ticks a dead animal lies there before vanishing.
@@ -103,6 +108,16 @@ impl Kind {
         }
     }
 
+    /// Whether this animal can be fed `food` (to breed it, or to grow a baby).
+    fn eats(self, food: &str) -> bool {
+        match self {
+            Kind::Cow | Kind::Sheep => food == "wheat",
+            Kind::Pig => matches!(food, "carrot" | "potato" | "beetroot"),
+            Kind::Chicken => food.ends_with("_seeds"),
+            _ => false,
+        }
+    }
+
     /// What it drops: item names with the fewest and most of each.
     fn drops(self) -> &'static [(&'static str, u32, u32)] {
         match self {
@@ -150,6 +165,12 @@ struct Mob {
     hunting: bool,
     /// A creeper's fuse: ticks since it began to swell, zero when it is calm.
     fuse: u32,
+    /// Ticks an animal that was fed stays looking for a mate.
+    love: u32,
+    /// Ticks until a baby is grown; zero for an adult.
+    baby: u32,
+    /// Ticks before an animal can be fed into love again.
+    rest: u32,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -238,8 +259,30 @@ impl Mobs {
     pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         for m in self.state().list.iter().filter(|m| m.dead == 0) {
             titan_protocol::encode_typed(out, &SpawnMob { entity_id: m.id, uuid: m.uuid, kind: m.kind.entity_type(), x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw })?;
+            if m.baby > 0 {
+                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] })?;
+            }
         }
         Ok(())
+    }
+
+    /// A player holds `food` out to a creature. True if it ate it: a grown
+    /// animal that likes it then looks for a mate, a baby grows a little.
+    pub fn feed(&self, shared: &Shared, entity_id: i32, food: &str) -> bool {
+        let mut state = self.state();
+        let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
+        if !m.kind.eats(food) {
+            return false;
+        }
+        if m.baby > 0 {
+            m.baby -= (m.baby / 10).max(1);
+        } else if m.love == 0 && m.rest == 0 {
+            m.love = LOVE_TICKS;
+            shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 18 }), cell(m.pos.0), cell(m.pos.2));
+        } else {
+            return false;
+        }
+        true
     }
 
     /// A player hit a creature. Returns true if it was one of ours.
@@ -302,7 +345,8 @@ impl Mobs {
             m.target = None;
             reward = m.kind.experience();
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
-            for (item, least, most) in m.kind.drops() {
+            // Babies drop nothing.
+            for (item, least, most) in m.kind.drops().iter().filter(|_| m.baby == 0) {
                 let count = least + (rng.next() % u64::from(most - least + 1)) as u32;
                 if count > 0 {
                     drops.push((m.pos, item, count));
@@ -344,6 +388,28 @@ impl Mobs {
         }
         let State { list, rng } = &mut *state;
         let mut gone = Vec::new();
+        // Two fed animals of a kind that meet have a baby.
+        let mut born: Vec<(Kind, (f64, f64, f64))> = Vec::new();
+        for i in 0..list.len() {
+            if list[i].love == 0 || list[i].dead > 0 {
+                continue;
+            }
+            let (kind, at) = (list[i].kind, list[i].pos);
+            let mate = (i + 1..list.len()).find(|&j| list[j].love > 0 && list[j].dead == 0 && list[j].kind == kind && (list[j].pos.0 - at.0).powi(2) + (list[j].pos.1 - at.1).powi(2) + (list[j].pos.2 - at.2).powi(2) < 9.0);
+            if let Some(j) = mate {
+                for k in [i, j] {
+                    list[k].love = 0;
+                    list[k].rest = REST_TICKS;
+                }
+                born.push((kind, at));
+            }
+        }
+        for (kind, at) in born {
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0 };
+            shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
+            shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+            list.push(m);
+        }
         // Where creepers went off this tick; dealt with once the creatures are let go of.
         let mut booms: Vec<(f64, f64, f64)> = Vec::new();
         for m in list.iter_mut() {
@@ -361,6 +427,14 @@ impl Mobs {
             }
             if !shared.world.is_resident(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4) {
                 continue;
+            }
+            m.love = m.love.saturating_sub(1);
+            m.rest = m.rest.saturating_sub(1);
+            if m.baby > 0 {
+                m.baby -= 1;
+                if m.baby == 0 {
+                    shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, false)] }));
+                }
             }
             if m.kind.hostile() {
                 if m.cooldown > 0 {
@@ -642,7 +716,7 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
         r if r < 0.75 => Kind::Spider,
         _ => Kind::Creeper,
     };
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     list.push(m);
     None
@@ -669,7 +743,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         if !(passable(shared, x, y, z) && passable(shared, x, y + 1, z)) {
             continue;
         }
-        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0 });
+        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0 });
         let m = list.last().expect("just pushed");
         shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
@@ -693,6 +767,10 @@ mod tests {
     fn entity_types_match_the_game() {
         assert_eq!(Kind::ANIMALS.map(Kind::entity_type), [103, 30, 116, 26]);
         assert_eq!(Kind::Zombie.entity_type(), 156);
+        // Each animal has its own food; monsters are not fed.
+        assert!(Kind::Cow.eats("wheat") && Kind::Sheep.eats("wheat") && Kind::Pig.eats("carrot") && Kind::Chicken.eats("wheat_seeds"));
+        assert!(!Kind::Cow.eats("carrot") && !Kind::Zombie.eats("wheat") && !Kind::Chicken.eats("wheat"));
+        assert!(Kind::Creeper.hostile() && Kind::Spider.hostile() && !Kind::Pig.hostile());
     }
 
     fn flat() -> Shared {
@@ -701,7 +779,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0 }
     }
 
     #[test]

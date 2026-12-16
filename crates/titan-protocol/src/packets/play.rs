@@ -48,6 +48,7 @@ pub mod serverbound {
     pub const PICK_ITEM_FROM_BLOCK: i32 = 0x24;
     pub const PICK_ITEM_FROM_ENTITY: i32 = 0x25;
     pub const CLIENT_COMMAND: i32 = 0x0C;
+    pub const INTERACT: i32 = 0x1A;
     pub const CONTAINER_BUTTON_CLICK: i32 = 0x11;
     pub const RENAME_ITEM: i32 = 0x31;
     pub const CONTAINER_CLICK: i32 = 0x12;
@@ -1266,6 +1267,8 @@ pub enum DataEntry {
     SkinParts(u8),
     /// A whole number at the given place (a creeper's swelling, for one).
     Int(u8, i32),
+    /// A yes or no at the given place (whether an animal is a baby).
+    Bool(u8, bool),
 }
 
 impl DataEntry {
@@ -1394,6 +1397,11 @@ impl Encode for SetEntityData {
                     out.write_u8(entity_data::SKIN_PARTS);
                     out.write_varint(DataEntry::BYTE);
                     out.write_u8(v);
+                }
+                DataEntry::Bool(index, v) => {
+                    out.write_u8(index);
+                    out.write_varint(8);
+                    out.write_bool(v);
                 }
                 DataEntry::Int(index, v) => {
                     out.write_u8(index);

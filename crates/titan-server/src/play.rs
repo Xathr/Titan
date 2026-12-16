@@ -568,6 +568,18 @@ where
                     serverbound::CONTAINER_CLICK => {
                         container::handle_click(shared, slot, &mut hotbar, &packet.decode::<titan_protocol::packets::play::ContainerClick>()?);
                     }
+                    serverbound::INTERACT => {
+                        // Holding food out to an animal.
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        let (entity, hand) = (r.read_varint()?, r.read_varint()?);
+                        if hand == 0 && slot.game_mode() != 3 {
+                            if let Some(food) = slot.held_item().and_then(crate::drops::item_name) {
+                                if shared.mobs.feed(shared, entity, food) && slot.game_mode() == 0 {
+                                    let _ = slot.use_one(slot.selected_hotbar());
+                                }
+                            }
+                        }
+                    }
                     serverbound::CONTAINER_BUTTON_CLICK => {
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let (window, button) = (r.read_varint()?, r.read_varint()?);
