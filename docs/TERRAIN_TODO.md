@@ -33,10 +33,12 @@ structures.
 **Structures.** The groundwork is done (placement grid, biome check, pieces
 laid out and placed across chunks, the jigsaw assembler, the shaping of
 land under structures) and swamp huts, desert pyramids, jungle temples,
-villages, pillager outposts and abandoned camps are made. Still to do, roughly easiest first:
+villages, pillager outposts, abandoned camps, igloos and shipwrecks are
+made. Still to do, roughly easiest first:
 
 1. The last single-piece building written in code: buried treasure.
-2. Buildings made of templates: igloo, shipwreck, ocean ruin, ruined portal.
+2. Buildings made of templates: ocean ruin, ruined portal (igloos and
+   shipwrecks are done).
 3. Many-piece buildings written in code: mineshaft, stronghold (placed in
    rings), ocean monument, woodland mansion.
 4. The other buildings assembled from template pools: ancient cities,

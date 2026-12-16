@@ -68,13 +68,15 @@ pub(super) struct Template {
     blocks: Vec<Block>,
     /// The creatures it comes with.
     creatures: Vec<(Pos, String)>,
+    markers: Vec<(Pos, String)>,
 }
 
 impl Template {
     /// A template whose states are already known (made so by [`register_states`]),
     /// with its connectors as the blocks they turn into.
-    fn known(name: &str, ctx: &Ctx) -> Option<Self> {
+    fn known(name: &str, ctx: &Ctx, palette: usize) -> Option<Self> {
         let raw = crate::templates::raw(name)?;
+        let states: &Vec<String> = if palette == 0 { &raw.palette } else { raw.other_palettes.get(palette - 1)? };
         let id = |spec: &str| {
             let spec = spec.strip_suffix("[level=0]").unwrap_or(spec);
             [0, 1, 2, 3].map(|r| if spec == "air" { AIR } else { ctx.ids.get(&rotated(spec, r)).copied().unwrap_or(AIR) })
@@ -86,14 +88,14 @@ impl Template {
             .blocks
             .iter()
             .map(|&(pos, state, data)| {
-                let spec = &raw.palette[state];
+                let spec = &states[state];
                 let group = if data { 2 } else if full_block(super::base_name(spec)) { 0 } else { 1 };
                 (group, Block { pos, states: id(spec), wet: wet_of(spec), container: data && container(spec), loot: raw.loot.get(&pos).map(|t| t.as_str().into()) })
             })
             .chain(raw.jigsaws.iter().map(|j| (2, Block { pos: j.pos, states: id(&j.final_state), wet: wet_of(&j.final_state), container: false, loot: None })))
             .collect();
         blocks.sort_by_key(|(group, b)| (*group, b.pos.1, b.pos.0, b.pos.2));
-        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, b)| b).collect(), creatures: raw.creatures.clone() })
+        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, b)| b).collect(), creatures: raw.creatures.clone(), markers: raw.markers.clone() })
     }
 
     fn load(name: &str, palette: &mut Palette) -> Option<Self> {
@@ -123,7 +125,7 @@ impl Template {
         let mut order: Vec<&(Pos, usize, bool)> = raw.blocks.iter().collect();
         let group = |b: &(Pos, usize, bool)| if b.2 { 2 } else if full_block(super::base_name(&raw.palette[b.1])) { 0 } else { 1 };
         order.sort_by_key(|b| (group(b), b.0.1, b.0.0, b.0.2));
-        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false, loot: None }).collect(), creatures: Vec::new() })
+        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false, loot: None }).collect(), creatures: Vec::new(), markers: Vec::new() })
     }
 
     fn size(&self, rotation: usize) -> Pos {
@@ -252,6 +254,24 @@ pub(super) fn register_states(palette: &mut Palette) {
                 palette.id(&turned.replace("waterlogged=false", "waterlogged=true"));
             }
             palette.id(&turned);
+            // Stairs and fences are re-shaped by their neighbours once placed, so every shape must be known.
+            let name = super::base_name(&turned);
+            if name.ends_with("_stairs") {
+                if let Some(old) = turned.split("shape=").nth(1).and_then(|r| r.split([',', ']']).next()) {
+                    for shape in ["straight", "inner_left", "inner_right", "outer_left", "outer_right"] {
+                        for wet in ["waterlogged=false", "waterlogged=true"] {
+                            palette.id(&turned.replace(&format!("shape={old}"), &format!("shape={shape}")).replace("waterlogged=false", wet).replace("waterlogged=true", wet));
+                        }
+                    }
+                }
+            } else if name.ends_with("_fence") && rotation == 0 {
+                for sides in 0..16u8 {
+                    for wet in [false, true] {
+                        let on = |bit: u8| sides & (1 << bit) != 0;
+                        palette.id(&format!("{name}[east={},north={},south={},waterlogged={wet},west={}]", on(1), on(0), on(2), on(3)));
+                    }
+                }
+            }
         }
     }
 }
@@ -275,6 +295,23 @@ fn stamp(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos, rot
 /// `StructureTemplate.placeInWorld`.
 #[allow(clippy::too_many_arguments, clippy::too_many_lines)]
 fn stamp_with(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos, rotation: usize, bounds: Option<[i32; 4]>, processors: &[&Processor], random: &mut Wg, piece: bool) -> bool {
+    stamp_about(template, region, ctx, position, rotation, (0, 0), true, bounds, processors, random, piece)
+}
+
+/// A spot of a template turned about a pivot.
+fn turn_about(pos: Pos, rotation: usize, pivot: (i32, i32)) -> Pos {
+    let (px, pz) = pivot;
+    match rotation {
+        1 => (px + pz - pos.2, pos.1, pz - px + pos.0),
+        2 => (px + px - pos.0, pos.1, pz + pz - pos.2),
+        3 => (px - pz + pos.2, pos.1, px + pz - pos.0),
+        _ => pos,
+    }
+}
+
+/// `StructureTemplate.placeInWorld`, turned about `pivot`; `waterlog` lets blocks that can hold water take in the water they are put into.
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos, rotation: usize, pivot: (i32, i32), waterlog: bool, bounds: Option<[i32; 4]>, processors: &[&Processor], random: &mut Wg, piece: bool) -> bool {
     // The game picks one of the template's palettes; there is only ever one, but the pick is still rolled
     // (for a piece of a larger structure, with a random of its own).
     if !piece {
@@ -286,7 +323,7 @@ fn stamp_with(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos
     // First decide every block, then place them: the choices do not see the blocks placed.
     let mut chosen: Vec<(Pos, u16, Option<u16>, &Block)> = Vec::with_capacity(template.blocks.len());
     'blocks: for block in &template.blocks {
-        let turned = turn(block.pos, rotation);
+        let turned = turn_about(block.pos, rotation, pivot);
         let mut pos = (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2);
         if bounds.is_some_and(|b| pos.0 < b[0] || pos.2 < b[1] || pos.0 > b[2] || pos.2 > b[3]) {
             continue;
@@ -357,10 +394,15 @@ fn stamp_with(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos
             // The seed of what it will hold. (The comparison harness has no
             // containers to seed in a village, so it does not roll.)
             #[cfg(test)]
-            if std::env::var("NO_CONTAINERS").is_ok() {
-                continue;
+            let rolls = std::env::var("NO_CONTAINERS").is_err();
+            #[cfg(not(test))]
+            let rolls = true;
+            if rolls {
+                random.next_long();
             }
-            random.next_long();
+        }
+        if !waterlog {
+            continue;
         }
         if source(ctx, state) != 0 {
             locked.insert(pos);
@@ -568,10 +610,17 @@ pub(super) struct PieceTemplates {
 
 impl PieceTemplates {
     fn get(&self, name: &str, ctx: &Ctx) -> Option<std::sync::Arc<Template>> {
+        self.get_with(name, ctx, 0)
+    }
+
+    /// A template with one of its lists of states.
+    fn get_with(&self, location: &str, ctx: &Ctx, palette: usize) -> Option<std::sync::Arc<Template>> {
+        let key = if palette == 0 { location.to_owned() } else { format!("{location}#{palette}") };
+        let name = key.as_str();
         if let Some(found) = self.ready.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
             return Some(found.clone());
         }
-        let made = std::sync::Arc::new(Template::known(name, ctx)?);
+        let made = std::sync::Arc::new(Template::known(location, ctx, palette)?);
         let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
         if ready.len() >= 128 {
             ready.clear();
@@ -601,4 +650,105 @@ pub(super) fn place_piece(templates: &PieceTemplates, location: &str, processors
             region.note_creature(pos, kind);
         }
     }
+}
+
+/// Places the part in a chunk of one template of a structure built in code
+/// (an igloo, a shipwreck), turned about a pivot, and returns the markers of
+/// the template that lie in the chunk, where they are in the world.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn place_built(templates: &PieceTemplates, location: &str, position: Pos, rotation: u8, pivot: (i32, i32), keep_air: bool, waterlog: bool, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) -> Vec<(Pos, String)> {
+    // Which of the template's lists of states is used follows from where it is put.
+    let choices = crate::templates::raw(location).map_or(1, |raw| 1 + raw.other_palettes.len());
+    let palette = if choices > 1 { crate::random::LegacyRandom::new(crate::random::position_seed(position.0, position.1, position.2)).next_int_bounded(choices as i32) as usize } else { 0 };
+    let Some(template) = templates.get_with(location, ctx, palette) else { return Vec::new() };
+    let ignore_air = Processor::IgnoreAir;
+    let processors: Vec<&Processor> = if keep_air { Vec::new() } else { vec![&ignore_air] };
+    let inside = |pos: Pos| pos.0 >= chunk.0 && pos.0 <= chunk.0 + 15 && pos.2 >= chunk.1 && pos.2 <= chunk.1 + 15;
+    let world = |at: Pos| {
+        let turned = turn_about(at, usize::from(rotation), pivot);
+        (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2)
+    };
+    stamp_about(&template, region, ctx, position, usize::from(rotation), pivot, waterlog, Some([chunk.0, chunk.1, chunk.0 + 15, chunk.1 + 15]), &processors, random, true);
+    settle_shapes(&template, region, ctx, &world, &inside, usize::from(rotation));
+    for (at, kind) in &template.creatures {
+        if inside(world(*at)) {
+            region.note_creature(world(*at), kind);
+        }
+    }
+    template.markers.iter().map(|(at, note)| (world(*at), note.clone())).filter(|(pos, _)| inside(*pos)).collect()
+}
+
+/// After a template is placed its stairs and fences take the shape their
+/// neighbours give them. A neighbour is taken from the template itself where
+/// it has a block there (so the part of a structure in the next chunk counts
+/// whether or not that chunk is made yet), and from the world otherwise.
+fn settle_shapes(template: &Template, region: &mut Region, ctx: &Ctx, world: &dyn Fn(Pos) -> Pos, inside: &dyn Fn(Pos) -> bool, rotation: usize) {
+    const SIDES: [(&str, i32, i32); 4] = [("north", 0, -1), ("east", 1, 0), ("south", 0, 1), ("west", -1, 0)];
+    let own: std::collections::HashMap<Pos, u16> = template.blocks.iter().filter(|b| b.states[0] != AIR).map(|b| (world(b.pos), b.states[rotation])).collect();
+    let full_name = |id: u16| ctx.names.get(usize::from(id)).map_or("", String::as_str);
+    let prop = |id: u16, key: &str| -> Option<&str> { full_name(id).split_once('[')?.1.trim_end_matches(']').split(',').find_map(|p| p.strip_prefix(key)?.strip_prefix('=')) };
+    for block in &template.blocks {
+        let pos = world(block.pos);
+        if !inside(pos) {
+            continue;
+        }
+        let here = region.get(pos.0, pos.1, pos.2);
+        let name = ctx.name(here);
+        let at = |dx: i32, dz: i32| {
+            let p = (pos.0 + dx, pos.1, pos.2 + dz);
+            own.get(&p).copied().unwrap_or_else(|| region.get(p.0, p.1, p.2))
+        };
+        let settled = if name.ends_with("_stairs") && ctx.name(block.states[0]).ends_with("_stairs") {
+            let Some(facing) = prop(here, "facing").and_then(|f| SIDES.iter().position(|s| s.0 == f)) else { continue };
+            let half = prop(here, "half");
+            let stairs = |id: u16| ctx.name(id).ends_with("_stairs");
+            // Whether the stairs may bend toward a side: not if stairs just like them stand there.
+            let can_bend = |side: usize| {
+                let n = at(SIDES[side].1, SIDES[side].2);
+                !stairs(n) || prop(n, "facing") != prop(here, "facing") || prop(n, "half") != half
+            };
+            let facing_of = |id: u16| prop(id, "facing").and_then(|f| SIDES.iter().position(|s| s.0 == f));
+            let behind = at(SIDES[facing].1, SIDES[facing].2);
+            let front = at(-SIDES[facing].1, -SIDES[facing].2);
+            let left = (facing + 3) % 4;
+            let shape = match (facing_of(behind).filter(|_| stairs(behind) && prop(behind, "half") == half), facing_of(front).filter(|_| stairs(front) && prop(front, "half") == half)) {
+                (Some(b), _) if b % 2 != facing % 2 && can_bend((b + 2) % 4) => if b == left { "outer_left" } else { "outer_right" },
+                (_, Some(f)) if f % 2 != facing % 2 && can_bend(f) => if f == left { "inner_left" } else { "inner_right" },
+                _ => "straight",
+            };
+            prop(here, "shape").map(|old| full_name(here).replace(&format!("shape={old}"), &format!("shape={shape}")))
+        } else if name.ends_with("_fence") && ctx.name(block.states[0]).ends_with("_fence") {
+            let mut text = full_name(here).to_owned();
+            for (side, dx, dz) in SIDES {
+                let n = at(dx, dz);
+                let n_name = ctx.name(n);
+                // A fence joins other fences, whole blocks, and the tall back of stairs turned toward it.
+                let opposite = match side {
+                    "north" => "south",
+                    "south" => "north",
+                    "east" => "west",
+                    _ => "east",
+                };
+                let stairs_back = n_name.ends_with("_stairs") && prop(n, "facing") == Some(opposite);
+                let whole = ctx.full_collision(n) && !n_name.ends_with("leaves") && !matches!(n_name, "chest" | "trapped_chest" | "melon" | "pumpkin" | "carved_pumpkin" | "jack_o_lantern") && !n_name.ends_with("_trapdoor") && !n_name.ends_with("_door");
+                let joined = n_name.ends_with("_fence") && !n_name.contains("nether_brick") || whole || stairs_back;
+                for old in ["true", "false"] {
+                    text = text.replace(&format!("{side}={old}"), &format!("{side}={joined}"));
+                }
+            }
+            Some(text)
+        } else {
+            None
+        };
+        if let Some(id) = settled.and_then(|text| ctx.ids.get(&text).copied()) {
+            if id != here {
+                region.set(pos.0, pos.1, pos.2, id);
+            }
+        }
+    }
+}
+
+/// Where a spot of a template turned about a pivot is, from the template's corner.
+pub(super) fn turned_about(pos: Pos, rotation: u8, pivot: (i32, i32)) -> Pos {
+    turn_about(pos, usize::from(rotation), pivot)
 }

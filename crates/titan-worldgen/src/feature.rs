@@ -526,6 +526,9 @@ pub struct Region {
     changes: Vec<(u8, u32, u16)>,
     /// The world's own random for the chunk being made, which a few blocks ask instead of their feature's.
     level_random: Option<crate::random::Random>,
+    /// Whether a structure is being placed, and the blocks structures wrote last: `(chunk of the nine, index)`.
+    placing_structure: bool,
+    by_structure: HashSet<(u8, u32)>,
     /// Containers placed, with the loot table each is to be filled from.
     loot: Vec<((i32, i32, i32), String)>,
     /// The creatures structures come with: where each stands and its kind.
@@ -557,7 +560,7 @@ impl Region {
     pub fn new(center: (i32, i32), chunks: Vec<ChunkInput>, zoom_seed: i64, flags: std::sync::Arc<Vec<u8>>) -> Self {
         assert_eq!(chunks.len(), 9);
         let chunks = chunks.into_iter().map(|c| Chunk { blocks: c.blocks, biomes: c.biomes, heights: c.heights, snapshots: Default::default() }).collect();
-        Self { center, chunks, zoom_seed, flags, changes: Vec::new(), level_random: None, loot: Vec::new(), creatures: Vec::new() }
+        Self { center, chunks, zoom_seed, flags, changes: Vec::new(), level_random: None, placing_structure: false, by_structure: HashSet::new(), loot: Vec::new(), creatures: Vec::new() }
     }
 
     /// Takes the chunk's own random out for use (made on first use, at the middle chunk's corner).
@@ -601,6 +604,7 @@ impl Region {
             let index = column_index(x & 15, y, z & 15);
             std::sync::Arc::make_mut(&mut self.chunks[slot].blocks)[index] = block;
             self.changes.push((slot as u8, index as u32, block));
+            self.note_writer(slot as u8, index as u32);
         }
     }
 
@@ -618,6 +622,7 @@ impl Region {
         let index = column_index(lx, y, lz);
         std::sync::Arc::make_mut(&mut self.chunks[slot].blocks)[index] = block;
         self.changes.push((slot as u8, index as u32, block));
+        self.note_writer(slot as u8, index as u32);
         let col = (lz * 16 + lx) as usize;
         for map in MAPS {
             let current = self.chunks[slot].heights[map.live().unwrap_or(0)][col];
@@ -688,6 +693,19 @@ impl Region {
     }
 
     /// Every block the features wrote, in order (a later write wins).
+    fn note_writer(&mut self, slot: u8, index: u32) {
+        if self.placing_structure {
+            self.by_structure.insert((slot, index));
+        } else if !self.by_structure.is_empty() {
+            self.by_structure.remove(&(slot, index));
+        }
+    }
+
+    /// The blocks whose last writer was a structure: `(chunk of the nine, index in the chunk)`.
+    pub fn take_structure_writes(&mut self) -> HashSet<(u8, u32)> {
+        std::mem::take(&mut self.by_structure)
+    }
+
     /// Remembers that the container at a spot holds a loot table's loot.
     pub fn note_loot(&mut self, pos: (i32, i32, i32), table: &str) {
         self.loot.push((pos, table.to_owned()));
@@ -1928,6 +1946,7 @@ impl Decorator {
         let possible = region.all_biomes();
         for step in 0..self.steps.len().max(11) {
             // Structures come first in each step.
+            region.placing_structure = true;
             for start in structures.iter().filter(|s| s.step == step) {
                 random.reseed(decoration_seed.wrapping_add(start.index as i64).wrapping_add(10_000 * step as i64));
                 for piece in &start.pieces {
@@ -1935,13 +1954,18 @@ impl Decorator {
                     if let Some(ground) = piece.lowest_ground {
                         // The game sinks it up to two blocks, by the roll of the first
                         // chunk made; here that is always the chunk it starts in.
-                        random.next_int_bounded(3);
+                        if !piece.quiet_roll {
+                            random.next_int_bounded(3);
+                        }
                         let (start_x, start_z) = (start.chunk.0 * 16, start.chunk.1 * 16);
                         let start_seed = i64::from(start_x).wrapping_mul(x_scale).wrapping_add(i64::from(start_z).wrapping_mul(z_scale)) ^ self.seed;
                         let mut roll = Wg::seeded(start_seed.wrapping_add(start.index as i64).wrapping_add(10_000 * step as i64));
                         let lift = ground - piece.bounds[1] - roll.next_int_bounded(3);
                         piece.bounds[1] += lift;
                         piece.bounds[4] += lift;
+                        if let Some(built) = &mut piece.built {
+                            built.position.1 += lift;
+                        }
                     }
                     #[cfg(test)]
                     if std::env::var("STRUCTURES").is_ok() {
@@ -1952,11 +1976,13 @@ impl Decorator {
                         continue;
                     }
                     match piece.pool.as_deref() {
+                        None if piece.built.is_some() => pieces::place_built(&piece, &self.piece_templates, region, &self.ctx, (origin_x, origin_z), &mut random),
                         None => pieces::place(&piece, region, &self.ctx, region.center, &mut random, self.seed),
                         Some(pool) => self.place_pool_element(&pool.element, pool.position, pool.rotation, region, &mut random, (origin_x, origin_z)),
                     }
                 }
             }
+            region.placing_structure = false;
             if step >= self.steps.len() {
                 continue;
             }

@@ -113,12 +113,12 @@ fn deflate(data: &[u8]) -> Result<Vec<u8>> {
 /// then the parts. A part is compressed text: `T name sizes`, `P` lines for
 /// the template's block states, `B x y z state [n [loot table]]` for its
 /// blocks (`n` marks one that carries extra data), `E x y z kind` for the
-/// creatures it comes with and `J x y z state joint name pool
+/// creatures it comes with, `M x y z note` for its markers and `J x y z state joint name pool
 /// target placement selection final` for its jigsaw connectors.
 fn templates(dir: &Path) -> Result<Vec<u8>> {
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
     let mut states: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for group in ["spring", "desert_well", "fossil", "village", "pillager_outpost", "abandoned_camp"] {
+    for group in ["spring", "desert_well", "fossil", "village", "pillager_outpost", "abandoned_camp", "igloo", "shipwreck"] {
         let folder = dir.join(group);
         let mut files = Vec::new();
         nbt_files(&folder, &mut files).map_err(|e| format!("{e} (copy it from the server jar, see docs/DATAGEN.md)"))?;
@@ -133,10 +133,21 @@ fn templates(dir: &Path) -> Result<Vec<u8>> {
             let size = ints(&root["size"]);
             let mut out = String::new();
             let _ = writeln!(out, "T {name} {} {} {}", size[0], size[1], size[2]);
-            for state in root["palette"].as_array().into_iter().flatten() {
-                let spec = state_spec(state["id"].as_str().unwrap_or_default(), state["properties"].as_object());
-                let _ = writeln!(out, "P {spec}");
-                states.insert(spec);
+            // Most templates have one list of states; some have several to choose from
+            // (a shipwreck's kinds of wood), each after the first begun by an `N` line.
+            let palettes: Vec<&Value> = match root["palettes"].as_array() {
+                Some(list) => list.iter().collect(),
+                None => vec![&root["palette"]],
+            };
+            for (i, palette) in palettes.iter().enumerate() {
+                if i > 0 {
+                    let _ = writeln!(out, "N");
+                }
+                for state in palette.as_array().into_iter().flatten() {
+                    let spec = state_spec(state["id"].as_str().unwrap_or_default(), state["properties"].as_object());
+                    let _ = writeln!(out, "P {spec}");
+                    states.insert(spec);
+                }
             }
             let short = |v: &Value, default: &str| v.as_str().unwrap_or(default).trim_start_matches("minecraft:").to_owned();
             for block in root["blocks"].as_array().into_iter().flatten() {
@@ -149,6 +160,10 @@ fn templates(dir: &Path) -> Result<Vec<u8>> {
                         let number = |key: &str| jigsaw[key].as_i64().unwrap_or(0);
                         let _ = writeln!(out, "J {} {} {} {state} {} {} {} {} {} {} {last}", pos[0], pos[1], pos[2], short(&jigsaw["joint"], "-"), short(&jigsaw["name"], "empty"), short(&jigsaw["pool"], "empty"), short(&jigsaw["target"], "empty"), number("placement_priority"), number("selection_priority"));
                         states.insert(last);
+                    }
+                    // A marker: a note for the code that places the template, not a block.
+                    None if data.is_some_and(|d| d["id"] == "minecraft:structure_block") => {
+                        let _ = writeln!(out, "M {} {} {} {}", pos[0], pos[1], pos[2], data.and_then(|d| d["metadata"].as_str()).unwrap_or(""));
                     }
                     None => {
                         // A block with data, and the loot table of a chest or barrel that has one.

@@ -496,6 +496,7 @@ fn try_place(
     let ok = free && within_reach(slot.position(), placement.pos);
     if !ok
         || !supported(shared, placement.pos, placement.state, false)
+        || !shared.world.block_at(x, y - 1, z).is_none_or(|below| placement::ground_suits(blocks.name_of(placement.state), blocks.name_of(below)))
         || (solid(blocks, placement.state) && shared.players.occupies(placement.pos))
     {
         return None;

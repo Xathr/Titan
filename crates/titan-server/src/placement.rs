@@ -215,6 +215,29 @@ fn step(name: &str) -> (i32, i32, i32) {
 }
 
 /// What the block `state` depends on. Empty for blocks that float freely.
+/// Whether a plant may be planted on a block: grass, flowers, saplings and
+/// bushes only on soil, dead bushes and dry grass also on sand and terracotta
+/// (the game's `supports_vegetation` and `supports_dry_vegetation`). The game
+/// client decides the same before it swings the player's arm, so agreeing
+/// with it keeps what the player sees and what happens the same. Blocks that
+/// are not such plants may go anywhere.
+pub fn ground_suits(plant: &str, ground: &str) -> bool {
+    const SOIL: [&str; 11] = ["coarse_dirt", "dirt", "farmland", "grass_block", "moss_block", "mud", "muddy_mangrove_roots", "mycelium", "pale_moss_block", "podzol", "rooted_dirt"];
+    let dry = matches!(plant, "dead_bush" | "short_dry_grass" | "tall_dry_grass");
+    let green = matches!(
+        plant,
+        "short_grass" | "fern" | "tall_grass" | "large_fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "torchflower" | "sunflower" | "lilac" | "rose_bush" | "peony" | "pitcher_plant" | "sweet_berry_bush" | "bush" | "firefly_bush" | "wildflowers" | "pink_petals" | "closed_eyeblossom" | "open_eyeblossom"
+    ) || plant.ends_with("_tulip")
+        || plant.ends_with("_sapling");
+    if dry {
+        SOIL.contains(&ground) || matches!(ground, "sand" | "red_sand" | "suspicious_sand") || ground.ends_with("terracotta") && !ground.contains("glazed")
+    } else if green {
+        SOIL.contains(&ground)
+    } else {
+        true
+    }
+}
+
 pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
     let Some(def) = blocks.def_of(state) else { return Vec::new() };
     let name = def.name.as_str();
@@ -258,6 +281,17 @@ pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plants_go_only_where_the_game_lets_them() {
+        // Grass and flowers on soil, not on stone or sand.
+        assert!(ground_suits("short_grass", "grass_block") && ground_suits("poppy", "dirt") && ground_suits("oak_sapling", "podzol"));
+        assert!(!ground_suits("short_grass", "stone") && !ground_suits("red_tulip", "sand") && !ground_suits("fern", "oak_planks"));
+        // Dead bushes also on sand and terracotta.
+        assert!(ground_suits("dead_bush", "sand") && ground_suits("dead_bush", "orange_terracotta") && !ground_suits("dead_bush", "stone"));
+        // Anything else is not this rule's business.
+        assert!(ground_suits("stone", "air") && ground_suits("torch", "stone"));
+    }
 
     fn click(pos: (i32, i32, i32), face: u8, cursor_y: f32, yaw: f32, pitch: f32) -> Click {
         Click { pos, face, cursor: [0.5, cursor_y, 0.5], yaw, pitch }

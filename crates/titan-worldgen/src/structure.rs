@@ -26,6 +26,10 @@ pub trait Land {
     fn biome(&self, x: i32, y: i32, z: i32) -> u16;
     /// The height of each column of a chunk's finished terrain, before features (row by row).
     fn heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256];
+    /// The highest solid block in a column of the bare land (under any water).
+    fn floor_y(&self, x: i32, z: i32) -> i32;
+    /// Like `heights`, but of the ground under any water.
+    fn floor_heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256];
 }
 
 /// The kinds of structure made so far.
@@ -33,6 +37,9 @@ pub trait Land {
 pub enum Kind {
     /// Assembled from pools of templates (villages).
     Jigsaw,
+    /// Made of templates placed by code written for the structure.
+    Igloo,
+    Shipwreck,
     SwampHut,
     DesertPyramid,
     JungleTemple,
@@ -47,9 +54,80 @@ pub struct Piece {
     pub orientation: u8,
     /// For a piece that settles on the lowest ground under it when placed: that height.
     pub lowest_ground: Option<i32>,
+    /// Whether that settling rolls on its own, leaving the chunk's random alone.
+    pub quiet_roll: bool,
+    /// For a piece that is one template placed by the structure's own code.
+    pub built: Option<Built>,
     /// For a piece from a pool: what it is and how it lies.
     pub pool: Option<Arc<crate::jigsaw::Placed>>,
 }
+
+/// One template of a structure built in code: where its corner goes and how it is turned.
+#[derive(Clone, Debug)]
+pub struct Built {
+    pub template: String,
+    pub position: (i32, i32, i32),
+    pub rotation: u8,
+    /// The spot (x, z) of the template it is turned about.
+    pub pivot: (i32, i32),
+    /// Whether the template's air is placed too (clearing what was there).
+    pub keep_air: bool,
+    /// Whether its blocks take in the water they are put into.
+    pub waterlog: bool,
+}
+
+/// A spot of a template turned about a pivot.
+pub fn turn_about(pos: (i32, i32, i32), rotation: u8, pivot: (i32, i32)) -> (i32, i32, i32) {
+    let (px, pz) = pivot;
+    match rotation {
+        1 => (px + pz - pos.2, pos.1, pz - px + pos.0),
+        2 => (px + px - pos.0, pos.1, pz + pz - pos.2),
+        3 => (px - pz + pos.2, pos.1, px + pz - pos.0),
+        _ => pos,
+    }
+}
+
+impl Built {
+    /// The box the template fills.
+    fn bounds(&self) -> Option<Bounds> {
+        let size = crate::templates::raw(&self.template)?.size;
+        let a = turn_about((0, 0, 0), self.rotation, self.pivot);
+        let b = turn_about((size.0 - 1, size.1 - 1, size.2 - 1), self.rotation, self.pivot);
+        let p = self.position;
+        Some([p.0 + a.0.min(b.0), p.1, p.2 + a.2.min(b.2), p.0 + a.0.max(b.0), p.1 + size.1 - 1, p.2 + a.2.max(b.2)])
+    }
+
+    fn piece(self, kind: Kind) -> Option<Piece> {
+        Some(Piece { kind, bounds: self.bounds()?, orientation: self.rotation, lowest_ground: None, quiet_roll: false, pool: None, built: Some(self) })
+    }
+}
+
+const SHIPWRECKS_BEACHED: [&str; 11] = ["with_mast", "sideways_full", "sideways_fronthalf", "sideways_backhalf", "rightsideup_full", "rightsideup_fronthalf", "rightsideup_backhalf", "with_mast_degraded", "rightsideup_full_degraded", "rightsideup_fronthalf_degraded", "rightsideup_backhalf_degraded"];
+const SHIPWRECKS_OCEAN: [&str; 20] = [
+    "with_mast",
+    "upsidedown_full",
+    "upsidedown_fronthalf",
+    "upsidedown_backhalf",
+    "sideways_full",
+    "sideways_fronthalf",
+    "sideways_backhalf",
+    "rightsideup_full",
+    "rightsideup_fronthalf",
+    "rightsideup_backhalf",
+    "with_mast_degraded",
+    "upsidedown_full_degraded",
+    "upsidedown_fronthalf_degraded",
+    "upsidedown_backhalf_degraded",
+    "sideways_full_degraded",
+    "sideways_fronthalf_degraded",
+    "sideways_backhalf_degraded",
+    "rightsideup_full_degraded",
+    "rightsideup_fronthalf_degraded",
+    "rightsideup_backhalf_degraded",
+];
+
+/// A part of an igloo: its template, the pivot it turns about, its offset and how deep it lies.
+type IglooPart = (&'static str, (i32, i32), (i32, i32, i32), i32);
 
 /// A structure, laid out.
 #[derive(Debug)]
@@ -90,6 +168,8 @@ struct JigsawStart {
 
 struct Definition {
     name: String,
+    /// A shipwreck washed up on land rather than sunk.
+    beached: bool,
     shapes_land: bool,
     jigsaw: Option<JigsawStart>,
     kind: Option<Kind>,
@@ -204,12 +284,14 @@ impl Structures {
                 });
                 let kind = match bare(def["type"].as_str().unwrap_or("")) {
                     "jigsaw" if jigsaw.is_some() => Some(Kind::Jigsaw),
+                    "igloo" => Some(Kind::Igloo),
+                    "shipwreck" => Some(Kind::Shipwreck),
                     "swamp_hut" => Some(Kind::SwampHut),
                     "desert_pyramid" => Some(Kind::DesertPyramid),
                     "jungle_temple" => Some(Kind::JungleTemple),
                     _ => None,
                 };
-                Definition { name: bare(name).to_owned(), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
+                Definition { name: bare(name).to_owned(), beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
             })
             .collect();
         let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
@@ -400,7 +482,65 @@ impl Structures {
                 if !biome_ok(judged_at.0, judged_at.1, judged_at.2) {
                     return None;
                 }
-                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, pool: Some(Arc::new(p)) }).collect()
+                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)) }).collect()
+            }
+            Kind::Igloo => {
+                let (x, z) = (min_x + 8, min_z + 8);
+                if !definition.biomes.contains(&land.biome(x, land.top_y(x, z), z)) {
+                    return None;
+                }
+                let rotation = random.next_int_bounded(4) as u8;
+                // Half of them have a ladder down to a room far below. Each part: template, pivot, offset, depth.
+                let mut parts: Vec<IglooPart> = Vec::new();
+                if random.next_double() < 0.5 {
+                    let depth = random.next_int_bounded(8) + 4;
+                    parts.push(("igloo/bottom", (3, 7), (0, -3, -2), depth * 3));
+                    for i in 0..depth - 1 {
+                        parts.push(("igloo/middle", (1, 1), (2, -3, 4), i * 3));
+                    }
+                }
+                parts.push(("igloo/top", (3, 5), (0, 0, 0), 0));
+                let mut pieces = Vec::new();
+                for (template, pivot, offset, depth) in parts {
+                    let mut position = (min_x + offset.0, 90 + offset.1 - depth, min_z + offset.2);
+                    // Set by the height of the ground at the igloo's door.
+                    let door = turn_about((3 - offset.0, 0, -offset.2), rotation, pivot);
+                    let (door_x, door_z) = (position.0 + door.0, position.2 + door.2);
+                    let height = land.heights(door_x >> 4, door_z >> 4)[((door_z & 15) * 16 + (door_x & 15)) as usize];
+                    position.1 += height - 90 - 1;
+                    pieces.push(Built { template: template.to_owned(), position, rotation, pivot, keep_air: true, waterlog: false }.piece(Kind::Igloo)?);
+                }
+                pieces
+            }
+            Kind::Shipwreck => {
+                let (x, z) = (min_x + 8, min_z + 8);
+                let y = if definition.beached { land.top_y(x, z) } else { land.floor_y(x, z) };
+                if !definition.biomes.contains(&land.biome(x, y, z)) {
+                    return None;
+                }
+                let rotation = random.next_int_bounded(4) as u8;
+                let list: &[&str] = if definition.beached { &SHIPWRECKS_BEACHED } else { &SHIPWRECKS_OCEAN };
+                let template = format!("shipwreck/{}", list[random.next_int_bounded(list.len() as i32) as usize]);
+                let size = crate::templates::raw(&template)?.size;
+                // Its height comes from the ground under the template's own footprint.
+                let (mut total, mut lowest) = (0i32, i32::MAX);
+                let mut chunks: HashMap<(i32, i32), [i32; 256]> = HashMap::new();
+                for bx in min_x..min_x + size.0 {
+                    for bz in min_z..min_z + size.2 {
+                        let heights = chunks.entry((bx >> 4, bz >> 4)).or_insert_with(|| if definition.beached { land.heights(bx >> 4, bz >> 4) } else { land.floor_heights(bx >> 4, bz >> 4) });
+                        let height = heights[((bz & 15) * 16 + (bx & 15)) as usize];
+                        total += height;
+                        lowest = lowest.min(height);
+                    }
+                }
+                let y = if definition.beached { 90 } else { total / (size.0 * size.2).max(1) };
+                let mut piece = Built { template, position: (min_x, y, min_z), rotation, pivot: (4, 15), keep_air: false, waterlog: true }.piece(Kind::Shipwreck)?;
+                if definition.beached {
+                    // Half sunk into the beach, a little more or less by a roll made when it is placed.
+                    piece.lowest_ground = Some(lowest - size.1 / 2);
+                    piece.quiet_roll = true;
+                }
+                vec![piece]
             }
             Kind::SwampHut => {
                 // On top of the middle of the chunk, if the biome there is right.
@@ -409,7 +549,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, pool: None };
+                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None };
                 settle_on_ground(&mut piece, chunk_x, chunk_z, land, 0);
                 vec![piece]
             }
@@ -425,7 +565,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, pool: None };
+                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None };
                 if kind == Kind::DesertPyramid {
                     piece.lowest_ground = Some(lowest_ground(&piece, land));
                 } else {

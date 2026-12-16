@@ -384,7 +384,7 @@ pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, 
     let mut canvas = Canvas { region, ctx, chunk, bounds: piece.bounds, orientation: piece.orientation, fences: Vec::new(), sand: Vec::new(), roof_spot: None, seed };
     match piece.kind {
         // Pieces from pools are templates, placed elsewhere.
-        Kind::Jigsaw => {}
+        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck => {}
         Kind::SwampHut => swamp_hut(&mut canvas),
         Kind::DesertPyramid => {
             desert_pyramid(&mut canvas, random);
@@ -872,6 +872,41 @@ fn swamp_hut(c: &mut Canvas<'_>) {
     for z in [2, 7] {
         for x in [1, 5] {
             c.column_down(log, x, -1, z);
+        }
+    }
+}
+
+/// Places the part in a chunk of a piece that is one template, and does what
+/// the structure's own code does with it: the loot its markers stand for, and
+/// an igloo's snow over the hole when there is no ladder below.
+pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTemplates, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) {
+    let Some(built) = &piece.built else { return };
+    let inside = |pos: Pos| pos.0 >= chunk.0 && pos.0 <= chunk.0 + 15 && pos.2 >= chunk.1 && pos.2 <= chunk.1 + 15;
+    let markers = super::template::place_built(templates, &built.template, built.position, built.rotation, built.pivot, built.keep_air, built.waterlog, region, ctx, chunk, random);
+    for (pos, note) in markers {
+        let table = match (piece.kind, note.as_str()) {
+            (Kind::Igloo, "chest") => {
+                region.set(pos.0, pos.1, pos.2, AIR);
+                "chests/igloo_chest"
+            }
+            (Kind::Shipwreck, "map_chest") => "chests/shipwreck_map",
+            (Kind::Shipwreck, "treasure_chest") => "chests/shipwreck_treasure",
+            (Kind::Shipwreck, "supply_chest") => "chests/shipwreck_supply",
+            _ => continue,
+        };
+        if ctx.name(region.get(pos.0, pos.1 - 1, pos.2)) == "chest" {
+            region.note_loot((pos.0, pos.1 - 1, pos.2), table);
+            random.next_long();
+        }
+    }
+    if built.template == "igloo/top" {
+        let at = super::template::turned_about((3, 0, 5), built.rotation, built.pivot);
+        let trapdoor = (built.position.0 + at.0, built.position.1 + at.1, built.position.2 + at.2);
+        let below = region.get(trapdoor.0, trapdoor.1 - 1, trapdoor.2);
+        if inside(trapdoor) && below != AIR && ctx.name(below) != "ladder" {
+            if let Some(&snow) = ctx.ids.get("snow_block") {
+                region.set(trapdoor.0, trapdoor.1, trapdoor.2, snow);
+            }
         }
     }
 }

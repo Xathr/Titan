@@ -97,6 +97,9 @@ fn changes_in(changes: &Changes, slot: u8, mut f: impl FnMut(u32, u16)) {
     }
 }
 
+/// The made-up tenth chunk of a chunk's changes: the blocks its structures put in the chunk itself.
+const STRUCTURE_SLOT: u32 = 9;
+
 /// The most chunks whose feature changes are kept.
 const DECORATION_CACHE: usize = 512;
 
@@ -193,30 +196,19 @@ struct TerrainCache {
 }
 
 /// The tops of the columns of chunks of bare land, by chunk.
-type BareTops = std::collections::HashMap<(i32, i32), Arc<[i32; 256]>>;
+type BareTops = std::collections::HashMap<(i32, i32), Arc<[[i32; 256]; 2]>>;
 
 impl crate::structure::Land for Overworld {
     fn top_y(&self, x: i32, z: i32) -> i32 {
-        let (cx, cz) = (x >> 4, z >> 4);
-        let at = ((z & 15) * 16 + (x & 15)) as usize;
-        if let Some(tops) = self.bare_tops.lock().unwrap_or_else(|e| e.into_inner()).get(&(cx, cz)) {
-            return tops[at];
-        }
-        // A village asks for many columns of the same few chunks, so each chunk's are kept.
-        let fill = self.fill_chunk(cx, cz);
-        let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
-        let mut tops = [0i32; 256];
-        for lz in 0..16 {
-            for lx in 0..16 {
-                tops[(lz * 16 + lx) as usize] = (0..HEIGHT).rev().find(|&y| !matches!(fill[volume.index(lx, y, lz)], Fill::Air)).map_or(MIN_Y - 1, |y| MIN_Y + y);
-            }
-        }
-        let mut kept = self.bare_tops.lock().unwrap_or_else(|e| e.into_inner());
-        if kept.len() >= 64 {
-            kept.clear();
-        }
-        kept.insert((cx, cz), Arc::new(tops));
-        tops[at]
+        self.bare_tops_of(x >> 4, z >> 4)[0][((z & 15) * 16 + (x & 15)) as usize]
+    }
+
+    fn floor_y(&self, x: i32, z: i32) -> i32 {
+        self.bare_tops_of(x >> 4, z >> 4)[1][((z & 15) * 16 + (x & 15)) as usize]
+    }
+
+    fn floor_heights(&self, chunk_x: i32, chunk_z: i32) -> [i32; 256] {
+        self.terrain(chunk_x, chunk_z).heights[0]
     }
 
     fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
@@ -270,6 +262,32 @@ impl Overworld {
     pub fn without_caves(mut self) -> Self {
         self.caves = false;
         self
+    }
+
+    /// The top of each column of a chunk's bare land: the highest block of any
+    /// kind, and the highest solid one. A village asks for many columns of
+    /// the same few chunks, so each chunk's are kept.
+    fn bare_tops_of(&self, cx: i32, cz: i32) -> Arc<[[i32; 256]; 2]> {
+        if let Some(tops) = self.bare_tops.lock().unwrap_or_else(|e| e.into_inner()).get(&(cx, cz)) {
+            return tops.clone();
+        }
+        let fill = self.fill_chunk(cx, cz);
+        let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        let mut tops = [[0i32; 256]; 2];
+        for lz in 0..16 {
+            for lx in 0..16 {
+                let top = |solid: bool| (0..HEIGHT).rev().find(|&y| if solid { matches!(fill[volume.index(lx, y, lz)], Fill::Stone) } else { !matches!(fill[volume.index(lx, y, lz)], Fill::Air) }).map_or(MIN_Y - 1, |y| MIN_Y + y);
+                tops[0][(lz * 16 + lx) as usize] = top(false);
+                tops[1][(lz * 16 + lx) as usize] = top(true);
+            }
+        }
+        let tops = Arc::new(tops);
+        let mut kept = self.bare_tops.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() >= 64 {
+            kept.clear();
+        }
+        kept.insert((cx, cz), tops.clone());
+        tops
     }
 
     /// Leaves the land as it is under structures (as the comparisons with the game's bare terrain need).
@@ -379,10 +397,14 @@ impl Overworld {
         self.decorator.decorate_with(&mut region, &self.structures.reaching(cx, cz, self));
         // Features often write the same block several times; only the last write
         // matters, and keeping just that makes this a fraction of the size.
+        let by_structure = region.take_structure_writes();
         let mut last: std::collections::HashMap<(u8, u32), u16> = std::collections::HashMap::new();
         for (slot, index, block) in region.into_changes() {
             last.insert((slot, index), block);
         }
+        // What a structure put in this chunk is listed once more, as a tenth
+        // chunk: it is laid over whatever the neighbours' features put there.
+        let structure_blocks: Vec<(u32, u16)> = by_structure.iter().filter(|(slot, _)| *slot == 4).filter_map(|&(slot, index)| Some((index, *last.get(&(slot, index))?))).collect();
         // A write that leaves the terrain as it was is not a change at all.
         let mut original: [Option<Vec<u16>>; 9] = Default::default();
         last.retain(|&(slot, index), block| {
@@ -390,6 +412,7 @@ impl Overworld {
             blocks[index as usize] != *block
         });
         let mut single: Vec<(u32, u16)> = last.into_iter().map(|((slot, index), block)| (u32::from(slot) << 17 | index, block)).collect();
+        single.extend(structure_blocks.into_iter().map(|(index, block)| (STRUCTURE_SLOT << 17 | index, block)));
         single.sort_unstable();
         let mut changes: Changes = Vec::new();
         for (key, block) in single {
@@ -424,6 +447,31 @@ impl Overworld {
                 // This chunk, as seen from the neighbour that placed the features.
                 let slot = ((1 - dz) * 3 + (1 - dx)) as u8;
                 changes_in(&self.decoration(cx + dx, cz + dz), slot, |index, block| out[index as usize] = block);
+            }
+        }
+        // A structure's blocks win over what features of the chunks around put in
+        // their place, and a plant left standing on a structure's floor or path goes.
+        let palette = self.surface.palette();
+        let plant = |id: u16| {
+            let name = palette.name(id);
+            let name = name.split('[').next().unwrap_or(name);
+            matches!(name, "short_grass" | "tall_grass" | "fern" | "large_fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "sunflower" | "lilac" | "rose_bush" | "peony" | "bush" | "firefly_bush" | "wildflowers" | "pink_petals" | "leaf_litter" | "dead_bush" | "short_dry_grass" | "tall_dry_grass" | "sweet_berry_bush")
+                || name.ends_with("_tulip")
+        };
+        let soil = |id: u16| matches!(palette.name(id), "grass_block" | "dirt" | "coarse_dirt" | "podzol" | "farmland" | "moss_block" | "mud" | "mycelium" | "rooted_dirt" | "pale_moss_block") || palette.name(id).starts_with("grass_block") || palette.name(id).starts_with("farmland");
+        let mut placed: Vec<u32> = Vec::new();
+        changes_in(&self.decoration(cx, cz), STRUCTURE_SLOT as u8, |index, block| {
+            out[index as usize] = block;
+            placed.push(index);
+        });
+        for index in placed {
+            let mut above = index as usize + 1;
+            // Up the same column, while it is a plant that the block below cannot hold.
+            if above % HEIGHT as usize != 0 && plant(out[above]) && !soil(out[index as usize]) {
+                while above % HEIGHT as usize != 0 && plant(out[above]) {
+                    out[above] = crate::surface::AIR;
+                    above += 1;
+                }
             }
         }
         out
@@ -1212,6 +1260,46 @@ mod tests {
         assert!(count("villager") >= 5 && count("iron_golem") == 1 && count("cat") >= 1, "{} villagers, {} golems, {} cats", count("villager"), count("iron_golem"), count("cat"));
         assert!(all.iter().all(|(cx, cz, ((x, _, z), _))| x >> 4 == *cx && z >> 4 == *cz));
         assert!(world.chunk_creatures(0, 0).is_empty());
+    }
+
+    /// Features of the chunks around a village do not spoil it: no grass or
+    /// flowers stand on its paths, floors or roofs.
+    #[test]
+    fn plants_do_not_grow_through_a_village() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 777);
+        let palette = world.palette();
+        let base = |id: u16| palette.name(id).split('[').next().unwrap_or("").to_owned();
+        let (mut plants, mut paths) = (0, 0);
+        for (cx, cz) in (36..=40).flat_map(|cx| (20..=24).map(move |cz| (cx, cz))) {
+            let blocks = world.finished_chunk(cx, cz);
+            for index in 0..blocks.len() - 1 {
+                let (below, above) = (base(blocks[index]), base(blocks[index + 1]));
+                if (index + 1) % HEIGHT as usize == 0 {
+                    continue;
+                }
+                paths += usize::from(below == "dirt_path");
+                if matches!(above.as_str(), "short_grass" | "tall_grass" | "fern" | "dandelion" | "poppy") && matches!(below.as_str(), "dirt_path" | "cobblestone" | "oak_planks" | "oak_stairs" | "oak_log" | "stripped_oak_log" | "oak_slab" | "cobblestone_stairs" | "white_wool" | "yellow_wool") {
+                    plants += 1;
+                }
+            }
+        }
+        assert!(paths > 300, "{paths} path blocks");
+        assert_eq!(plants, 0);
+    }
+
+    /// An igloo and a shipwreck start where the game starts them, and the wreck's chests name their loot.
+    #[test]
+    fn igloos_and_shipwrecks_start_where_the_game_starts_them() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 4242);
+        let igloo = world.structures_starting_in(-54, -80);
+        assert_eq!((igloo.len(), igloo[0].name.as_str()), (1, "igloo"));
+        let world = Overworld::new(&data, 1234);
+        let wreck = world.structures_starting_in(41, -88);
+        assert_eq!((wreck[0].name.as_str(), wreck[0].pieces[0].bounds[0], wreck[0].pieces[0].bounds[2], wreck[0].pieces[0].bounds[3], wreck[0].pieces[0].bounds[5]), ("shipwreck", 645, -1397, 672, -1389));
+        let loot: Vec<_> = (40..=42).flat_map(|cx| world.chunk_loot(cx, -88)).collect();
+        assert!(loot.iter().any(|(_, table)| table.starts_with("chests/shipwreck_")), "{loot:?}");
     }
 
     /// Every feature a piece of a village, outpost or camp can be is made.

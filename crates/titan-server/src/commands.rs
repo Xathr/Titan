@@ -258,7 +258,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             Some(ms) => vec![format!("Your ping is {}{ms} ms§r.", if ms < 100 { "§a" } else if ms < 250 { "§e" } else { "§c" })],
             None => vec!["Your ping has not been measured yet; try again in a few seconds.".to_owned()],
         },
-        "version" | "about" | "ver" => vec![format!("§6Titan §f{}§r for Minecraft §f{}", env!("CARGO_PKG_VERSION"), titan_protocol::GAME_VERSION)],
+        "version" | "about" | "ver" => version(ctx),
         "gamemode" | "gm" | "gmc" | "gms" | "gmsp" | "gma" => gamemode(command, ctx),
         "seed" => vec![format!("Seed: §a{}§r (§7{} world§r)", ctx.world.seed() as i64, ctx.world.kind().name())],
         "setblock" | "fill" => build(command, ctx),
@@ -463,6 +463,30 @@ fn format_duration(d: std::time::Duration) -> String {
     } else {
         format!("{}m {:02}s", s / 60, s % 60)
     }
+}
+
+/// `/version`: what the server is, what it speaks and how it is set up.
+fn version(ctx: &Context<'_>) -> Vec<String> {
+    let mut lines = vec![
+        format!("# Titan {}", env!("CARGO_PKG_VERSION")),
+        format!("§7Minecraft:§r §f{}§r §8(protocol {})", titan_protocol::GAME_VERSION, titan_protocol::PROTOCOL_VERSION),
+    ];
+    if let Some(server) = ctx.server {
+        let config = &server.config;
+        lines.push(match (config.multiversion, config.allowed_versions.is_empty()) {
+            (false, _) => "§7Other versions:§r §cnot accepted".to_owned(),
+            (true, true) => "§7Other versions:§r §aaccepted§r §8(older clients are translated)".to_owned(),
+            (true, false) => format!("§7Other versions:§r §aaccepted§r: {}", config.allowed_versions.join(", ")),
+        });
+        lines.push(format!("§7World:§r {} §8(view distance {})", config.world_type, config.view_distance));
+        lines.push(format!("§7Players:§r §f{}§r of {} §8({})", ctx.players.online(), config.max_players, if config.online_mode { "online mode" } else { "offline mode" }));
+    }
+    if let Some(stats) = ctx.stats {
+        lines.push(format!("§7Running for:§r §a{}", format_duration(stats.uptime())));
+    }
+    lines.push(format!("§7Built for:§r {} {} §8({})", std::env::consts::OS, std::env::consts::ARCH, if cfg!(debug_assertions) { "debug build" } else { "release build" }));
+    lines.push("§7Made in Rust, under the GPL-3.0.§r §8github.com/Xathr/Titan".to_owned());
+    lines
 }
 
 fn uptime(ctx: &Context<'_>) -> Vec<String> {
