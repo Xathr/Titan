@@ -1720,10 +1720,10 @@ fn fancy_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_height:
 
 // --- fallen trees ---------------------------------------------------------------
 
-#[derive(Debug)]
 /// The chance of a mushroom on a fallen log, the mushrooms with their weights, and whether they are picked by weight.
 type LogMushrooms = (f32, Vec<(u16, u32)>, bool);
 
+#[derive(Debug)]
 pub(super) struct Fallen {
     /// The log standing upright, and lying along the x and z axes.
     log: [u16; 3],
