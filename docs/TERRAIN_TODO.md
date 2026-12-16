@@ -34,8 +34,8 @@ Things you can see on the surface:
 
 Things below the surface:
 
-2. **26.4 ice caves**: crevasses (`crevasse`), plus sulfur pools and rooted
-    sulfur springs.
+2. **Sulfur springs** (`rooted_sulfur_spring`): built from structure
+   templates too.
 
 Not started: **structures** (villages, strongholds, mineshafts, temples,
 ocean monuments, ancient cities, trail ruins, igloos, shipwrecks, ruined

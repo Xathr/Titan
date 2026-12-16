@@ -14,6 +14,7 @@
 
 mod blobs;
 mod coral;
+mod crevasse;
 mod freeze;
 mod geode;
 mod growth;
@@ -745,7 +746,7 @@ fn plant_named(base: &str) -> Option<Plant> {
         "short_grass" | "fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "bush" | "sweet_berry_bush" | "wildflowers" | "red_shrub" | "closed_eyeblossom" | "open_eyeblossom" | "pink_petals" => single(Needs::Vegetation),
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => single(Needs::Dry),
         "leaf_litter" => single(Needs::Sturdy),
-        "melon" | "pumpkin" | "sculk_catalyst" => single(Needs::Nothing),
+        "melon" | "pumpkin" | "sculk_catalyst" | "potent_sulfur" | "tuff" => single(Needs::Nothing),
         coral if coral.ends_with("_coral_block") || coral.ends_with("_coral_wall_fan") => single(Needs::Nothing),
         coral if coral.ends_with("_coral") || coral.ends_with("_coral_fan") => single(Needs::SturdyBelow),
         "sugar_cane" => single(Needs::Cane),
@@ -1251,6 +1252,7 @@ enum Feature {
     Iceberg(blobs::Iceberg),
     Vines(growth::Vines),
     Multiface(growth::Multiface),
+    Crevasse(Box<crevasse::Crevasse>),
     /// Several features at one spot, whether or not each takes.
     Overlay(Vec<Placed>),
     NoOp,
@@ -1598,6 +1600,7 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
             }
             Feature::Weighted(list, total)
         }
+        "crevasse" => Feature::Crevasse(Box::new(crevasse::parse(data, configured, palette)?)),
         "overlay" => Feature::Overlay(configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?),
         "no_op" => Feature::NoOp,
         "coral_tree" => Feature::CoralTree(Box::new(parse_reference(data, &configured["feature"], palette)?)),
@@ -2103,6 +2106,7 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Bamboo(b) => growth::place_bamboo(b, region, random, origin, ctx),
         Feature::Vines(v) => growth::place_vines(v, region, origin, ctx),
         Feature::Multiface(m) => growth::place_multiface(m, region, random, origin, ctx),
+        Feature::Crevasse(c) => crevasse::place(c, region, random, origin, ctx),
         Feature::Sculk(patch) => sculk::place(patch, region, random, origin, ctx),
         Feature::UnderwaterMagma(m) => growth::place_underwater_magma(m, region, random, origin, ctx),
         Feature::Selector { .. } | Feature::Sequence(_) | Feature::Random(_) | Feature::Boolean(_) | Feature::Weighted(..) => unreachable!("selectors and sequences are placed by the decorator"),

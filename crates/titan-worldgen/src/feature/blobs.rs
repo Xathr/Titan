@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::{Ctx, FLAG_GROUND, MIN_Y, Pred, Region, Wg, base_name, state_spec, tag_members};
+use super::{Ctx, FLAG_GROUND, MIN_Y, Pred, Region, Wg, bare, base_name, state_spec, tag_members};
 use crate::density::Data;
 use crate::surface::{AIR, Palette};
 
@@ -30,8 +30,9 @@ pub(super) fn parse_lake(data: &Data, config: &Value, palette: &mut Palette) -> 
     if let Some(base) = fluid.strip_suffix("[level=0]") {
         fluid = base.to_owned();
     }
-    if base_name(&fluid) == "water" {
-        // Water lakes also freeze; the biomes here have none.
+    if base_name(&fluid) == "water" && bare(config["barrier"]["id"].as_str().unwrap_or("")) != "sulfur" {
+        // Water lakes also freeze over in the cold; only the sulfur pools,
+        // which lie in warm caves, are made here.
         return None;
     }
     Some(Lake {
