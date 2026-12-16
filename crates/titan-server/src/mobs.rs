@@ -8,7 +8,7 @@
 
 use std::sync::Mutex;
 
-use titan_protocol::packets::play::{DamageEvent, EntityEvent, EntityPositionSync, EntitySound, HurtAnimation, MoveEntityPosRot, RemoveEntities, RotateHead, SpawnMob, sound_source};
+use titan_protocol::packets::play::{DamageEvent, DataEntry, SetEntityData, EntityEvent, EntityPositionSync, EntitySound, HurtAnimation, MoveEntityPosRot, RemoveEntities, RotateHead, SpawnMob, sound_source};
 use uuid::Uuid;
 
 use crate::players::frame;
@@ -29,6 +29,10 @@ const NOTICE: f64 = 24.0;
 const HIT_RANGE: f64 = 1.3;
 const HIT_DAMAGE: f32 = 3.0;
 const HIT_EVERY: u32 = 20;
+/// Where a creeper's swelling is in its entity data, how long its fuse is, and how strong it is.
+const CREEPER_SWELL: u8 = 16;
+const CREEPER_FUSE: u32 = 30;
+const CREEPER_POWER: f32 = 3.0;
 /// Ticks a creature cannot be hurt again after a hit (half a second).
 const HURT_TICKS: u32 = 10;
 /// Ticks a dead animal lies there before vanishing.
@@ -43,13 +47,15 @@ enum Kind {
     Sheep,
     Chicken,
     Zombie,
+    Spider,
+    Creeper,
 }
 
 impl Kind {
     const ANIMALS: [Kind; 4] = [Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken];
 
     fn hostile(self) -> bool {
-        self == Kind::Zombie
+        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper)
     }
 
     /// The id in the entity type registry.
@@ -60,13 +66,15 @@ impl Kind {
             Kind::Sheep => 116,
             Kind::Chicken => 26,
             Kind::Zombie => 156,
+            Kind::Spider => 129,
+            Kind::Creeper => 32,
         }
     }
 
     /// Experience for killing it: animals give a little, zombies five.
     fn experience(self) -> u32 {
         match self {
-            Kind::Zombie => 5,
+            Kind::Zombie | Kind::Spider | Kind::Creeper => 5,
             _ => 2,
         }
     }
@@ -79,6 +87,9 @@ impl Kind {
             Kind::Sheep => "entity.sheep.ambient",
             Kind::Chicken => "entity.chicken.ambient",
             Kind::Zombie => "entity.zombie.ambient",
+            Kind::Spider => "entity.spider.ambient",
+            // Creepers make no sound until it is too late; this only names their cries of pain.
+            Kind::Creeper => "entity.creeper.ambient",
         }
     }
 
@@ -87,7 +98,8 @@ impl Kind {
             Kind::Pig | Kind::Cow => 10.0,
             Kind::Sheep => 8.0,
             Kind::Chicken => 4.0,
-            Kind::Zombie => 20.0,
+            Kind::Zombie | Kind::Creeper => 20.0,
+            Kind::Spider => 16.0,
         }
     }
 
@@ -99,6 +111,8 @@ impl Kind {
             Kind::Sheep => &[("mutton", 1, 2), ("white_wool", 1, 1)],
             Kind::Chicken => &[("chicken", 1, 1), ("feather", 0, 2)],
             Kind::Zombie => &[("rotten_flesh", 0, 2)],
+            Kind::Spider => &[("string", 0, 2)],
+            Kind::Creeper => &[("gunpowder", 0, 2)],
         }
     }
 }
@@ -134,6 +148,8 @@ struct Mob {
     cooldown: u32,
     /// Chasing a player right now.
     hunting: bool,
+    /// A creeper's fuse: ticks since it began to swell, zero when it is calm.
+    fuse: u32,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -212,6 +228,8 @@ impl Mobs {
             Kind::Sheep => "sheep_spawn_egg",
             Kind::Chicken => "chicken_spawn_egg",
             Kind::Zombie => "zombie_spawn_egg",
+            Kind::Spider => "spider_spawn_egg",
+            Kind::Creeper => "creeper_spawn_egg",
         };
         crate::drops::item_named(name)
     }
@@ -326,6 +344,8 @@ impl Mobs {
         }
         let State { list, rng } = &mut *state;
         let mut gone = Vec::new();
+        // Where creepers went off this tick; dealt with once the creatures are let go of.
+        let mut booms: Vec<(f64, f64, f64)> = Vec::new();
         for m in list.iter_mut() {
             if m.dead > 0 {
                 m.dead += 1;
@@ -347,7 +367,7 @@ impl Mobs {
                     m.cooldown -= 1;
                 }
                 // Sunlight burns zombies away.
-                if !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
+                if m.kind == Kind::Zombie && !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
                     gone.push(m.id);
                     continue;
                 }
@@ -356,11 +376,35 @@ impl Mobs {
                 if let Some((id, p, d2)) = prey {
                     m.target = Some((p.0, p.2));
                     m.panic = 0;
-                    if d2 < HIT_RANGE * HIT_RANGE && (p.1 - m.pos.1).abs() < 1.6 && m.cooldown == 0 {
+                    if m.kind == Kind::Creeper {
+                        // A creeper swells when it gets close, and calms down again if its prey gets away.
+                        let near = d2 < 9.0 && (p.1 - m.pos.1).abs() < 3.0;
+                        if m.fuse == 0 && near {
+                            m.fuse = 1;
+                            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, 1)] }), cell(m.pos.0), cell(m.pos.2));
+                            if let Some(sound) = crate::sounds::id("entity.creeper.primed") {
+                                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 0.5 }), cell(m.pos.0), cell(m.pos.2));
+                            }
+                        } else if m.fuse > 0 && d2 > 49.0 {
+                            m.fuse = 0;
+                            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, -1)] }), cell(m.pos.0), cell(m.pos.2));
+                        } else if m.fuse > 0 {
+                            m.fuse += 1;
+                            if m.fuse >= CREEPER_FUSE {
+                                booms.push(m.pos);
+                                gone.push(m.id);
+                                continue;
+                            }
+                        }
+                    } else if d2 < HIT_RANGE * HIT_RANGE && (p.1 - m.pos.1).abs() < 1.6 && m.cooldown == 0 {
                         m.cooldown = HIT_EVERY;
                         let far = d2.sqrt().max(0.01);
-                        shared.players.hit_player(id, HIT_DAMAGE, m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                        let damage = if m.kind == Kind::Spider { 2.0 } else { HIT_DAMAGE };
+                        shared.players.hit_player(id, damage, m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
                     }
+                } else if m.fuse > 0 {
+                    m.fuse = 0;
+                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, -1)] }), cell(m.pos.0), cell(m.pos.2));
                 }
             }
             step(shared, m, rng);
@@ -403,6 +447,10 @@ impl Mobs {
         }
         if shared.config.spawn_monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * targets.len() && rng.unit() < 0.5 {
             wanted = spawn_zombie(shared, &players, dark_sky, list, rng);
+        }
+        drop(state);
+        for at in booms {
+            crate::explosion::explode(shared, (at.0, at.1 + 0.5, at.2), CREEPER_POWER);
         }
         wanted
     }
@@ -588,8 +636,13 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
     if !night && open_sky(shared, x, y, z) {
         return None;
     }
-    let kind = Kind::Zombie;
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false };
+    // Mostly zombies, with spiders and creepers among them.
+    let kind = match rng.unit() {
+        r if r < 0.5 => Kind::Zombie,
+        r if r < 0.75 => Kind::Spider,
+        _ => Kind::Creeper,
+    };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     list.push(m);
     None
@@ -616,7 +669,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         if !(passable(shared, x, y, z) && passable(shared, x, y + 1, z)) {
             continue;
         }
-        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false });
+        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0 });
         let m = list.last().expect("just pushed");
         shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
@@ -648,7 +701,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0 }
     }
 
     #[test]

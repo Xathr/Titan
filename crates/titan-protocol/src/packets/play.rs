@@ -1264,6 +1264,8 @@ pub enum DataEntry {
     Pose(i32),
     MainHand(i32),
     SkinParts(u8),
+    /// A whole number at the given place (a creeper's swelling, for one).
+    Int(u8, i32),
 }
 
 impl DataEntry {
@@ -1392,6 +1394,11 @@ impl Encode for SetEntityData {
                     out.write_u8(entity_data::SKIN_PARTS);
                     out.write_varint(DataEntry::BYTE);
                     out.write_u8(v);
+                }
+                DataEntry::Int(index, v) => {
+                    out.write_u8(index);
+                    out.write_varint(1);
+                    out.write_varint(v);
                 }
             }
         }
