@@ -27,16 +27,19 @@ fn rotated(spec: &str, rotation: usize) -> String {
     }
     const ROUND: [&str; 4] = ["north", "east", "south", "west"];
     let Some((name, rest)) = spec.split_once('[') else { return spec.to_owned() };
-    if rotation == 0 || !(rest.contains("facing=") || ROUND.iter().any(|s| rest.contains(&format!("{s}=")))) {
+    if rotation == 0 || !(rest.contains("facing=") || rest.contains("shape=") || ROUND.iter().any(|s| rest.contains(&format!("{s}=")))) {
         return spec.to_owned();
     }
     let side = |name: &str| ROUND.iter().position(|s| *s == name);
     // What faces or joins one side now does so a turn further round.
+    let turn = |name: &str| side(name).map_or_else(|| name.to_owned(), |f| ROUND[(f + rotation) % 4].to_owned());
+    let rail = name.ends_with("rail");
     let mut props: Vec<(String, String)> = rest
         .trim_end_matches(']')
         .split(',')
         .filter_map(|p| p.split_once('='))
         .map(|(key, value)| match (key, side(key), side(value)) {
+            ("shape", _, _) if rail => (key.to_owned(), rail_shape(value, &turn)),
             ("facing", _, Some(f)) => (key.to_owned(), ROUND[(f + rotation) % 4].to_owned()),
             (_, Some(k), _) => (ROUND[(k + rotation) % 4].to_owned(), value.to_owned()),
             _ => (key.to_owned(), value.to_owned()),
@@ -46,31 +49,64 @@ fn rotated(spec: &str, rotation: usize) -> String {
     format!("{name}[{}]", props.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
 }
 
-/// A block state flipped east for west.
-fn mirrored(spec: &str) -> String {
+/// A block state seen in a mirror: 1 flips north for south (the game's
+/// LEFT_RIGHT), 2 flips east for west (FRONT_BACK).
+fn mirrored(spec: &str, mirror: u8) -> String {
     let Some((name, rest)) = spec.split_once('[') else { return spec.to_owned() };
-    let flip = |side: &str| match side {
-        "east" => "west",
-        "west" => "east",
-        other => other,
+    if mirror == 0 {
+        return spec.to_owned();
     }
-    .to_owned();
-    // Stairs that face along the flip keep bending the same way round, so an outer corner changes hands.
-    let turned_stairs = name.ends_with("_stairs") && (rest.contains("facing=east") || rest.contains("facing=west"));
+    let (a, b) = if mirror == 1 { ("north", "south") } else { ("east", "west") };
+    let flip = |side: &str| if side == a { b.to_owned() } else if side == b { a.to_owned() } else { side.to_owned() };
+    // Stairs facing along the flip turn about; across a north-south flip both
+    // corner kinds change hands, across an east-west one only outer corners do.
+    let along = name.ends_with("_stairs") && (rest.contains(&format!("facing={a}")) || rest.contains(&format!("facing={b}")));
+    let swap = |shape: &str| {
+        if let Some(kind) = shape.strip_suffix("_left") {
+            format!("{kind}_right")
+        } else if let Some(kind) = shape.strip_suffix("_right") {
+            format!("{kind}_left")
+        } else {
+            shape.to_owned()
+        }
+    };
+    let rail = name.ends_with("rail");
     let mut props: Vec<(String, String)> = rest
         .trim_end_matches(']')
         .split(',')
         .filter_map(|p| p.split_once('='))
-        .map(|(key, value)| match (key, value) {
-            ("facing", _) => (key.to_owned(), flip(value)),
-            ("east" | "west", _) => (flip(key), value.to_owned()),
-            ("shape", "outer_left") if turned_stairs => (key.to_owned(), "outer_right".to_owned()),
-            ("shape", "outer_right") if turned_stairs => (key.to_owned(), "outer_left".to_owned()),
+        .map(|(key, value)| match key {
+            "facing" => (key.to_owned(), flip(value)),
+            "hinge" if name.ends_with("_door") => (key.to_owned(), if value == "left" { "right" } else { "left" }.to_owned()),
+            "shape" if along && (mirror == 1 || value.starts_with("outer")) => (key.to_owned(), swap(value)),
+            "shape" if rail => (key.to_owned(), rail_shape(value, &|side| flip(side))),
+            _ if key == a || key == b => (flip(key), value.to_owned()),
             _ => (key.to_owned(), value.to_owned()),
         })
         .collect();
     props.sort();
     format!("{name}[{}]", props.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
+}
+
+/// A rail's shape with each side it runs to changed, named as the game names
+/// it (north or south first).
+fn rail_shape(shape: &str, change: &dyn Fn(&str) -> String) -> String {
+    if let Some(side) = shape.strip_prefix("ascending_") {
+        return format!("ascending_{}", change(side));
+    }
+    let Some((one, two)) = shape.split_once('_') else { return shape.to_owned() };
+    let (one, two) = (change(one), change(two));
+    if one == "east" || one == "west" {
+        if two == "north" || two == "south" {
+            return format!("{two}_{one}");
+        }
+        // A straight run along x.
+        return "east_west".to_owned();
+    }
+    if two == "north" || two == "south" {
+        return "north_south".to_owned();
+    }
+    format!("{one}_{two}")
 }
 
 /// A state with one of its properties changed.
@@ -109,22 +145,22 @@ pub(super) struct Template {
 
 impl Template {
     /// A template whose states are already known (made so by [`register_states`]),
-    /// with its connectors as the blocks they turn into.
-    fn known(name: &str, ctx: &Ctx, palette: usize) -> Option<Self> {
-        Self::known_as(name, ctx, palette, false, false)
-    }
-
-    /// The same, flipped east for west if `mirror`; with `hold` its connectors
-    /// stand as plain blocks until the whole of it is placed.
-    fn known_as(name: &str, ctx: &Ctx, palette: usize, mirror: bool, hold: bool) -> Option<Self> {
+    /// seen in a `mirror` (as [`mirrored`] takes it), with its connectors as the
+    /// blocks they turn into; with `hold` they stand as plain blocks until the
+    /// whole of it is placed.
+    fn known_as(name: &str, ctx: &Ctx, palette: usize, mirror: u8, hold: bool) -> Option<Self> {
         let raw = crate::templates::raw(name)?;
         let states: &Vec<String> = if palette == 0 { &raw.palette } else { raw.other_palettes.get(palette - 1)? };
         let id = |spec: &str| {
             let spec = spec.strip_suffix("[level=0]").unwrap_or(spec);
-            let flipped = if mirror { mirrored(spec) } else { spec.to_owned() };
+            let flipped = mirrored(spec, mirror);
             [0, 1, 2, 3].map(|r| if spec == "air" { AIR } else { ctx.ids.get(&rotated(&flipped, r)).copied().unwrap_or(AIR) })
         };
-        let place = |pos: Pos| if mirror { (-pos.0, pos.1, pos.2) } else { pos };
+        let place = |pos: Pos| match mirror {
+            1 => (pos.0, pos.1, -pos.2),
+            2 => (-pos.0, pos.1, pos.2),
+            _ => pos,
+        };
         let plain = ctx.ids.get("bedrock").copied().unwrap_or(AIR);
         let wet_of = |spec: &str| (spec.contains("waterlogged=false") && !spec.contains("type=double")).then(|| id(&spec.replace("waterlogged=false", "waterlogged=true")));
         let container = |spec: &str| matches!(super::base_name(spec), "chest" | "trapped_chest" | "barrel" | "dispenser" | "dropper" | "hopper") || super::base_name(spec).ends_with("shulker_box");
@@ -141,7 +177,12 @@ impl Template {
             .collect();
         blocks.sort_by_key(|(group, pos, _)| (*group, pos.1, pos.0, pos.2));
         let finals = if hold { raw.jigsaws.iter().map(|j| (place(j.pos), if j.final_state == "air" { AIR } else { ctx.ids.get(j.final_state.as_str()).copied().unwrap_or(AIR) })).collect() } else { Vec::new() };
-        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, _, b)| b).collect(), creatures: raw.creatures.clone(), markers: raw.markers.clone(), finals })
+        let creatures = raw.creatures.iter().map(|(pos, kind)| (place(*pos), kind.clone())).collect();
+        // The game goes through its markers by height, then x, then z.
+        let mut markers: Vec<(Pos, Pos, String)> = raw.markers.iter().map(|(pos, note)| (*pos, place(*pos), note.clone())).collect();
+        markers.sort_by_key(|(pos, _, _)| (pos.1, pos.0, pos.2));
+        let markers = markers.into_iter().map(|(_, at, note)| (at, note)).collect();
+        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, _, b)| b).collect(), creatures, markers, finals })
     }
 
     fn load(name: &str, palette: &mut Palette) -> Option<Self> {
@@ -229,7 +270,7 @@ pub(super) enum Processor {
     Hide { from: &'static str, to: u16, seed: i64 },
     /// Ages stone: cracks, moss, bricks worn to stairs and stairs to slabs, obsidian that cries.
     /// (`mirror` says the template is flipped, which turns the stairs it makes.)
-    Age { mossiness: f32, mirror: bool },
+    Age { mossiness: f32, mirror: u8 },
     /// Keeps the lava a block would be put into, unless the block is a whole one.
     KeepLava,
     /// Once all is placed, stairs, walls and bars take the shape the blocks round them give.
@@ -237,8 +278,8 @@ pub(super) enum Processor {
 }
 
 /// The states of a block for the four turns, by its name as the template would have it.
-fn turns(ctx: &Ctx, spec: &str, mirror: bool) -> Option<[u16; 4]> {
-    let flipped = if mirror { mirrored(spec) } else { spec.to_owned() };
+fn turns(ctx: &Ctx, spec: &str, mirror: u8) -> Option<[u16; 4]> {
+    let flipped = mirrored(spec, mirror);
     let mut out = [AIR; 4];
     for (r, slot) in out.iter_mut().enumerate() {
         *slot = *ctx.ids.get(&rotated(&flipped, r))?;
@@ -272,7 +313,7 @@ fn wet_states(ctx: &Ctx, states: [u16; 4]) -> Option<[u16; 4]> {
 }
 
 /// `BlockAgeProcessor`: what a block becomes with age, if anything.
-fn aged(ctx: &Ctx, states: [u16; 4], pos: Pos, mossiness: f32, mirror: bool) -> Option<[u16; 4]> {
+fn aged(ctx: &Ctx, states: [u16; 4], pos: Pos, mossiness: f32, mirror: u8) -> Option<[u16; 4]> {
     let mut roll = crate::random::LegacyRandom::new(crate::random::position_seed(pos.0, pos.1, pos.2));
     let name = ctx.name(states[0]);
     if matches!(name, "stone_bricks" | "stone" | "chiseled_stone_bricks") {
@@ -295,9 +336,9 @@ fn aged(ctx: &Ctx, states: [u16; 4], pos: Pos, mossiness: f32, mirror: bool) -> 
         let mossy = roll.next_float() < mossiness;
         match (mossy, roll.next_int_bounded(2)) {
             (true, 0) => renamed(ctx, states, "mossy_stone_brick_stairs"),
-            (true, _) => turns(ctx, "mossy_stone_brick_slab[type=bottom,waterlogged=false]", false),
-            (false, 0) => turns(ctx, "stone_slab[type=bottom,waterlogged=false]", false),
-            (false, _) => turns(ctx, "stone_brick_slab[type=bottom,waterlogged=false]", false),
+            (true, _) => turns(ctx, "mossy_stone_brick_slab[type=bottom,waterlogged=false]", 0),
+            (false, 0) => turns(ctx, "stone_slab[type=bottom,waterlogged=false]", 0),
+            (false, _) => turns(ctx, "stone_brick_slab[type=bottom,waterlogged=false]", 0),
         }
     } else if name.ends_with("_slab") {
         (roll.next_float() < mossiness).then(|| renamed(ctx, states, "mossy_stone_brick_slab")).flatten()
@@ -479,8 +520,8 @@ pub(super) fn register_states(palette: &mut Palette) {
             continue;
         }
         let spec = spec.strip_suffix("[level=0]").unwrap_or(&spec);
-        for rotation in 0..4 {
-            let turned = rotated(spec, rotation);
+        for (mirror, rotation) in (0..3u8).flat_map(|m| (0..4).map(move |r| (m, r))) {
+            let turned = rotated(&mirrored(spec, mirror), rotation);
             if turned.contains("waterlogged=false") {
                 palette.id(&turned.replace("waterlogged=false", "waterlogged=true"));
             }
@@ -495,7 +536,24 @@ pub(super) fn register_states(palette: &mut Palette) {
                         }
                     }
                 }
-            } else if name.ends_with("_fence") && rotation == 0 {
+            } else if (name.ends_with("_pane") || name == "iron_bars") && rotation == 0 && mirror == 0 {
+                for sides in 0..16u8 {
+                    for wet in [false, true] {
+                        let on = |bit: u8| sides & (1 << bit) != 0;
+                        palette.id(&format!("{name}[east={},north={},south={},waterlogged={wet},west={}]", on(1), on(0), on(2), on(3)));
+                    }
+                }
+            } else if name.ends_with("_wall") && rotation == 0 && mirror == 0 {
+                const HEIGHTS: [&str; 3] = ["none", "low", "tall"];
+                for sides in 0..81usize {
+                    let h = |i: u32| HEIGHTS[sides / 3usize.pow(i) % 3];
+                    for up in [false, true] {
+                        for wet in [false, true] {
+                            palette.id(&format!("{name}[east={},north={},south={},up={up},waterlogged={wet},west={}]", h(1), h(0), h(2), h(3)));
+                        }
+                    }
+                }
+            } else if name.ends_with("_fence") && rotation == 0 && mirror == 0 {
                 for sides in 0..16u8 {
                     for wet in [false, true] {
                         let on = |bit: u8| sides & (1 << bit) != 0;
@@ -927,19 +985,22 @@ pub(super) struct PieceTemplates {
 
 impl PieceTemplates {
     fn get(&self, name: &str, ctx: &Ctx) -> Option<std::sync::Arc<Template>> {
-        self.get_with(name, ctx, 0)
+        self.get_with(name, ctx, 0, 0)
     }
 
     /// A template with one of its lists of states.
-    fn get_with(&self, location: &str, ctx: &Ctx, palette: usize) -> Option<std::sync::Arc<Template>> {
-        let key = if palette == 0 { location.to_owned() } else { format!("{location}#{palette}") };
+    fn get_with(&self, location: &str, ctx: &Ctx, palette: usize, mirror: u8) -> Option<std::sync::Arc<Template>> {
+        let key = match (palette, mirror) {
+            (0, 0) => location.to_owned(),
+            _ => format!("{location}#{palette}#{mirror}"),
+        };
         let name = key.as_str();
         if let Some(found) = self.ready.lock().unwrap_or_else(|e| e.into_inner()).get(name) {
             return Some(found.clone());
         }
-        let made = std::sync::Arc::new(Template::known(location, ctx, palette)?);
+        let made = std::sync::Arc::new(Template::known_as(location, ctx, palette, mirror, false)?);
         let mut ready = self.ready.lock().unwrap_or_else(|e| e.into_inner());
-        if ready.len() >= 128 {
+        if ready.len() >= 256 {
             ready.clear();
         }
         ready.insert(name.to_owned(), made.clone());
@@ -948,7 +1009,7 @@ impl PieceTemplates {
 }
 
 /// What wears a ruined portal as it is placed, in the game's order.
-pub(super) fn portal_processors(ctx: &Ctx, air_pocket: bool, ocean: bool, cold: bool, mossiness: f32, mirror: bool) -> Vec<Processor> {
+pub(super) fn portal_processors(ctx: &Ctx, air_pocket: bool, ocean: bool, cold: bool, mossiness: f32, mirror: u8) -> Vec<Processor> {
     let all = |name: &str| ctx.ids.get(name).map_or([AIR; 4], |id| [*id; 4]);
     // Some of the gold is gone; lava has cooled, all of it under the sea or in the cold; netherrack still glows here and there.
     let mut rules = vec![Rule { input: Input::RandomBlock("gold_block".to_owned(), 0.3), location: Location::Always, output: [AIR; 4] }];
@@ -974,8 +1035,8 @@ pub(super) fn portal_processors(ctx: &Ctx, air_pocket: bool, ocean: bool, cold: 
 /// pivot, worn by the processors given, its stairs, walls and bars shaped to
 /// what is round them once it stands.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn place_portal(templates: &PieceTemplates, location: &str, position: Pos, rotation: u8, pivot: (i32, i32), mirror: bool, processors: &[Processor], region: &mut Region, ctx: &Ctx, random: &mut Wg) {
-    let key = format!("{location}#portal{}", u8::from(mirror));
+pub(super) fn place_portal(templates: &PieceTemplates, location: &str, position: Pos, rotation: u8, pivot: (i32, i32), mirror: u8, processors: &[Processor], region: &mut Region, ctx: &Ctx, random: &mut Wg) {
+    let key = format!("{location}#portal{mirror}");
     let found = templates.ready.lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
     let template = match found {
         Some(template) => template,
@@ -1021,11 +1082,11 @@ pub(super) fn place_piece(templates: &PieceTemplates, location: &str, processors
 /// (an igloo, a shipwreck), turned about a pivot, and returns the markers of
 /// the template that lie in the chunk, where they are in the world.
 #[allow(clippy::too_many_arguments)]
-pub(super) fn place_built(templates: &PieceTemplates, location: &str, position: Pos, rotation: u8, pivot: (i32, i32), keep_air: bool, waterlog: bool, extra: &[Processor], region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) -> Vec<(Pos, String)> {
+pub(super) fn place_built(templates: &PieceTemplates, location: &str, position: Pos, rotation: u8, mirror: u8, pivot: (i32, i32), keep_air: bool, waterlog: bool, extra: &[Processor], region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) -> Vec<(Pos, String)> {
     // Which of the template's lists of states is used follows from where it is put.
     let choices = crate::templates::raw(location).map_or(1, |raw| 1 + raw.other_palettes.len());
     let palette = if choices > 1 { crate::random::LegacyRandom::new(crate::random::position_seed(position.0, position.1, position.2)).next_int_bounded(choices as i32) as usize } else { 0 };
-    let Some(template) = templates.get_with(location, ctx, palette) else { return Vec::new() };
+    let Some(template) = templates.get_with(location, ctx, palette, mirror) else { return Vec::new() };
     let ignore_air = Processor::IgnoreAir;
     // A ruin's rot comes first, then the air is left out, then what it hides is picked.
     let mut processors: Vec<&Processor> = extra.iter().filter(|p| matches!(p, Processor::Rot(_))).collect();
@@ -1039,7 +1100,7 @@ pub(super) fn place_built(templates: &PieceTemplates, location: &str, position: 
         (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2)
     };
     stamp_about(&template, region, ctx, position, usize::from(rotation), pivot, waterlog, Some([chunk.0, chunk.1, chunk.0 + 15, chunk.1 + 15]), &processors, random, true);
-    settle_shapes(&template, region, ctx, &world, &inside, usize::from(rotation));
+    settle_shapes(&template, region, ctx, &world, &inside, usize::from(rotation), keep_air);
     for (at, kind) in &template.creatures {
         if inside(world(*at)) {
             region.note_creature(world(*at), kind);
@@ -1048,72 +1109,196 @@ pub(super) fn place_built(templates: &PieceTemplates, location: &str, position: 
     template.markers.iter().map(|(at, note)| (world(*at), note.clone())).filter(|(pos, _)| inside(*pos)).collect()
 }
 
-/// After a template is placed its stairs and fences take the shape their
-/// neighbours give them. A neighbour is taken from the template itself where
-/// it has a block there (so the part of a structure in the next chunk counts
+/// After a template is placed its stairs, fences, panes and walls take the
+/// shape their neighbours give them, as `StructureTemplate.placeInWorld` does
+/// it: first each face of what was placed is settled against what lies past
+/// it (both sides of the face, in the game's order), then every block placed.
+/// A neighbour in the next chunk is taken from the template itself where it
+/// has a block there (so the part of a structure in the next chunk counts
 /// whether or not that chunk is made yet), and from the world otherwise.
-fn settle_shapes(template: &Template, region: &mut Region, ctx: &Ctx, world: &dyn Fn(Pos) -> Pos, inside: &dyn Fn(Pos) -> bool, rotation: usize) {
+fn settle_shapes(template: &Template, region: &mut Region, ctx: &Ctx, world: &dyn Fn(Pos) -> Pos, inside: &dyn Fn(Pos) -> bool, rotation: usize, keep_air: bool) {
+    let kept = |b: &&Block| keep_air || b.states[0] != AIR;
+    let own: std::collections::HashMap<Pos, u16> = template.blocks.iter().filter(kept).map(|b| (world(b.pos), b.states[rotation])).collect();
+    let placed: Vec<(Pos, bool)> = template.blocks.iter().filter(kept).map(|b| (world(b.pos), ctx.name(b.states[0]).ends_with("_stairs"))).filter(|(p, _)| inside(*p)).collect();
+    if placed.is_empty() {
+        return;
+    }
+    let filled: std::collections::HashSet<Pos> = placed.iter().map(|(p, _)| *p).collect();
+    // Stairs only take a shape if the template made them stairs.
+    let made_stairs: std::collections::HashSet<Pos> = placed.iter().filter(|(_, s)| *s).map(|(p, _)| *p).collect();
+    let look = |region: &Region, p: Pos| if inside(p) { region.get(p.0, p.1, p.2) } else { own.get(&p).copied().unwrap_or_else(|| region.get(p.0, p.1, p.2)) };
+    let settle_own = |region: &mut Region, pos: Pos, side: Option<usize>| {
+        if made_stairs.contains(&pos) || !ctx.name(region.get(pos.0, pos.1, pos.2)).ends_with("_stairs") {
+            settle_at(region, ctx, pos, &look, side);
+        }
+    };
+    const STEP: [Pos; 6] = [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0), (0, -1, 0), (0, 1, 0)];
+    const OPPOSITE: [usize; 6] = [2, 3, 0, 1, 5, 4];
+    let face = |region: &mut Region, pos: Pos, side: usize| {
+        settle_own(region, pos, Some(side));
+        let next = (pos.0 + STEP[side].0, pos.1 + STEP[side].1, pos.2 + STEP[side].2);
+        if inside(next) {
+            settle_at(region, ctx, next, &look, Some(OPPOSITE[side]));
+        }
+    };
+    let (mut lo, mut hi) = (placed[0].0, placed[0].0);
+    for (p, _) in &placed {
+        lo = (lo.0.min(p.0), lo.1.min(p.1), lo.2.min(p.2));
+        hi = (hi.0.max(p.0), hi.1.max(p.1), hi.2.max(p.2));
+    }
+    // `DiscreteVoxelShape.forAllFaces`: faces across z, then across y, then across x.
+    for (axis, (first, second)) in [(2usize, (0usize, 1usize)), (1, (2, 0)), (0, (1, 2))] {
+        let get = |p: Pos, i: usize| [p.0, p.1, p.2][i];
+        let make = |a: i32, b: i32, c: i32| {
+            let mut v = [0; 3];
+            v[first] = a;
+            v[second] = b;
+            v[axis] = c;
+            (v[0], v[1], v[2])
+        };
+        let (negative, positive) = match axis {
+            2 => (0, 2),
+            1 => (4, 5),
+            _ => (3, 1),
+        };
+        for a in get(lo, first)..=get(hi, first) {
+            for b in get(lo, second)..=get(hi, second) {
+                let mut last = false;
+                for c in get(lo, axis)..=get(hi, axis) + 1 {
+                    let full = c <= get(hi, axis) && filled.contains(&make(a, b, c));
+                    if !last && full {
+                        face(region, make(a, b, c), negative);
+                    }
+                    if last && !full {
+                        face(region, make(a, b, c - 1), positive);
+                    }
+                    last = full;
+                }
+            }
+        }
+    }
+    for (pos, _) in &placed {
+        settle_own(region, *pos, None);
+    }
+}
+
+/// The shape a stair, fence, pane or wall takes from the blocks round it.
+/// `side` is the one neighbour that changed (north, east, south, west, down,
+/// up), or none to settle against all of them.
+fn settle_at(region: &mut Region, ctx: &Ctx, pos: Pos, look: &dyn Fn(&Region, Pos) -> u16, side: Option<usize>) {
     const SIDES: [(&str, i32, i32); 4] = [("north", 0, -1), ("east", 1, 0), ("south", 0, 1), ("west", -1, 0)];
-    let own: std::collections::HashMap<Pos, u16> = template.blocks.iter().filter(|b| b.states[0] != AIR).map(|b| (world(b.pos), b.states[rotation])).collect();
     let full_name = |id: u16| ctx.names.get(usize::from(id)).map_or("", String::as_str);
     let prop = |id: u16, key: &str| -> Option<&str> { full_name(id).split_once('[')?.1.trim_end_matches(']').split(',').find_map(|p| p.strip_prefix(key)?.strip_prefix('=')) };
-    for block in &template.blocks {
-        let pos = world(block.pos);
-        if !inside(pos) {
-            continue;
-        }
-        let here = region.get(pos.0, pos.1, pos.2);
-        let name = ctx.name(here);
-        let at = |dx: i32, dz: i32| {
-            let p = (pos.0 + dx, pos.1, pos.2 + dz);
-            own.get(&p).copied().unwrap_or_else(|| region.get(p.0, p.1, p.2))
-        };
-        let settled = if name.ends_with("_stairs") && ctx.name(block.states[0]).ends_with("_stairs") {
-            let Some(facing) = prop(here, "facing").and_then(|f| SIDES.iter().position(|s| s.0 == f)) else { continue };
+    let here = region.get(pos.0, pos.1, pos.2);
+    let name = ctx.name(here);
+    let kind = if name.ends_with("_stairs") {
+        0
+    } else if name.ends_with("_fence") {
+        1
+    } else if name.ends_with("_pane") || name == "iron_bars" {
+        2
+    } else if name.ends_with("_wall") {
+        3
+    } else {
+        return;
+    };
+    // Nothing here takes its shape from below, and only walls from above.
+    if side == Some(4) || side == Some(5) && kind != 3 {
+        return;
+    }
+    let changed = |s: usize| side.is_none_or(|only| only == s);
+    let at = |dx: i32, dy: i32, dz: i32| look(region, (pos.0 + dx, pos.1 + dy, pos.2 + dz));
+    let with = |text: String, key: &str, value: &str| -> String {
+        let Some((block, rest)) = text.split_once('[') else { return text };
+        let props: Vec<String> = rest.trim_end_matches(']').split(',').map(|p| if p.split_once('=').is_some_and(|(k, _)| k == key) { format!("{key}={value}") } else { p.to_owned() }).collect();
+        format!("{block}[{}]", props.join(","))
+    };
+    // Whether a neighbour shows a whole face to this block, and is not one of those that nothing joins.
+    let sturdy = |n: u16, side: usize| {
+        let n_name = ctx.name(n);
+        let toward = SIDES[(side + 2) % 4].0;
+        let exception = n_name.ends_with("leaves") || n_name.ends_with("shulker_box") || matches!(n_name, "barrier" | "melon" | "pumpkin" | "carved_pumpkin" | "jack_o_lantern");
+        let whole = ctx.full_collision(n) && !matches!(n_name, "chest" | "trapped_chest") && !n_name.ends_with("_trapdoor") && !n_name.ends_with("_door");
+        !exception && (whole || n_name.ends_with("_stairs") && prop(n, "facing") == Some(toward))
+    };
+    // A fence gate joins along its length.
+    let gate = |n: u16, side: usize| ctx.name(n).ends_with("_fence_gate") && prop(n, "facing").and_then(|f| SIDES.iter().position(|s| s.0 == f)).is_some_and(|f| f % 2 != side % 2);
+    let settled = match kind {
+        0 => {
+            let Some(facing) = prop(here, "facing").and_then(|f| SIDES.iter().position(|s| s.0 == f)) else { return };
             let half = prop(here, "half");
             let stairs = |id: u16| ctx.name(id).ends_with("_stairs");
             // Whether the stairs may bend toward a side: not if stairs just like them stand there.
             let can_bend = |side: usize| {
-                let n = at(SIDES[side].1, SIDES[side].2);
+                let n = at(SIDES[side].1, 0, SIDES[side].2);
                 !stairs(n) || prop(n, "facing") != prop(here, "facing") || prop(n, "half") != half
             };
             let facing_of = |id: u16| prop(id, "facing").and_then(|f| SIDES.iter().position(|s| s.0 == f));
-            let behind = at(SIDES[facing].1, SIDES[facing].2);
-            let front = at(-SIDES[facing].1, -SIDES[facing].2);
+            let behind = at(SIDES[facing].1, 0, SIDES[facing].2);
+            let front = at(-SIDES[facing].1, 0, -SIDES[facing].2);
             let left = (facing + 3) % 4;
             let shape = match (facing_of(behind).filter(|_| stairs(behind) && prop(behind, "half") == half), facing_of(front).filter(|_| stairs(front) && prop(front, "half") == half)) {
                 (Some(b), _) if b % 2 != facing % 2 && can_bend((b + 2) % 4) => if b == left { "outer_left" } else { "outer_right" },
                 (_, Some(f)) if f % 2 != facing % 2 && can_bend(f) => if f == left { "inner_left" } else { "inner_right" },
                 _ => "straight",
             };
-            prop(here, "shape").map(|old| full_name(here).replace(&format!("shape={old}"), &format!("shape={shape}")))
-        } else if name.ends_with("_fence") && ctx.name(block.states[0]).ends_with("_fence") {
+            with(full_name(here).to_owned(), "shape", shape)
+        }
+        1 => {
             let mut text = full_name(here).to_owned();
-            for (side, dx, dz) in SIDES {
-                let n = at(dx, dz);
+            let nether = name.contains("nether_brick");
+            for (side, (key, dx, dz)) in SIDES.into_iter().enumerate().filter(|(s, _)| changed(*s)) {
+                let n = at(dx, 0, dz);
                 let n_name = ctx.name(n);
-                // A fence joins other fences, whole blocks, and the tall back of stairs turned toward it.
-                let opposite = match side {
-                    "north" => "south",
-                    "south" => "north",
-                    "east" => "west",
-                    _ => "east",
+                let joined = n_name.ends_with("_fence") && n_name.contains("nether_brick") == nether || gate(n, side) || sturdy(n, side);
+                text = with(text, key, if joined { "true" } else { "false" });
+            }
+            text
+        }
+        2 => {
+            let mut text = full_name(here).to_owned();
+            for (side, (key, dx, dz)) in SIDES.into_iter().enumerate().filter(|(s, _)| changed(*s)) {
+                let n = at(dx, 0, dz);
+                let n_name = ctx.name(n);
+                let joined = n_name.ends_with("_pane") || n_name == "iron_bars" || n_name.ends_with("_wall") || sturdy(n, side);
+                text = with(text, key, if joined { "true" } else { "false" });
+            }
+            text
+        }
+        _ => {
+            let above = at(0, 1, 0);
+            let above_name = ctx.name(above);
+            let above_wall = above_name.ends_with("_wall");
+            // Whether the block above covers the top of a side: whole blocks do, and walls reaching that way.
+            let above_whole = !above_wall && (ctx.full_collision(above) || matches!(prop(above, "type"), Some("bottom" | "double")) || above_name.ends_with("_stairs") && prop(above, "half") == Some("bottom"));
+            let mut text = full_name(here).to_owned();
+            let mut heights = [""; 4];
+            for (side, (key, dx, dz)) in SIDES.into_iter().enumerate() {
+                let joined = if changed(side) {
+                    let n = at(dx, 0, dz);
+                    let n_name = ctx.name(n);
+                    n_name.ends_with("_wall") || n_name.ends_with("_pane") || n_name == "iron_bars" || gate(n, side) || sturdy(n, side)
+                } else {
+                    prop(here, key).is_some_and(|v| v != "none")
                 };
-                let stairs_back = n_name.ends_with("_stairs") && prop(n, "facing") == Some(opposite);
-                let whole = ctx.full_collision(n) && !n_name.ends_with("leaves") && !matches!(n_name, "chest" | "trapped_chest" | "melon" | "pumpkin" | "carved_pumpkin" | "jack_o_lantern") && !n_name.ends_with("_trapdoor") && !n_name.ends_with("_door");
-                let joined = n_name.ends_with("_fence") && !n_name.contains("nether_brick") || whole || stairs_back;
-                for old in ["true", "false"] {
-                    text = text.replace(&format!("{side}={old}"), &format!("{side}={joined}"));
-                }
+                let covered = above_whole || above_wall && prop(above, key).is_some_and(|v| v != "none");
+                heights[side] = if !joined { "none" } else if covered { "tall" } else { "low" };
+                text = with(text, key, heights[side]);
             }
-            Some(text)
-        } else {
-            None
-        };
-        if let Some(id) = settled.and_then(|text| ctx.ids.get(&text).copied()) {
-            if id != here {
-                region.set(pos.0, pos.1, pos.2, id);
-            }
+            let none = |side: usize| heights[side] == "none";
+            let post = if above_wall && prop(above, "up") == Some("true") || (none(0) && none(1) && none(2) && none(3)) || none(0) != none(2) || none(1) != none(3) {
+                true
+            } else if heights[0] == "tall" && heights[2] == "tall" || heights[1] == "tall" && heights[3] == "tall" {
+                false
+            } else {
+                above_whole || above_wall || above_name.contains("torch") || above_name.ends_with("_sign") || above_name.ends_with("_banner") || above_name.ends_with("_pressure_plate") || above_name.contains("lantern")
+            };
+            with(text, "up", if post { "true" } else { "false" })
+        }
+    };
+    if let Some(&id) = ctx.ids.get(&settled) {
+        if id != here {
+            region.set(pos.0, pos.1, pos.2, id);
         }
     }
 }

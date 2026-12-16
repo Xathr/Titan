@@ -40,8 +40,9 @@ made, and ruined portals. Still to do, roughly easiest first:
 2. Buildings made of templates are done for the overworld (igloos,
    shipwrecks, ocean ruins, ruined portals). The portals of the nether
    wait for the nether itself.
-3. Many-piece buildings written in code: woodland mansion (mineshafts, strongholds and ocean monuments are done;
-   the minecarts in mineshafts are not spawned yet).
+3. Many-piece buildings written in code are done (mineshafts, strongholds,
+   ocean monuments, woodland mansions); the minecarts in mineshafts and the
+   evokers, vindicators and allays of mansions are not spawned yet.
 4. The other buildings assembled from template pools: ancient cities,
    trail ruins, trial chambers (villages, pillager outposts and abandoned
    camps are done; these

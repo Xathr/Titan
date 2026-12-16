@@ -1423,6 +1423,35 @@ mod tests {
         assert!(counts.get("prismarine_bricks").copied().unwrap_or(0) > 1000 && counts.get("sea_lantern").copied().unwrap_or(0) > 20);
     }
 
+    /// Woodland mansions stand where the game puts them, laid out on its grid.
+    #[test]
+    fn woodland_mansions_stand_where_the_game_puts_them() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 1);
+        let start = world.structures_starting_in(118, 15);
+        assert_eq!(start[0].name, "mansion");
+        let mut all = start[0].pieces[0].bounds;
+        for piece in &start[0].pieces {
+            for i in 0..3 {
+                all[i] = all[i].min(piece.bounds[i]);
+                all[i + 3] = all[i + 3].max(piece.bounds[i + 3]);
+            }
+        }
+        // As the game's own code bounds it.
+        assert_eq!(all, [1884, 80, 206, 1962, 110, 266]);
+        let palette = world.palette();
+        let mut counts = std::collections::HashMap::new();
+        for cz in 13..=15 {
+            for cx in 118..=120 {
+                for id in world.finished_chunk(cx, cz) {
+                    *counts.entry(palette.name(id).split('[').next().unwrap_or("").to_owned()).or_insert(0) += 1;
+                }
+            }
+        }
+        assert!(counts.get("dark_oak_planks").copied().unwrap_or(0) > 1000 && counts.get("birch_planks").copied().unwrap_or(0) > 500, "{counts:?}");
+        assert!(counts.contains_key("chest") && counts.contains_key("cobblestone_wall"));
+    }
+
     /// Strongholds are placed on the game's rings, laid out as it lays them out, and built.
     #[test]
     fn strongholds_stand_where_the_game_puts_them() {

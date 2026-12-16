@@ -54,6 +54,7 @@ pub enum Kind {
     Mineshaft,
     Stronghold,
     Monument,
+    Mansion,
 }
 
 /// How a ruined portal is set in the land.
@@ -133,7 +134,8 @@ pub struct Built {
     /// A large ruin (its chest holds the better loot).
     pub large: bool,
     /// Whether the template is flipped (east for west) before it is turned.
-    pub mirror: bool,
+    /// 0 none, 1 north for south, 2 east for west.
+    pub mirror: u8,
     pub portal: Option<Portal>,
 }
 
@@ -152,9 +154,10 @@ impl Built {
     /// The box the template fills.
     fn bounds(&self) -> Option<Bounds> {
         let size = crate::templates::raw(&self.template)?.size;
-        let far_x = if self.mirror { 1 - size.0 } else { size.0 - 1 };
+        let far_x = if self.mirror == 2 { 1 - size.0 } else { size.0 - 1 };
+        let far_z = if self.mirror == 1 { 1 - size.2 } else { size.2 - 1 };
         let a = turn_about((0, 0, 0), self.rotation, self.pivot);
-        let b = turn_about((far_x, size.1 - 1, size.2 - 1), self.rotation, self.pivot);
+        let b = turn_about((far_x, size.1 - 1, far_z), self.rotation, self.pivot);
         let p = self.position;
         Some([p.0 + a.0.min(b.0), p.1, p.2 + a.2.min(b.2), p.0 + a.0.max(b.0), p.1 + size.1 - 1, p.2 + a.2.max(b.2)])
     }
@@ -378,6 +381,7 @@ impl Structures {
                     "mineshaft" => Some(Kind::Mineshaft),
                     "stronghold" => Some(Kind::Stronghold),
                     "ocean_monument" => Some(Kind::Monument),
+                    "woodland_mansion" => Some(Kind::Mansion),
                     _ => None,
                 };
                 let setups = def["setups"]
@@ -646,7 +650,7 @@ impl Structures {
                     let (door_x, door_z) = (position.0 + door.0, position.2 + door.2);
                     let height = land.heights(door_x >> 4, door_z >> 4)[((door_z & 15) * 16 + (door_x & 15)) as usize];
                     position.1 += height - 90 - 1;
-                    pieces.push(Built { template: template.to_owned(), position, rotation, pivot, keep_air: true, waterlog: false, integrity: None, hides_in: None, large: false, mirror: false, portal: None }.piece(Kind::Igloo)?);
+                    pieces.push(Built { template: template.to_owned(), position, rotation, pivot, keep_air: true, waterlog: false, integrity: None, hides_in: None, large: false, mirror: 0, portal: None }.piece(Kind::Igloo)?);
                 }
                 pieces
             }
@@ -672,7 +676,7 @@ impl Structures {
                     }
                 }
                 let y = if definition.beached { 90 } else { total / (size.0 * size.2).max(1) };
-                let mut piece = Built { template, position: (min_x, y, min_z), rotation, pivot: (4, 15), keep_air: false, waterlog: true, integrity: None, hides_in: None, large: false, mirror: false, portal: None }.piece(Kind::Shipwreck)?;
+                let mut piece = Built { template, position: (min_x, y, min_z), rotation, pivot: (4, 15), keep_air: false, waterlog: true, integrity: None, hides_in: None, large: false, mirror: 0, portal: None }.piece(Kind::Shipwreck)?;
                 if definition.beached {
                     // Half sunk into the beach, a little more or less by a roll made when it is placed.
                     piece.lowest_ground = Some(lowest - size.1 / 2);
@@ -706,6 +710,24 @@ impl Structures {
                 let orientation = random.next_int_bounded(4) as u8;
                 let monument = crate::monument::layout(&mut random, min_x - 29, min_z - 29, orientation);
                 vec![Piece { kind: Kind::Monument, bounds: crate::monument::building_box(min_x - 29, min_z - 29), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: Some(Arc::new(monument)) }]
+            }
+            Kind::Mansion => {
+                // Somewhere in the column the climate must make a dark forest.
+                let (x, z) = (min_x + 7, min_z + 7);
+                if !((crate::overworld::MIN_Y - 1) >> 2..=(crate::overworld::MIN_Y + crate::overworld::HEIGHT - 1) >> 2).any(|qy| definition.biomes.contains(&land.noise_biome(x >> 2, qy, z >> 2))) {
+                    return None;
+                }
+                let rotation = random.next_int_bounded(4) as u8;
+                // The lowest ground of the four corners of a square five blocks across, on the side it turns to.
+                let (ox, oz) = [(5, 5), (-5, 5), (-5, -5), (5, -5)][usize::from(rotation)];
+                let y = [(x, z), (x, z + oz), (x + ox, z), (x + ox, z + oz)].into_iter().map(|(cx, cz)| land.top_y(cx, cz)).min().unwrap_or(0);
+                if y < 60 || !definition.biomes.contains(&land.biome(x, y, z)) {
+                    return None;
+                }
+                crate::mansion::layout(&mut random, (x, y, z), rotation)
+                    .into_iter()
+                    .map(|part| Built { template: part.template, position: part.position, rotation: part.rotation, pivot: (0, 0), keep_air: true, waterlog: true, integrity: None, hides_in: None, large: false, mirror: part.mirror, portal: None }.piece(Kind::Mansion))
+                    .collect::<Option<Vec<_>>>()?
             }
             Kind::Stronghold => {
                 if !definition.biomes.contains(&land.biome(min_x, 0, min_z)) {
@@ -741,7 +763,7 @@ impl Structures {
                 let template = if random.next_float() < 0.05 { format!("ruined_portal/giant_portal_{}", 1 + random.next_int_bounded(3)) } else { format!("ruined_portal/portal_{}", 1 + random.next_int_bounded(10)) };
                 let size = crate::templates::raw(&template)?.size;
                 let rotation = random.next_int_bounded(4) as u8;
-                let mirror = random.next_float() >= 0.5;
+                let mirror = if random.next_float() >= 0.5 { 2 } else { 0 };
                 let mut built = Built { template, position: (min_x, 0, min_z), rotation, pivot: (size.0 / 2, size.2 / 2), keep_air: air_pocket, waterlog: true, integrity: None, hides_in: None, large: false, mirror, portal: None };
                 let b = built.bounds()?;
                 let middle = (b[0] + (b[3] - b[0] + 1) / 2, b[2] + (b[5] - b[2] + 1) / 2);
@@ -834,7 +856,7 @@ impl Structures {
                                 laid.insert(world);
                             }
                         }
-                        let built = Built { template, position: (at.0, y, at.1), rotation, pivot: (0, 0), keep_air: false, waterlog: true, integrity: Some(integrity), hides_in: Some(if definition.warm { "sand" } else { "gravel" }), large, mirror: false, portal: None };
+                        let built = Built { template, position: (at.0, y, at.1), rotation, pivot: (0, 0), keep_air: false, waterlog: true, integrity: Some(integrity), hides_in: Some(if definition.warm { "sand" } else { "gravel" }), large, mirror: 0, portal: None };
                         pieces.push(built.piece(Kind::OceanRuin)?);
                     }
                     Some(())

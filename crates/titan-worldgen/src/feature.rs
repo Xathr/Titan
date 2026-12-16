@@ -1992,7 +1992,7 @@ impl Decorator {
                     if std::env::var("TRACE").is_ok() {
                         println!("TR {} {} {} {}", b[0], b[1], b[2], random.0.lo_for_trace());
                         if std::env::var("TRACE").is_ok_and(|v| v == "2") {
-                            println!("TRP {:?} {:?} {:?} {:?}", piece.kind, piece.bounds, piece.hall, piece.shaft);
+                            println!("TRP {:?} {:?} {:?} {:?} {:?}", piece.kind, piece.bounds, piece.hall, piece.shaft, piece.built.as_ref().map(|b| (&b.template, b.position, b.rotation, b.mirror)));
                         }
                     }
                     match piece.pool.as_deref() {
@@ -2000,6 +2000,9 @@ impl Decorator {
                         None => pieces::place(&piece, region, &self.ctx, region.center, &mut random, self.seed),
                         Some(pool) => self.place_pool_element(&pool.element, pool.position, pool.rotation, region, &mut random, (origin_x, origin_z)),
                     }
+                }
+                if start.pieces.first().is_some_and(|p| p.kind == crate::structure::Kind::Mansion) {
+                    pieces::mansion_foundation(&start.pieces, region, &self.ctx, (origin_x, origin_z));
                 }
             }
             region.placing_structure = false;

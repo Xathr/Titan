@@ -62,6 +62,10 @@ pub(super) fn register(palette: &mut Palette) {
     for plain in ["spruce_planks", "oak_log[axis=y]", "potted_red_mushroom", "crafting_table", "cauldron"] {
         palette.id(plain);
     }
+    for facing in FACINGS {
+        palette.id(&format!("chest[facing={facing},type=single,waterlogged=false]"));
+    }
+    palette.id("cobblestone");
     for stairs in ["spruce_stairs"] {
         for facing in FACINGS {
             for shape in SHAPES {
@@ -412,7 +416,7 @@ pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, 
     let mut canvas = Canvas { region, ctx, chunk, bounds: piece.bounds, orientation: piece.orientation, fences: Vec::new(), sand: Vec::new(), roof_spot: None, seed };
     match piece.kind {
         // Pieces from pools are templates, placed elsewhere.
-        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin | Kind::RuinedPortal => {}
+        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin | Kind::RuinedPortal | Kind::Mansion => {}
         Kind::Mineshaft => super::mineshaft::place(piece, canvas.region, ctx, chunk, random),
         Kind::Monument => {
             if let Some(monument) = piece.monument.as_deref() {
@@ -933,7 +937,7 @@ pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTempl
             extra.push(super::template::Processor::Hide { from, to, seed });
         }
     }
-    let markers = super::template::place_built(templates, &built.template, built.position, built.rotation, built.pivot, built.keep_air, built.waterlog, &extra, region, ctx, chunk, random);
+    let markers = super::template::place_built(templates, &built.template, built.position, built.rotation, built.mirror, built.pivot, built.keep_air, built.waterlog, &extra, region, ctx, chunk, random);
     for (pos, note) in markers {
         if piece.kind == Kind::OceanRuin {
             let wet = ctx.fluid_of(region.get(pos.0, pos.1, pos.2)) == 1;
@@ -953,6 +957,10 @@ pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTempl
                 }
                 _ => {}
             }
+            continue;
+        }
+        if piece.kind == Kind::Mansion {
+            mansion_marker(built, pos, &note, region, ctx, random);
             continue;
         }
         let table = match (piece.kind, note.as_str()) {
@@ -977,6 +985,67 @@ pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTempl
         if inside(trapdoor) && below != AIR && ctx.name(below) != "ladder" {
             if let Some(&snow) = ctx.ids.get("snow_block") {
                 region.set(trapdoor.0, trapdoor.1, trapdoor.2, snow);
+            }
+        }
+    }
+}
+
+/// `WoodlandMansionPiece.handleDataMarker`: chests facing the way the room
+/// is turned, and the evokers, vindicators and allays that live there.
+fn mansion_marker(built: &crate::structure::Built, pos: Pos, note: &str, region: &mut Region, ctx: &Ctx, random: &mut Wg) {
+    if let Some(side) = note.strip_prefix("Chest") {
+        let facing = match side {
+            "North" => FACINGS[usize::from(built.rotation) % 4],
+            "East" => FACINGS[(1 + usize::from(built.rotation)) % 4],
+            "South" => FACINGS[(2 + usize::from(built.rotation)) % 4],
+            "West" => FACINGS[(3 + usize::from(built.rotation)) % 4],
+            _ => "north",
+        };
+        if ctx.name(region.get(pos.0, pos.1, pos.2)) != "chest" {
+            if let Some(&chest) = ctx.ids.get(&format!("chest[facing={facing},type=single,waterlogged=false]")) {
+                region.set(pos.0, pos.1, pos.2, chest);
+                region.note_loot(pos, "chests/woodland_mansion");
+                random.next_long();
+            }
+        }
+        return;
+    }
+    let kind = match note {
+        "Mage" => "evoker",
+        "Warrior" => "vindicator",
+        "Group of Allays" => "allay",
+        _ => return,
+    };
+    region.note_creature(pos, kind);
+    region.set(pos.0, pos.1, pos.2, AIR);
+}
+
+/// `WoodlandMansionStructure.afterPlace`: cobblestone from the floor of the
+/// mansion down to the ground, under every part of it that has a block there.
+pub(super) fn mansion_foundation(pieces: &[Piece], region: &mut Region, ctx: &Ctx, chunk: (i32, i32)) {
+    let Some(first) = pieces.first() else { return };
+    let mut all = first.bounds;
+    for piece in pieces {
+        for i in 0..3 {
+            all[i] = all[i].min(piece.bounds[i]);
+            all[i + 3] = all[i + 3].max(piece.bounds[i + 3]);
+        }
+    }
+    let Some(&cobblestone) = ctx.ids.get("cobblestone") else { return };
+    let floor = all[1];
+    let empty = |id: u16| matches!(ctx.name(id), "air" | "cave_air" | "void_air");
+    for x in chunk.0..chunk.0 + 16 {
+        for z in chunk.1..chunk.1 + 16 {
+            let inside = |b: &crate::structure::Bounds| x >= b[0] && x <= b[3] && z >= b[2] && z <= b[5] && floor >= b[1] && floor <= b[4];
+            if empty(region.get(x, floor, z)) || !inside(&all) || !pieces.iter().any(|p| inside(&p.bounds)) {
+                continue;
+            }
+            for y in (crate::feature::MIN_Y + 1..floor).rev() {
+                let here = region.get(x, y, z);
+                if !empty(here) && !matches!(ctx.name(here), "water" | "lava") {
+                    break;
+                }
+                region.set(x, y, z, cobblestone);
             }
         }
     }

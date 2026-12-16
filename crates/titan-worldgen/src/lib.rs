@@ -11,6 +11,7 @@ pub mod density;
 pub mod feature;
 pub mod jigsaw;
 pub mod legacy_noise;
+pub mod mansion;
 pub mod mineshaft;
 pub mod monument;
 pub mod noise;
