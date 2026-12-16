@@ -181,6 +181,20 @@ impl Perlin {
     /// does it for whole volumes. It splits the gradient into its horizontal
     /// and vertical parts, so the last bits can differ from [`Perlin::get`].
     pub fn add_to_volume(&self, out: &mut [f32], volume: &Volume, xz_scale: f64, y_scale: f64, amplitude: f32) {
+        // What depends only on the height is the same for every column: work it out once.
+        let rows: Vec<(i32, f32, f32)> = (0..volume.size[1])
+            .map(|iy| {
+                let original_y = f64::from(volume.block(1, iy)) * y_scale;
+                let y = wrap(original_y) + self.offset.1;
+                let floor_y = floor_i32(y);
+                let rel_y = y - f64::from(floor_y);
+                let fudged = match self.smear {
+                    None => rel_y as f32,
+                    Some(scale) => (rel_y - smear_offset(original_y, rel_y, scale)) as f32,
+                };
+                (floor_y, smoothstep(rel_y as f32), fudged)
+            })
+            .collect();
         let mut index = 0;
         for iz in 0..volume.size[2] {
             let z = wrap(f64::from(volume.block(2, iz)) * xz_scale) + self.offset.2;
@@ -193,16 +207,7 @@ impl Perlin {
                 let rel_x = (x - f64::from(floor_x)) as f32;
                 let (x0, x1) = (self.permute(floor_x), self.permute(floor_x + 1));
                 let alpha_x = smoothstep(rel_x);
-                for iy in 0..volume.size[1] {
-                    let original_y = f64::from(volume.block(1, iy)) * y_scale;
-                    let y = wrap(original_y) + self.offset.1;
-                    let floor_y = floor_i32(y);
-                    let rel_y = y - f64::from(floor_y);
-                    let alpha_y = smoothstep(rel_y as f32);
-                    let fudged = match self.smear {
-                        None => rel_y as f32,
-                        Some(scale) => (rel_y - smear_offset(original_y, rel_y, scale)) as f32,
-                    };
+                for &(floor_y, alpha_y, fudged) in &rows {
                     let xy00 = self.permute(x0 + floor_y);
                     let xy01 = self.permute(x0 + floor_y + 1);
                     let xy10 = self.permute(x1 + floor_y);

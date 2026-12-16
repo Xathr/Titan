@@ -284,6 +284,8 @@ pub struct Players {
     spawn: (f64, f64, f64),
     /// Where each player's data is kept, if the world is saved.
     data_dir: Mutex<Option<std::path::PathBuf>>,
+    /// The seed of the world, which saved players are checked against.
+    world_seed: std::sync::OnceLock<i64>,
 }
 
 impl Players {
@@ -298,7 +300,16 @@ impl Players {
     }
 
     pub fn with_spawn(max: usize, spawn: (f64, f64, f64)) -> Self {
-        Self { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), spawn, data_dir: Mutex::new(None) }
+        Self { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), spawn, data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }
+    }
+
+    /// Notes the seed of the world, which saved players are checked against.
+    pub fn set_world_seed(&self, seed: i64) {
+        let _ = self.world_seed.set(seed);
+    }
+
+    fn world_seed(&self) -> Option<i64> {
+        self.world_seed.get().copied()
     }
 
     /// Players' positions and inventories are kept in this folder from now on.
@@ -318,7 +329,7 @@ impl Players {
             .members()
             .iter()
             .filter(|(_, m)| m.announced)
-            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)) }))
+            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), world_seed: self.world_seed() }))
             .collect();
         let mut written = 0;
         for (id, data) in &all {
@@ -613,6 +624,15 @@ impl Players {
         let mut motion = Motion::at(self.spawn.0, self.spawn.1, self.spawn.2);
         let (mut game_mode, mut slots, mut xp) = (self.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
         let mut bed = None;
+        // A place saved in another world (one made again with another seed) would put them anywhere, even underground.
+        let saved = saved.map(|mut data| {
+            if data.world_seed.is_some_and(|seed| Some(seed) != self.world_seed()) {
+                tracing::info!("§7{name}'s saved place is from another world; they start at the spawn");
+                data.position = self.spawn;
+                data.bed = None;
+            }
+            data
+        });
         if let Some(data) = saved {
             motion = Motion::at(data.position.0, data.position.1, data.position.2);
             motion.yaw = data.yaw;
@@ -1100,7 +1120,7 @@ impl Drop for PlayerSlot<'_> {
         let announced = gone.as_ref().is_some_and(|m| m.announced);
         if let (Some(m), Some(dir)) = (&gone, self.players.data_dir()) {
             if m.announced {
-                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)) };
+                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), world_seed: self.players.world_seed() };
                 if let Err(e) = data.save(&dir, self.uuid) {
                     warn!("could not save the data of {}: {e}", self.name);
                 }

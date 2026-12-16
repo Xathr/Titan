@@ -30,6 +30,8 @@ pub struct PlayerData {
     pub slots: Vec<(u8, Vec<u8>)>,
     /// The bed the player comes back to after dying, if they have slept in one.
     pub bed: Option<(i32, i32, i32)>,
+    /// The seed of the world the player was in, so a place from another world is not used.
+    pub world_seed: Option<i64>,
 }
 
 impl PlayerData {
@@ -81,7 +83,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, world_seed: Some(42) })
     }
 
     /// The player as the game saves one.
@@ -113,6 +115,9 @@ impl PlayerData {
             ("UUID", Tag::IntArray(vec![(a >> 32) as i32, a as i32, (b >> 32) as i32, b as i32])),
             ("Inventory", Tag::List(inventory)),
         ]);
+        if let (Some(seed), Tag::Compound(items)) = (self.world_seed, &mut tag) {
+            items.push(("TitanWorldSeed".to_owned(), Tag::Long(seed)));
+        }
         if let (Some((x, y, z)), Tag::Compound(items)) = (self.bed, &mut tag) {
             items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String("minecraft:overworld".into()))])));
         }
@@ -142,6 +147,9 @@ impl PlayerData {
         }
         Some(Self { position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
             Some(Tag::IntArray(p)) if p.len() == 3 => Some((p[0], p[1], p[2])),
+            _ => None,
+        }, world_seed: match tag.get("TitanWorldSeed") {
+            Some(Tag::Long(seed)) => Some(*seed),
             _ => None,
         } })
     }
@@ -239,7 +247,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None }
+        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42) }
     }
 
     #[test]

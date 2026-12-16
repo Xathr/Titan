@@ -352,15 +352,17 @@ fn solid(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
 fn supported(shared: &Shared, pos: (i32, i32, i32), state: u16, parts: bool) -> bool {
     let blocks = shared.world.blocks();
     placement::needs(blocks, state).into_iter().all(|need| {
-        let (offset, part) = match need {
-            Need::Solid(o) => (o, false),
-            Need::Part(o) => (o, true),
+        let (offset, part, ground) = match need {
+            Need::Solid(o) => (o, false, false),
+            Need::Part(o) => (o, true, false),
+            Need::Ground(o) => (o, false, true),
         };
         if part && !parts {
             return true;
         }
         match shared.world.block_at(pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2) {
             Some(other) if part => blocks.def_of(other).zip(blocks.def_of(state)).is_some_and(|(a, b)| a.name == b.name),
+            Some(other) if ground => placement::ground_suits(blocks.name_of(state), blocks.name_of(other)),
             Some(other) => !blocks.is_air(other) && blocks.fluid_of(other).is_none(),
             None => false,
         }
@@ -384,6 +386,13 @@ fn settle(shared: &Shared, pos: (i32, i32, i32)) {
             if shared.edit_block(at, AIR).is_ok() {
                 connect::refresh(shared, at);
                 work.push(at);
+                // It pops off as if broken: pieces fly, and it drops what it would (once, for a two-part block).
+                shared.players.broadcast(frame(&titan_protocol::packets::play::LevelEvent { event: titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos: at, data: i32::from(state) }));
+                let blocks = shared.world.blocks();
+                let upper_half = blocks.def_of(state).is_some_and(|d| d.get(state, "half") == Some("upper"));
+                if !upper_half {
+                    drop_for_break(shared, Some(state), at, None, None);
+                }
             }
         }
     }

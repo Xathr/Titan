@@ -1116,6 +1116,15 @@ mod tests {
         // Ripe wheat gives wheat (and seeds); young wheat would give only a seed.
         let loot = crate::drops::drops_for_block("wheat", |p| blocks.property(ripe, p).map(str::to_owned), || 0.5);
         assert!(loot.iter().any(|(i, _)| *i == item("wheat")), "{loot:?}");
+        // Grass on grass and wheat on farmland go when the ground under them is broken.
+        let grass = blocks.parse_state("short_grass").unwrap();
+        shared.edit_block((2, -60, 1), grass).unwrap();
+        dig(&mut s, 0, (2, -61, 1), 20).await;
+        dig(&mut s, 0, (3, -61, 3), 21).await;
+        settle().await;
+        assert!(blocks.is_air(at((2, -61, 1))), "ground broken: {}", blocks.name_of(at((2, -61, 1))));
+        assert!(blocks.is_air(at((2, -60, 1))), "the grass went with its ground: {}", blocks.name_of(at((2, -60, 1))));
+        assert!(blocks.is_air(at((3, -60, 3))), "the wheat went with its farmland: {}", blocks.name_of(at((3, -60, 3))));
     }
 
     /// A sapling gets ready, then becomes a tree: a trunk with leaves round its top.

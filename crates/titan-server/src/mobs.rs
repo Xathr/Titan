@@ -267,8 +267,10 @@ pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
 
 /// Whether a block of this name can be walked through: small plants and thin snow.
 pub fn walk_through(n: &str) -> bool {
-    let plant = ["grass", "flower", "fern", "dandelion", "poppy", "tulip", "sapling", "azalea_bush", "orchid", "allium", "bluet", "daisy", "cornflower", "lily_of_the_valley", "bush", "leaf_litter", "petals"].iter().any(|p| n.contains(p)) && !n.ends_with("_block");
-    plant || n == "snow"
+    let plant = ["grass", "flower", "fern", "dandelion", "poppy", "tulip", "sapling", "orchid", "allium", "bluet", "daisy", "cornflower", "lily_of_the_valley", "bush", "leaf_litter", "petals"].iter().any(|p| n.contains(p)) && !n.ends_with("_block");
+    // Leaves (flowering azalea leaves among them), azalea bushes and flower pots are in the way, whatever they are called.
+    let solid_anyway = n.contains("leaves") || n.contains("azalea") || n == "flower_pot" || n.starts_with("potted_");
+    (plant && !solid_anyway) || n == "snow"
 }
 
 /// Whether the block can be stood on.

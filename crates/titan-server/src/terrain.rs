@@ -191,7 +191,7 @@ impl Vanilla {
             let n = name(lx, y, lz);
             n != "air" && !crate::mobs::walk_through(n)
         });
-        let ground = |n: &str| !(n.ends_with("leaves") || n.ends_with("_log") || n.ends_with("_stem") || n.contains("mushroom_block") || n == "water" || n == "lava" || n == "ice" || n == "cactus" || n == "bamboo" || n == "vine");
+        let ground = |n: &str| !(n.ends_with("leaves") || n == "powder_snow" || n.contains("azalea") || n == "magma_block" || n == "pointed_dripstone" || n.ends_with("_log") || n.ends_with("_stem") || n.contains("mushroom_block") || n == "water" || n == "lava" || n == "ice" || n == "cactus" || n == "bamboo" || n == "vine");
         let (lx, lz) = (x & 15, z & 15);
         let mut around: Vec<(i32, i32)> = (0..16).flat_map(|a| (0..16).map(move |b| (a, b))).collect();
         around.sort_by_key(|(a, b)| (a - lx).pow(2) + (b - lz).pow(2));
@@ -449,10 +449,12 @@ impl Generator {
                     None => self.surface(x, z),
                 };
                 let mut best = (0, 0);
-                'search: for ring in 0..40 {
-                    let r = ring * 8;
+                // Rings out from the middle: close ones finely, then (on a world of sea) far ones coarsely.
+                let rings = (0..40).map(|ring| (ring, 8)).chain((11..=64).map(|ring| (ring, 32)));
+                'search: for (ring, spacing) in rings {
+                    let r = ring * spacing;
                     for step in 0..=(ring * 2).max(1) {
-                        let t = step * 8 - r;
+                        let t = step * spacing - r;
                         for (x, z) in [(t, -r), (t, r), (-r, t), (r, t)] {
                             let ground = ground_at(x, z);
                             if ground > SEA_LEVEL + 1 && ground < ROCK_LINE - 10 {
@@ -938,6 +940,73 @@ mod tests {
         assert!(biomes.iter().flatten().all(|id| *id > 0));
         let (x, y, z) = g.spawn_point();
         assert!(y > 0.0 && x.abs() < 1000.0 && z.abs() < 1000.0, "spawn {x} {y} {z}");
+    }
+
+    /// Chunks come out the same whatever order, and on however many threads, they are made in.
+    #[test]
+    #[ignore = "slow: makes many chunks twice"]
+    fn chunks_do_not_depend_on_the_order_they_are_made_in() {
+        let blocks = WorldBlocks::load();
+        let seed = std::env::var("SEED").ok().and_then(|s| s.parse().ok()).unwrap_or(7919u64);
+        let r = 5;
+        let keys: Vec<(i32, i32)> = (-r..=r).flat_map(|x| (-r..=r).map(move |z| (x, z))).collect();
+        let one = Generator::new(Kind::Vanilla, seed, &blocks, 0);
+        let _ = one.spawn_point();
+        let first: Vec<Vec<Section>> = keys.iter().map(|&(x, z)| one.chunk(x, z)).collect();
+        let other = std::sync::Arc::new(Generator::new(Kind::Vanilla, seed, &blocks, 0));
+        let next = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let mut order = keys.clone();
+        order.reverse();
+        let order = std::sync::Arc::new(order);
+        let made = std::sync::Arc::new(std::sync::Mutex::new(std::collections::HashMap::new()));
+        let workers: Vec<_> = (0..4)
+            .map(|_| {
+                let (other, next, order, made) = (other.clone(), next.clone(), order.clone(), made.clone());
+                std::thread::spawn(move || {
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&(x, z)) = order.get(i) else { break };
+                        let sections = other.chunk(x, z);
+                        made.lock().unwrap().insert((x, z), sections);
+                    }
+                })
+            })
+            .collect();
+        for w in workers {
+            w.join().unwrap();
+        }
+        let made = made.lock().unwrap();
+        let mut differ = Vec::new();
+        for (i, key) in keys.iter().enumerate() {
+            let (a, b) = (&first[i], &made[key]);
+            let cells = (0..SECTIONS).flat_map(|s| (0..SECTION_VOLUME).map(move |c| (s, c))).filter(|&(s, c)| a[s].get(c) != b[s].get(c)).count();
+            if cells > 0 {
+                differ.push((*key, cells));
+            }
+        }
+        assert!(differ.is_empty(), "chunks that came out differently: {differ:?}");
+    }
+
+    /// New players stand in the open on new worlds, whatever the seed.
+    #[test]
+    #[ignore = "slow: makes many worlds"]
+    fn spawn_is_in_the_open_for_many_seeds() {
+        let blocks = WorldBlocks::load();
+        let mut bad = Vec::new();
+        for seed in 1..=std::env::var("SEEDS").ok().and_then(|s| s.parse().ok()).unwrap_or(12u64) {
+            let g = Generator::new(Kind::Vanilla, seed * 7919, &blocks, 0);
+            let (x, y, z) = g.spawn_point();
+            let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+            let sections = g.chunk(bx >> 4, bz >> 4);
+            let at = |y: i32| blocks.name_of(sections[((y - MIN_Y) >> 4) as usize].get(((((y - MIN_Y) & 15) << 8) | ((bz & 15) << 4) | (bx & 15)) as usize)).to_owned();
+            let (below, feet, head) = (at(by - 1), at(by), at(by + 1));
+            println!("seed {} spawn {x} {y} {z}: below {below}, feet {feet}, head {head}", seed * 7919);
+            let open = |n: &str| n == "air" || crate::mobs::walk_through(n);
+            if !open(&feet) || !open(&head) {
+                bad.push((seed * 7919, feet, head));
+            }
+        }
+        assert!(bad.is_empty(), "{bad:?}");
     }
 
     #[test]

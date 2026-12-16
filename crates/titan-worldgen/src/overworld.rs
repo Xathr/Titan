@@ -1161,7 +1161,7 @@ mod tests {
     fn finished_chunk_timing() {
         let data = Data::load();
         let world = Overworld::new(&data, 1);
-        let n = 8;
+        let n: i32 = std::env::var("N").ok().and_then(|v| v.parse().ok()).unwrap_or(8);
         let t = std::time::Instant::now();
         for cz in 0..n {
             for cx in 0..n {

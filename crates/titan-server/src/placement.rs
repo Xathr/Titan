@@ -201,6 +201,8 @@ pub enum Need {
     Solid((i32, i32, i32)),
     /// The other half of the same block at this offset.
     Part((i32, i32, i32)),
+    /// Ground this plant can grow in at this offset (grass on soil, crops on farmland and so on).
+    Ground((i32, i32, i32)),
 }
 
 fn step(name: &str) -> (i32, i32, i32) {
@@ -233,13 +235,45 @@ pub fn ground_suits(plant: &str, ground: &str) -> bool {
         SOIL.contains(&ground) || matches!(ground, "sand" | "red_sand" | "suspicious_sand") || ground.ends_with("terracotta") && !ground.contains("glazed")
     } else if green {
         SOIL.contains(&ground)
+    } else if matches!(plant, "wheat" | "carrots" | "potatoes" | "beetroots" | "melon_stem" | "pumpkin_stem" | "attached_melon_stem" | "attached_pumpkin_stem" | "torchflower_crop" | "pitcher_crop") {
+        ground == "farmland"
+    } else if plant == "nether_wart" {
+        ground == "soul_sand"
     } else {
         true
     }
 }
 
+/// Whether a block is a plant that needs particular ground under it.
+fn picky_plant(plant: &str) -> bool {
+    !ground_suits(plant, "air")
+}
+
+/// Blocks that sit on the block below and go when it does (whatever it is).
+fn rests_on_floor(name: &str) -> bool {
+    name.ends_with("_carpet")
+        || name.ends_with("_pressure_plate")
+        || name.ends_with("rail")
+        || name.ends_with("candle")
+        || name.ends_with("_mushroom") && !name.ends_with("_block")
+        || name.ends_with("_fungus")
+        || name.ends_with("_roots") && name != "mangrove_roots" && name != "muddy_mangrove_roots"
+        || matches!(name, "redstone_wire" | "repeater" | "comparator" | "snow" | "sugar_cane" | "cactus" | "azalea" | "flowering_azalea" | "leaf_litter" | "nether_sprouts" | "bamboo" | "bamboo_sapling" | "sea_pickle" | "lily_pad" | "frogspawn" | "sweet_berry_bush" | "flower_pot" | "cake" | "candle_cake")
+        || name.starts_with("potted_")
+}
+
 pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
-    let Some(def) = blocks.def_of(state) else { return Vec::new() };
+    let Some(def) = blocks.def_of(state) else {
+        // A block with no properties: plants and the like that sit on what is below.
+        let name = blocks.name_of(state);
+        return if picky_plant(name) {
+            vec![Need::Ground((0, -1, 0))]
+        } else if rests_on_floor(name) {
+            vec![Need::Solid((0, -1, 0))]
+        } else {
+            Vec::new()
+        };
+    };
     let name = def.name.as_str();
     let facing = def.get(state, "facing");
     if def.has("face") {
@@ -253,6 +287,7 @@ pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
     if def.has("half") && def.values("half").is_some_and(|v| v.iter().any(|x| x == "upper")) {
         return match def.get(state, "half") {
             Some("upper") => vec![Need::Part((0, -1, 0))],
+            _ if picky_plant(name) => vec![Need::Ground((0, -1, 0)), Need::Part((0, 1, 0))],
             _ if def.has("hinge") => vec![Need::Solid((0, -1, 0)), Need::Part((0, 1, 0))],
             _ => vec![Need::Solid((0, -1, 0)), Need::Part((0, 1, 0))],
         };
@@ -275,12 +310,29 @@ pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
     if name.ends_with("lantern") {
         return vec![Need::Solid((0, 1, 0))];
     }
+    if picky_plant(name) {
+        return vec![Need::Ground((0, -1, 0))];
+    }
+    if rests_on_floor(name) {
+        return vec![Need::Solid((0, -1, 0))];
+    }
     Vec::new()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plants_and_floor_blocks_need_what_is_under_them() {
+        let blocks = WorldBlocks::load();
+        let state = |n: &str| blocks.parse_state(n).unwrap();
+        assert_eq!(needs(&blocks, state("short_grass")), vec![Need::Ground((0, -1, 0))]);
+        assert_eq!(needs(&blocks, state("wheat")), vec![Need::Ground((0, -1, 0))]);
+        assert_eq!(needs(&blocks, state("red_carpet")), vec![Need::Solid((0, -1, 0))]);
+        assert_eq!(needs(&blocks, state("tall_grass[half=lower]")), vec![Need::Ground((0, -1, 0)), Need::Part((0, 1, 0))]);
+        assert!(needs(&blocks, state("stone")).is_empty() && needs(&blocks, state("oak_leaves")).is_empty());
+    }
 
     #[test]
     fn plants_go_only_where_the_game_lets_them() {

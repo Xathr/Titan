@@ -152,74 +152,98 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 /// The commands announced to clients; keep in sync with [`run`].
 pub const NAMES: [&str; 56] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
 
-/// What `/help` lists, in order: how to type it and what it does.
-const HELP: [(&str, &str); 40] = [
-    ("/help [page]", "this list, a few commands at a time"),
-    ("/list", "who is online"),
-    ("/msg <player> <message>", "tell one player something privately (/tell and /w work too)"),
-    ("/r <message>", "answer whoever last messaged you"),
-    ("/gamemode <mode> [player]", "change a game mode: creative, survival, spectator or adventure (/gm does the same)"),
-    ("/gmc, /gms, /gmsp, /gma [player]", "shortcuts for creative, survival, spectator and adventure"),
-    ("/tp <x y z | player> | <player> <x y z | player>", "teleport yourself or another player (/teleport works too; ~ means here)"),
-    ("/speed <0-10> [walk|fly] [player]", "how fast a player walks or flies (1 is normal)"),
-    ("/time <set|add|query> ...", "set day, noon, night, midnight or a number of ticks; add ticks; query"),
-    ("/day, /noon, /night, /midnight", "set the time of day"),
-    ("/weather <clear|rain|thunder>", "change the weather (/sun, /rain and /thunder do the same)"),
-    ("/say <message>", "tell everyone something (/me does it as an action)"),
-    ("/setblock <x y z> <block>", "change one block, for example oak_stairs[facing=east]"),
-    ("/fill <x1 y1 z1> <x2 y2 z2> <block>", "fill a box with a block (up to 32768 blocks; ~ means here)"),
-    ("/give <player> <item> [count]", "put items in a player's inventory, for example /give Zed cooked_beef 16"),
-    ("/xp <player> <points>", "give a player experience points"),
-    ("/kill [player]", "kill a player in survival or adventure mode"),
-    ("/seed", "the number this world was made from"),
-    ("/light", "the light level where you stand"),
-    ("/tps", "ticks per second over the last 1, 5 and 15 minutes (20 is perfect)"),
-    ("/mspt", "how long server ticks take (they must stay under 50 ms)"),
-    ("/lag", "a summary: tick rate, tick time, memory and uptime"),
-    ("/memory", "how much memory the server is using"),
-    ("/uptime", "how long the server has been running"),
-    ("/ping", "your connection delay to the server"),
-    ("/version", "which Titan and which Minecraft version this is"),
-    ("/me <action>", "say something about yourself"),
-    ("/plugins", "the plugins loaded (Titan has its features built in)"),
-    ("/op <player>", "make a player an operator, who may use every command (kept in ops.txt)"),
-    ("/deop <player>", "take a player's operator rights away"),
-    ("/ops", "list the operators"),
-    ("/kick <player> [reason]", "send a player off the server"),
-    ("/ban <player> [reason]", "keep a player off the server (kept in banned.txt)"),
-    ("/pardon <player>", "let a banned player back (/unban works too)"),
-    ("/banlist", "list the banned players"),
-    ("/whitelist <on|off|add|remove|list|reload> [player]", "who may join while the whitelist is on (kept in whitelist.txt)"),
-    ("/broadcast <message>", "announce something to everyone (/bc works too)"),
-    ("/save-all", "save the world and players now"),
-    ("/reload", "read ops.txt, banned.txt and whitelist.txt again"),
-    ("/stop", "save everything and stop the server"),
+/// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
+const HELP: [(&str, &str, &str, &str); 36] = [
+    ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
+    ("Chat", "/list", "who is online", ""),
+    ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
+    ("Chat", "/r <message>", "answer whoever last messaged you", ""),
+    ("Chat", "/me <action>", "say something about yourself", ""),
+    ("Chat", "/say <message>", "tell everyone something, in your name", ""),
+    ("Chat", "/broadcast <message>", "announce something to everyone", "/bc"),
+    ("Player", "/gamemode <mode> [player]", "creative, survival, spectator or adventure", "/gm, /gmc, /gms, /gmsp, /gma"),
+    ("Player", "/tp <x y z | player> [x y z | player]", "teleport yourself or another player (~ means here)", "/teleport"),
+    ("Player", "/speed <0-10> [walk|fly] [player]", "how fast a player walks or flies (1 is normal)", ""),
+    ("Player", "/give <player> <item> [count]", "put items in a player's inventory", ""),
+    ("Player", "/xp <player> <points>", "give a player experience points", ""),
+    ("Player", "/kill [player]", "kill a player in survival or adventure", ""),
+    ("World", "/time <set|add|query> [value]", "day, noon, night, midnight or a number of ticks", "/day, /noon, /night, /midnight"),
+    ("World", "/weather <clear|rain|thunder>", "change the weather", "/sun, /rain, /thunder"),
+    ("World", "/setblock <x y z> <block>", "change one block, e.g. oak_stairs[facing=east]", ""),
+    ("World", "/fill <x y z> <x y z> <block>", "fill a box with a block (up to 32768)", ""),
+    ("World", "/seed", "the number this world was made from", ""),
+    ("World", "/light", "the light level where you stand", ""),
+    ("Server", "/tps", "ticks per second, last 1, 5 and 15 minutes (20 is perfect)", ""),
+    ("Server", "/mspt", "how long ticks take (under 50 ms keeps up)", ""),
+    ("Server", "/lag", "tick rate, tick time, memory and uptime together", ""),
+    ("Server", "/memory", "memory the server uses", "/mem"),
+    ("Server", "/uptime", "how long the server has been running", ""),
+    ("Server", "/ping", "your connection delay", ""),
+    ("Server", "/version", "the Titan and Minecraft versions", "/about, /ver"),
+    ("Server", "/plugins", "plugins loaded (Titan has its features built in)", "/pl"),
+    ("Admin", "/op <player>", "make a player an operator (ops.txt)", ""),
+    ("Admin", "/deop <player>", "take a player's operator rights away", ""),
+    ("Admin", "/ops", "list the operators", ""),
+    ("Admin", "/kick <player> [reason]", "send a player off the server", ""),
+    ("Admin", "/ban <player> [reason]", "keep a player off (banned.txt)", ""),
+    ("Admin", "/pardon <player>", "let a banned player back; /banlist lists them", "/unban"),
+    ("Admin", "/whitelist <on|off|add|remove|list|reload>", "who may join while it is on (whitelist.txt)", ""),
+    ("Admin", "/save-all", "save the world and players now; /reload reads the lists again", ""),
+    ("Admin", "/stop", "save everything and stop the server", ""),
 ];
 
-/// How many commands one page of `/help` shows.
-const HELP_PAGE: usize = 5;
+/// How many commands one page of `/help` shows in chat.
+const HELP_PAGE: usize = 8;
 
-/// `/help [page]`: a page of the command list, each command with its use on one
-/// line and what it does on the next.
+/// The command an entry of [`HELP`] is for.
+fn help_name(usage: &str) -> &str {
+    usage.trim_start_matches('/').split([' ', ',']).next().unwrap_or_default()
+}
+
+/// `/help [page | topic | command]`: the commands whoever asks may use, by topic.
 fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    // Only what whoever asks may use.
-    let shown: Vec<&(&str, &str)> = HELP.iter().filter(|(usage, _)| allowed(usage.trim_start_matches('/').split([' ', ',']).next().unwrap_or_default(), ctx)).collect();
+    let shown: Vec<&(&str, &str, &str, &str)> = HELP.iter().filter(|e| allowed(help_name(e.1), ctx)).collect();
+    let line = |e: &(&str, &str, &str, &str)| format!("§b{} §8- §7{}", e.1, e.2);
+    let arg = command.split_whitespace().nth(1).map(|w| w.trim_start_matches('/').to_ascii_lowercase());
+    // One command in full, found by any of its names.
+    if let Some(word) = arg.as_deref().filter(|w| w.parse::<usize>().is_err()) {
+        if let Some(e) = shown.iter().find(|e| help_name(e.1) == word || e.3.split(", ").any(|alias| alias.trim_start_matches('/') == word)) {
+            let mut lines = vec![format!("# {}", e.1), format!("§7{}", e.2)];
+            if !e.3.is_empty() {
+                lines.push(format!("§8Also: §7{}", e.3));
+            }
+            lines.push("§8<> is needed, [] is optional.".to_owned());
+            return lines;
+        }
+        let topic: Vec<String> = shown.iter().filter(|e| e.0.eq_ignore_ascii_case(word)).map(|e| line(e)).collect();
+        if !topic.is_empty() {
+            let mut lines = vec![format!("# {} commands", shown.iter().find(|e| e.0.eq_ignore_ascii_case(word)).map_or("", |e| e.0))];
+            lines.extend(topic);
+            return lines;
+        }
+        return vec![format!("! No command or topic called {word}. Try /help, or /help <command>.")];
+    }
     // The console has room for the whole list at once.
     let per_page = if ctx.name == CONSOLE { shown.len().max(1) } else { HELP_PAGE };
     let pages = shown.len().div_ceil(per_page).max(1);
-    let page = match command.split_whitespace().nth(1) {
+    let page = match arg.as_deref().map(str::parse::<usize>) {
         None => 1,
-        Some(word) => match word.parse::<usize>() {
-            Ok(n) if (1..=pages).contains(&n) => n,
-            _ => return vec![format!("! There are pages 1 to {pages}: /help <page>")],
-        },
+        Some(Ok(n)) if (1..=pages).contains(&n) => n,
+        Some(_) => return vec![format!("! There are pages 1 to {pages}: /help <page>")],
     };
-    let mut lines = vec![format!("# Titan help, page {page} of {pages}")];
-    for (usage, what) in shown.iter().skip((page - 1) * per_page).take(per_page) {
-        lines.push(format!("§e{usage}"));
-        lines.push(format!("  §7{what}"));
+    let mut lines = vec![if pages > 1 { format!("# Titan commands §7(page {page} of {pages})") } else { "# Titan commands".to_owned() }];
+    let mut topic = "";
+    for e in shown.iter().skip((page - 1) * per_page).take(per_page) {
+        if e.0 != topic {
+            topic = e.0;
+            lines.push(format!("§e{topic}"));
+        }
+        lines.push(format!(" {}", line(e)));
     }
-    lines.push(if page < pages { format!("§8Type §7/help {}§8 for the next page. <> is needed, [] is optional.", page + 1) } else { "§8That is the last page. <> is needed, [] is optional.".to_owned() });
+    let mut topics: Vec<&str> = shown.iter().map(|e| e.0).collect();
+    topics.dedup();
+    let next = if page < pages { format!("§7/help {}§8 for more, ", page + 1) } else { String::new() };
+    lines.push(format!("§8{next}§7/help <command>§8 for one in full, or a topic: §7{}", topics.join(", ").to_lowercase()));
     lines
 }
 
@@ -858,14 +882,18 @@ mod tests {
         a.announce();
         b.announce();
         assert_eq!(plain(run("list", &ctx)), ["There are 2 of a max of 8 players online: Amy, Zed"]);
-        assert!(run("help", &ctx)[0].contains("help") && run("help", &ctx).len() > 4);
+        assert!(run("help", &ctx)[0].contains("Titan commands") && run("help", &ctx).len() > 4);
+        // One command in full, by any of its names, and a topic.
+        assert_eq!(run("help gm", &ctx)[0], "# /gamemode <mode> [player]");
+        assert!(run("help admin", &ctx).iter().any(|l| l.contains("/ban")));
+        assert!(run("help nothing", &ctx)[0].starts_with("! No command"));
         assert!(run("help 99", &ctx)[0].starts_with("! There are pages"));
         assert!(run("help 2", &ctx)[0].contains("page 2"));
         assert!(run("fly now", &ctx)[0].starts_with("! Unknown command: /fly"));
         assert!(run("", &ctx)[0].contains("/help"));
         for name in NAMES {
             assert!(!run(name, &ctx)[0].contains("Unknown command"), "/{name} is announced but unknown");
-            assert!(HELP.iter().any(|(u, d)| u.contains(&format!("/{name}")) || d.contains(&format!("/{name}"))), "/{name} is missing from /help");
+            assert!(HELP.iter().any(|(_, u, d, also)| u.contains(&format!("/{name}")) || d.contains(&format!("/{name}")) || also.contains(&format!("/{name}"))), "/{name} is missing from /help");
         }
     }
 

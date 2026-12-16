@@ -429,52 +429,37 @@ impl Node {
                 out
             }
             Self::Binary(op, l, r) => {
-                let mut out = (*l.volume(vol, memo)).clone();
-                let right = r.volume(vol, memo);
-                for (a, b) in out.iter_mut().zip(right.iter()) {
-                    match op {
-                        Binary::Add => *a += b,
-                        Binary::Sub => *a -= b,
-                        Binary::Mul => *a *= b,
-                        Binary::Div => *a /= b,
-                        Binary::Min => {
-                            if *b < *a {
-                                *a = *b;
-                            }
-                        }
-                        Binary::Max => {
-                            if *b > *a {
-                                *a = *b;
-                            }
-                        }
-                    }
+                // Read both inputs once and write the result once (no copy of the left one first).
+                let (left, right) = (l.volume(vol, memo), r.volume(vol, memo));
+                let pairs = left.iter().zip(right.iter());
+                match op {
+                    Binary::Add => pairs.map(|(a, b)| a + b).collect(),
+                    Binary::Sub => pairs.map(|(a, b)| a - b).collect(),
+                    Binary::Mul => pairs.map(|(a, b)| a * b).collect(),
+                    Binary::Div => pairs.map(|(a, b)| a / b).collect(),
+                    Binary::Min => pairs.map(|(a, b)| if *b < *a { *b } else { *a }).collect(),
+                    Binary::Max => pairs.map(|(a, b)| if *b > *a { *b } else { *a }).collect(),
                 }
-                out
             }
             Self::Unary(op, input) => {
-                let mut out = (*input.volume(vol, memo)).clone();
-                for v in out.iter_mut() {
-                    let x = *v;
-                    *v = match op {
-                        Unary::Abs => x.abs(),
-                        Unary::Square => x * x,
-                        Unary::Cube => x * x * x,
-                        Unary::HalfNegative => if x > 0.0 { x } else { x * 0.5 },
-                        Unary::QuarterNegative => if x > 0.0 { x } else { x * 0.25 },
-                        Unary::Squeeze => {
+                let input = input.volume(vol, memo);
+                let values = input.iter().copied();
+                match op {
+                    Unary::Abs => values.map(f32::abs).collect(),
+                    Unary::Square => values.map(|x| x * x).collect(),
+                    Unary::Cube => values.map(|x| x * x * x).collect(),
+                    Unary::HalfNegative => values.map(|x| if x > 0.0 { x } else { x * 0.5 }).collect(),
+                    Unary::QuarterNegative => values.map(|x| if x > 0.0 { x } else { x * 0.25 }).collect(),
+                    Unary::Squeeze => values
+                        .map(|x| {
                             let c = clamp(x, -1.0, 1.0);
                             c / 2.0 - c * c * c / 24.0
-                        }
-                        Unary::Negate => -x,
-                    };
+                        })
+                        .collect(),
+                    Unary::Negate => values.map(|x| -x).collect(),
                 }
-                out
             }
-            Self::Clamp(input, min, max) => {
-                let mut out = (*input.volume(vol, memo)).clone();
-                out.iter_mut().for_each(|v| *v = clamp(*v, *min, *max));
-                out
-            }
+            Self::Clamp(input, min, max) => input.volume(vol, memo).iter().map(|v| clamp(*v, *min, *max)).collect(),
             Self::Gradient { axis, from, to, from_value, factor } => {
                 let axis_index = match axis {
                     Axis::X => 0,
