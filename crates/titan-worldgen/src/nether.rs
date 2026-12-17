@@ -6,138 +6,46 @@
 //! Chunks use the overworld's grid (y -64 to 319) so the server can keep one
 //! shape for every world; everything outside 0 to 127 is air.
 
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
-use crate::aquifer::{Aquifer, AquiferConfig, Fill, GlobalFluid};
-use crate::biome::{BiomeTable, Climate};
-use crate::carver;
-use crate::density::{Data, Node, World};
+use crate::aquifer::Fill;
+use crate::density::Node;
 use crate::noise::Volume;
-use crate::overworld::{HEIGHT, MIN_Y, StoredBiomes};
-use crate::surface::SurfaceBuilder;
-use crate::zoom;
+use crate::overworld::{HEIGHT, MIN_Y};
 
-/// The lowest and highest layers the nether is generated in.
+/// The lowest layer the nether is generated in, and how many.
 pub const BOTTOM: i32 = 0;
 pub const DEPTH: i32 = 128;
-const SEA_LEVEL: i32 = 32;
+/// Lava fills what is open below this.
+pub const SEA_LEVEL: i32 = 32;
 
-/// The biome cells of chunks, by chunk.
-type BiomeCells = std::collections::HashMap<(i32, i32), Arc<Vec<[u16; 64]>>>;
-
-pub struct Nether {
-    surface: SurfaceBuilder,
-    climate: Climate,
-    table: Arc<BiomeTable>,
-    final_density: Arc<Node>,
-    aquifer: AquiferConfig,
-    zoom_seed: i64,
-    seed: i64,
-    biomes: Mutex<BiomeCells>,
-}
-
-impl Nether {
-    pub fn new(data: &Data, seed: i64) -> Self {
-        let settings = data.settings("minecraft:nether").expect("nether settings");
-        let mut world = World::new_legacy(data, seed);
-        let final_density = world.inline(&settings["noise_router"]["final_density"]);
-        let surface = SurfaceBuilder::of(data, &mut world, SEA_LEVEL, "minecraft:nether", (BOTTOM, BOTTOM + DEPTH - 1));
-        let climate = Climate::of(data, &mut world, "minecraft:nether");
-        // No aquifers: these are never asked.
-        let none = world.inline(&serde_json::json!(0.0));
-        let aquifer = AquiferConfig { barrier: none.clone(), floodedness: none.clone(), spread: none.clone(), lava: none.clone(), exclusion: none.clone(), surface_level: none };
-        Self { surface, climate, table: Arc::new(BiomeTable::nether()), final_density, aquifer, zoom_seed: zoom::zoom_seed(seed), seed, biomes: Mutex::new(std::collections::HashMap::new()) }
-    }
-
-    pub fn palette(&self) -> &crate::surface::Palette {
-        self.surface.palette()
-    }
-
-    pub fn biome_name(&self, index: u16) -> &str {
-        self.table.name(usize::from(index))
-    }
-
-    /// The biome of each 4 by 4 by 4 cell of a chunk, for the 24 sections of
-    /// the grid, as numbers into the nether's biome table.
-    pub fn chunk_biomes(&self, chunk_x: i32, chunk_z: i32) -> Vec<[u16; 64]> {
-        let mut sections = vec![[0u16; 64]; 24];
-        let columns: Vec<crate::biome::ClimateColumn<'_>> = (0..16).map(|i| self.climate.column(chunk_x * 4 + i / 4, chunk_z * 4 + i % 4)).collect();
-        for (section, cells) in sections.iter_mut().enumerate() {
-            let quart_y = (MIN_Y >> 2) + section as i32 * 4;
-            for x in 0..4 {
-                for y in 0..4 {
-                    for z in 0..4 {
-                        let target = columns[(x * 4 + z) as usize].at(quart_y + y);
-                        cells[(y * 16 + z * 4 + x) as usize] = self.table.find_index(&target) as u16;
-                    }
-                }
+/// The nether's land before its surface and caves: rock where the density is
+/// above nothing, else lava below the sea level and air above, over the
+/// overworld's grid (air outside the nether's layers).
+pub fn shape(final_density: &Arc<Node>, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>) -> Vec<Fill> {
+    let shape = Volume::new([16, DEPTH, 16], [chunk_x * 16, BOTTOM, chunk_z * 16], [1, 1, 1]);
+    let density = final_density.sample_volume(&shape);
+    let grid = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
+    let mut fills = vec![Fill::Air; grid.len()];
+    for z in 0..16 {
+        for x in 0..16 {
+            for y in 0..DEPTH {
+                let at = shape.index(x, y, z);
+                let d = match beard {
+                    Some(beard) => density[at] + beard.at(shape.block(0, x), shape.block(1, y), shape.block(2, z)),
+                    None => density[at],
+                };
+                fills[grid.index(x, y + BOTTOM - MIN_Y, z)] = if d > 0.0 {
+                    Fill::Stone
+                } else if BOTTOM + y < SEA_LEVEL {
+                    Fill::Lava
+                } else {
+                    Fill::Air
+                };
             }
         }
-        sections
     }
-
-    fn noise_biomes(&self, cx: i32, cz: i32) -> Arc<Vec<[u16; 64]>> {
-        if let Some(found) = self.biomes.lock().unwrap_or_else(|e| e.into_inner()).get(&(cx, cz)) {
-            return found.clone();
-        }
-        let made = Arc::new(self.chunk_biomes(cx, cz));
-        let mut kept = self.biomes.lock().unwrap_or_else(|e| e.into_inner());
-        if kept.len() >= 400 {
-            kept.clear();
-        }
-        kept.insert((cx, cz), made.clone());
-        made
-    }
-
-    /// The biome of every block of a chunk (see [`Overworld::chunk_block_biomes`](crate::overworld::Overworld::chunk_block_biomes)).
-    pub fn chunk_block_biomes(&self, chunk_x: i32, chunk_z: i32) -> Vec<Vec<u16>> {
-        let cells: [Arc<Vec<[u16; 64]>>; 9] = std::array::from_fn(|slot| self.noise_biomes(chunk_x + (slot as i32 % 3) - 1, chunk_z + (slot as i32 / 3) - 1));
-        crate::overworld::block_biomes(&cells, self.zoom_seed, chunk_x, chunk_z)
-    }
-
-    pub fn biome_count(&self) -> usize {
-        self.table.name_count()
-    }
-
-    /// The blocks of a chunk (shape, caves, lava and surface) as numbers into
-    /// [`Nether::palette`], over the overworld's grid.
-    pub fn generate_chunk(&self, chunk_x: i32, chunk_z: i32) -> Vec<u16> {
-        let shape = Volume::new([16, DEPTH, 16], [chunk_x * 16, BOTTOM, chunk_z * 16], [1, 1, 1]);
-        let density = self.final_density.sample_volume(&shape);
-        let grid = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
-        let mut fills = vec![Fill::Air; grid.len()];
-        for z in 0..16 {
-            for x in 0..16 {
-                for y in 0..DEPTH {
-                    fills[grid.index(x, y + BOTTOM - MIN_Y, z)] = if density[shape.index(x, y, z)] > 0.0 {
-                        Fill::Stone
-                    } else if BOTTOM + y < SEA_LEVEL {
-                        Fill::Lava
-                    } else {
-                        Fill::Air
-                    };
-                }
-            }
-        }
-        let mask = carver::carve_nether_chunk(self.seed, chunk_x, chunk_z);
-        let carved = (!mask.is_empty()).then(|| {
-            let mut bits = vec![false; 256 * HEIGHT as usize];
-            for (x, z, bottom, top) in mask.runs() {
-                for y in bottom..=top {
-                    bits[((z * 16 + x) * HEIGHT + (y - MIN_Y)) as usize] = true;
-                }
-            }
-            bits
-        });
-        let stored = StoredBiomes {
-            zoom_seed: self.zoom_seed,
-            chunk: (chunk_x, chunk_z),
-            cells: std::array::from_fn(|i| self.noise_biomes(chunk_x + (i % 3) as i32 - 1, chunk_z + (i / 3) as i32 - 1)),
-            table: &self.table,
-        };
-        let mut aquifer = Aquifer::disabled(&self.aquifer, GlobalFluid { sea_level: SEA_LEVEL, lava_sea: true });
-        self.surface.fill_chunk(chunk_x, chunk_z, &fills, carved.as_deref(), &mut aquifer, &mut Vec::new(), &stored)
-    }
+    fills
 }
 
 #[cfg(test)]
@@ -152,8 +60,8 @@ mod tests {
         let seed: i64 = std::env::var("SEED").map_or(1, |s| s.parse().unwrap());
         let cx: i32 = std::env::var("CX").map_or(0, |s| s.parse().unwrap());
         let cz: i32 = std::env::var("CZ").map_or(0, |s| s.parse().unwrap());
-        let data = Data::load();
-        let nether = Nether::new(&data, seed);
+        let data = crate::density::Data::load();
+        let nether = crate::overworld::Overworld::nether(&data, seed).without_land_shaping();
         let blocks = nether.generate_chunk(cx, cz);
         let grid = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
         for x in 0..16 {
@@ -179,6 +87,34 @@ mod tests {
                 }).collect();
                 println!("NB {} {} {}", cx * 4 + qx, cz * 4 + qz, names.join(" "));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod feature_tests {
+    /// Every feature of the nether's biomes can be made.
+    #[test]
+    fn nether_features_are_all_known() {
+        let data = crate::density::Data::load();
+        let nether = crate::overworld::Overworld::nether(&data, 1);
+        let decorator = nether.decorator();
+        let supported = decorator.supported();
+        let missing: Vec<String> = (0..decorator.step_count()).flat_map(|s| decorator.step_names(s).into_iter().map(move |n| (s, n))).filter(|(_, n)| !supported.contains(n)).map(|(s, n)| format!("{s}:{n}")).collect();
+        assert!(missing.is_empty(), "not made: {missing:?}");
+    }
+}
+
+#[cfg(test)]
+mod order_tests {
+    #[test]
+    #[ignore]
+    fn print_nether_steps() {
+        let data = crate::density::Data::load();
+        let nether = crate::overworld::Overworld::nether(&data, 1);
+        let d = nether.decorator();
+        for s in 0..d.step_count() {
+            println!("S {s} {}", d.step_names(s).join(" "));
         }
     }
 }

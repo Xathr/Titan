@@ -139,7 +139,8 @@ pub struct Generator {
 /// The game's own generator, with what is needed to turn its blocks and
 /// biomes into this server's block states and biome IDs.
 struct Vanilla {
-    overworld: Land,
+    /// The overworld's land, or the nether's (the same generator, set for it).
+    overworld: Box<titan_worldgen::overworld::Overworld>,
     /// The state of each block in the generator's palette.
     states: Vec<u16>,
     /// The registry ID of each biome the generator names.
@@ -162,101 +163,14 @@ fn state_by_properties(spec: &str) -> Option<u16> {
     changes.iter().all(|(key, value)| states.property(state, key) == Some(*value)).then_some(state)
 }
 
-/// The land the game's generator makes: the overworld's or the nether's.
-enum Land {
-    Overworld(Box<titan_worldgen::overworld::Overworld>),
-    Nether(Box<titan_worldgen::nether::Nether>),
-}
-
-impl Land {
-    fn palette(&self) -> &titan_worldgen::surface::Palette {
-        match self {
-            Land::Overworld(o) => o.palette(),
-            Land::Nether(n) => n.palette(),
-        }
-    }
-
-    fn biome_count(&self) -> usize {
-        match self {
-            Land::Overworld(o) => o.biome_count(),
-            Land::Nether(n) => n.biome_count(),
-        }
-    }
-
-    fn biome_name(&self, index: u16) -> &str {
-        match self {
-            Land::Overworld(o) => o.biome_name(index),
-            Land::Nether(n) => n.biome_name(index),
-        }
-    }
-
-    fn finished_chunk(&self, cx: i32, cz: i32) -> Vec<u16> {
-        match self {
-            Land::Overworld(o) => o.finished_chunk(cx, cz),
-            Land::Nether(n) => n.generate_chunk(cx, cz),
-        }
-    }
-
-    fn fluid_updates(&self, cx: i32, cz: i32) -> Vec<(i32, i32, i32)> {
-        match self {
-            Land::Overworld(o) => o.fluid_updates(cx, cz),
-            Land::Nether(_) => Vec::new(),
-        }
-    }
-
-    fn chunk_block_biomes(&self, cx: i32, cz: i32) -> Vec<Vec<u16>> {
-        match self {
-            Land::Overworld(o) => o.chunk_block_biomes(cx, cz),
-            Land::Nether(n) => n.chunk_block_biomes(cx, cz),
-        }
-    }
-
-    fn chunk_creatures(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
-        match self {
-            Land::Overworld(o) => o.chunk_creatures(cx, cz),
-            Land::Nether(_) => Vec::new(),
-        }
-    }
-
-    fn chunk_loot(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
-        match self {
-            Land::Overworld(o) => o.chunk_loot(cx, cz),
-            Land::Nether(_) => Vec::new(),
-        }
-    }
-
-    /// Roughly how high the ground is; the nether's roof is always over it.
-    fn surface_estimate(&self, x: i32, z: i32) -> i32 {
-        match self {
-            Land::Overworld(o) => o.surface_estimate(x, z),
-            Land::Nether(_) => 127,
-        }
-    }
-
-    #[cfg(test)]
-    fn cache_bytes(&self) -> [(usize, usize); 3] {
-        match self {
-            Land::Overworld(o) => o.cache_bytes(),
-            Land::Nether(_) => Default::default(),
-        }
-    }
-
-    fn trim_if_idle(&self, idle: std::time::Duration) -> bool {
-        match self {
-            Land::Overworld(o) => o.trim_if_idle(idle),
-            Land::Nether(_) => false,
-        }
-    }
-}
-
 impl Vanilla {
     fn new(seed: u64, blocks: &WorldBlocks, nether: bool) -> Self {
         let data = titan_worldgen::density::Data::load();
-        let overworld = if nether {
-            Land::Nether(Box::new(titan_worldgen::nether::Nether::new(&data, seed as i64)))
+        let overworld = Box::new(if nether {
+            titan_worldgen::overworld::Overworld::nether(&data, seed as i64)
         } else {
-            Land::Overworld(Box::new(titan_worldgen::overworld::Overworld::new(&data, seed as i64)))
-        };
+            titan_worldgen::overworld::Overworld::new(&data, seed as i64)
+        });
         let palette = overworld.palette();
         // Air is not in the table of block names (it cannot be placed), so it
         // is mapped by hand; every other block the generator can make must exist.

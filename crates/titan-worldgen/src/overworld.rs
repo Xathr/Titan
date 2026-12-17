@@ -67,6 +67,8 @@ pub struct Overworld {
     global: GlobalFluid,
     seed: i64,
     caves: bool,
+    /// This is the nether: shaped from y 0 to 127 over a lava sea, with the nether's caves.
+    nether: bool,
     decorator: crate::feature::Decorator,
     /// Whether the land is shaped to the structures on it.
     shape_land: bool,
@@ -306,7 +308,26 @@ impl Overworld {
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let structures = crate::structure::Structures::new(data, seed, &biome_names);
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level, lava_sea: false }, seed, caves: true, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level, lava_sea: false }, seed, caves: true, nether: false, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+    }
+
+    /// The nether, made by the same steps with the nether's settings (see [`crate::nether`]).
+    pub fn nether(data: &Data, seed: i64) -> Self {
+        use crate::nether::{BOTTOM, DEPTH, SEA_LEVEL};
+        let settings = data.settings("minecraft:nether").expect("nether settings");
+        let mut world = World::new_legacy(data, seed);
+        let final_density = world.inline(&settings["noise_router"]["final_density"]);
+        // No aquifers: these are never asked.
+        let none = world.inline(&serde_json::json!(0.0));
+        let aquifer = AquiferConfig { barrier: none.clone(), floodedness: none.clone(), spread: none.clone(), lava: none.clone(), exclusion: none.clone(), surface_level: none };
+        let range = (BOTTOM, BOTTOM + DEPTH - 1);
+        let mut surface = SurfaceBuilder::of(data, &mut world, SEA_LEVEL, "minecraft:nether", range);
+        let table = Arc::new(BiomeTable::nether());
+        let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
+        let decorator = crate::feature::Decorator::in_range(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut(), crate::feature::Bounds::NETHER);
+        let structures = crate::structure::Structures::new(data, seed, &biome_names);
+        let biomes = BiomeSource { climate: Climate::of(data, &mut world, "minecraft:nether"), table, zoom_seed: zoom::zoom_seed(seed) };
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level: SEA_LEVEL, lava_sea: true }, seed, caves: true, nether: true, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
@@ -363,7 +384,7 @@ impl Overworld {
         // The caves and canyons are worked out first; the layers are then made
         // in one pass that knows which blocks were dug.
         let carved = if self.caves {
-            let mask = carver::carve_chunk(self.seed, chunk_x, chunk_z);
+            let mask = if self.nether { carver::carve_nether_chunk(self.seed, chunk_x, chunk_z) } else { carver::carve_chunk(self.seed, chunk_x, chunk_z) };
             (!mask.is_empty()).then(|| {
                 let mut bits = vec![false; 256 * HEIGHT as usize];
                 for (x, z, bottom, top) in mask.runs() {
@@ -678,6 +699,9 @@ impl Overworld {
     /// Roughly how high the ground is at a column, for spawning and for
     /// lighting the edges of the next chunk over.
     pub fn surface_estimate(&self, x: i32, z: i32) -> i32 {
+        if self.nether {
+            return crate::nether::BOTTOM + crate::nether::DEPTH - 1;
+        }
         let (qx, qz) = ((x >> 2) << 2, (z >> 2) << 2);
         self.aquifer.surface_level.sample(qx, 0, qz).floor() as i32
     }
@@ -695,6 +719,10 @@ impl Overworld {
     #[allow(clippy::type_complexity)]
     fn shape_chunk(&self, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>) -> (Vec<Fill>, Aquifer<'_>, Volume, Vec<(i32, i32, i32)>) {
         let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
+        if self.nether {
+            let fills = crate::nether::shape(&self.final_density, chunk_x, chunk_z, beard);
+            return (fills, Aquifer::disabled(&self.aquifer, self.global), volume, Vec::new());
+        }
         let density = self.final_density.sample_volume(&volume);
         let mut aquifer = Aquifer::new(&self.aquifer, self.aquifer_random, self.global, &volume);
         let mut blocks = vec![Fill::Air; volume.len()];
@@ -1041,7 +1069,8 @@ mod tests {
     #[ignore = "debugging aid"]
     fn dump_log_positions() {
         let data = Data::load();
-        let world = Overworld::with_table(&data, std::env::var("SEED").unwrap().parse().unwrap(), std::sync::Arc::new(BiomeTable::load()));
+        let seed: i64 = std::env::var("SEED").unwrap().parse().unwrap();
+        let world = if std::env::var("NETHER").is_ok() { Overworld::nether(&data, seed) } else { Overworld::with_table(&data, seed, std::sync::Arc::new(BiomeTable::load())) };
         let world = if std::env::var("STRUCTURES").is_ok() { world } else { world.without_land_shaping() };
         let (cx, cz): (i32, i32) = (std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
         let mut region = world.region_around(cx, cz);

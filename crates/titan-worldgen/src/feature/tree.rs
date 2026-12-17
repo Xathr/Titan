@@ -1985,7 +1985,7 @@ pub(super) fn solid_render(ctx: &Ctx, id: u16) -> bool {
         || name.ends_with("sapling")
         || name.contains("glass")
         || name.contains("ice") && name != "packed_ice" && name != "blue_ice"
-        || super::plant_named(name).is_some())
+        || super::plant_named(name).is_some_and(|p| !matches!(p.needs, super::Needs::Nothing)))
 }
 
 /// The game's `AlterGroundDecorator`: circles of a different ground (podzol) round the

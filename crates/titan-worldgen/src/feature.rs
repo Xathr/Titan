@@ -26,6 +26,7 @@ mod monument;
 mod pieces;
 mod pile;
 mod mushroom;
+mod nether;
 mod rooms;
 mod speleothem;
 mod stronghold;
@@ -129,28 +130,51 @@ const MAX_GEN_Y: i32 = MIN_Y + HEIGHT - 1;
 /// A height given from the bottom or top of the world, or absolutely.
 #[derive(Debug, Clone, Copy)]
 enum Anchor {
+    /// Worked out when read (see `GEN_RANGE`).
     Absolute(i32),
-    AboveBottom(i32),
-    BelowTop(i32),
+}
+
+thread_local! {
+    /// The lowest and highest layers of the world features are being read for:
+    /// heights given from the bottom or top are worked out from these as they are read.
+    static GEN_RANGE: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((MIN_Y, MAX_GEN_Y)) };
+    /// The sea level of that world (heights may be given relative to it).
+    static GEN_SEA: std::cell::Cell<i32> = const { std::cell::Cell::new(63) };
+}
+
+/// The heights of a world that features need: the layers generated (the
+/// nether's 0 to 127), the world's own bottom and top (the nether's 0 to 255,
+/// which the game's features stay within), and its sea level.
+#[derive(Debug, Clone, Copy)]
+pub struct Bounds {
+    pub generated: (i32, i32),
+    pub level: (i32, i32),
+    pub sea_level: i32,
+}
+
+impl Bounds {
+    pub const OVERWORLD: Self = Self { generated: (MIN_Y, MAX_GEN_Y), level: (MIN_Y, MAX_GEN_Y), sea_level: 63 };
+    pub const NETHER: Self = Self { generated: (0, 127), level: (0, 255), sea_level: 32 };
 }
 
 impl Anchor {
     fn parse(v: &Value) -> Option<Self> {
+        let (bottom, top) = GEN_RANGE.get();
         if let Some(n) = v.get("absolute") {
             return Some(Self::Absolute(n.as_i64()? as i32));
         }
         if let Some(n) = v.get("above_bottom") {
-            return Some(Self::AboveBottom(n.as_i64()? as i32));
+            return Some(Self::Absolute(bottom + n.as_i64()? as i32));
         }
-        v.get("below_top").map(|n| Self::BelowTop(n.as_i64().unwrap_or(0) as i32))
+        if let Some(n) = v.get("relative_to_sea_level") {
+            return Some(Self::Absolute(GEN_SEA.get() + n.as_i64()? as i32));
+        }
+        v.get("below_top").map(|n| Self::Absolute(top - n.as_i64().unwrap_or(0) as i32))
     }
 
     fn resolve(self) -> i32 {
-        match self {
-            Self::Absolute(y) => y,
-            Self::AboveBottom(n) => MIN_Y + n,
-            Self::BelowTop(n) => MAX_GEN_Y - n,
-        }
+        let Self::Absolute(y) = self;
+        y
     }
 }
 
@@ -741,6 +765,10 @@ impl Region {
 enum Needs {
     /// A block that supports vegetation (dirt, grass, ...).
     Vegetation,
+    /// A block of the tag `supports_` and the plant's name (the nether's roots, fungi and sprouts).
+    Supports(&'static str),
+    /// Soul fire: on soul sand or soul soil.
+    SoulFireBase,
     /// A block that supports dry vegetation (sand, terracotta, dirt, ...).
     Dry,
     /// Any full block under it.
@@ -794,7 +822,7 @@ fn plant_named(base: &str) -> Option<Plant> {
         "short_grass" | "fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "bush" | "sweet_berry_bush" | "wildflowers" | "red_shrub" | "closed_eyeblossom" | "open_eyeblossom" | "pink_petals" => single(Needs::Vegetation),
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => single(Needs::Dry),
         "leaf_litter" => single(Needs::Sturdy),
-        "melon" | "pumpkin" | "sculk_catalyst" | "sculk_shrieker" | "potent_sulfur" | "tuff" => single(Needs::Nothing),
+        "melon" | "pumpkin" | "sculk_catalyst" | "sculk_shrieker" | "potent_sulfur" | "tuff" | "basalt" => single(Needs::Nothing),
         coral if coral.ends_with("_coral_block") || coral.ends_with("_coral_wall_fan") => single(Needs::Nothing),
         coral if coral.ends_with("_coral") || coral.ends_with("_coral_fan") => single(Needs::SturdyBelow),
         "sugar_cane" => single(Needs::Cane),
@@ -805,7 +833,13 @@ fn plant_named(base: &str) -> Option<Plant> {
         "seagrass" => single(Needs::Seagrass),
         "snow" => single(Needs::Snow),
         "spore_blossom" => single(Needs::Ceiling),
-        "ice_crystal" => single(Needs::SturdyBelow),
+        "ice_crystal" | "fire" => single(Needs::SturdyBelow),
+        "soul_fire" => single(Needs::SoulFireBase),
+        "crimson_roots" => single(Needs::Supports("crimson_roots")),
+        "warped_roots" => single(Needs::Supports("warped_roots")),
+        "crimson_fungus" => single(Needs::Supports("crimson_fungus")),
+        "warped_fungus" => single(Needs::Supports("warped_fungus")),
+        "nether_sprouts" => single(Needs::Supports("nether_sprouts")),
         "tall_seagrass" => Some(Plant { needs: Needs::TallSeagrass, double: true }),
         "sea_pickle" => single(Needs::SeaPickle),
         sapling if sapling.ends_with("_sapling") => single(Needs::Vegetation),
@@ -856,6 +890,12 @@ struct Ctx {
     /// Palette entry by full name, for turning one state into another.
     ids: HashMap<String, u16>,
     supports_small_dripleaf: HashSet<String>,
+    /// The nether plants' `supports_` tags, by plant.
+    supports: HashMap<&'static str, HashSet<String>>,
+    soul_fire_base: HashSet<String>,
+    /// The world's lowest and highest layer, and how many layers are generated.
+    level: (i32, i32),
+    gen_depth: i32,
     /// Makes each chunk's own random.
     region_factory: crate::random::PositionalFactory,
 }
@@ -971,6 +1011,8 @@ impl Ctx {
             Needs::Snow => !matches!(self.name(below), "ice" | "barrier") && (self.sturdy(below) || self.name(below) == "snow_block" || matches!(self.name(below), "honey_block" | "soul_sand" | "mud") || (self.name(below) == "snow" && self.names.get(usize::from(below)).is_some_and(|n| n.contains("layers=8")))),
             Needs::Ceiling => self.sturdy(region.get(x, y + 1, z)) && self.name(region.get(x, y, z)) != "water",
             Needs::SturdyBelow => self.sturdy(below),
+            Needs::Supports(plant) => self.supports.get(plant).is_some_and(|set| set.contains(self.name(below))),
+            Needs::SoulFireBase => self.soul_fire_base.contains(self.name(below)),
             Needs::Seagrass => self.sturdy(below) && !self.cannot_support_seagrass.contains(self.name(below)),
             Needs::TallSeagrass => self.sturdy(below) && !self.cannot_support_seagrass.contains(self.name(below)) && self.is_source_water(region.get(x, y, z)),
             Needs::SeaPickle => self.flags[usize::from(below)] & FLAG_GROUND != 0 && !self.name(below).ends_with("leaves") || self.sturdy(below),
@@ -1027,6 +1069,8 @@ enum Pred {
     VolumeMatch(Offset, Offset, Box<Pred>),
     InsideWorldBounds(Offset),
     AlwaysTrue,
+    /// Between two heights.
+    HeightRange(i32, i32),
 }
 
 fn offset_of(v: &Value) -> Offset {
@@ -1077,6 +1121,7 @@ impl Pred {
             "has_sturdy_face" => Self::HasSturdyFace(offset),
             "inside_world_bounds" => Self::InsideWorldBounds(offset),
             "true" => Self::AlwaysTrue,
+            "height_range" => Self::HeightRange(Anchor::parse(&v["min_inclusive"])?.resolve(), Anchor::parse(&v["max_inclusive"])?.resolve()),
             "volume_match" => {
                 let corner = |key: &str| -> Option<Offset> {
                     let a = v[key].as_array()?;
@@ -1113,8 +1158,9 @@ impl Pred {
             Self::Solid(o) => ctx.is_solid(region.get(x + o.0, y + o.1, z + o.2)),
             Self::BelowHeightmap(map) => y < region.height(*map, x, z),
             Self::HasSturdyFace(o) => ctx.sturdy(region.get(x + o.0, y + o.1, z + o.2)),
-            Self::InsideWorldBounds(o) => (MIN_Y..=MAX_GEN_Y).contains(&(y + o.1)),
+            Self::InsideWorldBounds(o) => (ctx.level.0..=ctx.level.1).contains(&(y + o.1)),
             Self::AlwaysTrue => true,
+            Self::HeightRange(min, max) => (*min..=*max).contains(&y),
             Self::VolumeMatch(min, max, inner) => {
                 for dx in min.0..=max.0 {
                     for dz in min.2..=max.2 {
@@ -1320,6 +1366,13 @@ enum Feature {
     Boolean(Box<(Placed, Placed)>),
     /// One of the features, by weight.
     Weighted(Vec<(Placed, u32)>, u32),
+    Pillar(Box<nether::Pillar>),
+    PatchySquare(Box<nether::PatchySquare>),
+    Spread(Box<nether::Spread>),
+    Columns(Box<nether::Columns>),
+    Delta(nether::Delta),
+    ReplaceBlobs(nether::ReplaceBlobs),
+    HugeFungus(Box<nether::HugeFungus>),
 }
 
 enum Modifier {
@@ -1591,7 +1644,12 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
             let state = &configured["state"];
             let fluid = block_name(state)?;
             let mut valid = HashSet::new();
-            for name in configured["valid_blocks"].as_array()? {
+            // A list, or one name (or tag) on its own.
+            let names: Vec<&Value> = match &configured["valid_blocks"] {
+                Value::Array(list) => list.iter().collect(),
+                one => vec![one],
+            };
+            for name in names {
                 let name = name.as_str()?;
                 match name.strip_prefix('#') {
                     Some(tag) => tag_members(data, tag, &mut valid),
@@ -1601,8 +1659,8 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
                 }
             }
             Feature::Spring(Spring {
-                // A falling source is the fluid block at level 8.
-                block: palette.id(&format!("{fluid}[level=8]")),
+                // A source is the fluid block at level 0; a falling one at level 8.
+                block: if state.get("properties").and_then(|p| p.get("source")).and_then(Value::as_str) == Some("true") { palette.id(fluid) } else { palette.id(&format!("{fluid}[level=8]")) },
                 requires_block_below: configured.get("requires_block_below").and_then(Value::as_bool).unwrap_or(true),
                 rock_count: configured.get("rock_count").and_then(Value::as_i64).unwrap_or(4) as i32,
                 hole_count: configured.get("hole_count").and_then(Value::as_i64).unwrap_or(1) as i32,
@@ -1669,6 +1727,13 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "crevasse" => Feature::Crevasse(Box::new(crevasse::parse(data, configured, palette)?)),
         "overlay" => Feature::Overlay(configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?),
         "no_op" => Feature::NoOp,
+        "single_block_pillar" => Feature::Pillar(Box::new(nether::parse_pillar(data, configured, palette)?)),
+        "projected_random_patchy_square" => Feature::PatchySquare(Box::new(nether::parse_patchy(data, configured, palette)?)),
+        "random_neighbor_spread" => Feature::Spread(Box::new(nether::parse_spread(data, configured, palette)?)),
+        "stepped_column_cluster" => Feature::Columns(Box::new(nether::parse_columns(data, configured, palette)?)),
+        "delta_feature" => Feature::Delta(nether::parse_delta(configured, palette)?),
+        "netherrack_replace_blobs" => Feature::ReplaceBlobs(nether::parse_replace_blobs(configured, palette)?),
+        "huge_fungus" => Feature::HugeFungus(Box::new(nether::parse_huge_fungus(data, configured, palette)?)),
         "coral_tree" => Feature::CoralTree(Box::new(parse_reference(data, &configured["feature"], palette)?)),
         "coral_claw" => Feature::CoralClaw(Box::new(parse_reference(data, &configured["feature"], palette)?)),
         "sequence" => {
@@ -1756,6 +1821,23 @@ impl Decorator {
     /// `biomes` are the biome names in the order of the biome table. Features
     /// are made for the biomes' lists; blocks the features place are added to `palette`.
     pub fn new(data: &Data, seed: i64, zoom_seed: i64, biomes: &[String], palette: &mut Palette) -> Self {
+        Self::in_range(data, seed, zoom_seed, biomes, palette, Bounds::OVERWORLD)
+    }
+
+    /// Like [`new`](Self::new), for a world generated from `range.0` to
+    /// `range.1` (the nether's 0 to 127): heights from its bottom or top are
+    /// measured from there.
+    pub fn in_range(data: &Data, seed: i64, zoom_seed: i64, biomes: &[String], palette: &mut Palette, bounds: Bounds) -> Self {
+        let before = (GEN_RANGE.replace(bounds.generated), GEN_SEA.replace(bounds.sea_level));
+        let mut made = Self::build(data, seed, zoom_seed, biomes, palette);
+        GEN_RANGE.set(before.0);
+        GEN_SEA.set(before.1);
+        made.ctx.level = bounds.level;
+        made.ctx.gen_depth = bounds.generated.1 - bounds.generated.0 + 1;
+        made
+    }
+
+    fn build(data: &Data, seed: i64, zoom_seed: i64, biomes: &[String], palette: &mut Palette) -> Self {
         let lists: Vec<Vec<Vec<String>>> = biomes
             .iter()
             .map(|b| {
@@ -1870,6 +1952,10 @@ impl Decorator {
             carpet,
             ids: (0..palette.len()).map(|i| (palette.name(i as u16).to_owned(), i as u16)).collect(),
             supports_small_dripleaf: tag("supports_small_dripleaf"),
+            supports: ["crimson_roots", "warped_roots", "crimson_fungus", "warped_fungus", "nether_sprouts"].into_iter().map(|p| (p, tag(&format!("supports_{p}")))).collect(),
+            soul_fire_base: tag("soul_fire_base_blocks"),
+            level: (MIN_Y, MAX_GEN_Y),
+            gen_depth: HEIGHT,
             region_factory: crate::random::Random::from_world_seed(seed).fork_positional().from_hash_of("minecraft:worldgen_region_random").fork_positional(),
             climate: freeze::Climate { temps: biomes.iter().map(|b| data.biome_temperature(b).unwrap_or((0.8, false))).collect(), noise: crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(1234)), frozen: crate::legacy_noise::FrozenTemperature::new() },
             freeze_blocks,
@@ -2123,6 +2209,13 @@ impl Decorator {
                     placed_any
                 }
                 Feature::NoOp => true,
+                Feature::Pillar(pillar) => {
+                    let cap = nether::place_pillar(pillar, region, random, pos, &self.ctx);
+                    if let Some(feature) = &pillar.cap {
+                        self.run(feature, 0, region, random, cap);
+                    }
+                    true
+                }
                 Feature::CoralTree(block) => coral::place_tree(region, random, pos, &mut |region, random, at| self.run(block, 0, region, random, at)),
                 Feature::CoralClaw(block) => coral::place_claw(region, random, pos, &mut |region, random, at| self.run(block, 0, region, random, at)),
                 Feature::Roots(roots) => moss::place_roots(roots, region, random, pos, &self.ctx, &mut |inner, region, random, at| self.run(inner, 0, region, random, at)),
@@ -2233,6 +2326,8 @@ impl Decorator {
                 }
             }
             Modifier::CountOnEveryLayer(count) => {
+                // Every spot is found before anything is placed, as the game does.
+                let mut spots = Vec::new();
                 let mut layer = 0;
                 loop {
                     let mut found_any = false;
@@ -2246,13 +2341,16 @@ impl Decorator {
                         if y == i32::MAX {
                             continue;
                         }
-                        next(region, random, (x, y, z), &mut any);
+                        spots.push((x, y, z));
                         found_any = true;
                     }
                     layer += 1;
                     if !found_any {
                         break;
                     }
+                }
+                for spot in spots {
+                    next(region, random, spot, &mut any);
                 }
             }
             Modifier::RandomChance(chance) => {
@@ -2300,6 +2398,12 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Fallen(t) => tree::place_fallen(t, region, random, origin, ctx),
         Feature::Mushroom(m) => mushroom::place(m, region, random, origin, ctx),
         Feature::Column(c) => place_column(c, region, random, origin, ctx),
+        Feature::PatchySquare(p) => nether::place_patchy(p, region, random, origin, ctx),
+        Feature::Spread(s) => nether::place_spread(s, region, random, origin, ctx),
+        Feature::Columns(c) => nether::place_columns(c, region, random, origin, ctx),
+        Feature::Delta(d) => nether::place_delta(d, region, random, origin, ctx),
+        Feature::ReplaceBlobs(b) => nether::place_replace_blobs(b, region, random, origin, ctx),
+        Feature::HugeFungus(f) => nether::place_huge_fungus(f, region, random, origin, ctx),
         Feature::Spring(sp) => place_spring(sp, region, origin, ctx),
         Feature::FreezeTop => freeze::place(region, origin, ctx),
         Feature::Disk(d) => place_disk(d, region, random, origin, ctx),
@@ -2327,7 +2431,7 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::ScatteredOre(ore) => place_scattered_ore(ore, region, random, origin, ctx),
         Feature::Simple(block) => place_simple_block(block, region, random, origin, ctx),
         // Patches place other features, so they are handled where features are run.
-        Feature::Patch(_) | Feature::Roots(_) | Feature::Overlay(_) | Feature::NoOp | Feature::CoralTree(_) | Feature::CoralClaw(_) => false,
+        Feature::Patch(_) | Feature::Roots(_) | Feature::Overlay(_) | Feature::NoOp | Feature::CoralTree(_) | Feature::CoralClaw(_) | Feature::Pillar(_) => false,
     }
 }
 

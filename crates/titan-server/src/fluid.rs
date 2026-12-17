@@ -19,19 +19,21 @@ pub enum Fluid {
 
 impl Fluid {
     /// Ticks between a change and the fluid next to it reacting: 5 for water
-    /// and 30 for lava, as in vanilla's overworld.
-    pub fn delay(self) -> i64 {
+    /// and 30 for lava, or 10 for lava in the nether, as in the game.
+    pub fn delay(self, nether: bool) -> i64 {
         match self {
             Self::Water => 5,
+            Self::Lava if nether => 10,
             Self::Lava => 30,
         }
     }
 
     /// How much weaker a flow gets with each block it travels: water reaches 7
-    /// blocks from a source, lava 3.
-    fn drop(self) -> i32 {
+    /// blocks from a source, lava 3 (7 in the nether).
+    fn drop(self, nether: bool) -> i32 {
         match self {
             Self::Water => 1,
+            Self::Lava if nether => 1,
             Self::Lava => 2,
         }
     }
@@ -54,7 +56,7 @@ pub fn touch(shared: &Shared, pos: Pos) {
     for d in [(0, 0, 0), (0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
         let at = add(pos, d);
         if let Some((fluid, _)) = shared.world.block_at_resident(at.0, at.1, at.2).and_then(|s| blocks.fluid_of(s)) {
-            shared.schedule(fluid.delay(), at);
+            shared.schedule(fluid.delay(shared.dim == 1), at);
         }
     }
 }
@@ -73,7 +75,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
         }
     };
     let Some((kind, mut level)) = fluid_at(pos) else { return };
-    let wake = |p: Pos, fluid: Fluid| shared.schedule(fluid.delay(), p);
+    let wake = |p: Pos, fluid: Fluid| shared.schedule(fluid.delay(shared.dim == 1), p);
     let all_around = |p: Pos| [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)].map(|d| add(p, d));
     let stone = |name: &str| blocks.parse_state(name).unwrap_or(0);
 
@@ -93,7 +95,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
         for (dx, dz) in SIDES {
             if let Some((k, l)) = fluid_at(add(pos, (dx, 0, dz))) {
                 if k == kind {
-                    feed = feed.max(strength(l) - kind.drop());
+                    feed = feed.max(strength(l) - kind.drop(shared.dim == 1));
                     sources += i32::from(l == 0);
                 }
             }
@@ -159,7 +161,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
         None => return,
     }
 
-    let reach = strength(level) - kind.drop();
+    let reach = strength(level) - kind.drop(shared.dim == 1);
     if reach <= 0 {
         return;
     }
