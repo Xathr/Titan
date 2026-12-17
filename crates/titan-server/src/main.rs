@@ -76,11 +76,26 @@ fn main() -> ExitCode {
     let _ = logging::STARTED.set(std::time::Instant::now());
     let console = logging::Console::new();
     banner(console.colour());
-    tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()))
-        .with_ansi(console.colour())
-        .event_format(console)
-        .init();
+    {
+        use tracing_subscriber::prelude::*;
+        // The console shows what matters; the file in `logs` keeps the detail too.
+        let colour = console.colour();
+        let shown = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into());
+        let kept = EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,titan=debug,titan_multiversion=debug,titan_worldgen=debug".into());
+        let file = logging::open_log_file(std::path::Path::new("logs")).map(|file| {
+            tracing_subscriber::fmt::layer()
+                .with_ansi(false)
+                .event_format(logging::FileFormat)
+                .with_writer(std::sync::Mutex::new(std::io::LineWriter::new(file)))
+                .with_filter(kept)
+        });
+        tracing_subscriber::registry()
+            .with(tracing_subscriber::fmt::layer().with_ansi(colour).event_format(console).with_filter(shown))
+            .with(file)
+            .init();
+    }
+    logging::log_panics();
+    tracing::debug!("Titan {} on {} {}, started in {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default());
 
     let config = match Config::load_or_create(&PathBuf::from(CONFIG_PATH)) {
         Ok(config) => config,

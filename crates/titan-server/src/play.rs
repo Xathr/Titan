@@ -900,6 +900,7 @@ where
             let changed = there.dim != shared.dim;
             if changed {
                 info!("§7{name} went to {}", there.dimension_name().trim_start_matches("minecraft:"));
+                tracing::debug!("{name} travelled from {:?} in {} to {to:?} in {}", slot.position(), shared.dimension_name(), there.dimension_name());
             }
             shared = there;
             let peers = slot.change_dim(shared.dim, to);
@@ -1011,6 +1012,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
         write_typed(w, &titan_protocol::packets::play::PlayerDied { entity_id: slot.entity_id(), message: crate::lang::tr_with("player_died", &[("name", name)]) }).await?;
         shared.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_died", &[("name", name)]), "white")));
         info!("§c! §f{name}§r died");
+        tracing::debug!("{name} died at {:?} in {}", slot.position(), shared.dimension_name());
         shared.plugins.on_death(shared, name);
     }
     Ok(())
