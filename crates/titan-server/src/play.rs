@@ -364,6 +364,11 @@ where
     // stepped out of the one they arrived by.
     let mut in_portal_since: Option<Instant> = None;
     let mut out_of_portal = true;
+    // Since when they have stood clear of any portal after arriving by one.
+    let mut clear_since: Option<Instant> = None;
+    // After a trip, the client's moves are from where it was until it has
+    // taken in the new place, and are passed over as the game does.
+    let mut awaiting_teleport = false;
     // A move to another dimension (or a respawn), to make after this turn:
     // the dimension, where (or `None` to go by a portal), and what the client keeps.
     let mut travel: Option<Trip> = None;
@@ -432,6 +437,11 @@ where
                             }
                         }
                     }
+                    serverbound::MOVE_PLAYER_POS
+                    | serverbound::MOVE_PLAYER_POS_ROT
+                    | serverbound::MOVE_PLAYER_ROT
+                    | serverbound::MOVE_PLAYER_STATUS_ONLY
+                        if awaiting_teleport => {}
                     serverbound::MOVE_PLAYER_POS
                     | serverbound::MOVE_PLAYER_POS_ROT
                     | serverbound::MOVE_PLAYER_ROT
@@ -583,6 +593,7 @@ where
                         // A teleport is not a fall, whatever height it started from.
                         vitals.forget_fall();
                         last_move = None;
+                        awaiting_teleport = false;
                     }
                     serverbound::CLIENT_COMMAND => {
                         let command: titan_protocol::packets::play::ClientCommand = packet.decode()?;
@@ -812,6 +823,10 @@ where
                     w.write_all(&updates).await.map_err(ProtocolError::from)?;
                 }
                 // Standing in a portal: at once in creative and spectator, after four seconds otherwise.
+                let in_any = !vitals.is_dead() && (crate::portal::inside(&shared, slot.position()) || crate::portal::in_end_portal(&shared, slot.position()) || (shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position())));
+                if in_any {
+                    clear_since = None;
+                }
                 if crate::portal::inside(&shared, slot.position()) && !vitals.is_dead() {
                     let since = *in_portal_since.get_or_insert(now);
                     let wait = if matches!(slot.game_mode(), 1 | 3) { std::time::Duration::ZERO } else { std::time::Duration::from_secs(4) };
@@ -830,7 +845,11 @@ where
                     }
                 } else {
                     in_portal_since = None;
-                    out_of_portal = true;
+                    // Out of the portal they came by once clear of it for half a second.
+                    if !out_of_portal && !awaiting_teleport {
+                        let since = *clear_since.get_or_insert(now);
+                        out_of_portal = now.duration_since(since) >= std::time::Duration::from_millis(500);
+                    }
                 }
             }
             _ = ticker.tick() => {
@@ -889,6 +908,8 @@ where
             }
             in_portal_since = None;
             out_of_portal = place.is_some();
+            clear_since = None;
+            awaiting_teleport = true;
             center = ((to.0.floor() as i32) >> 4, (to.2.floor() as i32) >> 4);
             let out = arrival(home, &shared, slot, &vitals, to, keep, center, &peers)?;
             w.write_all(&out).await.map_err(ProtocolError::from)?;
