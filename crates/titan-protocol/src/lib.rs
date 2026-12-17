@@ -18,10 +18,10 @@ pub mod text;
 pub mod varint;
 pub mod writer;
 
-/// Protocol version spoken by this build (Minecraft 26.4).
-pub const PROTOCOL_VERSION: i32 = 778;
+/// Protocol version spoken by this build (Minecraft 26.4.1).
+pub const PROTOCOL_VERSION: i32 = 779;
 /// Human-readable game version matching [`PROTOCOL_VERSION`].
-pub const GAME_VERSION: &str = "26.4";
+pub const GAME_VERSION: &str = "26.4.1";
 
 pub use error::{ProtocolError, Result};
 pub use frame::{

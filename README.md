@@ -3,13 +3,13 @@
 # Titan
 
 A Minecraft Java Edition server written from scratch in Rust. It runs
-Minecraft 26.4 (protocol 778) and tries to use as little memory and CPU as
+Minecraft 26.4.1 (protocol 779) and tries to use as little memory and CPU as
 possible. When nobody's online it sits at around 5 MB of RAM and does
 basically nothing.
 
 <p align="center">
-  <img alt="Minecraft 26.4" src="https://img.shields.io/badge/Minecraft-26.4-62b47a">
-  <img alt="Protocol 778" src="https://img.shields.io/badge/protocol-778-blue">
+  <img alt="Minecraft 26.4.1" src="https://img.shields.io/badge/Minecraft-26.4.1-62b47a">
+  <img alt="Protocol 779" src="https://img.shields.io/badge/protocol-779-blue">
   <img alt="Rust 2024" src="https://img.shields.io/badge/Rust-2024-orange">
   <img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-lightgrey">
 </p>
@@ -52,7 +52,7 @@ cd titan
 cargo run --release
 ```
 
-Then add `localhost` as a server in Minecraft 26.4. There are more detailed
+Then add `localhost` as a server in Minecraft 26.4.1 (26.4 works too). There are more detailed
 instructions for Linux, macOS, Windows and systemd in
 [docs/INSTALL.md](docs/INSTALL.md).
 

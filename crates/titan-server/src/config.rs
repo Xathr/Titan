@@ -266,7 +266,7 @@ monsters_per_player = {monsters}
 # true  = players on other versions (1.16 to 26.3) can join; what they send
 #         and receive is translated. Things their version does not have show
 #         as the nearest thing it does.
-# false = only Minecraft 26.4 can join.
+# false = only Minecraft 26.4.1 can join.
 multiversion = {multiversion}
 
 # Which versions may join when multiversion is on. Each entry is "*" (all),

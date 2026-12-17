@@ -30,6 +30,7 @@ pub mod data_1_18_2;
 pub mod data_1_16_4;
 pub mod data_1_16_1;
 pub mod v26_3;
+pub mod v26_4;
 pub mod v26_2;
 pub mod v26_1;
 pub mod v1_21;
@@ -212,6 +213,7 @@ impl Chain {
 /// The translator that takes `from` one step down, if implemented.
 fn make_step(from: Version) -> Option<Box<dyn Translator + Send>> {
     match from.protocol {
+        779 => Some(Box::new(v26_4::V26_4_1To26_4::new())),
         778 => Some(Box::new(v26_3::V26_4To26_3::new())),
         777 => Some(Box::new(v26_2::V26_3To26_2::new())),
         776 => Some(Box::new(v26_1::V26_2To26_1::new())),
@@ -751,8 +753,8 @@ mod block_state_coverage {
         assert!(stone.is_empty(), "states shown as stone: {stone:?}");
         assert!(super::is_supported(Version { protocol: 765 }));
         let oldest = super::KNOWN.iter().min_by_key(|k| k.protocol).unwrap().name;
-        assert_eq!(super::supported_range(), format!("{oldest}-26.4"));
-        assert_eq!(super::allowed_range(&crate::config::Versions::default()), format!("{oldest}-26.4"));
+        assert_eq!(super::supported_range(), format!("{oldest}-26.4.1"));
+        assert_eq!(super::allowed_range(&crate::config::Versions::default()), format!("{oldest}-26.4.1"));
     }
 }
 #[cfg(test)]

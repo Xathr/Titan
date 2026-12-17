@@ -1188,7 +1188,10 @@ fn set_aside_old_world(dir: &Path) -> io::Result<()> {
     let has_content = std::fs::read_dir(dir).map(|mut entries| entries.next().is_some()).unwrap_or(false);
     if has_content {
         let found = std::fs::read_to_string(&marker).unwrap_or_default();
-        if found.trim() != current {
+        // Versions with the very same block numbers as this one: their worlds are kept.
+        const SAME_BLOCKS: [&str; 2] = ["26.4", "26.4.1"];
+        let same = found.trim() == current || (SAME_BLOCKS.contains(&found.trim()) && SAME_BLOCKS.contains(&current));
+        if !same {
             let old = if found.trim().is_empty() { "old".to_owned() } else { found.trim().to_owned() };
             let mut target = dir.with_file_name(format!("{}-{old}", dir.file_name().map_or("world".into(), |n| n.to_string_lossy().into_owned())));
             let mut n = 1;
@@ -1207,6 +1210,20 @@ fn set_aside_old_world(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod version_tests {
     use super::*;
+
+    #[test]
+    fn a_world_from_26_4_is_kept() {
+        let base = std::env::temp_dir().join(format!("titan-ver-same-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("world");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("titan.game"), "26.4").unwrap();
+        std::fs::write(dir.join("blocks.dat"), "x").unwrap();
+        set_aside_old_world(&dir).unwrap();
+        assert!(dir.join("blocks.dat").exists(), "the world stays where it is");
+        assert_eq!(std::fs::read_to_string(dir.join("titan.game")).unwrap(), titan_protocol::GAME_VERSION);
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn a_world_from_another_version_is_moved_aside() {

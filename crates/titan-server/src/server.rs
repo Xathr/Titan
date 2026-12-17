@@ -621,6 +621,11 @@ mod tests {
             if raw.id == id {
                 return raw.body;
             }
+            // Answered as a real client does, so a long wait is not taken for a dead connection.
+            if raw.id == <titan_protocol::packets::play::KeepAlive as Packet>::ID {
+                let id = titan_protocol::Reader::new(&raw.body).read_i64().unwrap();
+                send(s, &titan_protocol::packets::play::KeepAliveResponse { id }).await;
+            }
             assert_ne!(raw.id, PlayDisconnect::ID, "kicked: {}", String::from_utf8_lossy(&raw.body));
         }
     }

@@ -12,8 +12,8 @@ use crate::section::{SECTION_VOLUME, Section};
 use crate::storage::{FormatError, LoadedChunk};
 use crate::world::SECTIONS;
 
-/// The world version the data was written for (Minecraft 26.4).
-pub const DATA_VERSION: i32 = 5136;
+/// The world version the data was written for (Minecraft 26.4.1).
+pub const DATA_VERSION: i32 = 5141;
 /// Section height of the lowest section (Y = -64).
 const MIN_SECTION: i32 = -4;
 const SECTOR: usize = 4096;
