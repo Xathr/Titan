@@ -14,6 +14,8 @@ use serde_json::{Value, json};
 pub const SIGN_TYPE: i32 = 7;
 /// The banner in the `minecraft:block_entity_type` registry.
 pub const BANNER_TYPE: i32 = 20;
+/// The id of `minecraft:mob_spawner`.
+pub const SPAWNER_TYPE: i32 = 9;
 /// The id of `minecraft:hanging_sign`.
 pub const HANGING_SIGN_TYPE: i32 = 8;
 /// Slots in a single chest.
@@ -74,6 +76,25 @@ impl Sign {
         out.push(0);
         out
     }
+}
+
+/// A spawner's tag: the creature it makes, which the client turns inside it
+/// (and it sends up its own flames and smoke while a player is near).
+pub fn spawner_nbt(creature: &str) -> Vec<u8> {
+    fn name(out: &mut Vec<u8>, tag: u8, key: &str) {
+        out.push(tag);
+        out.extend_from_slice(&(key.len() as u16).to_be_bytes());
+        out.extend_from_slice(key.as_bytes());
+    }
+    let id = format!("minecraft:{creature}");
+    let mut out = vec![10];
+    name(&mut out, 10, "SpawnData");
+    name(&mut out, 10, "entity");
+    name(&mut out, 8, "id");
+    out.extend_from_slice(&(id.len() as u16).to_be_bytes());
+    out.extend_from_slice(id.as_bytes());
+    out.extend_from_slice(&[0, 0, 0]);
+    out
 }
 
 fn to_hex(bytes: &[u8]) -> String {
@@ -170,6 +191,8 @@ pub struct BlockEntities {
     crops: Mutex<std::collections::BTreeSet<Pos>>,
     /// Where banners stand (plain ones: their colour is the block's).
     banners: Mutex<std::collections::BTreeSet<Pos>>,
+    /// Spawners given a creature by a spawn egg (generated ones are known from the world).
+    spawners: Mutex<BTreeMap<Pos, String>>,
     /// Each player's ender chest, by their id.
     ender: Mutex<BTreeMap<String, Vec<Vec<u8>>>>,
     dirty: std::sync::atomic::AtomicBool,
@@ -203,6 +226,17 @@ impl BlockEntities {
     pub fn add_banner(&self, pos: Pos) {
         self.banners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
         self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// A spawn egg was used on a spawner: it makes `creature` from now on.
+    pub fn set_spawner(&self, pos: Pos, creature: &str) {
+        self.spawners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos, creature.to_owned());
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The creature a spawn egg gave the spawner at `pos`, if one did.
+    pub fn spawner(&self, pos: Pos) -> Option<String> {
+        self.spawners.lock().unwrap_or_else(|e| e.into_inner()).get(&pos).cloned()
     }
 
     pub fn crops(&self) -> Vec<Pos> {
@@ -302,7 +336,7 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.banners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos);
+        let gone = self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.banners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos) | self.spawners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos).is_some();
         if gone {
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -331,6 +365,7 @@ impl BlockEntities {
         let mut out: Vec<Entry> = signs.range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect();
         // A banner with no patterns: an empty compound.
         out.extend(self.banners.lock().unwrap_or_else(|e| e.into_inner()).range(low..=high).filter(|pos| inside(pos)).map(|pos| (*pos, BANNER_TYPE, vec![10, 0])));
+        out.extend(self.spawners.lock().unwrap_or_else(|e| e.into_inner()).range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, c)| (*pos, SPAWNER_TYPE, spawner_nbt(c))));
         out
     }
 
@@ -379,6 +414,11 @@ impl BlockEntities {
                 this.crops.lock().unwrap_or_else(|e| e.into_inner()).insert((x as i32, y as i32, z as i32));
             }
         }
+        for entry in root.get("spawners").and_then(Value::as_array).into_iter().flatten() {
+            if let (Some(x), Some(y), Some(z), Some(c)) = (entry[0].as_i64(), entry[1].as_i64(), entry[2].as_i64(), entry[3].as_str()) {
+                this.spawners.lock().unwrap_or_else(|e| e.into_inner()).insert((x as i32, y as i32, z as i32), c.to_owned());
+            }
+        }
         for (player, items) in root.get("ender").and_then(Value::as_object).into_iter().flatten() {
             let mut items: Vec<Vec<u8>> = items.as_array().map(|a| a.iter().map(|h| from_hex(h.as_str().unwrap_or(""))).collect()).unwrap_or_default();
             items.resize(CHEST_SLOTS, EMPTY.to_vec());
@@ -396,7 +436,7 @@ impl BlockEntities {
         let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
         let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind })).collect();
         let ender: serde_json::Map<String, Value> = self.ender.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(player, items)| (player.clone(), json!(items.iter().map(|i| to_hex(i)).collect::<Vec<_>>()))).collect();
-        let text = serde_json::to_string(&json!({ "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "crops": self.crops().iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "banners": self.banners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
+        let text = serde_json::to_string(&json!({ "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "crops": self.crops().iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "banners": self.banners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "spawners": self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|((x, y, z), c)| json!([x, y, z, c])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)

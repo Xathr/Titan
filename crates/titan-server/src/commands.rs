@@ -140,6 +140,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "give" => Spec::word_then(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg_then("item", ArgType::Word, vec![Spec::arg("count", ArgType::Integer, vec![])])])]),
             "kill" => Spec::word(name, vec![player()]),
             "xp" => Spec::word_then(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg("points", ArgType::Integer, vec![])])]),
+            "particle" => Spec::word_then(name, vec![Spec::arg_then("name", ArgType::Word, vec![Spec::arg("where and how many", ArgType::Text, vec![])])]),
             "fill" => Spec::word_then(
                 name,
                 vec![Spec::arg_then("from", ArgType::BlockPos, vec![Spec::arg_then("to", ArgType::BlockPos, vec![Spec::arg("block", ArgType::BlockState, vec![])])])],
@@ -150,10 +151,10 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 56] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill"];
+pub const NAMES: [&str; 57] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
-const HELP: [(&str, &str, &str, &str); 36] = [
+const HELP: [(&str, &str, &str, &str); 37] = [
     ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
@@ -171,6 +172,7 @@ const HELP: [(&str, &str, &str, &str); 36] = [
     ("World", "/weather <clear|rain|thunder>", "change the weather", "/sun, /rain, /thunder"),
     ("World", "/setblock <x y z> <block>", "change one block, e.g. oak_stairs[facing=east]", ""),
     ("World", "/fill <x y z> <x y z> <block>", "fill a box with a block (up to 32768)", ""),
+    ("World", "/particle <name> [x y z] [dx dy dz] [speed] [count] [details]", "show particles, e.g. /particle dust ~ ~1 ~ 0.5 0.5 0.5 0 40 ff0000", ""),
     ("World", "/seed", "the number this world was made from", ""),
     ("World", "/light", "the light level where you stand", ""),
     ("Server", "/tps", "ticks per second, last 1, 5 and 15 minutes (20 is perfect)", ""),
@@ -394,6 +396,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "gamemode" | "gm" | "gmc" | "gms" | "gmsp" | "gma" => gamemode(command, ctx),
         "seed" => vec![format!("Seed: §a{}§r (§7{} world§r)", ctx.world.seed() as i64, ctx.world.kind().name())],
         "setblock" | "fill" => build(command, ctx),
+        "particle" => particle(command, ctx),
         "give" => give(command, ctx),
         "kill" => kill(command, ctx),
         "xp" => xp(command, ctx),
@@ -676,6 +679,42 @@ fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
         Some(name) => vec![format!("Set §f{name}§r's {} speed to §a{value}§r (§7walk or fly: say which with /speed <n> walk|fly§r)", kind.as_deref().unwrap_or("current"))],
         None => vec![crate::lang::tr_with("no_player", &[("name", target)])],
     }
+}
+
+/// `/particle <name> [x y z] [dx dy dz] [speed] [count] [details]`: any of the
+/// game's particles, where the player stands unless told otherwise. The
+/// details are what some particles need: a block, an item, or a colour
+/// (`ff8800`) and size.
+fn particle(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    const USAGE: &str = "! Usage: /particle <name> [x y z] [dx dy dz] [speed] [count] [details]";
+    let Some(server) = ctx.server else { return vec!["! Only on a running server".to_owned()] };
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    let Some(name) = words.first().map(|n| n.strip_prefix("minecraft:").unwrap_or(n)) else { return vec![USAGE.to_owned()] };
+    let Some(id) = crate::particles::id(name) else { return vec![format!("! No particle called {name}")] };
+    let number = |text: &str, at: f64| -> Option<f64> {
+        match text.strip_prefix('~') {
+            Some("") => Some(at),
+            Some(rest) => rest.parse::<f64>().ok().map(|d| at + d),
+            None => text.parse().ok(),
+        }
+    };
+    let rest = &words[1..];
+    // The numbers come first; whatever follows them is the particle's details.
+    let numbers: Vec<&str> = rest.iter().take_while(|w| number(w, 0.0).is_some()).take(8).copied().collect();
+    let details = &rest[numbers.len()..];
+    let here = ctx.position;
+    let pos = match numbers.get(..3) {
+        Some(p) => (number(p[0], here.0).unwrap_or(here.0), number(p[1], here.1).unwrap_or(here.1), number(p[2], here.2).unwrap_or(here.2)),
+        None if numbers.is_empty() => (here.0, here.1 + 1.0, here.2),
+        None => return vec![USAGE.to_owned()],
+    };
+    let float = |i: usize, or: f64| numbers.get(i).and_then(|w| number(w, 0.0)).unwrap_or(or);
+    let spread = (float(3, 0.0) as f32, float(4, 0.0) as f32, float(5, 0.0) as f32);
+    let speed = float(6, 0.0) as f32;
+    let count = (float(7, 1.0) as i32).clamp(0, 10_000);
+    let Some(options) = crate::particles::options(server, name, details) else { return vec![format!("! {name} needs details /particle cannot give")] };
+    crate::particles::show_with(server, id, options, pos, spread, speed, count);
+    vec![format!("Showing {count} {name}")]
 }
 
 fn teleport(command: &str, ctx: &Context<'_>) -> Vec<String> {

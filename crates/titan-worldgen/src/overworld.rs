@@ -112,9 +112,14 @@ const STRUCTURE_SLOT: u32 = 9;
 /// The most chunks whose feature changes are kept.
 const DECORATION_CACHE: usize = 512;
 
+/// Where each creature (or spawner) a chunk was made with stands, and its kind.
+type Creatures = Vec<((i32, i32, i32), String)>;
+
 #[derive(Default)]
 struct DecorationCache {
     map: std::collections::HashMap<(i32, i32), Arc<Changes>>,
+    /// The creatures and spawners noted while decorating, for the chunks that have any.
+    creatures: std::collections::HashMap<(i32, i32), Arc<Creatures>>,
     order: std::collections::VecDeque<(i32, i32)>,
 }
 
@@ -519,6 +524,7 @@ impl Overworld {
         // Features often write the same block several times; only the last write
         // matters, and keeping just that makes this a fraction of the size.
         let by_structure = region.take_structure_writes();
+        let creatures = region.take_creatures();
         let mut last: std::collections::HashMap<(u8, u32), u16> = std::collections::HashMap::new();
         for (slot, index, block) in region.into_changes() {
             last.insert((slot, index), block);
@@ -546,11 +552,15 @@ impl Overworld {
         changes.shrink_to_fit();
         let made = Arc::new(changes);
         let mut cache = self.decorations.lock().unwrap_or_else(|e| e.into_inner());
+        if !creatures.is_empty() {
+            cache.creatures.insert((cx, cz), Arc::new(creatures));
+        }
         if cache.map.insert((cx, cz), made.clone()).is_none() {
             cache.order.push_back((cx, cz));
             while cache.order.len() > DECORATION_CACHE {
                 if let Some(old) = cache.order.pop_front() {
                     cache.map.remove(&old);
+                    cache.creatures.remove(&old);
                 }
             }
         }
@@ -638,14 +648,19 @@ impl Overworld {
 
     /// The creatures the structures in a chunk come with (a village's
     /// villagers, cats, golems and animals): where each stands and its kind.
+    /// Dungeons' spawners are among them, as `<creature>_spawner`.
     pub fn chunk_creatures(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
-        let starts = self.structures.reaching(cx, cz, self);
-        if starts.is_empty() {
-            return Vec::new();
+        {
+            let cache = self.decorations.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(found) = cache.creatures.get(&(cx, cz)) {
+                return found.to_vec();
+            }
+            if cache.map.contains_key(&(cx, cz)) {
+                return Vec::new();
+            }
         }
-        let mut region = self.region_around(cx, cz);
-        self.decorator.decorate_with(&mut region, &starts);
-        region.take_creatures()
+        self.decoration(cx, cz);
+        self.decorations.lock().unwrap_or_else(|e| e.into_inner()).creatures.get(&(cx, cz)).map(|c| c.to_vec()).unwrap_or_default()
     }
 
     /// The structures that start in a chunk.
@@ -1455,6 +1470,25 @@ mod tests {
         assert!(count("villager") >= 5 && count("iron_golem") == 1 && count("cat") >= 1, "{} villagers, {} golems, {} cats", count("villager"), count("iron_golem"), count("cat"));
         assert!(all.iter().all(|(cx, cz, ((x, _, z), _))| x >> 4 == *cx && z >> 4 == *cz));
         assert!(world.chunk_creatures(0, 0).is_empty());
+    }
+
+    /// Dungeons come with their spawners, so the server knows what each makes.
+    #[test]
+    fn dungeons_come_with_their_spawners() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 777);
+        let spawners: Vec<_> = (-6..6).flat_map(|cx| (-6..6).map(move |cz| (cx, cz))).flat_map(|(cx, cz)| world.chunk_creatures(cx, cz)).filter(|(_, n)| n.ends_with("_spawner")).collect();
+        assert!(!spawners.is_empty(), "no dungeon in 144 chunks");
+        let mut dungeons = 0;
+        for ((x, y, z), name) in &spawners {
+            let blocks = world.finished_chunk(x >> 4, z >> 4);
+            let at = blocks[(((z & 15) * 16 + (x & 15)) * HEIGHT + (y - MIN_Y)) as usize];
+            let block = world.palette().name(at);
+            // Trial chambers' spawners are noted the same way.
+            assert!(block == "spawner" || block.starts_with("trial_spawner"), "{name} at {x} {y} {z}: {block}");
+            dungeons += usize::from(block == "spawner" && matches!(name.as_str(), "zombie_spawner" | "skeleton_spawner" | "spider_spawner"));
+        }
+        assert!(dungeons > 0, "{spawners:?}");
     }
 
     /// Features of the chunks around a village do not spoil it: no grass or

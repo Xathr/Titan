@@ -233,6 +233,14 @@ impl Fight {
             }
         }
         shared.players.broadcast(frame(&EntityPositionSync { entity_id: d.id, x: d.pos.0, y: d.pos.1, z: d.pos.2, yaw: d.yaw, pitch: 0.0, head_yaw: d.yaw, on_ground: false }));
+        if d.phase == Phase::Dying {
+            // It breaks up in bursts of light: big ones at the end.
+            if d.timer % 10 == 0 {
+                let spread = (8.0 * roll() - 4.0, 4.0 * roll() - 2.0, 8.0 * roll() - 4.0);
+                let kind = if d.timer < 20 { "explosion_emitter" } else { "explosion" };
+                crate::particles::show(shared, kind, (d.pos.0 + spread.0, d.pos.1 + 2.0 + spread.1, d.pos.2 + spread.2), (0.0, 0.0, 0.0), 0.0, 1);
+            }
+        }
         let dead = d.phase == Phase::Dying && d.timer == 0;
         if dead {
             finish(shared, &mut state);

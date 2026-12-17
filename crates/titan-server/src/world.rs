@@ -811,6 +811,28 @@ impl World {
         if let Some(c) = self.read().get(&chunk) {
             *c.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(chunk);
+    }
+
+    /// The block entities sent with a chunk: those kept for it, and the
+    /// spawners its structures and dungeons were generated with (showing the
+    /// creature that turns inside).
+    fn chunk_entities(&self, x: i32, z: i32, sections: &[Section]) -> Vec<crate::blockentity::Entry> {
+        let mut out = self.entities.in_chunk((x, z));
+        for (pos, name) in self.generator.creatures_in(x, z) {
+            let Some(kind) = name.strip_suffix("_spawner") else { continue };
+            if out.iter().any(|e| e.0 == pos) {
+                continue;
+            }
+            // Broken or replaced since (or a trial chamber's, which is another kind).
+            let section = sections.get(((pos.1 - MIN_Y) >> 4) as usize);
+            let state = section.map(|s| s.get((((pos.1 & 15) << 8) | ((pos.2 & 15) << 4) | (pos.0 & 15)) as usize));
+            if state.is_none_or(|s| self.blocks.name_of(s) != "spawner") {
+                continue;
+            }
+            out.push((pos, crate::blockentity::SPAWNER_TYPE, crate::blockentity::spawner_nbt(kind)));
+        }
+        out
     }
 
     /// The encoded chunk at `(x, z)`: everything in its packet after the
@@ -826,7 +848,7 @@ impl World {
                 return cache
                     .get_or_insert_with(|| {
                         let edges = self.edges(&chunks, x, z);
-                        encode_body(&chunk.sections, &self.generator.biomes(x, z), &self.blocks, &edges, &self.entities.in_chunk((x, z))).into()
+                        encode_body(&chunk.sections, &self.generator.biomes(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &chunk.sections)).into()
                     })
                     .clone();
             }
@@ -839,7 +861,7 @@ impl World {
         }
         let edges = self.edges(&self.read(), x, z);
         let sections = self.generated((x, z));
-        let body: Arc<[u8]> = encode_body(&sections, &self.generator.biomes(x, z), &self.blocks, &edges, &[]).into();
+        let body: Arc<[u8]> = encode_body(&sections, &self.generator.biomes(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &sections)).into();
         // If the chunk was edited while it was being made, this is out of date.
         if self.read().contains_key(&(x, z)) {
             return self.chunk_body(x, z);

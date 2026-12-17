@@ -195,6 +195,8 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                             "coal_ore" => 1,
                             "lapis_ore" | "redstone_ore" | "nether_quartz_ore" | "nether_gold_ore" => 3,
                             "diamond_ore" | "emerald_ore" => 5,
+                            // A spawner gives 15 to 43 points, as in the game.
+                            "spawner" => 15 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) % 29),
                             _ => 0,
                         };
                         if points > 0 {
@@ -344,7 +346,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    let used = !click.off_hand && !slot.is_sneaking() && (interact(shared, slot, hotbar, click) || crate::farming::use_on(shared, slot, click));
+    let used = !click.off_hand && !slot.is_sneaking() && (interact(shared, slot, hotbar, click) || crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click));
     let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, click)).flatten();
     if used {
         acknowledge(shared, slot, click.sequence);
@@ -368,6 +370,22 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hand), stack }));
     }
     acknowledge(shared, slot, click.sequence);
+}
+
+/// A spawn egg used on a block: a spawner takes its creature, anywhere else
+/// the creature appears beside the face clicked. Survival uses the egg up.
+fn use_spawn_egg(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
+    let Some(held) = slot.held_item().and_then(crate::drops::item_name).filter(|n| n.ends_with("_spawn_egg")) else { return false };
+    let Some((dx, dy, dz)) = face_offset(click.face) else { return false };
+    let beside = (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz);
+    if !shared.mobs.use_egg(shared, held, click.pos, beside) {
+        return false;
+    }
+    if slot.game_mode() == 0 {
+        let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+    }
+    true
 }
 
 /// Whether a block stops players walking through it.

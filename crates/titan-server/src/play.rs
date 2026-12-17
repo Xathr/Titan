@@ -559,6 +559,11 @@ where
                                     }
                                 }
                             }
+                            if landed && strength > 0.9 && falling {
+                                // A critical hit's sparks.
+                                let (x, _, z) = slot.position();
+                                shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Animate { entity_id: hit.entity_id, action: titan_protocol::packets::play::Animate::CRITICAL_HIT }), x.floor() as i32, z.floor() as i32);
+                            }
                             if landed && slot.game_mode() != 1 {
                                 building::wear_held_tool(&shared, slot, crate::wear::cost_of_hitting);
                             }
@@ -1230,6 +1235,11 @@ mod tests {
         add("OpenSignEditor", &|o| encode_typed(o, &OpenSignEditor { pos: (1, 70, 2), front: true }).unwrap());
         let sign = crate::blockentity::Sign { front: ["a".into(), "b".into(), "c".into(), "d".into()], ..Default::default() };
         add("BlockEntityData", &|o| encode_typed(o, &BlockEntityData { pos: (1, 70, 2), kind: 7, nbt: sign.nbt() }).unwrap());
+        add("Particles", &|o| encode_typed(o, &LevelParticles { particle: 13, options: Vec::new(), pos: (1.0, 70.0, 2.0), spread: (0.1, 0.0, 0.1), speed: 0.2, count: 4, important: false }).unwrap());
+        add("ParticlesDust", &|o| encode_typed(o, &LevelParticles { particle: crate::particles::id("dust").unwrap(), options: { let mut v = Vec::new(); titan_protocol::WriteExt::write_i32(&mut v, 0xff0000); titan_protocol::WriteExt::write_f32(&mut v, 1.5); v }, pos: (1.0, 70.0, 2.0), spread: (0.5, 0.5, 0.5), speed: 0.0, count: 40, important: true }).unwrap());
+        add("ParticlesBlock", &|o| encode_typed(o, &LevelParticles { particle: crate::particles::id("block").unwrap(), options: vec![1], pos: (1.0, 70.0, 2.0), spread: (0.5, 0.5, 0.5), speed: 0.0, count: 10, important: false }).unwrap());
+        add("Animate", &|o| encode_typed(o, &Animate { entity_id: 5, action: Animate::CRITICAL_HIT }).unwrap());
+        add("SpawnerEntity", &|o| encode_typed(o, &BlockEntityData { pos: (1, 70, 2), kind: crate::blockentity::SPAWNER_TYPE, nbt: crate::blockentity::spawner_nbt("zombie") }).unwrap());
         std::fs::create_dir_all("/tmp/mca").unwrap();
         std::fs::write("/tmp/mca/packets.txt", lines.join("\n")).unwrap();
     }

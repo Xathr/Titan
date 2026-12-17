@@ -2562,6 +2562,69 @@ impl Encode for SetEntityMotion {
     }
 }
 
+/// Clientbound, Play state, ID 0x31 (Particle): particles of one kind,
+/// `count` of them spread round a point. `options` is what the particle type
+/// carries after its id (a block state, a colour...), already encoded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LevelParticles {
+    pub particle: i32,
+    pub options: Vec<u8>,
+    pub pos: (f64, f64, f64),
+    pub spread: (f32, f32, f32),
+    pub speed: f32,
+    pub count: i32,
+    /// Drawn even far away and over the client's particle limit.
+    pub important: bool,
+}
+
+impl Packet for LevelParticles {
+    const ID: i32 = 0x31;
+}
+
+impl Encode for LevelParticles {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.particle);
+        out.extend_from_slice(&self.options);
+        out.write_bool(self.important);
+        out.write_bool(self.important);
+        out.write_f64(self.pos.0);
+        out.write_f64(self.pos.1);
+        out.write_f64(self.pos.2);
+        out.write_f32(self.spread.0);
+        out.write_f32(self.spread.1);
+        out.write_f32(self.spread.2);
+        out.write_f32(self.speed);
+        out.write_f32(self.speed);
+        out.write_f32(self.speed);
+        out.write_varint(self.count);
+        out.write_varint(0); // the ordinary way of scattering them
+    }
+}
+
+/// Clientbound, Play state, ID 0x03 (Animate): a critical hit's sparks on an
+/// entity (1, or 2 for an enchanted weapon's), or a player waking (0).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Animate {
+    pub entity_id: i32,
+    pub action: u8,
+}
+
+impl Animate {
+    pub const CRITICAL_HIT: u8 = 1;
+    pub const MAGIC_CRITICAL_HIT: u8 = 2;
+}
+
+impl Packet for Animate {
+    const ID: i32 = 0x03;
+}
+
+impl Encode for Animate {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        out.write_u8(self.action);
+    }
+}
+
 /// Clientbound, Play state, ID 0x30 (World Event): an effect at a block, such
 /// as 2001, the particles and sound of a block breaking (`data` is its state).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

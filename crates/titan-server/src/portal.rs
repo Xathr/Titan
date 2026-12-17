@@ -359,7 +359,8 @@ pub fn insert_eye(shared: &Shared, held: &str, pos: Pos) -> bool {
         return false;
     }
     let _ = shared.edit_block(pos, blocks.changed(state, &[("eye", "true")]));
-    sound(shared, "block.end_portal_frame.fill", pos);
+    // The eye settling in: a puff of smoke and its sound.
+    shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::LevelEvent { event: 1503, pos, data: 0 }), pos.0, pos.2);
     open_end_portal(shared, pos);
     true
 }

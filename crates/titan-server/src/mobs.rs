@@ -639,6 +639,8 @@ impl Mobs {
         }
         if levelled {
             show_villager(shared, m);
+            // Green sparkles round a villager that learnt more.
+            shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 14 }), cell(m.pos.0), cell(m.pos.2));
         }
         Some(now)
     }
@@ -646,9 +648,39 @@ impl Mobs {
     /// A villager's "no" when it has nothing to trade.
     pub fn refuse(&self, shared: &Shared, entity_id: i32) {
         let state = self.state();
+        if let Some(m) = state.list.iter().find(|m| m.id == entity_id) {
+            // Shaking its head.
+            shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 13 }), cell(m.pos.0), cell(m.pos.2));
+        }
         if let (Some(m), Some(sound)) = (state.list.iter().find(|m| m.id == entity_id), crate::sounds::id("entity.villager.no")) {
             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
         }
+    }
+
+    /// A spawn egg used on a block. On a spawner it gives it the egg's
+    /// creature; elsewhere the creature appears beside the clicked face.
+    /// Returns whether the egg was used.
+    pub fn use_egg(&self, shared: &Shared, egg: &str, clicked: (i32, i32, i32), beside: (i32, i32, i32)) -> bool {
+        let Some(creature) = egg.strip_suffix("_spawn_egg") else { return false };
+        let Some(kind) = Kind::of_structure(creature) else { return false };
+        let blocks = shared.world.blocks();
+        let mut state = self.state();
+        if shared.world.block_at(clicked.0, clicked.1, clicked.2).is_some_and(|s| blocks.name_of(s) == "spawner") {
+            shared.world.entities().set_spawner(clicked, creature);
+            shared.world.forget_encoding((clicked.0 >> 4, clicked.2 >> 4));
+            shared.players.broadcast(frame(&titan_protocol::packets::play::BlockEntityData { pos: clicked, kind: crate::blockentity::SPAWNER_TYPE, nbt: crate::blockentity::spawner_nbt(creature) }));
+            let delay = state.rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
+            state.spawners.insert(clicked, (kind, delay));
+            return true;
+        }
+        let at = (f64::from(beside.0) + 0.5, f64::from(beside.1), f64::from(beside.2) + 0.5);
+        let state = &mut *state;
+        let m = make(shared, kind, at, None, &mut state.rng);
+        if kind == Kind::Villager {
+            show_villager(shared, &m);
+        }
+        state.list.push(m);
+        true
     }
 
     /// The spawn egg of the creature with this entity id.
@@ -719,7 +751,21 @@ impl Mobs {
                 m.knockback = level(weapon, "knockback").max(0) as u32;
             }
         }
-        self.hurt(shared, from, Some(by), entity_id, damage + bonus, ATTACK_REACH)
+        let landed = self.hurt(shared, from, Some(by), entity_id, damage + bonus, ATTACK_REACH);
+        if landed {
+            let at = self.state().list.iter().find(|m| m.id == entity_id).map(|m| m.pos);
+            if let Some(at) = at {
+                // An enchanted weapon's blue sparks, and the dark hearts of a hard hit.
+                if bonus > 0.0 {
+                    shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id, action: titan_protocol::packets::play::Animate::MAGIC_CRITICAL_HIT }), cell(at.0), cell(at.2));
+                }
+                let total = damage + bonus;
+                if total > 2.0 {
+                    crate::particles::show(shared, "damage_indicator", (at.0, at.1 + 0.5, at.2), (0.1, 0.0, 0.1), 0.2, (total * 0.5) as i32);
+                }
+            }
+        }
+        landed
     }
 
     /// An explosion at `center`: every creature near it is hurt and thrown back, less the further away it is.
@@ -884,6 +930,8 @@ impl Mobs {
             if m.dead > 0 {
                 m.dead += 1;
                 if m.dead > DEATH_TICKS {
+                    // The puff of smoke a creature leaves as it goes.
+                    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 60 }), cell(m.pos.0), cell(m.pos.2));
                     gone.push(m.id);
                 }
                 continue;
@@ -1306,9 +1354,6 @@ fn spawn_nether(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
             continue;
         }
         let m = make(shared, kind, (f64::from(gx) + 0.5, f64::from(gy), f64::from(gz) + 0.5), None, rng);
-        if kind == Kind::MagmaCube {
-            shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(SLIME_SIZE, MAGMA_CUBE_SIZE)] }));
-        }
         list.push(m);
     }
     None
@@ -1352,12 +1397,14 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 state.peopled.insert((cx, cz));
                 let creatures = shared.world.structure_creatures(cx, cz);
                 for ((x, y, z), name) in &creatures {
+                    // A spawn egg may have given it another creature since.
+                    let name = shared.world.entities().spawner((*x, *y, *z)).map_or_else(|| name.clone(), |c| format!("{c}_spawner"));
                     if let Some(kind) = name.strip_suffix("_spawner").and_then(Kind::of_structure) {
                         let delay = state.rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
                         state.spawners.insert((*x, *y, *z), (kind, delay));
                         continue;
                     }
-                    let Some(kind) = Kind::of_structure(name) else { continue };
+                    let Some(kind) = Kind::of_structure(&name) else { continue };
                     if kind.hostile() && !shared.config.spawn_monsters {
                         continue;
                     }
@@ -1425,6 +1472,9 @@ fn villager_data(m: &Mob) -> DataEntry {
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
     let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
+    if kind == Kind::MagmaCube {
+        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(SLIME_SIZE, MAGMA_CUBE_SIZE)] }));
+    }
     m
 }
 
@@ -1451,12 +1501,20 @@ fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
         if about >= 6 {
             continue;
         }
+        let mut made = false;
         for _ in 0..4 {
             let (sx, sy, sz) = (x + rng.range(-4.0, 5.0) as i32, y + rng.range(-1.0, 2.0) as i32, z + rng.range(-4.0, 5.0) as i32);
             if passable(shared, sx, sy, sz) && passable(shared, sx, sy + 1, sz) && firm(shared, sx, sy - 1, sz) {
                 let m = make(shared, *kind, (f64::from(sx) + 0.5, f64::from(sy), f64::from(sz) + 0.5), None, rng);
+                // The puff of smoke round what was made.
+                shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 20 }), sx, sz);
                 list.push(m);
+                made = true;
             }
+        }
+        if made {
+            // The spawner's burst of flame and smoke.
+            shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2004, pos: (x, y, z), data: 0 }), x, z);
         }
     }
     spawners.retain(|_, (_, delay)| *delay != u32::MAX);
@@ -1588,6 +1646,31 @@ mod tests {
             let (x, y, z) = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
             assert!(passable(&nether, x, y, z) && firm(&nether, x, y - 1, z), "{:?} stands at {:?}", m.kind, m.pos);
         }
+    }
+
+    /// A spawn egg makes its creature on the ground, and turns a spawner to
+    /// its creature: the spawner then shows it and makes it.
+    #[test]
+    fn spawn_eggs_hatch_and_set_spawners() {
+        let shared = flat();
+        let spawner = shared.world.blocks().state_of("spawner").unwrap();
+        shared.edit_block((3, -60, 3), spawner).unwrap();
+        assert!(shared.mobs.use_egg(&shared, "pig_spawn_egg", (0, -61, 0), (0, -60, 0)));
+        assert!(shared.mobs.state().list.iter().any(|m| m.kind == Kind::Pig && cell(m.pos.0) == 0 && cell(m.pos.1) == -60));
+        assert!(shared.mobs.use_egg(&shared, "skeleton_spawn_egg", (3, -60, 3), (3, -59, 3)));
+        assert_eq!(shared.world.entities().spawner((3, -60, 3)).as_deref(), Some("skeleton"));
+        assert_eq!(shared.mobs.state().spawners.get(&(3, -60, 3)).map(|s| s.0), Some(Kind::Skeleton));
+        let shown = shared.world.entities().in_chunk((0, 0));
+        assert!(shown.iter().any(|e| e.0 == (3, -60, 3) && e.1 == crate::blockentity::SPAWNER_TYPE), "the spinning creature is sent with the chunk");
+        assert!(!shared.mobs.use_egg(&shared, "stone", (0, -61, 0), (0, -60, 0)));
+        // With a player near, it makes skeletons round it in time.
+        let players = [(3.5, -60.0, 6.5)];
+        let mut state = shared.mobs.state();
+        let State { list, rng, spawners, .. } = &mut *state;
+        for _ in 0..900 {
+            run_spawners(&shared, &players, list, rng, spawners);
+        }
+        assert!(list.iter().any(|m| m.kind == Kind::Skeleton), "the spawner made nothing");
     }
 
     fn flat() -> Shared {
