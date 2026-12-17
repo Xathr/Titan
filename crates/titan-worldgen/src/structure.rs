@@ -234,6 +234,8 @@ struct JigsawStart {
     max_distance: i32,
     expansion_hack: bool,
     project_to_surface: bool,
+    /// The height it starts at (below the surface, for one projected to it).
+    start_height: i32,
 }
 
 struct Definition {
@@ -374,6 +376,7 @@ impl Structures {
                     max_distance: def["max_distance_from_center"].as_i64().unwrap_or(80) as i32,
                     expansion_hack: def["use_expansion_hack"].as_bool().unwrap_or(false),
                     project_to_surface: def.get("project_start_to_heightmap").is_some(),
+                    start_height: def["start_height"]["absolute"].as_i64().unwrap_or(0) as i32,
                 });
                 let kind = match bare(def["type"].as_str().unwrap_or("")) {
                     "jigsaw" if jigsaw.is_some() => Some(Kind::Jigsaw),
@@ -628,7 +631,7 @@ impl Structures {
                 let start = definition.jigsaw.as_ref()?;
                 let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: &start.start_pool, max_depth: start.size, max_distance: start.max_distance, expansion_hack: start.expansion_hack, project_to_surface: start.project_to_surface };
                 let biome_ok = |x: i32, y: i32, z: i32| definition.biomes.contains(&land.biome(x, y, z));
-                let (placed, judged_at) = crate::jigsaw::assemble(&settings, (min_x, 0, min_z), &mut random, land, &biome_ok)?;
+                let (placed, judged_at) = crate::jigsaw::assemble(&settings, (min_x, start.start_height, min_z), &mut random, land, &biome_ok)?;
                 if !biome_ok(judged_at.0, judged_at.1, judged_at.2) {
                     return None;
                 }

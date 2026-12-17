@@ -43,9 +43,9 @@ made, and ruined portals. Still to do, roughly easiest first:
 3. Many-piece buildings written in code are done (mineshafts, strongholds,
    ocean monuments, woodland mansions); the chest minecarts in mineshafts are
    not made yet.
-4. The other buildings assembled from template pools: ancient cities,
-   trail ruins, trial chambers (villages, pillager outposts and abandoned
-   camps are done; these
+4. The other buildings assembled from template pools: ancient cities and
+   trial chambers (villages, pillager outposts, abandoned camps and trail
+   ruins are done; these
    need their pools and templates added to the data, and a few more
    processors and pool features).
 5. What lives in them: chest loot, village creatures, the monsters of

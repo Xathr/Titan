@@ -1,6 +1,8 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Trail ruins.** Buried in taiga, birch and jungle forests and old growth: the tower and the houses and roads round it, of terracotta, mud bricks and gravel, sunk fifteen blocks below the ground as the game sinks them, with the few blocks of suspicious gravel the game picks in each building. Checked block for block against the game's own code (14 of 16 chunks of two ruins exact; the other two differ in which few gravel blocks are suspicious). Brushing the suspicious gravel for its finds is not done yet.
+- **Assembled structures place their air.** The newer kind of template piece the game uses clears the space it stands in, as the game's does (villages, which use the older kind, are unchanged).
 - **Burning and mending.** Fire and lava set players alight: the flames show for everyone, and they keep burning (fifteen seconds after lava, eight after fire) until it runs out or water puts it out. Mending gear in hand, in the off hand or worn takes experience first, two uses mended a point.
 - **Banners and wall hanging signs.** Banners stand on the ground, turned the way you face, or hang on a wall, and are kept with the world. Hanging signs can now hang from the side of a block too, across the wall as in the game.
 - **Enchanting tables work.** Put in an item and lapis: the three offers, their level costs and the hinted enchantment are worked out as the game does it, with bookshelves round the table (up to fifteen) raising the best offer to 30 levels. Choosing one takes the lapis and levels, enchants the item (a book becomes an enchanted book), and the next offers change.

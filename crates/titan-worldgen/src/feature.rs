@@ -1817,7 +1817,13 @@ impl Decorator {
         let mut leaf_info = tree::LeafInfo::new();
         pieces::register(palette);
         template::register_states(palette);
-        let processor_lists: HashMap<String, Vec<template::Processor>> = data.processor_lists().iter().filter_map(|(name, list)| Some((bare(name).to_owned(), template::parse_processors(data, list, palette)?))).collect();
+        let mut processor_lists: HashMap<String, Vec<template::Processor>> = data.processor_lists().iter().filter_map(|(name, list)| Some((bare(name).to_owned(), template::parse_processors(data, list, palette)?))).collect();
+        // Processors that pick by the world's seed.
+        for processor in processor_lists.values_mut().flatten() {
+            if let template::Processor::Capped { seed: s, .. } = processor {
+                *s = seed;
+            }
+        }
         let mut pool_features = HashMap::new();
         for pool in data.template_pools().values() {
             for entry in pool["elements"].as_array().into_iter().flatten() {
@@ -1900,12 +1906,12 @@ impl Decorator {
     /// Places the part in a chunk of one element of a pool piece.
     fn place_pool_element(&self, element: &crate::jigsaw::Element, position: (i32, i32, i32), rotation: u8, region: &mut Region, random: &mut Wg, chunk: (i32, i32)) {
         match element {
-            crate::jigsaw::Element::Template { location, processors, rigid, .. } => {
+            crate::jigsaw::Element::Template { location, processors, rigid, legacy } => {
                 let list = match processors {
                     Value::String(name) => self.processor_lists.get(bare(name)).map_or(&[][..], Vec::as_slice),
                     _ => &[][..],
                 };
-                template::place_piece(&self.piece_templates, location, list, *rigid, position, rotation, region, &self.ctx, chunk, random);
+                template::place_piece(&self.piece_templates, location, list, *rigid, *legacy, position, rotation, region, &self.ctx, chunk, random);
                 // The game keeps pillagers about an outpost; a few stand at the foot of the tower.
                 if location.starts_with("pillager_outpost/watchtower") {
                     if let Some(size) = crate::templates::raw(location).map(|r| r.size) {
@@ -2004,7 +2010,7 @@ impl Decorator {
                     if std::env::var("TRACE").is_ok() {
                         println!("TR {} {} {} {}", b[0], b[1], b[2], random.0.lo_for_trace());
                         if std::env::var("TRACE").is_ok_and(|v| v == "2") {
-                            println!("TRP {:?} {:?} {:?} {:?} {:?}", piece.kind, piece.bounds, piece.hall, piece.shaft, piece.built.as_ref().map(|b| (&b.template, b.position, b.rotation, b.mirror)));
+                            println!("TRP {:?} {:?} {:?} {:?} {:?}", piece.kind, piece.bounds, piece.hall, piece.shaft, piece.built.as_ref().map(|b| (&b.template, b.position, b.rotation, b.mirror)).map(|b| format!("{b:?}")).or_else(|| piece.pool.as_ref().map(|p| match &*p.element { crate::jigsaw::Element::Template { location, .. } => format!("{location} {:?} {}", p.position, p.rotation), _ => String::new() })));
                         }
                     }
                     match piece.pool.as_deref() {
