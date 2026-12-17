@@ -347,6 +347,24 @@ pub fn with_repair_cost(stack: &Stack, cost: i32) -> Stack {
     with_components(stack.item, stack.count, &list)
 }
 
+/// A number from 0 up to, not including, `bound`, for chances in play.
+pub fn chance(bound: u32) -> u32 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static STATE: AtomicU64 = AtomicU64::new(0x2545_F491_4F6C_DD1D);
+    let mut x = STATE.load(Ordering::Relaxed);
+    x ^= x << 13;
+    x ^= x >> 7;
+    x ^= x << 17;
+    STATE.store(x, Ordering::Relaxed);
+    (x % u64::from(bound.max(1))) as u32
+}
+
+/// How much less damage protection lets through: `points` of enchantment
+/// protection (at most 20) take 4% each, as the game's damage protection does.
+pub fn after_protection(damage: f32, points: i32) -> f32 {
+    damage * (1.0 - points.clamp(0, 20) as f32 / 25.0)
+}
+
 /// The damage on a stack (`minecraft:damage`).
 pub fn damage(stack: &Stack) -> u32 {
     components(stack).unwrap_or_default().iter().find(|(k, _)| *k == DAMAGE).and_then(|(_, v)| read_varint(v, &mut 0)).unwrap_or(0)

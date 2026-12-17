@@ -120,6 +120,18 @@ pub fn merged(held: &[u8], added: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The name of an item by its id.
+/// Whether silk touch keeps a block whole where it would drop something else (or nothing).
+pub fn silk_touch_keeps(block: &str) -> bool {
+    block.ends_with("_ore")
+        || block.ends_with("glass")
+        || block.ends_with("glass_pane")
+        || block.ends_with("leaves")
+        || block.ends_with("_coral")
+        || block.ends_with("_coral_block")
+        || block.ends_with("_coral_fan")
+        || matches!(block, "stone" | "deepslate" | "grass_block" | "mycelium" | "podzol" | "dirt_path" | "ice" | "packed_ice" | "blue_ice" | "glowstone" | "sea_lantern" | "bookshelf" | "clay" | "gravel" | "melon" | "ancient_debris" | "amethyst_cluster" | "snow_block" | "turtle_egg" | "beehive" | "bee_nest" | "sculk" | "sculk_catalyst" | "sculk_shrieker" | "sculk_sensor" | "moss_block" | "crimson_nylium" | "warped_nylium" | "infested_stone" | "budding_amethyst" | "enchanting_table" | "ender_chest" | "large_fern" | "tall_grass" | "short_grass" | "fern" | "dead_bush" | "seagrass" | "nether_sprouts" | "cobweb" | "vine" | "brown_mushroom_block" | "red_mushroom_block" | "mushroom_stem" | "campfire" | "soul_campfire")
+}
+
 pub fn item_name(id: i32) -> Option<&'static str> {
     static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
     NAMES.get_or_init(|| include_str!("../data/items.txt").lines().collect()).get(usize::try_from(id).ok()?).copied()

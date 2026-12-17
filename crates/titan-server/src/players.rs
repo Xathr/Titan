@@ -998,6 +998,19 @@ impl PlayerSlot<'_> {
             .map_or(self.players.spawn, |m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
+    /// The whole stack in the hand the player is holding.
+    pub fn held_stack(&self) -> crate::menu::Stack {
+        let members = self.players.members();
+        members.get(&self.uuid).and_then(|m| m.slots.get(&(36 + m.selected))).map_or(crate::menu::Stack::EMPTY, |raw| crate::menu::Stack::from_raw(raw))
+    }
+
+    /// The levels of an enchantment on everything the player wears, added up.
+    pub fn armour_enchantment(&self, name: &str) -> i32 {
+        let members = self.players.members();
+        let Some(m) = members.get(&self.uuid) else { return 0 };
+        (5..=8u8).filter_map(|s| m.slots.get(&s)).map(|raw| crate::enchant::level(&crate::menu::Stack::from_raw(raw), name)).sum()
+    }
+
     /// The item id in the hand the player is holding, if any.
     pub fn held_item(&self) -> Option<i32> {
         let members = self.players.members();

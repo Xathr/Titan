@@ -345,6 +345,9 @@ struct Mob {
     trader: Option<Box<crate::trades::Trader>>,
     /// A villager's kind, by the biome it lives in (its `villager_type`; 2 is plains).
     look: i32,
+    /// The looting and knockback of the weapon that last hit it.
+    looting: u32,
+    knockback: u32,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -628,8 +631,30 @@ impl Mobs {
     }
 
     /// A player hit a creature. Returns true if it was one of ours.
-    pub fn attack(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32) -> bool {
-        self.hurt(shared, from, Some(by), entity_id, damage, ATTACK_REACH)
+    /// A hit with `weapon`: sharpness, smite and bane of arthropods add to it,
+    /// knockback throws further and looting brings more drops.
+    pub fn attack_with(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32, weapon: &crate::menu::Stack) -> bool {
+        use crate::enchant::level;
+        let kind = self.state().list.iter().find(|m| m.id == entity_id).map(|m| m.kind);
+        let mut bonus = 0.0;
+        let sharp = level(weapon, "sharpness");
+        if sharp > 0 {
+            bonus += 0.5 * sharp as f32 + 0.5;
+        }
+        if matches!(kind, Some(Kind::Zombie | Kind::Skeleton | Kind::Drowned)) {
+            bonus += 2.5 * level(weapon, "smite") as f32;
+        }
+        if matches!(kind, Some(Kind::Spider | Kind::CaveSpider | Kind::Silverfish)) {
+            bonus += 2.5 * level(weapon, "bane_of_arthropods") as f32;
+        }
+        {
+            let mut state = self.state();
+            if let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id) {
+                m.looting = level(weapon, "looting").max(0) as u32;
+                m.knockback = level(weapon, "knockback").max(0) as u32;
+            }
+        }
+        self.hurt(shared, from, Some(by), entity_id, damage + bonus, ATTACK_REACH)
     }
 
     /// An explosion at `center`: every creature near it is hurt and thrown back, less the further away it is.
@@ -677,8 +702,9 @@ impl Mobs {
         }
         // Knocked back and a little up, as the game does.
         let reach = (dx * dx + dz * dz).sqrt().max(0.01);
-        m.vel.0 = m.vel.0 / 2.0 + dx / reach * 0.4;
-        m.vel.2 = m.vel.2 / 2.0 + dz / reach * 0.4;
+        let push = 0.4 + 0.5 * f64::from(std::mem::take(&mut m.knockback));
+        m.vel.0 = m.vel.0 / 2.0 + dx / reach * push;
+        m.vel.2 = m.vel.2 / 2.0 + dz / reach * push;
         if m.on_ground {
             m.vel.1 = 0.36;
             m.on_ground = false;
@@ -689,7 +715,10 @@ impl Mobs {
             reward = m.kind.experience();
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
             // Babies drop nothing.
+            let looting = std::mem::take(&mut m.looting);
             for (item, least, most) in m.kind.drops().iter().filter(|_| m.baby == 0) {
+                // Looting raises the most of each drop by its level.
+                let most = most + looting;
                 let count = least + (rng.next() % u64::from(most - least + 1)) as u32;
                 if count > 0 {
                     drops.push((m.pos, item, count));
@@ -768,7 +797,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -1125,7 +1154,7 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
         r if r < 0.8 => Kind::Skeleton,
         _ => Kind::Creeper,
     };
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     list.push(m);
     None
@@ -1236,7 +1265,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     m
 }
@@ -1296,7 +1325,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         if !(passable(shared, x, y, z) && passable(shared, x, y + 1, z)) {
             continue;
         }
-        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2 });
+        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0 });
         let m = list.last().expect("just pushed");
         shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
@@ -1362,7 +1391,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0 }
     }
 
     #[test]

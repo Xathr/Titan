@@ -1,12 +1,8 @@
 //! Tools wearing out. A tool's damage travels in its stack as the `damage`
-//! component; only stacks that carry nothing else are worn, since the server
-//! does not read other components.
+//! component, next to its name and enchantments; a stack carrying data the
+//! server does not read is left alone.
 
-use crate::container::item_of;
 use crate::iteminfo::durability;
-
-/// The `minecraft:damage` data component type.
-const DAMAGE: u32 = 3;
 
 /// What using a tool did to it.
 #[derive(Debug, PartialEq, Eq)]
@@ -19,53 +15,24 @@ pub enum Wear {
     Broken,
 }
 
-fn varint(out: &mut Vec<u8>, mut v: u32) {
-    while v >= 0x80 {
-        out.push((v & 0x7F) as u8 | 0x80);
-        v >>= 7;
-    }
-    out.push(v as u8);
-}
-
-fn read_varint(bytes: &[u8]) -> Option<(u32, usize)> {
-    let (mut value, mut at) = (0u32, 0);
-    loop {
-        let b = *bytes.get(at)?;
-        value |= u32::from(b & 0x7F) << (7 * at);
-        at += 1;
-        if b & 0x80 == 0 {
-            return Some((value, at));
-        }
-        if at > 4 {
-            return None;
-        }
-    }
-}
-
-/// Wears a stack by `amount` uses.
+/// Wears a stack by `amount` uses. Unbreaking spares each use with a
+/// chance of its level in one more than its level.
 pub fn wear(stack: &[u8], amount: u32) -> Wear {
-    let (Some(item), Some((count, a))) = (item_of(stack), read_varint(stack)) else { return Wear::Same };
-    let Some(max) = durability(item) else { return Wear::Same };
-    let Some((_, b)) = read_varint(&stack[a..]) else { return Wear::Same };
-    let patch = &stack[a + b..];
-    let before = match patch {
-        [0, 0] => 0,
-        [1, 0, tag, rest @ ..] if u32::from(*tag) == DAMAGE => match read_varint(rest) {
-            Some((damage, used)) if used == rest.len() => damage,
-            _ => return Wear::Same,
-        },
-        _ => return Wear::Same,
-    };
-    let damage = before + amount;
+    let stack = crate::menu::Stack::from_raw(stack);
+    if stack.is_empty() || !crate::enchant::understood(&stack) {
+        return Wear::Same;
+    }
+    let Some(max) = durability(stack.item) else { return Wear::Same };
+    let unbreaking = crate::enchant::level(&stack, "unbreaking").max(0) as u32;
+    let used = (0..amount).filter(|_| unbreaking == 0 || crate::enchant::chance(unbreaking + 1) == 0).count() as u32;
+    if used == 0 {
+        return Wear::Same;
+    }
+    let damage = crate::enchant::damage(&stack) + used;
     if damage >= max {
         return Wear::Broken;
     }
-    let mut out = Vec::new();
-    varint(&mut out, count);
-    varint(&mut out, item as u32);
-    out.extend_from_slice(&[1, 0, DAMAGE as u8]);
-    varint(&mut out, damage);
-    Wear::Worn(out)
+    Wear::Worn(crate::enchant::with_damage(&stack, damage).to_raw())
 }
 
 /// How many uses a block break costs the tool in hand: swords take two, other tools one.
@@ -94,6 +61,14 @@ pub fn cost_of_hitting(item_name: &str) -> u32 {
 mod tests {
     use super::*;
     use crate::drops::{item_named, stack_of};
+
+    fn varint(out: &mut Vec<u8>, mut v: u32) {
+        while v >= 0x80 {
+            out.push((v & 0x7F) as u8 | 0x80);
+            v >>= 7;
+        }
+        out.push(v as u8);
+    }
 
     #[test]
     fn a_new_tool_gains_damage_and_breaks_on_its_last_use() {
@@ -130,8 +105,26 @@ mod tests {
         let mut odd = vec![1];
         varint(&mut odd, pick as u32);
         odd.extend_from_slice(&[1, 0, 9, 1, 2]);
-        assert_eq!(wear(&odd, 1), Wear::Same, "an enchantment or name is not understood");
+        assert_eq!(wear(&odd, 1), Wear::Same, "data the server does not read is left alone");
         assert_eq!(wear(&[0], 1), Wear::Same);
+    }
+
+    #[test]
+    fn an_enchanted_tool_wears_and_unbreaking_spares_it() {
+        let pick = crate::menu::Stack::new(item_named("diamond_pickaxe").unwrap(), 1);
+        let plain = crate::enchant::apply(&pick, &[(crate::enchant::named("efficiency").unwrap().id, 2)]);
+        let Wear::Worn(worn) = wear(&plain.to_raw(), 1) else { panic!("worn") };
+        let worn = crate::menu::Stack::from_raw(&worn);
+        assert_eq!((crate::enchant::damage(&worn), crate::enchant::level(&worn, "efficiency")), (1, 2));
+        let tough = crate::enchant::apply(&pick, &[(crate::enchant::named("unbreaking").unwrap().id, 3)]);
+        let mut raw = tough.to_raw();
+        for _ in 0..400 {
+            if let Wear::Worn(next) = wear(&raw, 1) {
+                raw = next;
+            }
+        }
+        let damage = crate::enchant::damage(&crate::menu::Stack::from_raw(&raw));
+        assert!((50..=160).contains(&damage), "about a quarter of 400 uses wear it: {damage}");
     }
 
     #[test]

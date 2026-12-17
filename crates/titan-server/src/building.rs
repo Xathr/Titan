@@ -100,7 +100,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         let block = shared.world.block_at(pos.0, pos.1, pos.2).map(|s| shared.world.blocks().name_of(s));
         if let Some(block) = block.filter(|b| crate::mining::breakable(b)) {
             let tool = slot.held_item().and_then(crate::drops::item_name);
-            let ticks = crate::mining::break_ticks(block, tool);
+            let ticks = crate::mining::break_ticks_with(block, tool, crate::enchant::level(&slot.held_stack(), "efficiency"));
             match action.action {
                 // Things that break at once (plants, torches) go on the first packet.
                 BlockAction::StartDestroy if ticks == 0 => breaks_now = true,
@@ -186,7 +186,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 }
                 if mode == 0 {
                     let old = if shulker.is_some() { None } else { old };
-                    drop_for_break(shared, old, pos, chest, slot.held_item().and_then(crate::drops::item_name));
+                    drop_for_break(shared, old, pos, chest, slot.held_item().and_then(crate::drops::item_name), &slot.held_stack());
                     wear_held_tool(shared, slot, crate::wear::cost_of_breaking);
                     if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
                         let points = match name.trim_start_matches("deepslate_") {
@@ -227,15 +227,25 @@ pub fn wear_held_tool(shared: &Shared, slot: &PlayerSlot<'_>, cost: fn(&str) -> 
 
 /// What a broken block leaves lying where it stood: its own drop and, for a
 /// chest, everything that was inside.
-fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), contents: Option<Vec<Vec<u8>>>, tool: Option<&str>) {
+fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), contents: Option<Vec<Vec<u8>>>, tool: Option<&str>, held: &crate::menu::Stack) {
     let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.25, f64::from(pos.2) + 0.5);
     let mut stacks = Vec::new();
     if let Some(state) = old {
         let blocks = shared.world.blocks();
         let name = blocks.name_of(state);
-        if crate::mining::can_harvest(name, tool) {
+        let silk = crate::enchant::level(held, "silk_touch") > 0;
+        let fortune = crate::enchant::level(held, "fortune").max(0) as u32;
+        let own = crate::drops::item_of_block(name);
+        if silk && own.is_some() && crate::drops::silk_touch_keeps(name) && crate::mining::can_harvest(name, tool) {
+            // Silk touch keeps the block whole: ore, glass, grass, ice and the like.
+            stacks.extend(own.map(|item| crate::drops::stack_of(item, 1)));
+        } else if crate::mining::can_harvest(name, tool) {
             let property = |p: &str| blocks.property(state, p).map(str::to_owned);
-            for (item, count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
+            for (item, mut count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
+                // Fortune: ore gives more, up to its level and one times as much.
+                if fortune > 0 && name.ends_with("_ore") && Some(item) != own {
+                    count *= 1 + crate::enchant::chance(fortune + 2).saturating_sub(1);
+                }
                 stacks.push(crate::drops::stack_of(item, count));
             }
         }
@@ -400,7 +410,7 @@ fn settle(shared: &Shared, pos: (i32, i32, i32)) {
                 let blocks = shared.world.blocks();
                 let upper_half = blocks.def_of(state).is_some_and(|d| d.get(state, "half") == Some("upper"));
                 if !upper_half {
-                    drop_for_break(shared, Some(state), at, None, None);
+                    drop_for_break(shared, Some(state), at, None, None, &crate::menu::Stack::EMPTY);
                 }
             }
         }

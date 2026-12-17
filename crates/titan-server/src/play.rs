@@ -444,6 +444,8 @@ where
                                 let damage = vitals.moved(y, mv.on_ground, soft || !shared.config.fall_damage && y > -64.0);
                                 if damage > 0.0 {
                                     let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else { "fall" };
+                                    // Feather falling counts three points of protection a level against falls.
+                                    let damage = if cause == "fall" { crate::enchant::after_protection(damage, slot.armour_enchantment("protection") + 3 * slot.armour_enchantment("feather_falling")) } else { damage };
                                     hurt(w, shared, slot, &mut vitals, damage, cause, None).await?;
                                 }
                             }
@@ -508,7 +510,8 @@ where
                             let falling = last_move.is_some_and(|(_, on_ground)| !on_ground) && vitals.is_falling();
                             let damage = crate::combat::attack_damage(item) * strength * if strength > 0.9 && falling { 1.5 } else { 1.0 };
                             let me = slot.position();
-                            let mut landed = shared.mobs.attack(shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage);
+                            let weapon = slot.held_stack();
+                            let mut landed = shared.mobs.attack_with(shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
                             if !landed && shared.config.pvp {
                                 // Another player, if fighting is allowed and they are in reach.
                                 if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
@@ -751,7 +754,8 @@ where
                         Some(_) => {
                             last_hit = Some(Instant::now());
                             let (points, toughness) = slot.armour();
-                            ("mob_attack", crate::combat::after_armour(dealt, points, toughness))
+                            let protection = slot.armour_enchantment("protection");
+                            ("mob_attack", crate::enchant::after_protection(crate::combat::after_armour(dealt, points, toughness), protection))
                         }
                         None => ("generic_kill", dealt),
                     };

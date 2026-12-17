@@ -90,13 +90,23 @@ pub fn can_harvest(block: &str, tool: Option<&str>) -> bool {
 }
 
 /// How many ticks mining `block` takes with `tool` (an item name, or `None` for bare hands).
+#[cfg(test)]
 pub fn break_ticks(block: &str, tool: Option<&str>) -> u32 {
+    break_ticks_with(block, tool, 0)
+}
+
+/// The same with an efficiency enchantment of this level on the tool, which
+/// adds its level squared and one to the speed of a tool that suits the block.
+pub fn break_ticks_with(block: &str, tool: Option<&str>, efficiency: i32) -> u32 {
     let Some(&(hardness, needs_tool)) = data().blocks.get(block) else { return 0 };
     if hardness <= 0.0 {
         return 0;
     }
     let rules = tool.and_then(|t| data().tools.get(t));
-    let speed = rules.and_then(|r| r.iter().find(|r| r.speed.is_some() && matches(r, block)).and_then(|r| r.speed)).unwrap_or(1.0);
+    let mut speed = rules.and_then(|r| r.iter().find(|r| r.speed.is_some() && matches(r, block)).and_then(|r| r.speed)).unwrap_or(1.0);
+    if efficiency > 0 && speed > 1.0 {
+        speed += (efficiency * efficiency + 1) as f32;
+    }
     let correct = rules.and_then(|r| r.iter().find(|r| r.correct.is_some() && matches(r, block)).and_then(|r| r.correct)).unwrap_or(false);
     let divisor = if !needs_tool || correct { 30.0 } else { 100.0 };
     let progress = speed / hardness / divisor;
@@ -112,6 +122,9 @@ mod tests {
         // Stone: 7.5 s by hand (it needs a pickaxe), 0.3 s with a diamond one, 0.6 s with a wooden one.
         assert_eq!(break_ticks("stone", None), 150);
         assert_eq!(break_ticks("stone", Some("diamond_pickaxe")), 6);
+        // Efficiency V adds 26 to the pickaxe's speed of 8.
+        assert_eq!(break_ticks_with("stone", Some("diamond_pickaxe"), 5), 2);
+        assert_eq!(break_ticks_with("stone", None, 5), 150, "no help to bare hands");
         assert_eq!(break_ticks("stone", Some("wooden_pickaxe")), 23);
         // Dirt by hand is 0.75 s, with a diamond shovel 0.1 s.
         assert_eq!(break_ticks("dirt", None), 15);
