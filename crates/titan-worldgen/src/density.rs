@@ -147,6 +147,48 @@ pub enum Node {
     /// Marks that exist for caching or interpolation in chunk generation; a
     /// single point's value is just the input's.
     Pass(Arc<Node>),
+    /// The end's outer islands (`end_outer_islands`): from a simplex noise over chunks.
+    EndIslands(Arc<crate::legacy_noise::Simplex>),
+    /// The distance to a point (`distance_to_point`), by a metric: 0 euclidean,
+    /// 1 its square, 2 manhattan, 3 chebyshev.
+    DistanceToPoint { point: [i32; 3], metric: u8 },
+    /// The input with one coordinate fixed (`slice`).
+    Slice { axis: Axis, coordinate: i32, input: Arc<Node> },
+}
+
+/// The game's `EndIslandFunction.getHeightValue`: the islands' height near a
+/// section (two by two chunks' worth of eighth-blocks), from the islands round it.
+fn end_island_height(noise: &crate::legacy_noise::Simplex, section_x: i32, section_z: i32) -> f32 {
+    let (chunk_x, chunk_z) = (section_x / 2, section_z / 2);
+    let (sub_x, sub_z) = (section_x % 2, section_z % 2);
+    let mut height = -100.0f32;
+    for xo in -12..=12i32 {
+        for zo in -12..=12i32 {
+            let (cx, cz) = (i64::from(chunk_x + xo), i64::from(chunk_z + zo));
+            if cx * cx + cz * cz <= 4096 || noise.get_2d(cx as f64, cz as f64) >= -0.9 {
+                continue;
+            }
+            let size = ((cx.abs() as f32) * 3439.0 + (cz.abs() as f32) * 147.0) % 13.0 + 9.0;
+            let xd = (sub_x - xo * 2) as f32;
+            let zd = (sub_z - zo * 2) as f32;
+            let here = (100.0 - (xd * xd + zd * zd).sqrt() * size).clamp(-100.0, 80.0);
+            height = height.max(here);
+        }
+    }
+    height
+}
+
+fn end_islands(noise: &crate::legacy_noise::Simplex, x: i32, z: i32) -> f32 {
+    (end_island_height(noise, x / 8, z / 8) - 8.0) / 128.0
+}
+
+fn distance(metric: u8, dx: f32, dy: f32, dz: f32) -> f32 {
+    match metric {
+        0 => (dx * dx + dy * dy + dz * dz).sqrt(),
+        1 => dx * dx + dy * dy + dz * dz,
+        2 => dx.abs() + dy.abs() + dz.abs(),
+        _ => dx.abs().max(dy.abs()).max(dz.abs()),
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -274,6 +316,13 @@ impl Node {
                 let v = input.sample(x, y, z);
                 if v < *min { *min } else { v.min(*max) }
             }
+            Self::EndIslands(noise) => end_islands(noise, x, z),
+            Self::DistanceToPoint { point, metric } => distance(*metric, (point[0] - x) as f32, (point[1] - y) as f32, (point[2] - z) as f32),
+            Self::Slice { axis, coordinate, input } => match axis {
+                Axis::X => input.sample(*coordinate, y, z),
+                Axis::Y => input.sample(x, *coordinate, z),
+                Axis::Z => input.sample(x, y, *coordinate),
+            },
             Self::Gradient { axis, from, to, from_value, factor } => {
                 let coordinate = match axis {
                     Axis::X => x,
@@ -460,6 +509,34 @@ impl Node {
                 }
             }
             Self::Clamp(input, min, max) => input.volume(vol, memo).iter().map(|v| clamp(*v, *min, *max)).collect(),
+            Self::EndIslands(noise) => {
+                // The same all down a column: worked out once for each.
+                let mut out = vec![0.0; len];
+                let mut index = 0;
+                for iz in 0..vol.size[2] {
+                    for ix in 0..vol.size[0] {
+                        let value = end_islands(noise, vol.block(0, ix), vol.block(2, iz));
+                        for _ in 0..vol.size[1] {
+                            out[index] = value;
+                            index += 1;
+                        }
+                    }
+                }
+                out
+            }
+            Self::DistanceToPoint { .. } | Self::Slice { .. } => {
+                let mut out = vec![0.0; len];
+                let mut index = 0;
+                for iz in 0..vol.size[2] {
+                    for ix in 0..vol.size[0] {
+                        for iy in 0..vol.size[1] {
+                            out[index] = self.sample(vol.block(0, ix), vol.block(1, iy), vol.block(2, iz));
+                            index += 1;
+                        }
+                    }
+                }
+                out
+            }
             Self::Gradient { axis, from, to, from_value, factor } => {
                 let axis_index = match axis {
                     Axis::X => 0,
@@ -787,6 +864,32 @@ impl<'a> World<'a> {
                 Node::Unary(op, self.child(json, "input"))
             }
             "clamp" => Node::Clamp(self.child(json, "input"), Self::number(json, "min"), Self::number(json, "max")),
+            "end_outer_islands" => {
+                // A legacy random of the world's seed, 17292 draws in.
+                let mut random = crate::random::LegacyRandom::new(self.legacy_seed.expect("the end's islands come with the legacy random"));
+                random.consume(17292);
+                Node::EndIslands(Arc::new(crate::legacy_noise::Simplex::new(&mut random)))
+            }
+            "distance_to_point" => {
+                let p = json["point"].as_array().expect("point");
+                let at = |i: usize| p.get(i).and_then(Value::as_i64).unwrap_or(0) as i32;
+                let metric = match json["metric"].as_str().unwrap_or("euclidean").trim_start_matches("minecraft:") {
+                    "euclidean_squared" => 1,
+                    "manhattan" => 2,
+                    "chebyshev" => 3,
+                    _ => 0,
+                };
+                Node::DistanceToPoint { point: [at(0), at(1), at(2)], metric }
+            }
+            "slice" => Node::Slice {
+                axis: match json["axis"].as_str() {
+                    Some("x") => Axis::X,
+                    Some("z") => Axis::Z,
+                    _ => Axis::Y,
+                },
+                coordinate: json["coordinate"].as_i64().unwrap_or(0) as i32,
+                input: self.child(json, "input"),
+            },
             "gradient" => {
                 let axis = match json["axis"].as_str() {
                     Some("x") => Axis::X,

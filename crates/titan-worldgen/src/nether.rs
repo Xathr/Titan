@@ -23,6 +23,11 @@ pub const SEA_LEVEL: i32 = 32;
 /// above nothing, else lava below the sea level and air above, over the
 /// overworld's grid (air outside the nether's layers).
 pub fn shape(final_density: &Arc<Node>, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>) -> Vec<Fill> {
+    shape_with_sea(final_density, chunk_x, chunk_z, beard, SEA_LEVEL)
+}
+
+/// Like [`shape`], with the given level the lava sea fills to (0 for the end, which has none).
+pub fn shape_with_sea(final_density: &Arc<Node>, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>, sea_level: i32) -> Vec<Fill> {
     let shape = Volume::new([16, DEPTH, 16], [chunk_x * 16, BOTTOM, chunk_z * 16], [1, 1, 1]);
     let density = final_density.sample_volume(&shape);
     let grid = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
@@ -37,7 +42,7 @@ pub fn shape(final_density: &Arc<Node>, chunk_x: i32, chunk_z: i32, beard: Optio
                 };
                 fills[grid.index(x, y + BOTTOM - MIN_Y, z)] = if d > 0.0 {
                     Fill::Stone
-                } else if BOTTOM + y < SEA_LEVEL {
+                } else if BOTTOM + y < sea_level {
                     Fill::Lava
                 } else {
                     Fill::Air
@@ -116,5 +121,19 @@ mod order_tests {
         for s in 0..d.step_count() {
             println!("S {s} {}", d.step_names(s).join(" "));
         }
+    }
+}
+
+#[cfg(test)]
+mod end_feature_tests {
+    /// Every feature of the end's biomes can be made.
+    #[test]
+    fn end_features_are_all_known() {
+        let data = crate::density::Data::load();
+        let end = crate::overworld::Overworld::end(&data, 1);
+        let decorator = end.decorator();
+        let supported = decorator.supported();
+        let missing: Vec<String> = (0..decorator.step_count()).flat_map(|s| decorator.step_names(s).into_iter().map(move |n| (s, n))).filter(|(_, n)| !supported.contains(n)).map(|(s, n)| format!("{s}:{n}")).collect();
+        assert!(missing.is_empty(), "not made: {missing:?}");
     }
 }

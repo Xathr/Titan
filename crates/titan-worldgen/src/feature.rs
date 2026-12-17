@@ -25,6 +25,7 @@ mod mineshaft;
 mod monument;
 mod pieces;
 mod pile;
+mod end;
 mod fortress;
 mod mushroom;
 mod nether;
@@ -156,6 +157,7 @@ pub struct Bounds {
 impl Bounds {
     pub const OVERWORLD: Self = Self { generated: (MIN_Y, MAX_GEN_Y), level: (MIN_Y, MAX_GEN_Y), sea_level: 63 };
     pub const NETHER: Self = Self { generated: (0, 127), level: (0, 255), sea_level: 32 };
+    pub const END: Self = Self { generated: (0, 127), level: (0, 255), sea_level: 0 };
 }
 
 impl Anchor {
@@ -897,6 +899,8 @@ struct Ctx {
     /// The nether plants' `supports_` tags, by plant.
     supports: HashMap<&'static str, HashSet<String>>,
     soul_fire_base: HashSet<String>,
+    /// What chorus plants grow on.
+    supports_chorus: HashSet<String>,
     /// The world's lowest and highest layer, and how many layers are generated.
     level: (i32, i32),
     gen_depth: i32,
@@ -1377,6 +1381,11 @@ enum Feature {
     Delta(nether::Delta),
     ReplaceBlobs(nether::ReplaceBlobs),
     HugeFungus(Box<nether::HugeFungus>),
+    EndIsland,
+    EndPlatform,
+    EndGateway,
+    EndSpikes,
+    Chorus,
 }
 
 enum Modifier {
@@ -1404,6 +1413,8 @@ enum Modifier {
     RandomChance(f32),
     /// One of several fixed steps aside, picked each time.
     OneOffset(Vec<(i32, i32, i32)>),
+    /// Fixed spots, those in the chunk being made (`fixed_placement`).
+    Fixed(Vec<(i32, i32, i32)>),
     /// Every spot of a box, or only its faces.
     Cuboid { xz: IntProvider, y: IntProvider, edges: bool, interior: bool },
 }
@@ -1600,6 +1611,9 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
                     steps: m["max_steps"].as_i64()? as i32,
                 },
                 "count_on_every_layer" => Modifier::CountOnEveryLayer(IntProvider::parse(&m["count"])?),
+                "fixed_placement" => Modifier::Fixed(
+                    m["positions"].as_array()?.iter().map(|p| Some((p.get(0)?.as_i64()? as i32, p.get(1)?.as_i64()? as i32, p.get(2)?.as_i64()? as i32))).collect::<Option<Vec<_>>>()?,
+                ),
                 "randomly_selected" => Modifier::OneOffset(
                     m["placements"]
                         .as_array()?
@@ -1738,6 +1752,12 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         "delta_feature" => Feature::Delta(nether::parse_delta(configured, palette)?),
         "netherrack_replace_blobs" => Feature::ReplaceBlobs(nether::parse_replace_blobs(configured, palette)?),
         "huge_fungus" => Feature::HugeFungus(Box::new(nether::parse_huge_fungus(data, configured, palette)?)),
+        "end_island" => Feature::EndIsland,
+        "end_platform" => Feature::EndPlatform,
+        "end_gateway" => Feature::EndGateway,
+        // Only the spikes the game works out from the seed (none of the data's own lists).
+        "end_spike" if configured["spikes"].as_array().is_none_or(Vec::is_empty) => Feature::EndSpikes,
+        "chorus_plant" => Feature::Chorus,
         "coral_tree" => Feature::CoralTree(Box::new(parse_reference(data, &configured["feature"], palette)?)),
         "coral_claw" => Feature::CoralClaw(Box::new(parse_reference(data, &configured["feature"], palette)?)),
         "sequence" => {
@@ -1903,6 +1923,7 @@ impl Decorator {
         let mut leaf_info = tree::LeafInfo::new();
         pieces::register(palette);
         fortress::register(palette);
+        end::register(palette);
         template::register_states(palette);
         let mut processor_lists: HashMap<String, Vec<template::Processor>> = data.processor_lists().iter().filter_map(|(name, list)| Some((bare(name).to_owned(), template::parse_processors(data, list, palette)?))).collect();
         // Lists written out in a pool's element instead of named.
@@ -1975,6 +1996,7 @@ impl Decorator {
             supports_small_dripleaf: tag("supports_small_dripleaf"),
             supports: ["crimson_roots", "warped_roots", "crimson_fungus", "warped_fungus", "nether_sprouts"].into_iter().map(|p| (p, tag(&format!("supports_{p}")))).collect(),
             soul_fire_base: tag("soul_fire_base_blocks"),
+            supports_chorus: tag("supports_chorus_plant"),
             level: (MIN_Y, MAX_GEN_Y),
             gen_depth: HEIGHT,
             region_factory: crate::random::Random::from_world_seed(seed).fork_positional().from_hash_of("minecraft:worldgen_region_random").fork_positional(),
@@ -2380,6 +2402,13 @@ impl Decorator {
                     next(region, random, spot, &mut any);
                 }
             }
+            Modifier::Fixed(spots) => {
+                for &spot in spots {
+                    if spot.0 >> 4 == pos.0 >> 4 && spot.2 >> 4 == pos.2 >> 4 {
+                        next(region, random, spot, &mut any);
+                    }
+                }
+            }
             Modifier::RandomChance(chance) => {
                 if random.next_float() < *chance {
                     next(region, random, pos, &mut any);
@@ -2436,6 +2465,11 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::Delta(d) => nether::place_delta(d, region, random, origin, ctx),
         Feature::ReplaceBlobs(b) => nether::place_replace_blobs(b, region, random, origin, ctx),
         Feature::HugeFungus(f) => nether::place_huge_fungus(f, region, random, origin, ctx),
+        Feature::EndIsland => end::place_island(region, random, origin, ctx),
+        Feature::EndPlatform => end::place_platform(region, origin, ctx),
+        Feature::EndGateway => end::place_gateway(region, origin, ctx),
+        Feature::EndSpikes => end::place_spikes(region, random, origin, ctx),
+        Feature::Chorus => end::place_chorus(region, random, origin, ctx),
         Feature::Spring(sp) => place_spring(sp, region, origin, ctx),
         Feature::FreezeTop => freeze::place(region, origin, ctx),
         Feature::Disk(d) => place_disk(d, region, random, origin, ctx),

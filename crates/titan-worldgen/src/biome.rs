@@ -248,6 +248,18 @@ basalt_deltas -5000 -5000 0 0 0 0 0 0 0 0 0 0 1750",
         )
     }
 
+    /// The end's biomes, by name only: `TheEndBiomeSource` picks them by the
+    /// islands' height, not by climate (see `Overworld::end`).
+    pub fn end() -> Self {
+        Self::parse(
+            "the_end 0 0 0 0 0 0 0 0 0 0 0 0 0
+end_highlands 0 0 0 0 0 0 0 0 0 0 0 0 0
+end_midlands 0 0 0 0 0 0 0 0 0 0 0 0 0
+small_end_islands 0 0 0 0 0 0 0 0 0 0 0 0 0
+end_barrens 0 0 0 0 0 0 0 0 0 0 0 0 0",
+        )
+    }
+
     fn parse(text: &str) -> Self {
         let mut names: Vec<String> = Vec::new();
         let mut entries = Vec::new();
