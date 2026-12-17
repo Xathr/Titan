@@ -342,6 +342,11 @@ impl Generator {
     }
 
     /// The creatures the structures in a chunk come with: where each stands and its kind.
+    /// The structure whose piece holds the block at a spot, if one does.
+    pub fn structure_at(&self, pos: (i32, i32, i32)) -> Option<String> {
+        self.vanilla.as_ref()?.overworld.structure_at(pos.0, pos.1, pos.2)
+    }
+
     pub fn creatures_in(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
         self.vanilla.as_ref().map_or_else(Vec::new, |v| v.overworld.chunk_creatures(cx, cz))
     }

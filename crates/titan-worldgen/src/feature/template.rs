@@ -262,9 +262,31 @@ enum Location {
     Block(String),
 }
 
+/// The game's `axis_aligned_linear_pos`: a chance that grows from `chance.0`
+/// to `chance.1` as the block lies from `dist.0` to `dist.1` blocks from the
+/// piece's place along one axis.
+struct LinearPos {
+    chance: (f32, f32),
+    dist: (i32, i32),
+    /// 0 x, 1 y, 2 z.
+    axis: usize,
+}
+
+impl LinearPos {
+    fn test(&self, at: (i32, i32, i32), reference: (i32, i32, i32), roll: &mut crate::random::LegacyRandom) -> bool {
+        let along = [at.0 - reference.0, at.1 - reference.1, at.2 - reference.2][self.axis];
+        let dist = along.abs() as f32 as i32;
+        let r = roll.next_float();
+        let delta = (dist as f32 - self.dist.0 as f32) / (self.dist.1 as f32 - self.dist.0 as f32);
+        let chance = if delta < 0.0 { self.chance.0 } else if delta > 1.0 { self.chance.1 } else { self.chance.0 + delta * (self.chance.1 - self.chance.0) };
+        r <= chance
+    }
+}
+
 pub(super) struct Rule {
     input: Input,
     location: Location,
+    position: Option<LinearPos>,
     /// The block put in its place, for each of the four turns.
     output: [u16; 4],
 }
@@ -294,6 +316,74 @@ pub(super) enum Processor {
     Reshape,
     /// A rule list put to only some of the blocks: from `limit.0` to `limit.1` of them, picked by the world's seed and the template's place.
     Capped { limit: (i32, i32), rules: Vec<Rule>, seed: i64 },
+    /// Stone made blackstone (the nether's ruined portals): the game's `BlackstoneReplaceProcessor`.
+    Blackstone,
+}
+
+/// The blackstone kind of a block, as `BlackstoneReplaceProcessor` makes it:
+/// the new block as it usually is, keeping only which way stairs face, their
+/// half, and a slab's type.
+pub(super) fn blackstone_spec(full: &str) -> Option<String> {
+    let (base, props) = full.split_once('[').map_or((full, ""), |(b, p)| (b, p.trim_end_matches(']')));
+    let to = match base {
+        "cobblestone" | "mossy_cobblestone" => "blackstone",
+        "stone" => "polished_blackstone",
+        "stone_bricks" | "mossy_stone_bricks" => "polished_blackstone_bricks",
+        "cobblestone_stairs" | "mossy_cobblestone_stairs" => "blackstone_stairs",
+        "stone_stairs" => "polished_blackstone_stairs",
+        "stone_brick_stairs" | "mossy_stone_brick_stairs" => "polished_blackstone_brick_stairs",
+        "cobblestone_slab" | "mossy_cobblestone_slab" => "blackstone_slab",
+        "smooth_stone_slab" | "stone_slab" => "polished_blackstone_slab",
+        "stone_brick_slab" | "mossy_stone_brick_slab" => "polished_blackstone_brick_slab",
+        "stone_brick_wall" | "mossy_stone_brick_wall" => "polished_blackstone_brick_wall",
+        "cobblestone_wall" | "mossy_cobblestone_wall" => "blackstone_wall",
+        "chiseled_stone_bricks" => "chiseled_polished_blackstone",
+        "cracked_stone_bricks" => "cracked_polished_blackstone_bricks",
+        "iron_bars" => "iron_chain",
+        _ => return None,
+    };
+    let prop = |key: &str| props.split(',').find_map(|p| p.strip_prefix(key).and_then(|v| v.strip_prefix('=')));
+    Some(if to.ends_with("_stairs") {
+        format!("{to}[facing={},half={},shape=straight,waterlogged=false]", prop("facing").unwrap_or("north"), prop("half").unwrap_or("bottom"))
+    } else if to.ends_with("_slab") {
+        format!("{to}[type={},waterlogged=false]", prop("type").unwrap_or("bottom"))
+    } else if to.ends_with("_wall") {
+        format!("{to}[east=none,north=none,south=none,up=true,waterlogged=false,west=none]")
+    } else if to == "iron_chain" {
+        "iron_chain[axis=y,waterlogged=false]".to_owned()
+    } else {
+        to.to_owned()
+    })
+}
+
+/// Makes known every state blackstone replacement and the reshaping after it can make.
+fn register_blackstone_states(palette: &mut Palette) {
+    for plain in ["blackstone", "polished_blackstone", "polished_blackstone_bricks", "chiseled_polished_blackstone", "cracked_polished_blackstone_bricks", "iron_chain[axis=y,waterlogged=false]"] {
+        palette.id(plain);
+    }
+    for slab in ["blackstone_slab", "polished_blackstone_slab", "polished_blackstone_brick_slab"] {
+        for kind in ["top", "bottom", "double"] {
+            palette.id(&format!("{slab}[type={kind},waterlogged=false]"));
+        }
+    }
+    for stairs in ["blackstone_stairs", "polished_blackstone_stairs", "polished_blackstone_brick_stairs"] {
+        for facing in ["north", "east", "south", "west"] {
+            for half in ["top", "bottom"] {
+                for shape in ["straight", "inner_left", "inner_right", "outer_left", "outer_right"] {
+                    palette.id(&format!("{stairs}[facing={facing},half={half},shape={shape},waterlogged=false]"));
+                }
+            }
+        }
+    }
+    const HEIGHTS: [&str; 3] = ["none", "low", "tall"];
+    for wall in ["blackstone_wall", "polished_blackstone_brick_wall"] {
+        for sides in 0..81usize {
+            let h = |i: u32| HEIGHTS[sides / 3usize.pow(i) % 3];
+            for up in [false, true] {
+                palette.id(&format!("{wall}[east={},north={},south={},up={up},waterlogged=false,west={}]", h(1), h(0), h(2), h(3)));
+            }
+        }
+    }
 }
 
 /// The states of a block for the four turns, by its name as the template would have it.
@@ -516,9 +606,22 @@ fn parse_rules(data: &Data, p: &Value, palette: &mut Palette) -> Option<Vec<Rule
         .as_array()?
         .iter()
         .map(|rule| {
-            if rule.get("position_predicate").is_some_and(|p| bare(p["predicate_type"].as_str().unwrap_or("")) != "always_true") {
-                return None;
-            }
+            let position = match rule.get("position_predicate") {
+                None => None,
+                Some(p) => match bare(p["predicate_type"].as_str().unwrap_or("")) {
+                    "always_true" => None,
+                    "axis_aligned_linear_pos" => Some(LinearPos {
+                        chance: (p.get("min_chance").and_then(Value::as_f64).unwrap_or(0.0) as f32, p.get("max_chance").and_then(Value::as_f64).unwrap_or(0.0) as f32),
+                        dist: (p.get("min_dist").and_then(Value::as_i64).unwrap_or(0) as i32, p.get("max_dist").and_then(Value::as_i64).unwrap_or(0) as i32),
+                        axis: match p.get("axis").and_then(Value::as_str).unwrap_or("y") {
+                            "x" => 0,
+                            "z" => 2,
+                            _ => 1,
+                        },
+                    }),
+                    _ => return None,
+                },
+            };
             let spec_of = |state: &Value| match state {
                 Value::String(name) => Some(bare(name).to_owned()),
                 state => state_spec(state),
@@ -545,7 +648,7 @@ fn parse_rules(data: &Data, p: &Value, palette: &mut Palette) -> Option<Vec<Rule
             };
             let output = spec_of(&rule["output_state"])?;
             let output = output.strip_suffix("[level=0]").unwrap_or(&output);
-            Some(Rule { input, location, output: [0, 1, 2, 3].map(|r| palette.id(&rotated(output, r))) })
+            Some(Rule { input, location, position, output: [0, 1, 2, 3].map(|r| palette.id(&rotated(output, r))) })
         })
         .collect::<Option<_>>()
 }
@@ -553,6 +656,7 @@ fn parse_rules(data: &Data, p: &Value, palette: &mut Palette) -> Option<Vec<Rule
 /// Makes every state the packed templates use known, turned each way and (where a block can hold water) wet and dry.
 pub(super) fn register_states(palette: &mut Palette) {
     register_portal_states(palette);
+    register_blackstone_states(palette);
     for spec in crate::templates::all_states() {
         if spec == "air" || spec.starts_with("jigsaw") || spec.starts_with("structure_") {
             continue;
@@ -735,6 +839,7 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
                                 Location::Always => true,
                                 Location::Block(block) => block == ctx.name(region.get(pos.0, pos.1, pos.2)),
                             }
+                            && rule.position.as_ref().is_none_or(|p| p.test(pos, region.structure_reference.unwrap_or(position), &mut roll))
                     };
                     if let Some(rule) = rules.iter().find(fits) {
                         (states, wets) = (rule.output, None);
@@ -756,6 +861,15 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
                     if ctx.name(there) == "lava" && !(ctx.full_collision(states[0]) && !matches!(ctx.name(states[0]), "chest" | "trapped_chest")) {
                         if let Some(&lava) = ctx.ids.get("lava") {
                             (states, wets) = ([lava; 4], None);
+                        }
+                    }
+                }
+                Processor::Blackstone => {
+                    if let Some(new) = blackstone_spec(ctx.names.get(usize::from(states[0])).map_or("", String::as_str)) {
+                        if let Some(&id) = ctx.ids.get(&new) {
+                            // Its facing is the template's; turn it as the template is turned.
+                            let turned_states = [0, 1, 2, 3].map(|r| ctx.ids.get(&rotated(&new, r)).copied().unwrap_or(id));
+                            (states, wets) = (turned_states, None);
                         }
                     }
                 }
@@ -1095,25 +1209,29 @@ impl PieceTemplates {
 }
 
 /// What wears a ruined portal as it is placed, in the game's order.
-pub(super) fn portal_processors(ctx: &Ctx, air_pocket: bool, ocean: bool, cold: bool, mossiness: f32, mirror: u8) -> Vec<Processor> {
+pub(super) fn portal_processors(ctx: &Ctx, air_pocket: bool, ocean: bool, cold: bool, mossiness: f32, mirror: u8, blackstone: bool) -> Vec<Processor> {
     let all = |name: &str| ctx.ids.get(name).map_or([AIR; 4], |id| [*id; 4]);
     // Some of the gold is gone; lava has cooled, all of it under the sea or in the cold; netherrack still glows here and there.
-    let mut rules = vec![Rule { input: Input::RandomBlock("gold_block".to_owned(), 0.3), location: Location::Always, output: [AIR; 4] }];
+    let mut rules = vec![Rule { input: Input::RandomBlock("gold_block".to_owned(), 0.3), location: Location::Always, position: None, output: [AIR; 4] }];
     rules.push(if ocean {
-        Rule { input: Input::Block("lava".to_owned()), location: Location::Always, output: all("magma_block") }
+        Rule { input: Input::Block("lava".to_owned()), location: Location::Always, position: None, output: all("magma_block") }
     } else if cold {
-        Rule { input: Input::Block("lava".to_owned()), location: Location::Always, output: all("netherrack") }
+        Rule { input: Input::Block("lava".to_owned()), location: Location::Always, position: None, output: all("netherrack") }
     } else {
-        Rule { input: Input::RandomBlock("lava".to_owned(), 0.2), location: Location::Always, output: all("magma_block") }
+        Rule { input: Input::RandomBlock("lava".to_owned(), 0.2), location: Location::Always, position: None, output: all("magma_block") }
     });
     if !cold {
-        rules.push(Rule { input: Input::RandomBlock("netherrack".to_owned(), 0.07), location: Location::Always, output: all("magma_block") });
+        rules.push(Rule { input: Input::RandomBlock("netherrack".to_owned(), 0.07), location: Location::Always, position: None, output: all("magma_block") });
     }
     let mut processors = Vec::new();
     if !air_pocket {
         processors.push(Processor::IgnoreAir);
     }
-    processors.extend([Processor::Rule(rules), Processor::Age { mossiness, mirror }, Processor::Protected(ctx.features_cannot_replace.clone()), Processor::KeepLava, Processor::Reshape]);
+    processors.extend([Processor::Rule(rules), Processor::Age { mossiness, mirror }, Processor::Protected(ctx.features_cannot_replace.clone()), Processor::KeepLava]);
+    if blackstone {
+        processors.push(Processor::Blackstone);
+    }
+    processors.push(Processor::Reshape);
     processors
 }
 

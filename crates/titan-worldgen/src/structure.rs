@@ -56,6 +56,8 @@ pub enum Kind {
     Monument,
     Mansion,
     BuriedTreasure,
+    Fortress,
+    NetherFossil,
 }
 
 /// How a ruined portal is set in the land.
@@ -77,6 +79,7 @@ struct PortalSetup {
     overgrown: bool,
     vines: bool,
     can_be_cold: bool,
+    blackstone: bool,
     weight: f32,
 }
 
@@ -91,6 +94,8 @@ pub struct Portal {
     pub vines: bool,
     /// The biome whose cold (at the portal's corner) puts its lava out, for portals that can be cold.
     pub cold_by: Option<u16>,
+    /// Its stone made blackstone (the nether's).
+    pub blackstone: bool,
 }
 
 /// One part of a structure.
@@ -114,7 +119,12 @@ pub struct Piece {
     pub hall: Option<Arc<crate::stronghold::Hall>>,
     /// For an ocean monument: its rooms and the pieces inside it.
     pub monument: Option<Arc<crate::monument::Monument>>,
+    /// For a piece of a nether fortress: what it is.
+    pub fortress: Option<crate::fortress::Part>,
 }
+
+/// The nether's lava sea level, under which fossils are not set.
+const NETHER_SEA_LEVEL: i32 = 32;
 
 /// One template of a structure built in code: where its corner goes and how it is turned.
 #[derive(Clone, Debug)]
@@ -164,7 +174,7 @@ impl Built {
     }
 
     fn piece(self, kind: Kind) -> Option<Piece> {
-        Some(Piece { kind, bounds: self.bounds()?, orientation: self.rotation, lowest_ground: None, quiet_roll: false, pool: None, built: Some(self), shaft: None, hall: None, monument: None })
+        Some(Piece { kind, bounds: self.bounds()?, orientation: self.rotation, lowest_ground: None, quiet_roll: false, pool: None, built: Some(self), shaft: None, hall: None, monument: None, fortress: None })
     }
 }
 
@@ -483,6 +493,8 @@ impl Structures {
                     "ocean_monument" => Some(Kind::Monument),
                     "woodland_mansion" => Some(Kind::Mansion),
                     "buried_treasure" => Some(Kind::BuriedTreasure),
+                    "fortress" => Some(Kind::Fortress),
+                    "nether_fossil" => Some(Kind::NetherFossil),
                     _ => None,
                 };
                 let setups = def["setups"]
@@ -503,6 +515,7 @@ impl Structures {
                         overgrown: setup["overgrown"].as_bool().unwrap_or(false),
                         vines: setup["vines"].as_bool().unwrap_or(false),
                         can_be_cold: setup["can_be_cold"].as_bool().unwrap_or(false),
+                        blackstone: setup["replace_with_blackstone"].as_bool().unwrap_or(false),
                         weight: setup["weight"].as_f64().unwrap_or(1.0) as f32,
                     })
                     .collect();
@@ -527,8 +540,9 @@ impl Structures {
                     return None;
                 }
                 let entries: Vec<(usize, i32)> = set["structures"].as_array()?.iter().map(|e| Some((definitions.iter().position(|d| Some(d.name.as_str()) == e["structure"].as_str().map(bare))?, e["weight"].as_i64()? as i32))).collect::<Option<_>>()?;
-                // Nothing to do for a set none of whose structures can be made yet.
-                entries.iter().any(|(d, _)| definitions[*d].kind.is_some()).then_some(Set {
+                // Nothing to do for a set none of whose structures can be made yet, or can
+                // stand in this world's biomes (the nether's in the overworld, and the other way).
+                entries.iter().any(|(d, _)| definitions[*d].kind.is_some() && !definitions[*d].biomes.is_empty()).then_some(Set {
                     name: bare(name).to_owned(),
                     exclusion: placement.get("exclusion_zone").and_then(|zone| Some((usize::MAX, zone["chunk_count"].as_i64()? as i32))),
                     reduction: match method {
@@ -741,7 +755,7 @@ impl Structures {
                 if !biome_ok(judged_at.0, judged_at.1, judged_at.2) {
                     return None;
                 }
-                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)), shaft: None, hall: None, monument: None }).collect()
+                placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)), shaft: None, hall: None, monument: None, fortress: None }).collect()
             }
             Kind::Igloo => {
                 let (x, z) = (min_x + 8, min_z + 8);
@@ -806,7 +820,7 @@ impl Structures {
                 if !definition.biomes.contains(&land.biome(min_x + 7, judged_y, min_z)) {
                     return None;
                 }
-                laid.into_iter().map(|l| Piece { kind: Kind::Mineshaft, bounds: l.bounds, orientation: l.shaft.orientation.unwrap_or(0), lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: Some(Arc::new(l.shaft)), hall: None, monument: None }).collect()
+                laid.into_iter().map(|l| Piece { kind: Kind::Mineshaft, bounds: l.bounds, orientation: l.shaft.orientation.unwrap_or(0), lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: Some(Arc::new(l.shaft)), hall: None, monument: None, fortress: None }).collect()
             }
             Kind::Monument => {
                 // Ocean, and only ocean, all round where it will stand.
@@ -826,7 +840,7 @@ impl Structures {
                 }
                 let orientation = random.next_int_bounded(4) as u8;
                 let monument = crate::monument::layout(&mut random, min_x - 29, min_z - 29, orientation);
-                vec![Piece { kind: Kind::Monument, bounds: crate::monument::building_box(min_x - 29, min_z - 29), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: Some(Arc::new(monument)) }]
+                vec![Piece { kind: Kind::Monument, bounds: crate::monument::building_box(min_x - 29, min_z - 29), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: Some(Arc::new(monument)), fortress: None }]
             }
             Kind::Mansion => {
                 // Somewhere in the column the climate must make a dark forest.
@@ -853,7 +867,40 @@ impl Structures {
                     return None;
                 }
                 let at = (min_x + 9, min_z + 9);
-                vec![Piece { kind: Kind::BuriedTreasure, bounds: [at.0, 90, at.1, at.0, 90, at.1], orientation: 2, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None }]
+                vec![Piece { kind: Kind::BuriedTreasure, bounds: [at.0, 90, at.1, at.0, 90, at.1], orientation: 2, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None, fortress: None }]
+            }
+            Kind::NetherFossil => {
+                // A spot in the chunk, a height between 32 and 125, then down to the first
+                // open block over solid rock (of the bare land), above the lava sea.
+                let x = min_x + random.next_int_bounded(16);
+                let z = min_z + random.next_int_bounded(16);
+                let mut y = 32 + random.next_int_bounded(125 - 32 + 1);
+                let column = land.bare_column(x, z);
+                let at = |y: i32| column.get((y - MIN_Y) as usize).copied().unwrap_or(0);
+                loop {
+                    if y <= NETHER_SEA_LEVEL {
+                        return None;
+                    }
+                    y -= 1;
+                    if at(y + 1) == 0 && at(y) == 2 {
+                        break;
+                    }
+                }
+                if !definition.biomes.contains(&land.biome(x, y, z)) {
+                    return None;
+                }
+                let rotation = random.next_int_bounded(4) as u8;
+                let template = format!("nether_fossils/fossil_{}", random.next_int_bounded(14) + 1);
+                vec![Built { template, position: (x, y, z), rotation, pivot: (0, 0), keep_air: false, waterlog: true, integrity: None, hides_in: None, large: false, mirror: 0, portal: None }.piece(Kind::NetherFossil)?]
+            }
+            Kind::Fortress => {
+                if !definition.biomes.contains(&land.biome(min_x, 64, min_z)) {
+                    return None;
+                }
+                crate::fortress::layout(self.seed, chunk_x, chunk_z)
+                    .into_iter()
+                    .map(|l| Piece { kind: Kind::Fortress, bounds: l.bounds, orientation: l.orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None, fortress: Some(l.part) })
+                    .collect()
             }
             Kind::Stronghold => {
                 if !definition.biomes.contains(&land.biome(min_x, 0, min_z)) {
@@ -861,7 +908,7 @@ impl Structures {
                 }
                 crate::stronghold::layout(self.seed, chunk_x, chunk_z)
                     .into_iter()
-                    .map(|l| Piece { kind: Kind::Stronghold, bounds: l.bounds, orientation: l.hall.orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: Some(Arc::new(l.hall)), monument: None })
+                    .map(|l| Piece { kind: Kind::Stronghold, bounds: l.bounds, orientation: l.hall.orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: Some(Arc::new(l.hall)), monument: None, fortress: None })
                     .collect()
             }
             Kind::RuinedPortal => {
@@ -875,9 +922,6 @@ impl Structures {
                 } else {
                     definition.setups.first()?
                 };
-                if setup.placement == PortalPlacement::InNether {
-                    return None;
-                }
                 let air_pocket = if setup.air_pocket == 0.0 {
                     false
                 } else if setup.air_pocket == 1.0 {
@@ -895,10 +939,20 @@ impl Structures {
                 let middle = (b[0] + (b[3] - b[0] + 1) / 2, b[2] + (b[5] - b[2] + 1) / 2);
                 let ocean = setup.placement == PortalPlacement::OnOceanFloor;
                 let surface = if ocean { land.floor_y(middle.0, middle.1) } else { land.top_y(middle.0, middle.1) };
-                let lowest = MIN_Y + 15;
+                let nether = setup.placement == PortalPlacement::InNether;
+                // Fifteen above the bottom of the world (the nether's is at 0).
+                let lowest = if nether { 15 } else { MIN_Y + 15 };
                 let between = |random: &mut LegacyRandom, low: i32, high: i32| low + random.next_int_bounded(high - low + 1);
                 let within = |random: &mut LegacyRandom, low: i32, high: i32| if low < high { between(random, low, high) } else { high };
                 let mut y = match setup.placement {
+                    PortalPlacement::InNether if air_pocket => between(&mut random, 32, 100),
+                    PortalPlacement::InNether => {
+                        if random.next_float() < 0.5 {
+                            between(&mut random, 27, 29)
+                        } else {
+                            between(&mut random, 29, 100)
+                        }
+                    }
                     PortalPlacement::InMountain => within(&mut random, 70, surface - size.1),
                     PortalPlacement::Underground => within(&mut random, lowest, surface - size.1),
                     PortalPlacement::PartlyBuried => surface - size.1 + between(&mut random, 2, 8),
@@ -924,7 +978,7 @@ impl Structures {
                     return None;
                 }
                 built.position.1 = y;
-                built.portal = Some(Portal { placement: setup.placement, mossiness: setup.mossiness, air_pocket, overgrown: setup.overgrown, vines: setup.vines, cold_by: setup.can_be_cold.then_some(biome) });
+                built.portal = Some(Portal { placement: setup.placement, mossiness: setup.mossiness, air_pocket, overgrown: setup.overgrown, vines: setup.vines, cold_by: setup.can_be_cold.then_some(biome), blackstone: setup.blackstone });
                 vec![built.piece(Kind::RuinedPortal)?]
             }
             Kind::OceanRuin => {
@@ -1024,7 +1078,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None };
+                let mut piece = Piece { kind: Kind::SwampHut, bounds: scattered_bounds(min_x, min_z, orientation, 7, 7, 9), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None, fortress: None };
                 settle_on_ground(&mut piece, chunk_x, chunk_z, land, 0);
                 vec![piece]
             }
@@ -1040,7 +1094,7 @@ impl Structures {
                     return None;
                 }
                 let orientation = random.next_int_bounded(4) as u8;
-                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None };
+                let mut piece = Piece { kind, bounds: scattered_bounds(min_x, min_z, orientation, width, height, depth), orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None, fortress: None };
                 if kind == Kind::DesertPyramid {
                     piece.lowest_ground = Some(lowest_ground(&piece, land));
                 } else {

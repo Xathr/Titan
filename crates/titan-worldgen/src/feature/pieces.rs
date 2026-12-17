@@ -360,14 +360,14 @@ impl Canvas<'_> {
     }
 
     /// A post down to the ground: through air, water and the plants in it.
-    fn column_down(&mut self, spec: &str, x: i32, start_y: i32, z: i32) {
+    pub(super) fn column_down(&mut self, spec: &str, x: i32, start_y: i32, z: i32) {
         let pos = self.world(x, start_y, z);
         if !self.inside(pos) {
             return;
         }
         let Some(&id) = self.ctx.ids.get(&turned(spec, self.orientation)) else { return };
         let mut y = pos.1;
-        while y > MIN_Y + 1 {
+        while y > self.ctx.level.0 + 1 {
             let there = self.region.get(pos.0, y, pos.2);
             if !(there == AIR || self.ctx.is_fluid(there) || matches!(self.ctx.name(there), "glow_lichen" | "seagrass" | "tall_seagrass")) {
                 break;
@@ -416,11 +416,16 @@ pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, 
     let mut canvas = Canvas { region, ctx, chunk, bounds: piece.bounds, orientation: piece.orientation, fences: Vec::new(), sand: Vec::new(), roof_spot: None, seed };
     match piece.kind {
         // Pieces from pools are templates, placed elsewhere.
-        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin | Kind::RuinedPortal | Kind::Mansion => {}
+        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin | Kind::RuinedPortal | Kind::Mansion | Kind::NetherFossil => {}
         Kind::Mineshaft => super::mineshaft::place(piece, canvas.region, ctx, chunk, random),
         Kind::Monument => {
             if let Some(monument) = piece.monument.as_deref() {
                 super::monument::place(piece, monument, canvas.region, ctx, chunk, random);
+            }
+        }
+        Kind::Fortress => {
+            if let Some(part) = piece.fortress {
+                super::fortress::place(&mut canvas, part, random);
             }
         }
         Kind::Stronghold => {
@@ -961,6 +966,27 @@ fn swamp_hut(c: &mut Canvas<'_>) {
 /// Places the part in a chunk of a piece that is one template, and does what
 /// the structure's own code does with it: the loot its markers stand for, and
 /// an igloo's snow over the hole when there is no ladder below.
+/// Half of the nether's fossils have a dried ghast on the ground of their box,
+/// where it is open, picked by the world's seed and the middle of the fossil.
+fn dried_ghast(piece: &Piece, region: &mut Region, ctx: &Ctx, seed: i64, inside: &dyn Fn(Pos) -> bool) {
+    let b = piece.bounds;
+    let centre = (b[0] + (b[3] - b[0] + 1) / 2, b[1] + (b[4] - b[1] + 1) / 2, b[2] + (b[5] - b[2] + 1) / 2);
+    let mut roll = crate::random::LegacyRandom::new(seed).fork_positional().at(centre.0, centre.1, centre.2);
+    if roll.next_float() >= 0.5 {
+        return;
+    }
+    let x = b[0] + roll.next_int_bounded(b[3] - b[0] + 1);
+    let z = b[2] + roll.next_int_bounded(b[5] - b[2] + 1);
+    let pos = (x, b[1], z);
+    if region.get(pos.0, pos.1, pos.2) != AIR || !inside(pos) {
+        return;
+    }
+    let facing = ["north", "east", "south", "west"][roll.next_int_bounded(4) as usize];
+    if let Some(&id) = ctx.ids.get(&format!("dried_ghast[facing={facing},hydration=0,waterlogged=false]")) {
+        region.set(pos.0, pos.1, pos.2, id);
+    }
+}
+
 pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTemplates, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg, seed: i64) {
     let Some(built) = &piece.built else { return };
     if let Some(portal) = &built.portal {
@@ -977,6 +1003,9 @@ pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTempl
         }
     }
     let markers = super::template::place_built(templates, &built.template, built.position, built.rotation, built.mirror, built.pivot, built.keep_air, built.waterlog, &extra, region, ctx, chunk, random);
+    if piece.kind == Kind::NetherFossil {
+        dried_ghast(piece, region, ctx, seed, &inside);
+    }
     for (pos, note) in markers {
         if piece.kind == Kind::OceanRuin {
             let wet = ctx.fluid_of(region.get(pos.0, pos.1, pos.2)) == 1;
@@ -1097,13 +1126,15 @@ struct Spill<'a> {
     magma: u16,
     leaves: u16,
     cold: bool,
+    /// In the nether, lava too gives way to netherrack.
+    nether: bool,
 }
 
 impl Spill<'_> {
     fn can_take(&self, region: &Region, pos: Pos) -> bool {
         let id = region.get(pos.0, pos.1, pos.2);
         let name = self.ctx.name(id);
-        id != AIR && name != "obsidian" && name != "lava" && !self.ctx.features_cannot_replace.contains(name)
+        id != AIR && name != "obsidian" && (self.nether || name != "lava") && !self.ctx.features_cannot_replace.contains(name)
     }
 
     /// `placeNetherrackOrMagma`.
@@ -1147,10 +1178,10 @@ fn ruined_portal(piece: &Piece, built: &crate::structure::Built, portal: &crate:
     let at = built.position;
     let cold = portal.cold_by.is_some_and(|biome| ctx.climate.temperature(biome, at.0, at.1, at.2) < 0.15);
     let ocean = portal.placement == PortalPlacement::OnOceanFloor;
-    let processors = super::template::portal_processors(ctx, portal.air_pocket, ocean, cold, portal.mossiness, built.mirror);
+    let processors = super::template::portal_processors(ctx, portal.air_pocket, ocean, cold, portal.mossiness, built.mirror, portal.blackstone);
     super::template::place_portal(templates, &built.template, at, built.rotation, built.pivot, built.mirror, &processors, region, ctx, random);
     let id = |name: &str| ctx.ids.get(name).copied().unwrap_or(AIR);
-    let spill = Spill { ctx, netherrack: id("netherrack"), magma: id("magma_block"), leaves: id("jungle_leaves[distance=7,persistent=true,waterlogged=false]"), cold };
+    let spill = Spill { ctx, netherrack: id("netherrack"), magma: id("magma_block"), leaves: id("jungle_leaves[distance=7,persistent=true,waterlogged=false]"), cold, nether: portal.placement == PortalPlacement::InNether };
     // Netherrack over the ground round it, thinning out with distance.
     const CHANCE: [f32; 14] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.9, 0.9, 0.8, 0.7, 0.6, 0.4, 0.2];
     let follows_ground = matches!(portal.placement, PortalPlacement::OnLand | PortalPlacement::OnOceanFloor);

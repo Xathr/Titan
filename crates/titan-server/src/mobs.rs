@@ -1267,6 +1267,9 @@ fn nether_spawns(ground: &str) -> &'static [(Kind, u32, u32, u32)] {
     }
 }
 
+/// The monsters a fortress brings, inside its pieces (the game's `FORTRESS_ENEMIES`).
+const FORTRESS_SPAWNS: &[(Kind, u32, u32, u32)] = &[(Kind::Blaze, 10, 2, 3), (Kind::ZombifiedPiglin, 5, 4, 4), (Kind::WitherSkeleton, 8, 5, 5), (Kind::Skeleton, 2, 5, 5), (Kind::MagmaCube, 3, 4, 4)];
+
 /// A group of the nether's creatures near a player, chosen as the biome
 /// (known by its ground) would: on solid ground with room to stand, out of lava.
 fn spawn_nether(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
@@ -1280,7 +1283,9 @@ fn spawn_nether(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
     let stands = |x: i32, y: i32, z: i32| (1..=127).contains(&y) && passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z) && !lava_at(shared, x, y, z);
     let y = (base - 16..=base + 16).rev().find(|&y| stands(x, y, z))?;
     let ground = shared.world.block_at(x, y - 1, z).map_or("", |s| shared.world.blocks().name_of(s));
-    let table = nether_spawns(ground);
+    // Inside a fortress its own monsters come instead.
+    let in_fortress = shared.world.structure_at((x, y, z)).is_some_and(|s| s == "fortress");
+    let table = if in_fortress { FORTRESS_SPAWNS } else { nether_spawns(ground) };
     let total: u32 = table.iter().map(|e| e.1).sum();
     let mut pick = (rng.next() % u64::from(total)) as u32;
     let &(kind, _, least, most) = table.iter().find(|e| {
@@ -1560,8 +1565,9 @@ mod tests {
         let overworld = Shared::new(config, Default::default()).unwrap().with_nether().unwrap();
         let nether = overworld.other().unwrap();
         // A player in a cave of the nether near the origin, on its floor.
-        let feet = (0..128).find(|&y| nether.world.block_at(8, y, 8).is_some_and(|s| nether.world.blocks().is_air(s)) && nether.world.block_at(8, y - 1, 8).is_some_and(|s| !nether.world.blocks().is_air(s) && nether.world.blocks().fluid_of(s).is_none())).unwrap();
-        let players = [(8.5, f64::from(feet), 8.5)];
+        let floor = |x: i32, z: i32| (1..128).find(|&y| nether.world.block_at(x, y, z).is_some_and(|s| nether.world.blocks().is_air(s)) && nether.world.block_at(x, y - 1, z).is_some_and(|s| !nether.world.blocks().is_air(s) && nether.world.blocks().fluid_of(s).is_none()));
+        let (x, feet, z) = (0..64).find_map(|i| floor(i % 8 * 4, i / 8 * 4).map(|y| (i % 8 * 4, y, i / 8 * 4))).expect("a cave floor near the origin");
+        let players = [(f64::from(x) + 0.5, f64::from(feet), f64::from(z) + 0.5)];
         let mut list = Vec::new();
         let mut rng = Rng(99);
         for _ in 0..400 {

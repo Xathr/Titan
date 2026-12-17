@@ -25,6 +25,7 @@ mod mineshaft;
 mod monument;
 mod pieces;
 mod pile;
+mod fortress;
 mod mushroom;
 mod nether;
 mod rooms;
@@ -555,6 +556,9 @@ pub struct Region {
     level_random: Option<crate::random::Random>,
     /// Whether a structure is being placed, and the blocks structures wrote last: `(chunk of the nine, index)`.
     placing_structure: bool,
+    /// The place the structure being placed is measured from (the middle of its
+    /// first piece, at its bottom), for rules that go by distance from it.
+    structure_reference: Option<(i32, i32, i32)>,
     by_structure: HashSet<(u8, u32)>,
     /// Containers placed, with the loot table each is to be filled from.
     loot: Vec<((i32, i32, i32), String)>,
@@ -587,7 +591,7 @@ impl Region {
     pub fn new(center: (i32, i32), chunks: Vec<ChunkInput>, zoom_seed: i64, flags: std::sync::Arc<Vec<u8>>) -> Self {
         assert_eq!(chunks.len(), 9);
         let chunks = chunks.into_iter().map(|c| Chunk { blocks: c.blocks, biomes: c.biomes, heights: c.heights, snapshots: Default::default() }).collect();
-        Self { center, chunks, zoom_seed, flags, changes: Vec::new(), level_random: None, placing_structure: false, by_structure: HashSet::new(), loot: Vec::new(), creatures: Vec::new() }
+        Self { center, chunks, zoom_seed, flags, changes: Vec::new(), level_random: None, placing_structure: false, structure_reference: None, by_structure: HashSet::new(), loot: Vec::new(), creatures: Vec::new() }
     }
 
     /// Takes the chunk's own random out for use (made on first use, at the middle chunk's corner).
@@ -1898,8 +1902,25 @@ impl Decorator {
         };
         let mut leaf_info = tree::LeafInfo::new();
         pieces::register(palette);
+        fortress::register(palette);
         template::register_states(palette);
         let mut processor_lists: HashMap<String, Vec<template::Processor>> = data.processor_lists().iter().filter_map(|(name, list)| Some((bare(name).to_owned(), template::parse_processors(data, list, palette)?))).collect();
+        // Lists written out in a pool's element instead of named.
+        for pool in data.template_pools().values() {
+            for entry in pool["elements"].as_array().into_iter().flatten() {
+                let mut elements = vec![&entry["element"]];
+                while let Some(element) = elements.pop() {
+                    elements.extend(element.get("elements").and_then(Value::as_array).into_iter().flatten());
+                    if let Some(inline @ Value::Object(_)) = element.get("processors") {
+                        if let std::collections::hash_map::Entry::Vacant(slot) = processor_lists.entry(inline_key(inline)) {
+                            if let Some(list) = template::parse_processors(data, inline, palette) {
+                                slot.insert(list);
+                            }
+                        }
+                    }
+                }
+            }
+        }
         // Processors that pick by the world's seed.
         for processor in processor_lists.values_mut().flatten() {
             if let template::Processor::Capped { seed: s, .. } = processor {
@@ -1995,6 +2016,8 @@ impl Decorator {
             crate::jigsaw::Element::Template { location, processors, rigid, legacy } => {
                 let list = match processors {
                     Value::String(name) => self.processor_lists.get(bare(name)).map_or(&[][..], Vec::as_slice),
+                    // Written out in the pool: kept under its own text.
+                    inline @ Value::Object(_) => self.processor_lists.get(&inline_key(inline)).map_or(&[][..], Vec::as_slice),
                     _ => &[][..],
                 };
                 template::place_piece(&self.piece_templates, location, list, *rigid, *legacy, position, rotation, region, &self.ctx, chunk, random);
@@ -2066,6 +2089,10 @@ impl Decorator {
                     random.reseed(decoration_seed.wrapping_add(start.index as i64).wrapping_add(10_000 * step as i64));
                     seeded_for = Some(start.index);
                 }
+                region.structure_reference = start.pieces.first().map(|p| {
+                    let b = p.bounds;
+                    (b[0] + (b[3] - b[0] + 1) / 2, b[1], b[2] + (b[5] - b[2] + 1) / 2)
+                });
                 for piece in &start.pieces {
                     let mut piece = piece.clone();
                     if let Some(ground) = piece.lowest_ground {
@@ -2390,6 +2417,11 @@ impl Decorator {
         }
         any
     }
+}
+
+/// The key a processor list written out in a pool is kept under.
+fn inline_key(list: &Value) -> String {
+    format!("inline:{list}")
 }
 
 fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {

@@ -781,6 +781,11 @@ impl World {
         }
     }
 
+    /// The structure whose piece holds the block at a spot, if one does.
+    pub fn structure_at(&self, pos: (i32, i32, i32)) -> Option<String> {
+        self.generator.structure_at(pos)
+    }
+
     /// The creatures the structures in a chunk come with.
     pub fn structure_creatures(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
         self.generator.creatures_in(cx, cz)

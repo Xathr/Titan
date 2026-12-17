@@ -9,6 +9,7 @@ pub mod biome;
 pub mod carver;
 pub mod density;
 pub mod feature;
+pub mod fortress;
 pub mod jigsaw;
 pub mod legacy_noise;
 pub mod mansion;

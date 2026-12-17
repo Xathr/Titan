@@ -566,6 +566,16 @@ impl Overworld {
         self.decorator.decorate_with(region, &self.structures.reaching(cx, cz, self));
     }
 
+    /// The structure whose piece holds the block at a spot, if one does (where
+    /// a structure brings its own creatures, as a fortress does).
+    pub fn structure_at(&self, x: i32, y: i32, z: i32) -> Option<String> {
+        let starts = self.structures.reaching(x >> 4, z >> 4, self);
+        starts
+            .iter()
+            .find(|s| s.pieces.iter().any(|p| (p.bounds[0]..=p.bounds[3]).contains(&x) && (p.bounds[1]..=p.bounds[4]).contains(&y) && (p.bounds[2]..=p.bounds[5]).contains(&z)))
+            .map(|s| s.name.clone())
+    }
+
     /// The chests and other containers structures put in a chunk, each with
     /// the loot table it is to be filled from.
     pub fn chunk_loot(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
@@ -1606,7 +1616,7 @@ mod tests {
         let data = Data::load();
         let seed: i64 = std::env::var("SEED").unwrap().parse().unwrap();
         let range: i32 = std::env::var("RANGE").ok().and_then(|v| v.parse().ok()).unwrap_or(64);
-        let world = Overworld::new(&data, seed);
+        let world = if std::env::var("NETHER").is_ok() { Overworld::nether(&data, seed) } else { Overworld::new(&data, seed) };
         let at = |key: &str| std::env::var(key).ok().and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
         let (x0, z0) = (at("CX0"), at("CZ0"));
         for cz in z0 - range..=z0 + range {
