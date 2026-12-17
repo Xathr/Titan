@@ -84,6 +84,7 @@ pub struct Shared {
     pub portals: crate::portal::Portals,
     /// The fight with the dragon (in the end).
     pub fight: crate::dragon::Fight,
+    pub redstone: crate::redstone::Redstone,
     /// Index of the overworld clock in the `world_clock` registry.
     overworld_clock: i32,
     pub players: Players,
@@ -171,6 +172,7 @@ impl Shared {
             all: OnceLock::new(),
             kept: OnceLock::new(),
             fight: crate::dragon::Fight::default(),
+            redstone: crate::redstone::Redstone::default(),
             portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
             players,
             drops: crate::drops::Drops::default(),
@@ -227,6 +229,7 @@ impl Shared {
         }
         Ok(Self {
             fight,
+            redstone: crate::redstone::Redstone::default(),
             #[cfg(feature = "online")]
             auth: None,
             dim,
@@ -333,6 +336,7 @@ impl Shared {
         self.announce(&changed);
         for (pos, _) in &changed {
             crate::fluid::touch(self, *pos);
+            self.redstone.changed(*pos);
         }
         changed.len()
     }
@@ -405,11 +409,8 @@ impl Shared {
             let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) else { continue };
             if crate::gravity::falls(blocks.name_of(state)) {
                 crate::gravity::check(self, pos);
-            } else if let Some(def) = blocks.def_of(state)
-                && def.name.ends_with("_button")
-                && def.get(state, "powered") == Some("true")
-            {
-                let _ = self.edit_block(pos, def.with(state, &[("powered", "false")]));
+            } else if crate::redstone::scheduled(self, pos) {
+                // A redstone part's time came.
             } else if blocks.fluid_of(state).is_some() {
                 crate::fluid::tick(self, pos, &mut changed);
             }
@@ -436,6 +437,7 @@ impl Shared {
         })?;
         if changed {
             crate::fluid::touch(self, pos);
+            self.redstone.changed(pos);
             crate::portal::neighbour_changed(self, pos);
             if log_before && !crate::leaves::is_log(self.world.blocks().name_of(state)) {
                 crate::leaves::log_removed(self, pos);
@@ -486,6 +488,11 @@ impl Shared {
     pub fn add_day_time(&self, ticks: i64) {
         self.time_offset.fetch_add(ticks, Ordering::Relaxed);
         self.players.broadcast_everywhere(self.time_frame());
+    }
+
+    /// Whether it is raining (or thundering).
+    pub fn raining(&self) -> bool {
+        self.weather() > 0
     }
 
     pub fn weather(&self) -> u8 {

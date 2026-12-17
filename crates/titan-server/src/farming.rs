@@ -151,6 +151,25 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
     false
 }
 
+/// Bone meal from a dispenser: grows the crop or sapling at `pos`. Returns
+/// whether it did anything.
+pub fn bone_meal_at(shared: &Shared, pos: Pos) -> bool {
+    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return false };
+    let name = shared.world.blocks().name_of(state);
+    let grew = if name.ends_with("_sapling") {
+        if roll(shared, pos, 11) % 100 < 45 {
+            crate::nature::advance_sapling(shared, pos);
+        }
+        true
+    } else {
+        full_age(name).is_some() && grow(shared, pos, 2 + (roll(shared, pos, 7) % 4) as u32)
+    };
+    if grew {
+        shared.players.broadcast(frame(&LevelEvent { event: 1505, pos, data: 15 }));
+    }
+    grew
+}
+
 /// Farmland landed on hard turns back to dirt; the crop on it breaks off.
 pub fn trample(shared: &Shared, feet: Pos) {
     let blocks = shared.world.blocks();

@@ -44,6 +44,7 @@ mod playerdata;
 mod dragon;
 mod particles;
 mod players;
+mod redstone;
 mod portal;
 mod section;
 mod server;

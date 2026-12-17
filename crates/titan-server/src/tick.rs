@@ -85,6 +85,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
             }
         }
         shared.run_scheduled(ticks);
+        crate::redstone::tick(shared, ticks);
         crate::gravity::tick(shared, ticks);
         crate::leaves::tick(shared, ticks);
         crate::explosion::tick(shared, ticks);

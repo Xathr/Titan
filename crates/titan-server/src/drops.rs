@@ -70,6 +70,11 @@ fn split(stack: &[u8]) -> Option<(u32, &[u8])> {
     }
 }
 
+/// How many items a stack holds.
+pub fn count_of(stack: &[u8]) -> u32 {
+    split(stack).map_or(0, |(count, _)| count)
+}
+
 /// A stack with one fewer item: `Some(None)` when that empties it.
 pub fn one_less(stack: &[u8]) -> Option<Option<Vec<u8>>> {
     let (count, tail) = split(stack)?;
@@ -207,6 +212,11 @@ impl Drops {
         self.list.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// Where every dropped item is.
+    pub fn positions(&self) -> Vec<(f64, f64, f64)> {
+        self.list().iter().map(|d| d.pos).collect()
+    }
+
     /// A number from 0 to 1, different each time.
     pub fn roll(&self) -> f64 {
         (self.toss() + 1.0) / 2.0
@@ -237,7 +247,7 @@ impl Drops {
         self.spawn_moving(players, id, (feet.0, feet.1 + 1.32, feet.2), vel, stack, 40);
     }
 
-    fn spawn_moving(&self, players: &Players, id: i32, pos: (f64, f64, f64), vel: (f64, f64, f64), stack: Vec<u8>, delay: u32) {
+    pub fn spawn_moving(&self, players: &Players, id: i32, pos: (f64, f64, f64), vel: (f64, f64, f64), stack: Vec<u8>, delay: u32) {
         let uuid = Uuid::new_v4();
         players.broadcast(frame(&SpawnItem { entity_id: id, uuid, x: pos.0, y: pos.1, z: pos.2, velocity: vel }));
         players.broadcast(frame(&ItemEntityData { entity_id: id, stack: stack.clone() }));

@@ -94,6 +94,10 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     // break them when their own digging finishes, creative players at once.
     let mode = slot.game_mode();
     let pos = action.pos;
+    // Hitting a note block in survival plays it.
+    if mode == 0 && action.action == BlockAction::StartDestroy && within_reach(slot.position(), pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "note_block") {
+        crate::redstone::play_note(shared, pos);
+    }
     // Survival digging takes the time the game says it does for this block and tool.
     let (mut breaks_now, mut start_digging) = (false, false);
     if mode == 1 {
@@ -257,6 +261,14 @@ fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), conte
     stacks.extend(contents.into_iter().flatten().filter(|s| s.first().is_some_and(|c| *c != 0)));
     for stack in stacks {
         shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+    }
+}
+
+/// A block broken by the world rather than a player (a piston crushing a
+/// plant, say): it drops what it would for a bare hand.
+pub fn break_by_world(shared: &Shared, pos: (i32, i32, i32), state: u16) {
+    if shared.edit_block(pos, 0).unwrap_or(false) && shared.world.blocks().fluid_of(state).is_none() {
+        drop_for_break(shared, Some(state), pos, None, None, &crate::menu::Stack::EMPTY);
     }
 }
 
@@ -479,6 +491,52 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
         return true;
     }
     let Some(def) = blocks.def_of(state) else { return false };
+    // Redstone parts set by hand: a repeater's delay, a comparator's mode, a
+    // note block's note, a daylight detector turned night-side up, dust as a
+    // dot or a cross.
+    if within_reach(slot.position(), click.pos) {
+        let changed = match def.name.as_str() {
+            "repeater" => {
+                let next = match def.get(state, "delay") { Some("1") => "2", Some("2") => "3", Some("3") => "4", _ => "1" };
+                Some(def.with(state, &[("delay", next)]))
+            }
+            "comparator" => Some(def.with(state, &[("mode", if def.get(state, "mode") == Some("compare") { "subtract" } else { "compare" })])),
+            "daylight_detector" => Some(def.with(state, &[("inverted", if def.get(state, "inverted") == Some("true") { "false" } else { "true" })])),
+            "note_block" => {
+                let note = (def.get(state, "note").and_then(|n| n.parse::<u8>().ok()).unwrap_or(0) + 1) % 25;
+                Some(def.with(state, &[("note", &note.to_string())]))
+            }
+            "redstone_wire" => {
+                let sides = ["north", "south", "east", "west"];
+                let dot = sides.iter().all(|k| def.get(state, k) == Some("none"));
+                let cross = sides.iter().all(|k| def.get(state, k) == Some("side"));
+                let lone = [(0, -1), (0, 1), (1, 0), (-1, 0)].iter().all(|(dx, dz)| {
+                    let q = (x + dx, y, z + dz);
+                    !shared.world.block_at(q.0, q.1, q.2).is_some_and(|s| blocks.name_of(s) == "redstone_wire")
+                });
+                if lone && (dot || cross) {
+                    let to = if dot { "side" } else { "none" };
+                    Some(def.with(state, &[("north", to), ("south", to), ("east", to), ("west", to)]))
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(next) = changed {
+            let _ = shared.edit_block(click.pos, next);
+            if def.name == "note_block" {
+                crate::redstone::play_note(shared, click.pos);
+            }
+            if def.name == "comparator" {
+                let on = def.get(state, "mode") == Some("compare");
+                if let Some(sound) = crate::sounds::id("block.comparator.click") {
+                    shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: (f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5), volume: 0.3, pitch: if on { 0.55 } else { 0.5 } }), x, z);
+                }
+            }
+            return true;
+        }
+    }
     if is_sign(blocks, state) && shared.world.entities().get(click.pos).is_some_and(|s| !s.waxed) && within_reach(slot.position(), click.pos) {
         shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: click.pos, front: true }));
         return true;

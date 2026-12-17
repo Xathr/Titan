@@ -779,8 +779,12 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
 /// world generation sets on plants.
 const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall", "age", "distance", "snowy", "rotation"];
 
+/// Properties redstone changes: blocks with any of them are listed so the
+/// server can switch them.
+const REDSTONE_PROPERTIES: &[&str] = &["powered", "power", "lit", "triggered", "enabled", "note", "instrument", "extended", "locked", "delay", "mode", "inverted", "shape", "unstable"];
+
 /// Blocks world generation sets properties on that no other rule lists.
-const EXTRA_BLOCKS: &[&str] = &["vine", "sulfur_spike", "ice_crystal", "icicle", "snow", "glow_lichen", "sculk_vein", "bamboo", "kelp", "tall_seagrass", "sea_pickle", "pointed_dripstone", "bamboo_sapling", "cave_vines", "cave_vines_plant", "big_dripleaf", "small_dripleaf", "spore_blossom", "moss_carpet", "pale_moss_carpet", "hanging_roots", "azalea", "cherry_leaves", "mangrove_roots", "mangrove_propagule", "pink_petals", "sculk_catalyst", "sculk_shrieker", "sculk_sensor", "amethyst_cluster", "small_amethyst_bud", "medium_amethyst_bud", "large_amethyst_bud", "budding_amethyst", "chest", "spawner", "water", "lava", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem"];
+const EXTRA_BLOCKS: &[&str] = &["vine", "sulfur_spike", "ice_crystal", "icicle", "snow", "glow_lichen", "sculk_vein", "bamboo", "kelp", "tall_seagrass", "sea_pickle", "pointed_dripstone", "bamboo_sapling", "cave_vines", "cave_vines_plant", "big_dripleaf", "small_dripleaf", "spore_blossom", "moss_carpet", "pale_moss_carpet", "hanging_roots", "azalea", "cherry_leaves", "mangrove_roots", "mangrove_propagule", "pink_petals", "sculk_catalyst", "sculk_shrieker", "sculk_sensor", "amethyst_cluster", "small_amethyst_bud", "medium_amethyst_bud", "large_amethyst_bud", "budding_amethyst", "chest", "spawner", "water", "lava", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem", "redstone_wire"];
 
 /// One `block` line for each block whose placed state depends on how it is
 /// placed: its name, its first and default state IDs, and its properties with
@@ -803,7 +807,7 @@ fn block_definitions(blocks: &serde_json::Map<String, Value>) -> Result<String> 
         let torch = name.ends_with("torch");
         // Fences, panes, bars and walls join their neighbours.
         let joining = name == "minecraft:grass_block" || name == "minecraft:snow" || name.ends_with("_leaves") || name.ends_with("stairs") || name.ends_with("_button") || ["fence", "_pane", "bars", "_wall"].iter().any(|e| name.ends_with(e)) || name.contains("glass");
-        if !torch && !joining && !EXTRA_BLOCKS.iter().any(|e| name == &format!("minecraft:{e}")) && !properties.keys().any(|k| PLACEMENT_PROPERTIES.contains(&k.as_str())) {
+        if !torch && !joining && !EXTRA_BLOCKS.iter().any(|e| name == &format!("minecraft:{e}")) && !properties.keys().any(|k| PLACEMENT_PROPERTIES.contains(&k.as_str()) || REDSTONE_PROPERTIES.contains(&k.as_str())) {
             continue;
         }
         let states = block["states"].as_array().ok_or("block without states")?;

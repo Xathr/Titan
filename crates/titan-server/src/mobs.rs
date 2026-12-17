@@ -683,6 +683,11 @@ impl Mobs {
         true
     }
 
+    /// Where every living creature is.
+    pub fn positions(&self) -> Vec<(f64, f64, f64)> {
+        self.state().list.iter().filter(|m| m.dead == 0).map(|m| m.pos).collect()
+    }
+
     /// The spawn egg of the creature with this entity id.
     pub fn spawn_egg(&self, entity_id: i32) -> Option<i32> {
         let state = self.state();

@@ -1,0 +1,1150 @@
+//! Redstone: power, the wire that carries it, the parts that make, hold and
+//! change it, and the blocks it works.
+//!
+//! It follows the game's rules. A block that gives power gives it "weakly" to
+//! the blocks round it, and some give it "strongly" to one block (a lever to
+//! the block it is on, a torch to the block over it, a repeater to the block in
+//! front). A whole, solid block that is strongly powered passes the power on to
+//! everything beside it, except that wire does not take power back out of a
+//! block another wire powered. Wire loses one step of power for each block it
+//! runs, and climbs or drops a block where nothing solid is in the way.
+//!
+//! Work is done as blocks change: each change is noted, and once a tick the
+//! redstone near every noted change is looked at again, which may change more.
+//! Parts that take time (torches, repeaters, comparators, observers, buttons,
+//! pressure plates, lamps going out, dispensers) are put on the world's
+//! schedule, so a clock or a long line runs at the game's speed.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::{Mutex, OnceLock};
+
+use crate::players::frame;
+use crate::state::Shared;
+
+type Pos = (i32, i32, i32);
+type Dir = (i32, i32, i32);
+
+const UP: Dir = (0, 1, 0);
+const DOWN: Dir = (0, -1, 0);
+const SIDES: [Dir; 4] = [(0, 0, -1), (1, 0, 0), (0, 0, 1), (-1, 0, 0)];
+const ALL: [Dir; 6] = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)];
+/// How many redstone parts are looked at in one tick at most; the rest wait for the next.
+const UPDATES_PER_TICK: usize = 20_000;
+
+fn add(p: Pos, d: Dir) -> Pos {
+    (p.0 + d.0, p.1 + d.1, p.2 + d.2)
+}
+
+fn neg(d: Dir) -> Dir {
+    (-d.0, -d.1, -d.2)
+}
+
+fn dir_of(name: &str) -> Option<Dir> {
+    Some(match name {
+        "north" => (0, 0, -1),
+        "south" => (0, 0, 1),
+        "east" => (1, 0, 0),
+        "west" => (-1, 0, 0),
+        "up" => UP,
+        "down" => DOWN,
+        _ => return None,
+    })
+}
+
+fn side_name(d: Dir) -> &'static str {
+    match d {
+        (0, 0, -1) => "north",
+        (0, 0, 1) => "south",
+        (1, 0, 0) => "east",
+        (-1, 0, 0) => "west",
+        (0, 1, 0) => "up",
+        _ => "down",
+    }
+}
+
+/// What a block is to redstone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Role {
+    /// Nothing: neither part nor a block that carries power.
+    None,
+    /// A whole solid block: it carries strong power on.
+    Conductor,
+    Wire,
+    Torch,
+    WallTorch,
+    Lever,
+    Button,
+    Plate,
+    WeightedPlate,
+    RedstoneBlock,
+    Repeater,
+    Comparator,
+    Observer,
+    Daylight,
+    Lamp,
+    Door,
+    Trapdoor,
+    Gate,
+    Piston,
+    NoteBlock,
+    Tnt,
+    Dispenser,
+    Dropper,
+    Hopper,
+    Rail,
+    Bell,
+    Bulb,
+}
+
+impl Role {
+    fn of(blocks: &crate::world::WorldBlocks, state: u16) -> Role {
+        let name = blocks.name_of(state);
+        match name {
+            "redstone_wire" => Role::Wire,
+            "redstone_torch" => Role::Torch,
+            "redstone_wall_torch" => Role::WallTorch,
+            "lever" => Role::Lever,
+            "redstone_block" => Role::RedstoneBlock,
+            "repeater" => Role::Repeater,
+            "comparator" => Role::Comparator,
+            "observer" => Role::Observer,
+            "daylight_detector" => Role::Daylight,
+            "redstone_lamp" => Role::Lamp,
+            "piston" | "sticky_piston" => Role::Piston,
+            "note_block" => Role::NoteBlock,
+            "tnt" => Role::Tnt,
+            "dispenser" => Role::Dispenser,
+            "dropper" => Role::Dropper,
+            "hopper" => Role::Hopper,
+            "powered_rail" | "activator_rail" => Role::Rail,
+            "bell" => Role::Bell,
+            "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate" => Role::WeightedPlate,
+            _ if name.ends_with("_button") => Role::Button,
+            _ if name.ends_with("_pressure_plate") => Role::Plate,
+            _ if name.ends_with("_trapdoor") => Role::Trapdoor,
+            _ if name.ends_with("_door") => Role::Door,
+            _ if name.ends_with("_fence_gate") => Role::Gate,
+            _ if name.ends_with("copper_bulb") => Role::Bulb,
+            // Whole, solid blocks carry power; light ones like glass and glowstone do not.
+            _ if blocks.dampening(state) >= 15 && !matches!(name, "piston_head" | "moving_piston") => Role::Conductor,
+            _ => Role::None,
+        }
+    }
+
+    /// Parts that do something when the power round them changes.
+    fn reacts(self) -> bool {
+        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Daylight)
+    }
+}
+
+/// The redstone of one world.
+#[derive(Default)]
+pub struct Redstone {
+    /// Where blocks changed since redstone was last looked at.
+    dirty: Mutex<Vec<Pos>>,
+    /// Each block state's role, worked out once.
+    roles: OnceLock<Vec<Role>>,
+    /// What each comparator gives out (0 to 15).
+    outputs: Mutex<HashMap<Pos, u8>>,
+    /// Daylight detectors, which follow the sun.
+    detectors: Mutex<BTreeSet<Pos>>,
+}
+
+impl Redstone {
+    /// A block changed at `pos`: the redstone round it is looked at again this tick.
+    pub fn changed(&self, pos: Pos) {
+        self.dirty.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
+    }
+
+    fn role_table(&self, shared: &Shared) -> &[Role] {
+        self.roles.get_or_init(|| {
+            let blocks = shared.world.blocks();
+            (0..blocks.states()).map(|s| Role::of(blocks, s as u16)).collect()
+        })
+    }
+}
+
+/// The view of the world redstone works from.
+struct View<'a> {
+    shared: &'a Shared,
+    roles: &'a [Role],
+}
+
+impl<'a> View<'a> {
+    fn new(shared: &'a Shared) -> Self {
+        Self { shared, roles: shared.redstone.role_table(shared) }
+    }
+
+    fn state(&self, p: Pos) -> Option<u16> {
+        self.shared.world.block_at_resident(p.0, p.1, p.2)
+    }
+
+    fn role(&self, p: Pos) -> Role {
+        self.state(p).map_or(Role::None, |s| self.roles.get(usize::from(s)).copied().unwrap_or(Role::None))
+    }
+
+    fn prop(&self, p: Pos, key: &str) -> Option<&'static str> {
+        self.state(p).and_then(|s| self.shared.world.blocks().property(s, key))
+    }
+
+    fn is(&self, p: Pos, key: &str, value: &str) -> bool {
+        self.prop(p, key) == Some(value)
+    }
+
+    fn conductor(&self, p: Pos) -> bool {
+        self.role(p) == Role::Conductor
+    }
+
+    fn set(&self, p: Pos, changes: &[(&str, &str)]) -> bool {
+        let Some(state) = self.state(p) else { return false };
+        let next = self.shared.world.blocks().changed(state, changes);
+        next != state && self.shared.edit_block(p, next).unwrap_or(false)
+    }
+
+    fn facing(&self, p: Pos) -> Option<Dir> {
+        self.prop(p, "facing").and_then(dir_of)
+    }
+
+    fn wire_power(&self, p: Pos) -> u8 {
+        if self.role(p) == Role::Wire { self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0) } else { 0 }
+    }
+
+    /// The block a lever, button or torch hangs on, as a step from it.
+    fn attached(&self, p: Pos) -> Option<Dir> {
+        match self.role(p) {
+            Role::Torch | Role::Wire | Role::Plate | Role::WeightedPlate => Some(DOWN),
+            Role::WallTorch => self.facing(p).map(neg),
+            Role::Lever | Role::Button => match self.prop(p, "face") {
+                Some("floor") => Some(DOWN),
+                Some("ceiling") => Some(UP),
+                _ => self.facing(p).map(neg),
+            },
+            _ => None,
+        }
+    }
+
+    /// The power the block at `p` gives the block a step `toward` from it.
+    /// `direct` asks for strong power only; with `wires` off, wire gives none
+    /// (how wire reads the blocks round it).
+    fn signal(&self, p: Pos, toward: Dir, direct: bool, wires: bool) -> u8 {
+        let on = |v: bool| if v { 15 } else { 0 };
+        match self.role(p) {
+            Role::RedstoneBlock => on(!direct),
+            Role::Lever | Role::Button => on(self.is(p, "powered", "true") && (!direct || self.attached(p) == Some(toward))),
+            Role::Torch | Role::WallTorch => {
+                let lit = self.is(p, "lit", "true");
+                if direct { on(lit && toward == UP) } else { on(lit && self.attached(p) != Some(toward)) }
+            }
+            Role::Plate => on(self.is(p, "powered", "true") && (!direct || toward == DOWN)),
+            Role::WeightedPlate => {
+                let power = self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0);
+                if !direct || toward == DOWN { power } else { 0 }
+            }
+            Role::Daylight => {
+                if direct { 0 } else { self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0) }
+            }
+            Role::Repeater => on(self.is(p, "powered", "true") && self.facing(p).map(neg) == Some(toward)),
+            Role::Comparator => {
+                if self.facing(p).map(neg) == Some(toward) {
+                    self.shared.redstone.outputs.lock().unwrap_or_else(|e| e.into_inner()).get(&p).copied().unwrap_or(if self.is(p, "powered", "true") { 15 } else { 0 })
+                } else {
+                    0
+                }
+            }
+            Role::Observer => on(self.is(p, "powered", "true") && self.facing(p).map(neg) == Some(toward)),
+            Role::Wire if wires => {
+                let power = self.wire_power(p);
+                if toward == DOWN {
+                    power
+                } else if toward == UP {
+                    0
+                } else if self.prop(p, side_name(toward)).is_some_and(|v| v != "none") {
+                    power
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        }
+    }
+
+    /// The strong power a solid block at `p` holds.
+    fn strong_into(&self, p: Pos, wires: bool) -> u8 {
+        ALL.iter().map(|&d| self.signal(add(p, d), neg(d), true, wires)).max().unwrap_or(0)
+    }
+
+    /// The power reaching `p` from the block a step `d` from it.
+    fn power_from(&self, p: Pos, d: Dir, wires: bool) -> u8 {
+        let q = add(p, d);
+        if self.conductor(q) { self.strong_into(q, wires) } else { self.signal(q, neg(d), false, wires) }
+    }
+
+    /// The most power reaching `p` from any side.
+    fn input(&self, p: Pos) -> u8 {
+        ALL.iter().map(|&d| self.power_from(p, d, true)).max().unwrap_or(0)
+    }
+
+    /// What a repeater or comparator gets from behind it.
+    fn back_input(&self, p: Pos) -> u8 {
+        let Some(back) = self.facing(p) else { return 0 };
+        self.power_from(p, back, true).max(self.wire_power(add(p, back)))
+    }
+
+    /// What a repeater or comparator gets from its sides: only from wire,
+    /// redstone blocks, repeaters and comparators.
+    fn side_input(&self, p: Pos) -> u8 {
+        let Some(back) = self.facing(p) else { return 0 };
+        let sides = [(back.2, 0, -back.0), (-back.2, 0, back.0)];
+        sides
+            .iter()
+            .map(|&d| {
+                let q = add(p, d);
+                match self.role(q) {
+                    Role::Wire => self.wire_power(q),
+                    Role::RedstoneBlock => 15,
+                    Role::Repeater | Role::Comparator => self.signal(q, neg(d), false, true),
+                    _ => 0,
+                }
+            })
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Whether wire would join up with the block at `q`, a step `d` from it.
+    fn joins(&self, q: Pos, d: Dir) -> bool {
+        match self.role(q) {
+            Role::Wire | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Torch | Role::WallTorch | Role::Plate | Role::WeightedPlate | Role::Daylight | Role::Comparator => true,
+            Role::Repeater => self.facing(q).is_some_and(|f| f == d || f == neg(d)),
+            Role::Observer => self.facing(q) == Some(d),
+            _ => self.state(q).is_some_and(|s| matches!(self.shared.world.blocks().name_of(s), "target" | "trapped_chest" | "lectern")),
+        }
+    }
+
+    /// The power and the shape wire at `p` should have.
+    fn wire_wanted(&self, p: Pos) -> (u8, [&'static str; 4]) {
+        let above_open = !self.conductor(add(p, UP));
+        let mut from_wire = 0u8;
+        let mut from_blocks = 0u8;
+        for &d in &ALL {
+            from_blocks = from_blocks.max(self.power_from(p, d, false));
+        }
+        let mut shape = ["none"; 4];
+        for (i, &d) in SIDES.iter().enumerate() {
+            let q = add(p, d);
+            from_wire = from_wire.max(self.wire_power(q));
+            if self.conductor(q) {
+                if above_open {
+                    from_wire = from_wire.max(self.wire_power(add(q, UP)));
+                }
+            } else {
+                from_wire = from_wire.max(self.wire_power(add(q, DOWN)));
+            }
+            let climbs = above_open && self.role(add(q, UP)) == Role::Wire;
+            shape[i] = if climbs && self.conductor(q) {
+                "up"
+            } else if climbs || self.joins(q, d) || (!self.conductor(q) && self.role(add(q, DOWN)) == Role::Wire) {
+                "side"
+            } else {
+                "none"
+            };
+        }
+        let was_dot = SIDES.iter().all(|&d| self.is(p, side_name(d), "none"));
+        let now_dot = shape.iter().all(|s| *s == "none");
+        if !(was_dot && now_dot) {
+            // A lone line runs on past its end; a wire joined to nothing is a cross.
+            let (n, e, s, w) = (shape[0] != "none", shape[1] != "none", shape[2] != "none", shape[3] != "none");
+            let (ns_empty, ew_empty) = (!n && !s, !e && !w);
+            if !w && ns_empty {
+                shape[3] = "side";
+            }
+            if !e && ns_empty {
+                shape[1] = "side";
+            }
+            if !n && ew_empty {
+                shape[0] = "side";
+            }
+            if !s && ew_empty {
+                shape[2] = "side";
+            }
+        }
+        (from_blocks.max(from_wire.saturating_sub(1)), shape)
+    }
+}
+
+/// Looks at the redstone round every block changed since the last tick.
+pub fn tick(shared: &Shared, ticks: i64) {
+    let view = View::new(shared);
+    let mut done = 0;
+    loop {
+        let batch: Vec<Pos> = std::mem::take(&mut *shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()));
+        if batch.is_empty() {
+            break;
+        }
+        let mut seen = std::collections::HashSet::new();
+        for (i, &pos) in batch.iter().enumerate() {
+            if done >= UPDATES_PER_TICK {
+                // Too much for one tick: the rest wait for the next.
+                shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&batch[i..]);
+                return;
+            }
+            // An observer watching this block sees it change.
+            for &d in &ALL {
+                let o = add(pos, d);
+                if view.role(o) == Role::Observer && view.facing(o) == Some(neg(d)) && !view.is(o, "powered", "true") {
+                    shared.schedule(2, o);
+                }
+            }
+            // Everything within two steps may be powered through what changed.
+            for dx in -2i32..=2 {
+                for dy in -2i32..=2 {
+                    for dz in -2i32..=2 {
+                        if dx.abs() + dy.abs() + dz.abs() > 2 {
+                            continue;
+                        }
+                        let p = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
+                        let role = view.role(p);
+                        if role == Role::Daylight {
+                            note_detector(shared, p);
+                        }
+                        if role.reacts() && seen.insert(p) {
+                            update(&view, p);
+                            done += 1;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if ticks % 20 == 0 {
+        daylight(&view);
+    }
+    plates(&view);
+}
+
+/// A part's surroundings changed: it does what it should now.
+fn update(v: &View<'_>, p: Pos) {
+    let shared = v.shared;
+    match v.role(p) {
+        Role::Wire => {
+            let (power, shape) = v.wire_wanted(p);
+            let power = power.to_string();
+            v.set(p, &[("power", &power), ("north", shape[0]), ("east", shape[1]), ("south", shape[2]), ("west", shape[3])]);
+        }
+        Role::Torch | Role::WallTorch => {
+            let Some(at) = v.attached(p) else { return };
+            let off = v.power_from(p, at, true) > 0;
+            if off == v.is(p, "lit", "true") {
+                shared.schedule(2, p);
+            }
+        }
+        Role::Repeater => {
+            let locked = v.side_input(p) > 0;
+            v.set(p, &[("locked", if locked { "true" } else { "false" })]);
+            if !locked && (v.back_input(p) > 0) != v.is(p, "powered", "true") {
+                let delay: i64 = v.prop(p, "delay").and_then(|d| d.parse().ok()).unwrap_or(1);
+                shared.schedule(delay * 2, p);
+            }
+        }
+        Role::Comparator => {
+            let wanted = comparator_output(v, p);
+            let now = shared.redstone.outputs.lock().unwrap_or_else(|e| e.into_inner()).get(&p).copied().unwrap_or(0);
+            if wanted != now || (wanted > 0) != v.is(p, "powered", "true") {
+                shared.schedule(2, p);
+            }
+        }
+        Role::Lamp => {
+            let powered = v.input(p) > 0;
+            if powered && !v.is(p, "lit", "true") {
+                v.set(p, &[("lit", "true")]);
+            } else if !powered && v.is(p, "lit", "true") {
+                shared.schedule(4, p);
+            }
+        }
+        Role::Door => {
+            let other = if v.is(p, "half", "lower") { add(p, UP) } else { add(p, DOWN) };
+            let powered = v.input(p) > 0 || v.input(other) > 0;
+            if powered != v.is(p, "powered", "true") {
+                let open = if powered { "true" } else { "false" };
+                let was_open = v.is(p, "open", "true");
+                v.set(p, &[("powered", open), ("open", open)]);
+                v.set(other, &[("powered", open), ("open", open)]);
+                if was_open != powered {
+                    door_sound(v, p, powered);
+                }
+            }
+        }
+        Role::Trapdoor | Role::Gate => {
+            let powered = v.input(p) > 0;
+            if powered != v.is(p, "powered", "true") {
+                let open = if powered { "true" } else { "false" };
+                let was_open = v.is(p, "open", "true");
+                v.set(p, &[("powered", open), ("open", open)]);
+                if was_open != powered {
+                    door_sound(v, p, powered);
+                }
+            }
+        }
+        Role::NoteBlock => {
+            let instrument = instrument_over(v, add(p, DOWN));
+            v.set(p, &[("instrument", instrument)]);
+            let powered = v.input(p) > 0;
+            if powered != v.is(p, "powered", "true") {
+                v.set(p, &[("powered", if powered { "true" } else { "false" })]);
+                if powered {
+                    play_note(shared, p);
+                }
+            }
+        }
+        Role::Tnt => {
+            if v.input(p) > 0 && shared.edit_block(p, 0).unwrap_or(false) {
+                crate::explosion::prime(shared, p, 80);
+            }
+        }
+        Role::Piston => {
+            let powered = piston_powered(v, p);
+            let extended = v.is(p, "extended", "true");
+            if powered && !extended {
+                extend(v, p);
+            } else if !powered && extended {
+                retract(v, p);
+            }
+        }
+        Role::Dispenser | Role::Dropper => {
+            let powered = v.input(p) > 0 || v.input(add(p, UP)) > 0;
+            let triggered = v.is(p, "triggered", "true");
+            if powered && !triggered {
+                v.set(p, &[("triggered", "true")]);
+                shared.schedule(4, p);
+            } else if !powered && triggered {
+                v.set(p, &[("triggered", "false")]);
+            }
+        }
+        Role::Hopper => {
+            let enabled = v.input(p) == 0;
+            v.set(p, &[("enabled", if enabled { "true" } else { "false" })]);
+        }
+        Role::Rail => {
+            let powered = v.input(p) > 0 || rail_fed(v, p);
+            v.set(p, &[("powered", if powered { "true" } else { "false" })]);
+        }
+        Role::Bell => {
+            let powered = v.input(p) > 0;
+            if powered != v.is(p, "powered", "true") {
+                v.set(p, &[("powered", if powered { "true" } else { "false" })]);
+                if powered {
+                    sound(shared, "block.bell.use", p, 2.0, 1.0);
+                }
+            }
+        }
+        Role::Bulb => {
+            let powered = v.input(p) > 0;
+            if powered != v.is(p, "powered", "true") {
+                // Each time it is switched on it toggles.
+                let lit = if powered { !v.is(p, "lit", "true") } else { v.is(p, "lit", "true") };
+                v.set(p, &[("powered", if powered { "true" } else { "false" }), ("lit", if lit { "true" } else { "false" })]);
+            }
+        }
+        Role::Observer => {}
+        _ => {}
+    }
+}
+
+/// A part whose time came (from the world's schedule). Returns whether `pos`
+/// was a redstone part.
+pub fn scheduled(shared: &Shared, p: Pos) -> bool {
+    let v = View::new(shared);
+    match v.role(p) {
+        Role::Torch | Role::WallTorch => {
+            if let Some(at) = v.attached(p) {
+                let lit = v.power_from(p, at, true) == 0;
+                v.set(p, &[("lit", if lit { "true" } else { "false" })]);
+            }
+        }
+        Role::Repeater => {
+            if !v.is(p, "locked", "true") {
+                let powered = v.back_input(p) > 0;
+                v.set(p, &[("powered", if powered { "true" } else { "false" })]);
+                // A pulse shorter than the delay still comes out whole.
+                if powered && v.back_input(p) == 0 {
+                    let delay: i64 = v.prop(p, "delay").and_then(|d| d.parse().ok()).unwrap_or(1);
+                    shared.schedule(delay * 2, p);
+                }
+            }
+        }
+        Role::Comparator => {
+            let out = comparator_output(&v, p);
+            let before = shared.redstone.outputs.lock().unwrap_or_else(|e| e.into_inner()).insert(p, out).unwrap_or(0);
+            let flipped = v.set(p, &[("powered", if out > 0 { "true" } else { "false" })]);
+            if before != out && !flipped {
+                // Only its strength changed: what it feeds is told all the same.
+                shared.redstone.changed(p);
+            }
+        }
+        Role::Lamp => {
+            if v.input(p) == 0 {
+                v.set(p, &[("lit", "false")]);
+            }
+        }
+        Role::Button => {
+            if v.is(p, "powered", "true") {
+                v.set(p, &[("powered", "false")]);
+                let wood = !v.state(p).is_some_and(|s| matches!(shared.world.blocks().name_of(s), "stone_button" | "polished_blackstone_button"));
+                sound(shared, if wood { "block.wooden_button.click_off" } else { "block.stone_button.click_off" }, p, 0.3, 0.5);
+            }
+        }
+        Role::Observer => {
+            if v.is(p, "powered", "true") {
+                v.set(p, &[("powered", "false")]);
+            } else {
+                v.set(p, &[("powered", "true")]);
+                shared.schedule(2, p);
+            }
+        }
+        Role::Plate | Role::WeightedPlate => {
+            let weight = standing_on(&v, p);
+            set_plate(&v, p, weight);
+            if weight > 0 {
+                shared.schedule(if v.role(p) == Role::WeightedPlate { 10 } else { 20 }, p);
+            }
+        }
+        Role::Dispenser | Role::Dropper => dispense(&v, p),
+        _ => return false,
+    }
+    true
+}
+
+/// The comparator's output: what comes in from behind (a container's fill
+/// counts), against the strongest side.
+fn comparator_output(v: &View<'_>, p: Pos) -> u8 {
+    let Some(back) = v.facing(p) else { return 0 };
+    let behind = add(p, back);
+    let mut input = v.back_input(p);
+    if let Some(fill) = container_signal(v, behind) {
+        input = fill;
+    } else if v.conductor(behind) && input < 15 {
+        if let Some(fill) = container_signal(v, add(behind, back)) {
+            input = input.max(fill);
+        }
+    }
+    let side = v.side_input(p);
+    if v.is(p, "mode", "subtract") { input.saturating_sub(side) } else if input >= side { input } else { 0 }
+}
+
+/// How full a container is, as the game reads it for a comparator (0 to 15).
+fn container_signal(v: &View<'_>, p: Pos) -> Option<u8> {
+    let entities = v.shared.world.entities();
+    let stacks: Vec<Vec<u8>> = if let Some(items) = entities.chest(p) {
+        items
+    } else {
+        entities.furnace(p)?.items.to_vec()
+    };
+    if stacks.is_empty() {
+        return Some(0);
+    }
+    let mut full = 0.0f32;
+    let mut any = false;
+    for stack in &stacks {
+        let Some(item) = crate::container::item_of(stack) else { continue };
+        let count = crate::drops::count_of(stack);
+        if count > 0 {
+            any = true;
+            full += count as f32 / crate::iteminfo::max_stack(item).max(1) as f32;
+        }
+    }
+    Some(((full / stacks.len() as f32) * 14.0).floor() as u8 + u8::from(any))
+}
+
+/// Whether a piston has power: from any side but its face, or (as in the game)
+/// at the block over it.
+fn piston_powered(v: &View<'_>, p: Pos) -> bool {
+    let face = v.facing(p);
+    let here = ALL.iter().filter(|&&d| Some(d) != face).any(|&d| v.power_from(p, d, true) > 0);
+    let over = add(p, UP);
+    here || ALL.iter().filter(|&&d| d != DOWN).any(|&d| v.power_from(over, d, true) > 0)
+}
+
+/// Whether a block cannot be moved by a piston.
+fn immovable(v: &View<'_>, p: Pos, state: u16) -> bool {
+    let name = v.shared.world.blocks().name_of(state);
+    matches!(
+        name,
+        "obsidian" | "crying_obsidian" | "bedrock" | "end_portal_frame" | "end_portal" | "end_gateway" | "barrier" | "respawn_anchor" | "reinforced_deepslate" | "enchanting_table" | "ender_chest" | "spawner" | "trial_spawner" | "vault" | "beacon" | "conduit" | "lodestone" | "jukebox" | "piston_head" | "moving_piston" | "structure_block" | "jigsaw" | "command_block" | "chain_command_block" | "repeating_command_block" | "light"
+    ) || (matches!(v.role(p), Role::Piston) && v.is(p, "extended", "true"))
+        || v.shared.world.entities().chest(p).is_some()
+        || v.shared.world.entities().furnace(p).is_some()
+        || v.shared.world.entities().get(p).is_some()
+        || name.ends_with("_sign")
+        || name.ends_with("_banner")
+        || name.ends_with("shulker_box")
+}
+
+/// Whether a piston breaks a block rather than pushing it (plants, torches,
+/// wire and the other small or loose things).
+fn breaks(v: &View<'_>, state: u16) -> bool {
+    let blocks = v.shared.world.blocks();
+    let name = blocks.name_of(state);
+    blocks.fluid_of(state).is_some()
+        || crate::mobs::walk_through(name)
+        || matches!(name, "pumpkin" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "dragon_egg" | "cobweb" | "cocoa" | "lantern" | "soul_lantern" | "flower_pot" | "cake" | "scaffolding" | "turtle_egg" | "sniffer_egg" | "bamboo" | "sugar_cane" | "cactus" | "big_dripleaf" | "small_dripleaf")
+        || name.ends_with("_bed")
+        || name.ends_with("_door")
+        || name.ends_with("_carpet")
+        || name.ends_with("_head")
+        || name.ends_with("_skull")
+        || name.starts_with("potted_")
+        || name.ends_with("_candle")
+        || name == "candle"
+}
+
+/// Pushes the blocks in front of a piston one step and puts out its head.
+fn extend(v: &View<'_>, p: Pos) {
+    let shared = v.shared;
+    let Some(face) = v.facing(p) else { return };
+    let blocks = shared.world.blocks();
+    // The line of blocks to move: up to twelve, ending at a gap.
+    let mut line = Vec::new();
+    let mut at = add(p, face);
+    let mut doomed = None;
+    loop {
+        let Some(state) = v.state(at) else { return };
+        if blocks.is_air(state) {
+            break;
+        }
+        if breaks(v, state) {
+            doomed = Some((at, state));
+            break;
+        }
+        if immovable(v, at, state) || line.len() == 12 || !(-64..320).contains(&at.1) {
+            return;
+        }
+        line.push((at, state));
+        at = add(at, face);
+    }
+    if let Some((spot, state)) = doomed {
+        crate::building::break_by_world(shared, spot, state);
+    }
+    let mut edits: Vec<(Pos, u16)> = Vec::new();
+    for &(pos, state) in line.iter().rev() {
+        edits.push((add(pos, face), state));
+    }
+    let sticky = v.state(p).is_some_and(|s| blocks.name_of(s) == "sticky_piston");
+    let head = blocks.parse_state(&format!("piston_head[facing={},short=false,type={}]", side_name(face), if sticky { "sticky" } else { "normal" })).unwrap_or(0);
+    edits.push((add(p, face), head));
+    // Blocks moved: their old places that nothing moved into are left empty.
+    let state = v.state(p).unwrap_or(0);
+    let _ = shared.edit_block(p, blocks.changed(state, &[("extended", "true")]));
+    shared.edit_many(&edits);
+    sound(shared, "block.piston.extend", p, 0.5, 0.7);
+}
+
+/// Pulls a piston's head back in, and with it the block in front if it is sticky.
+fn retract(v: &View<'_>, p: Pos) {
+    let shared = v.shared;
+    let Some(face) = v.facing(p) else { return };
+    let blocks = shared.world.blocks();
+    let head = add(p, face);
+    let state = v.state(p).unwrap_or(0);
+    let sticky = blocks.name_of(state) == "sticky_piston";
+    let _ = shared.edit_block(p, blocks.changed(state, &[("extended", "false")]));
+    if v.state(head).is_some_and(|s| blocks.name_of(s) == "piston_head") {
+        let _ = shared.edit_block(head, 0);
+    }
+    if sticky {
+        let pulled = add(head, face);
+        if let Some(s) = v.state(pulled).filter(|&s| !blocks.is_air(s) && !breaks(v, s) && !immovable(v, pulled, s)) {
+            shared.edit_many(&[(pulled, 0), (head, s)]);
+        }
+    }
+    sound(shared, "block.piston.contract", p, 0.5, 0.65);
+}
+
+/// What a note block below `p` plays with, from the block under it.
+fn instrument_over(v: &View<'_>, below: Pos) -> &'static str {
+    let Some(state) = v.state(below) else { return "harp" };
+    let name = v.shared.world.blocks().name_of(state);
+    match name {
+        "gold_block" => "bell",
+        "clay" => "flute",
+        "packed_ice" => "chime",
+        "bone_block" => "xylophone",
+        "iron_block" => "iron_xylophone",
+        "soul_sand" => "cow_bell",
+        "pumpkin" => "didgeridoo",
+        "emerald_block" => "bit",
+        "hay_block" => "banjo",
+        "glowstone" => "pling",
+        "sand" | "red_sand" | "gravel" | "suspicious_sand" | "suspicious_gravel" => "snare",
+        "glass" | "sea_lantern" | "beacon" => "hat",
+        _ if name.ends_with("_wool") => "guitar",
+        _ if name.ends_with("concrete_powder") => "snare",
+        _ if name.ends_with("_glass") || name.ends_with("_glass_pane") => "hat",
+        _ if name.contains("planks") || name.ends_with("_log") || name.ends_with("_wood") || name.ends_with("_stem") || name.ends_with("_hyphae") || name == "note_block" || name == "bookshelf" || name.ends_with("_fence") || name == "crafting_table" || name == "chest" || name == "jukebox" => "bass",
+        _ if name.contains("stone") || name.contains("deepslate") || name.ends_with("_ore") || name.contains("brick") || name.contains("netherrack") || name.contains("obsidian") || name.contains("quartz") || name.ends_with("terracotta") || name.ends_with("_concrete") || name.contains("basalt") || name.contains("tuff") || name == "bedrock" || name == "furnace" || name.contains("prismarine") || name == "end_stone" => "basedrum",
+        _ => "harp",
+    }
+}
+
+/// A note block sounds its note, with a note rising from it.
+pub fn play_note(shared: &Shared, p: Pos) {
+    let Some(state) = shared.world.block_at(p.0, p.1, p.2) else { return };
+    let blocks = shared.world.blocks();
+    // Nothing comes out of a note block with something over it.
+    if shared.world.block_at(p.0, p.1 + 1, p.2).is_some_and(|s| !blocks.is_air(s)) {
+        return;
+    }
+    let instrument = blocks.property(state, "instrument").unwrap_or("harp");
+    let note: i32 = blocks.property(state, "note").and_then(|n| n.parse().ok()).unwrap_or(0);
+    let pitch = 2f32.powf((note - 12) as f32 / 12.0);
+    sound(shared, &format!("block.note_block.{instrument}"), p, 3.0, pitch);
+    let colour = note as f64 / 24.0;
+    let at = (f64::from(p.0) + 0.5, f64::from(p.1) + 1.2, f64::from(p.2) + 0.5);
+    // The note particle takes its colour from the speed given.
+    crate::particles::show(shared, "note", at, (colour as f32, 0.0, 0.0), 1.0, 0);
+}
+
+fn door_sound(v: &View<'_>, p: Pos, open: bool) {
+    let Some(state) = v.state(p) else { return };
+    let name = v.shared.world.blocks().name_of(state);
+    let kind = if name.ends_with("_fence_gate") {
+        "fence_gate"
+    } else if name.starts_with("iron_") && name.ends_with("_trapdoor") {
+        "iron_trapdoor"
+    } else if name.ends_with("_trapdoor") {
+        "wooden_trapdoor"
+    } else if name.starts_with("iron_") {
+        "iron_door"
+    } else {
+        "wooden_door"
+    };
+    sound(v.shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), p, 1.0, 1.0);
+}
+
+fn sound(shared: &Shared, name: &str, p: Pos, volume: f32, pitch: f32) {
+    if let Some(sound) = crate::sounds::id(name) {
+        let at = (f64::from(p.0) + 0.5, f64::from(p.1) + 0.5, f64::from(p.2) + 0.5);
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume, pitch }), p.0, p.2);
+    }
+}
+
+/// Whether a powered or activator rail is fed through the rails of its kind
+/// next to it (up to eight away from the power, as in the game).
+fn rail_fed(v: &View<'_>, p: Pos) -> bool {
+    let Some(kind) = v.state(p) else { return false };
+    let kind = v.shared.world.blocks().name_of(kind);
+    let straight_x = v.prop(p, "shape").is_some_and(|s| s.contains("east"));
+    let steps: [Dir; 2] = if straight_x { [(1, 0, 0), (-1, 0, 0)] } else { [(0, 0, 1), (0, 0, -1)] };
+    steps.iter().any(|&d| {
+        let mut at = p;
+        for _ in 0..8 {
+            let next = [add(at, d), add(add(at, d), UP), add(add(at, d), DOWN)].into_iter().find(|&q| v.state(q).is_some_and(|s| v.shared.world.blocks().name_of(s) == kind));
+            let Some(q) = next else { return false };
+            if v.input(q) > 0 {
+                return true;
+            }
+            at = q;
+        }
+        false
+    })
+}
+
+/// How many players and creatures stand on a pressure plate.
+fn standing_on(v: &View<'_>, p: Pos) -> usize {
+    let inside = |pos: &(f64, f64, f64)| pos.0.floor() as i32 == p.0 && pos.2.floor() as i32 == p.2 && (pos.1 - f64::from(p.1)).abs() < 0.5;
+    let players = v.shared.players.positions().iter().filter(|q| inside(q)).count();
+    let creatures = v.shared.mobs.positions().iter().filter(|q| inside(q)).count();
+    let items = if v.role(p) == Role::WeightedPlate || v.state(p).is_some_and(|s| v.shared.world.blocks().name_of(s) != "stone_pressure_plate" && !v.shared.world.blocks().name_of(s).contains("blackstone")) {
+        v.shared.drops.positions().iter().filter(|q| inside(q)).count()
+    } else {
+        0
+    };
+    players + creatures + items
+}
+
+fn set_plate(v: &View<'_>, p: Pos, weight: usize) {
+    let Some(state) = v.state(p) else { return };
+    let name = v.shared.world.blocks().name_of(state);
+    let before = v.is(p, "powered", "true") || v.prop(p, "power").is_some_and(|w| w != "0");
+    if v.role(p) == Role::WeightedPlate {
+        let power = if name.starts_with("light") { weight.min(15) } else { weight.div_ceil(10).min(15) };
+        v.set(p, &[("power", &power.to_string())]);
+    } else {
+        v.set(p, &[("powered", if weight > 0 { "true" } else { "false" })]);
+    }
+    let now = weight > 0;
+    if before != now {
+        let wood = !(name.starts_with("stone") || name.contains("blackstone") || v.role(p) == Role::WeightedPlate);
+        let kind = if wood { "wooden_pressure_plate" } else if v.role(p) == Role::WeightedPlate { "metal_pressure_plate" } else { "stone_pressure_plate" };
+        sound(v.shared, &format!("block.{kind}.click_{}", if now { "on" } else { "off" }), p, 0.3, if now { 0.6 } else { 0.5 });
+    }
+}
+
+/// Pressure plates under players and creatures go down.
+fn plates(v: &View<'_>) {
+    let mut spots: Vec<(f64, f64, f64)> = v.shared.players.positions();
+    spots.extend(v.shared.mobs.positions());
+    for at in spots {
+        let p = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
+        if matches!(v.role(p), Role::Plate | Role::WeightedPlate) && !(v.is(p, "powered", "true") || v.prop(p, "power").is_some_and(|w| w != "0")) {
+            set_plate(v, p, standing_on(v, p).max(1));
+            v.shared.schedule(if v.role(p) == Role::WeightedPlate { 10 } else { 20 }, p);
+        }
+    }
+}
+
+/// Daylight detectors give power by the height of the sun (or of the moon, inverted).
+fn daylight(v: &View<'_>) {
+    let shared = v.shared;
+    let list: Vec<Pos> = shared.redstone.detectors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+    if list.is_empty() || shared.dim != 0 {
+        return;
+    }
+    let time = shared.day_time() as f64;
+    // How high the sun is, as the game works out the angle of the sky.
+    let fraction = (time / 24_000.0 - 0.25).rem_euclid(1.0);
+    let angle = fraction + ((1.0 - ((fraction * std::f64::consts::PI).cos() + 1.0) / 2.0) - fraction) / 3.0;
+    let sun = (angle * std::f64::consts::TAU).cos();
+    let dimmed = if shared.raining() { 3 } else { 0 };
+    for p in list {
+        if v.role(p) != Role::Daylight {
+            shared.redstone.detectors.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+            continue;
+        }
+        let sky = v.shared.world.light_at(p.0, p.1, p.2).map_or(15, |l| l.0) as i32;
+        let inverted = v.is(p, "inverted", "true");
+        let raw = sky - 11 + (sun * 15.0).round() as i32 - dimmed;
+        let level = if inverted { 15 - raw.clamp(0, 15) } else { raw.clamp(0, 15) };
+        let level = if sky == 0 && !inverted { 0 } else { level };
+        v.set(p, &[("power", &level.clamp(0, 15).to_string())]);
+    }
+}
+
+/// A daylight detector was placed (or found): it is kept up with the sun.
+pub fn note_detector(shared: &Shared, p: Pos) {
+    shared.redstone.detectors.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
+}
+
+/// A dispenser or dropper was set off: out goes one of the things in it.
+fn dispense(v: &View<'_>, p: Pos) {
+    let shared = v.shared;
+    let Some(face) = v.facing(p) else { return };
+    let Some(mut items) = shared.world.entities().chest(p) else {
+        sound(shared, "block.dispenser.fail", p, 1.0, 1.2);
+        return;
+    };
+    let filled: Vec<usize> = (0..items.len()).filter(|&i| crate::container::item_of(&items[i]).is_some()).collect();
+    if filled.is_empty() {
+        sound(shared, "block.dispenser.fail", p, 1.0, 1.2);
+        return;
+    }
+    let slot = filled[(shared.world_ticks() as usize).wrapping_mul(2_654_435_761) % filled.len()];
+    let stack = items[slot].clone();
+    let item = crate::container::item_of(&stack).unwrap_or(0);
+    let name = crate::drops::item_name(item).unwrap_or("");
+    let front = add(p, face);
+    let centre = (f64::from(p.0) + 0.5 + f64::from(face.0) * 0.7, f64::from(p.1) + 0.5 + f64::from(face.1) * 0.7, f64::from(p.2) + 0.5 + f64::from(face.2) * 0.7);
+    let dispenser = v.role(p) == Role::Dispenser;
+    let blocks = shared.world.blocks();
+    let front_air = v.state(front).is_some_and(|s| blocks.is_air(s) || blocks.fluid_of(s).is_some());
+    let mut used_up = true;
+    let mut replaced: Option<Vec<u8>> = None;
+    if dispenser && matches!(name, "arrow" | "spectral_arrow" | "tipped_arrow") {
+        let vel = (f64::from(face.0) * 1.1, f64::from(face.1) * 1.1 + 0.1, f64::from(face.2) * 1.1);
+        crate::arrows::shoot(shared, 0, centre, vel, 2.0);
+        sound(shared, "block.dispenser.launch", p, 1.0, 1.2);
+    } else if dispenser && name == "tnt" && front_air {
+        crate::explosion::prime(shared, front, 80);
+    } else if dispenser && matches!(name, "water_bucket" | "lava_bucket") && front_air {
+        let fluid = if name == "water_bucket" { crate::fluid::Fluid::Water } else { crate::fluid::Fluid::Lava };
+        let _ = shared.edit_block(front, blocks.fluid_state(fluid, 0));
+        replaced = crate::drops::item_named("bucket").map(|b| crate::drops::stack_of(b, 1));
+    } else if dispenser && name == "bucket" && v.state(front).and_then(|s| blocks.fluid_of(s)).is_some_and(|(_, level)| level == 0) {
+        let fluid = v.state(front).and_then(|s| blocks.fluid_of(s)).map(|f| f.0);
+        let _ = shared.edit_block(front, 0);
+        let full = if fluid == Some(crate::fluid::Fluid::Lava) { "lava_bucket" } else { "water_bucket" };
+        replaced = crate::drops::item_named(full).map(|b| crate::drops::stack_of(b, 1));
+    } else if dispenser && name == "flint_and_steel" && front_air {
+        if let Some(fire) = blocks.state_of("fire") {
+            let _ = shared.edit_block(front, fire);
+        }
+        used_up = false;
+    } else if dispenser && name.ends_with("_spawn_egg") {
+        shared.mobs.use_egg(shared, name, add(front, DOWN), front);
+    } else if dispenser && name == "bone_meal" {
+        crate::farming::bone_meal_at(shared, front);
+    } else {
+        // Anything else is thrown out as an item.
+        let Some(one) = crate::drops::with_count_one(&stack) else { return };
+        let speed = 0.2;
+        let vel = (f64::from(face.0) * speed, f64::from(face.1) * speed + 0.1, f64::from(face.2) * speed);
+        shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), (centre.0, centre.1 - 0.15, centre.2), vel, one, 10);
+        sound(shared, "block.dispenser.dispense", p, 1.0, 1.0);
+    }
+    if used_up {
+        items[slot] = match replaced {
+            Some(r) if crate::drops::count_of(&stack) <= 1 => r,
+            Some(r) => {
+                // A full bucket left over goes out beside it.
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), centre, r);
+                crate::drops::one_less(&stack).flatten().unwrap_or_else(|| vec![0])
+            }
+            None => crate::drops::one_less(&stack).flatten().unwrap_or_else(|| vec![0]),
+        };
+        shared.world.entities().set_chest(p, items);
+    }
+    shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2000, pos: p, data: face_index(face) }), p.0, p.2);
+}
+
+/// The game's number for a direction (down, up, north, south, west, east).
+fn face_index(d: Dir) -> i32 {
+    match d {
+        (0, -1, 0) => 0,
+        (0, 1, 0) => 1,
+        (0, 0, -1) => 2,
+        (0, 0, 1) => 3,
+        (-1, 0, 0) => 4,
+        _ => 5,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat() -> std::sync::Arc<Shared> {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        std::sync::Arc::new(Shared::new(config, Default::default()).unwrap())
+    }
+
+    fn put(shared: &Shared, pos: Pos, spec: &str) {
+        let state = shared.world.blocks().parse_state(spec).unwrap();
+        shared.edit_block(pos, state).unwrap();
+    }
+
+    fn name(shared: &Shared, pos: Pos) -> String {
+        shared.world.blocks().describe(shared.world.block_at(pos.0, pos.1, pos.2).unwrap())
+    }
+
+    /// Runs the world on for `n` ticks: scheduled parts, then redstone.
+    fn run(shared: &Shared, n: i64) {
+        for _ in 0..n {
+            let t = shared.advance_world();
+            shared.run_scheduled(t);
+            tick(shared, t);
+        }
+    }
+
+    const Y: i32 = -60;
+
+    #[test]
+    fn a_lever_powers_wire_that_fades_and_lights_a_lamp() {
+        let shared = flat();
+        put(&shared, (0, Y, 0), "lever[face=floor,facing=east,powered=false]");
+        for x in 1..=15 {
+            put(&shared, (x, Y, 0), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
+        }
+        put(&shared, (16, Y, 0), "redstone_lamp[lit=false]");
+        run(&shared, 3);
+        assert!(name(&shared, (16, Y, 0)).contains("lit=false"));
+        put(&shared, (0, Y, 0), "lever[face=floor,facing=east,powered=true]");
+        run(&shared, 3);
+        assert!(name(&shared, (1, Y, 0)).contains("power=15"), "{}", name(&shared, (1, Y, 0)));
+        assert!(name(&shared, (15, Y, 0)).contains("power=1,"), "{}", name(&shared, (15, Y, 0)));
+        assert!(name(&shared, (5, Y, 0)).contains("east=side") && name(&shared, (5, Y, 0)).contains("north=none"), "a straight line: {}", name(&shared, (5, Y, 0)));
+        assert!(name(&shared, (16, Y, 0)).contains("lit=true"));
+        // Off again: the wire empties and the lamp goes out a moment later.
+        put(&shared, (0, Y, 0), "lever[face=floor,facing=east,powered=false]");
+        run(&shared, 30);
+        assert!(name(&shared, (8, Y, 0)).contains("power=0"), "{}", name(&shared, (8, Y, 0)));
+        assert!(name(&shared, (16, Y, 0)).contains("lit=false"));
+    }
+
+    #[test]
+    fn a_torch_turns_off_when_its_block_is_powered_and_a_repeater_waits() {
+        let shared = flat();
+        // lever on a stone block with a torch on its far side; torch -> wire -> repeater -> lamp
+        put(&shared, (0, Y, 0), "lever[face=wall,facing=west,powered=false]");
+        put(&shared, (1, Y, 0), "stone");
+        put(&shared, (2, Y, 0), "redstone_wall_torch[facing=east,lit=true]");
+        put(&shared, (3, Y, 0), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
+        put(&shared, (4, Y, 0), "repeater[delay=4,facing=west,locked=false,powered=false]");
+        put(&shared, (5, Y, 0), "redstone_lamp[lit=false]");
+        run(&shared, 12);
+        assert!(name(&shared, (4, Y, 0)).contains("powered=true"), "{}", name(&shared, (4, Y, 0)));
+        assert!(name(&shared, (5, Y, 0)).contains("lit=true"));
+        put(&shared, (0, Y, 0), "lever[face=wall,facing=west,powered=true]");
+        run(&shared, 3);
+        assert!(name(&shared, (2, Y, 0)).contains("lit=false"), "{}", name(&shared, (2, Y, 0)));
+        assert!(name(&shared, (4, Y, 0)).contains("powered=true"), "the repeater still holds");
+        run(&shared, 10);
+        assert!(name(&shared, (4, Y, 0)).contains("powered=false"));
+        run(&shared, 5);
+        assert!(name(&shared, (5, Y, 0)).contains("lit=false"));
+    }
+
+    #[test]
+    fn a_piston_pushes_and_a_sticky_one_pulls_back() {
+        let shared = flat();
+        put(&shared, (0, Y, 0), "sticky_piston[extended=false,facing=east]");
+        put(&shared, (1, Y, 0), "oak_planks");
+        put(&shared, (2, Y, 0), "stone");
+        put(&shared, (0, Y, 1), "redstone_block");
+        run(&shared, 2);
+        assert!(name(&shared, (0, Y, 0)).contains("extended=true"));
+        assert!(name(&shared, (1, Y, 0)).starts_with("piston_head"), "{}", name(&shared, (1, Y, 0)));
+        assert_eq!(name(&shared, (2, Y, 0)), "oak_planks");
+        assert_eq!(name(&shared, (3, Y, 0)), "stone");
+        shared.edit_block((0, Y, 1), 0).unwrap();
+        run(&shared, 2);
+        assert!(name(&shared, (0, Y, 0)).contains("extended=false"));
+        assert_eq!(name(&shared, (1, Y, 0)), "oak_planks", "pulled back");
+        assert_eq!(name(&shared, (3, Y, 0)), "stone");
+        // Obsidian will not move.
+        put(&shared, (2, Y, 0), "obsidian");
+        put(&shared, (0, Y, 1), "redstone_block");
+        run(&shared, 2);
+        assert!(name(&shared, (0, Y, 0)).contains("extended=false"));
+    }
+
+    #[test]
+    fn doors_lamps_and_note_blocks_follow_power() {
+        let shared = flat();
+        put(&shared, (0, Y, 0), "oak_door[facing=north,half=lower,hinge=left,open=false,powered=false]");
+        put(&shared, (0, Y + 1, 0), "oak_door[facing=north,half=upper,hinge=left,open=false,powered=false]");
+        put(&shared, (3, Y, 0), "note_block");
+        put(&shared, (1, Y, 0), "stone_button[face=floor,facing=north,powered=true]");
+        put(&shared, (4, Y, 0), "redstone_torch[lit=true]");
+        run(&shared, 2);
+        assert!(name(&shared, (0, Y + 1, 0)).contains("open=true"));
+        assert!(name(&shared, (3, Y, 0)).contains("powered=true"));
+        // The button pops out on its own after a second.
+        shared.schedule(20, (1, Y, 0));
+        run(&shared, 25);
+        assert!(name(&shared, (1, Y, 0)).contains("powered=false"));
+        assert!(name(&shared, (0, Y, 0)).contains("open=false"));
+    }
+
+    #[test]
+    fn an_observer_pulses_and_a_comparator_reads_a_chest() {
+        let shared = flat();
+        put(&shared, (0, Y, 0), "observer[facing=north,powered=false]");
+        put(&shared, (0, Y, 1), "redstone_lamp[lit=false]");
+        put(&shared, (0, Y, -1), "stone");
+        run(&shared, 3);
+        assert!(name(&shared, (0, Y, 0)).contains("powered=true"), "{}", name(&shared, (0, Y, 0)));
+        run(&shared, 1);
+        assert!(name(&shared, (0, Y, 1)).contains("lit=true"));
+        run(&shared, 10);
+        assert!(name(&shared, (0, Y, 0)).contains("powered=false"));
+        // A chest with one stack of 64 in 27 slots reads as 1.
+        put(&shared, (5, Y, 0), "chest[facing=north,type=single,waterlogged=false]");
+        shared.world.entities().create_chest((5, Y, 0));
+        let mut items = vec![vec![0u8]; 27];
+        items[0] = crate::drops::stack_of(crate::drops::item_named("stone").unwrap(), 64);
+        items[1] = crate::drops::stack_of(crate::drops::item_named("stone").unwrap(), 64);
+        shared.world.entities().set_chest((5, Y, 0), items);
+        put(&shared, (6, Y, 0), "comparator[facing=west,mode=compare,powered=false]");
+        put(&shared, (7, Y, 0), "redstone_wire[north=side,south=side,east=side,west=side,power=0]");
+        run(&shared, 4);
+        assert!(name(&shared, (7, Y, 0)).contains("power=2"), "{}", name(&shared, (7, Y, 0)));
+    }
+}

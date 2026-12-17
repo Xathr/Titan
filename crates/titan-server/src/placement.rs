@@ -209,6 +209,18 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
             }));
         } else if four {
             changes.push(("facing", opposite(looking)));
+        } else if def.name == "observer" {
+            // An observer watches the way the player looks, its output towards them.
+            changes.push(("facing", if click.pitch > 45.0 {
+                "down"
+            } else if click.pitch < -45.0 {
+                "up"
+            } else {
+                looking
+            }));
+        } else if def.name == "hopper" {
+            // A hopper empties into the block it was put against, or straight down.
+            changes.push(("facing", if side { opposite(face_name(click.face)) } else { "down" }));
         } else if values.len() == 6 {
             let towards = if click.pitch > 45.0 {
                 "up"
@@ -219,6 +231,10 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
             };
             changes.push(("facing", towards));
         }
+    }
+    // Redstone dust goes down as a cross, and takes its shape from what is round it.
+    if def.name == "redstone_wire" {
+        changes.extend([("north", "side"), ("south", "side"), ("east", "side"), ("west", "side")]);
     }
     let state = def.with(held, &changes);
     Some(Placement { pos: target, state, extra: None })

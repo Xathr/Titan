@@ -159,7 +159,12 @@ impl WorldBlocks {
         self.def_of(state).map_or_else(|| self.name_of(state).to_owned(), |def| def.describe(state))
     }
 
-    pub fn name_of(&self, state: u16) -> &'static str {
+/// How many block states there are.
+    pub fn states(&self) -> u32 {
+        self.state_count
+    }
+
+        pub fn name_of(&self, state: u16) -> &'static str {
         crate::anvil::States::get().name(state)
     }
 
