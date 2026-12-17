@@ -472,6 +472,83 @@ pub fn for_trade(dice: &mut dyn Dice, stack: &Stack, spec: &str) -> (Stack, i32)
     }
 }
 
+/// What an enchanting table offers for an item: for each of its three
+/// buttons the cost in levels (0 for none), the enchantment it hints at and
+/// that one's level.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct TableOffers {
+    pub costs: [i32; 3],
+    pub hints: [i32; 3],
+    pub levels: [i32; 3],
+}
+
+impl Dice for titan_worldgen::random::LegacyRandom {
+    fn below(&mut self, bound: u32) -> u32 {
+        self.next_int_bounded(bound.max(1) as i32) as u32
+    }
+    fn unit(&mut self) -> f32 {
+        self.next_float()
+    }
+}
+
+/// Whether an enchanting table takes this item: it can be enchanted and is not yet.
+pub fn table_takes(stack: &Stack) -> bool {
+    !stack.is_empty() && stack.count == 1 && enchantability(stack.item).is_some() && of(stack).is_empty()
+}
+
+/// `EnchantmentHelper.getEnchantmentCost`.
+fn table_cost(dice: &mut dyn Dice, slot: i32, shelves: i32, item: i32) -> i32 {
+    if enchantability(item).unwrap_or(0) <= 0 {
+        return 0;
+    }
+    let shelves = shelves.min(15);
+    let selected = dice.below(8) as i32 + 1 + (shelves >> 1) + dice.below(shelves as u32 + 1) as i32;
+    match slot {
+        0 => (selected / 3).max(1),
+        1 => selected * 2 / 3 + 1,
+        _ => selected.max(shelves * 2),
+    }
+}
+
+/// `EnchantmentMenu.getEnchantmentList`: what button `slot` puts on the item.
+pub fn table_list(seed: i32, stack: &Stack, slot: i32, cost: i32) -> Vec<(i32, i32)> {
+    table_list_and_random(seed, stack, slot, cost).0
+}
+
+/// The same, and the table's random as it is left: the game picks the hint with it.
+fn table_list_and_random(seed: i32, stack: &Stack, slot: i32, cost: i32) -> (Vec<(i32, i32)>, titan_worldgen::random::LegacyRandom) {
+    let mut dice = titan_worldgen::random::LegacyRandom::new(i64::from(seed) + i64::from(slot));
+    let mut list = select(&mut dice, stack.item, cost, &options("#in_enchanting_table"));
+    if is_book(stack.item) && list.len() > 1 {
+        list.remove(dice.below(list.len() as u32) as usize);
+    }
+    (list, dice)
+}
+
+/// `EnchantmentMenu.slotsChanged`: the three offers for an item with `shelves` bookshelves round the table.
+pub fn table_offers(seed: i32, stack: &Stack, shelves: i32) -> TableOffers {
+    let mut offers = TableOffers { hints: [-1; 3], levels: [-1; 3], ..Default::default() };
+    if !table_takes(stack) {
+        return offers;
+    }
+    let mut dice = titan_worldgen::random::LegacyRandom::new(i64::from(seed));
+    for i in 0..3 {
+        let cost = table_cost(&mut dice, i as i32, shelves, stack.item);
+        offers.costs[i] = if cost < i as i32 + 1 { 0 } else { cost };
+    }
+    for i in 0..3 {
+        if offers.costs[i] > 0 {
+            let (list, mut dice) = table_list_and_random(seed, stack, i as i32, offers.costs[i]);
+            if !list.is_empty() {
+                let (id, level) = list[dice.below(list.len() as u32) as usize];
+                offers.hints[i] = id;
+                offers.levels[i] = level;
+            }
+        }
+    }
+    offers
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,6 +562,20 @@ mod tests {
         fn unit(&mut self) -> f32 {
             self.below(1 << 24) as f32 / (1 << 24) as f32
         }
+    }
+
+    #[test]
+    fn an_enchanting_table_offers_more_with_more_bookshelves() {
+        let sword = Stack::new(crate::drops::item_named("diamond_sword").unwrap(), 1);
+        let bare = table_offers(12345, &sword, 0);
+        let full = table_offers(12345, &sword, 15);
+        assert!(bare.costs[2] >= 1 && bare.costs[2] <= 8 && full.costs[2] == 30, "{bare:?} {full:?}");
+        assert!(full.hints.iter().all(|h| *h >= 0));
+        // The same seed always shows the same offers, and gives what it hints at.
+        assert_eq!(full, table_offers(12345, &sword, 15));
+        assert!(table_list(12345, &sword, 2, full.costs[2]).contains(&(full.hints[2], full.levels[2])));
+        let done = apply(&sword, &table_list(12345, &sword, 2, full.costs[2]));
+        assert!(!table_takes(&done));
     }
 
     #[test]

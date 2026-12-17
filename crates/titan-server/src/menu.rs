@@ -224,12 +224,15 @@ impl Menu {
         match self.kind {
             MenuKind::Inventory if (5..9).contains(&i) => Self::armor_slot(stack.item) == Some(i),
             MenuKind::Furnace if i == 1 => crate::smelting::burn_time(stack.item).is_some() || crate::drops::item_name(stack.item) == Some("bucket"),
+            // An enchanting table: the item to enchant, and lapis beside it.
+            MenuKind::Station(crate::station::Station::Enchanting, ..) if i == 1 => crate::drops::item_name(stack.item) == Some("lapis_lazuli"),
             _ => true,
         }
     }
 
     fn slot_max(&self, i: usize, stack: &Stack) -> i32 {
-        if self.kind == MenuKind::Inventory && (5..9).contains(&i) { 1 } else { stack.max() }
+        let enchanting = matches!(self.kind, MenuKind::Station(crate::station::Station::Enchanting, ..)) && i == 0;
+        if (self.kind == MenuKind::Inventory && (5..9).contains(&i)) || enchanting { 1 } else { stack.max() }
     }
 
     /// Sets the result slot from what is in the grid.

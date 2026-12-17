@@ -17,6 +17,8 @@ pub enum Station {
     Plain,
     /// A villager's trading window: two payments and what they buy.
     Merchant,
+    /// An enchanting table: the item, and the lapis it takes.
+    Enchanting,
 }
 
 impl Station {
@@ -26,12 +28,13 @@ impl Station {
             "grindstone" => Self::Grindstone,
             "stonecutter" => Self::Stonecutter,
             "smithing_table" => Self::Smithing,
+            "enchanting_table" => Self::Enchanting,
             _ => Self::Plain,
         }
     }
 
     pub fn makes_something(self) -> bool {
-        self != Self::Plain
+        !matches!(self, Self::Plain | Self::Enchanting)
     }
 }
 
@@ -109,7 +112,7 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
     let slot = |i: usize| inputs.get(i).cloned().unwrap_or(Stack::EMPTY);
     match station {
         // A villager's window works out its result from the villager's offers.
-        Station::Plain | Station::Merchant => none,
+        Station::Plain | Station::Merchant | Station::Enchanting => none,
         Station::Stonecutter => {
             let input = slot(0);
             if input.is_empty() {
@@ -302,7 +305,7 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
         }
     };
     match station {
-        Station::Plain | Station::Merchant => {}
+        Station::Plain | Station::Merchant | Station::Enchanting => {}
         Station::Stonecutter => inputs.iter_mut().take(1).for_each(one_less),
         Station::Smithing => inputs.iter_mut().for_each(one_less),
         Station::Anvil if inputs.len() >= 2 && crate::iteminfo::mends(inputs[0].item, inputs[1].item) => {

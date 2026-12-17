@@ -109,7 +109,7 @@ pub enum Kind {
     /// The player's own ender chest.
     Ender,
     /// A workstation with this many slots; what is left in it comes back when it is closed.
-    Bench { station: crate::station::Station, slots: usize, pick: i32, rename: Option<String> },
+    Bench { station: crate::station::Station, slots: usize, pick: i32, rename: Option<String>, at: Pos },
     /// Trading with a villager (its entity id): the offer picked, and the two payments and the result.
     Merchant { villager: i32, pick: i32 },
 }
@@ -187,10 +187,84 @@ pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
 }
 
 /// Opens a workstation's window.
-pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name: &str) {
+pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name: &str, at: Pos) {
     let Some((slots, menu, title)) = bench_of(name) else { return };
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); slots], menu, title);
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None, at }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None });
+}
+
+/// `EnchantingTableBlock.isValidBookShelf`, counted: bookshelves two blocks
+/// out round the table, on its level and the one above, with air between.
+pub fn bookshelves(shared: &Shared, at: Pos) -> i32 {
+    let name = |x: i32, y: i32, z: i32| shared.world.block_at(at.0 + x, at.1 + y, at.2 + z).map_or("air", |s| shared.world.blocks().name_of(s));
+    let mut count = 0;
+    for dy in 0..=1 {
+        for dz in -2i32..=2 {
+            for dx in -2i32..=2 {
+                if dx.abs() != 2 && dz.abs() != 2 {
+                    continue;
+                }
+                let between = name(dx / 2, dy / 2, dz / 2);
+                let open = matches!(between, "air" | "cave_air" | "void_air" | "short_grass" | "snow" | "fern");
+                if name(dx, dy, dz) == "bookshelf" && open {
+                    count += 1;
+                }
+            }
+        }
+    }
+    count
+}
+
+/// Shows the three offers of an open enchanting table for what lies in it.
+fn show_enchanting(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: &Window) {
+    let Kind::Bench { station: crate::station::Station::Enchanting, at, .. } = &window.kind else { return };
+    let item = Stack::from_raw(&window.grid[0]);
+    let seed = hotbar.enchant_seed.get();
+    let offers = crate::enchant::table_offers(seed, &item, bookshelves(shared, *at));
+    let values = [offers.costs[0], offers.costs[1], offers.costs[2], seed & -16, offers.hints[0], offers.hints[1], offers.hints[2], offers.levels[0], offers.levels[1], offers.levels[2]];
+    for (property, value) in values.into_iter().enumerate() {
+        shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window: window.id, property: property as i16, value: value as i16 }));
+    }
+}
+
+/// A button of an enchanting table: enchant the item, for lapis and levels.
+fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: &mut Window, button: i32) {
+    let Kind::Bench { station: crate::station::Station::Enchanting, at, .. } = &window.kind else { return };
+    let Ok(choice) = usize::try_from(button) else { return };
+    if choice > 2 {
+        return;
+    }
+    let item = Stack::from_raw(&window.grid[0]);
+    let lapis = Stack::from_raw(&window.grid[1]);
+    let seed = hotbar.enchant_seed.get();
+    let offers = crate::enchant::table_offers(seed, &item, bookshelves(shared, *at));
+    let cost = offers.costs[choice];
+    let need = choice as i32 + 1;
+    let creative = slot.game_mode() == 1;
+    let level = crate::xp::level_of(slot.xp()) as i32;
+    let has_lapis = crate::drops::item_name(lapis.item) == Some("lapis_lazuli") && lapis.count >= need;
+    if cost <= 0 || (!creative && (!has_lapis || level < need || level < cost)) {
+        return;
+    }
+    let list = crate::enchant::table_list(seed, &item, choice as i32, cost);
+    if list.is_empty() {
+        return;
+    }
+    window.grid[0] = crate::enchant::apply(&item, &list).to_raw();
+    if !creative {
+        let left = Stack::new(lapis.item, lapis.count - need);
+        window.grid[1] = if left.count > 0 { left.to_raw() } else { EMPTY.to_vec() };
+        slot.take_levels(need as u32);
+    }
+    hotbar.enchant_seed.set(crate::enchant::chance(u32::MAX) as i32);
+    for i in 0..2 {
+        shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window: window.id, state_id: 0, slot: i as i16, stack: window.grid[i].clone() }));
+    }
+    if let Some(sound) = crate::sounds::id("block.enchantment_table.use") {
+        let pos = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
+        shared.players.broadcast(frame(&Sound { sound, source: sound_source::BLOCKS, pos, volume: 1.0, pitch: 1.0 }));
+    }
+    show_enchanting(shared, slot, hotbar, window);
 }
 
 /// The merchant window in the menu registry.
@@ -554,6 +628,9 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         }
     }
     let window = click.window;
+    if let Some(w) = guard.as_ref().filter(|w| matches!(w.kind, Kind::Bench { station: crate::station::Station::Enchanting, .. })) {
+        show_enchanting(shared, slot, hotbar, w);
+    }
     drop(guard);
     // Trades made: the villager learns from them and the player gains a little experience each.
     if let (Some(villager), false) = (villager, menu.trades_made.is_empty()) {
@@ -599,7 +676,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
 /// The result slot of the open workstation, sent to the player along with
 /// an anvil's cost.
 fn show_result(shared: &Shared, slot: &PlayerSlot<'_>, window: &Window) {
-    let Kind::Bench { station, slots, pick, rename } = &window.kind else { return };
+    let Kind::Bench { station, slots, pick, rename, .. } = &window.kind else { return };
     if !station.makes_something() {
         return;
     }
@@ -620,6 +697,8 @@ pub fn handle_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, wi
     if let Kind::Bench { station: crate::station::Station::Stonecutter, pick, .. } = &mut w.kind {
         *pick = button;
         show_result(shared, slot, w);
+    } else {
+        enchant_button(shared, slot, hotbar, w, button);
     }
 }
 

@@ -37,11 +37,13 @@ pub struct Hotbar {
     pub inv_carried: std::cell::RefCell<Vec<u8>>,
     /// A drag across slots in progress.
     pub drag: std::cell::RefCell<crate::menu::DragState>,
+    /// The seed of the player's next enchanting-table offers (the game's `enchantmentSeed`).
+    pub enchant_seed: std::cell::Cell<i32>,
 }
 
 impl Default for Hotbar {
     fn default() -> Self {
-        Self { selected: 0, window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()), drag: Default::default() }
+        Self { selected: 0, window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()), drag: Default::default(), enchant_seed: std::cell::Cell::new(crate::enchant::chance(u32::MAX) as i32) }
     }
 }
 
@@ -431,7 +433,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
         match name {
             "ender_chest" => crate::container::open_ender(shared, slot, hotbar),
             n if crate::container::box_of(n).is_some() => crate::container::open_box(shared, slot, hotbar, click.pos, n),
-            n if crate::container::bench_of(n).is_some() => crate::container::open_bench(shared, slot, hotbar, n),
+            n if crate::container::bench_of(n).is_some() => crate::container::open_bench(shared, slot, hotbar, n, click.pos),
             "chest" | "trapped_chest" => {
                 shared.world.fill_loot(click.pos, crate::blockentity::CHEST_SLOTS);
                 shared.world.entities().create_chest(click.pos);
