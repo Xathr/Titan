@@ -35,8 +35,9 @@ const CREEPER_FUSE: u32 = 30;
 const CREEPER_POWER: f32 = 3.0;
 /// Where an animal's "is a baby" is in its entity data; how long love, growing up and resting last.
 const BABY: u8 = 16;
-/// Where a slime's or magma cube's size is in its entity data, and the size made.
-const SLIME_SIZE: u8 = 16;
+/// Where a slime's or magma cube's size is in its entity data (after the "is a baby"
+/// they now share with animals), and the size made.
+const SLIME_SIZE: u8 = 17;
 const MAGMA_CUBE_SIZE: i32 = 2;
 const LOVE_TICKS: u32 = 600;
 const GROW_TICKS: u32 = 24_000;
