@@ -41,6 +41,8 @@ pub enum Fill {
 #[derive(Debug, Clone, Copy)]
 pub struct GlobalFluid {
     pub sea_level: i32,
+    /// The sea is lava (the nether's `default_fluid`).
+    pub lava_sea: bool,
 }
 
 impl GlobalFluid {
@@ -48,7 +50,7 @@ impl GlobalFluid {
         if y < (-54).min(self.sea_level) {
             FluidStatus { level: -54, fluid: Fluid::Lava }
         } else {
-            FluidStatus { level: self.sea_level, fluid: Fluid::Water }
+            FluidStatus { level: self.sea_level, fluid: if self.lava_sea { Fluid::Lava } else { Fluid::Water } }
         }
     }
 }
@@ -150,6 +152,11 @@ fn map(value: f64, from_min: f64, from_max: f64, to_min: f64, to_max: f64) -> f6
 }
 
 impl<'a> Aquifer<'a> {
+    /// `Aquifer.createDisabled`: only the world's sea, everywhere (the nether).
+    pub fn disabled(config: &'a AquiferConfig, global: GlobalFluid) -> Self {
+        Self { config, random: crate::random::Random::from_world_seed(0).fork_positional(), global, skip_above_y: i32::MIN, surface_cache: FxMap::default(), locations: FxMap::default(), statuses: FxMap::default(), schedule: false }
+    }
+
     pub fn new(config: &'a AquiferConfig, random: PositionalFactory, global: GlobalFluid, volume: &Volume) -> Self {
         let mut aquifer = Self { config, random, global, skip_above_y: 0, surface_cache: FxMap::default(), locations: FxMap::default(), statuses: FxMap::default(), schedule: false };
         let min_grid_x = grid_xz(volume.min[0] - 5);

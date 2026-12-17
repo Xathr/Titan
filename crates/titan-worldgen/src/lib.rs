@@ -14,6 +14,7 @@ pub mod legacy_noise;
 pub mod mansion;
 pub mod mineshaft;
 pub mod monument;
+pub mod nether;
 pub mod noise;
 pub mod overworld;
 pub mod random;

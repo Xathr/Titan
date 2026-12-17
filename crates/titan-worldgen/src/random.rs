@@ -279,6 +279,99 @@ impl Rng for LegacyRandom {
     }
 }
 
+/// Either kind of positional factory: the overworld's worlds use the modern
+/// one, the nether (`legacy_random_source`) the older one.
+#[derive(Debug, Clone, Copy)]
+pub enum AnyFactory {
+    Modern(PositionalFactory),
+    Legacy(LegacyFactory),
+}
+
+/// A generator of either kind.
+#[derive(Debug, Clone)]
+pub enum AnyRandom {
+    Modern(Random),
+    Legacy(LegacyRandom),
+}
+
+impl AnyFactory {
+    pub fn at(&self, x: i32, y: i32, z: i32) -> AnyRandom {
+        match self {
+            Self::Modern(f) => AnyRandom::Modern(f.at(x, y, z)),
+            Self::Legacy(f) => AnyRandom::Legacy(f.at(x, y, z)),
+        }
+    }
+
+    pub fn from_hash_of(&self, name: &str) -> AnyRandom {
+        match self {
+            Self::Modern(f) => AnyRandom::Modern(f.from_hash_of(name)),
+            Self::Legacy(f) => AnyRandom::Legacy(f.from_hash_of(name)),
+        }
+    }
+
+    /// The modern factory (for the parts only the overworld has, such as aquifers).
+    pub fn modern(&self) -> PositionalFactory {
+        match self {
+            Self::Modern(f) => *f,
+            Self::Legacy(f) => Random::from_world_seed(f.seed).fork_positional(),
+        }
+    }
+}
+
+impl AnyRandom {
+    pub fn next_float(&mut self) -> f32 {
+        match self {
+            Self::Modern(r) => r.next_float(),
+            Self::Legacy(r) => r.next_float(),
+        }
+    }
+    pub fn next_long(&mut self) -> i64 {
+        match self {
+            Self::Modern(r) => r.next_long(),
+            Self::Legacy(r) => r.next_long(),
+        }
+    }
+    pub fn fork_positional(&mut self) -> AnyFactory {
+        match self {
+            Self::Modern(r) => AnyFactory::Modern(r.fork_positional()),
+            Self::Legacy(r) => AnyFactory::Legacy(r.fork_positional()),
+        }
+    }
+}
+
+impl Rng for AnyRandom {
+    fn next_double(&mut self) -> f64 {
+        match self {
+            Self::Modern(r) => r.next_double(),
+            Self::Legacy(r) => r.next_double(),
+        }
+    }
+    fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        match self {
+            Self::Modern(r) => r.next_int_bounded(bound),
+            Self::Legacy(r) => r.next_int_bounded(bound),
+        }
+    }
+}
+
+impl AnyRandom {
+    pub fn next_double(&mut self) -> f64 {
+        Rng::next_double(self)
+    }
+    pub fn next_int_bounded(&mut self, bound: i32) -> i32 {
+        Rng::next_int_bounded(self, bound)
+    }
+}
+
+impl LegacyRandom {
+    /// Skips `count` draws of the generator (`consumeCount`).
+    pub fn consume(&mut self, count: usize) {
+        for _ in 0..count {
+            self.next_int();
+        }
+    }
+}
+
 /// Makes older-style generators from names, as `LegacyRandomSource` does.
 #[derive(Debug, Clone, Copy)]
 pub struct LegacyFactory {

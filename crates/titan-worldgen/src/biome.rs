@@ -237,6 +237,17 @@ impl BiomeTable {
         Self::parse(include_str!("../data/biome_params.txt"))
     }
 
+    /// The nether's five biomes (`MultiNoiseBiomeSourceParameterList.Preset.NETHER`).
+    pub fn nether() -> Self {
+        Self::parse(
+            "nether_wastes 0 0 0 0 0 0 0 0 0 0 0 0 0
+soul_sand_valley 0 0 -5000 -5000 0 0 0 0 0 0 0 0 0
+crimson_forest 4000 4000 0 0 0 0 0 0 0 0 0 0 0
+warped_forest 0 0 5000 5000 0 0 0 0 0 0 0 0 3750
+basalt_deltas -5000 -5000 0 0 0 0 0 0 0 0 0 0 1750",
+        )
+    }
+
     fn parse(text: &str) -> Self {
         let mut names: Vec<String> = Vec::new();
         let mut entries = Vec::new();
@@ -328,8 +339,16 @@ impl ClimateColumn<'_> {
 
 impl Climate {
     pub fn new(data: &Data, world: &mut World<'_>) -> Self {
-        let router = &data.settings("minecraft:overworld").expect("overworld settings")["noise_router"];
-        let mut get = |key: &str| world.function(router[key].as_str().expect("router entry"));
+        Self::of(data, world, "minecraft:overworld")
+    }
+
+    /// The climate of the world made by the settings of this name.
+    pub fn of(data: &Data, world: &mut World<'_>, settings: &str) -> Self {
+        let router = &data.settings(settings).expect("noise settings")["noise_router"];
+        let mut get = |key: &str| match &router[key] {
+            serde_json::Value::String(name) => world.function(name),
+            inline => world.inline(inline),
+        };
         Self {
             temperature: get("temperature"),
             humidity: get("vegetation"),

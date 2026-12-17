@@ -12,7 +12,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::noise::{NoiseStack, NormalNoise, Perlin, Volume};
-use crate::random::{PositionalFactory, Random};
+use crate::random::{AnyFactory, LegacyRandom, Random};
 
 /// The game's data: noise definitions, density functions and settings.
 pub struct Data {
@@ -650,7 +650,7 @@ fn interpolate_blocks(input: &Arc<Node>, cell_xz: i32, cell_y: i32, vol: &Volume
 }
 
 /// The layers of one of the old terrain noises, drawn from `random` in order.
-fn blended_fbm(random: &mut Random, first_octave: i32, smear_scale_y: f64, value_factor: f64) -> NoiseStack {
+fn blended_fbm(random: &mut impl crate::random::Rng, first_octave: i32, smear_scale_y: f64, value_factor: f64) -> NoiseStack {
     let octaves = -first_octave + 1;
     let mut factor = 1.0_f64;
     let mut value_factor = value_factor / (2.0_f64.powi(octaves) - 1.0);
@@ -667,15 +667,24 @@ fn blended_fbm(random: &mut Random, first_octave: i32, smear_scale_y: f64, value
 /// from the seed the way the game makes it.
 pub struct World<'a> {
     data: &'a Data,
-    random: PositionalFactory,
+    random: AnyFactory,
+    /// The world's seed, for a world of the older kind (whose terrain noise and
+    /// two biome noises are seeded straight from it).
+    legacy_seed: Option<i64>,
     noises: HashMap<String, Arc<NoiseStack>>,
     nodes: HashMap<String, Arc<Node>>,
 }
 
 impl<'a> World<'a> {
     pub fn new(data: &'a Data, seed: i64) -> Self {
-        let random = Random::from_world_seed(seed).fork_positional();
-        Self { data, random, noises: HashMap::new(), nodes: HashMap::new() }
+        let random = AnyFactory::Modern(Random::from_world_seed(seed).fork_positional());
+        Self { data, random, legacy_seed: None, noises: HashMap::new(), nodes: HashMap::new() }
+    }
+
+    /// A world whose settings ask for the older random (`legacy_random_source`: the nether).
+    pub fn new_legacy(data: &'a Data, seed: i64) -> Self {
+        let random = AnyFactory::Legacy(LegacyRandom::new(seed).fork_positional());
+        Self { data, random, legacy_seed: Some(seed), noises: HashMap::new(), nodes: HashMap::new() }
     }
 
     /// The noise generator with this name, made once per world.
@@ -685,7 +694,13 @@ impl<'a> World<'a> {
         }
         let json = self.data.noise.get(name).unwrap_or_else(|| panic!("no noise named {name}"));
         let normal = NormalNoise::from_json(json);
-        let stack = Arc::new(normal.create(&mut self.random.from_hash_of(name)));
+        let stack = Arc::new(match (&self.random, self.legacy_seed) {
+            // The nether's biome noises are made as they were before 1.18.
+            (_, Some(seed)) if name == "minecraft:nether/temperature" => normal.create_legacy_nether_biome(json, &mut LegacyRandom::new(seed)),
+            (_, Some(seed)) if name == "minecraft:nether/vegetation" => normal.create_legacy_nether_biome(json, &mut LegacyRandom::new(seed.wrapping_add(1))),
+            (AnyFactory::Modern(f), _) => normal.create(&mut f.from_hash_of(name)),
+            (AnyFactory::Legacy(f), _) => normal.create_legacy(&mut f.from_hash_of(name)),
+        });
         self.noises.insert(name.to_owned(), stack.clone());
         stack
     }
@@ -696,12 +711,12 @@ impl<'a> World<'a> {
     }
 
     /// The root factory every named one is made from.
-    pub fn random_factory_root(&self) -> PositionalFactory {
+    pub fn random_factory_root(&self) -> AnyFactory {
         self.random
     }
 
     /// A positional random factory for a named purpose, as the game gives out.
-    pub fn random_factory(&self, name: &str) -> PositionalFactory {
+    pub fn random_factory(&self, name: &str) -> AnyFactory {
         self.random.from_hash_of(name).fork_positional()
     }
 
@@ -818,7 +833,11 @@ impl<'a> World<'a> {
             "old_blended_noise" => {
                 let scale = |key: &str| json[key].as_f64().expect("blended noise scale");
                 let (xz_scale, y_scale, xz_factor, y_factor, smear) = (scale("xz_scale"), scale("y_scale"), scale("xz_factor"), scale("y_factor"), scale("smear_scale_multiplier"));
-                let mut random = self.random.from_hash_of("minecraft:terrain");
+                // The older kind of world seeds it straight from the world's seed.
+                let mut random = match self.legacy_seed {
+                    Some(seed) => crate::random::AnyRandom::Legacy(LegacyRandom::new(seed)),
+                    None => self.random.from_hash_of("minecraft:terrain"),
+                };
                 let xz = 684.412 * xz_scale;
                 let y = 684.412 * y_scale;
                 let limit_smear_y = y * smear;

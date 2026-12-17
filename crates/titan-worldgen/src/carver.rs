@@ -164,6 +164,9 @@ struct Target<'a> {
     chunk_x: i32,
     chunk_z: i32,
     mask: &'a mut Mask,
+    /// The lowest and highest y it digs at.
+    min_y: i32,
+    max_y: i32,
 }
 
 impl Target<'_> {
@@ -186,8 +189,8 @@ impl Target<'_> {
         let (min_block_x, min_block_z) = (self.chunk_x * 16, self.chunk_z * 16);
         let min_xi = ((x - horizontal).floor() as i32 - min_block_x - 1).max(0);
         let max_xi = ((x + horizontal).floor() as i32 - min_block_x).min(15);
-        let min_y = ((y - vertical).floor() as i32 - 1).max(MASK_MIN_Y);
-        let max_y = ((y + vertical).floor() as i32 + 1).min(MASK_MAX_Y);
+        let min_y = ((y - vertical).floor() as i32 - 1).max(self.min_y);
+        let max_y = ((y + vertical).floor() as i32 + 1).min(self.max_y);
         let min_zi = ((z - horizontal).floor() as i32 - min_block_z - 1).max(0);
         let max_zi = ((z + horizontal).floor() as i32 - min_block_z).min(15);
         for xi in min_xi..=max_xi {
@@ -209,39 +212,89 @@ impl Target<'_> {
     }
 }
 
-/// An ordinary cave: `cave` and `cave_extra_underground` differ only in
-/// how likely they are and how high they start.
-struct Cave {
-    probability: f32,
-    y_max: i32,
+/// A float the carver's settings give: fixed, or picked evenly from a range
+/// (which takes a draw of the random).
+#[derive(Clone, Copy)]
+enum Float {
+    Fixed(f32),
+    Between(f32, f32),
 }
 
-const CAVE: Cave = Cave { probability: 0.15, y_max: 180 };
-const CAVE_EXTRA_UNDERGROUND: Cave = Cave { probability: 0.07, y_max: 47 };
+impl Float {
+    fn sample(self, random: &mut Rng) -> f32 {
+        match self {
+            Float::Fixed(v) => v,
+            Float::Between(min, max) => random.between(min, max),
+        }
+    }
+}
+
+/// A cave carver (`CaveWorldCarver`) and its settings.
+struct Cave {
+    probability: f32,
+    /// The most caves a chunk starts (`very_biased_to_bottom`).
+    count_max: i32,
+    /// The heights caves start between.
+    y: (i32, i32),
+    horizontal: Float,
+    vertical: Float,
+    start_vertical: Float,
+    floor: Float,
+    room_vertical: Float,
+    /// The trapezoid thickness: min, max, plateau.
+    thickness: (f32, f32, f32),
+    weird_thickness: bool,
+}
+
+const CAVE: Cave = Cave {
+    probability: 0.15,
+    count_max: 14,
+    y: (WORLD_MIN_Y + 8, 180),
+    horizontal: Float::Between(0.7, 1.4),
+    vertical: Float::Between(0.8, 1.3),
+    start_vertical: Float::Fixed(1.0),
+    floor: Float::Between(-1.0, -0.4),
+    room_vertical: Float::Between(0.1, 0.9),
+    thickness: (0.0, 3.0, 1.0),
+    weird_thickness: true,
+};
+const CAVE_EXTRA_UNDERGROUND: Cave = Cave { probability: 0.07, y: (WORLD_MIN_Y + 8, 47), ..CAVE };
+/// The nether's caves (`nether_cave`): wide, tall, and from the lava sea to the roof.
+const NETHER_CAVE: Cave = Cave {
+    probability: 0.2,
+    count_max: 9,
+    y: (0, 126),
+    horizontal: Float::Fixed(1.0),
+    vertical: Float::Fixed(1.0),
+    start_vertical: Float::Fixed(5.0),
+    floor: Float::Fixed(-0.7),
+    room_vertical: Float::Fixed(0.5),
+    thickness: (0.0, 6.0, 2.0),
+    weird_thickness: false,
+};
 
 impl Cave {
     fn carve(&self, random: &mut Rng, target: &mut Target<'_>, source_x: i32, source_z: i32) {
         let max_distance = (RANGE * 2 - 1) * 16;
-        // `very_biased_to_bottom`, 0 to 14.
+        // `very_biased_to_bottom`, 0 to the most.
         let count = {
-            let a = random.next_int(15) + 1;
+            let a = random.next_int(self.count_max + 1) + 1;
             let b = random.next_int(a) + 1;
             random.next_int(b)
         };
         for _ in 0..count {
             let x = f64::from(source_x * 16 + random.next_int(16));
-            // `uniform` from 8 above the bottom of the world to `y_max`.
-            let min_y = WORLD_MIN_Y + 8;
-            let y = f64::from(random.next_int(self.y_max - min_y + 1) + min_y);
+            let (min_y, max_y) = self.y;
+            let y = f64::from(random.next_int(max_y - min_y + 1) + min_y);
             let z = f64::from(source_z * 16 + random.next_int(16));
-            let horizontal_multiplier = f64::from(random.between(0.7, 1.4));
-            let vertical_multiplier = f64::from(random.between(0.8, 1.3));
-            let start_vertical_multiplier = 1.0;
-            let floor_level = f64::from(random.between(-1.0, -0.4));
+            let horizontal_multiplier = f64::from(self.horizontal.sample(random));
+            let vertical_multiplier = f64::from(self.vertical.sample(random));
+            let start_vertical_multiplier = f64::from(self.start_vertical.sample(random));
+            let floor_level = f64::from(self.floor.sample(random));
             let skip = CaveSkip { floor_level };
             let mut tunnels = 1;
             if random.next_int(4) == 0 {
-                let y_scale = f64::from(random.between(0.1, 0.9));
+                let y_scale = f64::from(self.room_vertical.sample(random));
                 let thickness = 1.0 + random.next_float() * 6.0;
                 let horizontal = 1.5 + f64::from(sin(1.570_796_370_506_286_6) * thickness);
                 let vertical = horizontal * y_scale;
@@ -252,8 +305,8 @@ impl Cave {
                 let horizontal_rotation = random.next_float() * TWO_PI;
                 let vertical_rotation = (random.next_float() - 0.5) / 4.0;
                 let thickness = {
-                    let mut t = random.trapezoid(0.0, 3.0, 1.0);
-                    if random.next_int(10) == 0 {
+                    let mut t = random.trapezoid(self.thickness.0, self.thickness.1, self.thickness.2);
+                    if self.weird_thickness && random.next_int(10) == 0 {
                         t *= random.next_float() * random.next_float() * 3.0 + 1.0;
                     }
                     t
@@ -400,11 +453,34 @@ fn canyon_cut(
     }
 }
 
+/// Digs the nether's caves that reach chunk `(chunk_x, chunk_z)`: from just
+/// above the bottom to seven below the top of its 128 generated layers.
+pub fn carve_nether_chunk(seed: i64, chunk_x: i32, chunk_z: i32) -> Mask {
+    let mut mask = Mask::new();
+    let mut random = Rng(LegacyRandom::new(0));
+    let mut target = Target { chunk_x, chunk_z, mask: &mut mask, min_y: 1, max_y: 120 };
+    for dx in -8..=8 {
+        for dz in -8..=8 {
+            let (source_x, source_z) = (chunk_x + dx, chunk_z + dz);
+            // Every nether biome has the one carver, the first of its list.
+            let base = seed;
+            random.0.set_seed(base);
+            let x_scale = random.next_long();
+            let z_scale = random.next_long();
+            random.0.set_seed(i64::from(source_x).wrapping_mul(x_scale) ^ i64::from(source_z).wrapping_mul(z_scale) ^ base);
+            if random.next_float() <= NETHER_CAVE.probability {
+                NETHER_CAVE.carve(&mut random, &mut target, source_x, source_z);
+            }
+        }
+    }
+    mask
+}
+
 /// Digs the caves and canyons that reach chunk `(chunk_x, chunk_z)`.
 pub fn carve_chunk(seed: i64, chunk_x: i32, chunk_z: i32) -> Mask {
     let mut mask = Mask::new();
     let mut random = Rng(LegacyRandom::new(0));
-    let mut target = Target { chunk_x, chunk_z, mask: &mut mask };
+    let mut target = Target { chunk_x, chunk_z, mask: &mut mask, min_y: MASK_MIN_Y, max_y: MASK_MAX_Y };
     for dx in -8..=8 {
         for dz in -8..=8 {
             let (source_x, source_z) = (chunk_x + dx, chunk_z + dz);

@@ -414,6 +414,58 @@ impl NormalNoise {
     }
 }
 
+impl NormalNoise {
+    /// `createForLegacyNetherBiome`: the nether's biome noises, made as they
+    /// were before 1.18 (`LegacyFbmInitializer`), from one generator.
+    pub fn create_legacy_nether_biome(&self, json: &serde_json::Value, random: &mut crate::random::LegacyRandom) -> NoiseStack {
+        let first_octave = json["base_octave"].as_i64().expect("base_octave") as i32;
+        let count = json.get("octave_count").and_then(serde_json::Value::as_u64).unwrap_or(1) as usize;
+        let base_amplitude = json.get("base_amplitude").and_then(serde_json::Value::as_f64).unwrap_or(1.0);
+        let mut amplitudes: Vec<f64> = json.get("amplitude_modifiers").and_then(serde_json::Value::as_array).map_or_else(Vec::new, |a| a.iter().filter_map(serde_json::Value::as_f64).collect());
+        if amplitudes.is_empty() {
+            amplitudes = vec![1.0; count];
+        }
+        let value_factor = (self.normalization * base_amplitude) as f32;
+        let mut layers = Vec::new();
+        for frequency_factor in [1.0, INPUT_FACTOR] {
+            for (perlin, frequency, amplitude) in legacy_fbm(random, first_octave, &amplitudes) {
+                layers.push((perlin, frequency * frequency_factor, amplitude * value_factor));
+            }
+        }
+        NoiseStack { layers }
+    }
+}
+
+/// `LegacyFbmInitializer.createForLegacyNetherBiome`: octaves made from the
+/// highest down, skipping those with no amplitude by a fixed count of draws.
+fn legacy_fbm(random: &mut crate::random::LegacyRandom, first_octave: i32, amplitudes: &[f64]) -> Vec<(Perlin, f64, f32)> {
+    let octaves = amplitudes.len() as i32;
+    let zero = -first_octave;
+    let mut levels: Vec<Option<Perlin>> = (0..octaves).map(|_| None).collect();
+    let zero_octave = Perlin::new(random);
+    if (0..octaves).contains(&zero) && amplitudes[zero as usize] != 0.0 {
+        levels[zero as usize] = Some(zero_octave);
+    }
+    for i in (0..zero).rev() {
+        if i < octaves && amplitudes[i as usize] != 0.0 {
+            levels[i as usize] = Some(Perlin::new(random));
+        } else {
+            random.consume(262);
+        }
+    }
+    let mut factor = 2.0_f64.powi(-zero);
+    let mut value_factor = 2.0_f64.powi(octaves - 1) / (2.0_f64.powi(octaves) - 1.0);
+    let mut out = Vec::new();
+    for (i, level) in levels.into_iter().enumerate() {
+        if let Some(perlin) = level {
+            out.push((perlin, factor, (value_factor * amplitudes[i]) as f32));
+        }
+        factor *= 2.0;
+        value_factor /= 2.0;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

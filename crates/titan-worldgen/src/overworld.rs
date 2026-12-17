@@ -162,11 +162,11 @@ const NOISE_BIOME_CACHE: usize = 600;
 
 /// What the surface rules ask about biomes: the stored 4 by 4 by 4 cells of
 /// the nine chunks around one, with the game's per-block smoothing between them.
-struct StoredBiomes<'a> {
-    zoom_seed: i64,
-    chunk: (i32, i32),
-    cells: [Arc<Vec<[u16; 64]>>; 9],
-    table: &'a BiomeTable,
+pub(crate) struct StoredBiomes<'a> {
+    pub(crate) zoom_seed: i64,
+    pub(crate) chunk: (i32, i32),
+    pub(crate) cells: [Arc<Vec<[u16; 64]>>; 9],
+    pub(crate) table: &'a BiomeTable,
 }
 
 impl StoredBiomes<'_> {
@@ -306,7 +306,7 @@ impl Overworld {
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let structures = crate::structure::Structures::new(data, seed, &biome_names);
         let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer"), global: GlobalFluid { sea_level }, seed, caves: true, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level, lava_sea: false }, seed, caves: true, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).

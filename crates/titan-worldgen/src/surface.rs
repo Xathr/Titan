@@ -13,7 +13,7 @@ use serde_json::Value;
 use crate::aquifer::{Aquifer, Fill};
 use crate::density::{Data, Node, World};
 use crate::noise::{NoiseStack, Volume};
-use crate::random::{PositionalFactory, Random};
+use crate::random::{AnyFactory, Random};
 
 pub const MIN_Y: i32 = -64;
 pub const HEIGHT: i32 = 384;
@@ -75,7 +75,7 @@ enum Cond {
     YAbove { anchor: i32, multiplier: i32, add_stone_depth: bool },
     Water { offset: i32, multiplier: i32, add_stone_depth: bool },
     StoneDepth { offset: i32, add_surface_depth: bool, secondary: i32, ceiling: bool },
-    VerticalGradient { random: PositionalFactory, below: i32, above: i32 },
+    VerticalGradient { random: AnyFactory, below: i32, above: i32 },
     Not(Box<Cond>),
     Steep,
     Hole,
@@ -145,10 +145,13 @@ pub struct SurfaceBuilder {
     packed_ice: u16,
     /// Blocks the carvers treat specially.
     carve_blocks: CarveBlocks,
-    noise_random: PositionalFactory,
+    noise_random: AnyFactory,
     clay_bands: Vec<u16>,
     preliminary: Arc<Node>,
     ore_veins: Vec<Arc<Node>>,
+    /// The lowest generated layer, as an index from the bottom of the grid:
+    /// the game's columns start there.
+    floor: i32,
     sea_level: i32,
 }
 
@@ -173,17 +176,22 @@ struct Compiler<'a, 'w> {
     world: &'a mut World<'w>,
     palette: &'a mut Palette,
     ore_nodes: &'a mut Vec<Arc<Node>>,
+    /// The bottom and top of the generated world (0 and 127 for the nether).
+    bottom: i32,
+    top: i32,
 }
 
-fn anchor(json: &Value) -> i32 {
-    if let Some(v) = json.get("absolute") {
-        v.as_i64().expect("absolute anchor") as i32
-    } else if let Some(v) = json.get("above_bottom") {
-        MIN_Y + v.as_i64().expect("above_bottom") as i32
-    } else if let Some(v) = json.get("below_top") {
-        MAX_GEN_Y - v.as_i64().expect("below_top") as i32
-    } else {
-        panic!("unknown anchor {json}")
+impl Compiler<'_, '_> {
+    fn anchor(&self, json: &Value) -> i32 {
+        if let Some(v) = json.get("absolute") {
+            v.as_i64().expect("absolute anchor") as i32
+        } else if let Some(v) = json.get("above_bottom") {
+            self.bottom + v.as_i64().expect("above_bottom") as i32
+        } else if let Some(v) = json.get("below_top") {
+            self.top - v.as_i64().expect("below_top") as i32
+        } else {
+            panic!("unknown anchor {json}")
+        }
     }
 }
 
@@ -244,7 +252,7 @@ impl Compiler<'_, '_> {
                 max: json["max_threshold"].as_f64().expect("max"),
                 is_3d: json.get("is_3d").and_then(Value::as_bool).unwrap_or(false),
             },
-            "y_above" => Cond::YAbove { anchor: anchor(&json["anchor"]), multiplier: int("surface_depth_multiplier"), add_stone_depth: flag("add_stone_depth") },
+            "y_above" => Cond::YAbove { anchor: self.anchor(&json["anchor"]), multiplier: int("surface_depth_multiplier"), add_stone_depth: flag("add_stone_depth") },
             "water" => Cond::Water { offset: int("offset"), multiplier: int("surface_depth_multiplier"), add_stone_depth: flag("add_stone_depth") },
             "stone_depth" => Cond::StoneDepth {
                 offset: int("offset"),
@@ -254,8 +262,8 @@ impl Compiler<'_, '_> {
             },
             "vertical_gradient" => Cond::VerticalGradient {
                 random: self.world.random_factory(json["random_name"].as_str().expect("random_name")),
-                below: anchor(&json["true_at_and_below"]),
-                above: anchor(&json["false_at_and_above"]),
+                below: self.anchor(&json["true_at_and_below"]),
+                above: self.anchor(&json["false_at_and_above"]),
             },
             "not" => Cond::Not(Box::new(self.condition(&json["invert"]))),
             "steep" => Cond::Steep,
@@ -293,21 +301,30 @@ impl<'a> Context<'a> {
 
 impl SurfaceBuilder {
     pub fn new(data: &Data, world: &mut World<'_>, sea_level: i32) -> Self {
+        Self::of(data, world, sea_level, "minecraft:overworld", (MIN_Y, MAX_GEN_Y))
+    }
+
+    /// The surface of the world made by the settings of this name, whose
+    /// generated part reaches from `range.0` to `range.1`.
+    pub fn of(data: &Data, world: &mut World<'_>, sea_level: i32, settings_name: &str, range: (i32, i32)) -> Self {
         let mut palette = Palette::new();
         let mut ore_nodes = Vec::new();
-        let rule_json = data.settings("minecraft:overworld").expect("settings")["material_rule"].as_str().expect("material rule name").to_owned();
-        let rule = Compiler { data, world, palette: &mut palette, ore_nodes: &mut ore_nodes }.rule(&Value::String(rule_json));
+        let rule_json = data.settings(settings_name).expect("settings")["material_rule"].as_str().expect("material rule name").to_owned();
+        let rule = Compiler { data, world, palette: &mut palette, ore_nodes: &mut ore_nodes, bottom: range.0, top: range.1 }.rule(&Value::String(rule_json));
         let noise_random = world.random_factory_root();
         let band_names = ["terracotta", "orange_terracotta", "yellow_terracotta", "brown_terracotta", "red_terracotta", "white_terracotta", "light_gray_terracotta"];
         let ids: Vec<u16> = band_names.iter().map(|n| palette.id(n)).collect();
-        let clay_bands = generate_bands(&mut noise_random.from_hash_of("minecraft:clay_bands"), &ids);
+        let clay_bands = generate_bands(&mut noise_random.modern().from_hash_of("minecraft:clay_bands"), &ids);
         let snow_block = palette.id("snow_block");
         let packed_ice = palette.id("packed_ice");
         let carve_blocks = CarveBlocks { bedrock: palette.id("bedrock"), grass: palette.id("grass_block"), mycelium: palette.id("mycelium"), dirt: palette.id("dirt") };
         palette.id("ice");
         let frozen_oceans = ["frozen_ocean", "deep_frozen_ocean"].map(|name| (name, data.biome_temperature(name).map_or(0.0, |(t, _)| t))).to_vec();
-        let settings = data.settings("minecraft:overworld").expect("settings");
-        let preliminary = world.function(settings["noise_router"]["chunk_surface_level"].as_str().expect("chunk_surface_level"));
+        let settings = data.settings(settings_name).expect("settings");
+        let preliminary = match &settings["noise_router"]["chunk_surface_level"] {
+            Value::String(name) => world.function(name),
+            inline => world.inline(inline),
+        };
         Self {
             rule,
             palette,
@@ -330,6 +347,7 @@ impl SurfaceBuilder {
             preliminary,
             ore_veins: ore_nodes,
             sea_level,
+            floor: range.0 - MIN_Y,
         }
     }
 
@@ -471,7 +489,7 @@ impl SurfaceBuilder {
                     }
                     if yi <= next_ceiling {
                         next_ceiling = WAY_BELOW_MIN_Y;
-                        for probe in (0..yi).rev() {
+                        for probe in (self.floor..yi).rev() {
                             if column[probe as usize] != Fill::Stone {
                                 next_ceiling = probe + 1;
                                 break;
@@ -567,7 +585,7 @@ impl SurfaceBuilder {
         }
     }
 
-    fn ore_random(&self) -> PositionalFactory {
+    fn ore_random(&self) -> AnyFactory {
         self.noise_random.from_hash_of("minecraft:ore").fork_positional()
     }
 
