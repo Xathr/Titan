@@ -104,7 +104,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
         let rests_on_something = matches!(fluid_at(add(pos, (0, -1, 0))), Some((_, 0))) || (!blocks.is_air(below) && blocks.fluid_of(below).is_none());
         let wanted = if fed_from_above {
             Some(8)
-        } else if kind == Fluid::Water && sources >= 2 && rests_on_something {
+        } else if sources >= 2 && rests_on_something && shared.rules.on(if kind == Fluid::Water { crate::gamerules::rule::WATER_SOURCE_CONVERSION } else { crate::gamerules::rule::LAVA_SOURCE_CONVERSION }) {
             Some(0)
         } else if feed > 0 {
             Some((8 - feed) as u8)

@@ -1,0 +1,348 @@
+//! Game rules and difficulty, as `/gamerule` and `/difficulty` set them.
+//!
+//! Every rule of the game can be read and set, with its own name and
+//! default. Most of them change what the server does (see [`USED`]); the
+//! rest are kept so a world keeps its settings. They are saved in
+//! `gamerules.txt` in the world folder, with the difficulty, and are the
+//! same in every dimension. A new world takes `pvp`, `fall_damage`,
+//! `spawn_mobs` and `spawn_monsters` from `titan.toml`.
+
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
+
+/// Whether a rule is true/false or a number, and for numbers the smallest and largest value.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Kind {
+    Bool,
+    Int(i32, i32),
+}
+
+/// Every rule of the game: name, kind, default (1/0 for true/false).
+pub const RULES: [(&str, Kind, i32); 59] = [
+    ("advance_time", Kind::Bool, 1),
+    ("advance_weather", Kind::Bool, 1),
+    ("allow_entering_nether_using_portals", Kind::Bool, 1),
+    ("block_drops", Kind::Bool, 1),
+    ("block_explosion_drop_decay", Kind::Bool, 1),
+    ("command_blocks_work", Kind::Bool, 1),
+    ("command_block_output", Kind::Bool, 1),
+    ("drowning_damage", Kind::Bool, 1),
+    ("elytra_movement_check", Kind::Bool, 1),
+    ("ender_pearls_vanish_on_death", Kind::Bool, 1),
+    ("entity_drops", Kind::Bool, 1),
+    ("fall_damage", Kind::Bool, 1),
+    ("fire_damage", Kind::Bool, 1),
+    ("fire_spread_radius_around_player", Kind::Int(-1, i32::MAX), 128),
+    ("forgive_dead_players", Kind::Bool, 1),
+    ("freeze_damage", Kind::Bool, 1),
+    ("global_sound_events", Kind::Bool, 1),
+    ("immediate_respawn", Kind::Bool, 0),
+    ("keep_inventory", Kind::Bool, 0),
+    ("lava_source_conversion", Kind::Bool, 0),
+    ("limited_crafting", Kind::Bool, 0),
+    ("locator_bar", Kind::Bool, 1),
+    ("log_admin_commands", Kind::Bool, 1),
+    ("max_block_modifications", Kind::Int(1, i32::MAX), 32_768),
+    ("max_command_forks", Kind::Int(0, i32::MAX), 65_536),
+    ("max_command_sequence_length", Kind::Int(0, i32::MAX), 65_536),
+    ("max_entity_cramming", Kind::Int(0, i32::MAX), 24),
+    ("max_minecart_speed", Kind::Int(1, 1000), 8),
+    ("max_snow_accumulation_height", Kind::Int(0, 8), 1),
+    ("mob_drops", Kind::Bool, 1),
+    ("mob_explosion_drop_decay", Kind::Bool, 1),
+    ("mob_griefing", Kind::Bool, 1),
+    ("natural_health_regeneration", Kind::Bool, 1),
+    ("player_movement_check", Kind::Bool, 1),
+    ("players_nether_portal_creative_delay", Kind::Int(0, i32::MAX), 0),
+    ("players_nether_portal_default_delay", Kind::Int(0, i32::MAX), 80),
+    ("players_sleeping_percentage", Kind::Int(0, i32::MAX), 100),
+    ("projectiles_can_break_blocks", Kind::Bool, 1),
+    ("pvp", Kind::Bool, 1),
+    ("raids", Kind::Bool, 1),
+    ("random_tick_speed", Kind::Int(0, i32::MAX), 3),
+    ("reduced_debug_info", Kind::Bool, 0),
+    ("respawn_radius", Kind::Int(0, i32::MAX), 10),
+    ("send_command_feedback", Kind::Bool, 1),
+    ("show_advancement_messages", Kind::Bool, 1),
+    ("show_death_messages", Kind::Bool, 1),
+    ("spawner_blocks_work", Kind::Bool, 1),
+    ("spawn_mobs", Kind::Bool, 1),
+    ("spawn_monsters", Kind::Bool, 1),
+    ("spawn_patrols", Kind::Bool, 1),
+    ("spawn_phantoms", Kind::Bool, 1),
+    ("spawn_wandering_traders", Kind::Bool, 1),
+    ("spawn_wardens", Kind::Bool, 1),
+    ("spectators_generate_chunks", Kind::Bool, 1),
+    ("spread_vines", Kind::Bool, 1),
+    ("tnt_explodes", Kind::Bool, 1),
+    ("tnt_explosion_drop_decay", Kind::Bool, 0),
+    ("universal_anger", Kind::Bool, 0),
+    ("water_source_conversion", Kind::Bool, 1),
+];
+
+/// The rules Titan acts on; the others are kept but change nothing yet.
+pub const USED: [&str; 23] = [
+    "advance_time",
+    "allow_entering_nether_using_portals",
+    "block_drops",
+    "fall_damage",
+    "fire_damage",
+    "immediate_respawn",
+    "keep_inventory",
+    "lava_source_conversion",
+    "max_block_modifications",
+    "mob_drops",
+    "mob_griefing",
+    "natural_health_regeneration",
+    "players_nether_portal_creative_delay",
+    "players_nether_portal_default_delay",
+    "pvp",
+    "random_tick_speed",
+    "reduced_debug_info",
+    "show_death_messages",
+    "spawner_blocks_work",
+    "spawn_mobs",
+    "spawn_monsters",
+    "tnt_explodes",
+    "water_source_conversion",
+];
+
+/// The four difficulties, in the game's order.
+pub const DIFFICULTIES: [&str; 4] = ["peaceful", "easy", "normal", "hard"];
+
+/// The index of a rule in [`RULES`] (panics on a name that is not there,
+/// so a mistyped rule is caught by the tests).
+const fn index(name: &str) -> usize {
+    let mut i = 0;
+    while i < RULES.len() {
+        let (a, b) = (RULES[i].0.as_bytes(), name.as_bytes());
+        if a.len() == b.len() {
+            let mut j = 0;
+            while j < a.len() && a[j] == b[j] {
+                j += 1;
+            }
+            if j == a.len() {
+                return i;
+            }
+        }
+        i += 1;
+    }
+    panic!("no such game rule");
+}
+
+/// Rules by name, checked when the server is built.
+pub mod rule {
+    use super::index;
+    pub const ADVANCE_TIME: usize = index("advance_time");
+    pub const NETHER_PORTALS: usize = index("allow_entering_nether_using_portals");
+    pub const BLOCK_DROPS: usize = index("block_drops");
+    pub const FALL_DAMAGE: usize = index("fall_damage");
+    pub const FIRE_DAMAGE: usize = index("fire_damage");
+    pub const IMMEDIATE_RESPAWN: usize = index("immediate_respawn");
+    pub const KEEP_INVENTORY: usize = index("keep_inventory");
+    pub const LAVA_SOURCE_CONVERSION: usize = index("lava_source_conversion");
+    pub const MAX_BLOCK_MODIFICATIONS: usize = index("max_block_modifications");
+    pub const MOB_DROPS: usize = index("mob_drops");
+    pub const MOB_GRIEFING: usize = index("mob_griefing");
+    pub const NATURAL_REGENERATION: usize = index("natural_health_regeneration");
+    pub const PORTAL_CREATIVE_DELAY: usize = index("players_nether_portal_creative_delay");
+    pub const PORTAL_DELAY: usize = index("players_nether_portal_default_delay");
+    pub const PVP: usize = index("pvp");
+    pub const RANDOM_TICK_SPEED: usize = index("random_tick_speed");
+    pub const REDUCED_DEBUG_INFO: usize = index("reduced_debug_info");
+    pub const SHOW_DEATH_MESSAGES: usize = index("show_death_messages");
+    pub const SPAWNERS: usize = index("spawner_blocks_work");
+    pub const SPAWN_MOBS: usize = index("spawn_mobs");
+    pub const SPAWN_MONSTERS: usize = index("spawn_monsters");
+    pub const TNT_EXPLODES: usize = index("tnt_explodes");
+    pub const WATER_SOURCE_CONVERSION: usize = index("water_source_conversion");
+}
+
+/// The rules and difficulty of the server.
+pub struct Rules {
+    values: [AtomicI32; RULES.len()],
+    difficulty: AtomicU8,
+    file: Mutex<Option<PathBuf>>,
+}
+
+impl Default for Rules {
+    fn default() -> Self {
+        Self { values: std::array::from_fn(|i| AtomicI32::new(RULES[i].2)), difficulty: AtomicU8::new(2), file: Mutex::new(None) }
+    }
+}
+
+impl Rules {
+    /// The rules of a world: from `gamerules.txt` in `dir` if it is there,
+    /// otherwise the defaults with the settings of `config` (and saved there).
+    pub fn load(dir: Option<&Path>, config: &crate::config::Config) -> Self {
+        let rules = Self::default();
+        rules.values[rule::PVP].store(i32::from(config.pvp), Ordering::Relaxed);
+        rules.values[rule::FALL_DAMAGE].store(i32::from(config.fall_damage), Ordering::Relaxed);
+        rules.values[rule::SPAWN_MOBS].store(i32::from(config.spawn_animals), Ordering::Relaxed);
+        rules.values[rule::SPAWN_MONSTERS].store(i32::from(config.spawn_monsters), Ordering::Relaxed);
+        let Some(dir) = dir else { return rules };
+        let file = dir.join("gamerules.txt");
+        if let Ok(text) = std::fs::read_to_string(&file) {
+            for line in text.lines() {
+                let Some((key, value)) = line.split_once('=') else { continue };
+                let (key, value) = (key.trim(), value.trim());
+                if key == "difficulty" {
+                    let _ = rules.set_difficulty(value);
+                } else {
+                    let _ = rules.set(key, value);
+                }
+            }
+        }
+        *rules.file.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+        rules.save();
+        rules
+    }
+
+    fn save(&self) {
+        let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
+        let mut text = String::from("# Titan: the world's game rules (/gamerule) and difficulty (/difficulty)\n");
+        text.push_str(&format!("difficulty = {}\n", self.difficulty_name()));
+        for (i, (name, ..)) in RULES.iter().enumerate() {
+            text.push_str(&format!("{name} = {}\n", self.show(i)));
+        }
+        if let Err(err) = std::fs::write(&file, text) {
+            tracing::warn!(%err, "could not save the game rules");
+        }
+    }
+
+    /// Whether a true/false rule is on.
+    pub fn on(&self, rule: usize) -> bool {
+        self.values[rule].load(Ordering::Relaxed) != 0
+    }
+
+    /// A number rule's value.
+    pub fn number(&self, rule: usize) -> i32 {
+        self.values[rule].load(Ordering::Relaxed)
+    }
+
+    /// A rule's value as the commands show it.
+    fn show(&self, i: usize) -> String {
+        let value = self.values[i].load(Ordering::Relaxed);
+        match RULES[i].1 {
+            Kind::Bool => (value != 0).to_string(),
+            Kind::Int(..) => value.to_string(),
+        }
+    }
+
+    /// The value of the rule called `name`, if there is one.
+    pub fn get(&self, name: &str) -> Option<String> {
+        RULES.iter().position(|r| r.0 == name).map(|i| self.show(i))
+    }
+
+    /// Sets a rule from what was typed. Returns the value it now has.
+    pub fn set(&self, name: &str, value: &str) -> Result<String, String> {
+        let name = name.strip_prefix("minecraft:").unwrap_or(name);
+        let i = RULES.iter().position(|r| r.0 == name).ok_or_else(|| format!("No game rule called {name}"))?;
+        let parsed = match RULES[i].1 {
+            Kind::Bool => match value {
+                "true" => 1,
+                "false" => 0,
+                _ => return Err(format!("{name} is true or false")),
+            },
+            Kind::Int(low, high) => {
+                let n: i32 = value.parse().map_err(|_| format!("{name} takes a whole number"))?;
+                if !(low..=high).contains(&n) {
+                    return Err(if high == i32::MAX { format!("{name} is at least {low}") } else { format!("{name} is from {low} to {high}") });
+                }
+                n
+            }
+        };
+        self.values[i].store(parsed, Ordering::Relaxed);
+        self.save();
+        Ok(self.show(i))
+    }
+
+    /// 0 peaceful, 1 easy, 2 normal, 3 hard.
+    pub fn difficulty(&self) -> u8 {
+        self.difficulty.load(Ordering::Relaxed)
+    }
+
+    pub fn difficulty_name(&self) -> &'static str {
+        DIFFICULTIES[usize::from(self.difficulty().min(3))]
+    }
+
+    /// Sets the difficulty by name or number.
+    pub fn set_difficulty(&self, value: &str) -> Result<&'static str, String> {
+        let level = DIFFICULTIES.iter().position(|d| *d == value).or_else(|| value.parse::<usize>().ok().filter(|n| *n < 4)).ok_or_else(|| format!("No difficulty called {value}: peaceful, easy, normal or hard"))?;
+        self.difficulty.store(level as u8, Ordering::Relaxed);
+        self.save();
+        Ok(DIFFICULTIES[level])
+    }
+
+    /// How much a monster's hit hurts at this difficulty, as in the game.
+    pub fn monster_damage(&self, damage: f32) -> f32 {
+        match self.difficulty() {
+            0 => 0.0,
+            1 => (damage / 2.0 + 1.0).min(damage),
+            3 => damage * 1.5,
+            _ => damage,
+        }
+    }
+
+    /// The health starving stops at: half a heart is left on easy, a heart on
+    /// normal, none on hard (peaceful never starves).
+    pub fn starving_floor(&self) -> f32 {
+        match self.difficulty() {
+            0 => f32::MAX,
+            1 => 10.0,
+            2 => 1.0,
+            _ => 0.0,
+        }
+    }
+}
+
+/// The packet that tells a client the difficulty.
+pub fn difficulty_packet(rules: &Rules) -> titan_protocol::packets::play::ChangeDifficulty {
+    titan_protocol::packets::play::ChangeDifficulty { difficulty: rules.difficulty(), locked: false }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rules_are_set_checked_and_kept() {
+        let dir = std::env::temp_dir().join(format!("titan-rules-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = crate::config::Config { pvp: false, ..Default::default() };
+        let rules = Rules::load(Some(&dir), &config);
+        assert!(!rules.on(rule::PVP), "a new world takes pvp from the settings");
+        assert!(rules.on(rule::FALL_DAMAGE));
+        assert_eq!(rules.number(rule::RANDOM_TICK_SPEED), 3);
+        assert_eq!(rules.set("keep_inventory", "true").as_deref(), Ok("true"));
+        assert_eq!(rules.set("minecraft:random_tick_speed", "10").as_deref(), Ok("10"));
+        assert!(rules.set("random_tick_speed", "-1").is_err());
+        assert!(rules.set("max_snow_accumulation_height", "9").is_err());
+        assert!(rules.set("keep_inventory", "yes").is_err());
+        assert!(rules.set("no_such_rule", "true").is_err());
+        assert_eq!(rules.set_difficulty("hard"), Ok("hard"));
+        assert_eq!(rules.set_difficulty("0"), Ok("peaceful"));
+        assert!(rules.set_difficulty("brutal").is_err());
+        // Read back as the server starts again.
+        let again = Rules::load(Some(&dir), &crate::config::Config::default());
+        assert!(again.on(rule::KEEP_INVENTORY) && !again.on(rule::PVP));
+        assert_eq!(again.number(rule::RANDOM_TICK_SPEED), 10);
+        assert_eq!(again.difficulty_name(), "peaceful");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn every_used_rule_is_a_rule_and_damage_follows_difficulty() {
+        for name in USED {
+            assert!(RULES.iter().any(|r| r.0 == name), "{name}");
+        }
+        let rules = Rules::default();
+        assert_eq!(rules.monster_damage(6.0), 6.0);
+        rules.difficulty.store(1, Ordering::Relaxed);
+        assert_eq!(rules.monster_damage(6.0), 4.0);
+        assert_eq!(rules.monster_damage(1.0), 1.0);
+        rules.difficulty.store(3, Ordering::Relaxed);
+        assert_eq!(rules.monster_damage(6.0), 9.0);
+    }
+}

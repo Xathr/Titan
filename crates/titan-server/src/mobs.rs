@@ -832,7 +832,7 @@ impl Mobs {
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
             // Babies drop nothing.
             let looting = std::mem::take(&mut m.looting);
-            for (item, least, most) in m.kind.drops().iter().filter(|_| m.baby == 0) {
+            for (item, least, most) in m.kind.drops().iter().filter(|_| m.baby == 0 && shared.rules.on(crate::gamerules::rule::MOB_DROPS)) {
                 // Looting raises the most of each drop by its level.
                 let most = most + looting;
                 let count = least + (rng.next() % u64::from(most - least + 1)) as u32;
@@ -903,7 +903,7 @@ impl Mobs {
             }
         }
         let State { list, rng, away, spawners, .. } = &mut *state;
-        if shared.config.spawn_monsters {
+        if shared.rules.on(crate::gamerules::rule::SPAWNERS) && shared.rules.difficulty() > 0 {
             run_spawners(shared, &players, list, rng, spawners);
         }
         let mut gone = Vec::new();
@@ -1010,7 +1010,7 @@ impl Mobs {
                                 m.cooldown = every;
                                 m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
                                 let far = d2.sqrt().max(0.01);
-                                shared.players.hit_player(id, damage, m.id, ((p.0 - m.pos.0) / far * 0.3, (p.2 - m.pos.2) / far * 0.3));
+                                shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far * 0.3, (p.2 - m.pos.2) / far * 0.3));
                                 if let Some(sound) = crate::sounds::id(sound_name) {
                                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                                 }
@@ -1041,7 +1041,7 @@ impl Mobs {
                             if d2 < HIT_RANGE * HIT_RANGE && (p.1 - m.pos.1).abs() < 1.6 && m.cooldown == 0 {
                                 m.cooldown = HIT_EVERY;
                                 let far = d2.sqrt().max(0.01);
-                                shared.players.hit_player(id, damage, m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                                shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
                             }
                         }
                     }
@@ -1078,26 +1078,34 @@ impl Mobs {
                 }
             }
         }
+        // Peaceful sends every monster away.
+        if shared.rules.difficulty() == 0 {
+            let monsters: Vec<i32> = list.iter().filter(|m| m.kind.hostile() && !gone.contains(&m.id)).map(|m| m.id).collect();
+            gone.extend(monsters);
+        }
         if !gone.is_empty() {
             list.retain(|m| !gone.contains(&m.id));
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
         let zombies = list.iter().filter(|m| (m.kind.hostile() || m.kind.neutral()) && m.home.is_none()).count();
+        // Monsters come while the rules allow, and never on peaceful.
+        let monsters = shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && shared.rules.difficulty() > 0;
         let animals = list.iter().filter(|m| !m.kind.hostile() && !m.kind.resident() && m.home.is_none()).count();
         let mut wanted = None;
-        if shared.dim == 0 && shared.config.spawn_animals && ticks % SPAWN_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
+        if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % SPAWN_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
             wanted = spawn_pack(shared, &players, list, rng);
         }
-        if shared.dim == 0 && shared.config.spawn_monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * targets.len() && rng.unit() < 0.5 {
+        if shared.dim == 0 && monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * targets.len() && rng.unit() < 0.5 {
             wanted = spawn_zombie(shared, &players, dark_sky, list, rng);
         }
         // The nether's creatures come whatever the light, and to creative players' worlds too.
-        if shared.dim >= 1 && shared.config.spawn_monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * players.len() {
+        if shared.dim >= 1 && monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * players.len() {
             wanted = spawn_nether(shared, &players, list, rng);
         }
         drop(state);
         for at in booms {
-            crate::explosion::explode(shared, (at.0, at.1 + 0.5, at.2), CREEPER_POWER);
+            // With mob griefing off, a creeper hurts but leaves the blocks.
+            crate::explosion::explode_by(shared, (at.0, at.1 + 0.5, at.2), CREEPER_POWER, shared.rules.on(crate::gamerules::rule::MOB_GRIEFING));
         }
         wanted
     }
@@ -1410,7 +1418,7 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                         continue;
                     }
                     let Some(kind) = Kind::of_structure(&name) else { continue };
-                    if kind.hostile() && !shared.config.spawn_monsters {
+                    if kind.hostile() && shared.rules.difficulty() == 0 {
                         continue;
                     }
                     let at = (f64::from(*x) + 0.5, f64::from(*y), f64::from(*z) + 0.5);

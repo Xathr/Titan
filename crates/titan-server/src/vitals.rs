@@ -19,6 +19,8 @@ pub struct Vitals {
     food: i32,
     saturation: f32,
     exhaustion: f32,
+    /// Starving has hurt the player this time round.
+    starving: bool,
     /// False when the server has hunger turned off.
     pub hungry: bool,
     dead: bool,
@@ -29,7 +31,7 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, hungry: true, dead: false, peak: None, last_heal: Instant::now() }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, hungry: true, dead: false, peak: None, last_heal: Instant::now() }
     }
 }
 
@@ -71,6 +73,11 @@ impl Vitals {
     pub fn eat(&mut self, nutrition: i32, saturation: f32) {
         self.food = (self.food + nutrition).min(20);
         self.saturation = (self.saturation + saturation).min(self.food as f32);
+    }
+
+    /// Whether starving should hurt the player now (once per time it does).
+    pub fn take_starving(&mut self) -> bool {
+        std::mem::take(&mut self.starving)
     }
 
     pub fn is_dead(&self) -> bool {
@@ -137,18 +144,25 @@ impl Vitals {
 
     /// Every few seconds: a well-fed player heals (which tires them), a
     /// starving one loses health down to half a heart. True if anything changed.
-    pub fn tick(&mut self, now: Instant) -> bool {
+    /// `regen` is the natural health regeneration rule; on `peaceful` health
+    /// and food come back by themselves; starving stops at `floor` health.
+    pub fn tick(&mut self, now: Instant, regen: bool, peaceful: bool, floor: f32) -> bool {
         if self.dead || now.duration_since(self.last_heal) < REGEN_EVERY {
             return false;
         }
         self.last_heal = now;
-        if self.food >= 18 && self.health < MAX_HEALTH {
+        if peaceful && (self.health < MAX_HEALTH || self.food < 20) {
+            self.health = (self.health + 1.0).min(MAX_HEALTH);
+            self.food = (self.food + 1).min(20);
+            true
+        } else if regen && self.food >= 18 && self.health < MAX_HEALTH {
             self.health = (self.health + 1.0).min(MAX_HEALTH);
             self.exhaust(6.0);
             true
-        } else if self.food == 0 && self.health > 1.0 {
-            self.health -= 1.0;
-            true
+        } else if self.food == 0 && self.health > floor {
+            // The hurt is dealt by whoever ticks this, so a death shows as one.
+            self.starving = true;
+            false
         } else {
             false
         }
@@ -195,10 +209,10 @@ mod tests {
         let mut v = Vitals::default();
         v.hurt(5.0);
         let start = Instant::now();
-        assert!(!v.tick(start));
-        assert!(v.tick(start + Duration::from_secs(5)));
+        assert!(!v.tick(start, true, false, 1.0));
+        assert!(v.tick(start + Duration::from_secs(5), true, false, 1.0));
         assert_eq!(v.health(), 16.0);
-        assert!(!v.tick(start + Duration::from_secs(6)));
+        assert!(!v.tick(start + Duration::from_secs(6), true, false, 1.0));
         assert!(v.saturation() < 5.0, "healing tired the player");
     }
 
@@ -224,7 +238,10 @@ mod tests {
         assert_eq!(v.food(), 0);
         let start = Instant::now();
         for i in 1..=30 {
-            v.tick(start + Duration::from_secs(5 * i));
+            v.tick(start + Duration::from_secs(5 * i), true, false, 1.0);
+            if v.take_starving() {
+                v.hurt(1.0);
+            }
         }
         assert_eq!(v.health(), 1.0);
         assert!(!v.is_dead());

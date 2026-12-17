@@ -9,8 +9,9 @@ use crate::state::Shared;
 
 type Pos = (i32, i32, i32);
 
-/// Blocks looked at around each player every second.
-const SAMPLES: u64 = 48;
+/// How far round each player blocks are looked at: 32 blocks each way, and
+/// 16 up and down.
+const REACH: (i32, i32) = (32, 16);
 
 fn roll(shared: &Shared, a: u64, b: u64) -> u64 {
     let mut x = (shared.world_ticks() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ a.wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ b.wrapping_mul(0x1656_67B1_9E37_79F9);
@@ -139,19 +140,25 @@ fn visit(shared: &Shared, pos: Pos, chance: u64) {
                 }
             }
         }
-        sapling if sapling.ends_with("_sapling") && chance % 2 == 0 => {
+        // One look in seven moves a sapling on, as in the game.
+        sapling if sapling.ends_with("_sapling") && chance % 7 == 0 => {
             advance_sapling(shared, pos);
         }
         _ => {}
     }
 }
 
-/// Once a second: looks at a few dozen blocks around each player.
+/// Every tick: looks at random blocks round each player, as many as the game
+/// does (`random_tick_speed`, 3 to start with, for each 16 by 16 by 16 piece
+/// of the world), so a block is looked at about once a minute.
 pub fn tick(shared: &Shared) {
+    let speed = shared.rules.number(crate::gamerules::rule::RANDOM_TICK_SPEED).clamp(0, 4096) as u64;
+    let (wide, high) = (2 * REACH.0 + 1, 2 * REACH.1 + 1);
+    let samples = (wide * wide * high) as u64 * speed / 4096;
     for (i, at) in shared.players.positions().into_iter().enumerate() {
-        for n in 0..SAMPLES {
+        for n in 0..samples {
             let r = roll(shared, i as u64 + 1, n);
-            let (dx, dy, dz) = ((r % 33) as i32 - 16, ((r >> 8) % 17) as i32 - 8, ((r >> 16) % 33) as i32 - 16);
+            let (dx, dy, dz) = ((r % wide as u64) as i32 - REACH.0, ((r >> 12) % high as u64) as i32 - REACH.1, ((r >> 20) % wide as u64) as i32 - REACH.0);
             let pos = (at.0.floor() as i32 + dx, at.1.floor() as i32 + dy, at.2.floor() as i32 + dz);
             if shared.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
                 visit(shared, pos, r >> 32);

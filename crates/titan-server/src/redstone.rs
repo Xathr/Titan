@@ -496,7 +496,7 @@ fn update(v: &View<'_>, p: Pos) {
             }
         }
         Role::Tnt => {
-            if v.input(p) > 0 && shared.edit_block(p, 0).unwrap_or(false) {
+            if shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) && v.input(p) > 0 && shared.edit_block(p, 0).unwrap_or(false) {
                 crate::explosion::prime(shared, p, 80);
             }
         }
@@ -1034,6 +1034,16 @@ mod tests {
     }
 
     const Y: i32 = -60;
+
+    #[test]
+    fn redstone_dust_and_string_can_be_placed() {
+        let shared = flat();
+        let blocks = shared.world.blocks();
+        let dust = blocks.state_for_item(crate::drops::item_named("redstone").unwrap()).unwrap();
+        assert_eq!(blocks.name_of(dust), "redstone_wire");
+        let string = blocks.state_for_item(crate::drops::item_named("string").unwrap()).unwrap();
+        assert_eq!(blocks.name_of(string), "tripwire");
+    }
 
     #[test]
     fn a_lever_powers_wire_that_fades_and_lights_a_lamp() {

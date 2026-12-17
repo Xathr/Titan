@@ -236,6 +236,9 @@ pub fn wear_held_tool(shared: &Shared, slot: &PlayerSlot<'_>, cost: fn(&str) -> 
 /// What a broken block leaves lying where it stood: its own drop and, for a
 /// chest, everything that was inside.
 fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), contents: Option<Vec<Vec<u8>>>, tool: Option<&str>, held: &crate::menu::Stack) {
+    if !shared.rules.on(crate::gamerules::rule::BLOCK_DROPS) {
+        return;
+    }
     let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.25, f64::from(pos.2) + 0.5);
     let mut stacks = Vec::new();
     if let Some(state) = old {

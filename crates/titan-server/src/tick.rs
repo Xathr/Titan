@@ -86,6 +86,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
         }
         shared.run_scheduled(ticks);
         crate::redstone::tick(shared, ticks);
+        crate::nature::tick(shared);
         crate::gravity::tick(shared, ticks);
         crate::leaves::tick(shared, ticks);
         crate::explosion::tick(shared, ticks);
@@ -100,7 +101,6 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
         }
         if ticks % 20 == 0 {
             crate::farming::tick(shared);
-            crate::nature::tick(shared);
         }
         shared.drops.tick(shared);
         if let Some((cx, cz)) = shared.mobs.tick(shared, ticks) {

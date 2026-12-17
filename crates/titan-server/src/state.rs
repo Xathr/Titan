@@ -85,6 +85,8 @@ pub struct Shared {
     /// The fight with the dragon (in the end).
     pub fight: crate::dragon::Fight,
     pub redstone: crate::redstone::Redstone,
+    /// The game rules and difficulty, the same in every dimension.
+    pub rules: Arc<crate::gamerules::Rules>,
     /// Index of the overworld clock in the `world_clock` registry.
     overworld_clock: i32,
     pub players: Players,
@@ -173,6 +175,7 @@ impl Shared {
             kept: OnceLock::new(),
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
+            rules: Arc::new(crate::gamerules::Rules::load((!config.world_dir.as_os_str().is_empty()).then_some(config.world_dir.as_path()), &config)),
             portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
             players,
             drops: crate::drops::Drops::default(),
@@ -230,6 +233,7 @@ impl Shared {
         Ok(Self {
             fight,
             redstone: crate::redstone::Redstone::default(),
+            rules: self.rules.clone(),
             #[cfg(feature = "online")]
             auth: None,
             dim,
@@ -423,7 +427,11 @@ impl Shared {
     }
 
     /// Advances the world by one tick and returns the new tick count.
+    /// With `advance_time` off the time of day stays where it is.
     pub fn advance_world(&self) -> i64 {
+        if !self.rules.on(crate::gamerules::rule::ADVANCE_TIME) {
+            self.time_offset.fetch_sub(1, Ordering::Relaxed);
+        }
         self.world_ticks.fetch_add(1, Ordering::Relaxed) + 1
     }
 
@@ -469,7 +477,8 @@ impl Shared {
             game_time: ticks,
             clock: self.overworld_clock,
             clock_ticks: START_CLOCK_TICKS + ticks + self.time_offset.load(Ordering::Relaxed),
-            rate: 1.0,
+            // The client runs its own clock on between updates, unless time stands still.
+            rate: if self.rules.on(crate::gamerules::rule::ADVANCE_TIME) { 1.0 } else { 0.0 },
         })
     }
 

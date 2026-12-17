@@ -123,6 +123,17 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                 ],
             ),
             "weather" => Spec::word_then(name, vec![simple("clear"), simple("rain"), simple("thunder")]),
+            "gamerule" => Spec::word(
+                name,
+                crate::gamerules::RULES
+                    .iter()
+                    .map(|(rule, kind, _)| match kind {
+                        crate::gamerules::Kind::Bool => Spec::word(rule, vec![simple("true"), simple("false")]),
+                        crate::gamerules::Kind::Int(..) => Spec::word(rule, vec![Spec::arg("value", ArgType::Integer, vec![])]),
+                    })
+                    .collect(),
+            ),
+            "difficulty" => Spec::word(name, crate::gamerules::DIFFICULTIES.iter().map(|d| simple(d)).collect()),
             "speed" => Spec::word_then(name, {
                 let mut next = speed_kinds(false);
                 next.push(Spec::arg("speed", ArgType::Float, speed_kinds(true)));
@@ -151,10 +162,10 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 57] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle"];
+pub const NAMES: [&str; 59] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
-const HELP: [(&str, &str, &str, &str); 37] = [
+const HELP: [(&str, &str, &str, &str); 39] = [
     ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
@@ -173,6 +184,8 @@ const HELP: [(&str, &str, &str, &str); 37] = [
     ("World", "/setblock <x y z> <block>", "change one block, e.g. oak_stairs[facing=east]", ""),
     ("World", "/fill <x y z> <x y z> <block>", "fill a box with a block (up to 32768)", ""),
     ("World", "/particle <name> [x y z] [dx dy dz] [speed] [count] [details]", "show particles, e.g. /particle dust ~ ~1 ~ 0.5 0.5 0.5 0 40 ff0000", ""),
+    ("World", "/gamerule [rule] [value]", "list the game rules, or show or set one, e.g. /gamerule keep_inventory true", ""),
+    ("World", "/difficulty [peaceful|easy|normal|hard]", "show or set the difficulty", ""),
     ("World", "/seed", "the number this world was made from", ""),
     ("World", "/light", "the light level where you stand", ""),
     ("Server", "/tps", "ticks per second, last 1, 5 and 15 minutes (20 is perfect)", ""),
@@ -397,6 +410,8 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "seed" => vec![format!("Seed: §a{}§r (§7{} world§r)", ctx.world.seed() as i64, ctx.world.kind().name())],
         "setblock" | "fill" => build(command, ctx),
         "particle" => particle(command, ctx),
+        "gamerule" => gamerule(command, ctx),
+        "difficulty" => difficulty(command, ctx),
         "give" => give(command, ctx),
         "kill" => kill(command, ctx),
         "xp" => xp(command, ctx),
@@ -681,6 +696,74 @@ fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
     }
 }
 
+/// `/gamerule`: every rule and its value; `/gamerule <rule>`: one;
+/// `/gamerule <rule> <value>`: sets it.
+fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let Some(server) = ctx.server else { return vec!["! Only on a running server".to_owned()] };
+    let rules = &server.rules;
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    match words.as_slice() {
+        [] => {
+            let mut out = vec!["Game rules (§7grey: kept, but not used by Titan yet§r):".to_owned()];
+            let listed: Vec<String> = crate::gamerules::RULES
+                .iter()
+                .map(|(rule, ..)| {
+                    let value = rules.get(rule).unwrap_or_default();
+                    if crate::gamerules::USED.contains(rule) { format!("{rule}=§a{value}§r") } else { format!("§7{rule}={value}§r") }
+                })
+                .collect();
+            out.extend(listed.chunks(4).map(|c| c.join(", ")));
+            out
+        }
+        [rule] => {
+            let rule = rule.strip_prefix("minecraft:").unwrap_or(rule);
+            match rules.get(rule) {
+                Some(value) => vec![format!("Game rule {rule} is currently set to: §a{value}")],
+                None => vec![format!("! No game rule called {rule}")],
+            }
+        }
+        [rule, value] => match rules.set(rule, value) {
+            Ok(now) => {
+                let rule = rule.strip_prefix("minecraft:").unwrap_or(rule);
+                // What the client shows itself follows at once.
+                if rule == "immediate_respawn" {
+                    server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event: 11, value: if now == "true" { 1.0 } else { 0.0 } }));
+                }
+                if rule == "advance_time" {
+                    server.players.broadcast_everywhere(server.time_frame());
+                }
+                tracing::info!("§7[{}: set the game rule {rule} to {now}]", ctx.name);
+                let note = if crate::gamerules::USED.contains(&rule) { "" } else { " §7(kept, but Titan does not use it yet)" };
+                vec![format!("Game rule {rule} is now set to: §a{now}§r{note}")]
+            }
+            Err(e) => vec![format!("! {e}")],
+        },
+        _ => vec!["! Usage: /gamerule [rule] [value]".to_owned()],
+    }
+}
+
+/// `/difficulty`: the difficulty; `/difficulty <level>`: sets it.
+fn difficulty(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    let Some(server) = ctx.server else { return vec!["! Only on a running server".to_owned()] };
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    match words.as_slice() {
+        [] => vec![format!("The difficulty is §a{}", server.rules.difficulty_name())],
+        [level] => {
+            let before = server.rules.difficulty_name();
+            match server.rules.set_difficulty(level) {
+                Ok(now) if now == before => vec![format!("! The difficulty is already {now}")],
+                Ok(now) => {
+                    server.players.broadcast_everywhere(crate::players::frame(&crate::gamerules::difficulty_packet(&server.rules)));
+                    tracing::info!("§7[{}: set the difficulty to {now}]", ctx.name);
+                    vec![format!("The difficulty has been set to §a{now}")]
+                }
+                Err(e) => vec![format!("! {e}")],
+            }
+        }
+        _ => vec!["! Usage: /difficulty [peaceful|easy|normal|hard]".to_owned()],
+    }
+}
+
 /// `/particle <name> [x y z] [dx dy dz] [speed] [count] [details]`: any of the
 /// game's particles, where the player stands unless told otherwise. The
 /// details are what some particles need: a block, an item, or a colour
@@ -902,8 +985,9 @@ fn build(command: &str, ctx: &Context<'_>) -> Vec<String> {
         let span = |a: i32, b: i32| (a.min(b), a.max(b));
         let ((x0, x1), (y0, y1), (z0, z1)) = (span(from.0, to.0), span(from.1, to.1), span(from.2, to.2));
         let volume = i64::from(x1 - x0 + 1) * i64::from(y1 - y0 + 1) * i64::from(z1 - z0 + 1);
-        if volume > FILL_LIMIT {
-            return Err(format!("That is {volume} blocks; the limit is {FILL_LIMIT}."));
+        let limit = ctx.server.map_or(FILL_LIMIT, |s| i64::from(s.rules.number(crate::gamerules::rule::MAX_BLOCK_MODIFICATIONS)));
+        if volume > limit {
+            return Err(format!("That is {volume} blocks; the limit is {limit} (the max_block_modifications rule)."));
         }
         let mut cells = Vec::with_capacity(volume as usize);
         for x in x0..=x1 {

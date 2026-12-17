@@ -714,8 +714,8 @@ fn render_tags(tags: &BTreeMap<String, BTreeMap<String, Vec<i32>>>) -> String {
 /// exist, which of them are air, and which block each placeable item creates.
 ///
 /// An item places the default state of the block with the same name. That is
-/// right for most blocks; items with a different name from their block (such as
-/// `redstone` for `redstone_wire`) are not placeable yet.
+/// right for most blocks; the few named differently (`redstone` places
+/// `redstone_wire`) are listed. Seeds and other plantings are handled by the server.
 fn collect_world_blocks(input: &Path) -> Result<String> {
     let blocks = read_json(&input.join("reports/blocks.json"))?;
     let blocks = blocks.as_object().ok_or("blocks.json is not an object")?;
@@ -741,7 +741,13 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
 
     let mut placeable: Vec<(u64, u64)> = Vec::new();
     for (name, item) in items {
-        let Some(&state) = default_state.get(name.as_str()) else { continue };
+        // A few items place a block of another name.
+        let block = match name.as_str() {
+            "minecraft:redstone" => "minecraft:redstone_wire",
+            "minecraft:string" => "minecraft:tripwire",
+            other => other,
+        };
+        let Some(&state) = default_state.get(block) else { continue };
         if air.contains(&state) {
             continue;
         }

@@ -217,7 +217,12 @@ pub fn tick(shared: &Shared) {
             continue;
         };
         // About one stage every minute and a half; beetroots have fewer stages, so they take longer over each.
-        let chance = if full == 3 { 200 } else { 90 };
+        // Faster or slower with the random_tick_speed rule (3 is the game's own), and not at all at 0.
+        let speed = shared.rules.number(crate::gamerules::rule::RANDOM_TICK_SPEED).max(0) as u64;
+        if speed == 0 {
+            return;
+        }
+        let chance = (if full == 3 { 200 } else { 90 } * 3 / speed).max(1);
         if roll(shared, pos, i as u64) % chance == 0 && !grow(shared, pos, 1) {
             // Fully grown: nothing more to do until it is replanted.
             shared.world.entities().remove_crop(pos);

@@ -2601,6 +2601,25 @@ impl Encode for LevelParticles {
     }
 }
 
+/// Clientbound, Play state, ID 0x0B (Change Difficulty).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChangeDifficulty {
+    /// 0 peaceful, 1 easy, 2 normal, 3 hard.
+    pub difficulty: u8,
+    pub locked: bool,
+}
+
+impl Packet for ChangeDifficulty {
+    const ID: i32 = 0x0B;
+}
+
+impl Encode for ChangeDifficulty {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(i32::from(self.difficulty));
+        out.write_bool(self.locked);
+    }
+}
+
 /// Clientbound, Play state, ID 0x03 (Animate): a critical hit's sparks on an
 /// entity (1, or 2 for an enchanted weapon's), or a player waking (0).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

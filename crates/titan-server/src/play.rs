@@ -237,8 +237,8 @@ where
             max_players: shared.config.max_players as i32,
             view_distance: radius,
             simulation_distance: radius,
-            reduced_debug_info: false,
-            show_death_screen: true,
+            reduced_debug_info: shared.rules.on(crate::gamerules::rule::REDUCED_DEBUG_INFO),
+            show_death_screen: !shared.rules.on(crate::gamerules::rule::IMMEDIATE_RESPAWN),
             limited_crafting: false,
             dimension_type: shared.dimension_type(),
             dimension: shared.dimension_name().to_owned(),
@@ -255,6 +255,7 @@ where
     let is_op = crate::access::is_op(name);
     encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, is_op) })?;
     encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: if is_op { 28 } else { 24 } })?;
+    encode_typed(&mut out, &crate::gamerules::difficulty_packet(&shared.rules))?;
     // What stonecutters cut and what fits in smithing and furnace slots.
     titan_protocol::encode_frame(&mut out, 0x89, shared.recipes())?;
     encode_typed(
@@ -477,7 +478,7 @@ where
                                 if mv.on_ground && vitals.fallen(y) > 0.6 {
                                     crate::farming::trample(&shared, (bx, by, bz));
                                 }
-                                let damage = vitals.moved(y, mv.on_ground, soft || !shared.config.fall_damage && y > -64.0);
+                                let damage = vitals.moved(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > -64.0);
                                 if damage > 0.0 {
                                     let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else { "fall" };
                                     // Feather falling counts three points of protection a level against falls.
@@ -548,7 +549,7 @@ where
                             let me = slot.position();
                             let weapon = slot.held_stack();
                             let mut landed = shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, damage) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
-                            if !landed && shared.config.pvp {
+                            if !landed && shared.rules.on(crate::gamerules::rule::PVP) {
                                 // Another player, if fighting is allowed and they are in reach.
                                 if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
                                     let (dx, dy, dz) = (at.0 - me.0, at.1 - me.1, at.2 - me.2);
@@ -605,7 +606,6 @@ where
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
                             shared.plugins.on_respawn(&shared, name);
-                            slot.reset_xp();
                             // Back to their bed if it is still there, or to the world's spawn: in the overworld.
                             let bed = slot.bed().filter(|b| home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
                             let to = bed.unwrap_or_else(|| home.world.spawn());
@@ -762,11 +762,14 @@ where
                     // Fire keeps burning after you step out: fifteen seconds from lava, eight from fire,
                     // until it runs out or water puts it out.
                     let wet = shared.world.block_at(feet.0, feet.1, feet.2).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water));
+                    let fire_hurts = shared.rules.on(crate::gamerules::rule::FIRE_DAMAGE);
                     if heat > 0.0 {
-                        shared.players.hurt_player(slot.uuid(), heat);
+                        if fire_hurts {
+                            shared.players.hurt_player(slot.uuid(), heat);
+                        }
                         let lasts = if heat >= 4.0 { 15 } else { 8 };
                         burning_until = Some(now + std::time::Duration::from_secs(lasts));
-                    } else if burning_until.is_some_and(|t| t > now) && !wet {
+                    } else if burning_until.is_some_and(|t| t > now) && !wet && fire_hurts {
                         shared.players.hurt_player(slot.uuid(), 0.5);
                     }
                     if wet {
@@ -793,7 +796,12 @@ where
                     hurt(w, &shared, slot, &mut vitals, dealt, cause, hit_by).await?;
                 }
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
-                    changed = vitals.tick(now);
+                    // Peaceful: no hunger, and health and food come back on their own.
+                    vitals.hungry = shared.config.hunger && shared.rules.difficulty() > 0;
+                    changed = vitals.tick(now, shared.rules.on(crate::gamerules::rule::NATURAL_REGENERATION), shared.rules.difficulty() == 0, shared.rules.starving_floor());
+                    if vitals.take_starving() {
+                        hurt(w, &shared, slot, &mut vitals, 1.0, "starve", None).await?;
+                    }
                     if let Some((began, item, hotbar_slot)) = eating {
                         if slot.selected_hotbar() != hotbar_slot || slot.held_item() != Some(item) {
                             eating = None;
@@ -834,8 +842,10 @@ where
                 }
                 if crate::portal::inside(&shared, slot.position()) && !vitals.is_dead() {
                     let since = *in_portal_since.get_or_insert(now);
-                    let wait = if matches!(slot.game_mode(), 1 | 3) { std::time::Duration::ZERO } else { std::time::Duration::from_secs(4) };
-                    if out_of_portal && shared.other().is_some() && now.duration_since(since) >= wait {
+                    let delay = shared.rules.number(if matches!(slot.game_mode(), 1 | 3) { crate::gamerules::rule::PORTAL_CREATIVE_DELAY } else { crate::gamerules::rule::PORTAL_DELAY });
+                    let wait = std::time::Duration::from_millis(50 * delay.max(0) as u64);
+                    let allowed = shared.dim != 0 || shared.rules.on(crate::gamerules::rule::NETHER_PORTALS);
+                    if out_of_portal && allowed && shared.other().is_some() && now.duration_since(since) >= wait {
                         travel = Some((1 - shared.dim.min(1), None, 3));
                     }
                 } else if shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position()) && !vitals.is_dead() {
@@ -1015,7 +1025,23 @@ async fn hurt<W: AsyncWrite + Unpin>(
     if died {
         let name = slot.name();
         write_typed(w, &titan_protocol::packets::play::PlayerDied { entity_id: slot.entity_id(), message: crate::lang::tr_with("player_died", &[("name", name)]) }).await?;
-        shared.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_died", &[("name", name)]), "white")));
+        if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
+            shared.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_died", &[("name", name)]), "white")));
+        }
+        if !shared.rules.on(crate::gamerules::rule::KEEP_INVENTORY) {
+            // Everything carried falls where the player died, and the experience is gone.
+            let at = slot.position();
+            if let Some(stacks) = slot.inventory() {
+                for (i, stack) in stacks.iter().enumerate().skip(1) {
+                    if crate::container::item_of(stack).is_some() {
+                        shared.drops.spawn(&shared.players, shared.next_entity_id(), (at.0, at.1 + 1.0, at.2), stack.clone());
+                        slot.record_stack(i as i16, &[0]);
+                    }
+                }
+                write_typed(w, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks: vec![vec![0]; 46], carried: vec![0] }).await?;
+            }
+            slot.reset_xp();
+        }
         info!("§c! §f{name}§r died");
         tracing::debug!("{name} died at {:?} in {}", slot.position(), shared.dimension_name());
         shared.plugins.on_death(shared, name);

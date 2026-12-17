@@ -97,8 +97,13 @@ pub fn packet(center: (f64, f64, f64), power: f32, block_count: i32) -> Vec<u8> 
 /// An explosion: blocks go (dropping what they drop), TNT caught in it is
 /// lit, and players and creatures near it are hurt and thrown back.
 pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32) {
+    explode_by(shared, center, power, true);
+}
+
+/// An explosion that may leave the blocks alone (a creeper with mob griefing off).
+pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_blocks: bool) {
     let blocks = shared.world.blocks();
-    let hit = reached(shared, center, power);
+    let hit = if breaks_blocks { reached(shared, center, power) } else { BTreeSet::new() };
     shared.players.broadcast_near(packet(center, power, hit.len() as i32).into(), center.0.floor() as i32, center.2.floor() as i32);
     // What falls out is gathered into a few stacks rather than one item per block.
     let mut loot: BTreeMap<i32, u32> = BTreeMap::new();
@@ -150,6 +155,13 @@ pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32) {
 
 /// Lights TNT at `pos` (the block is already gone): it flashes, then goes off after `fuse` ticks.
 pub fn prime(shared: &Shared, pos: Pos, fuse: i64) {
+    // With the rule off TNT does nothing; it is put back.
+    if !shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) {
+        if let Some(tnt) = shared.world.blocks().state_of("tnt") {
+            let _ = shared.edit_block(pos, tnt);
+        }
+        return;
+    }
     let id = shared.next_entity_id();
     let at = (f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5);
     shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::from_u128(0x7E47_0000_0000_0000_0000_0000_0000_0000 | id as u128), kind: TNT, x: at.0, y: at.1, z: at.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
@@ -164,6 +176,9 @@ pub fn ignite(shared: &Shared, held: &str, pos: Pos) -> bool {
     let is_tnt = shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "tnt");
     if !is_tnt || !matches!(held, "flint_and_steel" | "fire_charge") {
         return false;
+    }
+    if !shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) {
+        return true;
     }
     if shared.edit_block(pos, 0).is_ok() {
         prime(shared, pos, FUSE);

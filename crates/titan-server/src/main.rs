@@ -43,6 +43,7 @@ mod placement;
 mod playerdata;
 mod dragon;
 mod particles;
+mod gamerules;
 mod players;
 mod redstone;
 mod portal;
