@@ -24,6 +24,8 @@ pub enum Kind {
     Vanilla,
     /// Minecraft's own generator, for the nether.
     Nether,
+    /// Minecraft's own generator, for the end.
+    End,
 }
 
 impl Kind {
@@ -33,6 +35,7 @@ impl Kind {
             Self::Terrain => "terrain",
             Self::Vanilla => "vanilla",
             Self::Nether => "nether",
+            Self::End => "end",
         }
     }
 
@@ -42,6 +45,7 @@ impl Kind {
             "terrain" => Some(Self::Terrain),
             "vanilla" => Some(Self::Vanilla),
             "nether" => Some(Self::Nether),
+            "end" => Some(Self::End),
             _ => None,
         }
     }
@@ -164,10 +168,12 @@ fn state_by_properties(spec: &str) -> Option<u16> {
 }
 
 impl Vanilla {
-    fn new(seed: u64, blocks: &WorldBlocks, nether: bool) -> Self {
+    fn new(seed: u64, blocks: &WorldBlocks, kind: Kind) -> Self {
         let data = titan_worldgen::density::Data::load();
-        let overworld = Box::new(if nether {
+        let overworld = Box::new(if kind == Kind::Nether {
             titan_worldgen::overworld::Overworld::nether(&data, seed as i64)
+        } else if kind == Kind::End {
+            titan_worldgen::overworld::Overworld::end(&data, seed as i64)
         } else {
             titan_worldgen::overworld::Overworld::new(&data, seed as i64)
         });
@@ -333,7 +339,7 @@ impl Generator {
             spruce_leaves: state("spruce_leaves[persistent=true]"),
             ores,
         };
-        let vanilla = matches!(kind, Kind::Vanilla | Kind::Nether).then(|| Box::new(Vanilla::new(seed, blocks, kind == Kind::Nether)));
+        let vanilla = matches!(kind, Kind::Vanilla | Kind::Nether | Kind::End).then(|| Box::new(Vanilla::new(seed, blocks, kind)));
         Self { kind, seed, vanilla, p, biomes: BiomeIds::load(), flat_biome }
     }
 
@@ -415,7 +421,7 @@ impl Generator {
         let columns: [i32; 256] = match self.kind {
             Kind::Flat => [self.flat_biome; 256],
             Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4)))),
-            Kind::Vanilla | Kind::Nether => {
+            Kind::Vanilla | Kind::Nether | Kind::End => {
                 let vanilla = self.vanilla.as_ref().expect("vanilla generator");
                 return vanilla.overworld.chunk_block_biomes(cx, cz).iter().map(|section| section.iter().map(|&i| vanilla.biome_ids[usize::from(i)]).collect()).collect();
             }
@@ -429,7 +435,7 @@ impl Generator {
         match self.kind {
             Kind::Flat => 4,
             Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - MIN_Y + 1) as u16,
-            Kind::Nether => (128 - MIN_Y) as u16,
+            Kind::Nether | Kind::End => (128 - MIN_Y) as u16,
             Kind::Vanilla => {
                 let ground = self.vanilla.as_ref().expect("vanilla generator").overworld.surface_estimate(x, z);
                 (ground.max(SEA_LEVEL) - MIN_Y + 1).clamp(1, HEIGHT) as u16
@@ -459,6 +465,7 @@ impl Generator {
         match self.kind {
             Kind::Flat => (0.5, f64::from(MIN_Y + 4), 0.5),
             Kind::Nether => (0.5, 64.0, 0.5),
+            Kind::End => (100.5, 49.0, 0.5),
             Kind::Terrain | Kind::Vanilla => {
                 let ground_at = |x: i32, z: i32| match &self.vanilla {
                     Some(vanilla) => vanilla.overworld.surface_estimate(x, z),
@@ -496,7 +503,7 @@ impl Generator {
         match self.kind {
             Kind::Flat => self.flat(),
             Kind::Terrain => self.terrain(cx, cz),
-            Kind::Vanilla | Kind::Nether => self.vanilla.as_ref().expect("vanilla generator").sections(cx, cz),
+            Kind::Vanilla | Kind::Nether | Kind::End => self.vanilla.as_ref().expect("vanilla generator").sections(cx, cz),
         }
     }
 

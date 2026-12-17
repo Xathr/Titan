@@ -80,6 +80,13 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         }
         return true;
     }
+    if crate::portal::insert_eye(shared, held, click.pos) {
+        if slot.game_mode() == 0 {
+            let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+            shared.players.send_to(slot.entity_id(), crate::players::frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+        }
+        return true;
+    }
     if crate::fire::ignite(shared, held, click.pos, click.face) {
         if slot.game_mode() == 0 {
             crate::building::wear_held_tool(shared, slot, |_| 1);

@@ -1185,6 +1185,45 @@ mod tests {
         assert_eq!(name(at), "oak_sapling");
     }
 
+    /// A ring of twelve end portal frames, filled with eyes of ender, opens the
+    /// portal; going through puts you on the obsidian platform of the end, with
+    /// the way back built on the main island.
+    #[tokio::test]
+    async fn eyes_of_ender_open_the_way_to_the_end() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let end = shared.dimension(2);
+        assert_eq!(end.dim, 2);
+        let blocks = shared.world.blocks();
+        let name = |pos: (i32, i32, i32)| blocks.name_of(shared.world.block_at(pos.0, pos.1, pos.2).unwrap()).to_owned();
+        // The ring round (30, -60, 30), each frame facing in.
+        let mut frames = Vec::new();
+        for k in -1..=1 {
+            for (x, z, facing) in [(30 + k, 28, "south"), (30 + k, 32, "north"), (28, 30 + k, "east"), (32, 30 + k, "west")] {
+                frames.push(((x, -60, z), blocks.parse_state(&format!("end_portal_frame[eye=false,facing={facing}]")).unwrap()));
+            }
+        }
+        shared.edit_many(&frames);
+        for (i, (pos, _)) in frames.iter().enumerate() {
+            assert!(crate::portal::insert_eye(&shared, "ender_eye", *pos));
+            let opened = name((30, -60, 30)) == "end_portal";
+            assert_eq!(opened, i == frames.len() - 1, "after eye {i}");
+        }
+        assert!(!crate::portal::insert_eye(&shared, "ender_eye", frames[0].0), "a frame holds one eye");
+        assert!(crate::portal::in_end_portal(&shared, (29.5, -60.0, 31.5)));
+        let to = tokio::task::spawn_blocking(move || crate::portal::end_arrival(&end)).await.unwrap();
+        assert_eq!(to, (100.5, 49.0, 0.5));
+        let end = shared.dimension(2);
+        let end_name = |pos: (i32, i32, i32)| end.world.blocks().name_of(end.world.block_at(pos.0, pos.1, pos.2).unwrap()).to_owned();
+        assert_eq!(end_name((100, 48, 0)), "obsidian");
+        assert_eq!(end_name((102, 48, 2)), "obsidian");
+        assert_eq!(end_name((100, 49, 0)), "air");
+        // The way home, in the middle of the main island.
+        let portal = (1..128).find(|&y| end_name((1, y, 0)) == "end_portal");
+        assert!(portal.is_some(), "an open exit portal");
+        assert!(crate::portal::in_end_portal(&end, (1.5, f64::from(portal.unwrap()), 0.5)));
+    }
+
     /// A frame of obsidian lit with flint and steel opens a portal, which goes
     /// when its frame is broken; going through it builds one in the nether,
     /// and the next trip finds that one again.

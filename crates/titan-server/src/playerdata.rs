@@ -155,6 +155,7 @@ impl PlayerData {
             _ => None,
         }, dim: match tag.get("Dimension").and_then(Tag::as_str) {
             Some("minecraft:the_nether") => 1,
+            Some("minecraft:the_end") => 2,
             _ => 0,
         } })
     }
@@ -183,6 +184,7 @@ impl PlayerData {
 pub fn dimension_name(dim: u8) -> &'static str {
     match dim {
         1 => "minecraft:the_nether",
+        2 => "minecraft:the_end",
         _ => "minecraft:overworld",
     }
 }

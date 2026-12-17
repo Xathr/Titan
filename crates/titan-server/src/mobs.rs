@@ -1038,7 +1038,7 @@ impl Mobs {
             wanted = spawn_zombie(shared, &players, dark_sky, list, rng);
         }
         // The nether's creatures come whatever the light, and to creative players' worlds too.
-        if shared.dim == 1 && shared.config.spawn_monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * players.len() {
+        if shared.dim >= 1 && shared.config.spawn_monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * players.len() {
             wanted = spawn_nether(shared, &players, list, rng);
         }
         drop(state);
@@ -1267,6 +1267,9 @@ fn nether_spawns(ground: &str) -> &'static [(Kind, u32, u32, u32)] {
     }
 }
 
+/// What the end's biomes bring: endermen, in fours.
+const END_SPAWNS: &[(Kind, u32, u32, u32)] = &[(Kind::Enderman, 10, 4, 4)];
+
 /// The monsters a fortress brings, inside its pieces (the game's `FORTRESS_ENEMIES`).
 const FORTRESS_SPAWNS: &[(Kind, u32, u32, u32)] = &[(Kind::Blaze, 10, 2, 3), (Kind::ZombifiedPiglin, 5, 4, 4), (Kind::WitherSkeleton, 8, 5, 5), (Kind::Skeleton, 2, 5, 5), (Kind::MagmaCube, 3, 4, 4)];
 
@@ -1285,7 +1288,7 @@ fn spawn_nether(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
     let ground = shared.world.block_at(x, y - 1, z).map_or("", |s| shared.world.blocks().name_of(s));
     // Inside a fortress its own monsters come instead.
     let in_fortress = shared.world.structure_at((x, y, z)).is_some_and(|s| s == "fortress");
-    let table = if in_fortress { FORTRESS_SPAWNS } else { nether_spawns(ground) };
+    let table = if shared.dim == 2 { END_SPAWNS } else if in_fortress { FORTRESS_SPAWNS } else { nether_spawns(ground) };
     let total: u32 = table.iter().map(|e| e.1).sum();
     let mut pick = (rng.next() % u64::from(total)) as u32;
     let &(kind, _, least, most) = table.iter().find(|e| {

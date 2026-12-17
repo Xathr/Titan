@@ -151,13 +151,15 @@ fn full_registry_body(registry: &str) -> Option<Vec<u8>> {
 /// layers) so chunks are handled alike. The client is told so: in the
 /// `dimension_type` registry the nether's `min_y` and `height` are changed.
 fn nether_as_tall(body: &mut [u8]) {
-    let Some(start) = find(body, b"\x14minecraft:the_nether\x01") else { return };
-    for (key, value) in [(&b"min_y"[..], -64i32), (&b"height"[..], 384)] {
-        let mut tag = vec![3u8, 0, key.len() as u8];
-        tag.extend_from_slice(key);
-        if let Some(at) = find(&body[start..], &tag) {
-            let at = start + at + tag.len();
-            body[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    for name in [&b"\x14minecraft:the_nether\x01"[..], &b"\x11minecraft:the_end\x01"[..]] {
+        let Some(start) = find(body, name) else { continue };
+        for (key, value) in [(&b"min_y"[..], -64i32), (&b"height"[..], 384)] {
+            let mut tag = vec![3u8, 0, key.len() as u8];
+            tag.extend_from_slice(key);
+            if let Some(at) = find(&body[start..], &tag) {
+                let at = start + at + tag.len();
+                body[at..at + 4].copy_from_slice(&value.to_be_bytes());
+            }
         }
     }
 }
@@ -214,12 +216,14 @@ mod tests {
             marker.push(1);
             at += find(&body[at..], &marker).unwrap_or_else(|| panic!("{entry} out of order")) + marker.len();
         }
-        let nether = find(&body, b"\x14minecraft:the_nether\x01").unwrap();
-        for (key, value) in [(&b"min_y"[..], -64i32), (&b"height"[..], 384), (&b"logical_height"[..], 128)] {
-            let mut tag = vec![3u8, 0, key.len() as u8];
-            tag.extend_from_slice(key);
-            let p = nether + find(&body[nether..], &tag).unwrap() + tag.len();
-            assert_eq!(i32::from_be_bytes(body[p..p + 4].try_into().unwrap()), value);
+        for (name, logical) in [(&b"\x14minecraft:the_nether\x01"[..], 128), (&b"\x11minecraft:the_end\x01"[..], 256)] {
+            let start = find(&body, name).unwrap();
+            for (key, value) in [(&b"min_y"[..], -64i32), (&b"height"[..], 384), (&b"logical_height"[..], logical)] {
+                let mut tag = vec![3u8, 0, key.len() as u8];
+                tag.extend_from_slice(key);
+                let p = start + find(&body[start..], &tag).unwrap() + tag.len();
+                assert_eq!(i32::from_be_bytes(body[p..p + 4].try_into().unwrap()), value, "{key:?}");
+            }
         }
     }
 

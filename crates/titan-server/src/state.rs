@@ -74,10 +74,12 @@ pub struct Shared {
     pub overworld_type: i32,
     /// Index of the nether in the `dimension_type` registry.
     pub nether_type: i32,
-    /// The other dimension, once the server has both.
-    other: OnceLock<Weak<Shared>>,
-    /// The overworld keeps the nether alive (the nether holds it only weakly).
-    nether: OnceLock<Arc<Shared>>,
+    /// Index of the end in the `dimension_type` registry.
+    pub end_type: i32,
+    /// Every dimension of the server, the overworld first, once it has them all.
+    all: OnceLock<Vec<Weak<Shared>>>,
+    /// The overworld keeps the others alive (they hold it only weakly).
+    kept: OnceLock<Vec<Arc<Shared>>>,
     /// The nether portals of this dimension.
     pub portals: crate::portal::Portals,
     /// Index of the overworld clock in the `world_clock` registry.
@@ -124,6 +126,7 @@ impl Shared {
         let overworld_clock =
             registry_entry_id("world_clock", "overworld").expect("overworld clock exists");
         let nether_type = registry_entry_id("dimension_type", "the_nether").expect("nether dimension exists");
+        let end_type = registry_entry_id("dimension_type", "the_end").expect("end dimension exists");
         let kind = crate::terrain::Kind::parse(&config.world_type).unwrap_or(crate::terrain::Kind::Terrain);
         let seed = match config.seed {
             0 => random_seed(),
@@ -163,8 +166,8 @@ impl Shared {
             #[cfg(feature = "online")]
             auth,
             dim: 0,
-            other: OnceLock::new(),
-            nether: OnceLock::new(),
+            all: OnceLock::new(),
+            kept: OnceLock::new(),
             portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
             players,
             drops: crate::drops::Drops::default(),
@@ -175,6 +178,7 @@ impl Shared {
             timing,
             overworld_type,
             nether_type,
+            end_type,
             overworld_clock,
             world_ticks: Arc::default(),
             time_offset: Arc::default(),
@@ -193,24 +197,35 @@ impl Shared {
         })
     }
 
-    /// The overworld, with the nether made beside it: what the server runs.
+    /// The overworld, with the nether and the end made beside it: what the server runs.
     pub fn with_nether(self) -> std::io::Result<Arc<Self>> {
+        let nether = Arc::new(self.sibling(1, crate::terrain::Kind::Nether, "DIM-1", "nether_wastes")?);
+        let end = Arc::new(self.sibling(2, crate::terrain::Kind::End, "DIM1", "the_end")?);
+        let overworld = Arc::new(self);
+        let all = vec![Arc::downgrade(&overworld), Arc::downgrade(&nether), Arc::downgrade(&end)];
+        for dim in [&overworld, &nether, &end] {
+            let _ = dim.all.set(all.clone());
+        }
+        let _ = overworld.kept.set(vec![nether, end]);
+        Ok(overworld)
+    }
+
+    /// Another dimension sharing this one's settings, clock, players and plugins,
+    /// kept in its own folder of the world (as the game keeps it).
+    fn sibling(&self, dim: u8, kind: crate::terrain::Kind, folder: &str, biome: &str) -> std::io::Result<Self> {
         let blocks = WorldBlocks::load();
-        let biome = registry_entry_id("worldgen/biome", "nether_wastes").unwrap_or(0);
+        let biome = registry_entry_id("worldgen/biome", biome).unwrap_or(0);
         let seed = self.world.seed();
-        let world = if self.config.world_dir.as_os_str().is_empty() {
-            World::with_generator(biome, blocks, crate::terrain::Kind::Nether, seed)
-        } else {
-            World::open_with(biome, blocks, &self.config.world_dir.join("DIM-1"), crate::terrain::Kind::Nether, seed)?
-        };
-        let nether = Arc::new(Self {
+        let saved = !self.config.world_dir.as_os_str().is_empty();
+        let world = if saved { World::open_with(biome, blocks, &self.config.world_dir.join(folder), kind, seed)? } else { World::with_generator(biome, blocks, kind, seed) };
+        Ok(Self {
             #[cfg(feature = "online")]
             auth: None,
-            dim: 1,
-            other: OnceLock::new(),
-            nether: OnceLock::new(),
-            portals: crate::portal::Portals::load((!self.config.world_dir.as_os_str().is_empty()).then(|| self.config.world_dir.join("DIM-1"))),
-            players: self.players.in_dim(1),
+            dim,
+            all: OnceLock::new(),
+            kept: OnceLock::new(),
+            portals: crate::portal::Portals::load(saved.then(|| self.config.world_dir.join(folder))),
+            players: self.players.in_dim(dim),
             drops: crate::drops::Drops::default(),
             mobs: crate::mobs::Mobs::default(),
             config: self.config.clone(),
@@ -219,6 +234,7 @@ impl Shared {
             timing: self.timing,
             overworld_type: self.overworld_type,
             nether_type: self.nether_type,
+            end_type: self.end_type,
             overworld_clock: self.overworld_clock,
             world_ticks: self.world_ticks.clone(),
             time_offset: self.time_offset.clone(),
@@ -234,30 +250,34 @@ impl Shared {
             plugins: self.plugins.clone(),
             stop_requested: self.stop_requested.clone(),
             save_requested: self.save_requested.clone(),
-        });
-        let overworld = Arc::new(self);
-        let _ = overworld.other.set(Arc::downgrade(&nether));
-        let _ = nether.other.set(Arc::downgrade(&overworld));
-        let _ = overworld.nether.set(nether);
-        Ok(overworld)
+        })
     }
 
-    /// The other dimension, if the server has it.
+    /// The dimension a nether portal leads to from this one (the nether from the
+    /// overworld and back), if the server has it; none from the end.
     pub fn other(&self) -> Option<Arc<Self>> {
-        self.other.get().and_then(Weak::upgrade)
+        match self.dim {
+            0 => self.find(1),
+            1 => self.find(0),
+            _ => None,
+        }
     }
 
-    /// The dimension with this number: this one or the other.
+    fn find(&self, dim: u8) -> Option<Arc<Self>> {
+        self.all.get()?.get(usize::from(dim)).and_then(Weak::upgrade)
+    }
+
+    /// The dimension with this number (this one if the server does not have it).
     pub fn dimension(self: &Arc<Self>, dim: u8) -> Arc<Self> {
-        if dim == self.dim { self.clone() } else { self.other().unwrap_or_else(|| self.clone()) }
+        if dim == self.dim { self.clone() } else { self.find(dim).unwrap_or_else(|| self.clone()) }
     }
 
     /// Every dimension, the overworld first.
     pub fn dimensions(self: &Arc<Self>) -> Vec<Arc<Self>> {
-        let mut all = vec![self.clone()];
-        all.extend(self.other());
-        all.sort_by_key(|d| d.dim);
-        all
+        match self.all.get() {
+            Some(all) => all.iter().filter_map(Weak::upgrade).collect(),
+            None => vec![self.clone()],
+        }
     }
 
     /// The game's name for this dimension.
@@ -267,7 +287,11 @@ impl Shared {
 
     /// This dimension's index in the `dimension_type` registry.
     pub fn dimension_type(&self) -> i32 {
-        if self.dim == 1 { self.nether_type } else { self.overworld_type }
+        match self.dim {
+            1 => self.nether_type,
+            2 => self.end_type,
+            _ => self.overworld_type,
+        }
     }
 
     /// Asks the server to save and stop.

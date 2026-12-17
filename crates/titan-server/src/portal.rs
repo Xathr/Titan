@@ -333,3 +333,134 @@ fn build(shared: &Shared, target: Pos, axis: char) -> Shape {
     fill(shared, &shape);
     shape
 }
+
+// --- the end portal -----------------------------------------------------------
+
+/// Which way each `facing` points, as (x, z).
+fn facing_step(facing: &str) -> Option<(i32, i32)> {
+    Some(match facing {
+        "north" => (0, -1),
+        "south" => (0, 1),
+        "west" => (-1, 0),
+        "east" => (1, 0),
+        _ => return None,
+    })
+}
+
+/// An eye of ender put into an empty end portal frame. Returns whether it went
+/// in; the portal opens when it completes a ring of twelve facing inwards.
+pub fn insert_eye(shared: &Shared, held: &str, pos: Pos) -> bool {
+    if held != "ender_eye" {
+        return false;
+    }
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return false };
+    if blocks.name_of(state) != "end_portal_frame" || blocks.property(state, "eye") != Some("false") {
+        return false;
+    }
+    let _ = shared.edit_block(pos, blocks.changed(state, &[("eye", "true")]));
+    sound(shared, "block.end_portal_frame.fill", pos);
+    open_end_portal(shared, pos);
+    true
+}
+
+fn sound(shared: &Shared, name: &str, pos: Pos) {
+    if let Some(sound) = crate::sounds::id(name) {
+        let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
+        shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 1.0, pitch: 1.0 }), pos.0, pos.2);
+    }
+}
+
+/// Opens the portal of the ring a frame belongs to, if all twelve frames of it hold eyes.
+fn open_end_portal(shared: &Shared, frame_pos: Pos) {
+    let blocks = shared.world.blocks();
+    let frame_at = |p: Pos| shared.world.block_at(p.0, p.1, p.2).filter(|s| blocks.name_of(*s) == "end_portal_frame");
+    let Some(facing) = frame_at(frame_pos).and_then(|s| blocks.property(s, "facing")).and_then(facing_step) else { return };
+    let side = (facing.1.abs(), facing.0.abs());
+    for o in -1..=1 {
+        let centre = (frame_pos.0 + facing.0 * 2 + side.0 * o, frame_pos.1, frame_pos.2 + facing.1 * 2 + side.1 * o);
+        let ring = (-1..=1).flat_map(|k| {
+            [((centre.0 + k, centre.2 - 2), "south"), ((centre.0 + k, centre.2 + 2), "north"), ((centre.0 - 2, centre.2 + k), "east"), ((centre.0 + 2, centre.2 + k), "west")]
+        });
+        let whole = ring.into_iter().all(|((x, z), want)| frame_at((x, centre.1, z)).is_some_and(|s| blocks.property(s, "facing") == Some(want) && blocks.property(s, "eye") == Some("true")));
+        if whole {
+            let Some(portal) = blocks.state_of("end_portal") else { return };
+            let edits: Vec<(Pos, u16)> = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| ((centre.0 + dx, centre.1, centre.2 + dz), portal))).collect();
+            shared.edit_many(&edits);
+            sound(shared, "block.end_portal.spawn", centre);
+            return;
+        }
+    }
+}
+
+/// Whether the player's body is in an end portal.
+pub fn in_end_portal(shared: &Shared, feet: (f64, f64, f64)) -> bool {
+    let (x, z) = (feet.0.floor() as i32, feet.2.floor() as i32);
+    [feet.1, feet.1 + 0.5].iter().any(|y| shared.world.block_at_resident(x, y.floor() as i32, z).is_some_and(|s| shared.world.blocks().name_of(s) == "end_portal"))
+}
+
+/// Where a player arrives in the end: on the obsidian platform at (100, 49, 0),
+/// made (or made again) as the game makes it. Also builds the way back.
+pub fn end_arrival(end: &Shared) -> (f64, f64, f64) {
+    let blocks = end.world.blocks();
+    let obsidian = blocks.state_of("obsidian").unwrap_or(0);
+    let mut edits = Vec::new();
+    for dz in -2..=2 {
+        for dx in -2..=2 {
+            for dy in -1..3 {
+                let at = (100 + dx, 49 + dy, dz);
+                let block = if dy == -1 { obsidian } else { 0 };
+                if end.world.block_at(at.0, at.1, at.2) != Some(block) {
+                    edits.push((at, block));
+                }
+            }
+        }
+    }
+    end.edit_many(&edits);
+    exit_podium(end);
+    (100.5, 49.0, 0.5)
+}
+
+/// The exit portal on top of the main island, as `EndPodiumFeature` builds it.
+/// There is no dragon to beat yet, so it is built open from the start.
+fn exit_podium(end: &Shared) {
+    let blocks = end.world.blocks();
+    let name = |p: Pos| end.world.block_at(p.0, p.1, p.2).map_or("", |s| blocks.name_of(s));
+    // Already built: its pillar of bedrock stands at the middle.
+    if (1..128).any(|y| name((0, y, 0)) == "bedrock") {
+        return;
+    }
+    let Some(top) = (1..128).rev().find(|&y| !matches!(name((0, y, 0)), "air" | "")) else { return };
+    let origin = (0, top, 0);
+    let id = |spec: &str| blocks.parse_state(spec).unwrap_or(0);
+    let (bedrock, stone, portal) = (id("bedrock"), id("end_stone"), id("end_portal"));
+    let mut edits = Vec::new();
+    for z in -4..=4 {
+        for y in origin.1 - 1..=origin.1 + 32 {
+            for x in -4..=4 {
+                let d = f64::from(x * x + (y - origin.1) * (y - origin.1) + z * z);
+                let inside = d < 6.25;
+                if !inside && d >= 12.25 {
+                    continue;
+                }
+                let block = if y < origin.1 {
+                    if inside { bedrock } else { stone }
+                } else if y > origin.1 {
+                    0
+                } else if !inside {
+                    bedrock
+                } else {
+                    portal
+                };
+                edits.push(((x, y, z), block));
+            }
+        }
+    }
+    for y in 0..4 {
+        edits.push(((0, origin.1 + y, 0), bedrock));
+    }
+    for (facing, (dx, dz)) in [("north", (0, -1)), ("east", (1, 0)), ("south", (0, 1)), ("west", (-1, 0))] {
+        edits.push(((dx, origin.1 + 2, dz), id(&format!("wall_torch[facing={facing}]"))));
+    }
+    end.edit_many(&edits);
+}

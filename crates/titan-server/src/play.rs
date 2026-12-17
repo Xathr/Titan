@@ -103,7 +103,11 @@ type Trip = (u8, Option<(f64, f64, f64)>, u8);
 
 /// The sea level the client is told of (it only colours the fog by it).
 fn sea_level(shared: &Shared) -> i32 {
-    if shared.dim == 1 { 32 } else { 63 }
+    match shared.dim {
+        1 => 32,
+        2 => 0,
+        _ => 63,
+    }
 }
 
 fn square(center: (i32, i32), radius: i32) -> Vec<(i32, i32)> {
@@ -229,7 +233,7 @@ where
         &LoginPlay {
             entity_id: slot.entity_id(),
             hardcore: false,
-            dimension_names: vec!["minecraft:overworld".to_owned(), "minecraft:the_nether".to_owned()],
+            dimension_names: vec!["minecraft:overworld".to_owned(), "minecraft:the_nether".to_owned(), "minecraft:the_end".to_owned()],
             max_players: shared.config.max_players as i32,
             view_distance: radius,
             simulation_distance: radius,
@@ -813,6 +817,11 @@ where
                     if out_of_portal && shared.other().is_some() && now.duration_since(since) >= wait {
                         travel = Some((1 - shared.dim.min(1), None, 3));
                     }
+                } else if crate::portal::in_end_portal(&shared, slot.position()) && !vitals.is_dead() {
+                    // An end portal takes you at once: into the end, or out of it home.
+                    if out_of_portal {
+                        travel = Some((if shared.dim == 2 { 0 } else { 2 }, None, if shared.dim == 2 { 0 } else { 3 }));
+                    }
                 } else {
                     in_portal_since = None;
                     out_of_portal = true;
@@ -834,6 +843,19 @@ where
             let there = home.dimension(dim);
             let to = match place {
                 Some(place) => place,
+                // Into the end: onto its platform.
+                None if there.dim == 2 => {
+                    let end = there.clone();
+                    match tokio::task::spawn_blocking(move || crate::portal::end_arrival(&end)).await {
+                        Ok(to) => to,
+                        Err(_) => continue,
+                    }
+                }
+                // Out of the end: to the bed slept in, or the world's spawn.
+                None if shared.dim == 2 => {
+                    let bed = slot.bed().filter(|b| home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
+                    bed.unwrap_or_else(|| home.world.spawn())
+                }
                 None => {
                     let (from_dim, to_dim, from) = (shared.clone(), there.clone(), slot.position());
                     match tokio::task::spawn_blocking(move || crate::portal::destination(&from_dim, &to_dim, from)).await {
