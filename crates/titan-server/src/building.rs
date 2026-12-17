@@ -582,6 +582,11 @@ fn try_place(
                 }
             }
         }
+        // A banner's block entity, so clients draw it.
+        if blocks.name_of(placement.state).ends_with("_banner") {
+            shared.world.entities().add_banner(placement.pos);
+            shared.world.forget_encoding((placement.pos.0 >> 4, placement.pos.2 >> 4));
+        }
         // A new sign gets its (blank) text and the player writes on it.
         if is_sign(blocks, placement.state) {
             shared.world.entities().create(placement.pos, blocks.def_of(placement.state).is_some_and(|d| d.name.contains("hanging")));

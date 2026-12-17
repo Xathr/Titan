@@ -105,8 +105,38 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
         };
     }
 
-    // A hanging sign hangs from the underside of a block (from a chain, attached).
+    // Banners stand on the ground (turned like the player) or hang on a wall.
+    if def.name.ends_with("_banner") && !def.name.contains("wall") {
+        return match click.face {
+            0 => None,
+            1 => {
+                let rotation = (((180.0 + click.yaw) * 16.0 / 360.0 + 0.5).floor() as i64 & 15).to_string();
+                Some(Placement { pos: target, state: def.with(held, &[("rotation", rotation.as_str())]), extra: None })
+            }
+            _ => {
+                let wall = blocks.def_named(&def.name.replace("_banner", "_wall_banner"))?;
+                let state = wall.with(wall.default_state(), &[("facing", face_name(click.face))]);
+                Some(Placement { pos: target, state, extra: None })
+            }
+        };
+    }
+
+    // A hanging sign hangs from the underside of a block (from a chain,
+    // attached), or from the side of one: then it faces across the wall,
+    // away from where the player looks (`WallHangingSignBlock`).
     if def.name.ends_with("_hanging_sign") && !def.name.contains("wall") {
+        if click.face >= 2 {
+            let wall = blocks.def_named(&def.name.replace("_hanging_sign", "_wall_hanging_sign"))?;
+            let (look_x, look_z) = (-f64::from(click.yaw.to_radians().sin()), f64::from(click.yaw.to_radians().cos()));
+            let facing = if matches!(click.face, 4 | 5) {
+                if look_z > 0.0 { "north" } else { "south" }
+            } else if look_x > 0.0 {
+                "west"
+            } else {
+                "east"
+            };
+            return Some(Placement { pos: target, state: wall.with(wall.default_state(), &[("facing", facing)]), extra: None });
+        }
         if click.face != 0 {
             return None;
         }
@@ -298,6 +328,12 @@ pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
     if name.ends_with("_hanging_sign") && !name.contains("wall") {
         return vec![Need::Solid((0, 1, 0))];
     }
+    if name.ends_with("_wall_banner") {
+        return vec![Need::Solid(step(opposite(facing.unwrap_or("north"))))];
+    }
+    if name.ends_with("_banner") {
+        return vec![Need::Solid((0, -1, 0))];
+    }
     if name.ends_with("_sign") && !name.contains("hanging") {
         return vec![Need::Solid((0, -1, 0))];
     }
@@ -367,12 +403,22 @@ mod tests {
     }
 
     #[test]
-    fn hanging_signs_hang_from_the_underside_only() {
+    fn banners_stand_on_the_ground_or_hang_on_a_wall() {
+        let (_, name) = place("red_banner", &click((0, 64, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(name, "red_banner");
+        let (_, name) = place("red_banner", &click((0, 64, 0), 5, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(name, "red_wall_banner");
+        assert!(place("red_banner", &click((0, 64, 0), 0, 0.5, 0.0, 0.0), 1).is_none());
+    }
+
+    #[test]
+    fn hanging_signs_hang_from_the_underside_or_the_side_of_a_block() {
+        let (_, name) = place("oak_hanging_sign", &click((0, 64, 0), 5, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(name, "oak_wall_hanging_sign");
         let (p, name) = place("oak_hanging_sign", &click((0, 64, 0), 0, 0.5, 0.0, 0.0), 1).unwrap();
         assert_eq!(name, "oak_hanging_sign");
         assert_eq!((prop(p.state, "rotation").as_str(), prop(p.state, "attached").as_str()), ("8", "false"));
         assert!(place("oak_hanging_sign", &click((0, 64, 0), 1, 0.5, 0.0, 0.0), 1).is_none());
-        assert!(place("oak_hanging_sign", &click((0, 64, 0), 3, 0.5, 0.0, 0.0), 1).is_none());
     }
 
     #[test]

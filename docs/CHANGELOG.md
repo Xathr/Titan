@@ -1,6 +1,7 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Banners and wall hanging signs.** Banners stand on the ground, turned the way you face, or hang on a wall, and are kept with the world. Hanging signs can now hang from the side of a block too, across the wall as in the game.
 - **Enchanting tables work.** Put in an item and lapis: the three offers, their level costs and the hinted enchantment are worked out as the game does it, with bookshelves round the table (up to fifteen) raising the best offer to 30 levels. Choosing one takes the lapis and levels, enchants the item (a book becomes an enchanted book), and the next offers change.
 - **Enchantments work.** Sharpness, smite and bane of arthropods hit harder, knockback throws further and looting brings more drops; protection and feather falling take damage off; efficiency digs faster; unbreaking makes tools last; silk touch keeps ore, glass, grass, ice and the like whole; fortune gets more from ore. Enchanted and named tools now wear out as plain ones do.
 - **Anvils and grindstones know enchantments.** An anvil puts the enchantments of a second item or an enchanted book onto the first (two of the same level make the next, ones that cannot go together are refused), with the game's prices and its rising cost for items worked again and again; renaming and repairing keep what is on the item. A grindstone takes everything but curses off, and an enchanted book with nothing left becomes a book.

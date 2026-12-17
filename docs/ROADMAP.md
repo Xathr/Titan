@@ -54,7 +54,6 @@ refresh rather than a code change.
 
 ## Known gaps in building
 
-* Banners and wall hanging signs are not placeable yet.
 * Light spreads like vanilla within a chunk: sky light falls through clear
   blocks and spreads sideways, leaves and water dim it, and torches, glowstone
   and other glowing blocks light their surroundings. Across chunk borders only

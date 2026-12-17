@@ -12,6 +12,8 @@ use serde_json::{Value, json};
 
 /// The id of `minecraft:sign` in the `minecraft:block_entity_type` registry.
 pub const SIGN_TYPE: i32 = 7;
+/// The banner in the `minecraft:block_entity_type` registry.
+pub const BANNER_TYPE: i32 = 20;
 /// The id of `minecraft:hanging_sign`.
 pub const HANGING_SIGN_TYPE: i32 = 8;
 /// Slots in a single chest.
@@ -166,6 +168,8 @@ pub struct BlockEntities {
     furnaces: Mutex<BTreeMap<Pos, Furnace>>,
     /// Where crops that are still growing stand.
     crops: Mutex<std::collections::BTreeSet<Pos>>,
+    /// Where banners stand (plain ones: their colour is the block's).
+    banners: Mutex<std::collections::BTreeSet<Pos>>,
     /// Each player's ender chest, by their id.
     ender: Mutex<BTreeMap<String, Vec<Vec<u8>>>>,
     dirty: std::sync::atomic::AtomicBool,
@@ -193,6 +197,12 @@ impl BlockEntities {
         if self.crops.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos) {
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
+    }
+
+    /// A banner was placed: the client draws it from its block entity.
+    pub fn add_banner(&self, pos: Pos) {
+        self.banners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn crops(&self) -> Vec<Pos> {
@@ -292,7 +302,7 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some();
+        let gone = self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.banners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos);
         if gone {
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
@@ -317,7 +327,11 @@ impl BlockEntities {
         let signs = self.signs();
         let low = (chunk.0 * 16, i32::MIN, chunk.1 * 16);
         let high = (chunk.0 * 16 + 15, i32::MAX, chunk.1 * 16 + 15);
-        signs.range(low..=high).filter(|((x, _, z), _)| (low.0..=high.0).contains(x) && (low.2..=high.2).contains(z)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect()
+        let inside = |(x, _, z): &Pos| (low.0..=high.0).contains(x) && (low.2..=high.2).contains(z);
+        let mut out: Vec<Entry> = signs.range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect();
+        // A banner with no patterns: an empty compound.
+        out.extend(self.banners.lock().unwrap_or_else(|e| e.into_inner()).range(low..=high).filter(|pos| inside(pos)).map(|pos| (*pos, BANNER_TYPE, vec![10, 0])));
+        out
     }
 
     pub fn load(path: &Path) -> Self {
@@ -355,6 +369,11 @@ impl BlockEntities {
                 this.chests().insert((x, y, z), items);
             }
         }
+        for entry in root.get("banners").and_then(Value::as_array).into_iter().flatten() {
+            if let (Some(x), Some(y), Some(z)) = (entry[0].as_i64(), entry[1].as_i64(), entry[2].as_i64()) {
+                this.banners.lock().unwrap_or_else(|e| e.into_inner()).insert((x as i32, y as i32, z as i32));
+            }
+        }
         for entry in root.get("crops").and_then(Value::as_array).into_iter().flatten() {
             if let (Some(x), Some(y), Some(z)) = (entry[0].as_i64(), entry[1].as_i64(), entry[2].as_i64()) {
                 this.crops.lock().unwrap_or_else(|e| e.into_inner()).insert((x as i32, y as i32, z as i32));
@@ -377,7 +396,7 @@ impl BlockEntities {
         let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
         let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind })).collect();
         let ender: serde_json::Map<String, Value> = self.ender.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(player, items)| (player.clone(), json!(items.iter().map(|i| to_hex(i)).collect::<Vec<_>>()))).collect();
-        let text = serde_json::to_string(&json!({ "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "crops": self.crops().iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
+        let text = serde_json::to_string(&json!({ "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "crops": self.crops().iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "banners": self.banners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)
