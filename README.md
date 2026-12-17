@@ -2,13 +2,10 @@
 
 # Titan
 
-**Minecraft, minus the weight:** a lean Java Edition server in Rust that does
-almost nothing when nobody is online.
-
-<p align="center">
-  <b>A lean Minecraft: Java Edition server in Rust.</b><br>
-  Fast, tiny, and almost silent when nobody is online.
-</p>
+A Minecraft Java Edition server written from scratch in Rust. It runs
+Minecraft 26.4 (protocol 778) and tries to use as little memory and CPU as
+possible. When nobody's online it sits at around 5 MB of RAM and does
+basically nothing.
 
 <p align="center">
   <img alt="Minecraft 26.4" src="https://img.shields.io/badge/Minecraft-26.4-62b47a">
@@ -17,41 +14,37 @@ almost nothing when nobody is online.
   <img alt="License GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-lightgrey">
 </p>
 
-**Status: early development.** Titan speaks protocol **778 (Minecraft 26.4)**.
-You can join, explore terrain, build, chat and see other players. Mobs and survival are not done yet.
+It's still early, so expect rough edges and missing bits, but it's playable.
+You can join, explore, build, fight mobs, trade with villagers, go to the
+Nether and the End, and kill the dragon.
 
-## Highlights
+## What's in it
 
-- **Light:** about 5 MB of RAM and no CPU when idle; a 1.9 MB binary with no runtime dependencies.
-- **Vanilla terrain, ported:** biomes, caves, ores, trees, geodes, dripstone, lakes and more are checked chunk by chunk against the real game for the same seed. What is left is listed in [docs/TERRAIN_TODO.md](docs/TERRAIN_TODO.md).
-- **Real play:** chat, tab list, other players with held items and armour, block building with light, signs, and `/help`, `/gamemode`, `/give`, `/tp`, `/time`, `/weather`, `/fill`, `/setblock`, `/msg`, `/kick`, `/ban`, `/whitelist`, `/op` and more, typed in chat or in the server console.
-- **Safe saving:** world, signs and player data (position, game mode, inventory) are saved every `autosave_seconds` and on shutdown.
-- **Editable text:** `lang.toml` holds the player-facing messages, so you can translate or reword them.
-- **Other versions:** clients on Minecraft 1.16 to 26.3 can join too; their protocol is translated inside the server. Switch it off or choose the versions in `titan.toml` (`multiversion`, `allowed_versions`).
-- **Online or offline accounts:** `online_mode` checks logins with Mojang.
+The world generation is a port of the game's own, and I check it chunk by
+chunk against the real game on the same seed. That covers the overworld
+(biomes, caves, ores, trees, villages, strongholds and the rest of the
+structures), the Nether (fortresses, bastions) and the End (end cities). Whatever
+isn't matching yet is tracked in [docs/TERRAIN_TODO.md](docs/TERRAIN_TODO.md).
 
-## What works
+Other stuff that works:
 
-| Area | State |
-|---|---|
-| Server list, login (online and offline), configuration, keep-alive | working |
-| Generated overworld (and a flat world option), chunks streaming in | working |
-| Building and breaking blocks, sky and block light, fluids | working |
-| Signs and hanging signs (text kept across restarts) | working |
-| Chat, tab list, commands | working |
-| Other players: movement, sneaking, held items, armour | working |
-| Saving: world, player data | working |
-| Chests (single and double, with contents kept) | working |
-| Crafting (inventory grid and crafting table) and furnaces | working |
-| Dropped items and pickup (survival) | working |
-| Health, hunger and eating, experience, fall and void damage, death and respawn | working |
-| Banners, wall hanging signs | working |
-| Animals (pigs, cows, sheep, chickens): wandering, hitting, drops | working |
-| Villagers: jobs from nearby workstations, trading, levels | working |
-| Zombies (chase and hit), armour, weapon cooldowns, PvP | working |
-| Skeletons, spiders, creepers; structures with their mobs (vindicators, evokers, pillagers, witches, drowned, guardians) and spawners | working |
+- Survival basics: health, hunger, XP, fall damage, death and respawning
+- Chests, crafting, furnaces, dropped items
+- Animals, villagers with trading, and the usual hostile mobs, plus the ones
+  that live in structures
+- Nether portals, End portals, the dragon fight and end gateways
+- Signs, banners, light, water and lava
+- Chat, the tab list, and the usual commands (`/gamemode`, `/give`, `/tp`,
+  `/time`, `/weather`, `/fill`, `/setblock`, `/ban`, `/op`, ...). `/help`
+  lists them all. You can type them in game or in the server console.
+- Saving the world and player data on a timer and on shutdown
+- Online mode (Mojang account checks) or offline mode
+- Older clients, anything from 1.16 up to 26.3, can join too. The server
+  translates for them. You can turn that off or limit it to certain versions.
 
-## Quick start
+## Running it
+
+You need Rust installed.
 
 ```bash
 git clone https://github.com/xathr/titan.git
@@ -59,98 +52,92 @@ cd titan
 cargo run --release
 ```
 
-Add `localhost` as a server in a Minecraft 26.4 client and you will see
-Titan's MOTD and player count. Full instructions for Linux, macOS, Windows
-and systemd are in [docs/INSTALL.md](docs/INSTALL.md).
+Then add `localhost` as a server in Minecraft 26.4. There are more detailed
+instructions for Linux, macOS, Windows and systemd in
+[docs/INSTALL.md](docs/INSTALL.md).
 
-## Configuration
+## Config
 
-Titan writes a default `titan.toml` in its working directory on first run:
+The first time it runs, Titan creates a `titan.toml` in the folder you run
+it from. Here are the main settings:
 
 ```toml
-address = "0.0.0.0"       # interface to listen on
-port = 25565              # TCP port
+address = "0.0.0.0"
+port = 25565
 motd = "A Titan Minecraft Server"
-max_players = 20          # also the limit: further logins are refused
-worker_threads = 0        # 0 = automatic (CPU count, at most 2)
-view_distance = 8         # chunks sent around each player (2-32)
-world_dir = "world"       # where the world is saved (empty = never save)
-autosave_seconds = 30     # how often changes are written (0 = only on shutdown)
-compression_threshold = 256 # compress packets over 256 bytes for players over the internet; -1 = off
-compress_local = false     # players on this machine or the LAN are sent plain (saves CPU)
-online_mode = true        # check accounts with Mojang; false lets anyone join with any name
-multiversion = true       # let Minecraft 1.16 to 26.3 join too (translated)
-allowed_versions = ["*"]  # or ["1.21.*", "26.1-26.3"]
+max_players = 20
+worker_threads = 0          # 0 picks for you
+view_distance = 8           # 2 to 32
+world_dir = "world"         # leave empty to never save
+autosave_seconds = 30       # 0 only saves on shutdown
+compression_threshold = 256 # -1 turns compression off
+compress_local = false      # don't bother compressing for LAN players
+online_mode = true
+multiversion = true         # let older clients in
+allowed_versions = ["*"]    # or e.g. ["1.21.*", "26.1-26.3"]
 ```
 
-Titan also writes `lang.toml` (messages) next to it on first run. Delete a line in it to get the English text back.
-When a newer Titan adds settings, they are written into your `titan.toml` with your values kept.
+It also writes a `lang.toml` with every message players see, so you can
+reword or translate them. If you delete a line, that message goes back to
+English. New settings from later versions get added to your `titan.toml`
+without touching the values you've already set.
 
-## Console and operators
+Set `RUST_LOG=debug` if you want more logging.
 
-Type commands straight into the server window (no `/` needed), for example
-`op YourName`, `list`, `say hello`, `whitelist on`, `save-all` or `stop`.
-`help` lists them all.
+## Ops, bans and the whitelist
 
-Operators may use every command; everyone else may use only the commands in
-`public_commands` in `titan.toml` (by default `help`, `list`, `me`, `msg`,
-`r`, `ping`, `version`, `plugins`, `tps`, `mspt` and `uptime`). Three plain
-text files, one name per line, sit next to `titan.toml`:
+Type commands straight into the server window, without the `/`. For example
+`op YourName`, `list`, `whitelist on` or `stop`.
 
-| File | What it holds | Changed by |
-|---|---|---|
-| `ops.txt` | operators | `op`, `deop` |
-| `banned.txt` | players who may not join | `ban`, `pardon` |
-| `whitelist.txt` | who may join while the whitelist is on | `whitelist add`, `whitelist remove` |
+Ops can use every command. Everyone else only gets the ones in
+`public_commands` in `titan.toml`, which by default are the harmless ones
+like `help`, `list`, `msg` and `tps`.
 
-Editing a file by hand works too; `reload` reads them again.
+Ops, bans and the whitelist are plain text files next to `titan.toml`, one
+name per line: `ops.txt`, `banned.txt` and `whitelist.txt`. You can edit
+them by hand and run `reload`.
 
 ## Plugins
 
-Titan loads **WebAssembly plugins**: `.wasm` files in the `plugins` folder.
-They can add commands, greet players, filter chat, protect and change blocks,
-and run in a sandbox that keeps a broken plugin from harming the server. How
-to write one, in Rust or another language, is in [docs/PLUGINS.md](docs/PLUGINS.md);
-a complete example is in [`plugin-example/`](plugin-example).
+Plugins are WebAssembly files you drop into the `plugins` folder. They can
+add commands, react to players joining or chatting, protect or change
+blocks, and so on. They run sandboxed, so a broken plugin can't take the
+server down. [docs/PLUGINS.md](docs/PLUGINS.md) explains how to write one,
+and there's a working example in [`plugin-example/`](plugin-example).
 
-Set the `RUST_LOG` environment variable (for example `RUST_LOG=debug`) to
-change log verbosity.
+## How light is it?
 
-## Project layout
+These are numbers from release builds. There's more detail in
+[docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
-| Path | Purpose |
+| | |
 |---|---|
-| `crates/titan-protocol` | Wire format: VarInt, framing, packet definitions. No sockets or logging. |
-| `crates/titan-server` | The `titan` binary: config, networking, connection handling. |
-| `crates/titan-bot` | Test tool: a fake player that joins and walks in circles ([docs/TESTING.md](docs/TESTING.md)). |
-| `crates/titan-multiversion` | Protocol translation for clients on other versions (1.16 to 26.3). |
-| `crates/titan-worldgen` | Vanilla terrain generation, ported and verified against the game. |
-| `crates/titan-datagen` | Developer tool that builds the embedded registry and tag data ([docs/DATAGEN.md](docs/DATAGEN.md)). |
+| Idle, nobody online | ~5 MB RAM, no CPU |
+| 100 players joined | ~7 MB RAM, all in 160 ms |
+| 40 players walking around, all seeing each other | ~5.5 MB, ~5% of one core |
+| Binary size | ~1.9 MB, no runtime dependencies |
+| 100 built-up chunks | ~210 KB RAM, a few KB each on disk |
 
-## Development
+## Code layout
+
+| Crate | What it does |
+|---|---|
+| `titan-protocol` | Packets and the wire format |
+| `titan-server` | The server itself (the `titan` binary) |
+| `titan-worldgen` | World generation |
+| `titan-multiversion` | Translation for older clients |
+| `titan-bot` | A fake player for load testing ([docs/TESTING.md](docs/TESTING.md)) |
+| `titan-datagen` | Builds the game data that gets embedded ([docs/DATAGEN.md](docs/DATAGEN.md)) |
+
+To run the tests and lints:
 
 ```bash
 cargo test --workspace
 cargo clippy --workspace --all-targets
 ```
 
-Releases are tagged `v0.x.0`; each tag corresponds to one milestone, listed in
-the [changelog](docs/CHANGELOG.md). Branching is described in
-[docs/BRANCHING.md](docs/BRANCHING.md).
-
-## Performance goals
-
-Titan is built to be light: shared data is never copied per player, edited
-blocks are stored as small palettes, and nothing runs when nobody is online.
-Measured on a release build (see [docs/PERFORMANCE.md](docs/PERFORMANCE.md)):
-
-| | |
-|---|---|
-| Idle, nobody online | about 5 MB of RAM and no CPU |
-| 100 players in the world | about 7 MB of RAM; all joined in 160 ms |
-| 40 players all walking, all seeing each other | about 5.5 MB and about 5% of one CPU core |
-| Binary | about 1.9 MB, no runtime dependencies |
-| 100 built-up chunks | about 210 KB of RAM, a few KB per chunk on disk |
+What changed in each release is in the [changelog](docs/CHANGELOG.md), and
+how the branches work is in [docs/BRANCHING.md](docs/BRANCHING.md).
 
 ## License
 
