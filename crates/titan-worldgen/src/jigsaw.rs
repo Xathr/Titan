@@ -235,13 +235,27 @@ pub struct Settings<'a> {
     pub expansion_hack: bool,
     /// Whether the first piece is set on the ground.
     pub project_to_surface: bool,
+    /// Pools that stand for others in this start (`PoolAliasLookup`).
+    pub aliases: &'a HashMap<String, String>,
+    /// The connector of the first piece the start is set by.
+    pub start_jigsaw: Option<&'a str>,
+    /// Room kept free at the bottom and the top of the world.
+    pub padding: (i32, i32),
+}
+
+impl Settings<'_> {
+    /// A pool by name, after its alias.
+    fn pool(&self, name: &str) -> Option<&Pool> {
+        let name = bare(name);
+        self.pools.get(self.aliases.get(name).map_or(name, String::as_str))
+    }
 }
 
 /// `JigsawPlacement.addPieces`: the pieces of a structure starting at the chunk
 /// corner `position`, and the spot its biome is judged at.
 pub fn assemble(settings: &Settings<'_>, position: Pos, random: &mut LegacyRandom, land: &dyn Land, biome_ok: &dyn Fn(i32, i32, i32) -> bool) -> Option<(Vec<Placed>, Pos)> {
     let rotation = random.next_int_bounded(4) as u8;
-    let pool = settings.pools.get(settings.start_pool)?;
+    let pool = settings.pool(settings.start_pool)?;
     if pool.weighted.is_empty() {
         return None;
     }
@@ -249,6 +263,15 @@ pub fn assemble(settings: &Settings<'_>, position: Pos, random: &mut LegacyRando
     if matches!(*element, Element::Empty) {
         return None;
     }
+    // A start set by a named connector: the piece is moved so that connector is at the start.
+    let anchor = match settings.start_jigsaw {
+        Some(name) => {
+            let found = element.jigsaws(position, rotation, random).into_iter().find(|j| bare(&j.name) == bare(name))?;
+            (found.pos.0 - position.0, found.pos.1 - position.1, found.pos.2 - position.2)
+        }
+        None => (0, 0, 0),
+    };
+    let position = (position.0 - anchor.0, position.1 - anchor.1, position.2 - anchor.2);
     let mut bounds = element.bounds(position, rotation);
     let (center_x, center_z) = ((bounds[3] + bounds[0]) / 2, (bounds[5] + bounds[2]) / 2);
     let bottom_y = if settings.project_to_surface {
@@ -263,12 +286,16 @@ pub fn assemble(settings: &Settings<'_>, position: Pos, random: &mut LegacyRando
     let lift = bottom_y - (bounds[1] + 1);
     bounds[1] += lift;
     bounds[4] += lift;
+    // `isStartTooCloseToWorldHeightLimits`.
+    if settings.padding != (0, 0) && (bounds[1] < crate::structure::MIN_Y + settings.padding.0 || bounds[4] > crate::structure::MAX_Y - settings.padding.1) {
+        return None;
+    }
     let center = Placed { element, position: (position.0, position.1 + lift, position.2), rotation, bounds, ground_level_delta: 1, junctions: Vec::new() };
-    let center_y = bottom_y;
+    let center_y = bottom_y + anchor.1;
     let mut pieces = vec![center];
     if settings.max_depth > 0 {
         let d = settings.max_distance;
-        let mut free = Free::of([center_x - d, (center_y - d).max(crate::structure::MIN_Y), center_z - d, center_x + d, (center_y + d).min(crate::structure::MAX_Y), center_z + d]);
+        let mut free = Free::of([center_x - d, (center_y - d).max(crate::structure::MIN_Y + settings.padding.0), center_z - d, center_x + d, (center_y + d).min(crate::structure::MAX_Y - settings.padding.1), center_z + d]);
         free.taken.push(bounds);
         let free = Rc::new(RefCell::new(free));
         let mut waiting: Vec<Waiting> = Vec::new();
@@ -294,7 +321,7 @@ fn place_children(settings: &Settings<'_>, pieces: &mut Vec<Placed>, source_inde
         let target_pos = (jigsaw.pos.0 + front.0, jigsaw.pos.1 + front.1, jigsaw.pos.2 + front.2);
         let local_y = jigsaw.pos.1 - source_y;
         let mut base_height: Option<i32> = None;
-        let Some(pool) = settings.pools.get(jigsaw.pool.as_str()) else { continue };
+        let Some(pool) = settings.pool(&jigsaw.pool) else { continue };
         if pool.weighted.is_empty() && !pool.is_empty_pool {
             continue;
         }
@@ -330,7 +357,7 @@ fn place_children(settings: &Settings<'_>, pieces: &mut Vec<Placed>, source_inde
                             if !(p.0 >= hack_box[0] && p.0 <= hack_box[3] && p.1 >= hack_box[1] && p.1 <= hack_box[4] && p.2 >= hack_box[2] && p.2 <= hack_box[5]) {
                                 return 0;
                             }
-                            let child = settings.pools.get(j.pool.as_str());
+                            let child = settings.pool(&j.pool);
                             let child_size = child.map_or(0, Pool::max_height);
                             let fallback_size = child.and_then(|c| settings.pools.get(c.fallback.as_str())).map_or(0, Pool::max_height);
                             child_size.max(fallback_size)

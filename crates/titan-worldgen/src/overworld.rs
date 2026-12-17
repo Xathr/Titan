@@ -1423,6 +1423,17 @@ mod tests {
         assert!(counts.get("prismarine_bricks").copied().unwrap_or(0) > 1000 && counts.get("sea_lantern").copied().unwrap_or(0) > 20);
     }
 
+    /// Trial chambers are assembled from their pools, with the start height and
+    /// pool aliases the game picks, into the same 223 pieces the game makes.
+    #[test]
+    fn trial_chambers_assemble_as_the_game_does() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 1);
+        let start = world.structures_starting_in(0, -56);
+        assert_eq!((start[0].name.as_str(), start[0].pieces.len()), ("trial_chambers", 223));
+        assert_eq!(start[0].pieces[0].bounds[1], -30, "set by its start height, deep under the ground");
+    }
+
     /// Woodland mansions stand where the game puts them, laid out on its grid.
     #[test]
     fn woodland_mansions_stand_where_the_game_puts_them() {

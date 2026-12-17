@@ -164,6 +164,9 @@ impl Kind {
             "elder_guardian" => Kind::ElderGuardian,
             "allay" => Kind::Allay,
             "cave_spider" => Kind::CaveSpider,
+            // The trial chambers' kin of these, made as them for now.
+            "stray" | "bogged" | "poison_skeleton" => Kind::Skeleton,
+            "husk" | "baby_zombie" => Kind::Zombie,
             "silverfish" => Kind::Silverfish,
             _ => return None,
         })
@@ -1285,7 +1288,7 @@ fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
         }
         *delay = rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
         // The spawner is gone (broken): it makes nothing more.
-        if shared.world.block_at_resident(x, y, z).is_none_or(|s| shared.world.blocks().name_of(s) != "spawner") {
+        if shared.world.block_at_resident(x, y, z).is_none_or(|s| !matches!(shared.world.blocks().name_of(s), "spawner" | "trial_spawner")) {
             *delay = u32::MAX;
             continue;
         }

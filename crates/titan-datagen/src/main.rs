@@ -118,7 +118,7 @@ fn deflate(data: &[u8]) -> Result<Vec<u8>> {
 fn templates(dir: &Path) -> Result<Vec<u8>> {
     let mut parts: Vec<(String, Vec<u8>)> = Vec::new();
     let mut states: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
-    for group in ["spring", "desert_well", "fossil", "village", "pillager_outpost", "abandoned_camp", "igloo", "shipwreck", "underwater_ruin", "ruined_portal", "woodland_mansion", "trail_ruins"] {
+    for group in ["spring", "desert_well", "fossil", "village", "pillager_outpost", "abandoned_camp", "igloo", "shipwreck", "underwater_ruin", "ruined_portal", "woodland_mansion", "trail_ruins", "trial_chambers"] {
         let folder = dir.join(group);
         let mut files = Vec::new();
         nbt_files(&folder, &mut files).map_err(|e| format!("{e} (copy it from the server jar, see docs/DATAGEN.md)"))?;
@@ -175,6 +175,11 @@ fn templates(dir: &Path) -> Result<Vec<u8>> {
                             None => String::new(),
                         };
                         let _ = writeln!(out, "B {} {} {} {state}{extra}", pos[0], pos[1], pos[2]);
+                        // A trial spawner: what it makes, as a spawner the template comes with.
+                        if let Some(config) = data.and_then(|d| d["normal_config"].as_str()) {
+                            let mob = config.trim_start_matches("minecraft:").split('/').rev().nth(1).unwrap_or("");
+                            let _ = writeln!(out, "E {} {} {} {mob}_spawner", pos[0], pos[1], pos[2]);
+                        }
                     }
                 }
             }
@@ -487,7 +492,7 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     // The pools villages are assembled from.
     let mut pools = serde_json::Map::new();
     collect_json(&base.join("template_pool"), "", &mut pools)?;
-    pools.retain(|name, _| ["minecraft:village/", "minecraft:pillager_outpost/", "minecraft:abandoned_camp/", "minecraft:trail_ruins/"].iter().any(|p| name.starts_with(p)) || name == "minecraft:empty");
+    pools.retain(|name, _| ["minecraft:village/", "minecraft:pillager_outpost/", "minecraft:abandoned_camp/", "minecraft:trail_ruins/", "minecraft:trial_chambers/"].iter().any(|p| name.starts_with(p)) || name == "minecraft:empty");
     let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers, "processor_list": processors, "template_pool": pools, "structure_set": structure_sets, "structure": structures, "structure_biomes": structure_biomes });
     let text = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;

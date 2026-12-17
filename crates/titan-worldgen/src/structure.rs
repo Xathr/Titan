@@ -207,7 +207,8 @@ pub struct Start {
     /// Whether the land is shaped to it (a thin beard of ground under each piece).
     pub shapes_land: bool,
     /// Whether, instead, ground is filled in round its pieces.
-    pub bury: bool,
+    /// How the land is shaped round it: [`BEARD_THIN`], [`BURY`], [`ENCAPSULATE`] or [`BEARD_BOX`].
+    pub bury: u8,
 }
 
 impl Start {
@@ -234,8 +235,90 @@ struct JigsawStart {
     max_distance: i32,
     expansion_hack: bool,
     project_to_surface: bool,
-    /// The height it starts at (below the surface, for one projected to it).
-    start_height: i32,
+    /// The heights it may start at (below the surface, for one projected to it).
+    start_height: (i32, i32),
+    /// The connector of the first piece it is set by, if it is set by one.
+    start_jigsaw: Option<String>,
+    /// Pools that stand for others, picked once for each start.
+    aliases: Vec<Alias>,
+    /// Room kept free at the bottom and top of the world.
+    padding: (i32, i32),
+}
+
+/// `PoolAliasBinding`.
+#[derive(Debug, Clone)]
+enum Alias {
+    Direct(String, String),
+    Random(String, Vec<(String, i32)>),
+    Group(Vec<(Vec<Alias>, i32)>),
+}
+
+impl Alias {
+    fn parse(v: &Value) -> Option<Self> {
+        let name = |v: &Value| v.as_str().map(|s| bare(s).to_owned());
+        Some(match bare(v["type"].as_str()?) {
+            "direct" => Self::Direct(name(&v["alias"])?, name(&v["target"])?),
+            "random" => Self::Random(name(&v["alias"])?, v["targets"].as_array()?.iter().filter_map(|t| Some((name(&t["data"])?, t["weight"].as_i64().unwrap_or(1) as i32))).collect()),
+            "random_group" => Self::Group(v["groups"].as_array()?.iter().filter_map(|g| Some((g["data"].as_array()?.iter().filter_map(Self::parse).collect(), g["weight"].as_i64().unwrap_or(1) as i32))).collect()),
+            _ => return None,
+        })
+    }
+
+    /// `forEachResolved`.
+    fn resolve(&self, random: &mut LegacyRandom, out: &mut HashMap<String, String>) {
+        fn pick<'a, T>(list: &'a [(T, i32)], random: &mut LegacyRandom) -> Option<&'a T> {
+            let total: i32 = list.iter().map(|e| e.1).sum();
+            if total <= 0 {
+                return None;
+            }
+            let mut roll = random.next_int_bounded(total);
+            list.iter().find(|e| {
+                if roll < e.1 {
+                    true
+                } else {
+                    roll -= e.1;
+                    false
+                }
+            }).map(|e| &e.0)
+        }
+        match self {
+            Self::Direct(alias, target) => {
+                out.entry(alias.clone()).or_insert_with(|| target.clone());
+            }
+            Self::Random(alias, targets) => {
+                if let Some(target) = pick(targets, random) {
+                    out.entry(alias.clone()).or_insert_with(|| target.clone());
+                }
+            }
+            Self::Group(groups) => {
+                if let Some(group) = pick(groups, random) {
+                    for binding in group {
+                        binding.resolve(random, out);
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// A height of the data (`VerticalAnchor`): absolute, or above the bottom or below the top of the world.
+fn anchor(v: &Value) -> Option<i32> {
+    if let Some(a) = v.get("absolute").and_then(Value::as_i64) {
+        return Some(a as i32);
+    }
+    if let Some(a) = v.get("above_bottom").and_then(Value::as_i64) {
+        return Some(MIN_Y + a as i32);
+    }
+    v.get("below_top").and_then(Value::as_i64).map(|a| MAX_Y - a as i32)
+}
+
+/// `HeightProvider`: a fixed height or a range picked from evenly.
+fn height_range(v: &Value) -> Option<(i32, i32)> {
+    match bare(v.get("type").and_then(Value::as_str).unwrap_or("constant")) {
+        "uniform" => Some((anchor(&v["min_inclusive"])?, anchor(&v["max_inclusive"])?)),
+        "constant" if v.get("value").is_some() => anchor(&v["value"]).map(|h| (h, h)),
+        _ => anchor(v).map(|h| (h, h)),
+    }
 }
 
 struct Definition {
@@ -252,7 +335,7 @@ struct Definition {
     setups: Vec<PortalSetup>,
     shapes_land: bool,
     /// The land is filled in round its pieces (strongholds), rather than shaped to meet them.
-    bury: bool,
+    bury: u8,
     jigsaw: Option<JigsawStart>,
     kind: Option<Kind>,
     step: usize,
@@ -369,14 +452,22 @@ impl Structures {
                 counts[step] += 1;
                 let allowed: HashSet<&str> = data.structure_biomes(name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
                 let start_pool = bare(def["start_pool"].as_str().unwrap_or("")).to_owned();
-                // Only plain assemblies whose pools are in the data: no named start connector, no pool aliases.
-                let jigsaw = (def["type"] == "minecraft:jigsaw" && pools.contains_key(&start_pool) && def.get("start_jigsaw_name").is_none() && def.get("pool_aliases").is_none() && def["start_height"].get("absolute").is_some()).then(|| JigsawStart {
+                // Assemblies whose pools are in the data, starting at a height Titan understands.
+                let start_height = height_range(&def["start_height"]);
+                let jigsaw = (def["type"] == "minecraft:jigsaw" && pools.contains_key(&start_pool) && start_height.is_some()).then(|| JigsawStart {
                     start_pool,
                     size: def["size"].as_i64().unwrap_or(0) as i32,
                     max_distance: def["max_distance_from_center"].as_i64().unwrap_or(80) as i32,
                     expansion_hack: def["use_expansion_hack"].as_bool().unwrap_or(false),
                     project_to_surface: def.get("project_start_to_heightmap").is_some(),
-                    start_height: def["start_height"]["absolute"].as_i64().unwrap_or(0) as i32,
+                    start_height: start_height.unwrap_or((0, 0)),
+                    start_jigsaw: def.get("start_jigsaw_name").and_then(Value::as_str).map(str::to_owned),
+                    aliases: def.get("pool_aliases").and_then(Value::as_array).into_iter().flatten().filter_map(Alias::parse).collect(),
+                    padding: match def.get("dimension_padding") {
+                        Some(Value::Object(m)) => (m.get("bottom").and_then(Value::as_i64).unwrap_or(0) as i32, m.get("top").and_then(Value::as_i64).unwrap_or(0) as i32),
+                        Some(v) => (v.as_i64().unwrap_or(0) as i32, v.as_i64().unwrap_or(0) as i32),
+                        None => (0, 0),
+                    },
                 });
                 let kind = match bare(def["type"].as_str().unwrap_or("")) {
                     "jigsaw" if jigsaw.is_some() => Some(Kind::Jigsaw),
@@ -415,7 +506,12 @@ impl Structures {
                         weight: setup["weight"].as_f64().unwrap_or(1.0) as f32,
                     })
                     .collect();
-                Definition { setups, mesa: def.get("mineshaft_type").is_some_and(|t| t == "mesa"), name: bare(name).to_owned(), warm: def.get("biome_temp").is_some_and(|t| t == "warm"), large_probability: def.get("large_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, cluster_probability: def.get("cluster_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").is_some_and(|t| t == "beard_thin" || t == "bury"), bury: def.get("terrain_adaptation").is_some_and(|t| t == "bury"), jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
+                Definition { setups, mesa: def.get("mineshaft_type").is_some_and(|t| t == "mesa"), name: bare(name).to_owned(), warm: def.get("biome_temp").is_some_and(|t| t == "warm"), large_probability: def.get("large_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, cluster_probability: def.get("cluster_probability").and_then(Value::as_f64).unwrap_or(0.0) as f32, beached: def.get("is_beached").and_then(Value::as_bool).unwrap_or(false), shapes_land: def.get("terrain_adaptation").and_then(Value::as_str).is_some_and(|t| t != "none"), bury: match def.get("terrain_adaptation").and_then(Value::as_str) {
+                    Some("bury") => BURY,
+                    Some("encapsulate") => ENCAPSULATE,
+                    Some("beard_box") => BEARD_BOX,
+                    _ => BEARD_THIN,
+                }, jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
             })
             .collect();
         let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
@@ -629,9 +725,19 @@ impl Structures {
         let pieces = match definition.kind? {
             Kind::Jigsaw => {
                 let start = definition.jigsaw.as_ref()?;
-                let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: &start.start_pool, max_depth: start.size, max_distance: start.max_distance, expansion_hack: start.expansion_hack, project_to_surface: start.project_to_surface };
+                // `JigsawStructure.findGenerationPoint`: the height first, then the pools' aliases for this start.
+                let (low, high) = start.start_height;
+                let height = if low == high { low } else { low + random.next_int_bounded(high - low + 1) };
+                let mut aliases = HashMap::new();
+                if !start.aliases.is_empty() {
+                    let mut roll = LegacyRandom::new(self.seed).fork_positional().at(min_x, height, min_z);
+                    for binding in &start.aliases {
+                        binding.resolve(&mut roll, &mut aliases);
+                    }
+                }
+                let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: &start.start_pool, max_depth: start.size, max_distance: start.max_distance, expansion_hack: start.expansion_hack, project_to_surface: start.project_to_surface, aliases: &aliases, start_jigsaw: start.start_jigsaw.as_deref(), padding: start.padding };
                 let biome_ok = |x: i32, y: i32, z: i32| definition.biomes.contains(&land.biome(x, y, z));
-                let (placed, judged_at) = crate::jigsaw::assemble(&settings, (min_x, start.start_height, min_z), &mut random, land, &biome_ok)?;
+                let (placed, judged_at) = crate::jigsaw::assemble(&settings, (min_x, height, min_z), &mut random, land, &biome_ok)?;
                 if !biome_ok(judged_at.0, judged_at.1, judged_at.2) {
                     return None;
                 }
@@ -1129,7 +1235,7 @@ impl Rings {
 /// strongly the nearer the piece (the game's `Beardifier`).
 pub struct Beard {
     /// Rigid pieces: their boxes, how far above the box's bottom their ground is, and whether they are buried.
-    rigid: Vec<(Bounds, i32, bool)>,
+    rigid: Vec<(Bounds, i32, u8)>,
     /// Where pieces join: block positions at ground level.
     junctions: Vec<(i32, i32, i32)>,
     affected: Bounds,
@@ -1177,6 +1283,12 @@ fn include(b: &Bounds, affected: &mut Bounds) {
     }
 }
 
+/// The ways the land is shaped round a structure (`TerrainAdjustment`).
+pub const BEARD_THIN: u8 = 0;
+pub const BURY: u8 = 1;
+pub const ENCAPSULATE: u8 = 2;
+pub const BEARD_BOX: u8 = 3;
+
 /// `getBuryContribution`: ground filled in, most near the piece, none from six blocks off.
 fn bury_contribution(dx: f32, dy: f32, dz: f32) -> f32 {
     let distance_sq = dx * dx + dy * dy + dz * dz;
@@ -1223,8 +1335,17 @@ impl Beard {
         for (b, ground_level_delta, bury) in &self.rigid {
             let dx = (b[0] - x).max(x - b[3]).max(0);
             let dz = (b[2] - z).max(z - b[5]).max(0);
-            let dy = y - (b[1] + ground_level_delta);
-            value += if *bury { bury_contribution(dx as f32, dy as f32 / 2.0, dz as f32) } else { beard_contribution(dx, dy, dz, dy) * 0.8 };
+            let ground = b[1] + ground_level_delta;
+            let to_ground = y - ground;
+            value += match *bury {
+                BURY => bury_contribution(dx as f32, to_ground as f32 / 2.0, dz as f32),
+                ENCAPSULATE => {
+                    let dy = (b[1] - y).max(y - b[4]).max(0);
+                    bury_contribution(dx as f32 / 2.0, dy as f32 / 2.0, dz as f32 / 2.0) * 0.8
+                }
+                BEARD_BOX => beard_contribution(dx, (ground - y).max(y - b[4]).max(0), dz, to_ground) * 0.8,
+                _ => beard_contribution(dx, to_ground, dz, to_ground) * 0.8,
+            };
         }
         for &(jx, jy, jz) in &self.junctions {
             value += beard_contribution(x - jx, y - jy, z - jz, y - jy) * 0.4;
