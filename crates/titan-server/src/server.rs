@@ -621,6 +621,7 @@ mod tests {
             if raw.id == id {
                 return raw.body;
             }
+            assert_ne!(raw.id, PlayDisconnect::ID, "kicked: {}", String::from_utf8_lossy(&raw.body));
         }
     }
 
@@ -1273,6 +1274,99 @@ mod tests {
         let (a, b) = (shared.clone(), nether.clone());
         let again = tokio::task::spawn_blocking(move || crate::portal::destination(&a, &b, back)).await.unwrap();
         assert_eq!(again, there);
+    }
+
+    /// A client going through portals as a real one does: it keeps sending its
+    /// old place for a moment, then takes the new one and stands in the portal
+    /// it arrived by. It is not sent back until it steps out and in again, and
+    /// that holds for a second portal built elsewhere in the nether too.
+    #[tokio::test]
+    async fn portal_trips_do_not_bounce_back() {
+        use titan_protocol::packets::play::Respawn;
+        use titan_protocol::{Reader, WriteExt};
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_tx, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let nether = shared.other().unwrap();
+        // A lit portal in `dim` with its inside at x, x+1 and y..y+2.
+        let build = |dim: &Shared, x: i32, y: i32, z: i32| {
+            let obsidian = dim.world.blocks().state_of("obsidian").unwrap();
+            let mut frame = Vec::new();
+            for fx in x - 1..=x + 2 {
+                for fy in y - 1..=y + 3 {
+                    let edge = fx == x - 1 || fx == x + 2 || fy == y - 1 || fy == y + 3;
+                    frame.push(((fx, fy, z), if edge { obsidian } else { 0 }));
+                }
+            }
+            dim.edit_many(&frame);
+            assert!(crate::fire::ignite(dim, "flint_and_steel", (x, y - 1, z), 1));
+        };
+        build(&shared, 11, -60, 20);
+        let mut s = login_and_join(addr, "Traveller").await;
+        async fn step(s: &mut TcpStream, at: (f64, f64, f64)) {
+            let mut body = Vec::new();
+            body.write_f64(at.0);
+            body.write_f64(at.1);
+            body.write_f64(at.2);
+            body.write_u8(1);
+            write_packet(s, titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, &body).await.unwrap();
+        }
+        // Waits for a trip, playing the client's part; returns where it landed.
+        async fn trip(s: &mut TcpStream, from: (f64, f64, f64)) -> (f64, f64, f64) {
+            next_with_id(s, Respawn::ID).await;
+            // Still where it was, until the new place is taken in.
+            step(s, from).await;
+            let body = next_with_id(s, SYNC_POSITION).await;
+            let mut r = Reader::new(&body);
+            let id = r.read_varint().unwrap();
+            let to = (r.read_f64().unwrap(), r.read_f64().unwrap(), r.read_f64().unwrap());
+            // A real client takes a while to load the new world.
+            for _ in 0..4 {
+                step(s, from).await;
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let mut accept = Vec::new();
+            accept.write_varint(id);
+            write_packet(s, titan_protocol::packets::play::serverbound::ACCEPT_TELEPORTATION, &accept).await.unwrap();
+            to
+        }
+        // Stands at `at` for a while: no trip may come.
+        async fn stay(s: &mut TcpStream, at: (f64, f64, f64)) {
+            for _ in 0..30 {
+                step(s, at).await;
+                let quiet = tokio::time::timeout(Duration::from_millis(50), async {
+                    loop {
+                        let raw = read_packet(s).await.unwrap();
+                        assert_ne!(raw.id, Respawn::ID, "sent through again while standing in the portal it came by");
+                    }
+                })
+                .await;
+                assert!(quiet.is_err());
+            }
+        }
+        const SYNC_POSITION: i32 = <titan_protocol::packets::play::SyncPlayerPosition as Packet>::ID;
+        let start = (12.0, -60.0, 20.5);
+        step(&mut s, start).await;
+        let there = trip(&mut s, start).await;
+        assert!(crate::portal::inside(&nether, there), "{there:?}");
+        stay(&mut s, there).await;
+        // A second portal in the nether, well away from the first.
+        let (bx, by, bz) = (there.0.floor() as i32 + 40, there.1.floor() as i32, there.2.floor() as i32 + 40);
+        build(&nether, bx, by, bz);
+        let second = (f64::from(bx) + 1.0, f64::from(by), f64::from(bz) + 0.5);
+        // Out of the first (for a moment), and into the second.
+        step(&mut s, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        step(&mut s, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        step(&mut s, second).await;
+        let home = trip(&mut s, second).await;
+        assert!(crate::portal::inside(&shared, home), "{home:?}");
+        stay(&mut s, home).await;
     }
 
     /// Fire lit on the ground burns for a while and goes out; next to wood it may take the wood with it.
