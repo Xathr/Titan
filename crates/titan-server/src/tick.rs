@@ -110,6 +110,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
             });
         }
         shared.tick_furnaces();
+        shared.fight.tick(shared, ticks);
         if ticks % IDLE_CHECK_TICKS == 0 {
             shared.world.trim_idle_generation();
         }

@@ -1261,7 +1261,7 @@ pub mod entity_data {
 }
 
 /// One value of an entity's synchronised data.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum DataEntry {
     Flags(u8),
     Pose(i32),
@@ -1271,6 +1271,8 @@ pub enum DataEntry {
     Int(u8, i32),
     /// A yes or no at the given place (whether an animal is a baby).
     Bool(u8, bool),
+    /// A number with a fraction at the given place (a creature's health).
+    Float(u8, f32),
     /// A villager's look: its kind (by biome), job and level.
     Villager { kind: i32, profession: i32, level: i32 },
 }
@@ -1367,7 +1369,7 @@ impl Encode for SetEquipment {
 }
 
 /// Clientbound, Play state, ID 0x65 (Set Entity Metadata).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SetEntityData {
     pub entity_id: i32,
     pub entries: Vec<DataEntry>,
@@ -1411,6 +1413,11 @@ impl Encode for SetEntityData {
                     out.write_u8(index);
                     out.write_varint(1);
                     out.write_varint(v);
+                }
+                DataEntry::Float(index, v) => {
+                    out.write_u8(index);
+                    out.write_varint(3);
+                    out.write_f32(v);
                 }
                 DataEntry::Villager { kind, profession, level } => {
                     // Entity 0-7, living 8-14, mob 15, ageable 16-17, abstract villager 18, then its data.
@@ -2679,5 +2686,46 @@ impl Packet for SetHeldSlot {
 impl Encode for SetHeldSlot {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.slot);
+    }
+}
+
+/// Clientbound, Play state, ID 0x0A (Boss Event): a boss bar at the top of the screen.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BossEvent {
+    pub id: Uuid,
+    pub change: BossChange,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum BossChange {
+    /// Shows the bar: its title, how full, its colour (5 purple), and its flags
+    /// (1 darkens the sky, 2 plays boss music, 4 makes fog).
+    Add { title: String, progress: f32, color: i32, flags: u8 },
+    Remove,
+    Progress(f32),
+}
+
+impl Packet for BossEvent {
+    const ID: i32 = 0x0A;
+}
+
+impl Encode for BossEvent {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_uuid(self.id);
+        match &self.change {
+            BossChange::Add { title, progress, color, flags } => {
+                out.write_varint(0);
+                crate::text::write_component_nbt(out, title, None);
+                out.write_f32(*progress);
+                out.write_varint(*color);
+                out.write_varint(0);
+                out.write_u8(*flags);
+            }
+            BossChange::Remove => out.write_varint(1),
+            BossChange::Progress(progress) => {
+                out.write_varint(2);
+                out.write_f32(*progress);
+            }
+        }
     }
 }

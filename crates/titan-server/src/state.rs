@@ -82,6 +82,8 @@ pub struct Shared {
     kept: OnceLock<Vec<Arc<Shared>>>,
     /// The nether portals of this dimension.
     pub portals: crate::portal::Portals,
+    /// The fight with the dragon (in the end).
+    pub fight: crate::dragon::Fight,
     /// Index of the overworld clock in the `world_clock` registry.
     overworld_clock: i32,
     pub players: Players,
@@ -168,6 +170,7 @@ impl Shared {
             dim: 0,
             all: OnceLock::new(),
             kept: OnceLock::new(),
+            fight: crate::dragon::Fight::default(),
             portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
             players,
             drops: crate::drops::Drops::default(),
@@ -218,7 +221,12 @@ impl Shared {
         let seed = self.world.seed();
         let saved = !self.config.world_dir.as_os_str().is_empty();
         let world = if saved { World::open_with(biome, blocks, &self.config.world_dir.join(folder), kind, seed)? } else { World::with_generator(biome, blocks, kind, seed) };
+        let fight = crate::dragon::Fight::default();
+        if saved {
+            fight.set_folder(self.config.world_dir.join(folder));
+        }
         Ok(Self {
+            fight,
             #[cfg(feature = "online")]
             auth: None,
             dim,
@@ -306,6 +314,11 @@ impl Shared {
 
     pub fn next_entity_id(&self) -> i32 {
         self.next_entity_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// `count` entity ids one after another (a dragon's parts follow its own), the first returned.
+    pub fn reserve_entity_ids(&self, count: i32) -> i32 {
+        self.next_entity_id.fetch_add(count, Ordering::Relaxed)
     }
 
     /// Ticks the world has run, which only advances while players are online.

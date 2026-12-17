@@ -1219,9 +1219,8 @@ mod tests {
         assert_eq!(end_name((102, 48, 2)), "obsidian");
         assert_eq!(end_name((100, 49, 0)), "air");
         // The way home, in the middle of the main island.
-        let portal = (1..128).find(|&y| end_name((1, y, 0)) == "end_portal");
-        assert!(portal.is_some(), "an open exit portal");
-        assert!(crate::portal::in_end_portal(&end, (1.5, f64::from(portal.unwrap()), 0.5)));
+        // The way home is shut until the dragon is beaten.
+        assert!((1..128).all(|y| end_name((1, y, 0)) != "end_portal"), "no open exit portal yet");
     }
 
     /// A frame of obsidian lit with flint and steel opens a portal, which goes

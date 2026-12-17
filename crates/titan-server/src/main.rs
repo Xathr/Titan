@@ -41,6 +41,7 @@ mod play;
 mod plugins;
 mod placement;
 mod playerdata;
+mod dragon;
 mod players;
 mod portal;
 mod section;

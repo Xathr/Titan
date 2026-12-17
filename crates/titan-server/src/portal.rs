@@ -393,6 +393,12 @@ fn open_end_portal(shared: &Shared, frame_pos: Pos) {
     }
 }
 
+/// Whether the player's body is in an end gateway.
+pub fn in_gateway(shared: &Shared, feet: (f64, f64, f64)) -> bool {
+    let (x, z) = (feet.0.floor() as i32, feet.2.floor() as i32);
+    [feet.1, feet.1 + 1.0].iter().any(|y| shared.world.block_at_resident(x, y.floor() as i32, z).is_some_and(|s| shared.world.blocks().name_of(s) == "end_gateway"))
+}
+
 /// Whether the player's body is in an end portal.
 pub fn in_end_portal(shared: &Shared, feet: (f64, f64, f64)) -> bool {
     let (x, z) = (feet.0.floor() as i32, feet.2.floor() as i32);
@@ -421,8 +427,8 @@ pub fn end_arrival(end: &Shared) -> (f64, f64, f64) {
     (100.5, 49.0, 0.5)
 }
 
-/// The exit portal on top of the main island, as `EndPodiumFeature` builds it.
-/// There is no dragon to beat yet, so it is built open from the start.
+/// The exit portal on top of the main island, as `EndPodiumFeature` builds it:
+/// closed until the dragon has been beaten.
 fn exit_podium(end: &Shared) {
     let blocks = end.world.blocks();
     let name = |p: Pos| end.world.block_at(p.0, p.1, p.2).map_or("", |s| blocks.name_of(s));
@@ -433,7 +439,8 @@ fn exit_podium(end: &Shared) {
     let Some(top) = (1..128).rev().find(|&y| !matches!(name((0, y, 0)), "air" | "")) else { return };
     let origin = (0, top, 0);
     let id = |spec: &str| blocks.parse_state(spec).unwrap_or(0);
-    let (bedrock, stone, portal) = (id("bedrock"), id("end_stone"), id("end_portal"));
+    let (bedrock, stone) = (id("bedrock"), id("end_stone"));
+    let portal = if end.fight.beaten() { id("end_portal") } else { 0 };
     let mut edits = Vec::new();
     for z in -4..=4 {
         for y in origin.1 - 1..=origin.1 + 32 {

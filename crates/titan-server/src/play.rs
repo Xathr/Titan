@@ -313,6 +313,7 @@ where
     }
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
+    shared.fight.join_packets(&mut out)?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
@@ -536,7 +537,7 @@ where
                             let damage = crate::combat::attack_damage(item) * strength * if strength > 0.9 && falling { 1.5 } else { 1.0 };
                             let me = slot.position();
                             let weapon = slot.held_stack();
-                            let mut landed = shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
+                            let mut landed = shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, damage) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
                             if !landed && shared.config.pvp {
                                 // Another player, if fighting is allowed and they are in reach.
                                 if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
@@ -817,6 +818,11 @@ where
                     if out_of_portal && shared.other().is_some() && now.duration_since(since) >= wait {
                         travel = Some((1 - shared.dim.min(1), None, 3));
                     }
+                } else if shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position()) && !vitals.is_dead() {
+                    // An end gateway: out to the far islands, or back.
+                    if out_of_portal {
+                        travel = Some((2, None, 3));
+                    }
                 } else if crate::portal::in_end_portal(&shared, slot.position()) && !vitals.is_dead() {
                     // An end portal takes you at once: into the end, or out of it home.
                     if out_of_portal {
@@ -843,6 +849,14 @@ where
             let there = home.dimension(dim);
             let to = match place {
                 Some(place) => place,
+                // Through a gateway in the end.
+                None if there.dim == 2 && shared.dim == 2 => {
+                    let (end, from) = (there.clone(), slot.position());
+                    match tokio::task::spawn_blocking(move || crate::dragon::gateway_destination(&end, from)).await {
+                        Ok(to) => to,
+                        Err(_) => continue,
+                    }
+                }
                 // Into the end: onto its platform.
                 None if there.dim == 2 => {
                     let end = there.clone();
@@ -928,6 +942,10 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     }
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
+    shared.fight.join_packets(&mut out)?;
+    if shared.dim != 2 {
+        encode_typed(&mut out, &crate::dragon::Fight::leave_packet())?;
+    }
     Ok(out)
 }
 
