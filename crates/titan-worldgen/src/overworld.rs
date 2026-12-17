@@ -663,46 +663,7 @@ impl Overworld {
     /// each of the 24 sections, 4096 numbers ordered layer by layer, then row by row.
     pub fn chunk_block_biomes(&self, chunk_x: i32, chunk_z: i32) -> Vec<Vec<u16>> {
         let cells: [Arc<Vec<[u16; 64]>>; 9] = std::array::from_fn(|slot| self.noise_biomes(chunk_x + (slot as i32 % 3) - 1, chunk_z + (slot as i32 / 3) - 1));
-        let zoom_seed = self.biomes.zoom_seed;
-        // The biome of a 4-block cell, from this chunk's or a neighbour's cells.
-        let cell = |qx: i32, qy: i32, qz: i32| {
-            let slot = (((qz >> 2) - chunk_z + 1).clamp(0, 2) * 3 + ((qx >> 2) - chunk_x + 1).clamp(0, 2)) as usize;
-            let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
-            cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize]
-        };
-        (0..24)
-            .map(|section| {
-                // A block takes the biome of one of the eight cells around it.
-                // Where all eight are the same biome there is nothing to choose,
-                // which is most of the world; only the rest is worked out block by block.
-                let base = ((chunk_x * 16 - 2) >> 2, (MIN_Y + section * 16 - 2) >> 2, (chunk_z * 16 - 2) >> 2);
-                let mut same = [None; 125];
-                for (i, entry) in same.iter_mut().enumerate() {
-                    let (px, py, pz) = (base.0 + (i / 25) as i32, base.1 + (i / 5 % 5) as i32, base.2 + (i % 5) as i32);
-                    let first = cell(px, py, pz);
-                    if (1..8).all(|c| cell(px + (c >> 2 & 1), py + (c >> 1 & 1), pz + (c & 1)) == first) {
-                        *entry = Some(first);
-                    }
-                }
-                let mut out = Vec::with_capacity(4096);
-                for ly in 0..16 {
-                    for lz in 0..16 {
-                        for lx in 0..16 {
-                            let (x, y, z) = (chunk_x * 16 + lx, MIN_Y + section * 16 + ly, chunk_z * 16 + lz);
-                            let at = (((x - 2) >> 2) - base.0, ((y - 2) >> 2) - base.1, ((z - 2) >> 2) - base.2);
-                            out.push(match same[(at.0 * 25 + at.1 * 5 + at.2) as usize] {
-                                Some(biome) => biome,
-                                None => {
-                                    let (qx, qy, qz) = zoom::cell_for_block(zoom_seed, x, y, z);
-                                    cell(qx, qy, qz)
-                                }
-                            });
-                        }
-                    }
-                }
-                out
-            })
-            .collect()
+        block_biomes(&cells, self.biomes.zoom_seed, chunk_x, chunk_z)
     }
 
     pub fn biome_name(&self, index: u16) -> &str {
@@ -757,6 +718,50 @@ impl Overworld {
         }
         (blocks, aquifer, volume, marked)
     }
+}
+
+/// The biome of every block of a chunk, from the 4 by 4 by 4 cells of it and
+/// its eight neighbours (`cells`, row by row from the north-west).
+pub(crate) fn block_biomes(cells: &[Arc<Vec<[u16; 64]>>; 9], zoom_seed: i64, chunk_x: i32, chunk_z: i32) -> Vec<Vec<u16>> {
+    // The biome of a 4-block cell, from this chunk's or a neighbour's cells.
+    let cell = |qx: i32, qy: i32, qz: i32| {
+        let slot = (((qz >> 2) - chunk_z + 1).clamp(0, 2) * 3 + ((qx >> 2) - chunk_x + 1).clamp(0, 2)) as usize;
+        let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
+        cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize]
+    };
+    (0..24)
+        .map(|section| {
+            // A block takes the biome of one of the eight cells around it.
+            // Where all eight are the same biome there is nothing to choose,
+            // which is most of the world; only the rest is worked out block by block.
+            let base = ((chunk_x * 16 - 2) >> 2, (MIN_Y + section * 16 - 2) >> 2, (chunk_z * 16 - 2) >> 2);
+            let mut same = [None; 125];
+            for (i, entry) in same.iter_mut().enumerate() {
+                let (px, py, pz) = (base.0 + (i / 25) as i32, base.1 + (i / 5 % 5) as i32, base.2 + (i % 5) as i32);
+                let first = cell(px, py, pz);
+                if (1..8).all(|c| cell(px + (c >> 2 & 1), py + (c >> 1 & 1), pz + (c & 1)) == first) {
+                    *entry = Some(first);
+                }
+            }
+            let mut out = Vec::with_capacity(4096);
+            for ly in 0..16 {
+                for lz in 0..16 {
+                    for lx in 0..16 {
+                        let (x, y, z) = (chunk_x * 16 + lx, MIN_Y + section * 16 + ly, chunk_z * 16 + lz);
+                        let at = (((x - 2) >> 2) - base.0, ((y - 2) >> 2) - base.1, ((z - 2) >> 2) - base.2);
+                        out.push(match same[(at.0 * 25 + at.1 * 5 + at.2) as usize] {
+                            Some(biome) => biome,
+                            None => {
+                                let (qx, qy, qz) = zoom::cell_for_block(zoom_seed, x, y, z);
+                                cell(qx, qy, qz)
+                            }
+                        });
+                    }
+                }
+            }
+            out
+        })
+        .collect()
 }
 
 #[cfg(test)]

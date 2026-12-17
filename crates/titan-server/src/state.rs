@@ -1,6 +1,7 @@
 //! State shared by every connection.
 
 use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
+use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
 use crate::config::Config;
@@ -60,25 +61,37 @@ fn random_seed() -> u64 {
     (nanos ^ (u64::from(std::process::id()) << 40)).wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 1
 }
 
+/// Everything about one dimension (the overworld or the nether), and what all
+/// dimensions share (the settings, the clock, the players, the plugins).
 pub struct Shared {
-    pub config: Config,
-    pub config_data: ConfigData,
+    /// Which dimension: 0 the overworld, 1 the nether.
+    pub dim: u8,
+    pub config: Arc<Config>,
+    pub config_data: Arc<ConfigData>,
     pub world: World,
     pub timing: PlayTiming,
     /// Index of the overworld in the `dimension_type` registry.
     pub overworld_type: i32,
+    /// Index of the nether in the `dimension_type` registry.
+    pub nether_type: i32,
+    /// The other dimension, once the server has both.
+    other: OnceLock<Weak<Shared>>,
+    /// The overworld keeps the nether alive (the nether holds it only weakly).
+    nether: OnceLock<Arc<Shared>>,
+    /// The nether portals of this dimension.
+    pub portals: crate::portal::Portals,
     /// Index of the overworld clock in the `world_clock` registry.
     overworld_clock: i32,
     pub players: Players,
     pub drops: crate::drops::Drops,
     pub mobs: crate::mobs::Mobs,
-    world_ticks: AtomicI64,
+    world_ticks: Arc<AtomicI64>,
     /// Ticks the clock has been moved by `/time`.
-    time_offset: AtomicI64,
+    time_offset: Arc<AtomicI64>,
     /// 0 clear, 1 rain, 2 thunder.
-    weather: AtomicU8,
-    next_entity_id: AtomicI32,
-    pub stats: crate::stats::Stats,
+    weather: Arc<AtomicU8>,
+    next_entity_id: Arc<AtomicI32>,
+    pub stats: Arc<crate::stats::Stats>,
     /// Present when `online_mode` is on.
     #[cfg(feature = "online")]
     pub auth: Option<crate::online::Authenticator>,
@@ -95,11 +108,11 @@ pub struct Shared {
     /// Leaves that have lost their tree, and when each goes.
     pub decaying: std::sync::Mutex<Vec<crate::leaves::Decaying>>,
     /// The WebAssembly plugins loaded from the `plugins` folder.
-    pub plugins: crate::plugins::Plugins,
+    pub plugins: Arc<crate::plugins::Plugins>,
     /// Set by `/stop`: the server saves and stops.
-    pub stop_requested: tokio::sync::Notify,
+    pub stop_requested: Arc<tokio::sync::Notify>,
     /// Set by `/save-all`: the world and players are saved now.
-    pub save_requested: tokio::sync::Notify,
+    pub save_requested: Arc<tokio::sync::Notify>,
 }
 
 impl Shared {
@@ -110,6 +123,7 @@ impl Shared {
             registry_entry_id("dimension_type", "overworld").expect("overworld dimension exists");
         let overworld_clock =
             registry_entry_id("world_clock", "overworld").expect("overworld clock exists");
+        let nether_type = registry_entry_id("dimension_type", "the_nether").expect("nether dimension exists");
         let kind = crate::terrain::Kind::parse(&config.world_type).unwrap_or(crate::terrain::Kind::Terrain);
         let seed = match config.seed {
             0 => random_seed(),
@@ -148,30 +162,112 @@ impl Shared {
         Ok(Self {
             #[cfg(feature = "online")]
             auth,
+            dim: 0,
+            other: OnceLock::new(),
+            nether: OnceLock::new(),
+            portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
             players,
             drops: crate::drops::Drops::default(),
             mobs,
-            config,
-            config_data,
+            config: Arc::new(config),
+            config_data: Arc::new(config_data),
             world,
             timing,
             overworld_type,
+            nether_type,
             overworld_clock,
-            world_ticks: AtomicI64::new(0),
-            time_offset: AtomicI64::new(0),
-            weather: AtomicU8::new(0),
+            world_ticks: Arc::default(),
+            time_offset: Arc::default(),
+            weather: Arc::default(),
             scheduled: std::sync::Mutex::default(),
             falling: std::sync::Mutex::default(),
             decaying: std::sync::Mutex::default(),
             primed: std::sync::Mutex::default(),
             burning: std::sync::Mutex::default(),
             arrows: std::sync::Mutex::default(),
-            stats: crate::stats::Stats::new(),
-            next_entity_id: AtomicI32::new(1),
-            plugins: if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins")) } else { crate::plugins::Plugins::none() },
-            stop_requested: tokio::sync::Notify::new(),
-            save_requested: tokio::sync::Notify::new(),
+            stats: Arc::new(crate::stats::Stats::new()),
+            next_entity_id: Arc::new(AtomicI32::new(1)),
+            plugins: Arc::new(if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins")) } else { crate::plugins::Plugins::none() }),
+            stop_requested: Arc::default(),
+            save_requested: Arc::default(),
         })
+    }
+
+    /// The overworld, with the nether made beside it: what the server runs.
+    pub fn with_nether(self) -> std::io::Result<Arc<Self>> {
+        let blocks = WorldBlocks::load();
+        let biome = registry_entry_id("worldgen/biome", "nether_wastes").unwrap_or(0);
+        let seed = self.world.seed();
+        let world = if self.config.world_dir.as_os_str().is_empty() {
+            World::with_generator(biome, blocks, crate::terrain::Kind::Nether, seed)
+        } else {
+            World::open_with(biome, blocks, &self.config.world_dir.join("DIM-1"), crate::terrain::Kind::Nether, seed)?
+        };
+        let nether = Arc::new(Self {
+            #[cfg(feature = "online")]
+            auth: None,
+            dim: 1,
+            other: OnceLock::new(),
+            nether: OnceLock::new(),
+            portals: crate::portal::Portals::load((!self.config.world_dir.as_os_str().is_empty()).then(|| self.config.world_dir.join("DIM-1"))),
+            players: self.players.in_dim(1),
+            drops: crate::drops::Drops::default(),
+            mobs: crate::mobs::Mobs::default(),
+            config: self.config.clone(),
+            config_data: self.config_data.clone(),
+            world,
+            timing: self.timing,
+            overworld_type: self.overworld_type,
+            nether_type: self.nether_type,
+            overworld_clock: self.overworld_clock,
+            world_ticks: self.world_ticks.clone(),
+            time_offset: self.time_offset.clone(),
+            weather: self.weather.clone(),
+            scheduled: std::sync::Mutex::default(),
+            falling: std::sync::Mutex::default(),
+            decaying: std::sync::Mutex::default(),
+            primed: std::sync::Mutex::default(),
+            burning: std::sync::Mutex::default(),
+            arrows: std::sync::Mutex::default(),
+            stats: self.stats.clone(),
+            next_entity_id: self.next_entity_id.clone(),
+            plugins: self.plugins.clone(),
+            stop_requested: self.stop_requested.clone(),
+            save_requested: self.save_requested.clone(),
+        });
+        let overworld = Arc::new(self);
+        let _ = overworld.other.set(Arc::downgrade(&nether));
+        let _ = nether.other.set(Arc::downgrade(&overworld));
+        let _ = overworld.nether.set(nether);
+        Ok(overworld)
+    }
+
+    /// The other dimension, if the server has it.
+    pub fn other(&self) -> Option<Arc<Self>> {
+        self.other.get().and_then(Weak::upgrade)
+    }
+
+    /// The dimension with this number: this one or the other.
+    pub fn dimension(self: &Arc<Self>, dim: u8) -> Arc<Self> {
+        if dim == self.dim { self.clone() } else { self.other().unwrap_or_else(|| self.clone()) }
+    }
+
+    /// Every dimension, the overworld first.
+    pub fn dimensions(self: &Arc<Self>) -> Vec<Arc<Self>> {
+        let mut all = vec![self.clone()];
+        all.extend(self.other());
+        all.sort_by_key(|d| d.dim);
+        all
+    }
+
+    /// The game's name for this dimension.
+    pub fn dimension_name(&self) -> &'static str {
+        crate::playerdata::dimension_name(self.dim)
+    }
+
+    /// This dimension's index in the `dimension_type` registry.
+    pub fn dimension_type(&self) -> i32 {
+        if self.dim == 1 { self.nether_type } else { self.overworld_type }
     }
 
     /// Asks the server to save and stop.
@@ -303,6 +399,7 @@ impl Shared {
         })?;
         if changed {
             crate::fluid::touch(self, pos);
+            crate::portal::neighbour_changed(self, pos);
             if log_before && !crate::leaves::is_log(self.world.blocks().name_of(state)) {
                 crate::leaves::log_removed(self, pos);
             }
@@ -346,12 +443,12 @@ impl Shared {
     pub fn set_day_time(&self, time: i64) {
         let now = self.day_time();
         self.time_offset.fetch_add(time.rem_euclid(24_000) - now, Ordering::Relaxed);
-        self.players.broadcast(self.time_frame());
+        self.players.broadcast_everywhere(self.time_frame());
     }
 
     pub fn add_day_time(&self, ticks: i64) {
         self.time_offset.fetch_add(ticks, Ordering::Relaxed);
-        self.players.broadcast(self.time_frame());
+        self.players.broadcast_everywhere(self.time_frame());
     }
 
     pub fn weather(&self) -> u8 {
@@ -375,10 +472,10 @@ impl Shared {
         use titan_protocol::packets::play::GameEvent;
         let before = self.weather.swap(weather, Ordering::Relaxed);
         if before > 0 && weather == 0 {
-            self.players.broadcast(frame(&GameEvent { event: GameEvent::END_RAINING, value: 0.0 }));
+            self.players.broadcast_everywhere(frame(&GameEvent { event: GameEvent::END_RAINING, value: 0.0 }));
         }
         for f in self.weather_frames() {
-            self.players.broadcast(f);
+            self.players.broadcast_everywhere(f);
         }
     }
 }

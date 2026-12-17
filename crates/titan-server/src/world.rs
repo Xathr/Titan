@@ -524,7 +524,7 @@ impl World {
     /// looking at them costs nothing.
     pub fn is_resident(&self, cx: i32, cz: i32) -> bool {
         // Only the game's own generator is slow enough for this to matter.
-        self.generator.kind() != Kind::Vanilla || self.read().contains_key(&(cx, cz)) || self.cache.lock().unwrap_or_else(|e| e.into_inner()).section((cx, cz)).is_some()
+        !matches!(self.generator.kind(), Kind::Vanilla | Kind::Nether) || self.read().contains_key(&(cx, cz)) || self.cache.lock().unwrap_or_else(|e| e.into_inner()).section((cx, cz)).is_some()
     }
 
     /// The block at a place if its chunk is in memory; `None` otherwise (the
@@ -847,7 +847,7 @@ impl World {
     /// generated one after another, using every core. Does nothing for the
     /// worlds that generate quickly.
     pub fn generate_missing(&self, keys: &[(i32, i32)]) {
-        if self.generator.kind() != Kind::Vanilla {
+        if !matches!(self.generator.kind(), Kind::Vanilla | Kind::Nether) {
             return;
         }
         let missing: Vec<(i32, i32)> = {

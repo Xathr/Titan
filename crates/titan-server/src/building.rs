@@ -295,7 +295,20 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 let found = fluid::cast(eyes, packet.yaw, packet.pitch, REACH, |c| {
                     state_at(c).is_none_or(|s| !blocks.is_air(s) && blocks.fluid_of(s).is_none())
                 });
-                if let Some(target) = found.and_then(|r| r.before) {
+                let before = found.and_then(|r| r.before);
+                if let Some(target) = before
+                    && shared.dim == 1
+                    && kind == crate::fluid::Fluid::Water
+                {
+                    // Water boils away in the nether.
+                    if let Some(sound) = crate::sounds::id("block.fire.extinguish") {
+                        let at = (f64::from(target.0) + 0.5, f64::from(target.1) + 0.5, f64::from(target.2) + 0.5);
+                        shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 0.5, pitch: 2.6 }), target.0, target.2);
+                    }
+                    if slot.game_mode() == 0 {
+                        swap_held(shared, slot, "bucket");
+                    }
+                } else if let Some(target) = before {
                     let source = blocks.fluid_state(kind, 0);
                     if state_at(target).is_some_and(|s| s != source) && shared.edit_block(target, source).is_ok() && slot.game_mode() == 0 {
                         swap_held(shared, slot, "bucket");

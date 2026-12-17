@@ -459,6 +459,9 @@ pub fn kick(language: &str, protocol: i32, key: &str, values: &[(&str, &str)]) -
 mod tests {
     use super::*;
 
+    /// Held by the tests that set or read the shared placeholders, so they do not race.
+    static SHARED_STATE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     fn placeholders(text: &str) -> Vec<String> {
         let mut found: Vec<String> = text.split('{').skip(1).filter_map(|rest| rest.split_once('}')).map(|(name, _)| name.to_string()).collect();
         found.sort();
@@ -566,6 +569,7 @@ mod tests {
 
     #[test]
     fn console_lines_keep_the_colours_of_their_values() {
+        let _held = SHARED_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let upper = |words: &str| words.to_uppercase();
         // kick.protocol_error is "Protocol error: {error}" in English
         assert_eq!(painted("kick.protocol_error", upper, &[("error", "<bad varint>")]), "PROTOCOL ERROR: <bad varint>");
@@ -665,6 +669,7 @@ mod tests {
 
     #[test]
     fn colour_codes_and_shared_placeholders_in_a_language_file() {
+        let _held = SHARED_STATE.lock().unwrap_or_else(|e| e.into_inner());
         let mut catalog = Catalog::bundled();
         catalog.add("en_us", r#"{"kick.server_starting": "&6Starting. &7Join {versions} later, {player}.", "kick.internal_error": "v{plugin_version} on {server_version}"}"#).unwrap();
         set_everywhere(vec![("versions".into(), "1.17-26.3".into()), ("server_version".into(), "26.3".into()), ("plugin_version".into(), "9.9".into())]);

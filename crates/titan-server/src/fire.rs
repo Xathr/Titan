@@ -30,6 +30,10 @@ pub fn light(shared: &Shared, pos: Pos) -> bool {
     if !shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| blocks.is_air(s)) {
         return false;
     }
+    // Fire in a frame of obsidian opens a portal.
+    if crate::portal::light(shared, pos) {
+        return true;
+    }
     let Some(fire) = blocks.state_of("fire") else { return false };
     let below = name_at(shared, (pos.0, pos.1 - 1, pos.2));
     let state = if !below.is_empty() && below != "air" && below != "fire" && shared.world.block_at(pos.0, pos.1 - 1, pos.2).is_some_and(|s| blocks.fluid_of(s).is_none()) {

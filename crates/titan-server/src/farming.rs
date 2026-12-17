@@ -169,7 +169,7 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     let time = shared.day_time();
     let message = if (12_542..23_460).contains(&time) {
         shared.set_day_time(0);
-        shared.players.broadcast(frame(&SystemChat::colored(crate::lang::tr_with("slept", &[("name", slot.name())]), "yellow")));
+        shared.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("slept", &[("name", slot.name())]), "yellow")));
         crate::lang::tr("bed_spawn_set")
     } else {
         crate::lang::tr("bed_not_night")

@@ -55,6 +55,13 @@ impl ConfigData {
         let mut frames = Vec::new();
 
         for (name, entries) in &registries {
+            // The nether is sent in full, as tall as the overworld (see `nether_as_tall`).
+            if *name == "dimension_type" {
+                if let Some(full) = full_registry_body("dimension_type") {
+                    encode_frame(&mut frames, REGISTRY_DATA_ID, &full)?;
+                    continue;
+                }
+            }
             let mut body = Vec::new();
             body.write_string(&format!("minecraft:{name}"));
             body.write_varint(entries.len() as i32);
@@ -110,7 +117,9 @@ impl ConfigData {
             while let Some((len, tail)) = rest.split_first_chunk::<4>() {
                 let len = u32::from_be_bytes(*len) as usize;
                 let Some((body, tail)) = tail.split_at_checked(len) else { break };
-                if encode_frame(&mut frames, REGISTRY_DATA_ID, body).is_err() {
+                let mut body = body.to_vec();
+                nether_as_tall(&mut body);
+                if encode_frame(&mut frames, REGISTRY_DATA_ID, &body).is_err() {
                     break;
                 }
                 rest = tail;
@@ -118,6 +127,43 @@ impl ConfigData {
             frames
         })
     }
+}
+
+/// The body of one registry from the full registry data, with the nether made tall.
+fn full_registry_body(registry: &str) -> Option<Vec<u8>> {
+    let mut rest = REGISTRIES_FULL;
+    let wanted = format!("minecraft:{registry}");
+    while let Some((len, tail)) = rest.split_first_chunk::<4>() {
+        let len = u32::from_be_bytes(*len) as usize;
+        let (body, tail) = tail.split_at_checked(len)?;
+        if body.get(1..).is_some_and(|b| b.starts_with(wanted.as_bytes())) && usize::from(body[0]) == wanted.len() {
+            let mut body = body.to_vec();
+            nether_as_tall(&mut body);
+            return Some(body);
+        }
+        rest = tail;
+    }
+    None
+}
+
+/// The nether is made 128 blocks tall from y 0, but this server keeps every
+/// dimension in the overworld's shape (y -64 to 319, air outside the nether's
+/// layers) so chunks are handled alike. The client is told so: in the
+/// `dimension_type` registry the nether's `min_y` and `height` are changed.
+fn nether_as_tall(body: &mut [u8]) {
+    let Some(start) = find(body, b"\x14minecraft:the_nether\x01") else { return };
+    for (key, value) in [(&b"min_y"[..], -64i32), (&b"height"[..], 384)] {
+        let mut tag = vec![3u8, 0, key.len() as u8];
+        tag.extend_from_slice(key);
+        if let Some(at) = find(&body[start..], &tag) {
+            let at = start + at + tag.len();
+            body[at..at + 4].copy_from_slice(&value.to_be_bytes());
+        }
+    }
+}
+
+fn find(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack.windows(needle.len()).position(|w| w == needle)
 }
 
 type Section<'a> = (&'a str, Vec<(usize, &'a str)>);
@@ -154,6 +200,27 @@ mod tests {
         let data = ConfigData::load().unwrap();
         assert_eq!(data.registry_count, 34);
         assert!(data.frames.len() > 50_000, "tags should make this large");
+    }
+
+    #[test]
+    fn the_nether_is_sent_as_tall_as_the_overworld_in_the_same_order() {
+        let body = full_registry_body("dimension_type").expect("dimension types");
+        let (_, lines) = sections("registry_data.txt", REGISTRY_DATA).unwrap().into_iter().find(|(n, _)| *n == "dimension_type").unwrap();
+        let mut at = 0;
+        for (_, entry) in lines {
+            let name = format!("minecraft:{entry}");
+            let mut marker = vec![name.len() as u8];
+            marker.extend_from_slice(name.as_bytes());
+            marker.push(1);
+            at += find(&body[at..], &marker).unwrap_or_else(|| panic!("{entry} out of order")) + marker.len();
+        }
+        let nether = find(&body, b"\x14minecraft:the_nether\x01").unwrap();
+        for (key, value) in [(&b"min_y"[..], -64i32), (&b"height"[..], 384), (&b"logical_height"[..], 128)] {
+            let mut tag = vec![3u8, 0, key.len() as u8];
+            tag.extend_from_slice(key);
+            let p = nether + find(&body[nether..], &tag).unwrap() + tag.len();
+            assert_eq!(i32::from_be_bytes(body[p..p + 4].try_into().unwrap()), value);
+        }
     }
 
     #[test]

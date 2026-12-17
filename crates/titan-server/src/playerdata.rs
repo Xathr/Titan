@@ -32,6 +32,8 @@ pub struct PlayerData {
     pub bed: Option<(i32, i32, i32)>,
     /// The seed of the world the player was in, so a place from another world is not used.
     pub world_seed: Option<i64>,
+    /// The dimension: 0 the overworld, 1 the nether.
+    pub dim: u8,
 }
 
 impl PlayerData {
@@ -83,7 +85,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, world_seed: Some(42) })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, world_seed: Some(42), dim: 0 })
     }
 
     /// The player as the game saves one.
@@ -111,7 +113,7 @@ impl PlayerData {
             ("XpTotal", Tag::Int(self.xp as i32)),
             ("XpLevel", Tag::Int(crate::xp::level_of(self.xp) as i32)),
             ("XpP", Tag::Float(crate::xp::progress_of(self.xp))),
-            ("Dimension", Tag::String("minecraft:overworld".into())),
+            ("Dimension", Tag::String(dimension_name(self.dim).into())),
             ("UUID", Tag::IntArray(vec![(a >> 32) as i32, a as i32, (b >> 32) as i32, b as i32])),
             ("Inventory", Tag::List(inventory)),
         ]);
@@ -151,6 +153,9 @@ impl PlayerData {
         }, world_seed: match tag.get("TitanWorldSeed") {
             Some(Tag::Long(seed)) => Some(*seed),
             _ => None,
+        }, dim: match tag.get("Dimension").and_then(Tag::as_str) {
+            Some("minecraft:the_nether") => 1,
+            _ => 0,
         } })
     }
 
@@ -171,6 +176,14 @@ impl PlayerData {
         // The older file is now out of date.
         let _ = std::fs::remove_file(dir.join(uuid.to_string()));
         Ok(())
+    }
+}
+
+/// The game's name for a dimension.
+pub fn dimension_name(dim: u8) -> &'static str {
+    match dim {
+        1 => "minecraft:the_nether",
+        _ => "minecraft:overworld",
     }
 }
 
@@ -247,7 +260,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42) }
+        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0 }
     }
 
     #[test]

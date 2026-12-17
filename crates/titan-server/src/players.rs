@@ -33,6 +33,8 @@ pub struct Message {
     /// If set, the chunk the message is about: players who are too far away
     /// to have that chunk are not sent it.
     pub near: Option<(i32, i32)>,
+    /// If set, only players in this dimension are sent it.
+    pub dim: Option<u8>,
 }
 
 /// How many undelivered frames a connection may fall behind before it is
@@ -252,6 +254,8 @@ struct Member {
     bed: Option<(f64, f64, f64)>,
     /// The block being dug and when the player started.
     dig: Option<((i32, i32, i32), std::time::Instant)>,
+    /// The dimension they are in: 0 the overworld, 1 the nether.
+    dim: u8,
 }
 
 impl Member {
@@ -277,9 +281,12 @@ pub struct Peer {
     pub data: SetEntityData,
     /// What they hold and wear.
     pub equipment: Option<SetEquipment>,
+    /// In the same dimension, so to be shown (others are only listed).
+    pub here: bool,
 }
 
-pub struct Players {
+/// Everyone online, in whichever dimension.
+struct Everyone {
     members: Mutex<HashMap<Uuid, Member>>,
     tx: broadcast::Sender<Message>,
     wake: Notify,
@@ -293,37 +300,66 @@ pub struct Players {
     world_seed: std::sync::OnceLock<i64>,
 }
 
+/// The players online, as one dimension sees them: what it broadcasts reaches
+/// only the players in it, and only they are found nearby. Joining, leaving,
+/// names and the like cover everyone.
+#[derive(Clone)]
+pub struct Players {
+    inner: Arc<Everyone>,
+    /// The dimension this handle sees, or every one.
+    dim: Option<u8>,
+}
+
 impl Players {
     #[cfg(test)]
     pub fn new(max: usize) -> Self {
         Self::with_spawn(max, FLAT_SPAWN)
     }
 
+    /// The same players as seen from a dimension.
+    pub fn in_dim(&self, dim: u8) -> Self {
+        Self { inner: self.inner.clone(), dim: Some(dim) }
+    }
+
+    fn sees(&self, m: &Member) -> bool {
+        self.dim.is_none_or(|d| m.dim == d)
+    }
+
+    /// Sends to everyone, in every dimension (chat, the player list, the clock).
+    pub fn broadcast_everywhere(&self, frame: Frame) {
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, dim: None });
+    }
+
+    /// The dimension a player is in.
+    pub fn dim_of(&self, uuid: Uuid) -> u8 {
+        self.members().get(&uuid).map_or(0, |m| m.dim)
+    }
+
     /// Sets the game mode given to players joining for the first time.
     pub fn set_default_game_mode(&self, mode: i32) {
-        self.default_mode.store(mode, std::sync::atomic::Ordering::Relaxed);
+        self.inner.default_mode.store(mode, std::sync::atomic::Ordering::Relaxed);
     }
 
     pub fn with_spawn(max: usize, spawn: (f64, f64, f64)) -> Self {
-        Self { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), spawn, data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }
+        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), spawn, data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
     }
 
     /// Notes the seed of the world, which saved players are checked against.
     pub fn set_world_seed(&self, seed: i64) {
-        let _ = self.world_seed.set(seed);
+        let _ = self.inner.world_seed.set(seed);
     }
 
     fn world_seed(&self) -> Option<i64> {
-        self.world_seed.get().copied()
+        self.inner.world_seed.get().copied()
     }
 
     /// Players' positions and inventories are kept in this folder from now on.
     pub fn set_data_dir(&self, dir: std::path::PathBuf) {
-        *self.data_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
+        *self.inner.data_dir.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
     }
 
     fn data_dir(&self) -> Option<std::path::PathBuf> {
-        self.data_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.inner.data_dir.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     /// Writes the data of everyone in the world to their files (what a player
@@ -334,7 +370,7 @@ impl Players {
             .members()
             .iter()
             .filter(|(_, m)| m.announced)
-            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), world_seed: self.world_seed() }))
+            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), world_seed: self.world_seed(), dim: m.dim }))
             .collect();
         let mut written = 0;
         for (id, data) in &all {
@@ -348,7 +384,7 @@ impl Players {
 
     fn members(&self) -> MutexGuard<'_, HashMap<Uuid, Member>> {
         // A panic elsewhere must not take the whole player list down with it.
-        self.members.lock().unwrap_or_else(|e| e.into_inner())
+        self.inner.members.lock().unwrap_or_else(|e| e.into_inner())
     }
 
     /// Players in the world, as shown in the server list.
@@ -365,7 +401,7 @@ impl Players {
     }
 
     pub fn max(&self) -> usize {
-        self.max
+        self.inner.max
     }
 
     /// Changes the game mode of the player called `name` (any letter case):
@@ -382,13 +418,13 @@ impl Players {
             member.look.invisible = mode == 3;
             let entries = member.look.changes_from(&old);
             let entry = PlayerListEntry { uuid: *uuid, name: member.name.clone(), game_mode: mode, properties: member.properties.clone() };
-            (member.entity_id, member.name.clone(), entry, (!entries.is_empty()).then_some(SetEntityData { entity_id: member.entity_id, entries }))
+            (member.entity_id, member.name.clone(), entry, (!entries.is_empty()).then_some((member.dim, SetEntityData { entity_id: member.entity_id, entries })))
         };
-        self.broadcast(frame(&PlayerInfoUpdate { players: vec![entry] }));
+        self.broadcast_everywhere(frame(&PlayerInfoUpdate { players: vec![entry] }));
         self.send_to(entity_id, frame(&GameEvent { event: GameEvent::CHANGE_GAME_MODE, value: mode as f32 }));
         self.send_abilities(entity_id);
-        if let Some(data) = data {
-            self.broadcast_except(frame(&data), entity_id);
+        if let Some((dim, data)) = data {
+            self.in_dim(dim).broadcast_except(frame(&data), entity_id);
         }
         Some(real_name)
     }
@@ -434,7 +470,7 @@ impl Players {
 
     /// Players who can be hurt (survival and adventure), with where they stand.
     pub fn targets(&self) -> Vec<(Uuid, (f64, f64, f64))> {
-        self.members().iter().filter(|(_, m)| m.announced && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
 
     /// Gives a player experience points; their connection tells them.
@@ -468,7 +504,7 @@ impl Players {
     /// connection picks it up on its next tick.
     /// The player with this entity id who can be hurt, and where they stand.
     pub fn target_by_entity(&self, entity_id: i32) -> Option<(Uuid, (f64, f64, f64))> {
-        self.members().iter().find(|(_, m)| m.entity_id == entity_id && m.announced && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z)))
+        self.members().iter().find(|(_, m)| m.entity_id == entity_id && m.announced && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z)))
     }
 
     /// A creature hit a player: damage, who did it, and the direction of the push.
@@ -507,7 +543,7 @@ impl Players {
 
     /// Where every visible player stands.
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
-        self.members().values().filter(|m| m.announced).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()
+        self.members().values().filter(|m| m.announced && self.sees(m)).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()
     }
 
     /// Where a player is, with their name as spelt.
@@ -540,27 +576,27 @@ impl Players {
 
     /// Receives every broadcast from now on.
     pub fn subscribe(&self) -> broadcast::Receiver<Message> {
-        self.tx.subscribe()
+        self.inner.tx.subscribe()
     }
 
     pub fn broadcast(&self, frame: Frame) {
         // Fails only when nobody is listening, which is fine.
-        let _ = self.tx.send(Message { frame, except: None, only: None, near: None });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, dim: self.dim });
     }
 
     /// Sends to everyone close enough to see the block column at `(x, z)`.
     pub fn broadcast_near(&self, frame: Frame, x: i32, z: i32) {
-        let _ = self.tx.send(Message { frame, except: None, only: None, near: Some((x >> 4, z >> 4)) });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some((x >> 4, z >> 4)), dim: self.dim });
     }
 
     /// Sends to everyone except the player with this entity ID.
     pub fn broadcast_except(&self, frame: Frame, entity_id: i32) {
-        let _ = self.tx.send(Message { frame, except: Some(entity_id), only: None, near: None });
+        let _ = self.inner.tx.send(Message { frame, except: Some(entity_id), only: None, near: None, dim: self.dim });
     }
 
     /// Sends to one player only, in order with everything else that is broadcast.
     pub fn send_to(&self, entity_id: i32, frame: Frame) {
-        let _ = self.tx.send(Message { frame, except: None, only: Some(entity_id), near: None });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, dim: None });
     }
 
     /// The closest player (not a spectator) within reach of an item lying at `pos`.
@@ -568,7 +604,7 @@ impl Players {
         let members = self.members();
         members
             .iter()
-            .filter(|(_, m)| m.announced && m.game_mode != 3)
+            .filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3)
             .filter(|(_, m)| (m.motion.x - pos.0).abs() <= xz && (m.motion.z - pos.2).abs() <= xz && (dy.0..=dy.1).contains(&(pos.1 - m.motion.y)))
             .min_by(|a, b| {
                 let d = |m: &Member| (m.motion.x - pos.0).powi(2) + (m.motion.z - pos.2).powi(2);
@@ -590,20 +626,20 @@ impl Players {
         m.slots.insert(slot, new.clone());
         let index = if slot >= 36 { slot - 36 } else { slot };
         let selected_hand = slot == 36 + m.selected;
-        let (entity, announced) = (m.entity_id, m.announced);
+        let (entity, announced, dim) = (m.entity_id, m.announced, m.dim);
         if selected_hand && announced {
             if let Some(equipment) = m.equipment() {
-                let _ = self.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None });
+                let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, dim: Some(dim) });
             }
         }
-        let _ = self.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity), near: None });
+        let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity), near: None, dim: None });
         true
     }
 
     /// Whether any player's body overlaps the block cell at `cell`.
     pub fn occupies(&self, cell: (i32, i32, i32)) -> bool {
         const HALF_WIDTH: f64 = 0.3;
-        self.members().values().filter(|m| m.announced).any(|m| {
+        self.members().values().filter(|m| m.announced && self.sees(m)).any(|m| {
             let height = if m.look.sneaking { 1.5 } else { 1.8 };
             let (x, y, z) = (m.motion.x, m.motion.y, m.motion.z);
             let overlap = |lo: f64, hi: f64, cell: i32| lo < f64::from(cell) + 1.0 && hi > f64::from(cell);
@@ -617,7 +653,7 @@ impl Players {
     pub fn sync_entities(&self) {
         for member in self.members().values_mut().filter(|m| m.announced) {
             for frame in member.motion.sync(member.entity_id) {
-                self.broadcast_except(frame, member.entity_id);
+                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near: None, dim: Some(member.dim) });
             }
         }
     }
@@ -625,7 +661,7 @@ impl Players {
     /// Resolves once at least one player is connected.
     pub async fn wait_for_players(&self) {
         while self.is_empty() {
-            self.wake.notified().await;
+            self.inner.wake.notified().await;
         }
     }
 
@@ -641,19 +677,21 @@ impl Players {
         if members.contains_key(&uuid) {
             return Err(JoinError::AlreadyOnline);
         }
-        if members.len() >= self.max {
-            return Err(JoinError::Full(self.max));
+        if members.len() >= self.inner.max {
+            return Err(JoinError::Full(self.inner.max));
         }
         let saved = self.data_dir().and_then(|dir| crate::playerdata::PlayerData::load(&dir, uuid));
-        let mut motion = Motion::at(self.spawn.0, self.spawn.1, self.spawn.2);
-        let (mut game_mode, mut slots, mut xp) = (self.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
+        let mut motion = Motion::at(self.inner.spawn.0, self.inner.spawn.1, self.inner.spawn.2);
+        let (mut game_mode, mut slots, mut xp) = (self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
         let mut bed = None;
+        let mut saved_dim = 0;
         // A place saved in another world (one made again with another seed) would put them anywhere, even underground.
         let saved = saved.map(|mut data| {
             if data.world_seed.is_some_and(|seed| Some(seed) != self.world_seed()) {
                 tracing::info!("§7{name}'s saved place is from another world; they start at the spawn");
-                data.position = self.spawn;
+                data.position = self.inner.spawn;
                 data.bed = None;
+                data.dim = 0;
             }
             data
         });
@@ -667,6 +705,7 @@ impl Players {
             slots = data.slots.into_iter().collect();
             xp = data.xp;
             bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));
+            saved_dim = data.dim;
         }
         members.insert(
             uuid,
@@ -691,10 +730,11 @@ impl Players {
                 slots_changed: Vec::new(),
                 bed,
                 dig: None,
+                dim: saved_dim,
             },
         );
         drop(members);
-        self.wake.notify_one();
+        self.inner.wake.notify_one();
         Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None), last_packet: std::sync::atomic::AtomicI32::new(-1) })
     }
 }
@@ -1005,21 +1045,61 @@ impl PlayerSlot<'_> {
         let entries = member.look.changes_from(&old);
         if member.announced && !entries.is_empty() {
             let data = SetEntityData { entity_id: self.entity_id, entries };
-            self.players.broadcast_except(frame(&data), self.entity_id);
+            self.players.in_dim(member.dim).broadcast_except(frame(&data), self.entity_id);
         }
+    }
+
+    /// The players of the dimension this player is in.
+    pub fn here(&self) -> Players {
+        self.players.in_dim(self.players.dim_of(self.uuid))
+    }
+
+    /// The dimension the player is in.
+    pub fn dim(&self) -> u8 {
+        self.players.dim_of(self.uuid)
+    }
+
+    /// The player is moving to another dimension, to `pos`: the players there
+    /// are to see them, and those they leave no longer.
+    pub fn change_dim(&self, dim: u8, pos: (f64, f64, f64)) -> Vec<Peer> {
+        let mut members = self.players.members();
+        let Some(me) = members.get_mut(&self.uuid) else { return Vec::new() };
+        let old = me.dim;
+        me.dim = dim;
+        me.motion = Motion::at(pos.0, pos.1, pos.2);
+        let gone = frame(&RemoveEntities { entity_ids: vec![self.entity_id] });
+        let _ = self.players.inner.tx.send(Message { frame: gone, except: Some(self.entity_id), only: None, near: None, dim: Some(old) });
+        let spawn = SpawnPlayer { entity_id: me.entity_id, uuid: self.uuid, x: pos.0, y: pos.1, z: pos.2, yaw: 0.0, pitch: 0.0 };
+        let there = self.players.in_dim(dim);
+        there.broadcast_except(frame(&spawn), self.entity_id);
+        there.broadcast_except(frame(&SetEntityData { entity_id: me.entity_id, entries: me.look.entries() }), self.entity_id);
+        if let Some(equipment) = me.equipment() {
+            there.broadcast_except(frame(&equipment), self.entity_id);
+        }
+        members
+            .iter()
+            .filter(|(id, m)| m.announced && m.dim == dim && **id != self.uuid)
+            .map(|(id, m)| Peer {
+                entry: PlayerListEntry { uuid: *id, name: m.name.clone(), game_mode: m.game_mode, properties: m.properties.clone() },
+                spawn: SpawnPlayer { entity_id: m.entity_id, uuid: *id, x: m.motion.base[0], y: m.motion.base[1], z: m.motion.base[2], yaw: m.motion.base_yaw, pitch: m.motion.base_pitch },
+                data: SetEntityData { entity_id: m.entity_id, entries: m.look.entries() },
+                equipment: m.equipment(),
+                here: true,
+            })
+            .collect()
     }
 
     /// The player swung their arm.
     pub fn swing(&self) {
         let swing = SwingAnimation { entity_id: self.entity_id, off_hand: false };
-        self.players.broadcast_except(frame(&swing), self.entity_id);
+        self.here().broadcast_except(frame(&swing), self.entity_id);
     }
 
     /// Shows everyone else the player swinging the off-hand arm, which the
     /// client does not report: it uses an item held there.
     pub fn swing_off_hand(&self) {
         let swing = SwingAnimation { entity_id: self.entity_id, off_hand: true };
-        self.players.broadcast_except(frame(&swing), self.entity_id);
+        self.here().broadcast_except(frame(&swing), self.entity_id);
     }
 
     /// Where the player's feet are, as last reported by the client.
@@ -1034,7 +1114,7 @@ impl PlayerSlot<'_> {
         self.players
             .members()
             .get(&self.uuid)
-            .map_or(self.players.spawn, |m| (m.motion.x, m.motion.y, m.motion.z))
+            .map_or(self.players.inner.spawn, |m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
     /// The whole stack in the hand the player is holding.
@@ -1072,7 +1152,7 @@ impl PlayerSlot<'_> {
             // Others see it if it is in a hand or on the body.
             if member.announced && (matches!(slot, 5..=8 | 45) || slot == 36 + member.selected) {
                 let equipment = member.equipment().unwrap_or(SetEquipment { entity_id: member.entity_id, entries: (0..6).map(|i| (i, vec![0])).collect() });
-                self.players.broadcast_except(frame(&equipment), self.entity_id);
+                self.players.in_dim(member.dim).broadcast_except(frame(&equipment), self.entity_id);
             }
         }
     }
@@ -1084,7 +1164,7 @@ impl PlayerSlot<'_> {
                 member.selected = selected;
                 if member.announced {
                     let equipment = member.equipment().unwrap_or(SetEquipment { entity_id: member.entity_id, entries: (0..6).map(|i| (i, vec![0])).collect() });
-                    self.players.broadcast_except(frame(&equipment), self.entity_id);
+                    self.players.in_dim(member.dim).broadcast_except(frame(&equipment), self.entity_id);
                 }
             }
         }
@@ -1125,6 +1205,7 @@ impl PlayerSlot<'_> {
     /// player's own connection too.
     pub fn announce(&self) -> Vec<Peer> {
         let mut members = self.players.members();
+        let mine = members.get(&self.uuid).map_or(0, |m| m.dim);
         let others = members
             .iter()
             .filter(|(id, m)| m.announced && **id != self.uuid)
@@ -1141,6 +1222,7 @@ impl PlayerSlot<'_> {
                 },
                 data: SetEntityData { entity_id: m.entity_id, entries: m.look.entries() },
                 equipment: m.equipment(),
+                here: m.dim == mine,
             })
             .collect();
         let me = members.get_mut(&self.uuid).expect("slot is reserved");
@@ -1157,14 +1239,15 @@ impl PlayerSlot<'_> {
         };
         // Sent while the lock is held so no join or leave can slip in between
         // the snapshot above and this announcement.
-        self.players.broadcast(frame(&PlayerInfoUpdate { players: vec![entry] }));
-        self.players.broadcast_except(frame(&spawn), self.entity_id);
+        let here = self.players.in_dim(mine);
+        self.players.broadcast_everywhere(frame(&PlayerInfoUpdate { players: vec![entry] }));
+        here.broadcast_except(frame(&spawn), self.entity_id);
         let data = SetEntityData { entity_id: me.entity_id, entries: me.look.entries() };
-        self.players.broadcast_except(frame(&data), self.entity_id);
+        here.broadcast_except(frame(&data), self.entity_id);
         if let Some(equipment) = me.equipment() {
-            self.players.broadcast_except(frame(&equipment), self.entity_id);
+            here.broadcast_except(frame(&equipment), self.entity_id);
         }
-        self.players.broadcast(frame(&SystemChat::colored(
+        self.players.broadcast_everywhere(frame(&SystemChat::colored(
             crate::lang::tr_with("player_joined", &[("name", &self.name)]),
             "yellow",
         )));
@@ -1179,7 +1262,7 @@ impl Drop for PlayerSlot<'_> {
         let announced = gone.as_ref().is_some_and(|m| m.announced);
         if let (Some(m), Some(dir)) = (&gone, self.players.data_dir()) {
             if m.announced {
-                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), world_seed: self.players.world_seed() };
+                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), world_seed: self.players.world_seed(), dim: m.dim };
                 if let Err(e) = data.save(&dir, self.uuid) {
                     warn!("could not save the data of {}: {e}", self.name);
                 }
@@ -1189,9 +1272,9 @@ impl Drop for PlayerSlot<'_> {
             let secs = self.joined.elapsed().as_secs();
             let played = if secs >= 3600 { format!("{}h {:02}m", secs / 3600, secs / 60 % 60) } else { format!("{}m {:02}s", secs / 60, secs % 60) };
             info!("§c- §f{}§r left the game after {played}§7 ({}/{} online)", self.name, members.values().filter(|m| m.announced).count(), self.players.max());
-            self.players.broadcast(frame(&RemoveEntities { entity_ids: vec![self.entity_id] }));
-            self.players.broadcast(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
-            self.players.broadcast(frame(&SystemChat::colored(
+            self.players.broadcast_everywhere(frame(&RemoveEntities { entity_ids: vec![self.entity_id] }));
+            self.players.broadcast_everywhere(frame(&PlayerInfoRemove { players: vec![self.uuid] }));
+            self.players.broadcast_everywhere(frame(&SystemChat::colored(
                 crate::lang::tr_with("player_left", &[("name", &self.name)]),
                 "yellow",
             )));
@@ -1329,7 +1412,7 @@ mod tests {
         assert_eq!(inventory[40], vec![0]);
         assert_eq!(players.save_all(), 0, "nobody is announced now");
         let stranger = players.reserve(id(6), "Bo", 3).unwrap();
-        assert_eq!(stranger.position(), players.spawn);
+        assert_eq!(stranger.position(), players.inner.spawn);
         assert!(stranger.inventory().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }

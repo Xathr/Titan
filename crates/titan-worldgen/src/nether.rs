@@ -89,6 +89,16 @@ impl Nether {
         made
     }
 
+    /// The biome of every block of a chunk (see [`Overworld::chunk_block_biomes`](crate::overworld::Overworld::chunk_block_biomes)).
+    pub fn chunk_block_biomes(&self, chunk_x: i32, chunk_z: i32) -> Vec<Vec<u16>> {
+        let cells: [Arc<Vec<[u16; 64]>>; 9] = std::array::from_fn(|slot| self.noise_biomes(chunk_x + (slot as i32 % 3) - 1, chunk_z + (slot as i32 / 3) - 1));
+        crate::overworld::block_biomes(&cells, self.zoom_seed, chunk_x, chunk_z)
+    }
+
+    pub fn biome_count(&self) -> usize {
+        self.table.name_count()
+    }
+
     /// The blocks of a chunk (shape, caves, lava and surface) as numbers into
     /// [`Nether::palette`], over the overworld's grid.
     pub fn generate_chunk(&self, chunk_x: i32, chunk_z: i32) -> Vec<u16> {

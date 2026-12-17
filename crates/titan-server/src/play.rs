@@ -97,6 +97,15 @@ fn is_sane(mv: &PlayerMove) -> bool {
 }
 
 /// Chunk coordinates within `radius` of `center`, nearest first.
+/// A move to another dimension (or a respawn): the dimension, where (or `None`
+/// to go by a portal), and what the client keeps of the player.
+type Trip = (u8, Option<(f64, f64, f64)>, u8);
+
+/// The sea level the client is told of (it only colours the fog by it).
+fn sea_level(shared: &Shared) -> i32 {
+    if shared.dim == 1 { 32 } else { 63 }
+}
+
 fn square(center: (i32, i32), radius: i32) -> Vec<(i32, i32)> {
     let mut chunks: Vec<(i32, i32)> = (-radius..=radius)
         .flat_map(|dx| (-radius..=radius).map(move |dz| (center.0 + dx, center.1 + dz)))
@@ -171,7 +180,7 @@ async fn send_batch<W: AsyncWrite + Unpin>(
 pub async fn serve_play<R, W>(
     r: &mut FrameReader<R>,
     w: &mut W,
-    shared: &std::sync::Arc<Shared>,
+    home: &std::sync::Arc<Shared>,
     slot: &PlayerSlot<'_>,
     info: Option<ClientInformation>,
 ) -> Result<(), ConnectionError>
@@ -180,11 +189,13 @@ where
     W: AsyncWrite + Unpin,
 {
     let name = slot.name();
+    // The dimension the player is in; it changes when they go through a portal.
+    let mut shared = home.dimension(slot.dim());
     if let Some(info) = info {
         slot.set_client_info(info.skin_parts, info.main_hand);
     }
     let radius = i32::from(shared.config.view_distance);
-    let (spawn_x, spawn_y, spawn_z) = shared.world.spawn();
+    let (spawn_x, spawn_y, spawn_z) = home.world.spawn();
     // A returning player comes back where they left; a new one starts at the spawn.
     let (start_x, mut start_y, start_z) = slot.position();
     // Nobody starts inside the ground: where the land has changed since they
@@ -218,18 +229,18 @@ where
         &LoginPlay {
             entity_id: slot.entity_id(),
             hardcore: false,
-            dimension_names: vec!["minecraft:overworld".to_owned()],
+            dimension_names: vec!["minecraft:overworld".to_owned(), "minecraft:the_nether".to_owned()],
             max_players: shared.config.max_players as i32,
             view_distance: radius,
             simulation_distance: radius,
             reduced_debug_info: false,
             show_death_screen: true,
             limited_crafting: false,
-            dimension_type: shared.overworld_type,
-            dimension: "minecraft:overworld".to_owned(),
+            dimension_type: shared.dimension_type(),
+            dimension: shared.dimension_name().to_owned(),
             game_mode,
             is_flat: shared.world.kind() == crate::terrain::Kind::Flat,
-            sea_level: 63,
+            sea_level: sea_level(&shared),
         },
     )?;
     encode_typed(
@@ -238,7 +249,7 @@ where
     )?;
     // The commands this player may use, and their operator level (which the F3 debug keys go by).
     let is_op = crate::access::is_op(name);
-    encode_typed(&mut out, &Commands { commands: commands::tree_for(shared, is_op) })?;
+    encode_typed(&mut out, &Commands { commands: commands::tree_for(&shared, is_op) })?;
     encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: if is_op { 28 } else { 24 } })?;
     // What stonecutters cut and what fits in smithing and furnace slots.
     titan_protocol::encode_frame(&mut out, 0x89, shared.recipes())?;
@@ -285,7 +296,7 @@ where
     if !others.is_empty() {
         let players = others.iter().map(|p| p.entry.clone()).collect();
         encode_typed(&mut out, &PlayerInfoUpdate { players })?;
-        for peer in &others {
+        for peer in others.iter().filter(|p| p.here) {
             encode_typed(&mut out, &peer.spawn)?;
             encode_typed(&mut out, &peer.data)?;
             if let Some(equipment) = &peer.equipment {
@@ -305,7 +316,7 @@ where
     let address = slot.address().map_or_else(String::new, |a| format!("/{a}"));
     let rank = if crate::access::is_op(name) { ", an operator" } else { "" };
     info!("§7{name}[{address}] logged in with entity id {} at ({x:.1}, {y:.1}, {z:.1}){rank}", slot.entity_id());
-    shared.plugins.on_join(shared, name);
+    shared.plugins.on_join(&shared, name);
 
     // Keep-alive bookkeeping. `next_packet` is cancel-safe, so it can share a
     // `select!` with the timer.
@@ -344,12 +355,19 @@ where
     let mut burning_until: Option<Instant> = None;
     let mut shown_burning = false;
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
+    // Since when the player has stood in a portal, and whether they have
+    // stepped out of the one they arrived by.
+    let mut in_portal_since: Option<Instant> = None;
+    let mut out_of_portal = true;
+    // A move to another dimension (or a respawn), to make after this turn:
+    // the dimension, where (or `None` to go by a portal), and what the client keeps.
+    let mut travel: Option<Trip> = None;
 
     loop {
         tokio::select! {
             () = std::future::ready(()), if ahead.is_none() && ready < to_send.len() => {
                 let group: Vec<(i32, i32)> = to_send.iter().skip(ready).take(GENERATE_AHEAD).copied().collect();
-                let world = std::sync::Arc::clone(shared);
+                let world = std::sync::Arc::clone(&shared);
                 let count = group.len();
                 ahead = Some((count, tokio::task::spawn_blocking(move || world.world.generate_missing(&group))));
             }
@@ -375,7 +393,7 @@ where
                         Ok(message) => {
                             // Entity packets about this very player are not for them.
                             let mine = slot.entity_id();
-                            let in_sight = message.near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) <= radius + 1);
+                            let in_sight = message.dim.is_none_or(|d| d == shared.dim) && message.near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) <= radius + 1);
                             if in_sight && message.except != Some(mine) && message.only.is_none_or(|e| e == mine) {
                                 scratch.extend_from_slice(&message.frame);
                             }
@@ -423,7 +441,7 @@ where
                             let block = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
                             if last_block != Some(block) {
                                 last_block = Some(block);
-                                shared.plugins.on_move(shared, name, block);
+                                shared.plugins.on_move(&shared, name, block);
                             }
                         }
                         if let Some((x, y, z)) = mv.position {
@@ -442,14 +460,14 @@ where
                                 last_move = Some(((x, y, z), mv.on_ground));
                                 // Jumping or falling onto farmland tramples it back to dirt, and what grew on it comes loose.
                                 if mv.on_ground && vitals.fallen(y) > 0.6 {
-                                    crate::farming::trample(shared, (bx, by, bz));
+                                    crate::farming::trample(&shared, (bx, by, bz));
                                 }
                                 let damage = vitals.moved(y, mv.on_ground, soft || !shared.config.fall_damage && y > -64.0);
                                 if damage > 0.0 {
                                     let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else { "fall" };
                                     // Feather falling counts three points of protection a level against falls.
                                     let damage = if cause == "fall" { crate::enchant::after_protection(damage, slot.armour_enchantment("protection") + 3 * slot.armour_enchantment("feather_falling")) } else { damage };
-                                    hurt(w, shared, slot, &mut vitals, damage, cause, None).await?;
+                                    hurt(w, &shared, slot, &mut vitals, damage, cause, None).await?;
                                 }
                             }
                         }
@@ -479,11 +497,11 @@ where
                         if matches!(action.action, titan_protocol::packets::play::BlockAction::Other(titan_protocol::packets::play::RELEASE_USE_ITEM | titan_protocol::packets::play::CANCEL_USE_ITEM)) {
                             eating = None; // let go of the item
                         }
-                        building::handle_action(shared, slot, &action);
+                        building::handle_action(&shared, slot, &action);
                     }
                     serverbound::USE_ITEM => {
                         let used: UseItem = packet.decode()?;
-                        building::handle_use_item(shared, slot, &used);
+                        building::handle_use_item(&shared, slot, &used);
                         if used.off_hand && slot.inventory().is_some_and(|inv| crate::container::item_of(&inv[45]).is_some()) {
                             slot.swing_off_hand();
                         }
@@ -497,7 +515,7 @@ where
                     }
                     serverbound::USE_ITEM_ON => {
                         let used: UseItemOn = packet.decode()?;
-                        building::handle_use(shared, slot, &hotbar, &used);
+                        building::handle_use(&shared, slot, &hotbar, &used);
                         if used.off_hand && slot.inventory().is_some_and(|inv| crate::container::item_of(&inv[45]).is_some()) {
                             slot.swing_off_hand();
                         }
@@ -514,7 +532,7 @@ where
                             let damage = crate::combat::attack_damage(item) * strength * if strength > 0.9 && falling { 1.5 } else { 1.0 };
                             let me = slot.position();
                             let weapon = slot.held_stack();
-                            let mut landed = shared.mobs.attack_with(shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
+                            let mut landed = shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
                             if !landed && shared.config.pvp {
                                 // Another player, if fighting is allowed and they are in reach.
                                 if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
@@ -527,7 +545,7 @@ where
                                 }
                             }
                             if landed && slot.game_mode() != 1 {
-                                building::wear_held_tool(shared, slot, crate::wear::cost_of_hitting);
+                                building::wear_held_tool(&shared, slot, crate::wear::cost_of_hitting);
                             }
                         }
                     }
@@ -565,44 +583,17 @@ where
                         let command: titan_protocol::packets::play::ClientCommand = packet.decode()?;
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
-                            shared.plugins.on_respawn(shared, name);
+                            shared.plugins.on_respawn(&shared, name);
                             slot.reset_xp();
-                            // Back to their bed if it is still there, or to the world's spawn.
-                            let bed = slot.bed().filter(|b| shared.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| shared.world.blocks().name_of(s).ends_with("_bed")));
-                            let (sx, sy, sz) = bed.unwrap_or_else(|| shared.world.spawn());
-                            slot.apply_move(&PlayerMove { position: Some((sx, sy, sz)), rotation: Some((0.0, 0.0)), on_ground: true });
-                            let mut out = Vec::new();
-                            encode_typed(&mut out, &titan_protocol::packets::play::Respawn {
-                                dimension_type: shared.overworld_type,
-                                dimension: "minecraft:overworld".to_owned(),
-                                game_mode: slot.game_mode(),
-                                is_flat: shared.world.kind() == crate::terrain::Kind::Flat,
-                                sea_level: 63,
-                            })?;
-                            encode_typed(&mut out, &PlayerAbilities::for_game_mode(slot.game_mode()))?;
-                            encode_typed(&mut out, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".to_owned(), x: sx.floor() as i32, y: sy as i32, z: sz.floor() as i32, yaw: 0.0, pitch: 0.0 })?;
-                            encode_typed(&mut out, &SyncPlayerPosition { teleport_id: 2, x: sx, y: sy, z: sz, yaw: 0.0, pitch: 0.0 })?;
-                            encode_typed(&mut out, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: vitals.food(), saturation: vitals.saturation() })?;
-                            if let Some(stacks) = slot.inventory() {
-                                encode_typed(&mut out, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks, carried: vec![0] })?;
-                            }
-                            encode_typed(&mut out, &GameEvent { event: GameEvent::LEVEL_CHUNKS_LOAD_START, value: 0.0 })?;
-                            center = ((sx.floor() as i32) >> 4, (sz.floor() as i32) >> 4);
-                            encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
-                            out.extend_from_slice(&shared.time_frame());
-                            for weather in shared.weather_frames() {
-                                out.extend_from_slice(&weather);
-                            }
-                            w.write_all(&out).await.map_err(ProtocolError::from)?;
-                            // The client threw its chunks away: send them all again.
-                            to_send = square(center, radius).into();
-                            ready = 0;
-                            ahead = None;
+                            // Back to their bed if it is still there, or to the world's spawn: in the overworld.
+                            let bed = slot.bed().filter(|b| home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
+                            let to = bed.unwrap_or_else(|| home.world.spawn());
+                            travel = Some((0, Some(to), 0));
                             hotbar.window.borrow_mut().take();
                         }
                     }
                     serverbound::CONTAINER_CLICK => {
-                        container::handle_click(shared, slot, &mut hotbar, &packet.decode::<titan_protocol::packets::play::ContainerClick>()?);
+                        container::handle_click(&shared, slot, &mut hotbar, &packet.decode::<titan_protocol::packets::play::ContainerClick>()?);
                     }
                     serverbound::INTERACT => {
                         // Holding food out to an animal, or trading with a villager.
@@ -611,12 +602,12 @@ where
                         let trader = if hand == 0 && slot.game_mode() != 3 { shared.mobs.trader(entity) } else { None };
                         if let Some(trader) = trader {
                             match trader {
-                                Some(trader) => container::open_merchant(shared, slot, &hotbar, entity, &trader),
-                                None => shared.mobs.refuse(shared, entity),
+                                Some(trader) => container::open_merchant(&shared, slot, &hotbar, entity, &trader),
+                                None => shared.mobs.refuse(&shared, entity),
                             }
                         } else if hand == 0 && slot.game_mode() != 3 {
                             if let Some(food) = slot.held_item().and_then(crate::drops::item_name) {
-                                if shared.mobs.feed(shared, entity, food) && slot.game_mode() == 0 {
+                                if shared.mobs.feed(&shared, entity, food) && slot.game_mode() == 0 {
                                     let _ = slot.use_one(slot.selected_hotbar());
                                 }
                             }
@@ -625,21 +616,21 @@ where
                     serverbound::CONTAINER_BUTTON_CLICK => {
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let (window, button) = (r.read_varint()?, r.read_varint()?);
-                        container::handle_button(shared, slot, &hotbar, window, button);
+                        container::handle_button(&shared, slot, &hotbar, window, button);
                     }
                     serverbound::SELECT_TRADE => {
                         let index = titan_protocol::Reader::new(&packet.body).read_varint()?;
-                        container::handle_select_trade(shared, slot, &hotbar, index);
+                        container::handle_select_trade(&shared, slot, &hotbar, index);
                     }
                     serverbound::RENAME_ITEM => {
                         let text = titan_protocol::Reader::new(&packet.body).read_string(100)?;
-                        container::handle_rename(shared, slot, &hotbar, &text);
+                        container::handle_rename(&shared, slot, &hotbar, &text);
                     }
                     serverbound::CONTAINER_CLOSE => {
-                        container::handle_close(shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
+                        container::handle_close(&shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
                     }
                     serverbound::SIGN_UPDATE => {
-                        building::handle_sign_update(shared, slot, &packet.decode::<titan_protocol::packets::play::UpdateSign>()?);
+                        building::handle_sign_update(&shared, slot, &packet.decode::<titan_protocol::packets::play::UpdateSign>()?);
                     }
                     serverbound::SET_CREATIVE_MODE_SLOT => {
                         // Only the start of the stack matters; see the packet's docs.
@@ -690,9 +681,9 @@ where
                             ChatVerdict::Kick => return kick(w, name, &crate::lang::tr("kick_spam")).await,
                         }
                         let text = clean_chat(&chat.message);
-                        if !text.is_empty() && !shared.plugins.on_chat(shared, name, &text) {
+                        if !text.is_empty() && !shared.plugins.on_chat(&shared, name, &text) {
                             info!("§7<§f{name}§7>§r {}", text.replace('§', ""));
-                            shared.players.broadcast(frame(&SystemChat::new(format!("<{name}> {text}"))));
+                            shared.players.broadcast_everywhere(frame(&SystemChat::new(format!("<{name}> {text}"))));
                         }
                     }
                     serverbound::CHAT_COMMAND => {
@@ -718,7 +709,7 @@ where
                                 edit: Some(&edit),
                                 stats: Some(&shared.stats),
                                 latency: slot.latency(),
-                                server: Some(&**shared),
+                                server: Some(&*shared),
                                 op: crate::access::is_op(name),
                             };
                             commands::run(clean_chat(&command.command).as_str(), &ctx)
@@ -746,7 +737,7 @@ where
                 if scorch && crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                     let (x, y, z) = slot.position();
                     let feet = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
-                    let heat = crate::fire::heat(shared, feet);
+                    let heat = crate::fire::heat(&shared, feet);
                     // Fire keeps burning after you step out: fifteen seconds from lava, eight from fire,
                     // until it runs out or water puts it out.
                     let wet = shared.world.block_at(feet.0, feet.1, feet.2).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water));
@@ -778,7 +769,7 @@ where
                         }
                         None => ("generic_kill", dealt),
                     };
-                    hurt(w, shared, slot, &mut vitals, dealt, cause, hit_by).await?;
+                    hurt(w, &shared, slot, &mut vitals, dealt, cause, hit_by).await?;
                 }
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                     changed = vitals.tick(now);
@@ -811,9 +802,20 @@ where
                 for (key, stack) in slot.take_slot_changes() {
                     write_typed(w, &titan_protocol::packets::play::ContainerSetSlot { window: 0, state_id: 0, slot: i16::from(key), stack }).await?;
                 }
-                let updates = container::poll(shared, &hotbar);
+                let updates = container::poll(&shared, &hotbar);
                 if !updates.is_empty() {
                     w.write_all(&updates).await.map_err(ProtocolError::from)?;
+                }
+                // Standing in a portal: at once in creative and spectator, after four seconds otherwise.
+                if crate::portal::inside(&shared, slot.position()) && !vitals.is_dead() {
+                    let since = *in_portal_since.get_or_insert(now);
+                    let wait = if matches!(slot.game_mode(), 1 | 3) { std::time::Duration::ZERO } else { std::time::Duration::from_secs(4) };
+                    if out_of_portal && shared.other().is_some() && now.duration_since(since) >= wait {
+                        travel = Some((1 - shared.dim.min(1), None, 3));
+                    }
+                } else {
+                    in_portal_since = None;
+                    out_of_portal = true;
                 }
             }
             _ = ticker.tick() => {
@@ -828,7 +830,83 @@ where
                 }
             }
         }
+        if let Some((dim, place, keep)) = travel.take() {
+            let there = home.dimension(dim);
+            let to = match place {
+                Some(place) => place,
+                None => {
+                    let (from_dim, to_dim, from) = (shared.clone(), there.clone(), slot.position());
+                    match tokio::task::spawn_blocking(move || crate::portal::destination(&from_dim, &to_dim, from)).await {
+                        Ok(to) => to,
+                        Err(_) => continue,
+                    }
+                }
+            };
+            let changed = there.dim != shared.dim;
+            if changed {
+                info!("§7{name} went to {}", there.dimension_name().trim_start_matches("minecraft:"));
+            }
+            shared = there;
+            let peers = slot.change_dim(shared.dim, to);
+            if !changed {
+                slot.apply_move(&PlayerMove { position: Some(to), rotation: Some((0.0, 0.0)), on_ground: true });
+            }
+            in_portal_since = None;
+            out_of_portal = place.is_some();
+            center = ((to.0.floor() as i32) >> 4, (to.2.floor() as i32) >> 4);
+            let out = arrival(home, &shared, slot, &vitals, to, keep, center, &peers)?;
+            w.write_all(&out).await.map_err(ProtocolError::from)?;
+            // The client threw its chunks away: send them all again.
+            if let Some((_, task)) = ahead.take() {
+                let _ = task.await;
+            }
+            to_send = square(center, radius).into();
+            ready = 0;
+            hotbar.window.borrow_mut().take();
+            last_move = None;
+            vitals.forget_fall();
+        }
     }
+}
+
+/// What a player arriving in `shared` at `to` is sent (after death, or through
+/// a portal): the client starts the world afresh, so it is told everything.
+#[allow(clippy::too_many_arguments)]
+fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate::vitals::Vitals, to: (f64, f64, f64), keep: u8, center: (i32, i32), peers: &[crate::players::Peer]) -> Result<Vec<u8>, ConnectionError> {
+    let mut out = Vec::new();
+    encode_typed(&mut out, &titan_protocol::packets::play::Respawn {
+        dimension_type: shared.dimension_type(),
+        dimension: shared.dimension_name().to_owned(),
+        game_mode: slot.game_mode(),
+        is_flat: shared.world.kind() == crate::terrain::Kind::Flat,
+        sea_level: sea_level(shared),
+        keep,
+    })?;
+    encode_typed(&mut out, &PlayerAbilities::for_game_mode(slot.game_mode()))?;
+    let spawn = home.world.spawn();
+    encode_typed(&mut out, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".to_owned(), x: spawn.0.floor() as i32, y: spawn.1 as i32, z: spawn.2.floor() as i32, yaw: 0.0, pitch: 0.0 })?;
+    encode_typed(&mut out, &SyncPlayerPosition { teleport_id: 2, x: to.0, y: to.1, z: to.2, yaw: 0.0, pitch: 0.0 })?;
+    encode_typed(&mut out, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: vitals.food(), saturation: vitals.saturation() })?;
+    if let Some(stacks) = slot.inventory() {
+        encode_typed(&mut out, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks, carried: vec![0] })?;
+    }
+    encode_typed(&mut out, &experience(slot.xp()))?;
+    encode_typed(&mut out, &GameEvent { event: GameEvent::LEVEL_CHUNKS_LOAD_START, value: 0.0 })?;
+    encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
+    out.extend_from_slice(&shared.time_frame());
+    for weather in shared.weather_frames() {
+        out.extend_from_slice(&weather);
+    }
+    for peer in peers {
+        encode_typed(&mut out, &peer.spawn)?;
+        encode_typed(&mut out, &peer.data)?;
+        if let Some(equipment) = &peer.equipment {
+            encode_typed(&mut out, equipment)?;
+        }
+    }
+    shared.drops.join_packets(&mut out)?;
+    shared.mobs.join_packets(&mut out)?;
+    Ok(out)
 }
 
 /// How long eating takes, in the game's default of 1.6 seconds.
@@ -870,7 +948,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
     if died {
         let name = slot.name();
         write_typed(w, &titan_protocol::packets::play::PlayerDied { entity_id: slot.entity_id(), message: crate::lang::tr_with("player_died", &[("name", name)]) }).await?;
-        shared.players.broadcast(frame(&SystemChat::colored(crate::lang::tr_with("player_died", &[("name", name)]), "white")));
+        shared.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_died", &[("name", name)]), "white")));
         info!("§c! §f{name}§r died");
         shared.plugins.on_death(shared, name);
     }
@@ -1079,7 +1157,7 @@ mod tests {
         add("SetHeldSlot", &|o| encode_typed(o, &SetHeldSlot { slot: 4 }).unwrap());
         add("SetHealth", &|o| encode_typed(o, &SetHealth { health: 10.0, food: 15, saturation: 2.0 }).unwrap());
         add("PlayerDied", &|o| encode_typed(o, &PlayerDied { entity_id: 5, message: "Zed died".into() }).unwrap());
-        add("Respawn", &|o| encode_typed(o, &Respawn { dimension_type: 0, dimension: "minecraft:overworld".into(), game_mode: 0, is_flat: false, sea_level: 63 }).unwrap());
+        add("Respawn", &|o| encode_typed(o, &Respawn { dimension_type: 0, dimension: "minecraft:overworld".into(), game_mode: 0, is_flat: false, sea_level: 63, keep: 0 }).unwrap());
         add("SpawnMob", &|o| encode_typed(o, &SpawnMob { entity_id: 5, uuid, kind: 103, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0 }).unwrap());
         add("HurtAnimation", &|o| encode_typed(o, &HurtAnimation { entity_id: 5, yaw: 90.0 }).unwrap());
         add("EntityEvent", &|o| encode_typed(o, &EntityEvent { entity_id: 5, event: 3 }).unwrap());

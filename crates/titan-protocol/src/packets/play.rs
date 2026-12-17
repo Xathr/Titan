@@ -2226,6 +2226,8 @@ pub struct Respawn {
     pub game_mode: i32,
     pub is_flat: bool,
     pub sea_level: i32,
+    /// What the client keeps of the old player: 1 attributes, 2 entity data.
+    pub keep: u8,
 }
 
 impl Packet for Respawn {
@@ -2242,7 +2244,7 @@ impl Encode for Respawn {
         out.write_bool(false); // no last death location
         out.write_varint(0); // portal cooldown
         out.write_varint(self.sea_level);
-        out.write_u8(0); // keep nothing from the old player
+        out.write_u8(self.keep);
     }
 }
 

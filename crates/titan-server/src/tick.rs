@@ -26,7 +26,9 @@ pub async fn run(shared: Arc<Shared>) {
     loop {
         if shared.players.is_empty() {
             // Nobody to send chunks to: let go of the cached encodings.
-            shared.world.trim_caches();
+            for dim in shared.dimensions() {
+                dim.world.trim_caches();
+            }
             shared.players.wait_for_players().await;
             ticker.reset();
             last_tick = None;
@@ -45,6 +47,24 @@ pub async fn run(shared: Arc<Shared>) {
 
         let started = Instant::now();
         let ticks = shared.advance_world();
+        for dim in shared.dimensions() {
+            tick_dimension(&dim, ticks);
+        }
+        shared.players.sync_entities();
+        if ticks % CLOCK_SYNC_TICKS == 0 {
+            shared.players.broadcast_everywhere(shared.time_frame());
+        }
+        let took = started.elapsed();
+        shared.stats.record(started, took);
+        if took > shared.timing.tick_interval {
+            warn!(?took, "tick took longer than its budget");
+        }
+    }
+}
+
+/// One tick of one dimension: its fluids, fire, falling blocks, creatures and so on.
+fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
+    {
         // Fluids of chunks made just now settle. Only those with air beside or
         // under them can move, and chunks already let go of are skipped, as reading
         // them would mean making them again in the middle of a tick.
@@ -60,47 +80,38 @@ pub async fn run(shared: Arc<Shared>) {
                     shared.world.is_resident(x >> 4, z >> 4) && shared.world.block_at(x, y, z).is_some_and(|s| blocks.is_air(s))
                 });
                 if open {
-                    crate::fluid::touch(&shared, pos);
+                    crate::fluid::touch(shared, pos);
                 }
             }
         }
         shared.run_scheduled(ticks);
-        crate::gravity::tick(&shared, ticks);
-        crate::leaves::tick(&shared, ticks);
-        crate::explosion::tick(&shared, ticks);
-        crate::fire::tick(&shared, ticks);
-        crate::arrows::tick(&shared);
-        shared.plugins.tick(&shared, ticks);
+        crate::gravity::tick(shared, ticks);
+        crate::leaves::tick(shared, ticks);
+        crate::explosion::tick(shared, ticks);
+        crate::fire::tick(shared, ticks);
+        crate::arrows::tick(shared);
+        shared.plugins.tick(shared, ticks);
         if ticks % 20 == 0 {
-            shared.plugins.on_second(&shared);
+            shared.plugins.on_second(shared);
         }
         if ticks % crate::hopper::EVERY == 0 {
-            crate::hopper::tick(&shared);
+            crate::hopper::tick(shared);
         }
         if ticks % 20 == 0 {
-            crate::farming::tick(&shared);
-            crate::nature::tick(&shared);
+            crate::farming::tick(shared);
+            crate::nature::tick(shared);
         }
-        shared.drops.tick(&shared);
-        if let Some((cx, cz)) = shared.mobs.tick(&shared, ticks) {
+        shared.drops.tick(shared);
+        if let Some((cx, cz)) = shared.mobs.tick(shared, ticks) {
             // Load that chunk in the background so creatures can appear there next time.
-            let world = std::sync::Arc::clone(&shared);
+            let world = std::sync::Arc::clone(shared);
             tokio::task::spawn_blocking(move || {
                 world.world.block_at(cx * 16, 64, cz * 16);
             });
         }
         shared.tick_furnaces();
-        shared.players.sync_entities();
-        if ticks % CLOCK_SYNC_TICKS == 0 {
-            shared.players.broadcast(shared.time_frame());
-        }
         if ticks % IDLE_CHECK_TICKS == 0 {
             shared.world.trim_idle_generation();
-        }
-        let took = started.elapsed();
-        shared.stats.record(started, took);
-        if took > shared.timing.tick_interval {
-            warn!(?took, "tick took longer than its budget");
         }
     }
 }

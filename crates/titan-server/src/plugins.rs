@@ -594,7 +594,7 @@ fn apply(shared: &Shared, plugin: &str, action: Action) {
         Action::Log(text) => info!("[{plugin}] {text}"),
         Action::Broadcast(text) => {
             info!("[{plugin}] {text}");
-            shared.players.broadcast(crate::players::frame(&SystemChat::styled(text)));
+            shared.players.broadcast_everywhere(crate::players::frame(&SystemChat::styled(text)));
         }
         Action::Message { player, text } => {
             if player.eq_ignore_ascii_case(crate::commands::CONSOLE) {

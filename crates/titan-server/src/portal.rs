@@ -1,0 +1,335 @@
+//! Nether portals: lighting a frame of obsidian, the portal breaking when its
+//! frame does, and finding (or building) the portal on the other side.
+//!
+//! The frame rules follow the game's: the inside is 2 to 21 blocks wide and 3
+//! to 21 tall, along x or z, ringed by obsidian (corners not needed). A trip
+//! divides x and z by 8 going into the nether and multiplies them coming back.
+//! The other side's portal is the nearest one this server knows of within 128
+//! blocks in the overworld or 16 in the nether; failing that a new one is built.
+
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use crate::state::Shared;
+
+type Pos = (i32, i32, i32);
+
+/// The longest and tallest a portal's inside may be.
+const MAX_SIZE: i32 = 21;
+
+/// The portals a dimension has, by the bottom corner of their inside, and the
+/// axis they run along (`'x'` or `'z'`). Kept in `portals.txt` of the world.
+#[derive(Default)]
+pub struct Portals {
+    known: Mutex<Vec<(Pos, char)>>,
+    file: Option<PathBuf>,
+}
+
+impl Portals {
+    pub fn load(dir: Option<PathBuf>) -> Self {
+        let file = dir.map(|d| d.join("portals.txt"));
+        let known = file
+            .as_ref()
+            .and_then(|f| std::fs::read_to_string(f).ok())
+            .map(|text| {
+                text.lines()
+                    .filter_map(|line| {
+                        let p: Vec<&str> = line.split(' ').collect();
+                        let n = |i: usize| p.get(i).and_then(|v| v.parse::<i32>().ok());
+                        Some(((n(0)?, n(1)?, n(2)?), p.get(3)?.chars().next()?))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self { known: Mutex::new(known), file }
+    }
+
+    pub fn save(&self) -> std::io::Result<()> {
+        let Some(file) = &self.file else { return Ok(()) };
+        let text: String = self.list().iter().map(|((x, y, z), axis)| format!("{x} {y} {z} {axis}\n")).collect();
+        if text.is_empty() && !file.exists() {
+            return Ok(());
+        }
+        std::fs::write(file, text)
+    }
+
+    fn list(&self) -> Vec<(Pos, char)> {
+        self.known.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    fn add(&self, corner: Pos, axis: char) {
+        let mut known = self.known.lock().unwrap_or_else(|e| e.into_inner());
+        if !known.iter().any(|(p, _)| *p == corner) {
+            known.push((corner, axis));
+        }
+    }
+
+    fn forget(&self, corner: Pos) {
+        self.known.lock().unwrap_or_else(|e| e.into_inner()).retain(|(p, _)| *p != corner);
+    }
+}
+
+fn name_at(shared: &Shared, p: Pos) -> &'static str {
+    shared.world.block_at(p.0, p.1, p.2).map_or("", |s| shared.world.blocks().name_of(s))
+}
+
+/// What a portal's inside may hold before it is lit.
+fn empty(name: &str) -> bool {
+    matches!(name, "air" | "cave_air" | "void_air" | "fire" | "soul_fire" | "nether_portal")
+}
+
+fn frame(name: &str) -> bool {
+    name == "obsidian"
+}
+
+/// The direction the inside is measured in from its bottom-left corner.
+fn right(axis: char) -> (i32, i32) {
+    if axis == 'x' { (-1, 0) } else { (0, 1) }
+}
+
+/// A portal shape found around a block: its bottom-left inside corner, axis,
+/// width and height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    pub corner: Pos,
+    pub axis: char,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl Shape {
+    /// Every block of the inside.
+    pub fn inside(&self) -> Vec<Pos> {
+        let (rx, rz) = right(self.axis);
+        (0..self.height).flat_map(|y| (0..self.width).map(move |i| (self.corner.0 + rx * i, self.corner.1 + y, self.corner.2 + rz * i))).collect()
+    }
+
+    /// Where a player stands in it: the middle of its bottom.
+    pub fn standing_place(&self) -> (f64, f64, f64) {
+        let (rx, rz) = right(self.axis);
+        let half = f64::from(self.width) / 2.0;
+        (f64::from(self.corner.0) + 0.5 + f64::from(rx) * (half - 0.5), f64::from(self.corner.1), f64::from(self.corner.2) + 0.5 + f64::from(rz) * (half - 0.5))
+    }
+}
+
+/// How far from `pos` along `dir` the inside reaches before a frame block
+/// with frame under every step, or 0 if it does not end that way.
+fn distance_to_edge(shared: &Shared, pos: Pos, dir: (i32, i32)) -> i32 {
+    for i in 0..=MAX_SIZE {
+        let p = (pos.0 + dir.0 * i, pos.1, pos.2 + dir.1 * i);
+        let here = name_at(shared, p);
+        if !empty(here) {
+            return if frame(here) { i } else { 0 };
+        }
+        if !frame(name_at(shared, (p.0, p.1 - 1, p.2))) {
+            return 0;
+        }
+    }
+    0
+}
+
+/// The portal shape around `pos` along `axis`, if the frame is whole.
+fn shape_at(shared: &Shared, pos: Pos, axis: char) -> Option<Shape> {
+    let (rx, rz) = right(axis);
+    let left = (-rx, -rz);
+    // Down to the bottom of the inside.
+    let mut p = pos;
+    let lowest = (pos.1 - MAX_SIZE).max(crate::world::MIN_Y);
+    while p.1 > lowest && empty(name_at(shared, (p.0, p.1 - 1, p.2))) {
+        p.1 -= 1;
+    }
+    let edge = distance_to_edge(shared, p, left) - 1;
+    if edge < 0 {
+        return None;
+    }
+    let corner = (p.0 + left.0 * edge, p.1, p.2 + left.1 * edge);
+    let width = distance_to_edge(shared, corner, (rx, rz));
+    if !(2..=MAX_SIZE).contains(&width) {
+        return None;
+    }
+    let mut height = 0;
+    'up: while height < MAX_SIZE {
+        let y = corner.1 + height;
+        if !frame(name_at(shared, (corner.0 - rx, y, corner.2 - rz))) || !frame(name_at(shared, (corner.0 + rx * width, y, corner.2 + rz * width))) {
+            break;
+        }
+        for i in 0..width {
+            if !empty(name_at(shared, (corner.0 + rx * i, y, corner.2 + rz * i))) {
+                break 'up;
+            }
+        }
+        height += 1;
+    }
+    let top = corner.1 + height;
+    if !(0..width).all(|i| frame(name_at(shared, (corner.0 + rx * i, top, corner.2 + rz * i)))) || !(3..=MAX_SIZE).contains(&height) {
+        return None;
+    }
+    Some(Shape { corner, axis, width, height })
+}
+
+/// Fire put at `pos` inside an obsidian frame lights a portal instead (the
+/// overworld's and the nether's only). Returns whether it did.
+pub fn light(shared: &Shared, pos: Pos) -> bool {
+    if shared.dim > 1 {
+        return false;
+    }
+    for axis in ['x', 'z'] {
+        if let Some(shape) = shape_at(shared, pos, axis) {
+            if shape.inside().iter().any(|p| name_at(shared, *p) == "nether_portal") {
+                continue;
+            }
+            fill(shared, &shape);
+            return true;
+        }
+    }
+    false
+}
+
+fn fill(shared: &Shared, shape: &Shape) {
+    let Some(state) = shared.world.blocks().parse_state(&format!("nether_portal[axis={}]", shape.axis)).ok() else { return };
+    let edits: Vec<(Pos, u16)> = shape.inside().into_iter().map(|p| (p, state)).collect();
+    shared.edit_many(&edits);
+    shared.portals.add(shape.corner, shape.axis);
+}
+
+/// A block changed at `pos`: portal blocks beside it that have lost what held
+/// them go (and those beside them, and so on).
+pub fn neighbour_changed(shared: &Shared, pos: Pos) {
+    let blocks = shared.world.blocks();
+    for d in [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
+        let p = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
+        let Some(state) = shared.world.block_at_resident(p.0, p.1, p.2) else { continue };
+        if blocks.name_of(state) != "nether_portal" {
+            continue;
+        }
+        let axis = blocks.property(state, "axis").unwrap_or("x");
+        // Held above and below, and on both sides along its axis.
+        let sides: [Pos; 4] = if axis == "x" { [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0)] } else { [(0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)] };
+        let held = sides.iter().all(|s| {
+            let n = name_at(shared, (p.0 + s.0, p.1 + s.1, p.2 + s.2));
+            n == "nether_portal" || frame(n)
+        });
+        if !held {
+            let _ = shared.edit_block(p, 0);
+        }
+    }
+}
+
+/// Whether the player's body (feet or head) is in a portal.
+pub fn inside(shared: &Shared, feet: (f64, f64, f64)) -> bool {
+    let (x, y, z) = (feet.0.floor() as i32, feet.1.floor() as i32, feet.2.floor() as i32);
+    [y, y + 1].iter().any(|&y| shared.world.block_at_resident(x, y, z).is_some_and(|s| shared.world.blocks().name_of(s) == "nether_portal"))
+}
+
+/// Where a trip from `from` in `here` arrives in `there`: the portal found or
+/// built there, and the place to stand in it. Generates what it must, so it
+/// is for a blocking thread.
+pub fn destination(here: &Shared, there: &Shared, from: (f64, f64, f64)) -> (f64, f64, f64) {
+    let scale = if there.dim == 1 { 1.0 / 8.0 } else { 8.0 };
+    let limit = f64::from(crate::world::MAX_HORIZONTAL - 16);
+    let (x, z) = ((from.0 * scale).clamp(-limit, limit).floor() as i32, (from.2 * scale).clamp(-limit, limit).floor() as i32);
+    let y = (from.1.floor() as i32).clamp(1, if there.dim == 1 { 120 } else { 300 });
+    let axis = nearby_axis(here, from);
+    let radius = if there.dim == 1 { 16 } else { 128 };
+    if let Some(shape) = known_near(there, (x, y, z), radius) {
+        return shape.standing_place();
+    }
+    let shape = build(there, (x, y, z), axis);
+    shape.standing_place()
+}
+
+/// The axis of the portal the player stands in, so the new one faces the same way.
+fn nearby_axis(shared: &Shared, feet: (f64, f64, f64)) -> char {
+    let (x, y, z) = (feet.0.floor() as i32, feet.1.floor() as i32, feet.2.floor() as i32);
+    shared.world.block_at(x, y, z).and_then(|s| shared.world.blocks().property(s, "axis")).map_or('x', |a| a.chars().next().unwrap_or('x'))
+}
+
+/// The nearest portal known within `radius` (along x and z) that still stands.
+fn known_near(shared: &Shared, target: Pos, radius: i32) -> Option<Shape> {
+    let mut near: Vec<(Pos, char)> = shared.portals.list().into_iter().filter(|(p, _)| (p.0 - target.0).abs() <= radius && (p.2 - target.2).abs() <= radius).collect();
+    near.sort_by_key(|(p, _)| {
+        let (dx, dy, dz) = (i64::from(p.0 - target.0), i64::from(p.1 - target.1), i64::from(p.2 - target.2));
+        dx * dx + dy * dy + dz * dz
+    });
+    for (corner, axis) in near {
+        if name_at(shared, corner) != "nether_portal" {
+            shared.portals.forget(corner);
+            continue;
+        }
+        match shape_at(shared, corner, axis) {
+            Some(shape) => return Some(shape),
+            None => shared.portals.forget(corner),
+        }
+    }
+    None
+}
+
+/// Builds a portal near `target`: on open ground with room around it if any
+/// is near, else on a platform of obsidian made at the target's height.
+fn build(shared: &Shared, target: Pos, axis: char) -> Shape {
+    let (rx, rz) = right(axis);
+    let (side_x, side_z) = (rz.abs(), rx.abs());
+    let (low, high) = if shared.dim == 1 { (32, 120 - 5) } else { (crate::world::MIN_Y + 2, 310) };
+    let blocks = shared.world.blocks();
+    let solid = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| !blocks.is_air(s) && blocks.fluid_of(s).is_none() && !crate::mobs::walk_through(blocks.name_of(s)));
+    let open = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s));
+    // A frame 4 wide and 5 tall, standing on solid ground, with air where it
+    // goes and a step of air on either side to walk out onto.
+    let fits = |c: Pos| {
+        (-1..=2).all(|i| {
+            let (x, z) = (c.0 + rx * i, c.2 + rz * i);
+            solid((x, c.1 - 1, z))
+                && (0..4).all(|y| open((x, c.1 + y, z)))
+                && [-1, 1].iter().all(|s| solid((x + side_x * s, c.1 - 1, z + side_z * s)) && (0..3).all(|y| open((x + side_x * s, c.1 + y, z + side_z * s))))
+        })
+    };
+    let mut found = None;
+    'search: for r in 0..=16i32 {
+        for dx in -r..=r {
+            for dz in -r..=r {
+                if dx.abs() != r && dz.abs() != r {
+                    continue;
+                }
+                let (x, z) = (target.0 + dx, target.2 + dz);
+                for y in (low..=high).rev() {
+                    if fits((x, y, z)) {
+                        found = Some((x, y, z));
+                        break 'search;
+                    }
+                }
+            }
+        }
+    }
+    let obsidian = blocks.state_of("obsidian").unwrap_or(0);
+    let mut edits: Vec<(Pos, u16)> = Vec::new();
+    let corner = match found {
+        Some(c) => c,
+        None => {
+            // A platform three wide under the frame, with room cleared above.
+            let c = (target.0, target.1.clamp(low.max(70.min(high)), high), target.2);
+            for i in -1..=2 {
+                for s in -1..=1 {
+                    let (x, z) = (c.0 + rx * i + side_x * s, c.2 + rz * i + side_z * s);
+                    edits.push(((x, c.1 - 1, z), obsidian));
+                    for y in 0..4 {
+                        edits.push(((x, c.1 + y, z), 0));
+                    }
+                }
+            }
+            c
+        }
+    };
+    for i in -1..=2 {
+        for y in -1..=3 {
+            let edge = i == -1 || i == 2 || y == -1 || y == 3;
+            let p = (corner.0 + rx * i, corner.1 + y, corner.2 + rz * i);
+            if edge {
+                edits.push((p, obsidian));
+            }
+        }
+    }
+    shared.edit_many(&edits);
+    let shape = Shape { corner, axis, width: 2, height: 3 };
+    fill(shared, &shape);
+    shape
+}

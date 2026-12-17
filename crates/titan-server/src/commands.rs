@@ -319,7 +319,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 return vec!["! Usage: /broadcast <message>".to_owned()];
             }
             tracing::info!("§d[Broadcast]§r {text}");
-            ctx.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("§d[Broadcast]§r {text}"))));
+            ctx.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("§d[Broadcast]§r {text}"))));
             Vec::new()
         }
         "plugins" | "pl" => {
@@ -727,7 +727,7 @@ fn say(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let used = command.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
     let line = if used == "me" { format!("* {} {text}", ctx.name) } else { format!("[{}] {text}", ctx.name) };
     tracing::info!("{line}");
-    ctx.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SystemChat::new(line)));
+    ctx.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::SystemChat::new(line)));
     Vec::new()
 }
 

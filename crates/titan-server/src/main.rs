@@ -42,6 +42,7 @@ mod plugins;
 mod placement;
 mod playerdata;
 mod players;
+mod portal;
 mod section;
 mod server;
 mod smelting;

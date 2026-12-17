@@ -27,7 +27,7 @@ impl Server {
     pub async fn bind_with_timing(config: Config, timing: PlayTiming) -> std::io::Result<Self> {
         let addr = SocketAddr::new(config.address, config.port);
         let listener = TcpListener::bind(addr).await?;
-        Ok(Self { shared: Arc::new(Shared::new(config, timing)?), listener })
+        Ok(Self { shared: Shared::new(config, timing)?.with_nether()?, listener })
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {
@@ -170,6 +170,22 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
 
 /// Writes changed chunks to disk without holding up the async threads.
 async fn save_world(shared: &Arc<Shared>) {
+    for dim in shared.dimensions() {
+        if let Err(err) = dim.portals.save() {
+            error!(%err, "could not save the list of portals");
+        }
+    }
+    for dim in shared.dimensions().into_iter().skip(1) {
+        let world = dim.clone();
+        match tokio::task::spawn_blocking(move || world.world.save()).await {
+            Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
+                info!("The nether saved ({} chunks in {} regions)", stats.chunks, stats.regions);
+            }
+            Ok(Ok(_)) => {}
+            Ok(Err(err)) => error!(%err, "could not save the nether; will try again"),
+            Err(err) => error!(%err, "the save task failed"),
+        }
+    }
     let players = shared.clone();
     let _ = tokio::task::spawn_blocking(move || players.players.save_all()).await;
     if !shared.config.world_dir.as_os_str().is_empty() {
@@ -1167,6 +1183,58 @@ mod tests {
         crate::nature::advance_sapling(&shared, at);
         assert!(!crate::nature::advance_sapling(&shared, at));
         assert_eq!(name(at), "oak_sapling");
+    }
+
+    /// A frame of obsidian lit with flint and steel opens a portal, which goes
+    /// when its frame is broken; going through it builds one in the nether,
+    /// and the next trip finds that one again.
+    #[tokio::test]
+    async fn portals_light_break_and_lead_to_the_nether() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let nether = shared.other().expect("the nether");
+        assert_eq!(nether.dim, 1);
+        let blocks = shared.world.blocks();
+        let obsidian = blocks.state_of("obsidian").unwrap();
+        let name = |pos: (i32, i32, i32)| blocks.name_of(shared.world.block_at(pos.0, pos.1, pos.2).unwrap()).to_owned();
+        // Inside 2 wide and 3 tall, at x 11 and 12, from y -60 to -58.
+        let mut frame = Vec::new();
+        for x in 10..=13 {
+            for y in -61..=-57 {
+                if x == 10 || x == 13 || y == -61 || y == -57 {
+                    frame.push(((x, y, 20), obsidian));
+                }
+            }
+        }
+        shared.edit_many(&frame);
+        assert!(crate::fire::ignite(&shared, "flint_and_steel", (11, -61, 20), 1));
+        let inside = [(11, -60, 20), (12, -60, 20), (11, -58, 20), (12, -58, 20)];
+        for p in inside {
+            assert_eq!(name(p), "nether_portal", "{p:?}");
+        }
+        assert!(crate::portal::inside(&shared, (11.5, -60.0, 20.5)));
+        // Breaking the frame puts the portal out.
+        shared.edit_block((10, -59, 20), 0).unwrap();
+        for p in inside {
+            assert_eq!(name(p), "air", "{p:?}");
+        }
+        shared.edit_block((10, -59, 20), obsidian).unwrap();
+        assert!(crate::fire::ignite(&shared, "flint_and_steel", (12, -61, 20), 1));
+        assert_eq!(name((12, -59, 20)), "nether_portal");
+        // Through it: a portal is made in the nether near x/8, z/8.
+        let (a, b) = (shared.clone(), nether.clone());
+        let there = tokio::task::spawn_blocking(move || crate::portal::destination(&a, &b, (12.0, -60.0, 20.5))).await.unwrap();
+        assert!((there.0 - 1.5).abs() <= 17.0 && (there.2 - 2.5).abs() <= 17.0, "{there:?}");
+        assert!(crate::portal::inside(&nether, there), "standing in the new portal at {there:?}");
+        // Back again: the overworld's portal is found, not a new one built.
+        let (a, b) = (nether.clone(), shared.clone());
+        let back = tokio::task::spawn_blocking(move || crate::portal::destination(&a, &b, there)).await.unwrap();
+        assert!(crate::portal::inside(&shared, back), "{back:?}");
+        assert!((back.0 - 12.0).abs() < 2.0 && (back.2 - 20.5).abs() < 2.0, "{back:?}");
+        // And into the nether once more: the same portal.
+        let (a, b) = (shared.clone(), nether.clone());
+        let again = tokio::task::spawn_blocking(move || crate::portal::destination(&a, &b, back)).await.unwrap();
+        assert_eq!(again, there);
     }
 
     /// Fire lit on the ground burns for a while and goes out; next to wood it may take the wood with it.

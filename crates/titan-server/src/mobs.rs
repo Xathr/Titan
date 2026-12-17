@@ -956,10 +956,10 @@ impl Mobs {
         let zombies = list.iter().filter(|m| m.kind.hostile() && m.home.is_none()).count();
         let animals = list.iter().filter(|m| !m.kind.hostile() && !m.kind.resident() && m.home.is_none()).count();
         let mut wanted = None;
-        if shared.config.spawn_animals && ticks % SPAWN_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
+        if shared.dim == 0 && shared.config.spawn_animals && ticks % SPAWN_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
             wanted = spawn_pack(shared, &players, list, rng);
         }
-        if shared.config.spawn_monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * targets.len() && rng.unit() < 0.5 {
+        if shared.dim == 0 && shared.config.spawn_monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * targets.len() && rng.unit() < 0.5 {
             wanted = spawn_zombie(shared, &players, dark_sky, list, rng);
         }
         drop(state);
