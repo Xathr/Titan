@@ -752,6 +752,7 @@ block tnt 3833 3834 unstable=true,false
 block torch 4926 4926
 block torchflower_crop 17603 17603 age=0,1
 block trapped_chest 13387 13388 facing=north,south,west,east type=single,left,right waterlogged=true,false
+block trial_spawner 37624 37630 ominous=true,false trial_spawner_state=inactive,waiting_for_players,active,waiting_for_reward_ejection,ejecting_reward,cooldown
 block tripwire 11754 11881 attached=true,false disarmed=true,false east=true,false north=true,false powered=true,false south=true,false west=true,false
 block tripwire_hook 11738 11747 attached=true,false facing=north,south,west,east powered=true,false
 block tube_coral_wall_fan 19413 19413 facing=north,south,west,east waterlogged=true,false

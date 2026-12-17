@@ -146,6 +146,15 @@ pub fn fill(table: &str, seed: u64, pos: (i32, i32, i32), slots: usize) -> Vec<V
     stacks
 }
 
+/// What one roll of a loot table gives, as stacks the client reads (a trial
+/// spawner's reward, say). `seed` makes it differ each time.
+pub fn roll(table: &str, seed: u64) -> Vec<Vec<u8>> {
+    let mut roll = Roll(seed | 1);
+    let mut items = Vec::new();
+    roll_table(table, &mut roll, &mut items, 0);
+    items.into_iter().filter(|s| s.count > 0).map(|s| crate::menu::Stack { count: s.count.min(64), ..s }.to_raw()).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

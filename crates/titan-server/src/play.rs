@@ -675,6 +675,13 @@ where
                             match command.action {
                                 CommandAction::StartSprinting => slot.set_sprinting(true),
                                 CommandAction::StopSprinting => slot.set_sprinting(false),
+                                // Getting out of bed.
+                                CommandAction::Other(0) => {
+                                    if let Some(head) = slot.sleeping() {
+                                        slot.set_sleeping(None);
+                                        crate::farming::leave_bed(&shared, head);
+                                    }
+                                }
                                 CommandAction::Other(_) => {}
                             }
                         }
@@ -1266,6 +1273,9 @@ mod tests {
         add("ParticlesBlock", &|o| encode_typed(o, &LevelParticles { particle: crate::particles::id("block").unwrap(), options: vec![1], pos: (1.0, 70.0, 2.0), spread: (0.5, 0.5, 0.5), speed: 0.0, count: 10, important: false }).unwrap());
         add("Animate", &|o| encode_typed(o, &Animate { entity_id: 5, action: Animate::CRITICAL_HIT }).unwrap());
         add("SpawnerEntity", &|o| encode_typed(o, &BlockEntityData { pos: (1, 70, 2), kind: crate::blockentity::SPAWNER_TYPE, nbt: crate::blockentity::spawner_nbt("zombie") }).unwrap());
+        add("Sleeping", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::Pose(2), DataEntry::SleepingAt(Some((1, 64, -3)))] }).unwrap());
+        add("Awake", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::Pose(0), DataEntry::SleepingAt(None)] }).unwrap());
+        add("ChangeDifficulty", &|o| encode_typed(o, &ChangeDifficulty { difficulty: 3, locked: false }).unwrap());
         std::fs::create_dir_all("/tmp/mca").unwrap();
         std::fs::write("/tmp/mca/packets.txt", lines.join("\n")).unwrap();
     }

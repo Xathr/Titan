@@ -255,7 +255,7 @@ fn loot_tables(dir: &Path) -> Result<String> {
         }
     }
     let mut out = String::new();
-    for group in ["chests", "dispensers"] {
+    for group in ["chests", "dispensers", "spawners"] {
         let mut tables = serde_json::Map::new();
         if dir.join(group).is_dir() {
             collect_json(&dir.join(group), &format!("{group}/"), &mut tables)?;
@@ -785,9 +785,10 @@ fn collect_world_blocks(input: &Path) -> Result<String> {
 /// world generation sets on plants.
 const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hanging", "half", "part", "hinge", "in_wall", "age", "distance", "snowy", "rotation"];
 
-/// Properties redstone changes: blocks with any of them are listed so the
+/// Properties that change as blocks are used (redstone, beds, barrels, trial
+/// spawners): blocks with any of them are listed so the
 /// server can switch them.
-const REDSTONE_PROPERTIES: &[&str] = &["powered", "power", "lit", "triggered", "enabled", "note", "instrument", "extended", "locked", "delay", "mode", "inverted", "shape", "unstable"];
+const REDSTONE_PROPERTIES: &[&str] = &["powered", "power", "lit", "triggered", "enabled", "note", "instrument", "extended", "locked", "delay", "mode", "inverted", "shape", "unstable", "trial_spawner_state", "occupied", "open"];
 
 /// Blocks world generation sets properties on that no other rule lists.
 const EXTRA_BLOCKS: &[&str] = &["vine", "sulfur_spike", "ice_crystal", "icicle", "snow", "glow_lichen", "sculk_vein", "bamboo", "kelp", "tall_seagrass", "sea_pickle", "pointed_dripstone", "bamboo_sapling", "cave_vines", "cave_vines_plant", "big_dripleaf", "small_dripleaf", "spore_blossom", "moss_carpet", "pale_moss_carpet", "hanging_roots", "azalea", "cherry_leaves", "mangrove_roots", "mangrove_propagule", "pink_petals", "sculk_catalyst", "sculk_shrieker", "sculk_sensor", "amethyst_cluster", "small_amethyst_bud", "medium_amethyst_bud", "large_amethyst_bud", "budding_amethyst", "chest", "spawner", "water", "lava", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem", "redstone_wire"];

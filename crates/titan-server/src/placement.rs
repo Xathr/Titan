@@ -59,6 +59,14 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
         return Some(Placement { pos: target, state: held, extra: None });
     };
 
+    // Vines, glow lichen and the like cling to the face that was clicked.
+    if clings(&def.name) {
+        let towards = opposite(face_name(click.face));
+        if !def.has(towards) {
+            return None; // a vine cannot lie on top of a block
+        }
+        return Some(Placement { pos: target, state: def.with(held, &[(towards, "true")]), extra: None });
+    }
     // Doors and tall plants are two blocks high; beds are two blocks long.
     let has = |p: &str, v: &str| def.values(p).is_some_and(|vals| vals.iter().any(|x| x == v));
     if has("half", "upper") {
@@ -251,6 +259,11 @@ pub enum Need {
     Ground((i32, i32, i32)),
 }
 
+/// Blocks that cling to the faces of the blocks round them.
+fn clings(name: &str) -> bool {
+    matches!(name, "vine" | "glow_lichen" | "sculk_vein" | "resin_clump")
+}
+
 fn step(name: &str) -> (i32, i32, i32) {
     match name {
         "north" => (0, 0, -1),
@@ -322,6 +335,15 @@ pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
     };
     let name = def.name.as_str();
     let facing = def.get(state, "facing");
+    if name == "vine" {
+        // A vine may hang from the vine above it with nothing behind it, so it is left be.
+        return Vec::new();
+    }
+    if clings(name) {
+        // Each side it clings to must still be there.
+        let sides: Vec<Need> = ["north", "south", "east", "west", "up", "down"].iter().filter(|d| def.get(state, d) == Some("true")).map(|d| Need::Solid(step(d))).collect();
+        return sides;
+    }
     if def.has("face") {
         let offset = match def.get(state, "face") {
             Some("floor") => (0, -1, 0),
@@ -502,6 +524,24 @@ mod tests {
         assert_eq!(prop(p.state, "facing"), "up", "looking down puts the head up");
         let (p, _) = place("piston", &click((0, 0, 0), 1, 0.5, 0.0, -80.0), 1).unwrap();
         assert_eq!(prop(p.state, "facing"), "down");
+    }
+
+    #[test]
+    fn vines_cling_to_the_side_clicked() {
+        // The north face of a block: the vine hangs on that block, to its south.
+        let (p, name) = place("vine", &click((0, 0, 0), 2, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(name, "vine");
+        assert_eq!(p.pos, (0, 0, -1));
+        assert_eq!(prop(p.state, "south"), "true");
+        assert_eq!(prop(p.state, "north"), "false");
+        // Under a block it hangs from it.
+        let (p, _) = place("vine", &click((0, 0, 0), 0, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "up"), "true");
+        // Not on top of one.
+        assert!(place("vine", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).is_none());
+        // Glow lichen can lie on the ground.
+        let (p, _) = place("glow_lichen", &click((0, 0, 0), 1, 0.5, 0.0, 0.0), 1).unwrap();
+        assert_eq!(prop(p.state, "down"), "true");
     }
 
     #[test]

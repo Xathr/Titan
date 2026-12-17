@@ -16,6 +16,8 @@ pub const SIGN_TYPE: i32 = 7;
 pub const BANNER_TYPE: i32 = 20;
 /// The id of `minecraft:mob_spawner`.
 pub const SPAWNER_TYPE: i32 = 9;
+/// The id of `minecraft:trial_spawner`.
+pub const TRIAL_SPAWNER_TYPE: i32 = 43;
 /// The id of `minecraft:hanging_sign`.
 pub const HANGING_SIGN_TYPE: i32 = 8;
 /// Slots in a single chest.
@@ -81,6 +83,15 @@ impl Sign {
 /// A spawner's tag: the creature it makes, which the client turns inside it
 /// (and it sends up its own flames and smoke while a player is near).
 pub fn spawner_nbt(creature: &str) -> Vec<u8> {
+    spawn_data_nbt("SpawnData", creature)
+}
+
+/// A trial spawner's tag: the creature turning inside it.
+pub fn trial_spawner_nbt(creature: &str) -> Vec<u8> {
+    spawn_data_nbt("spawn_data", creature)
+}
+
+fn spawn_data_nbt(key: &str, creature: &str) -> Vec<u8> {
     fn name(out: &mut Vec<u8>, tag: u8, key: &str) {
         out.push(tag);
         out.extend_from_slice(&(key.len() as u16).to_be_bytes());
@@ -88,7 +99,7 @@ pub fn spawner_nbt(creature: &str) -> Vec<u8> {
     }
     let id = format!("minecraft:{creature}");
     let mut out = vec![10];
-    name(&mut out, 10, "SpawnData");
+    name(&mut out, 10, key);
     name(&mut out, 10, "entity");
     name(&mut out, 8, "id");
     out.extend_from_slice(&(id.len() as u16).to_be_bytes());

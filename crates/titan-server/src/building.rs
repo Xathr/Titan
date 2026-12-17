@@ -477,7 +477,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
     let has_window = matches!(name, "chest" | "trapped_chest" | "crafting_table" | "ender_chest") || crate::container::furnace_kind(name).is_some() || crate::container::box_of(name).is_some() || crate::container::bench_of(name).is_some();
     if has_window && within_reach(slot.position(), click.pos) {
         match name {
-            "ender_chest" => crate::container::open_ender(shared, slot, hotbar),
+            "ender_chest" => crate::container::open_ender(shared, slot, hotbar, click.pos),
             n if crate::container::box_of(n).is_some() => crate::container::open_box(shared, slot, hotbar, click.pos, n),
             n if crate::container::bench_of(n).is_some() => crate::container::open_bench(shared, slot, hotbar, n, click.pos),
             "chest" | "trapped_chest" => {

@@ -1030,3 +1030,38 @@ I 1 arrow 4 8
 T dispensers/trial_chambers/water
 P 1 1
 I 1 water_bucket 1 1
+T spawners/ominous/trial_chamber/consumables
+P 1 1
+I 3 cooked_beef 1 2
+I 3 baked_potato 2 4
+I 2 golden_carrot 1 2
+I 1 potion 1 1
+I 1 potion 1 1
+T spawners/ominous/trial_chamber/key
+P 1 1
+I 1 ominous_trial_key 1 1
+T spawners/trial_chamber/consumables
+P 1 1
+I 3 cooked_chicken 1 1
+I 3 bread 1 3
+I 2 baked_potato 1 3
+I 1 potion 1 1
+I 1 potion 1 1
+T spawners/trial_chamber/items_to_drop_when_ominous
+P 1 1
+I 1 lingering_potion 1 1
+I 1 lingering_potion 1 1
+I 1 lingering_potion 1 1
+I 1 lingering_potion 1 1
+I 1 lingering_potion 1 1
+I 1 lingering_potion 1 1
+I 1 lingering_potion 1 1
+P 1 1
+I 1 arrow 1 1
+I 1 arrow 1 1
+I 1 arrow 1 1
+I 1 fire_charge 1 3
+I 1 wind_charge 1 3
+T spawners/trial_chamber/key
+P 1 1
+I 1 trial_key 1 1

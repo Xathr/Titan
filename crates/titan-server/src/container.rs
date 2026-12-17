@@ -106,8 +106,8 @@ pub enum Kind {
     Furnace(Pos),
     /// A block that keeps what is put in it: a barrel, shulker box, hopper and so on.
     Box(Pos),
-    /// The player's own ender chest.
-    Ender,
+    /// The player's own ender chest, opened at this block.
+    Ender(Pos),
     /// A workstation with this many slots; what is left in it comes back when it is closed.
     Bench { station: crate::station::Station, slots: usize, pick: i32, rename: Option<String>, at: Pos },
     /// Trading with a villager (its entity id): the offer picked, and the two payments and the result.
@@ -176,14 +176,16 @@ pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Po
     shared.world.entities().create_box(pos, slots);
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
     let id = open_plain(shared, slot, hotbar, stacks, menu, title);
+    opened(shared, pos, true);
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None });
 }
 
 /// Opens the player's ender chest.
-pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
+pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos) {
+    opened(shared, pos, true);
     let stacks = shared.world.entities().ender(&slot.uuid().to_string());
     let id = open_plain(shared, slot, hotbar, stacks, GENERIC_9X3, "Ender Chest");
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Ender, carried: EMPTY.to_vec(), grid: Vec::new(), shown: None });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Ender(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None });
 }
 
 /// Opens a workstation's window.
@@ -374,13 +376,68 @@ fn player_stacks(slot: &PlayerSlot<'_>) -> impl Fn(u8) -> Vec<u8> {
     move |i: u8| inventory.as_ref().map_or_else(|| EMPTY.to_vec(), |inv| inv[usize::from(i)].clone())
 }
 
-/// The chest block in the `minecraft:block` registry, for the lid animation.
-const CHEST_BLOCK: i32 = 245;
+/// The id in the `minecraft:block` registry of the blocks whose lids open.
+fn lid_block(name: &str) -> Option<i32> {
+    Some(match name {
+        "chest" => 245,
+        "trapped_chest" => 527,
+        "ender_chest" => 455,
+        "shulker_box" => 745,
+        "white_shulker_box" => 746,
+        "orange_shulker_box" => 747,
+        "magenta_shulker_box" => 748,
+        "light_blue_shulker_box" => 749,
+        "yellow_shulker_box" => 750,
+        "lime_shulker_box" => 751,
+        "pink_shulker_box" => 752,
+        "gray_shulker_box" => 753,
+        "light_gray_shulker_box" => 754,
+        "cyan_shulker_box" => 755,
+        "purple_shulker_box" => 756,
+        "blue_shulker_box" => 757,
+        "brown_shulker_box" => 758,
+        "green_shulker_box" => 759,
+        "red_shulker_box" => 760,
+        "black_shulker_box" => 761,
+        _ => return None,
+    })
+}
+
+fn sound_at(shared: &Shared, name: &str, at: Pos, volume: f32) {
+    if let Some(sound) = crate::sounds::id(name) {
+        let pos = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
+        shared.players.broadcast_near(frame(&Sound { sound, source: sound_source::BLOCKS, pos, volume, pitch: 1.0 }), at.0, at.2);
+    }
+}
+
+/// A barrel, shulker box or ender chest was opened or closed: the barrel's
+/// lid flips open (its block changes), the others animate, and each makes its sound.
+fn opened(shared: &Shared, pos: Pos, open: bool) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return };
+    let name = blocks.name_of(state);
+    let kind = if name == "barrel" {
+        let _ = shared.edit_block(pos, blocks.changed(state, &[("open", if open { "true" } else { "false" })]));
+        "barrel"
+    } else if name == "ender_chest" {
+        "ender_chest"
+    } else if name.ends_with("shulker_box") {
+        "shulker_box"
+    } else {
+        return;
+    };
+    if let Some(block) = lid_block(name) {
+        shared.players.broadcast_near(frame(&BlockEvent { pos, action: 1, param: u8::from(open), block }), pos.0, pos.2);
+    }
+    sound_at(shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), pos, 0.5);
+}
 
 /// Lifts or shuts the lids of a chest for everyone, with the sound.
 fn lid(shared: &Shared, parts: &[Pos], open: bool) {
+    let blocks = shared.world.blocks();
     for part in parts {
-        shared.players.broadcast(frame(&BlockEvent { pos: *part, action: 1, param: u8::from(open), block: CHEST_BLOCK }));
+        let block = shared.world.block_at(part.0, part.1, part.2).and_then(|s| lid_block(blocks.name_of(s))).unwrap_or(245);
+        shared.players.broadcast(frame(&BlockEvent { pos: *part, action: 1, param: u8::from(open), block }));
     }
     let name = if open { "block.chest.open" } else { "block.chest.close" };
     if let (Some(sound), Some(at)) = (crate::sounds::id(name), parts.first()) {
@@ -527,7 +584,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             Some(items) if within_reach(slot.position(), *pos) => (MenuKind::Chest(items.len()), items.iter().map(|s| Stack::from_raw(s)).collect()),
             _ => return close(&mut guard),
         },
-        Some(Kind::Ender) => (MenuKind::Chest(CHEST_SLOTS), shared.world.entities().ender(&slot.uuid().to_string()).iter().map(|s| Stack::from_raw(s)).collect()),
+        Some(Kind::Ender(_)) => (MenuKind::Chest(CHEST_SLOTS), shared.world.entities().ender(&slot.uuid().to_string()).iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Bench { station, slots, pick, .. }) => (MenuKind::Station(*station, *slots, *pick), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Merchant { pick, .. }) => (MenuKind::Station(crate::station::Station::Merchant, 3, *pick), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Chest(parts)) => {
@@ -607,7 +664,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
                     }
                     w.grid = grid;
                 }
-                Kind::Ender => shared.world.entities().set_ender(&slot.uuid().to_string(), raw(0..CHEST_SLOTS)),
+                Kind::Ender(_) => shared.world.entities().set_ender(&slot.uuid().to_string(), raw(0..CHEST_SLOTS)),
                 Kind::Box(pos) => {
                     let n = shared.world.entities().chest(*pos).map_or(0, |items| items.len());
                     shared.world.entities().set_chest(*pos, raw(0..n));
@@ -729,8 +786,10 @@ pub fn handle_close(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, win
             Some(w) if w.id == window => guard
                 .take()
                 .map(|w| {
-                    if let Kind::Chest(parts) = &w.kind {
-                        lid(shared, parts, false);
+                    match &w.kind {
+                        Kind::Chest(parts) => lid(shared, parts, false),
+                        Kind::Box(pos) | Kind::Ender(pos) => opened(shared, *pos, false),
+                        _ => {}
                     }
                     let mut items = w.grid;
                     items.push(w.carried);

@@ -191,16 +191,72 @@ pub fn trample(shared: &Shared, feet: Pos) {
 /// Sleeping: the bed becomes where the player comes back to, and at night
 /// the night is skipped.
 fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(bed.0, bed.1, bed.2) else { return };
+    // The head of the bed, whichever half was clicked.
+    let facing = blocks.property(state, "facing").unwrap_or("north");
+    let step = match facing { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
+    let head = if blocks.property(state, "part") == Some("foot") { (bed.0 + step.0, bed.1, bed.2 + step.1) } else { bed };
+    let foot = (head.0 - step.0, head.1, head.2 - step.1);
     slot.set_bed(Some((f64::from(bed.0) + 0.5, f64::from(bed.1) + 0.6, f64::from(bed.2) + 0.5)));
+    if slot.sleeping().is_some() {
+        return;
+    }
     let time = shared.day_time();
-    let message = if (12_542..23_460).contains(&time) {
-        shared.set_day_time(0);
-        shared.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("slept", &[("name", slot.name())]), "yellow")));
-        crate::lang::tr("bed_spawn_set")
-    } else {
-        crate::lang::tr("bed_not_night")
-    };
-    shared.players.send_to(slot.entity_id(), frame(&SystemChat::new(message)));
+    let night = (12_542..23_460).contains(&time) || shared.weather() == 2;
+    if !night || shared.dim != 0 {
+        shared.players.send_to(slot.entity_id(), frame(&SystemChat::new(crate::lang::tr("bed_not_night"))));
+        return;
+    }
+    if shared.world.block_at(head.0, head.1, head.2).is_some_and(|s| blocks.property(s, "occupied") == Some("true")) {
+        shared.players.send_to(slot.entity_id(), frame(&SystemChat::new(crate::lang::tr("bed_occupied"))));
+        return;
+    }
+    set_occupied(shared, &[head, foot], true);
+    slot.set_sleeping(Some(head));
+    shared.players.send_to(slot.entity_id(), frame(&SystemChat::new(crate::lang::tr("bed_spawn_set"))));
+}
+
+fn set_occupied(shared: &Shared, parts: &[Pos], occupied: bool) {
+    let blocks = shared.world.blocks();
+    for &p in parts {
+        if let Some(s) = shared.world.block_at(p.0, p.1, p.2).filter(|s| blocks.name_of(*s).ends_with("_bed")) {
+            let _ = shared.edit_block(p, blocks.changed(s, &[("occupied", if occupied { "true" } else { "false" })]));
+        }
+    }
+}
+
+/// The bed at `head` (its head half) is no longer slept in.
+pub fn leave_bed(shared: &Shared, head: Pos) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(head.0, head.1, head.2) else { return };
+    let step = match blocks.property(state, "facing").unwrap_or("north") { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
+    set_occupied(shared, &[head, (head.0 - step.0, head.1, head.2 - step.1)], false);
+}
+
+/// Once a second in the overworld: when enough players have slept a while
+/// (the players_sleeping_percentage rule), morning comes, the weather clears
+/// and everyone gets up.
+pub fn pass_night(shared: &Shared) {
+    if shared.dim != 0 {
+        return;
+    }
+    let (slept, total) = shared.players.sleepers();
+    if slept == 0 {
+        return;
+    }
+    let percent = shared.rules.number(crate::gamerules::rule::SLEEPING_PERCENTAGE).max(0) as usize;
+    let needed = (total * percent).div_ceil(100).max(1);
+    if slept < needed {
+        return;
+    }
+    shared.set_day_time(0);
+    if shared.weather() > 0 {
+        shared.set_weather(0);
+    }
+    for (_, head) in shared.players.wake_all() {
+        leave_bed(shared, head);
+    }
 }
 
 /// Once a second: each planted crop has a small chance to grow a stage.

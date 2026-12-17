@@ -20,6 +20,9 @@ const SPAWN_EVERY: i64 = 60;
 const DESPAWN_DISTANCE: f64 = 96.0;
 /// How far from a player animals appear.
 const SPAWN_RING: (f64, f64) = (16.0, 40.0);
+/// How far from a player monsters appear (never closer than 24 blocks), and how many tries a second.
+const MONSTER_RING: (f64, f64) = (24.0, 44.0);
+const MONSTER_TRIES: u32 = 4;
 /// Blocks per tick when strolling and when fleeing.
 const WALK: f64 = 0.05;
 const RUN: f64 = 0.12;
@@ -464,6 +467,8 @@ struct State {
     away: std::collections::HashMap<(i32, i32), Vec<Kept>>,
     /// Spawners: what each makes and ticks until it next does.
     spawners: std::collections::HashMap<(i32, i32, i32), (Kind, u32)>,
+    /// Trial spawners, with how far along their trial is.
+    trials: std::collections::HashMap<(i32, i32, i32), Trial>,
     /// Workstations a villager has taken.
     claimed: std::collections::HashSet<(i32, i32, i32)>,
 }
@@ -508,9 +513,10 @@ impl State {
             let trader = k.trader.as_ref().map_or_else(|| "-".to_owned(), |t| t.to_token());
             let _ = writeln!(out, "C {cx} {cz} {} {:.2} {:.2} {:.2} {:.1} {} {trader}", k.kind.name(), k.pos.0, k.pos.1, k.pos.2, k.health, k.look);
         }
-        let mut spawners: Vec<_> = self.spawners.iter().collect();
-        spawners.sort_unstable_by_key(|(pos, _)| **pos);
-        for ((x, y, z), (kind, _)) in spawners {
+        // Trial spawners are kept with the others; they are told apart again by their block.
+        let mut spawners: Vec<_> = self.spawners.iter().map(|(p, (k, _))| (*p, *k)).chain(self.trials.iter().map(|(p, t)| (*p, t.kind))).collect();
+        spawners.sort_unstable_by_key(|(pos, _)| *pos);
+        for ((x, y, z), kind) in spawners {
             let _ = writeln!(out, "W {x} {y} {z} {}", kind.name());
         }
         out
@@ -560,7 +566,7 @@ pub struct Mobs {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), claimed: Default::default() }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default() }) }
     }
 }
 
@@ -902,9 +908,16 @@ impl Mobs {
                 t.restock();
             }
         }
-        let State { list, rng, away, spawners, .. } = &mut *state;
+        let State { list, rng, away, spawners, trials, .. } = &mut *state;
         if shared.rules.on(crate::gamerules::rule::SPAWNERS) && shared.rules.difficulty() > 0 {
             run_spawners(shared, &players, list, rng, spawners);
+            // Trial spawners found among the spawners (from before they were told apart).
+            let trial: Vec<_> = spawners.iter().filter(|(p, _)| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| shared.world.blocks().name_of(s) == "trial_spawner")).map(|(p, (k, _))| (*p, *k)).collect();
+            for (p, kind) in trial {
+                spawners.remove(&p);
+                trials.entry(p).or_insert_with(|| Trial::new(kind));
+            }
+            run_trials(shared, &players, list, rng, trials, ticks);
         }
         let mut gone = Vec::new();
         // Two fed animals of a kind that meet have a baby.
@@ -1095,8 +1108,13 @@ impl Mobs {
         if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % SPAWN_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
             wanted = spawn_pack(shared, &players, list, rng);
         }
-        if shared.dim == 0 && monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * targets.len() && rng.unit() < 0.5 {
-            wanted = spawn_zombie(shared, &players, dark_sky, list, rng);
+        // Monsters come for everyone in the world, whatever their game mode, a few tries a second.
+        if shared.dim == 0 && monsters && ticks % 20 == 10 && zombies < shared.config.monsters_per_player as usize * players.len() {
+            for _ in 0..MONSTER_TRIES {
+                if let Some(chunk) = spawn_zombie(shared, &players, dark_sky, list, rng) {
+                    wanted = Some(chunk);
+                }
+            }
         }
         // The nether's creatures come whatever the light, and to creative players' worlds too.
         if shared.dim >= 1 && monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * players.len() {
@@ -1291,17 +1309,27 @@ fn open_sky(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     (y + 2..y + 48).all(|h| passable(shared, x, h, z) || shared.world.block_at_resident(x, h, z).is_none())
 }
 
-/// A zombie in the dark near a player: below ground at any hour, outside at night.
+/// A monster in the dark near a player, as the game decides: somewhere 24 to
+/// 44 blocks away at any height near theirs (caves too), on solid ground with
+/// room to stand, with no light from blocks, and dark enough under the sky
+/// (outside only at night).
 fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
     let origin = players[(rng.next() % players.len() as u64) as usize];
-    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
+    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(MONSTER_RING.0, MONSTER_RING.1));
     let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
     if !shared.world.is_resident(x >> 4, z >> 4) {
         return Some((x >> 4, z >> 4));
     }
-    let base = cell(origin.1);
-    let y = (base - 12..=base + 12).rev().find(|&y| passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z))?;
-    if !night && open_sky(shared, x, y, z) {
+    // A random height near the player's, then down to the first floor.
+    let start = cell(origin.1) + rng.range(-16.0, 17.0) as i32;
+    let y = (start - 16..=start).rev().find(|&y| y > -63 && passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z))?;
+    if players.iter().any(|p| (p.0 - f64::from(x)).powi(2) + (p.1 - f64::from(y)).powi(2) + (p.2 - f64::from(z)).powi(2) < 24.0 * 24.0) {
+        return None;
+    }
+    let (sky, block) = shared.world.light_at(x, y, z).unwrap_or((15, 0));
+    // At night the sky's light counts for 11 less.
+    let sky = if night { sky.saturating_sub(11) } else { sky };
+    if block > 0 || sky > (rng.next() % 8) as u8 {
         return None;
     }
     // Mostly zombies, with spiders and creepers among them.
@@ -1491,6 +1519,132 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
     m
 }
 
+/// Where a trial spawner is in its trial.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Phase {
+    Waiting,
+    Active,
+    Ejecting,
+    Cooldown,
+}
+
+/// A trial spawner of the trial chambers (`TrialSpawner`): it wakes when
+/// players come within 14 blocks, makes 6 creatures (2 more for each further
+/// player), at most 2 at once (1 more each), one every two seconds; when all
+/// are beaten it throws out a reward for each player who took part, then
+/// rests for thirty minutes.
+#[derive(Debug)]
+struct Trial {
+    kind: Kind,
+    phase: Phase,
+    /// Creatures to make in this trial, at once at most, and made so far.
+    total: u32,
+    at_once: usize,
+    made: u32,
+    /// Those of them still alive.
+    alive: Vec<i32>,
+    /// Players who took part (one reward each).
+    players: usize,
+    /// The tick of its next step (a creature, a reward, waking up).
+    next: i64,
+}
+
+const TRIAL_RANGE: f64 = 14.0;
+const TRIAL_COOLDOWN: i64 = 36_000;
+
+impl Trial {
+    fn new(kind: Kind) -> Self {
+        Self { kind, phase: Phase::Waiting, total: 0, at_once: 0, made: 0, alive: Vec::new(), players: 0, next: 0 }
+    }
+}
+
+fn set_trial_state(shared: &Shared, pos: (i32, i32, i32), state: &str) {
+    if let Some(s) = shared.world.block_at_resident(pos.0, pos.1, pos.2) {
+        let _ = shared.edit_block(pos, shared.world.blocks().changed(s, &[("trial_spawner_state", state)]));
+    }
+}
+
+fn run_trials(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng, trials: &mut std::collections::HashMap<(i32, i32, i32), Trial>, now: i64) {
+    let mut gone = Vec::new();
+    for (&(x, y, z), t) in trials.iter_mut() {
+        if !shared.world.is_resident(x >> 4, z >> 4) {
+            continue;
+        }
+        if shared.world.block_at_resident(x, y, z).is_none_or(|s| shared.world.blocks().name_of(s) != "trial_spawner") {
+            gone.push((x, y, z));
+            continue;
+        }
+        let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5);
+        let near = players.iter().filter(|p| (p.0 - centre.0).powi(2) + (p.1 - centre.1).powi(2) + (p.2 - centre.2).powi(2) < TRIAL_RANGE * TRIAL_RANGE).count();
+        let event = |event: i32, at: (i32, i32, i32)| shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event, pos: at, data: 0 }), at.0, at.2);
+        match t.phase {
+            Phase::Waiting if near > 0 => {
+                let extra = near as u32 - 1;
+                t.total = 6 + 2 * extra;
+                t.at_once = 2 + extra as usize;
+                t.made = 0;
+                t.alive.clear();
+                t.players = near;
+                t.phase = Phase::Active;
+                t.next = now + 20;
+                event(3013, (x, y, z));
+                set_trial_state(shared, (x, y, z), "active");
+            }
+            Phase::Active => {
+                t.players = t.players.max(near);
+                t.alive.retain(|id| list.iter().any(|m| m.id == *id && m.dead == 0));
+                if t.made < t.total && t.alive.len() < t.at_once && now >= t.next {
+                    for _ in 0..8 {
+                        let (sx, sy, sz) = (x + rng.range(-4.0, 5.0) as i32, y + rng.range(-1.0, 2.0) as i32, z + rng.range(-4.0, 5.0) as i32);
+                        if passable(shared, sx, sy, sz) && passable(shared, sx, sy + 1, sz) && firm(shared, sx, sy - 1, sz) {
+                            let m = make(shared, t.kind, (f64::from(sx) + 0.5, f64::from(sy), f64::from(sz) + 0.5), None, rng);
+                            event(3012, (sx, sy, sz));
+                            event(3011, (x, y, z));
+                            t.alive.push(m.id);
+                            list.push(m);
+                            t.made += 1;
+                            break;
+                        }
+                    }
+                    t.next = now + 40;
+                }
+                if t.made >= t.total && t.alive.is_empty() {
+                    t.phase = Phase::Ejecting;
+                    t.next = now + 40;
+                    set_trial_state(shared, (x, y, z), "ejecting_reward");
+                }
+            }
+            Phase::Ejecting if now >= t.next => {
+                if t.players == 0 {
+                    t.phase = Phase::Cooldown;
+                    t.next = now + TRIAL_COOLDOWN;
+                    set_trial_state(shared, (x, y, z), "cooldown");
+                    continue;
+                }
+                t.players -= 1;
+                // A key or something useful, as likely as each other.
+                let table = if rng.next() % 2 == 0 { "spawners/trial_chamber/key" } else { "spawners/trial_chamber/consumables" };
+                for stack in crate::loot::roll(table, rng.next()) {
+                    shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), (centre.0, centre.1 + 0.9, centre.2), (rng.range(-0.05, 0.05), 0.3, rng.range(-0.05, 0.05)), stack, 10);
+                }
+                event(3014, (x, y, z));
+                if let Some(sound) = crate::sounds::id("block.trial_spawner.eject_item") {
+                    shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: centre, volume: 1.0, pitch: 1.0 }), x, z);
+                }
+                t.next = now + 30;
+            }
+            Phase::Cooldown if now >= t.next => {
+                t.phase = Phase::Waiting;
+                set_trial_state(shared, (x, y, z), "waiting_for_players");
+            }
+            _ => {}
+        }
+    }
+    for p in gone {
+        trials.remove(&p);
+    }
+}
+
 /// `BaseSpawner`: with a player near, now and then a spawner makes from one
 /// to four of its creature round it, unless six are about already.
 fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng, spawners: &mut std::collections::HashMap<(i32, i32, i32), (Kind, u32)>) {
@@ -1592,12 +1746,12 @@ mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), claimed: Default::default() };
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), claimed: Default::default() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None }]);
@@ -1684,6 +1838,38 @@ mod tests {
             run_spawners(&shared, &players, list, rng, spawners);
         }
         assert!(list.iter().any(|m| m.kind == Kind::Skeleton), "the spawner made nothing");
+    }
+
+    /// A trial spawner wakes for a player, makes its creatures, and once they
+    /// are beaten throws out a reward and rests.
+    #[test]
+    fn a_trial_spawner_runs_a_trial() {
+        let shared = flat();
+        let blocks = shared.world.blocks();
+        let spawner = blocks.parse_state("trial_spawner[ominous=false,trial_spawner_state=waiting_for_players]").unwrap();
+        shared.edit_block((3, -60, 3), spawner).unwrap();
+        let players = [(3.5, -60.0, 8.5)];
+        let mut state = shared.mobs.state();
+        let State { list, rng, trials, .. } = &mut *state;
+        trials.insert((3, -60, 3), Trial::new(Kind::Zombie));
+        let mut now = 0;
+        let mut step = |list: &mut Vec<Mob>, rng: &mut Rng, trials: &mut std::collections::HashMap<_, _>| {
+            now += 1;
+            run_trials(&shared, &players, list, rng, trials, now);
+        };
+        step(list, rng, trials);
+        assert!(blocks.describe(shared.world.block_at(3, -60, 3).unwrap()).contains("state=active"));
+        for _ in 0..400 {
+            step(list, rng, trials);
+            // Each creature is beaten as soon as it appears.
+            for m in list.iter_mut() {
+                m.dead = 1;
+            }
+        }
+        assert_eq!(trials[&(3, -60, 3)].made, 6, "six creatures for one player");
+        assert_eq!(trials[&(3, -60, 3)].phase, Phase::Cooldown);
+        assert!(blocks.describe(shared.world.block_at(3, -60, 3).unwrap()).contains("state=cooldown"));
+        assert!(!shared.drops.positions().is_empty(), "a reward was thrown out");
     }
 
     fn flat() -> Shared {

@@ -101,6 +101,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
         }
         if ticks % 20 == 0 {
             crate::farming::tick(shared);
+            crate::farming::pass_night(shared);
         }
         shared.drops.tick(shared);
         if let Some((cx, cz)) = shared.mobs.tick(shared, ticks) {

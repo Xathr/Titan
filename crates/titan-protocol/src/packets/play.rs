@@ -1257,7 +1257,10 @@ pub mod entity_data {
     pub const INVISIBLE: u8 = 1 << 5;
 
     pub const POSE_STANDING: i32 = 0;
+    pub const POSE_SLEEPING: i32 = 2;
     pub const POSE_CROUCHING: i32 = 5;
+    /// Where a living entity sleeps (an optional block position).
+    pub const SLEEPING_POS: u8 = 14;
 }
 
 /// One value of an entity's synchronised data.
@@ -1275,6 +1278,8 @@ pub enum DataEntry {
     Float(u8, f32),
     /// A villager's look: its kind (by biome), job and level.
     Villager { kind: i32, profession: i32, level: i32 },
+    /// The bed a player or villager lies in, if any.
+    SleepingAt(Option<(i32, i32, i32)>),
 }
 
 impl DataEntry {
@@ -1413,6 +1418,14 @@ impl Encode for SetEntityData {
                     out.write_u8(index);
                     out.write_varint(1);
                     out.write_varint(v);
+                }
+                DataEntry::SleepingAt(at) => {
+                    out.write_u8(entity_data::SLEEPING_POS);
+                    out.write_varint(11);
+                    out.write_bool(at.is_some());
+                    if let Some((x, y, z)) = at {
+                        out.write_i64(pack_position(x, y, z));
+                    }
                 }
                 DataEntry::Float(index, v) => {
                     out.write_u8(index);
@@ -2629,6 +2642,7 @@ pub struct Animate {
 }
 
 impl Animate {
+    pub const WAKE_UP: u8 = 0;
     pub const CRITICAL_HIT: u8 = 1;
     pub const MAGIC_CRITICAL_HIT: u8 = 2;
 }

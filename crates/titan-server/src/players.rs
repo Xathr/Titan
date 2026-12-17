@@ -171,11 +171,13 @@ struct Look {
     skin_parts: u8,
     /// 0 for the left hand, 1 for the right.
     main_hand: i32,
+    /// The bed they lie in.
+    sleeping: Option<(i32, i32, i32)>,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { sneaking: false, sprinting: false, invisible: false, burning: false, skin_parts: 0, main_hand: 1 }
+        Self { sneaking: false, sprinting: false, invisible: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None }
     }
 }
 
@@ -188,17 +190,28 @@ impl Look {
     }
 
     fn pose(&self) -> i32 {
-        if self.sneaking { entity_data::POSE_CROUCHING } else { entity_data::POSE_STANDING }
+        if self.sleeping.is_some() {
+            entity_data::POSE_SLEEPING
+        } else if self.sneaking {
+            entity_data::POSE_CROUCHING
+        } else {
+            entity_data::POSE_STANDING
+        }
     }
 
     /// Every value, for someone who has not seen this player before.
     fn entries(&self) -> Vec<DataEntry> {
-        vec![
+        let mut entries = vec![
             DataEntry::Flags(self.flags()),
             DataEntry::Pose(self.pose()),
             DataEntry::MainHand(self.main_hand),
             DataEntry::SkinParts(self.skin_parts),
-        ]
+        ];
+        // Only someone asleep needs their bed sent; nobody is, to begin with.
+        if self.sleeping.is_some() {
+            entries.push(DataEntry::SleepingAt(self.sleeping));
+        }
+        entries
     }
 
     /// Only the values that differ from `old`, for someone who has.
@@ -215,6 +228,9 @@ impl Look {
         }
         if self.skin_parts != old.skin_parts {
             changes.push(DataEntry::SkinParts(self.skin_parts));
+        }
+        if self.sleeping != old.sleeping {
+            changes.push(DataEntry::SleepingAt(self.sleeping));
         }
         changes
     }
@@ -256,6 +272,8 @@ struct Member {
     dig: Option<((i32, i32, i32), std::time::Instant)>,
     /// The dimension they are in: 0 the overworld, 1 the nether.
     dim: u8,
+    /// When they lay down in a bed.
+    asleep_since: Option<std::time::Instant>,
 }
 
 impl Member {
@@ -469,6 +487,33 @@ impl Players {
     }
 
     /// Players who can be hurt (survival and adventure), with where they stand.
+    /// In this dimension: how many players have slept long enough to pass
+    /// the night (five seconds), and how many could sleep (spectators cannot).
+    pub fn sleepers(&self) -> (usize, usize) {
+        let members = self.members();
+        let here: Vec<&Member> = members.values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3).collect();
+        let slept = here.iter().filter(|m| m.asleep_since.is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(5))).count();
+        (slept, here.len())
+    }
+
+    /// Gets everyone in this dimension out of bed. Returns each sleeper's
+    /// entity id and the bed (its head) they were in.
+    pub fn wake_all(&self) -> Vec<(i32, (i32, i32, i32))> {
+        let mut woken = Vec::new();
+        {
+            let mut members = self.members();
+            for m in members.values_mut().filter(|m| m.look.sleeping.is_some() && self.sees(m)) {
+                woken.push((m.entity_id, m.look.sleeping.take().unwrap_or_default()));
+                m.asleep_since = None;
+            }
+        }
+        for &(entity_id, _) in &woken {
+            self.broadcast(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Pose(entity_data::POSE_STANDING), DataEntry::SleepingAt(None)] }));
+            self.broadcast(frame(&titan_protocol::packets::play::Animate { entity_id, action: titan_protocol::packets::play::Animate::WAKE_UP }));
+        }
+        woken
+    }
+
     pub fn targets(&self) -> Vec<(Uuid, (f64, f64, f64))> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
@@ -731,6 +776,7 @@ impl Players {
                 bed,
                 dig: None,
                 dim: saved_dim,
+                asleep_since: None,
             },
         );
         drop(members);
@@ -802,6 +848,25 @@ impl PlayerSlot<'_> {
 
     pub fn entity_id(&self) -> i32 {
         self.entity_id
+    }
+
+    /// The player lies down in the bed at `bed`, or (`None`) gets up. They
+    /// and everyone near see it.
+    pub fn set_sleeping(&self, bed: Option<(i32, i32, i32)>) {
+        self.update_look(|look| look.sleeping = bed);
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.asleep_since = bed.map(|_| std::time::Instant::now());
+        }
+        let pose = if bed.is_some() { entity_data::POSE_SLEEPING } else { entity_data::POSE_STANDING };
+        self.players.send_to(self.entity_id, frame(&SetEntityData { entity_id: self.entity_id, entries: vec![DataEntry::Pose(pose), DataEntry::SleepingAt(bed)] }));
+        if bed.is_none() {
+            self.players.in_dim(self.dim()).broadcast(frame(&titan_protocol::packets::play::Animate { entity_id: self.entity_id, action: titan_protocol::packets::play::Animate::WAKE_UP }));
+        }
+    }
+
+    /// The bed the player lies in, if they are asleep.
+    pub fn sleeping(&self) -> Option<(i32, i32, i32)> {
+        self.players.members().get(&self.uuid).and_then(|m| m.look.sleeping)
     }
 
     /// The player started or stopped sneaking.

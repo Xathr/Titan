@@ -82,7 +82,7 @@ pub const RULES: [(&str, Kind, i32); 59] = [
 ];
 
 /// The rules Titan acts on; the others are kept but change nothing yet.
-pub const USED: [&str; 23] = [
+pub const USED: [&str; 24] = [
     "advance_time",
     "allow_entering_nether_using_portals",
     "block_drops",
@@ -97,6 +97,7 @@ pub const USED: [&str; 23] = [
     "natural_health_regeneration",
     "players_nether_portal_creative_delay",
     "players_nether_portal_default_delay",
+    "players_sleeping_percentage",
     "pvp",
     "random_tick_speed",
     "reduced_debug_info",
@@ -149,6 +150,7 @@ pub mod rule {
     pub const PORTAL_CREATIVE_DELAY: usize = index("players_nether_portal_creative_delay");
     pub const PORTAL_DELAY: usize = index("players_nether_portal_default_delay");
     pub const PVP: usize = index("pvp");
+    pub const SLEEPING_PERCENTAGE: usize = index("players_sleeping_percentage");
     pub const RANDOM_TICK_SPEED: usize = index("random_tick_speed");
     pub const REDUCED_DEBUG_INFO: usize = index("reduced_debug_info");
     pub const SHOW_DEATH_MESSAGES: usize = index("show_death_messages");

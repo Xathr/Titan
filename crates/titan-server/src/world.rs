@@ -829,13 +829,14 @@ impl World {
             if out.iter().any(|e| e.0 == pos) {
                 continue;
             }
-            // Broken or replaced since (or a trial chamber's, which is another kind).
+            // Broken or replaced since: no spawner there any more.
             let section = sections.get(((pos.1 - MIN_Y) >> 4) as usize);
             let state = section.map(|s| s.get((((pos.1 & 15) << 8) | ((pos.2 & 15) << 4) | (pos.0 & 15)) as usize));
-            if state.is_none_or(|s| self.blocks.name_of(s) != "spawner") {
-                continue;
+            match state.map(|s| self.blocks.name_of(s)) {
+                Some("spawner") => out.push((pos, crate::blockentity::SPAWNER_TYPE, crate::blockentity::spawner_nbt(kind))),
+                Some("trial_spawner") => out.push((pos, crate::blockentity::TRIAL_SPAWNER_TYPE, crate::blockentity::trial_spawner_nbt(kind))),
+                _ => {}
             }
-            out.push((pos, crate::blockentity::SPAWNER_TYPE, crate::blockentity::spawner_nbt(kind)));
         }
         out
     }
