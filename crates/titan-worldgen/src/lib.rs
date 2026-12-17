@@ -8,6 +8,7 @@ pub mod aquifer;
 pub mod biome;
 pub mod carver;
 pub mod density;
+pub mod endcity;
 pub mod feature;
 pub mod fortress;
 pub mod jigsaw;

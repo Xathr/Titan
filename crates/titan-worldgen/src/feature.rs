@@ -26,6 +26,7 @@ mod monument;
 mod pieces;
 mod pile;
 mod end;
+pub use end::{Spike, spikes as end_spikes};
 mod fortress;
 mod mushroom;
 mod nether;

@@ -416,7 +416,7 @@ pub(super) fn place(piece: &Piece, region: &mut Region, ctx: &Ctx, chunk: (i32, 
     let mut canvas = Canvas { region, ctx, chunk, bounds: piece.bounds, orientation: piece.orientation, fences: Vec::new(), sand: Vec::new(), roof_spot: None, seed };
     match piece.kind {
         // Pieces from pools are templates, placed elsewhere.
-        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin | Kind::RuinedPortal | Kind::Mansion | Kind::NetherFossil => {}
+        Kind::Jigsaw | Kind::Igloo | Kind::Shipwreck | Kind::OceanRuin | Kind::RuinedPortal | Kind::Mansion | Kind::NetherFossil | Kind::EndCity => {}
         Kind::Mineshaft => super::mineshaft::place(piece, canvas.region, ctx, chunk, random),
         Kind::Monument => {
             if let Some(monument) = piece.monument.as_deref() {
@@ -1024,6 +1024,19 @@ pub(super) fn place_built(piece: &Piece, templates: &super::template::PieceTempl
                     region.set(pos.0, pos.1, pos.2, if pos.1 > 63 { AIR } else { ctx.water });
                 }
                 _ => {}
+            }
+            continue;
+        }
+        if piece.kind == Kind::EndCity {
+            // A chest under the marker, shulkers on guard, and the ship's elytra in its frame.
+            let note = note.to_ascii_lowercase();
+            if note.starts_with("chest") {
+                region.note_loot((pos.0, pos.1 - 1, pos.2), "chests/end_city_treasure");
+                random.next_long();
+            } else if note.starts_with("sentry") {
+                region.note_creature(pos, "shulker");
+            } else if note.starts_with("elytra") {
+                region.note_creature(pos, "elytra_frame");
             }
             continue;
         }

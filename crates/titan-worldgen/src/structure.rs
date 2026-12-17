@@ -58,6 +58,7 @@ pub enum Kind {
     BuriedTreasure,
     Fortress,
     NetherFossil,
+    EndCity,
 }
 
 /// How a ruined portal is set in the land.
@@ -495,6 +496,7 @@ impl Structures {
                     "buried_treasure" => Some(Kind::BuriedTreasure),
                     "fortress" => Some(Kind::Fortress),
                     "nether_fossil" => Some(Kind::NetherFossil),
+                    "end_city" => Some(Kind::EndCity),
                     _ => None,
                 };
                 let setups = def["setups"]
@@ -868,6 +870,29 @@ impl Structures {
                 }
                 let at = (min_x + 9, min_z + 9);
                 vec![Piece { kind: Kind::BuriedTreasure, bounds: [at.0, 90, at.1, at.0, 90, at.1], orientation: 2, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: None, monument: None, fortress: None }]
+            }
+            Kind::EndCity => {
+                // At the chunk's seventh block, where the biome is right, on the
+                // lowest of four corners of ground at least 60 high.
+                let (x, z) = (min_x + 7, min_z + 7);
+                if !definition.biomes.contains(&land.biome(x, 64, z)) {
+                    return None;
+                }
+                let rotation = random.next_int_bounded(4) as u8;
+                let (ox, oz) = match rotation {
+                    1 => (-5, 5),
+                    2 => (-5, -5),
+                    3 => (5, -5),
+                    _ => (5, 5),
+                };
+                let lowest = [(x, z), (x, z + oz), (x + ox, z), (x + ox, z + oz)].iter().map(|&(cx, cz)| land.top_y(cx, cz)).min()?;
+                if lowest < 60 {
+                    return None;
+                }
+                crate::endcity::layout((x, lowest, z), rotation, &mut random)
+                    .into_iter()
+                    .map(|p| Built { template: format!("end_city/{}", p.template), position: p.position, rotation: p.rotation, pivot: (0, 0), keep_air: p.overwrite, waterlog: true, integrity: None, hides_in: None, large: false, mirror: 0, portal: None }.piece(Kind::EndCity))
+                    .collect::<Option<Vec<_>>>()?
             }
             Kind::NetherFossil => {
                 // A spot in the chunk, a height between 32 and 125, then down to the first
