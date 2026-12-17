@@ -1434,6 +1434,15 @@ mod tests {
         assert_eq!(start[0].pieces[0].bounds[1], -30, "set by its start height, deep under the ground");
     }
 
+    /// Ancient cities are set by their anchor connector and assembled into the game's 79 pieces.
+    #[test]
+    fn ancient_cities_assemble_as_the_game_does() {
+        let data = Data::load();
+        let world = Overworld::new(&data, 2);
+        let start = world.structures_starting_in(-63, -84);
+        assert_eq!((start[0].name.as_str(), start[0].pieces.len()), ("ancient_city", 79));
+    }
+
     /// Woodland mansions stand where the game puts them, laid out on its grid.
     #[test]
     fn woodland_mansions_stand_where_the_game_puts_them() {

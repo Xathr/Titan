@@ -27,7 +27,7 @@ fn rotated(spec: &str, rotation: usize) -> String {
     }
     const ROUND: [&str; 4] = ["north", "east", "south", "west"];
     let Some((name, rest)) = spec.split_once('[') else { return spec.to_owned() };
-    if rotation == 0 || !(rest.contains("facing=") || rest.contains("shape=") || ROUND.iter().any(|s| rest.contains(&format!("{s}=")))) {
+    if rotation == 0 || !(rest.contains("facing=") || rest.contains("shape=") || rest.contains("rotation=") || ROUND.iter().any(|s| rest.contains(&format!("{s}=")))) {
         return spec.to_owned();
     }
     let side = |name: &str| ROUND.iter().position(|s| *s == name);
@@ -40,6 +40,8 @@ fn rotated(spec: &str, rotation: usize) -> String {
         .filter_map(|p| p.split_once('='))
         .map(|(key, value)| match (key, side(key), side(value)) {
             ("shape", _, _) if rail => (key.to_owned(), rail_shape(value, &turn)),
+            // Skulls, banners and signs that stand: sixteen ways round.
+            ("rotation", _, _) => (key.to_owned(), value.parse::<usize>().map_or_else(|_| value.to_owned(), |r| ((r + rotation * 4) % 16).to_string())),
             ("facing", _, Some(f)) => (key.to_owned(), ROUND[(f + rotation) % 4].to_owned()),
             (_, Some(k), _) => (ROUND[(k + rotation) % 4].to_owned(), value.to_owned()),
             _ => (key.to_owned(), value.to_owned()),
@@ -78,6 +80,8 @@ fn mirrored(spec: &str, mirror: u8) -> String {
         .map(|(key, value)| match key {
             "facing" => (key.to_owned(), flip(value)),
             "hinge" if name.ends_with("_door") => (key.to_owned(), if value == "left" { "right" } else { "left" }.to_owned()),
+            // `Mirror.mirror` of the sixteen ways round.
+            "rotation" => (key.to_owned(), value.parse::<usize>().map_or_else(|_| value.to_owned(), |r| if mirror == 1 { (24 - r) % 16 } else { (16 - r) % 16 }.to_string())),
             "shape" if along && (mirror == 1 || value.starts_with("outer")) => (key.to_owned(), swap(value)),
             "shape" if rail => (key.to_owned(), rail_shape(value, &|side| flip(side))),
             _ if key == a || key == b => (flip(key), value.to_owned()),
@@ -269,6 +273,8 @@ pub(super) struct Rule {
 pub(super) enum Processor {
     /// Leaves blocks out at random.
     Rot(f32),
+    /// The same, for blocks of these kinds only.
+    RotOnly(f32, HashSet<String>),
     /// Leaves alone what is already there, if it is one of these.
     Protected(HashSet<String>),
     /// Swaps blocks for others: the first rule that fits.
@@ -476,6 +482,11 @@ pub(super) fn parse_processors(data: &Data, value: &Value, palette: &mut Palette
         .map(|p| {
             Some(match bare(p["processor_type"].as_str()?) {
                 "block_rot" if p.get("rottable_blocks").is_none() => Processor::Rot(p["integrity"].as_f64()? as f32),
+                "block_rot" => {
+                    let mut set = HashSet::new();
+                    tag_members(data, bare(p["rottable_blocks"].as_str()?.trim_start_matches('#')), &mut set);
+                    Processor::RotOnly(p["integrity"].as_f64()? as f32, set)
+                }
                 "protected_blocks" => {
                     let mut set = HashSet::new();
                     tag_members(data, bare(p["value"].as_str()?.trim_start_matches('#')), &mut set);
@@ -694,6 +705,12 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
                     // A piece of a larger structure rolls by the block's place; a feature with the feature's random.
                     let roll = if piece { crate::random::LegacyRandom::new(crate::random::position_seed(pos.0, pos.1, pos.2)).next_float() } else { random.next_float() };
                     if roll > *integrity {
+                        continue 'blocks;
+                    }
+                }
+                Processor::RotOnly(integrity, kinds) => {
+                    // Judged by the block as the template has it, by the block's own place.
+                    if kinds.contains(ctx.name(states[0])) && crate::random::LegacyRandom::new(crate::random::position_seed(pos.0, pos.1, pos.2)).next_float() > *integrity {
                         continue 'blocks;
                     }
                 }

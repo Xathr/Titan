@@ -43,11 +43,10 @@ made, and ruined portals. Still to do, roughly easiest first:
 3. Many-piece buildings written in code are done (mineshafts, strongholds,
    ocean monuments, woodland mansions); the chest minecarts in mineshafts are
    not made yet.
-4. The other buildings assembled from template pools: ancient cities
-   (villages, pillager outposts, abandoned camps, trail ruins and trial
-   chambers are done; this
-   need their pools and templates added to the data, and a few more
-   processors and pool features).
+4. Every overworld building assembled from template pools is done
+   (villages, pillager outposts, abandoned camps, trail ruins, trial
+   chambers and ancient cities). The sculk that creeps over an ancient city
+   can differ from the game's where it crosses a chunk border.
 5. What lives in them: chest loot, village creatures, the monsters of
    structures, spawners, keeping them across a restart and villager trades
    are done, and loot and trades are enchanted. Still missing: the trades that

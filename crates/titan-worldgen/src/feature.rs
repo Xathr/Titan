@@ -794,7 +794,7 @@ fn plant_named(base: &str) -> Option<Plant> {
         "short_grass" | "fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "bush" | "sweet_berry_bush" | "wildflowers" | "red_shrub" | "closed_eyeblossom" | "open_eyeblossom" | "pink_petals" => single(Needs::Vegetation),
         "dead_bush" | "short_dry_grass" | "tall_dry_grass" => single(Needs::Dry),
         "leaf_litter" => single(Needs::Sturdy),
-        "melon" | "pumpkin" | "sculk_catalyst" | "potent_sulfur" | "tuff" => single(Needs::Nothing),
+        "melon" | "pumpkin" | "sculk_catalyst" | "sculk_shrieker" | "potent_sulfur" | "tuff" => single(Needs::Nothing),
         coral if coral.ends_with("_coral_block") || coral.ends_with("_coral_wall_fan") => single(Needs::Nothing),
         coral if coral.ends_with("_coral") || coral.ends_with("_coral_fan") => single(Needs::SturdyBelow),
         "sugar_cane" => single(Needs::Cane),
