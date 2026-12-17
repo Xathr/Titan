@@ -67,7 +67,7 @@ refresh rather than a code change.
 
 * Only sneaking and sprinting are shown. Swimming, gliding, sleeping and
   riding are not, so other players stay upright in water.
-* Status effects such as being on fire or invisible are not modelled.
+* Status effects (potions) are not modelled; burning is.
 
 ## Known gaps in saving
 

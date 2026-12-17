@@ -1251,6 +1251,7 @@ pub mod entity_data {
     /// Which parts of the skin are shown (a byte).
     pub const SKIN_PARTS: u8 = 16;
 
+    pub const ON_FIRE: u8 = 1;
     pub const SNEAKING: u8 = 1 << 1;
     pub const SPRINTING: u8 = 1 << 3;
     pub const INVISIBLE: u8 = 1 << 5;

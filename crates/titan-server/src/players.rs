@@ -163,6 +163,8 @@ struct Look {
     sprinting: bool,
     /// Spectators cannot be seen by other players.
     invisible: bool,
+    /// Burning: flames are drawn round the player.
+    burning: bool,
     /// Which parts of the skin to show (cape, jacket, sleeves, legs, hat).
     skin_parts: u8,
     /// 0 for the left hand, 1 for the right.
@@ -171,7 +173,7 @@ struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { sneaking: false, sprinting: false, invisible: false, skin_parts: 0, main_hand: 1 }
+        Self { sneaking: false, sprinting: false, invisible: false, burning: false, skin_parts: 0, main_hand: 1 }
     }
 }
 
@@ -180,6 +182,7 @@ impl Look {
         (if self.sneaking { entity_data::SNEAKING } else { 0 })
             | (if self.sprinting { entity_data::SPRINTING } else { 0 })
             | (if self.invisible { entity_data::INVISIBLE } else { 0 })
+            | (if self.burning { entity_data::ON_FIRE } else { 0 })
     }
 
     fn pose(&self) -> i32 {
@@ -243,6 +246,8 @@ struct Member {
     /// Experience points earned in all, and whether the client has yet to be told.
     xp: u32,
     xp_changed: bool,
+    /// Inventory slots the server changed that the client has not been shown.
+    slots_changed: Vec<u8>,
     /// Where the player comes back to after dying, once they have slept.
     bed: Option<(f64, f64, f64)>,
     /// The block being dug and when the player started.
@@ -433,9 +438,28 @@ impl Players {
     }
 
     /// Gives a player experience points; their connection tells them.
+    /// Experience for a player. Mending gear in hand, in the off hand or worn
+    /// takes it first: each point mends two uses of it.
     pub fn award_xp(&self, uuid: Uuid, amount: u32) {
         if let Some(m) = self.members().get_mut(&uuid) {
-            m.xp = m.xp.saturating_add(amount);
+            let mut left = amount;
+            let held = 36 + m.selected;
+            for key in [held, 45, 5, 6, 7, 8] {
+                if left == 0 {
+                    break;
+                }
+                let Some(raw) = m.slots.get(&key) else { continue };
+                let stack = crate::menu::Stack::from_raw(raw);
+                let damage = crate::enchant::damage(&stack);
+                if damage == 0 || crate::enchant::level(&stack, "mending") == 0 {
+                    continue;
+                }
+                let mended = damage.min(left * 2);
+                left -= mended.div_ceil(2);
+                m.slots.insert(key, crate::enchant::with_damage(&stack, damage - mended).to_raw());
+                m.slots_changed.push(key);
+            }
+            m.xp = m.xp.saturating_add(left);
             m.xp_changed = true;
         }
     }
@@ -664,6 +688,7 @@ impl Players {
                 hit_by: None,
                 xp,
                 xp_changed: false,
+                slots_changed: Vec::new(),
                 bed,
                 dig: None,
             },
@@ -751,6 +776,14 @@ impl PlayerSlot<'_> {
 
     pub fn uuid(&self) -> Uuid {
         self.uuid
+    }
+
+    /// Inventory slots the server changed, with what is in them now, for the client.
+    pub fn take_slot_changes(&self) -> Vec<(u8, Vec<u8>)> {
+        let mut members = self.players.members();
+        let Some(m) = members.get_mut(&self.uuid) else { return Vec::new() };
+        let changed = std::mem::take(&mut m.slots_changed);
+        changed.into_iter().map(|k| (k, m.slots.get(&k).cloned().unwrap_or_else(|| vec![0]))).collect()
     }
 
     /// The player's experience total if it changed since the client was told.
@@ -932,6 +965,12 @@ impl PlayerSlot<'_> {
 
     pub fn set_sprinting(&self, sprinting: bool) {
         self.update_look(|look| look.sprinting = sprinting);
+    }
+
+    /// Sets the player alight (or puts them out), for everyone to see, themselves included.
+    pub fn set_burning(&self, burning: bool) {
+        self.update_look(|look| look.burning = burning);
+        self.send_own_look();
     }
 
     /// The player's settings say which skin layers to show and which hand is main.
@@ -1181,6 +1220,22 @@ mod tests {
         let spot = players.members().get(&id(1)).map(|m| (m.motion.x, m.motion.y, m.motion.z)).unwrap();
         assert!(players.nearest_taker(spot, 1.0, (-1.0, 2.0)).is_some());
         assert!(players.nearest_taker((spot.0 + 5.0, spot.1, spot.2), 1.0, (-1.0, 2.0)).is_none());
+    }
+
+    #[test]
+    fn experience_mends_a_mending_tool_first() {
+        let players = Players::new(2);
+        let a = players.reserve(id(1), "A", 1).unwrap();
+        a.announce();
+        let pick = crate::menu::Stack::new(crate::drops::item_named("diamond_pickaxe").unwrap(), 1);
+        let worn = crate::enchant::with_damage(&crate::enchant::apply(&pick, &[(crate::enchant::named("mending").unwrap().id, 1)]), 10);
+        a.record_stack(36, &worn.to_raw());
+        players.award_xp(id(1), 3);
+        let now = crate::menu::Stack::from_raw(&a.inventory().unwrap()[36]);
+        assert_eq!((crate::enchant::damage(&now), a.xp()), (4, 0), "three points mend six uses");
+        players.award_xp(id(1), 5);
+        assert_eq!((crate::enchant::damage(&crate::menu::Stack::from_raw(&a.inventory().unwrap()[36])), a.xp()), (0, 3), "what is left over is kept");
+        assert_eq!(a.take_slot_changes().len(), 2);
     }
 
     #[test]

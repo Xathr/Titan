@@ -340,6 +340,9 @@ where
     let mut last_hit: Option<Instant> = None;
     let mut scorch = false;
     heal_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+    // Until when the player burns, and whether others see the flames.
+    let mut burning_until: Option<Instant> = None;
+    let mut shown_burning = false;
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
 
     loop {
@@ -742,10 +745,26 @@ where
                 scorch = !scorch;
                 if scorch && crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                     let (x, y, z) = slot.position();
-                    let heat = crate::fire::heat(shared, (x.floor() as i32, y.floor() as i32, z.floor() as i32));
+                    let feet = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+                    let heat = crate::fire::heat(shared, feet);
+                    // Fire keeps burning after you step out: fifteen seconds from lava, eight from fire,
+                    // until it runs out or water puts it out.
+                    let wet = shared.world.block_at(feet.0, feet.1, feet.2).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water));
                     if heat > 0.0 {
                         shared.players.hurt_player(slot.uuid(), heat);
+                        let lasts = if heat >= 4.0 { 15 } else { 8 };
+                        burning_until = Some(now + std::time::Duration::from_secs(lasts));
+                    } else if burning_until.is_some_and(|t| t > now) && !wet {
+                        shared.players.hurt_player(slot.uuid(), 0.5);
                     }
+                    if wet {
+                        burning_until = None;
+                    }
+                }
+                let burning = burning_until.is_some_and(|t| t > now) && crate::vitals::Vitals::vulnerable(slot.game_mode());
+                if burning != shown_burning {
+                    shown_burning = burning;
+                    slot.set_burning(burning);
                 }
                 let (dealt, hit_by) = slot.take_damage();
                 let shielded = hit_by.is_some() && last_hit.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500));
@@ -788,6 +807,9 @@ where
                 }
                 if let Some(total) = slot.take_xp_change() {
                     write_typed(w, &experience(total)).await?;
+                }
+                for (key, stack) in slot.take_slot_changes() {
+                    write_typed(w, &titan_protocol::packets::play::ContainerSetSlot { window: 0, state_id: 0, slot: i16::from(key), stack }).await?;
                 }
                 let updates = container::poll(shared, &hotbar);
                 if !updates.is_empty() {
