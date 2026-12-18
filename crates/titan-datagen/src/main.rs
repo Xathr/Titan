@@ -435,6 +435,104 @@ fn brewing(dir: &Path) -> Result<String> {
     Ok(out)
 }
 
+/// The advancements shown in the game (those with a display; the recipe ones
+/// are not): what each looks like, its parent, what it asks (each criterion's
+/// trigger and, flattened, the items, creatures, biomes, structures and
+/// dimensions its conditions name), and which criteria it needs.
+fn advancements(dir: &Path) -> Result<String> {
+    fn collect(v: &Value, key: &str, out: &mut Vec<String>) {
+        match v {
+            Value::Object(map) => {
+                for (k, inner) in map {
+                    if k == key {
+                        match inner {
+                            Value::String(s) => out.push(s.trim_start_matches("minecraft:").to_owned()),
+                            Value::Array(list) => out.extend(list.iter().filter_map(Value::as_str).map(|s| s.trim_start_matches("minecraft:").to_owned())),
+                            _ => collect(inner, key, out),
+                        }
+                    } else {
+                        collect(inner, key, out);
+                    }
+                }
+            }
+            Value::Array(list) => list.iter().for_each(|i| collect(i, key, out)),
+            _ => {}
+        }
+    }
+    let mut all = serde_json::Map::new();
+    collect_json(dir, "", &mut all)?;
+    let mut names: Vec<&String> = all.keys().collect();
+    names.sort();
+    let mut list = Vec::new();
+    for name in names {
+        let a = &all[name];
+        let id = name.trim_start_matches("minecraft:").trim_end_matches(".json");
+        if id.starts_with("recipes/") || a.get("display").is_none() {
+            continue;
+        }
+        let d = &a["display"];
+        let mut criteria = serde_json::Map::new();
+        for (cname, c) in a["criteria"].as_object().into_iter().flatten() {
+            let cond = &c["conditions"];
+            let mut items = Vec::new();
+            for group in cond["items"].as_array().into_iter().flatten() {
+                let mut one = Vec::new();
+                collect(group, "items", &mut one);
+                items.push(one);
+            }
+            if let Some(item) = cond.get("item") {
+                let mut one = Vec::new();
+                collect(item, "items", &mut one);
+                items.push(one);
+            }
+            let mut entities = Vec::new();
+            for key in ["entity", "child", "killed", "parent", "partner"] {
+                if let Some(v) = cond.get(key) {
+                    collect(v, "minecraft:entity_type", &mut entities);
+                }
+            }
+            let (mut biomes, mut structures, mut dimensions) = (Vec::new(), Vec::new(), Vec::new());
+            collect(&cond["player"], "biomes", &mut biomes);
+            collect(&cond["player"], "structures", &mut structures);
+            collect(&cond["player"], "dimension", &mut dimensions);
+            collect(cond, "to", &mut dimensions);
+            // Conditions beyond those read above (variants, heights, what was worn...) aren't
+            // checked, so such a criterion is never granted rather than granted too easily.
+            let exact = understood(cond, "");
+            criteria.insert(
+                cname.clone(),
+                serde_json::json!({ "trigger": c["trigger"].as_str().unwrap_or("").trim_start_matches("minecraft:"), "items": items, "entities": entities, "biomes": biomes, "structures": structures, "dimensions": dimensions, "exact": exact }),
+            );
+        }
+        let text = |v: &Value| v["translate"].as_str().unwrap_or("").to_owned();
+        list.push(serde_json::json!({
+            "id": id,
+            "parent": a["parent"].as_str().map(|p| p.trim_start_matches("minecraft:").to_owned()),
+            "title": text(&d["title"]),
+            "description": text(&d["description"]),
+            "icon": d["icon"]["id"].as_str().unwrap_or("minecraft:stone").trim_start_matches("minecraft:"),
+            "frame": d["frame"].as_str().unwrap_or("task"),
+            "toast": d["show_toast"].as_bool().unwrap_or(true),
+            "chat": d["announce_to_chat"].as_bool().unwrap_or(true),
+            "hidden": d["hidden"].as_bool().unwrap_or(false),
+            "background": d["background"].as_str(),
+            "criteria": criteria,
+            "requirements": a["requirements"],
+        }));
+    }
+    serde_json::to_string(&Value::Array(list)).map_err(|e| e.to_string())
+}
+
+/// Whether every condition of a criterion is one the server reads.
+fn understood(v: &Value, key: &str) -> bool {
+    match v {
+        Value::Object(m) => m.iter().all(|(k, x)| understood(x, k)),
+        Value::Array(a) => a.iter().all(|x| understood(x, key)),
+        Value::Null => true,
+        _ => matches!(key, "type" | "entity" | "minecraft:entity_type" | "items" | "biomes" | "structures" | "to"),
+    }
+}
+
 /// The trial spawners' settings, normal and ominous, by the creature they
 /// make: `creature mode total at_once total_per_player at_once_per_player
 /// ticks_between rewards` (rewards as `table:weight,...`), with the game's
@@ -750,6 +848,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("spawns.txt"), &spawns(&data.join("worldgen/biome"))?)?;
     write(output.join("mob_drops.txt"), &mob_drops(&data.join("loot_table/entities"))?)?;
     write(output.join("trial_spawners.txt"), &trial_spawners(&data.join("trial_spawner"))?)?;
+    write(output.join("advancements.json"), &advancements(&data.join("advancement"))?)?;
     write(output.join("trades.txt"), &villager_trades(&data)?)?;
     write(output.join("enchantments.txt"), &enchantments(&data, &input.join("reports/minecraft/components/item"), lookup.get("minecraft:enchantment").ok_or("no enchantment registry")?, item_ids, &tags)?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;

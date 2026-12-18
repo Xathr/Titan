@@ -978,6 +978,10 @@ struct State {
     queue: Vec<(i32, i32)>,
     /// The pale garden's creaking hearts, and the creaking each has called up.
     hearts: std::collections::HashMap<(i32, i32, i32), Option<i32>>,
+    /// Who fed each animal in love, for the advancement breeding earns.
+    lovers: std::collections::HashMap<i32, Uuid>,
+    /// Advancements earned while the creatures were locked: who, the trigger, and the creature.
+    earned: Vec<(Uuid, &'static str, &'static str)>,
     /// The creature each player last fought (hit, or was hit by): what their wolves go for.
     foes: std::collections::HashMap<Uuid, i32>,
 }
@@ -1099,7 +1103,7 @@ pub struct Mobs {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default() }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() }) }
     }
 }
 
@@ -1337,9 +1341,14 @@ impl Mobs {
     /// A player right-clicked a wolf or cat holding `held`: a bone (a wolf) or
     /// raw cod or salmon (a cat) tames a wild one one time in three; their own
     /// sits or stands up. Returns `Some(used_the_item)` if it was one of these.
+    /// Advancements creatures earned players since last asked: who, the trigger, the creature.
+    pub fn take_earned(&self) -> Vec<(Uuid, &'static str, &'static str)> {
+        std::mem::take(&mut self.state().earned)
+    }
+
     pub fn tame_or_sit(&self, shared: &Shared, entity_id: i32, player: Uuid, held: Option<&str>) -> Option<bool> {
         let mut state = self.state();
-        let State { list, rng, .. } = &mut *state;
+        let State { list, rng, earned, .. } = &mut *state;
         let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && matches!(m.kind, Kind::Wolf | Kind::Cat))?;
         if m.tamed {
             if m.owner != Some(player) {
@@ -1367,6 +1376,7 @@ impl Mobs {
             if m.kind == Kind::Wolf {
                 m.health = 40.0;
             }
+            earned.push((player, "tame_animal", m.kind.name()));
             shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 7 }), cell(m.pos.0), cell(m.pos.2));
             shared.players.broadcast_near(frame(&tame_data(m)), cell(m.pos.0), cell(m.pos.2));
         } else {
@@ -1594,7 +1604,7 @@ impl Mobs {
 
     /// A player holds `food` out to a creature. True if it ate it: a grown
     /// animal that likes it then looks for a mate, a baby grows a little.
-    pub fn feed(&self, shared: &Shared, entity_id: i32, food: &str) -> bool {
+    pub fn feed(&self, shared: &Shared, entity_id: i32, food: &str, player: Uuid) -> bool {
         let mut state = self.state();
         let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
         // A piglin takes gold to look over, then barters.
@@ -1617,6 +1627,7 @@ impl Mobs {
         } else if m.love == 0 && m.rest == 0 {
             m.love = LOVE_TICKS;
             shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 18 }), cell(m.pos.0), cell(m.pos.2));
+            state.lovers.insert(entity_id, player);
         } else {
             return false;
         }
@@ -1657,6 +1668,9 @@ impl Mobs {
                 shared.statistics.add(by.0, kind::CUSTOM, custom::MOB_KILLS, 1);
                 if let Some(t) = self.type_of(entity_id) {
                     shared.statistics.add(by.0, kind::KILLED, t, 1);
+                    if let Some(name) = entity_name_of(t) {
+                        crate::advancements::award(shared, by.0, "player_killed_entity", &crate::advancements::Event { entity: Some(name), ..Default::default() });
+                    }
                 }
             }
             // Their wolves go for it too.
@@ -1873,7 +1887,7 @@ impl Mobs {
                 t.restock();
             }
         }
-        let State { list, rng, away, spawners, trials, awake, foes, hearts, .. } = &mut *state;
+        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, .. } = &mut *state;
         if shared.rules.on(crate::gamerules::rule::SPAWNERS) && shared.rules.difficulty() > 0 {
             run_spawners(shared, &players, list, rng, spawners);
             // Trial spawners found among the spawners (from before they were told apart).
@@ -1886,6 +1900,9 @@ impl Mobs {
         }
         let mut gone = Vec::new();
         // Two fed animals of a kind that meet have a baby.
+        if ticks % 200 == 0 {
+            lovers.retain(|id, _| list.iter().any(|m| m.id == *id && m.love > 0 && m.dead == 0));
+        }
         let mut born: Vec<(Kind, (f64, f64, f64))> = Vec::new();
         for i in 0..list.len() {
             if list[i].love == 0 || list[i].dead > 0 {
@@ -1897,6 +1914,10 @@ impl Mobs {
                 for k in [i, j] {
                     list[k].love = 0;
                     list[k].rest = REST_TICKS;
+                }
+                let (a, b) = (lovers.remove(&list[i].id), lovers.remove(&list[j].id));
+                for who in [a, b].into_iter().flatten().collect::<std::collections::BTreeSet<_>>() {
+                    earned.push((who, "bred_animals", kind.name()));
                 }
                 born.push((kind, at));
             }
@@ -4062,12 +4083,12 @@ mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default() };
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)) }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)) }]);

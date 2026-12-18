@@ -693,6 +693,11 @@ impl Players {
         let _ = self.inner.tx.send(Message { frame, except: Some(entity_id), only: None, near: None, dim: self.dim });
     }
 
+    /// The entity id of a player in this server, by their UUID.
+    pub fn entity_id_of(&self, uuid: Uuid) -> Option<i32> {
+        self.members().get(&uuid).map(|m| m.entity_id)
+    }
+
     /// Sends to one player only, in order with everything else that is broadcast.
     pub fn send_to(&self, entity_id: i32, frame: Frame) {
         let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, dim: None });

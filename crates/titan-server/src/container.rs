@@ -762,6 +762,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     drop(guard);
     // Trades made: the villager learns from them and the player gains a little experience each.
     if let (Some(villager), false) = (villager, menu.trades_made.is_empty()) {
+        crate::advancements::award(shared, slot.uuid(), "villager_trade", &crate::advancements::Event::default());
         if let Some(trader) = shared.mobs.record_trades(shared, villager, &menu.trades_made) {
             shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader)));
         }

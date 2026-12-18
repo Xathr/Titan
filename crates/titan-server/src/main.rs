@@ -57,6 +57,7 @@ mod sculk;
 mod maps;
 mod raids;
 mod statistics;
+mod advancements;
 mod spawns;
 mod mob_drops;
 mod genstore;

@@ -332,6 +332,7 @@ where
     shared.mobs.join_packets(&mut out)?;
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
+    out.extend_from_slice(&shared.advancements.join_packet(slot.uuid()));
     shared.shots.join_packets(&mut out);
     if let Some(bar) = shared.raids.join_packets() {
         encode_typed(&mut out, &bar)?;
@@ -379,6 +380,9 @@ where
     // Maps this player has been sent in full, and when a held map was last drawn.
     let mut maps_seen: std::collections::HashSet<i32> = std::collections::HashSet::new();
     let mut map_drawn = Instant::now();
+    // What the player carried when advancements last looked, and whether this half second looks.
+    let mut carried: Vec<&'static str> = Vec::new();
+    let mut looking = false;
     // A suspicious block being brushed: where, since when, and the dust shown so far.
     type Brushing = ((i32, i32, i32), Instant, Option<u8>);
     let mut brushing: Option<Brushing> = None;
@@ -864,7 +868,7 @@ where
                             }
                         } else if hand == 0 && slot.game_mode() != 3 {
                             if let Some(food) = slot.held_item().and_then(crate::drops::item_name) {
-                                if shared.mobs.feed(&shared, entity, food) && slot.game_mode() == 0 {
+                                if shared.mobs.feed(&shared, entity, food, slot.uuid()) && slot.game_mode() == 0 {
                                     let _ = slot.use_one(slot.selected_hotbar());
                                 }
                             }
@@ -1140,6 +1144,9 @@ where
                             shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: slot.position(), volume: 0.5, pitch: 1.0 }), slot.position().0.floor() as i32, slot.position().2.floor() as i32);
                         }
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
+                        if let Some(name) = crate::drops::item_name(item) {
+                            crate::advancements::award(&shared, slot.uuid(), "consume_item", &crate::advancements::Event { item: Some(name), ..Default::default() });
+                        }
                     }
                 }
                 // Food from a block (a slice of cake), and how full the player is, for blocks to see.
@@ -1158,6 +1165,11 @@ where
                         for stat in [custom::PLAY_TIME, custom::TOTAL_WORLD_TIME, custom::TIME_SINCE_DEATH] {
                             shared.statistics.add(slot.uuid(), kind::CUSTOM, stat, 10);
                         }
+                    }
+                    // Once a second, advancements look at what the player carries and where they are.
+                    looking = !looking;
+                    if looking {
+                        look_for_advancements(&shared, slot, &mut carried);
                     }
                     let hands = slot.inventory().map(|inv| [inv[36 + usize::from(slot.selected_hotbar())].clone(), inv[45].clone()]);
                     for stack in hands.into_iter().flatten() {
@@ -1287,6 +1299,7 @@ where
                                     vitals.eat(food.nutrition, food.saturation);
                                     // Some food brings effects with it (golden apples, rotten flesh); honey cures poison.
                                     let name = crate::drops::item_name(item).unwrap_or("");
+                                    crate::advancements::award(&shared, slot.uuid(), "consume_item", &crate::advancements::Event { item: Some(name), ..Default::default() });
                                     let mut given: Vec<crate::effects::Effect> = crate::effects::of_food(name)
                                         .iter()
                                         .filter(|e| shared.drops.roll() * 100.0 < f64::from(e.3))
@@ -1416,6 +1429,10 @@ where
             center = ((to.0.floor() as i32) >> 4, (to.2.floor() as i32) >> 4);
             let out = arrival(home, &shared, slot, &vitals, to, keep, center, &peers)?;
             w.write_all(&out).await.map_err(ProtocolError::from)?;
+            if changed {
+                let dimension = shared.dimension_name().trim_start_matches("minecraft:");
+                crate::advancements::award(&shared, slot.uuid(), "changed_dimension", &crate::advancements::Event { dimension: Some(dimension), ..Default::default() });
+            }
             // The client threw its chunks away: send them all again.
             if let Some((_, task)) = ahead.take() {
                 let _ = task.await;
@@ -1427,6 +1444,23 @@ where
             vitals.forget_fall();
         }
     }
+}
+
+/// Grants what carrying things and being somewhere earns (`inventory_changed`, `location`).
+fn look_for_advancements(shared: &Shared, slot: &PlayerSlot<'_>, carried: &mut Vec<&'static str>) {
+    let mut items: Vec<&'static str> = slot.inventory().unwrap_or_default().iter().map(|raw| crate::menu::Stack::from_raw(raw)).filter(|s| !s.is_empty()).filter_map(|s| crate::drops::item_name(s.item)).collect();
+    items.sort_unstable();
+    items.dedup();
+    if items != *carried {
+        *carried = items;
+        crate::advancements::award(shared, slot.uuid(), "inventory_changed", &crate::advancements::Event { inventory: carried, ..Default::default() });
+    }
+    let (x, y, z) = slot.position();
+    let at = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
+    let biome = shared.world.biome_at(at.0, at.1, at.2);
+    let structure = shared.world.structure_at(at);
+    let dimension = shared.dimension_name().trim_start_matches("minecraft:");
+    crate::advancements::award(shared, slot.uuid(), "location", &crate::advancements::Event { biome: Some(&biome), structure: structure.as_deref(), dimension: Some(dimension), ..Default::default() });
 }
 
 /// What a player arriving in `shared` at `to` is sent (after death, or through
@@ -1872,6 +1906,14 @@ mod tests {
         add("Passengers", &|o| encode_typed(o, &SetPassengers { vehicle: 9, passengers: vec![5] }).unwrap());
         add("MapData", &|o| encode_typed(o, &MapItemData { map_id: 3, scale: 0, locked: false, markers: Some(vec![(0, -5, 12, 7)]), patch: Some((2, 2, 10, 20, vec![5, 6, 7, 8])) }).unwrap());
         add("MapData", &|o| encode_typed(o, &MapItemData { map_id: 3, scale: 0, locked: false, markers: None, patch: None }).unwrap());
+        add("Advancements", &|o| o.extend_from_slice(&crate::advancements::Advancements::default().join_packet(uuid::Uuid::from_u128(1))));
+        add("AdvancementProgress", &|o| {
+            let a = crate::advancements::Advancements::default();
+            let who = uuid::Uuid::from_u128(1);
+            let inventory = ["crafting_table"];
+            let e = crate::advancements::Event { inventory: &inventory, ..Default::default() };
+            o.extend_from_slice(&a.trigger(who, "inventory_changed", &e).expect("crafting table earns something"));
+        });
         add("Sleeping", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::OptionalBlock(16, Some(9)), DataEntry::OptionalBlock(16, None), DataEntry::Byte(18, 5), DataEntry::Int(18, 2)] }).unwrap());
         std::fs::create_dir_all("/tmp/mca").unwrap();
         std::fs::write("/tmp/mca/packets.txt", lines.join("\n")).unwrap();

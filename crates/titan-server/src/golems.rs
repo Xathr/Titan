@@ -68,7 +68,14 @@ fn try_build(shared: &Shared, head_pos: Pos) -> bool {
             }
             let foot = col(1, -2);
             let at = (f64::from(foot.0) + 0.5, f64::from(foot.1) + 0.05, f64::from(foot.2) + 0.5);
-            shared.mobs.summon(shared, if wither { "wither" } else { "iron_golem" }, at);
+            let name = if wither { "wither" } else { "iron_golem" };
+            shared.mobs.summon(shared, name, at);
+            // Players close by when it was called up earn its advancement.
+            for (uuid, p) in shared.players.targets_all() {
+                if (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 25.0 {
+                    crate::advancements::award(shared, uuid, "summoned_entity", &crate::advancements::Event { entity: Some(name), ..Default::default() });
+                }
+            }
             return true;
         }
     }

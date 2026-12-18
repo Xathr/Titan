@@ -475,6 +475,7 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     set_occupied(shared, &[head, foot], true);
     slot.set_sleeping(Some(head));
     shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::SLEEP_IN_BED, 1);
+    crate::advancements::award(shared, slot.uuid(), "slept_in_bed", &crate::advancements::Event::default());
     shared.players.send_to(slot.entity_id(), frame(&SystemChat::new(crate::lang::tr("bed_spawn_set"))));
 }
 

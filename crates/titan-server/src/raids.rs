@@ -114,6 +114,7 @@ impl Raids {
                     for (uuid, p) in shared.players.targets_all() {
                         if (p.0 - r.center.0).powi(2) + (p.2 - r.center.2).powi(2) < REACH * REACH {
                             shared.players.give_effect(uuid, crate::effects::Effect { id: hero, amplifier: 0, ticks: 48_000 });
+                            crate::advancements::award(shared, uuid, "hero_of_the_village", &crate::advancements::Event::default());
                         }
                     }
                 }
