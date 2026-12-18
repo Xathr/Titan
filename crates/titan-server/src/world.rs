@@ -856,6 +856,32 @@ impl World {
     }
 
     /// Signs and other blocks with data.
+    /// The highest block in a column that is not air (with where it is), if its chunk is in memory.
+    pub fn top_block(&self, x: i32, z: i32) -> Option<(i32, u16)> {
+        let key = (x >> 4, z >> 4);
+        let look = |sections: &[Section]| {
+            for (i, section) in sections.iter().enumerate().rev() {
+                if !section.may_hold_any(|s| !self.blocks.is_air(s)) {
+                    continue;
+                }
+                for y in (0..16).rev() {
+                    let state = section.get(block_index(x, y, z));
+                    if !self.blocks.is_air(state) {
+                        return Some((MIN_Y + i as i32 * 16 + y, state));
+                    }
+                }
+            }
+            None
+        };
+        if let Some(chunk) = self.read().get(&key) {
+            return look(&chunk.sections);
+        }
+        if !self.is_resident(key.0, key.1) {
+            return None;
+        }
+        look(&self.generated(key))
+    }
+
     /// The places in a chunk (if it is in memory) whose block passes `test`, by
     /// name: only sections whose palette could hold one are looked through.
     pub fn find_in_chunk(&self, cx: i32, cz: i32, test: impl Fn(&str) -> bool) -> Vec<(i32, i32, i32)> {

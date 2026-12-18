@@ -372,6 +372,9 @@ where
     let mut drinking: Option<(Instant, i32, u8)> = None;
     // A bow being drawn: since when, in which hotbar slot.
     let mut drawing: Option<(Instant, u8)> = None;
+    // Maps this player has been sent in full, and when a held map was last drawn.
+    let mut maps_seen: std::collections::HashSet<i32> = std::collections::HashSet::new();
+    let mut map_drawn = Instant::now();
     // A suspicious block being brushed: where, since when, and the dust shown so far.
     type Brushing = ((i32, i32, i32), Instant, Option<u8>);
     let mut brushing: Option<Brushing> = None;
@@ -599,6 +602,32 @@ where
                                 // A bow is drawn, if there are arrows to shoot (creative needs none).
                                 Some("bow") if slot.game_mode() == 1 || slot.carries(&ARROWS) || crate::enchant::level(&slot.held_stack(), "infinity") > 0 => {
                                     drawing = Some((Instant::now(), slot.selected_hotbar()));
+                                }
+                                // An empty map becomes a filled one of the land round the player.
+                                Some("map") => {
+                                    let (x, _, z) = slot.position();
+                                    let id = shared.maps.create(&shared, x, z);
+                                    if let Some(filled) = crate::maps::filled_map(id) {
+                                        if slot.game_mode() == 1 {
+                                            if !slot.give(&filled) {
+                                                shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), filled);
+                                            }
+                                        } else {
+                                            let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                            if crate::container::item_of(&left).is_none() {
+                                                slot.record_stack(36 + i16::from(slot.selected_hotbar()), &filled);
+                                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: filled }).await?;
+                                            } else {
+                                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                                                if !slot.give(&filled) {
+                                                    shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), filled);
+                                                }
+                                            }
+                                        }
+                                        if let Some(sound) = crate::sounds::id("ui.cartography_table.take_result") {
+                                            write_typed(w, &titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: slot.position(), volume: 1.0, pitch: 1.0 }).await?;
+                                        }
+                                    }
                                 }
                                 // Potions and milk are drunk (anyone may, creative players too).
                                 Some("potion" | "milk_bucket" | "ominous_bottle") => {
@@ -1053,6 +1082,19 @@ where
                             shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: slot.position(), volume: 0.5, pitch: 1.0 }), slot.position().0.floor() as i32, slot.position().2.floor() as i32);
                         }
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
+                    }
+                }
+                // A map in either hand is drawn round its holder twice a second.
+                if now.duration_since(map_drawn) >= std::time::Duration::from_millis(500) {
+                    map_drawn = now;
+                    let hands = slot.inventory().map(|inv| [inv[36 + usize::from(slot.selected_hotbar())].clone(), inv[45].clone()]);
+                    for stack in hands.into_iter().flatten() {
+                        if let Some(id) = crate::maps::id_of(&stack) {
+                            let first = maps_seen.insert(id);
+                            if let Some(packet) = shared.maps.update(&shared, id, slot.position(), slot.rotation().0, first) {
+                                write_typed(w, &packet).await?;
+                            }
+                        }
                     }
                 }
                 // A player with the bad omen who comes near a trial spawner has it turned into the
@@ -1735,6 +1777,8 @@ mod tests {
         });
         add("PotionSlot", &|o| encode_typed(o, &ContainerSetSlot { window: 0, state_id: 0, slot: 36, stack: crate::effects::potion_stack("splash_potion", "strong_healing", 1).unwrap() }).unwrap());
         add("Passengers", &|o| encode_typed(o, &SetPassengers { vehicle: 9, passengers: vec![5] }).unwrap());
+        add("MapData", &|o| encode_typed(o, &MapItemData { map_id: 3, scale: 0, locked: false, markers: Some(vec![(0, -5, 12, 7)]), patch: Some((2, 2, 10, 20, vec![5, 6, 7, 8])) }).unwrap());
+        add("MapData", &|o| encode_typed(o, &MapItemData { map_id: 3, scale: 0, locked: false, markers: None, patch: None }).unwrap());
         std::fs::create_dir_all("/tmp/mca").unwrap();
         std::fs::write("/tmp/mca/packets.txt", lines.join("\n")).unwrap();
     }

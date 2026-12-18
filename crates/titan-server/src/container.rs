@@ -659,6 +659,41 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     if menu.took_result && !menu.creative && cost_before > 0 {
         slot.take_levels(cost_before as u32);
     }
+    // Taking from an anvil may wear it (chipped, then damaged, then gone); the
+    // workstations each make their sound.
+    if menu.took_result {
+        if let Some(Kind::Bench { station, at, .. }) = guard.as_ref().map(|w| &w.kind) {
+            let at = *at;
+            let event = match station {
+                crate::station::Station::Anvil => {
+                    let blocks = shared.world.blocks();
+                    let state = shared.world.block_at(at.0, at.1, at.2);
+                    let worn = !menu.creative && shared.drops.roll() < 0.12;
+                    match (worn, state.map(|s| blocks.name_of(s))) {
+                        (true, Some("damaged_anvil")) => {
+                            let _ = shared.edit_block(at, 0);
+                            1029
+                        }
+                        (true, Some(name @ ("anvil" | "chipped_anvil"))) => {
+                            let next = if name == "anvil" { "chipped_anvil" } else { "damaged_anvil" };
+                            if let (Some(state), Some(new)) = (state, blocks.state_of(next)) {
+                                let facing = blocks.property(state, "facing").unwrap_or("north");
+                                let _ = shared.edit_block(at, blocks.changed(new, &[("facing", facing)]));
+                            }
+                            1030
+                        }
+                        _ => 1030,
+                    }
+                }
+                crate::station::Station::Grindstone => 1042,
+                crate::station::Station::Smithing => 1044,
+                _ => 0,
+            };
+            if event != 0 {
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event, pos: at, data: 0 }), at.0, at.2);
+            }
+        }
+    }
     *hotbar.drag.borrow_mut() = menu.drag_state();
 
     // Put everything back where it lives.

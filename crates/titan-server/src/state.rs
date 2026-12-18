@@ -98,6 +98,8 @@ pub struct Shared {
     pub sculk: crate::sculk::Sculk,
     /// The game rules and difficulty, the same in every dimension.
     pub rules: Arc<crate::gamerules::Rules>,
+    /// Every map, the same in each dimension.
+    pub maps: Arc<crate::maps::Maps>,
     /// Index of the overworld clock in the `world_clock` registry.
     overworld_clock: i32,
     pub players: Players,
@@ -214,6 +216,13 @@ impl Shared {
                 }
                 vaults
             },
+            maps: {
+                let maps = crate::maps::Maps::default();
+                if !config.world_dir.as_os_str().is_empty() {
+                    maps.set_folder(&config.world_dir);
+                }
+                Arc::new(maps)
+            },
             rules: Arc::new(crate::gamerules::Rules::load((!config.world_dir.as_os_str().is_empty()).then_some(config.world_dir.as_path()), &config)),
             portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
             players,
@@ -300,6 +309,7 @@ impl Shared {
                 vaults
             },
             rules: self.rules.clone(),
+            maps: self.maps.clone(),
             #[cfg(feature = "online")]
             auth: None,
             dim,

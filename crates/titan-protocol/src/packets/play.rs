@@ -630,6 +630,53 @@ impl Encode for RotateHead {
     }
 }
 
+/// Clientbound, Play state (Map Item Data): a map's markers and the colours
+/// of a rectangle of it (`width` 0 sends no colours).
+#[derive(Debug, Clone, PartialEq)]
+pub struct MapItemData {
+    pub map_id: i32,
+    pub scale: u8,
+    pub locked: bool,
+    /// Markers: type (in `minecraft:map_decoration_type`), x and z (-128 to 127), rotation (0 to 15).
+    pub markers: Option<Vec<(i32, i8, i8, u8)>>,
+    /// The colours of `width` by `height` pixels from (`x`, `z`), row by row.
+    pub patch: Option<(u8, u8, u8, u8, Vec<u8>)>,
+}
+
+impl Packet for MapItemData {
+    const ID: i32 = 0x35;
+}
+
+impl Encode for MapItemData {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.map_id);
+        out.write_u8(self.scale);
+        out.write_bool(self.locked);
+        out.write_bool(self.markers.is_some());
+        if let Some(markers) = &self.markers {
+            out.write_varint(markers.len() as i32);
+            for &(kind, x, z, rotation) in markers {
+                out.write_varint(kind);
+                out.write_u8(x as u8);
+                out.write_u8(z as u8);
+                out.write_u8(rotation & 15);
+                out.write_bool(false); // no name
+            }
+        }
+        match &self.patch {
+            Some((width, height, x, z, colors)) if *width > 0 => {
+                out.write_u8(*width);
+                out.write_u8(*height);
+                out.write_u8(*x);
+                out.write_u8(*z);
+                out.write_varint(colors.len() as i32);
+                out.extend_from_slice(colors);
+            }
+            _ => out.write_u8(0),
+        }
+    }
+}
+
 /// Clientbound, Play state, ID 0x23 (Teleport Entity, "entity position sync").
 ///
 /// Moves an entity to an absolute position; used when it has travelled too far
