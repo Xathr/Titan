@@ -435,6 +435,34 @@ fn brewing(dir: &Path) -> Result<String> {
     Ok(out)
 }
 
+/// The trial spawners' settings, normal and ominous, by the creature they
+/// make: `creature mode total at_once total_per_player at_once_per_player
+/// ticks_between rewards` (rewards as `table:weight,...`), with the game's
+/// defaults where a file leaves a setting out.
+fn trial_spawners(dir: &Path) -> Result<String> {
+    let mut configs = serde_json::Map::new();
+    collect_json(dir, "", &mut configs)?;
+    let mut names: Vec<&String> = configs.keys().collect();
+    names.sort();
+    let mut out = String::from("# Trial spawners: creature mode total at_once total_per_player at_once_per_player ticks_between rewards\n");
+    let mut seen = std::collections::HashSet::new();
+    for name in names {
+        let c = &configs[name];
+        let parts: Vec<&str> = name.trim_start_matches("minecraft:").trim_end_matches(".json").split('/').collect();
+        let (Some(mode), Some(mob)) = (parts.last(), parts.iter().rev().nth(1)) else { continue };
+        if !seen.insert((mob.to_string(), mode.to_string())) {
+            continue;
+        }
+        let f = |k: &str, d: f64| c[k].as_f64().unwrap_or(d);
+        let rewards = match c["loot_tables_to_eject"].as_array() {
+            Some(list) => list.iter().map(|e| format!("{}:{}", e["data"].as_str().unwrap_or("").trim_start_matches("minecraft:"), e["weight"].as_u64().unwrap_or(1))).collect::<Vec<_>>().join(","),
+            None => "spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1".to_owned(),
+        };
+        let _ = writeln!(out, "{mob} {mode} {} {} {} {} {} {rewards}", f("total_mobs", 6.0), f("simultaneous_mobs", 2.0), f("total_mobs_added_per_player", 2.0), f("simultaneous_mobs_added_per_player", 1.0), f("ticks_between_spawn", 40.0));
+    }
+    Ok(out)
+}
+
 /// What creatures drop, from the game's entity loot tables: `E name` starts a
 /// creature, `P chance bonus player size` a pool (its chance, the chance added
 /// per level of looting, whether only a player's kill counts, and the slime size
@@ -721,6 +749,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("brewing.txt"), &brewing(&data.join("recipe/brewing"))?)?;
     write(output.join("spawns.txt"), &spawns(&data.join("worldgen/biome"))?)?;
     write(output.join("mob_drops.txt"), &mob_drops(&data.join("loot_table/entities"))?)?;
+    write(output.join("trial_spawners.txt"), &trial_spawners(&data.join("trial_spawner"))?)?;
     write(output.join("trades.txt"), &villager_trades(&data)?)?;
     write(output.join("enchantments.txt"), &enchantments(&data, &input.join("reports/minecraft/components/item"), lookup.get("minecraft:enchantment").ok_or("no enchantment registry")?, item_ids, &tags)?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;

@@ -1,0 +1,23 @@
+# Trial spawners: creature mode total at_once total_per_player at_once_per_player ticks_between rewards
+breeze normal 2 1 1 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+breeze ominous 4 2 1 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7
+husk normal 6 3 2 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+husk ominous 6 3 2 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7
+spider normal 6 3 2 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+spider ominous 12 4 2 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7
+zombie normal 6 3 2 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+zombie ominous 6 3 2 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7
+poison_skeleton normal 6 3 2 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+poison_skeleton ominous 6 3 2 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7
+skeleton normal 6 3 2 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+skeleton ominous 6 3 2 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7
+stray normal 6 3 2 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+stray ominous 6 3 2 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7
+baby_zombie normal 6 2 2 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+baby_zombie ominous 6 2 2 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7
+cave_spider normal 6 3 2 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+cave_spider ominous 12 4 2 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7
+silverfish normal 6 3 2 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+silverfish ominous 12 4 2 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7
+slime normal 6 3 2 0.5 20 spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1
+slime ominous 12 4 2 0.5 20 spawners/ominous/trial_chamber/key:3,spawners/ominous/trial_chamber/consumables:7

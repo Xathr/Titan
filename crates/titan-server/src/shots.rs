@@ -21,6 +21,8 @@ pub enum Kind {
     Small,
     /// A shulker's: it follows its player and makes them float.
     Bullet,
+    /// A breeze's: a gust that bursts where it lands and throws players back.
+    WindCharge,
 }
 
 impl Kind {
@@ -30,6 +32,7 @@ impl Kind {
             Kind::Fireball => 53,
             Kind::Small => 123,
             Kind::Bullet => 118,
+            Kind::WindCharge => 18,
         }
     }
 }
@@ -87,6 +90,7 @@ impl Shots {
         let dir = norm((at.0 - from.0, at.1 - from.1, at.2 - from.2));
         let vel = match kind {
             Kind::Bullet => (0.0, BULLET_SPEED, 0.0),
+            Kind::WindCharge => (dir.0 * 0.7, dir.1 * 0.7, dir.2 * 0.7),
             _ => dir,
         };
         let s = Shot { id: shared.next_entity_id(), kind, pos: from, vel, owner, returned: None, target, age: 0 };
@@ -148,6 +152,8 @@ impl Shots {
                         s.vel = (v.0 * BULLET_SPEED, v.1 * BULLET_SPEED, v.2 * BULLET_SPEED);
                     }
                 }
+                // A gust keeps its speed.
+                Kind::WindCharge => {}
                 _ => {
                     let d = norm(s.vel);
                     s.vel = ((s.vel.0 + d.0 * PUSH) * DRAG, (s.vel.1 + d.1 * PUSH) * DRAG, (s.vel.2 + d.2 * PUSH) * DRAG);
@@ -219,6 +225,25 @@ impl Shots {
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
                         let _ = [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)].iter().any(|d| crate::fire::light(shared, (c.0 + d.0, c.1 + d.1, c.2 + d.2)));
                     }
+                }
+                Kind::WindCharge => {
+                    if let Some(p) = player {
+                        shared.players.hit_player(p, shared.rules.monster_damage(1.0), owner, (0.0, 0.0));
+                    }
+                    // The burst throws everyone close by away from it.
+                    for (uuid, p) in shared.players.targets() {
+                        let (dx, dz) = (p.0 - at.0, p.2 - at.2);
+                        let d = (dx * dx + (p.1 + 0.9 - at.1).powi(2) + dz * dz).sqrt();
+                        if d < 2.5 && Some(uuid) != player {
+                            let flat = (dx * dx + dz * dz).sqrt().max(0.01);
+                            shared.players.hit_player(uuid, 0.0, owner, (dx / flat, dz / flat));
+                        }
+                    }
+                    if let Some(c) = creature {
+                        shared.mobs.shot(shared, c, at, returned, 1.0);
+                    }
+                    crate::particles::show(shared, "gust_emitter_small", at, (0.0, 0.0, 0.0), 0.0, 1);
+                    sound(shared, "entity.breeze.wind_burst", at);
                 }
                 Kind::Bullet => {
                     if let Some(p) = player {

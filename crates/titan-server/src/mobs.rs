@@ -145,6 +145,8 @@ enum Kind {
     Dolphin,
     Nautilus,
     Bat,
+    /// The trial chambers' wind spirit: it hops about and shoots wind charges.
+    Breeze,
 }
 
 /// A slime or magma cube that splits as it dies: its kind, where, the size of the small ones, how many.
@@ -260,6 +262,7 @@ impl Kind {
             Kind::Dolphin => "dolphin",
             Kind::Nautilus => "nautilus",
             Kind::Bat => "bat",
+            Kind::Breeze => "breeze",
         }
     }
 
@@ -283,6 +286,7 @@ impl Kind {
             Kind::Ghast => Style::Spell(6.0, 60, 32.0, "entity.ghast.shoot"),
             Kind::Blaze => Style::Spell(5.0, 100, 16.0, "entity.blaze.shoot"),
             Kind::Shulker => Style::Spell(4.0, 40, 16.0, "entity.shulker.shoot"),
+            Kind::Breeze => Style::Spell(1.0, 40, 16.0, "entity.breeze.shoot"),
             Kind::Phantom => Style::Melee(6.0),
             Kind::ZombieVillager => Style::Melee(3.0),
             Kind::Husk => Style::Melee(3.0),
@@ -374,12 +378,13 @@ impl Kind {
             "dolphin" => Kind::Dolphin,
             "nautilus" => Kind::Nautilus,
             "bat" => Kind::Bat,
+            "breeze" => Kind::Breeze,
             _ => return None,
         })
     }
 
     fn hostile(self) -> bool {
-        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker | Kind::ZombieVillager | Kind::Husk | Kind::Frostbite | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Slime | Kind::ZombieNautilus)
+        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker | Kind::Breeze | Kind::ZombieVillager | Kind::Husk | Kind::Frostbite | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Slime | Kind::ZombieNautilus)
     }
 
     /// Leaves players be until one hurts it (or, for zombified piglins, one of its kind near it).
@@ -404,7 +409,7 @@ impl Kind {
 
     /// Gets about by hopping (slimes and the like).
     fn hops(self) -> bool {
-        matches!(self, Kind::MagmaCube | Kind::Slime | Kind::SulfurCube)
+        matches!(self, Kind::MagmaCube | Kind::Breeze | Kind::Slime | Kind::SulfurCube)
     }
 
     fn category(self) -> Category {
@@ -518,6 +523,7 @@ impl Kind {
             Kind::Dolphin => 36,
             Kind::Nautilus => 91,
             Kind::Bat => 10,
+            Kind::Breeze => 17,
         }
     }
 
@@ -607,6 +613,7 @@ impl Kind {
             Kind::Dolphin => "entity.dolphin.ambient",
             Kind::Nautilus => "entity.nautilus.ambient",
             Kind::Bat => "entity.bat.ambient",
+            Kind::Breeze => "entity.breeze.idle_ground",
         }
     }
 
@@ -673,6 +680,7 @@ impl Kind {
             Kind::Dolphin => 10.0,
             Kind::Nautilus => 15.0,
             Kind::Bat => 6.0,
+            Kind::Breeze => 30.0,
         }
     }
 
@@ -1204,6 +1212,25 @@ impl Mobs {
         true
     }
 
+    /// A player with an omen is at `at`: the trial spawners near enough to see
+    /// them turn ominous (starting again if a trial is on). Returns whether any did.
+    pub fn omen_near(&self, shared: &Shared, at: (f64, f64, f64)) -> bool {
+        let mut state = self.state();
+        let mut turned = false;
+        for (&pos, t) in state.trials.iter_mut() {
+            let d2 = (f64::from(pos.0) + 0.5 - at.0).powi(2) + (f64::from(pos.1) + 0.5 - at.1).powi(2) + (f64::from(pos.2) + 0.5 - at.2).powi(2);
+            if d2 > TRIAL_RANGE * TRIAL_RANGE || t.ominous || t.phase == Phase::Cooldown {
+                continue;
+            }
+            t.ominous = true;
+            t.phase = Phase::Waiting;
+            turned = true;
+            set_trial_ominous(shared, pos, true);
+            shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 3020, pos, data: 0 }), pos.0, pos.2);
+        }
+        turned
+    }
+
     /// Each living creature: its id, where its feet are and how tall it is.
     pub fn bodies(&self) -> Vec<(i32, (f64, f64, f64), f64)> {
         self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, if m.kind == Kind::Ghast { 4.0 } else if m.kind == Kind::Shulker { 1.0 } else { 1.8 })).collect()
@@ -1688,6 +1715,9 @@ impl Mobs {
                                             m.burst = 0;
                                         }
                                     }
+                                    Kind::Breeze => {
+                                        shared.shots.fire(shared, crate::shots::Kind::WindCharge, m.id, (m.pos.0 + ux * 0.6, m.pos.1 + 1.0, m.pos.2 + uz * 0.6), (p.0, p.1 + 0.9, p.2), None);
+                                    }
                                     Kind::Shulker => {
                                         m.cooldown = every + (rng.next() % 50) as u32;
                                         shared.shots.fire(shared, crate::shots::Kind::Bullet, m.id, (m.pos.0, m.pos.1 + 0.8, m.pos.2), (p.0, p.1 + 1.0, p.2), Some(id));
@@ -1937,7 +1967,11 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 m.vel.1 = 0.42;
                 m.on_ground = false;
                 m.burst = 10 + (rng.next() % 20) as u8;
-                let jump = if m.kind == Kind::MagmaCube { "entity.magma_cube.jump" } else { "entity.slime.jump" };
+                let jump = match m.kind {
+                    Kind::MagmaCube => "entity.magma_cube.jump",
+                    Kind::Breeze => "entity.breeze.jump",
+                    _ => "entity.slime.jump",
+                };
                 if let Some(sound) = crate::sounds::id(jump) {
                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 0.6, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                 }
@@ -2808,6 +2842,40 @@ struct Trial {
     players: usize,
     /// The tick of its next step (a creature, a reward, waking up).
     next: i64,
+    /// Made ominous by a player with the trial omen: more creatures, better rewards.
+    ominous: bool,
+    /// The tick the next ominous item falls on its players.
+    falling: i64,
+}
+
+/// A trial spawner's settings (`TrialSpawnerConfig`), from the game's data.
+struct TrialConfig {
+    total: f64,
+    at_once: f64,
+    total_per_player: f64,
+    at_once_per_player: f64,
+    ticks_between: i64,
+    rewards: Vec<(&'static str, u32)>,
+}
+
+/// The settings for a creature's trial spawner, normal or ominous.
+fn trial_config(kind: Kind, ominous: bool) -> TrialConfig {
+    let name = match kind {
+        Kind::Bogged => "poison_skeleton",
+        k => k.name(),
+    };
+    let mode = if ominous { "ominous" } else { "normal" };
+    let line = include_str!("../data/trial_spawners.txt").lines().find(|l| {
+        let mut p = l.split(' ');
+        p.next() == Some(name) && p.next() == Some(mode)
+    });
+    let p: Vec<&'static str> = line.map(|l| l.split(' ').collect()).unwrap_or_default();
+    let f = |i: usize, d: f64| p.get(i).and_then(|v| v.parse().ok()).unwrap_or(d);
+    let rewards = p.get(7).map_or_else(
+        || vec![("spawners/trial_chamber/consumables", 1), ("spawners/trial_chamber/key", 1)],
+        |list| list.split(',').filter_map(|e| e.split_once(':')).map(|(t, w)| (t, w.parse().unwrap_or(1))).collect(),
+    );
+    TrialConfig { total: f(2, 6.0), at_once: f(3, 2.0), total_per_player: f(4, 2.0), at_once_per_player: f(5, 1.0), ticks_between: f(6, 40.0) as i64, rewards }
 }
 
 const TRIAL_RANGE: f64 = 14.0;
@@ -2815,13 +2883,19 @@ const TRIAL_COOLDOWN: i64 = 36_000;
 
 impl Trial {
     fn new(kind: Kind) -> Self {
-        Self { kind, phase: Phase::Waiting, total: 0, at_once: 0, made: 0, alive: Vec::new(), players: 0, next: 0 }
+        Self { kind, phase: Phase::Waiting, total: 0, at_once: 0, made: 0, alive: Vec::new(), players: 0, next: 0, ominous: false, falling: 0 }
     }
 }
 
 fn set_trial_state(shared: &Shared, pos: (i32, i32, i32), state: &str) {
     if let Some(s) = shared.world.block_at_resident(pos.0, pos.1, pos.2) {
         let _ = shared.edit_block(pos, shared.world.blocks().changed(s, &[("trial_spawner_state", state)]));
+    }
+}
+
+fn set_trial_ominous(shared: &Shared, pos: (i32, i32, i32), ominous: bool) {
+    if let Some(s) = shared.world.block_at_resident(pos.0, pos.1, pos.2) {
+        let _ = shared.edit_block(pos, shared.world.blocks().changed(s, &[("ominous", if ominous { "true" } else { "false" })]));
     }
 }
 
@@ -2840,9 +2914,10 @@ fn run_trials(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         let event = |event: i32, at: (i32, i32, i32)| shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event, pos: at, data: 0 }), at.0, at.2);
         match t.phase {
             Phase::Waiting if near > 0 => {
-                let extra = near as u32 - 1;
-                t.total = 6 + 2 * extra;
-                t.at_once = 2 + extra as usize;
+                let extra = (near - 1) as f64;
+                let config = trial_config(t.kind, t.ominous);
+                t.total = (config.total + config.total_per_player * extra).floor() as u32;
+                t.at_once = (config.at_once + config.at_once_per_player * extra).floor().max(1.0) as usize;
                 t.made = 0;
                 t.alive.clear();
                 t.players = near;
@@ -2867,7 +2942,19 @@ fn run_trials(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
                             break;
                         }
                     }
-                    t.next = now + 40;
+                    t.next = now + trial_config(t.kind, t.ominous).ticks_between.max(20);
+                }
+                // An ominous trial drops things on its players now and then: potions, arrows, more trouble.
+                if t.ominous && now >= t.falling {
+                    t.falling = now + 160 + (rng.next() % 80) as i64;
+                    let near: Vec<_> = players.iter().filter(|p| (p.0 - centre.0).powi(2) + (p.1 - centre.1).powi(2) + (p.2 - centre.2).powi(2) < TRIAL_RANGE * TRIAL_RANGE).collect();
+                    if let Some(p) = near.get((rng.next() % near.len().max(1) as u64) as usize) {
+                        let above = (p.0 + rng.range(-1.0, 1.0), p.1 + 3.0, p.2 + rng.range(-1.0, 1.0));
+                        for stack in crate::loot::roll("spawners/trial_chamber/items_to_drop_when_ominous", rng.next()) {
+                            shared.drops.spawn(&shared.players, shared.next_entity_id(), above, stack);
+                        }
+                        crate::particles::show(shared, "trial_spawner_detection_ominous", above, (0.3, 0.3, 0.3), 0.0, 10);
+                    }
                 }
                 if t.made >= t.total && t.alive.is_empty() {
                     t.phase = Phase::Ejecting;
@@ -2883,8 +2970,15 @@ fn run_trials(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
                     continue;
                 }
                 t.players -= 1;
-                // A key or something useful, as likely as each other.
-                let table = if rng.next() % 2 == 0 { "spawners/trial_chamber/key" } else { "spawners/trial_chamber/consumables" };
+                // A key or something useful, by the weights of its settings (an ominous key more likely when ominous).
+                let rewards = trial_config(t.kind, t.ominous).rewards;
+                let total: u32 = rewards.iter().map(|r| r.1).sum();
+                let mut pick = (rng.next() % u64::from(total.max(1))) as u32;
+                let table = rewards.iter().find(|r| {
+                    let hit = pick < r.1;
+                    pick = pick.saturating_sub(r.1);
+                    hit
+                }).map_or("spawners/trial_chamber/consumables", |r| r.0);
                 for stack in crate::loot::roll(table, rng.next()) {
                     shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), (centre.0, centre.1 + 0.9, centre.2), (rng.range(-0.05, 0.05), 0.3, rng.range(-0.05, 0.05)), stack, 10);
                 }
@@ -2897,6 +2991,9 @@ fn run_trials(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
             Phase::Cooldown if now >= t.next => {
                 t.phase = Phase::Waiting;
                 set_trial_state(shared, (x, y, z), "waiting_for_players");
+                if std::mem::take(&mut t.ominous) {
+                    set_trial_ominous(shared, (x, y, z), false);
+                }
             }
             _ => {}
         }
@@ -3140,6 +3237,34 @@ mod tests {
         assert_eq!(trials[&(3, -60, 3)].phase, Phase::Cooldown);
         assert!(blocks.describe(shared.world.block_at(3, -60, 3).unwrap()).contains("state=cooldown"));
         assert!(!shared.drops.positions().is_empty(), "a reward was thrown out");
+    }
+
+    #[test]
+    fn an_omen_turns_a_trial_ominous_and_breezes_come_from_their_spawners() {
+        let shared = flat();
+        let blocks = shared.world.blocks();
+        let spawner = blocks.parse_state("trial_spawner[ominous=false,trial_spawner_state=waiting_for_players]").unwrap();
+        shared.edit_block((3, -60, 3), spawner).unwrap();
+        shared.mobs.state().trials.insert((3, -60, 3), Trial::new(Kind::Breeze));
+        assert!(shared.mobs.omen_near(&shared, (3.5, -60.0, 8.5)));
+        assert!(!shared.mobs.omen_near(&shared, (3.5, -60.0, 8.5)), "once is enough");
+        assert!(blocks.describe(shared.world.block_at(3, -60, 3).unwrap()).contains("ominous=true"));
+        assert!(!shared.mobs.omen_near(&shared, (60.0, -60.0, 60.0)), "too far");
+        let players = [(3.5, -60.0, 8.5)];
+        let mut state = shared.mobs.state();
+        let State { list, rng, trials, .. } = &mut *state;
+        for now in 1..400 {
+            run_trials(&shared, &players, list, rng, trials, now);
+            for m in list.iter_mut() {
+                assert_eq!(m.kind, Kind::Breeze);
+                m.dead = 1;
+            }
+        }
+        // Four breezes for one player when ominous (two otherwise), and ominous rewards.
+        assert_eq!(trials[&(3, -60, 3)].made, 4);
+        assert_eq!(trial_config(Kind::Breeze, false).total, 2.0);
+        assert!(trial_config(Kind::Zombie, true).rewards.iter().any(|r| r.0 == "spawners/ominous/trial_chamber/key"));
+        assert_eq!(trial_config(Kind::Bogged, false).at_once, 3.0);
     }
 
     #[test]

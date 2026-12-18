@@ -568,7 +568,7 @@ where
                         if !used.off_hand && slot.game_mode() != 3 {
                             match held_name {
                                 // Potions and milk are drunk (anyone may, creative players too).
-                                Some("potion" | "milk_bucket") => {
+                                Some("potion" | "milk_bucket" | "ominous_bottle") => {
                                     drinking = slot.held_item().map(|item| (Instant::now(), item, slot.selected_hotbar()));
                                 }
                                 // An eye of ender thrown into the air flies towards the nearest stronghold.
@@ -987,11 +987,19 @@ where
                         drinking = None;
                         let held = slot.inventory().map(|inv| inv[36 + usize::from(hotbar_slot)].clone()).unwrap_or_else(|| vec![0]);
                         let milk = crate::drops::item_name(item) == Some("milk_bucket");
-                        let given = if milk { vec![crate::effects::Effect { id: 255, amplifier: 0, ticks: 0 }] } else { crate::effects::effects_of_stack(&held) };
+                        let ominous = crate::drops::item_name(item) == Some("ominous_bottle");
+                        let given = if milk {
+                            vec![crate::effects::Effect { id: 255, amplifier: 0, ticks: 0 }]
+                        } else if ominous {
+                            // An ominous bottle gives the bad omen for an hour and forty minutes.
+                            crate::effects::effect_id("bad_omen").map(|id| crate::effects::Effect { id, amplifier: 0, ticks: 120_000 }).into_iter().collect()
+                        } else {
+                            crate::effects::effects_of_stack(&held)
+                        };
                         if slot.game_mode() == 0 {
                             // The bottle (or bucket) is left over.
                             let _ = slot.use_one(hotbar_slot);
-                            let empty = crate::drops::item_named(if milk { "bucket" } else { "glass_bottle" }).map(|i| crate::drops::stack_of(i, 1));
+                            let empty = if ominous { None } else { crate::drops::item_named(if milk { "bucket" } else { "glass_bottle" }).map(|i| crate::drops::stack_of(i, 1)) };
                             if let Some(empty) = empty {
                                 let now_held = slot.inventory().map(|inv| inv[36 + usize::from(hotbar_slot)].clone()).unwrap_or_else(|| vec![0]);
                                 if crate::container::item_of(&now_held).is_none() {
@@ -1007,6 +1015,16 @@ where
                             shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: slot.position(), volume: 0.5, pitch: 1.0 }), slot.position().0.floor() as i32, slot.position().2.floor() as i32);
                         }
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
+                    }
+                }
+                // A player with the bad omen who comes near a trial spawner has it turned into the
+                // trial omen (fifteen minutes), and the spawners near a player with that turn ominous.
+                if let (Some(bad), Some(trial)) = (crate::effects::effect_id("bad_omen"), crate::effects::effect_id("trial_omen")) {
+                    if vitals.effects.has(bad) && shared.mobs.omen_near(&shared, slot.position()) {
+                        let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }, crate::effects::Effect { id: trial, amplifier: 0, ticks: 18_000 }];
+                        take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
+                    } else if vitals.effects.has(trial) {
+                        shared.mobs.omen_near(&shared, slot.position());
                     }
                 }
                 // Under water a player runs out of breath (respiration and water breathing help),
