@@ -177,7 +177,7 @@ pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Po
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
     let id = open_plain(shared, slot, hotbar, stacks, menu, title);
     opened(shared, pos, true);
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Opens the player's ender chest.
@@ -185,14 +185,14 @@ pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     opened(shared, pos, true);
     let stacks = shared.world.entities().ender(&slot.uuid().to_string());
     let id = open_plain(shared, slot, hotbar, stacks, GENERIC_9X3, "Ender Chest");
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Ender(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Ender(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Opens a workstation's window.
 pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name: &str, at: Pos) {
     let Some((slots, menu, title)) = bench_of(name) else { return };
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); slots], menu, title);
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None, at }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None, at }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None, stand: None });
 }
 
 /// `EnchantingTableBlock.isValidBookShelf`, counted: bookshelves two blocks
@@ -278,7 +278,7 @@ pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, vi
     let title: String = job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect();
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, &title);
     shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, trader)));
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
 }
 
 /// The player picked an offer in a trading window: what lay in the payment
@@ -343,6 +343,8 @@ pub struct Window {
     pub grid: Vec<Vec<u8>>,
     /// What a furnace window last showed: its three slots and four progress values.
     pub shown: Option<([Vec<u8>; 3], [i16; 4])>,
+    /// What a brewing stand's window last showed: its five slots, brew time and fuel.
+    pub stand: Option<(Vec<Vec<u8>>, [i16; 2])>,
 }
 
 
@@ -464,7 +466,7 @@ pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     lid(shared, &parts, true);
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Chest(parts), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Chest(parts), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Opens a crafting table.
@@ -476,7 +478,7 @@ pub fn open_table(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
     stacks.extend((36..=44).map(&at));
     shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: CRAFTING_MENU, title: "Crafting".into() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Table, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 9], shown: None });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Table, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 9], shown: None, stand: None });
 }
 
 /// The four progress values of a furnace window.
@@ -503,7 +505,7 @@ pub fn open_furnace(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos
     for (property, value) in data.iter().enumerate() {
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window: id, property: property as i16, value: *value }));
     }
-    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Furnace(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: Some((furnace.items, data)) });
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Furnace(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: Some((furnace.items, data)), stand: None });
 }
 
 /// What changed in an open furnace since it was last shown: the packets to send.
@@ -511,6 +513,30 @@ pub fn poll(shared: &Shared, hotbar: &Hotbar) -> Vec<u8> {
     let mut out = Vec::new();
     let mut guard = hotbar.window.borrow_mut();
     let Some(window) = guard.as_mut() else { return out };
+    // A brewing stand: bottles change as they brew, and the arrow and fuel move.
+    if let Kind::Box(pos) = window.kind
+        && shared.world.block_at_resident(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "brewing_stand")
+    {
+        let Some(items) = shared.world.entities().chest(pos) else { return out };
+        let stand = shared.brewing.of(pos);
+        let data = [stand.brew, stand.fuel];
+        let (shown_items, shown_data) = window.stand.get_or_insert_with(|| (items.clone(), [-1, -1]));
+        for (i, stack) in items.iter().enumerate() {
+            if shown_items.get(i) != Some(stack) {
+                if let Some(s) = shown_items.get_mut(i) {
+                    *s = stack.clone();
+                }
+                let _ = titan_protocol::encode_typed(&mut out, &ContainerSetSlot { window: window.id, state_id: 0, slot: i as i16, stack: stack.clone() });
+            }
+        }
+        for (property, value) in data.into_iter().enumerate() {
+            if shown_data[property] != value {
+                shown_data[property] = value;
+                let _ = titan_protocol::encode_typed(&mut out, &ContainerSetData { window: window.id, property: property as i16, value });
+            }
+        }
+        return out;
+    }
     let Kind::Furnace(pos) = window.kind else { return out };
     let (Some(furnace), Some((items, data))) = (shared.world.entities().furnace(pos), window.shown.as_mut()) else { return out };
     for (i, stack) in furnace.items.iter().enumerate() {

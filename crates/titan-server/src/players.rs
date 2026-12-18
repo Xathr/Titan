@@ -274,6 +274,10 @@ struct Member {
     dim: u8,
     /// When they lay down in a bed.
     asleep_since: Option<std::time::Instant>,
+    /// Effects given to them from elsewhere (a splash, a command), for their connection to take on.
+    effects_in: Vec<crate::effects::Effect>,
+    /// How fast they dig, from their effects (1 normally).
+    dig_speed: f32,
 }
 
 impl Member {
@@ -494,6 +498,19 @@ impl Players {
         let here: Vec<&Member> = members.values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3).collect();
         let slept = here.iter().filter(|m| m.asleep_since.is_some_and(|t| t.elapsed() >= std::time::Duration::from_secs(5))).count();
         (slept, here.len())
+    }
+
+    /// Gives a player an effect (a splash potion, a command); their
+    /// connection takes it on. An effect of id 255 clears them all, and one
+    /// lasting 0 ticks clears that effect.
+    pub fn give_effect(&self, uuid: Uuid, effect: crate::effects::Effect) -> bool {
+        match self.members().get_mut(&uuid) {
+            Some(m) => {
+                m.effects_in.push(effect);
+                true
+            }
+            None => false,
+        }
     }
 
     /// Gets everyone in this dimension out of bed. Returns each sleeper's
@@ -777,6 +794,8 @@ impl Players {
                 dig: None,
                 dim: saved_dim,
                 asleep_since: None,
+                effects_in: Vec::new(),
+                dig_speed: 1.0,
             },
         );
         drop(members);
@@ -861,6 +880,22 @@ impl PlayerSlot<'_> {
         self.players.send_to(self.entity_id, frame(&SetEntityData { entity_id: self.entity_id, entries: vec![DataEntry::Pose(pose), DataEntry::SleepingAt(bed)] }));
         if bed.is_none() {
             self.players.in_dim(self.dim()).broadcast(frame(&titan_protocol::packets::play::Animate { entity_id: self.entity_id, action: titan_protocol::packets::play::Animate::WAKE_UP }));
+        }
+    }
+
+    /// Effects given to this player from elsewhere since the last look.
+    pub fn take_effects(&self) -> Vec<crate::effects::Effect> {
+        self.players.members().get_mut(&self.uuid).map(|m| std::mem::take(&mut m.effects_in)).unwrap_or_default()
+    }
+
+    /// How fast the player digs, from their effects.
+    pub fn dig_speed(&self) -> f32 {
+        self.players.members().get(&self.uuid).map_or(1.0, |m| m.dig_speed)
+    }
+
+    pub fn set_dig_speed(&self, speed: f32) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.dig_speed = speed;
         }
     }
 

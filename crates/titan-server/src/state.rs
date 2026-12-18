@@ -86,6 +86,8 @@ pub struct Shared {
     pub fight: crate::dragon::Fight,
     pub redstone: crate::redstone::Redstone,
     pub vehicles: crate::vehicles::Vehicles,
+    pub brewing: crate::brewing::Brewing,
+    pub splashes: crate::effects::Splashes,
     /// The game rules and difficulty, the same in every dimension.
     pub rules: Arc<crate::gamerules::Rules>,
     /// Index of the overworld clock in the `world_clock` registry.
@@ -176,6 +178,8 @@ impl Shared {
             kept: OnceLock::new(),
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
+            brewing: Default::default(),
+            splashes: Default::default(),
             vehicles: {
                 let vehicles = crate::vehicles::Vehicles::default();
                 if !config.world_dir.as_os_str().is_empty() {
@@ -241,6 +245,8 @@ impl Shared {
         Ok(Self {
             fight,
             redstone: crate::redstone::Redstone::default(),
+            brewing: Default::default(),
+            splashes: Default::default(),
             vehicles: {
                 let vehicles = crate::vehicles::Vehicles::default();
                 if saved {

@@ -407,6 +407,34 @@ fn read_nbt(data: &[u8]) -> Option<Value> {
 
 /// Collects every JSON file under `dir` into `target`, named like the game's
 /// resources (`minecraft:overworld/continents`).
+/// The brewing stand's recipes, one a line: what goes in (item and potion),
+/// what is added, and what comes out (item and potion).
+fn brewing(dir: &Path) -> Result<String> {
+    let mut tables = serde_json::Map::new();
+    collect_json(dir, "", &mut tables)?;
+    let short = |v: &Value| v.as_str().unwrap_or("").trim_start_matches("minecraft:").to_owned();
+    let mut lines = Vec::new();
+    for recipe in tables.values() {
+        let input = &recipe["input"];
+        let output = &recipe["output"];
+        lines.push(format!(
+            "{} {} {} {} {}",
+            short(&input["item"]),
+            short(&input["potion_contents"]["potions"]),
+            short(&recipe["reagent"]["item"]),
+            short(&output["id"]),
+            short(&output["components"]["minecraft:potion_contents"]["potion"]),
+        ));
+    }
+    lines.sort();
+    let mut out = String::from("# The brewing stand's recipes: input item, its potion, what is added, output item, its potion.\n");
+    for line in lines {
+        out.push_str(&line);
+        out.push('\n');
+    }
+    Ok(out)
+}
+
 fn collect_json(dir: &Path, prefix: &str, target: &mut serde_json::Map<String, Value>) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
@@ -555,6 +583,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("stations.txt"), &stations(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("smelting.txt"), &smelting(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("loot.txt"), &loot_tables(&data.join("loot_table"))?)?;
+    write(output.join("brewing.txt"), &brewing(&data.join("recipe/brewing"))?)?;
     write(output.join("trades.txt"), &villager_trades(&data)?)?;
     write(output.join("enchantments.txt"), &enchantments(&data, &input.join("reports/minecraft/components/item"), lookup.get("minecraft:enchantment").ok_or("no enchantment registry")?, item_ids, &tags)?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
@@ -788,7 +817,7 @@ const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hangi
 /// Properties that change as blocks are used (redstone, beds, barrels, trial
 /// spawners): blocks with any of them are listed so the
 /// server can switch them.
-const REDSTONE_PROPERTIES: &[&str] = &["powered", "power", "lit", "triggered", "enabled", "note", "instrument", "extended", "locked", "delay", "mode", "inverted", "shape", "unstable", "trial_spawner_state", "occupied", "open"];
+const REDSTONE_PROPERTIES: &[&str] = &["powered", "power", "lit", "triggered", "enabled", "note", "instrument", "extended", "locked", "delay", "mode", "inverted", "shape", "unstable", "trial_spawner_state", "occupied", "open", "has_bottle_0"];
 
 /// Blocks world generation sets properties on that no other rule lists.
 const EXTRA_BLOCKS: &[&str] = &["vine", "sulfur_spike", "ice_crystal", "icicle", "snow", "glow_lichen", "sculk_vein", "bamboo", "kelp", "tall_seagrass", "sea_pickle", "pointed_dripstone", "bamboo_sapling", "cave_vines", "cave_vines_plant", "big_dripleaf", "small_dripleaf", "spore_blossom", "moss_carpet", "pale_moss_carpet", "hanging_roots", "azalea", "cherry_leaves", "mangrove_roots", "mangrove_propagule", "pink_petals", "sculk_catalyst", "sculk_shrieker", "sculk_sensor", "amethyst_cluster", "small_amethyst_bud", "medium_amethyst_bud", "large_amethyst_bud", "budding_amethyst", "chest", "spawner", "water", "lava", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem", "redstone_wire"];

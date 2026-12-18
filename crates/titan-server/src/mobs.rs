@@ -689,6 +689,26 @@ impl Mobs {
         true
     }
 
+    /// A splash potion broke at `at`: the creatures within `reach` take its
+    /// instant effects (harming hurts, healing heals; the undead the other way round).
+    pub fn splash(&self, shared: &Shared, at: (f64, f64, f64), reach: f64, harm: f32, heal: f32) {
+        let hit: Vec<(i32, bool, f64)> = self
+            .state()
+            .list
+            .iter()
+            .filter(|m| m.dead == 0)
+            .map(|m| (m.id, matches!(m.kind, Kind::Zombie | Kind::Skeleton | Kind::Drowned | Kind::WitherSkeleton | Kind::ZombifiedPiglin), ((m.pos.0 - at.0).powi(2) + (m.pos.1 - at.1).powi(2) + (m.pos.2 - at.2).powi(2)).sqrt()))
+            .filter(|(_, _, d)| *d < reach)
+            .collect();
+        for (id, undead, distance) in hit {
+            let scale = (1.0 - distance / reach) as f32;
+            let damage = if undead { heal } else { harm } * scale;
+            if damage > 0.0 {
+                self.hurt(shared, at, None, id, damage, f64::MAX);
+            }
+        }
+    }
+
     /// Where every living creature is.
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
         self.state().list.iter().filter(|m| m.dead == 0).map(|m| m.pos).collect()

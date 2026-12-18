@@ -27,11 +27,15 @@ pub struct Vitals {
     /// Highest point since the feet last left the ground, while falling.
     peak: Option<f64>,
     last_heal: Instant,
+    /// Status effects in force.
+    pub effects: crate::effects::Active,
+    /// Extra hearts that take hits first (a golden apple's).
+    absorption: f32,
 }
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, hungry: true, dead: false, peak: None, last_heal: Instant::now() }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, effects: crate::effects::Active::default(), absorption: 0.0, hungry: true, dead: false, peak: None, last_heal: Instant::now() }
     }
 }
 
@@ -89,11 +93,30 @@ impl Vitals {
         matches!(game_mode, 0 | 2)
     }
 
+    /// Health back (regeneration, a potion of healing), up to full.
+    pub fn heal(&mut self, amount: f32) {
+        if !self.dead {
+            self.health = (self.health + amount).min(MAX_HEALTH);
+        }
+    }
+
+    /// Golden hearts over the red ones, used up first by hits.
+    pub fn absorption(&self) -> f32 {
+        self.absorption
+    }
+
+    pub fn set_absorption(&mut self, amount: f32) {
+        self.absorption = amount.max(0.0);
+    }
+
     /// Takes away health; true if that was the end of the player.
     pub fn hurt(&mut self, amount: f32) -> bool {
         if self.dead || amount <= 0.0 {
             return false;
         }
+        let soaked = amount.min(self.absorption);
+        self.absorption -= soaked;
+        let amount = amount - soaked;
         self.health = (self.health - amount).max(0.0);
         self.exhaust(0.1);
         if self.health == 0.0 {

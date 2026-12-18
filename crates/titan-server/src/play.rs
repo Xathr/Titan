@@ -361,6 +361,8 @@ where
     let mut heal_ticker = interval_at(tokio::time::Instant::now() + std::time::Duration::from_millis(250), std::time::Duration::from_millis(250));
     // Eating: when it began, which item, from which hotbar slot.
     let mut eating: Option<(Instant, i32, u8)> = None;
+    // A potion or milk being drunk: when, which, from which hotbar slot.
+    let mut drinking: Option<(Instant, i32, u8)> = None;
     let mut last_move: Option<((f64, f64, f64), bool)> = None;
     let mut last_block: Option<(i32, i32, i32)> = None;
     let mut last_attack = Instant::now();
@@ -538,11 +540,33 @@ where
                         let action: PlayerAction = packet.decode()?;
                         if matches!(action.action, titan_protocol::packets::play::BlockAction::Other(titan_protocol::packets::play::RELEASE_USE_ITEM | titan_protocol::packets::play::CANCEL_USE_ITEM)) {
                             eating = None; // let go of the item
+                            drinking = None;
                         }
                         building::handle_action(&shared, slot, &action);
                     }
                     serverbound::USE_ITEM => {
                         let used: UseItem = packet.decode()?;
+                        let held_name = slot.held_item().and_then(crate::drops::item_name);
+                        if !used.off_hand && slot.game_mode() != 3 {
+                            match held_name {
+                                // Potions and milk are drunk (anyone may, creative players too).
+                                Some("potion" | "milk_bucket") => {
+                                    drinking = slot.held_item().map(|item| (Instant::now(), item, slot.selected_hotbar()));
+                                }
+                                // Splash and lingering potions are thrown.
+                                Some("splash_potion" | "lingering_potion") => {
+                                    if let Some(stack) = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
+                                        let (x, y, z) = slot.position();
+                                        shared.splashes.throw(&shared, slot.entity_id(), (x, y + 1.62, z), used.yaw, used.pitch, stack);
+                                        if slot.game_mode() == 0 {
+                                            let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                            write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                                        }
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         building::handle_use_item(&shared, slot, &used);
                         if used.off_hand && slot.inventory().is_some_and(|inv| crate::container::item_of(&inv[45]).is_some()) {
                             slot.swing_off_hand();
@@ -571,7 +595,8 @@ where
                             let strength = crate::combat::charge(last_attack.elapsed().as_secs_f32(), crate::combat::attack_cooldown(item));
                             last_attack = Instant::now();
                             let falling = last_move.is_some_and(|(_, on_ground)| !on_ground) && vitals.is_falling();
-                            let damage = crate::combat::attack_damage(item) * strength * if strength > 0.9 && falling { 1.5 } else { 1.0 };
+                            // Strength adds to a hit and weakness takes from it.
+                            let damage = (crate::combat::attack_damage(item) + vitals.effects.attack_bonus()).max(0.0) * strength * if strength > 0.9 && falling { 1.5 } else { 1.0 };
                             let me = slot.position();
                             let weapon = slot.held_stack();
                             let mut landed = shared.vehicles.attack(&shared, me, slot.game_mode() == 1, hit.entity_id) || shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, damage) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
@@ -826,7 +851,7 @@ where
                     // Fire keeps burning after you step out: fifteen seconds from lava, eight from fire,
                     // until it runs out or water puts it out.
                     let wet = shared.world.block_at(feet.0, feet.1, feet.2).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water));
-                    let fire_hurts = shared.rules.on(crate::gamerules::rule::FIRE_DAMAGE);
+                    let fire_hurts = shared.rules.on(crate::gamerules::rule::FIRE_DAMAGE) && !vitals.effects.has(crate::effects::id::FIRE_RESISTANCE);
                     if heat > 0.0 {
                         if fire_hurts {
                             shared.players.hurt_player(slot.uuid(), heat);
@@ -859,6 +884,41 @@ where
                     };
                     hurt(w, &shared, slot, &mut vitals, dealt, cause, hit_by).await?;
                 }
+                // Drinking takes as long as eating; then the potion works (milk clears everything).
+                if let Some((began, item, hotbar_slot)) = drinking {
+                    if slot.selected_hotbar() != hotbar_slot || slot.held_item() != Some(item) {
+                        drinking = None;
+                    } else if now.duration_since(began) >= EAT_TIME {
+                        drinking = None;
+                        let held = slot.inventory().map(|inv| inv[36 + usize::from(hotbar_slot)].clone()).unwrap_or_else(|| vec![0]);
+                        let milk = crate::drops::item_name(item) == Some("milk_bucket");
+                        let given = if milk { vec![crate::effects::Effect { id: 255, amplifier: 0, ticks: 0 }] } else { crate::effects::effects_of_stack(&held) };
+                        if slot.game_mode() == 0 {
+                            // The bottle (or bucket) is left over.
+                            let _ = slot.use_one(hotbar_slot);
+                            let empty = crate::drops::item_named(if milk { "bucket" } else { "glass_bottle" }).map(|i| crate::drops::stack_of(i, 1));
+                            if let Some(empty) = empty {
+                                let now_held = slot.inventory().map(|inv| inv[36 + usize::from(hotbar_slot)].clone()).unwrap_or_else(|| vec![0]);
+                                if crate::container::item_of(&now_held).is_none() {
+                                    slot.record_stack(36 + i16::from(hotbar_slot), &empty);
+                                } else if !slot.give(&empty) {
+                                    shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), empty);
+                                }
+                            }
+                            let stack = slot.inventory().map(|inv| inv[36 + usize::from(hotbar_slot)].clone()).unwrap_or_else(|| vec![0]);
+                            write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hotbar_slot), stack }).await?;
+                        }
+                        if let Some(sound) = crate::sounds::id("entity.generic.drink") {
+                            shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: slot.position(), volume: 0.5, pitch: 1.0 }), slot.position().0.floor() as i32, slot.position().2.floor() as i32);
+                        }
+                        take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
+                    }
+                }
+                // Effects given from elsewhere, and five ticks of those in force.
+                let given = slot.take_effects();
+                if !given.is_empty() || !vitals.effects.list().is_empty() {
+                    take_effects(w, &shared, slot, &mut vitals, given, 5).await?;
+                }
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                     // Peaceful: no hunger, and health and food come back on their own.
                     vitals.hungry = shared.config.hunger && shared.rules.difficulty() > 0;
@@ -877,6 +937,19 @@ where
                                         write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hotbar_slot), stack: left }).await?;
                                     }
                                     vitals.eat(food.nutrition, food.saturation);
+                                    // Some food brings effects with it (golden apples, rotten flesh); honey cures poison.
+                                    let name = crate::drops::item_name(item).unwrap_or("");
+                                    let mut given: Vec<crate::effects::Effect> = crate::effects::of_food(name)
+                                        .iter()
+                                        .filter(|e| shared.drops.roll() * 100.0 < f64::from(e.3))
+                                        .map(|&(id, ticks, amplifier, _)| crate::effects::Effect { id, amplifier, ticks })
+                                        .collect();
+                                    if name == "honey_bottle" {
+                                        given.push(crate::effects::Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 0 });
+                                    }
+                                    if !given.is_empty() {
+                                        take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
+                                    }
                                     if let Some(sound) = crate::sounds::id("entity.player.burp") {
                                         shared.players.broadcast(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: slot.position(), volume: 0.5, pitch: 1.0 }));
                                     }
@@ -1066,6 +1139,82 @@ async fn send_health<W: AsyncWrite + Unpin>(w: &mut W, vitals: &crate::vitals::V
     Ok(())
 }
 
+/// Takes on effects (`given`; one of id 255 clears them all, one lasting 0
+/// ticks clears that one), lets `ticks` ticks of them pass, and does what
+/// they do: heals, hurts, feeds, and tells the player's game. Returns whether
+/// health or food changed.
+async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &mut crate::vitals::Vitals, given: Vec<crate::effects::Effect>, ticks: u32) -> Result<bool, ConnectionError> {
+    use crate::effects::id;
+    let me = slot.entity_id();
+    let mut out = crate::effects::Outcome::default();
+    let mut attributes = false;
+    for e in given {
+        if e.id == 255 {
+            for gone in vitals.effects.clear() {
+                w.write_all(&crate::effects::hide(me, gone)).await.map_err(ProtocolError::from)?;
+                out.ended.retain(|x| *x != gone);
+                if gone == id::ABSORPTION {
+                    vitals.set_absorption(0.0);
+                }
+                attributes = true;
+            }
+        } else if e.ticks == 0 {
+            if vitals.effects.remove(e.id) {
+                w.write_all(&crate::effects::hide(me, e.id)).await.map_err(ProtocolError::from)?;
+                if e.id == id::ABSORPTION {
+                    vitals.set_absorption(0.0);
+                }
+                attributes = true;
+            }
+        } else if vitals.effects.add(e, &mut out) {
+            w.write_all(&crate::effects::show(me, &e)).await.map_err(ProtocolError::from)?;
+            if e.id == id::ABSORPTION {
+                vitals.set_absorption(4.0 * f32::from(e.amplifier + 1));
+            }
+            attributes = true;
+        }
+    }
+    vitals.effects.tick(ticks, &mut out);
+    for gone in &out.ended {
+        w.write_all(&crate::effects::hide(me, *gone)).await.map_err(ProtocolError::from)?;
+        if *gone == id::ABSORPTION {
+            vitals.set_absorption(0.0);
+        }
+        attributes = true;
+    }
+    let mut changed = false;
+    if out.heal > 0.0 && vitals.health() < 20.0 {
+        vitals.heal(out.heal);
+        changed = true;
+    }
+    if out.exhaustion > 0.0 {
+        vitals.exhaust(out.exhaustion);
+    }
+    if out.food > 0 {
+        vitals.eat(out.food, out.food as f32);
+        changed = true;
+    }
+    if attributes {
+        w.write_all(&vitals.effects.attributes(me)).await.map_err(ProtocolError::from)?;
+        slot.set_dig_speed(vitals.effects.dig_speed());
+        write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: me, entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
+    }
+    if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
+        // Poison never takes the last half heart; wither and harming can.
+        let poison = out.poison.min(vitals.health() - 1.0);
+        if poison > 0.0 {
+            hurt(w, shared, slot, vitals, poison, "magic", None).await?;
+        }
+        if out.harm > 0.0 {
+            hurt(w, shared, slot, vitals, out.harm, "magic", None).await?;
+        }
+    }
+    if changed {
+        send_health(w, vitals).await?;
+    }
+    Ok(changed)
+}
+
 /// Hurts the player; if that kills them, shows the death screen.
 async fn hurt<W: AsyncWrite + Unpin>(
     w: &mut W,
@@ -1076,7 +1225,13 @@ async fn hurt<W: AsyncWrite + Unpin>(
     cause: &str,
     hit_by: Option<(i32, (f64, f64))>,
 ) -> Result<(), ConnectionError> {
+    // Resistance softens most harm (not starving or falling out of the world).
+    let amount = if matches!(cause, "starve" | "out_of_world" | "generic_kill") { amount } else { vitals.effects.resisted(amount) };
+    let shielded = vitals.absorption() > 0.0;
     let died = vitals.hurt(amount);
+    if shielded {
+        write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
+    }
     send_health(w, vitals).await?;
     // Everyone, the player included, sees and hears the hit.
     let kind = crate::config_data::registry_entry_id("damage_type", cause).unwrap_or(0);
@@ -1336,6 +1491,17 @@ mod tests {
         add("Sleeping", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::Pose(2), DataEntry::SleepingAt(Some((1, 64, -3)))] }).unwrap());
         add("Awake", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::Pose(0), DataEntry::SleepingAt(None)] }).unwrap());
         add("ChangeDifficulty", &|o| encode_typed(o, &ChangeDifficulty { difficulty: 3, locked: false }).unwrap());
+        add("Effect", &|o| o.extend_from_slice(&crate::effects::show(5, &crate::effects::Effect { id: 1, amplifier: 2, ticks: 600 })));
+        add("EffectGone", &|o| o.extend_from_slice(&crate::effects::hide(5, 1)));
+        add("Attributes", &|o| {
+            let mut a = crate::effects::Active::default();
+            let mut out = crate::effects::Outcome::default();
+            a.add(crate::effects::Effect { id: 0, amplifier: 1, ticks: 600 }, &mut out);
+            a.add(crate::effects::Effect { id: 21, amplifier: 0, ticks: 600 }, &mut out);
+            o.extend_from_slice(&a.attributes(5));
+        });
+        add("PotionSlot", &|o| encode_typed(o, &ContainerSetSlot { window: 0, state_id: 0, slot: 36, stack: crate::effects::potion_stack("splash_potion", "strong_healing", 1).unwrap() }).unwrap());
+        add("Passengers", &|o| encode_typed(o, &SetPassengers { vehicle: 9, passengers: vec![5] }).unwrap());
         std::fs::create_dir_all("/tmp/mca").unwrap();
         std::fs::write("/tmp/mca/packets.txt", lines.join("\n")).unwrap();
     }

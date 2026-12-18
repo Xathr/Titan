@@ -107,6 +107,8 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         if let Some(block) = block.filter(|b| crate::mining::breakable(b)) {
             let tool = slot.held_item().and_then(crate::drops::item_name);
             let ticks = crate::mining::break_ticks_with(block, tool, crate::enchant::level(&slot.held_stack(), "efficiency"));
+            // Haste digs faster and mining fatigue slower, as the player's own game reckons.
+            let ticks = if ticks == 0 { 0 } else { (ticks as f32 / slot.dig_speed()).round() as u32 };
             match action.action {
                 // Things that break at once (plants, torches) go on the first packet.
                 BlockAction::StartDestroy if ticks == 0 => breaks_now = true,
@@ -282,6 +284,30 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     use crate::fluid;
     const REACH: f64 = 5.0;
     let blocks = shared.world.blocks();
+    // A glass bottle dipped in water fills.
+    if !packet.off_hand && slot.held_item().and_then(crate::drops::item_name) == Some("glass_bottle") {
+        let (x, y, z) = slot.position();
+        let found = crate::fluid::cast((x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s)));
+        let water = found.is_some_and(|ray| shared.world.block_at(ray.hit.0, ray.hit.1, ray.hit.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water));
+        if water && let Some(full) = crate::effects::potion_stack("potion", "water", 1) {
+            if slot.game_mode() == 0 {
+                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                if crate::container::item_of(&left).is_none() {
+                    slot.record_stack(36 + i16::from(slot.selected_hotbar()), &full);
+                } else if !slot.give(&full) {
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), full);
+                }
+            } else if !slot.give(&full) {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), full);
+            }
+            let stack = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).unwrap_or_else(|| vec![0]);
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+            if let Some(sound) = crate::sounds::id("item.bottle.fill") {
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: (x, y, z), volume: 1.0, pitch: 1.0 }), x.floor() as i32, z.floor() as i32);
+            }
+        }
+        return;
+    }
     // A boat used at water goes on its surface (the client does not point at water itself).
     if let Some(boat) = (!packet.off_hand).then(|| slot.held_item().and_then(crate::drops::item_name)).flatten().filter(|n| n.ends_with("_boat") || n.ends_with("_raft")) {
         let (x, y, z) = slot.position();

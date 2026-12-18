@@ -101,6 +101,7 @@ block blue_wool_slab 3771 3774 type=top,bottom,double waterlogged=true,false
 block blue_wool_stairs 3305 3316 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block bone_block 17658 17659 axis=x,y,z
 block brain_coral_wall_fan 19421 19421 facing=north,south,west,east waterlogged=true,false
+block brewing_stand 11599 11606 has_bottle_0=true,false has_bottle_1=true,false has_bottle_2=true,false
 block brick_slab 16104 16107 type=top,bottom,double waterlogged=true,false
 block brick_stairs 10825 10836 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block brick_wall 20680 20683 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall

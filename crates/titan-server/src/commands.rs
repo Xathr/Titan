@@ -134,6 +134,13 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                     .collect(),
             ),
             "difficulty" => Spec::word(name, crate::gamerules::DIFFICULTIES.iter().map(|d| simple(d)).collect()),
+            "effect" => Spec::word_then(
+                name,
+                vec![
+                    Spec::word_then("give", vec![Spec::arg_then("player", ArgType::Player, crate::effects::EFFECTS.iter().map(|e| Spec::word(e, vec![Spec::arg_then("seconds", ArgType::Integer, vec![Spec::arg("level", ArgType::Integer, vec![])])])).collect())]),
+                    Spec::word_then("clear", vec![Spec::arg_then("player", ArgType::Player, crate::effects::EFFECTS.iter().map(|e| simple(e)).collect())]),
+                ],
+            ),
             "speed" => Spec::word_then(name, {
                 let mut next = speed_kinds(false);
                 next.push(Spec::arg("speed", ArgType::Float, speed_kinds(true)));
@@ -162,10 +169,10 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 59] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty"];
+pub const NAMES: [&str; 60] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
-const HELP: [(&str, &str, &str, &str); 39] = [
+const HELP: [(&str, &str, &str, &str); 40] = [
     ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
@@ -178,6 +185,7 @@ const HELP: [(&str, &str, &str, &str); 39] = [
     ("Player", "/speed <0-10> [walk|fly] [player]", "how fast a player walks or flies (1 is normal)", ""),
     ("Player", "/give <player> <item> [count]", "put items in a player's inventory", ""),
     ("Player", "/xp <player> <points>", "give a player experience points", ""),
+    ("Player", "/effect <give|clear> <player> [effect] [seconds] [level]", "give a player an effect (e.g. speed 60 2), or take them away", ""),
     ("Player", "/kill [player]", "kill a player in survival or adventure", ""),
     ("World", "/time <set|add|query> [value]", "day, noon, night, midnight or a number of ticks", "/day, /noon, /night, /midnight"),
     ("World", "/weather <clear|rain|thunder>", "change the weather", "/sun, /rain, /thunder"),
@@ -412,6 +420,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "particle" => particle(command, ctx),
         "gamerule" => gamerule(command, ctx),
         "difficulty" => difficulty(command, ctx),
+        "effect" => effect(command, ctx),
         "give" => give(command, ctx),
         "kill" => kill(command, ctx),
         "xp" => xp(command, ctx),
@@ -739,6 +748,40 @@ fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
             Err(e) => vec![format!("! {e}")],
         },
         _ => vec!["! Usage: /gamerule [rule] [value]".to_owned()],
+    }
+}
+
+/// `/effect give <player> <effect> [seconds] [level]` and `/effect clear <player> [effect]`.
+fn effect(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    const USAGE: &str = "! Usage: /effect give <player> <effect> [seconds] [level], or /effect clear <player> [effect]";
+    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
+    let (action, who) = match words.as_slice() {
+        [action, who, ..] => (*action, *who),
+        _ => return vec![USAGE.to_owned()],
+    };
+    let who = if who == "@s" { ctx.name } else { who };
+    let Some((uuid, name)) = ctx.players.uuid_of(who) else { return vec![format!("! No player called {who}")] };
+    match (action, words.get(2)) {
+        ("give", Some(effect)) => {
+            let Some(id) = crate::effects::effect_id(effect) else { return vec![format!("! No effect called {effect}")] };
+            let seconds: i32 = words.get(3).and_then(|s| s.parse().ok()).unwrap_or(30);
+            let level: u8 = words.get(4).and_then(|s| s.parse::<u8>().ok()).unwrap_or(1).clamp(1, 255);
+            let ticks = if seconds <= 0 { -1 } else { seconds.saturating_mul(20) };
+            ctx.players.give_effect(uuid, crate::effects::Effect { id, amplifier: level - 1, ticks });
+            vec![format!("Gave {} {} to {name}", crate::effects::EFFECTS[usize::from(id)], level)]
+        }
+        ("clear", effect) => {
+            let id = match effect {
+                Some(e) => match crate::effects::effect_id(e) {
+                    Some(id) => id,
+                    None => return vec![format!("! No effect called {e}")],
+                },
+                None => 255,
+            };
+            ctx.players.give_effect(uuid, crate::effects::Effect { id, amplifier: 0, ticks: 0 });
+            vec![format!("Took effects away from {name}")]
+        }
+        _ => vec![USAGE.to_owned()],
     }
 }
 
