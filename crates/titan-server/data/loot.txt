@@ -1065,3 +1065,174 @@ I 1 wind_charge 1 3
 T spawners/trial_chamber/key
 P 1 1
 I 1 trial_key 1 1
+T gameplay/armadillo_shed
+P 1 1
+I 1 armadillo_scute 1 1
+T gameplay/cat_morning_gift
+P 1 1
+I 10 rabbit_hide 1 1
+I 10 rabbit_foot 1 1
+I 10 chicken 1 1
+I 10 feather 1 1
+I 10 rotten_flesh 1 1
+I 10 string 1 1
+I 2 phantom_membrane 1 1
+T gameplay/chicken_lay
+P 1 1
+N 1
+T gameplay/fishing
+P 1 1
+R 10 gameplay/fishing/junk
+R 5 gameplay/fishing/treasure
+R 85 gameplay/fishing/fish
+T gameplay/fishing/fish
+P 1 1
+I 60 cod 1 1
+I 25 salmon 1 1
+I 2 tropical_fish 1 1
+I 13 pufferfish 1 1
+T gameplay/fishing/junk
+P 1 1
+I 17 lily_pad 1 1
+I 10 leather_boots 1 1
+I 10 leather 1 1
+I 10 bone 1 1
+I 10 potion 1 1
+I 5 string 1 1
+I 2 fishing_rod 1 1
+I 10 bowl 1 1
+I 5 stick 1 1
+I 1 ink_sac 10 10
+I 10 tripwire_hook 1 1
+I 10 rotten_flesh 1 1
+I 10 bamboo 1 1
+T gameplay/fishing/treasure
+P 1 1
+I 1 name_tag 1 1
+I 1 saddle 1 1
+I 1 bow 1 1 L:30:30:#on_random_loot
+I 1 fishing_rod 1 1 L:30:30:#on_random_loot
+I 1 book 1 1 L:30:30:#on_random_loot
+I 1 nautilus_shell 1 1
+T gameplay/hero_of_the_village/armorer_gift
+P 1 1
+I 1 chainmail_helmet 1 1
+I 1 chainmail_chestplate 1 1
+I 1 chainmail_leggings 1 1
+I 1 chainmail_boots 1 1
+T gameplay/hero_of_the_village/baby_gift
+P 1 1
+I 1 poppy 1 1
+T gameplay/hero_of_the_village/butcher_gift
+P 1 1
+I 1 cooked_rabbit 1 1
+I 1 cooked_chicken 1 1
+I 1 cooked_porkchop 1 1
+I 1 cooked_beef 1 1
+I 1 cooked_mutton 1 1
+T gameplay/hero_of_the_village/cartographer_gift
+P 1 1
+I 1 map 1 1
+I 1 paper 1 1
+T gameplay/hero_of_the_village/cleric_gift
+P 1 1
+I 1 redstone 1 1
+I 1 lapis_lazuli 1 1
+T gameplay/hero_of_the_village/farmer_gift
+P 1 1
+I 1 bread 1 1
+I 1 pumpkin_pie 1 1
+I 1 cookie 1 1
+T gameplay/hero_of_the_village/fisherman_gift
+P 1 1
+I 1 cod 1 1
+I 1 salmon 1 1
+T gameplay/hero_of_the_village/fletcher_gift
+P 1 1
+I 26 arrow 1 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+I 1 tipped_arrow 0 1
+T gameplay/hero_of_the_village/leatherworker_gift
+P 1 1
+I 1 leather 1 1
+T gameplay/hero_of_the_village/librarian_gift
+P 1 1
+I 1 book 1 1
+T gameplay/hero_of_the_village/mason_gift
+P 1 1
+I 1 clay 1 1
+T gameplay/hero_of_the_village/shepherd_gift
+P 1 1
+I 1 white_wool 1 1
+I 1 orange_wool 1 1
+I 1 magenta_wool 1 1
+I 1 light_blue_wool 1 1
+I 1 yellow_wool 1 1
+I 1 lime_wool 1 1
+I 1 pink_wool 1 1
+I 1 gray_wool 1 1
+I 1 light_gray_wool 1 1
+I 1 cyan_wool 1 1
+I 1 purple_wool 1 1
+I 1 blue_wool 1 1
+I 1 brown_wool 1 1
+I 1 green_wool 1 1
+I 1 red_wool 1 1
+I 1 black_wool 1 1
+T gameplay/hero_of_the_village/toolsmith_gift
+P 1 1
+I 1 stone_pickaxe 1 1
+I 1 stone_axe 1 1
+I 1 stone_hoe 1 1
+I 1 stone_shovel 1 1
+T gameplay/hero_of_the_village/unemployed_gift
+P 1 1
+I 1 wheat_seeds 1 1
+T gameplay/hero_of_the_village/weaponsmith_gift
+P 1 1
+I 1 stone_axe 1 1
+I 1 golden_axe 1 1
+I 1 iron_axe 1 1
+T gameplay/panda_sneeze
+P 1 1
+I 1 slime_ball 1 1
+N 699
+T gameplay/piglin_bartering
+P 1 1
+I 5 book 1 1 R:soul_speed
+I 8 iron_boots 1 1 R:soul_speed
+I 8 potion 1 1
+I 8 splash_potion 1 1
+I 10 potion 1 1
+I 10 iron_nugget 10 36
+I 10 ender_pearl 2 4
+I 10 dried_ghast 1 1
+I 20 string 3 9
+I 20 quartz 5 12
+I 40 obsidian 1 1
+I 40 crying_obsidian 1 3
+I 40 fire_charge 1 1
+I 40 leather 2 4
+I 40 soul_sand 2 8
+I 40 nether_brick 2 8
+I 40 spectral_arrow 6 12
+I 40 gravel 8 16
+I 40 blackstone 8 16
+T gameplay/sniffer_digging
+P 1 1
+I 1 torchflower_seeds 1 1
+I 1 pitcher_pod 1 1
+T gameplay/turtle_grow
+P 1 1
+I 1 turtle_scute 1 1

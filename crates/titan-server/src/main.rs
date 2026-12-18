@@ -48,6 +48,7 @@ mod players;
 mod redstone;
 mod brewing;
 mod effects;
+mod fishing;
 mod vehicles;
 mod portal;
 mod section;

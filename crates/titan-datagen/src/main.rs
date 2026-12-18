@@ -255,7 +255,7 @@ fn loot_tables(dir: &Path) -> Result<String> {
         }
     }
     let mut out = String::new();
-    for group in ["chests", "dispensers", "spawners"] {
+    for group in ["chests", "dispensers", "spawners", "gameplay"] {
         let mut tables = serde_json::Map::new();
         if dir.join(group).is_dir() {
             collect_json(&dir.join(group), &format!("{group}/"), &mut tables)?;

@@ -82,10 +82,11 @@ pub const RULES: [(&str, Kind, i32); 59] = [
 ];
 
 /// The rules Titan acts on; the others are kept but change nothing yet.
-pub const USED: [&str; 24] = [
+pub const USED: [&str; 25] = [
     "advance_time",
     "allow_entering_nether_using_portals",
     "block_drops",
+    "drowning_damage",
     "fall_damage",
     "fire_damage",
     "immediate_respawn",
@@ -139,6 +140,7 @@ pub mod rule {
     pub const NETHER_PORTALS: usize = index("allow_entering_nether_using_portals");
     pub const BLOCK_DROPS: usize = index("block_drops");
     pub const FALL_DAMAGE: usize = index("fall_damage");
+    pub const DROWNING_DAMAGE: usize = index("drowning_damage");
     pub const FIRE_DAMAGE: usize = index("fire_damage");
     pub const IMMEDIATE_RESPAWN: usize = index("immediate_respawn");
     pub const KEEP_INVENTORY: usize = index("keep_inventory");

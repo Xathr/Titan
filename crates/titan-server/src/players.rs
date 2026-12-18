@@ -531,6 +531,11 @@ impl Players {
         woken
     }
 
+    /// Every player here with where they are, whatever their game mode.
+    pub fn targets_all(&self) -> Vec<(Uuid, (f64, f64, f64))> {
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+    }
+
     pub fn targets(&self) -> Vec<(Uuid, (f64, f64, f64))> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }

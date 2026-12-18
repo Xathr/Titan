@@ -201,6 +201,7 @@ where
         fn drop(&mut self) {
             for dim in self.0.dimensions() {
                 dim.vehicles.dismount(&dim, self.1);
+                dim.fishing.reel_away(&dim, self.1);
             }
         }
     }
@@ -369,6 +370,9 @@ where
     // After being hit a player cannot be hit again for half a second.
     let mut last_hit: Option<Instant> = None;
     let mut scorch = false;
+    // Breath under water: 300 ticks, as the game counts it; what the client was last told.
+    let mut air: i32 = 300;
+    let mut shown_air: i32 = 300;
     heal_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // Until when the player burns, and whether others see the flames.
     let mut burning_until: Option<Instant> = None;
@@ -552,6 +556,17 @@ where
                                 // Potions and milk are drunk (anyone may, creative players too).
                                 Some("potion" | "milk_bucket") => {
                                     drinking = slot.held_item().map(|item| (Instant::now(), item, slot.selected_hotbar()));
+                                }
+                                // A fishing rod casts its line, or reels it in.
+                                Some("fishing_rod") => {
+                                    let (x, y, z) = slot.position();
+                                    let (xp, worn) = shared.fishing.use_rod(&shared, (slot.uuid(), slot.entity_id()), (x, y + 1.62, z), used.yaw, used.pitch, &slot.held_stack());
+                                    if xp > 0 {
+                                        shared.players.award_xp(slot.uuid(), xp);
+                                    }
+                                    if worn && slot.game_mode() == 0 {
+                                        building::wear_held_tool(&shared, slot, |_| 1);
+                                    }
                                 }
                                 // Splash and lingering potions are thrown.
                                 Some("splash_potion" | "lingering_potion") => {
@@ -913,6 +928,42 @@ where
                         }
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
                     }
+                }
+                // Under water a player runs out of breath (respiration and water breathing help),
+                // and then drowns: two points a second. Out of water breath comes back fast.
+                if crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
+                    let (x, y, z) = slot.position();
+                    let eyes = (x.floor() as i32, (y + if slot.is_sneaking() { 1.27 } else { 1.62 }).floor() as i32, z.floor() as i32);
+                    let under = shared.world.block_at_resident(eyes.0, eyes.1, eyes.2).and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+                    let breathes = vitals.effects.has(12) || vitals.effects.has(28);
+                    if under && !breathes {
+                        let respiration = slot.armour_enchantment("respiration");
+                        for _ in 0..5 {
+                            // Respiration lets a breath last longer: a chance each tick that none is used.
+                            if respiration > 0 && shared.drops.roll() * f64::from(respiration + 1) >= 1.0 {
+                                continue;
+                            }
+                            air -= 1;
+                            if air <= -20 {
+                                air = 0;
+                                if shared.rules.on(crate::gamerules::rule::DROWNING_DAMAGE) {
+                                    hurt(w, &shared, slot, &mut vitals, 2.0, "drown", None).await?;
+                                }
+                            }
+                        }
+                    } else if air < 300 {
+                        air = (air + 4 * 5).min(300);
+                    }
+                } else {
+                    air = 300;
+                }
+                if air.max(0) != shown_air {
+                    shown_air = air.max(0);
+                    write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Int(1, shown_air)] }).await?;
+                }
+                // Putting the rod away takes the line in.
+                if shared.fishing.has_line(slot.uuid()) && slot.held_item().and_then(crate::drops::item_name) != Some("fishing_rod") {
+                    shared.fishing.reel_away(&shared, slot.uuid());
                 }
                 // Effects given from elsewhere, and five ticks of those in force.
                 let given = slot.take_effects();
