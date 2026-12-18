@@ -62,6 +62,14 @@ fn grow(shared: &Shared, pos: Pos, stages: u32) -> bool {
     shared.edit_block(pos, blocks.changed(state, &[("age", &next)])).is_ok()
 }
 
+/// Whether bees take nectar from a block of this name (the game's `flowers`).
+pub fn flower(name: &str) -> bool {
+    matches!(
+        name,
+        "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "wither_rose" | "torchflower" | "sunflower" | "lilac" | "rose_bush" | "peony" | "pitcher_plant" | "pink_petals" | "wildflowers" | "flowering_azalea" | "flowering_azalea_leaves" | "mangrove_propagule" | "cherry_leaves" | "spore_blossom" | "chorus_flower" | "open_eyeblossom" | "cactus_flower"
+    )
+}
+
 /// Using the held item on a block: a hoe tills, seeds are planted, bone meal
 /// feeds a crop, a bed is slept in. True if the click was used up.
 pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
@@ -145,6 +153,39 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
             }
             return true;
         }
+    }
+    // A full nest or hive gives three honeycomb to shears and a honey bottle to a glass bottle;
+    // its bees go for whoever took it, unless a campfire smokes them out below.
+    if matches!(name, "bee_nest" | "beehive") && blocks.property(state, "honey_level") == Some("5") && matches!(held, "shears" | "glass_bottle") {
+        let _ = shared.edit_block(click.pos, blocks.changed(state, &[("honey_level", "0")]));
+        if held == "shears" {
+            if let Some(comb) = crate::drops::item_named("honeycomb") {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5), crate::drops::stack_of(comb, 3));
+            }
+            play(shared, "block.beehive.shear", click.pos);
+            if slot.game_mode() == 0 {
+                crate::building::wear_held_tool(shared, slot, |_| 1);
+            }
+        } else if let Some(honey) = crate::drops::item_named("honey_bottle").map(|h| crate::drops::stack_of(h, 1)) {
+            play(shared, "item.bottle.fill", click.pos);
+            if slot.game_mode() == 0 {
+                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                if crate::container::item_of(&left).is_none() {
+                    slot.record_stack(36 + i16::from(slot.selected_hotbar()), &honey);
+                    shared.players.send_to(slot.entity_id(), crate::players::frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: honey }));
+                } else {
+                    shared.players.send_to(slot.entity_id(), crate::players::frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }));
+                    if !slot.give(&honey) {
+                        shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), honey);
+                    }
+                }
+            }
+        }
+        let smoked = (1..=5).any(|d| shared.world.block_at(x, y - d, z).is_some_and(|s| blocks.name_of(s).ends_with("campfire") && blocks.property(s, "lit") == Some("true")));
+        if !smoked && slot.game_mode() != 1 {
+            shared.mobs.anger_hive(shared, click.pos, slot.position());
+        }
+        return true;
     }
     // Shears carve a face into a pumpkin, and four seeds fall out.
     if held == "shears" && name == "pumpkin" && click.face >= 2 {

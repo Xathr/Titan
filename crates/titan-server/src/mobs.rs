@@ -56,6 +56,9 @@ const HORSE_FLAGS: u8 = 18;
 const HORSE_TAME: u8 = 2;
 /// Where the block an enderman carries is in its entity data.
 const ENDERMAN_CARRIED: u8 = 16;
+/// Where a bee's flags are (angry 2, stung 4, carrying nectar 8).
+const BEE_FLAGS: u8 = 18;
+const BEE_NECTAR: u8 = 8;
 /// Where a wolf's or cat's flags are (sitting 1, tamed 4).
 const TAMABLE_FLAGS: u8 = 18;
 const TAMABLE_SITTING: u8 = 1;
@@ -171,6 +174,8 @@ enum Kind {
     /// What an ancient city's shriekers call up: blind, terribly strong, it
     /// hunts by sound and goes back underground when left alone.
     Warden,
+    /// Flies from its nest to flowers and back, filling the nest with honey.
+    Bee,
 }
 
 /// One creature (or spawner, as `<creature>_spawner`) a chunk's structures come with: where, and its name.
@@ -292,6 +297,7 @@ impl Kind {
             Kind::Breeze => "breeze",
             Kind::Wither => "wither",
             Kind::Warden => "warden",
+            Kind::Bee => "bee",
         }
     }
 
@@ -319,6 +325,7 @@ impl Kind {
             Kind::Breeze => Style::Spell(1.0, 40, 16.0, "entity.breeze.shoot"),
             Kind::Wither => Style::Spell(8.0, 20, 24.0, "entity.wither.shoot"),
             Kind::Warden => Style::Melee(30.0),
+            Kind::Bee => Style::Melee(2.0),
             Kind::Phantom => Style::Melee(6.0),
             Kind::ZombieVillager => Style::Melee(3.0),
             Kind::Husk => Style::Melee(3.0),
@@ -413,6 +420,7 @@ impl Kind {
             "breeze" => Kind::Breeze,
             "wither" => Kind::Wither,
             "warden" => Kind::Warden,
+            "bee" => Kind::Bee,
             _ => return None,
         })
     }
@@ -423,7 +431,7 @@ impl Kind {
 
     /// Leaves players be until one hurts it (or, for zombified piglins, one of its kind near it).
     fn neutral(self) -> bool {
-        matches!(self, Kind::ZombifiedPiglin | Kind::Enderman | Kind::Wolf | Kind::PolarBear)
+        matches!(self, Kind::ZombifiedPiglin | Kind::Enderman | Kind::Bee | Kind::Wolf | Kind::PolarBear)
     }
 
     /// Floats in the air instead of walking (and falling).
@@ -565,6 +573,7 @@ impl Kind {
             Kind::Breeze => 17,
             Kind::Wither => 151,
             Kind::Warden => 148,
+            Kind::Bee => 11,
         }
     }
 
@@ -659,6 +668,7 @@ impl Kind {
             Kind::Breeze => "entity.breeze.idle_ground",
             Kind::Wither => "entity.wither.ambient",
             Kind::Warden => "entity.warden.ambient",
+            Kind::Bee => "entity.bee.loop",
         }
     }
 
@@ -728,6 +738,7 @@ impl Kind {
             Kind::Breeze => 30.0,
             Kind::Wither => WITHER_HEALTH,
             Kind::Warden => 500.0,
+            Kind::Bee => 10.0,
         }
     }
 
@@ -861,7 +872,7 @@ struct Mob {
     temper: u8,
     /// A newly made wither's ticks left gathering its strength (it cannot be hurt meanwhile).
     charge: u16,
-    /// A sheep with its wool shorn off (until it eats grass).
+    /// A sheep with its wool shorn off (until it eats grass); a bee carrying nectar home.
     sheared: bool,
     /// The player a tamed wolf or cat belongs to, and whether it has been told to sit.
     owner: Option<Uuid>,
@@ -870,6 +881,8 @@ struct Mob {
     door: Option<(i32, i32, i32)>,
     /// The block an enderman carries.
     carried: Option<u16>,
+    /// A bee's nest or hive.
+    hive: Option<(i32, i32, i32)>,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -1310,6 +1323,20 @@ impl Mobs {
         Some(true)
     }
 
+    /// A player at `at` took the honey of the nest at `hive`: its bees, and those near, go for them.
+    pub fn anger_hive(&self, shared: &Shared, hive: (i32, i32, i32), at: (f64, f64, f64)) {
+        let mut state = self.state();
+        for m in state.list.iter_mut().filter(|m| m.kind == Kind::Bee && m.dead == 0 && m.charge == 0) {
+            let near = m.hive == Some(hive) || ((m.pos.0 - at.0).powi(2) + (m.pos.2 - at.2).powi(2)) < 400.0;
+            if near {
+                m.angry = ANGRY_TICKS;
+                m.target = Some((at.0, at.2));
+                m.high = at.1;
+                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, 2)] }), cell(m.pos.0), cell(m.pos.2));
+            }
+        }
+    }
+
     /// A player used shears on a creature: a sheep with its wool gives one to
     /// three of it and is shorn. Returns whether something was shorn.
     pub fn shear(&self, shared: &Shared, entity_id: i32) -> bool {
@@ -1467,7 +1494,9 @@ impl Mobs {
                 titan_protocol::encode_typed(out, &tame_data(m))?;
             }
             if m.sheared {
-                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(SHEEP_WOOL, 0x10)] })?;
+                // A shorn sheep, or a bee carrying nectar.
+                let entry = if m.kind == Kind::Bee { DataEntry::Byte(BEE_FLAGS, BEE_NECTAR) } else { DataEntry::Byte(SHEEP_WOOL, 0x10) };
+                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![entry] })?;
             }
             if let Some(r) = m.rider {
                 titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: vec![r.1] })?;
@@ -1769,7 +1798,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -1823,6 +1852,15 @@ impl Mobs {
             if !shared.world.is_resident(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4) {
                 continue;
             }
+            // A bee that stung dies in a while.
+            if m.kind == Kind::Bee && m.charge > 0 && m.dead == 0 {
+                m.charge -= 1;
+                if m.charge == 0 {
+                    m.dead = 1;
+                    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 3 }), cell(m.pos.0), cell(m.pos.2));
+                    continue;
+                }
+            }
             // The warden darkens the sight of those near it now and then, and left
             // alone for a minute it digs back down into the ground.
             if m.kind == Kind::Warden && m.dead == 0 {
@@ -1862,7 +1900,7 @@ impl Mobs {
                 }
             }
             // A shorn sheep now and then eats the grass under it, and its wool grows back.
-            if m.sheared && m.dead == 0 && rng.next() % 1000 == 0 {
+            if m.kind == Kind::Sheep && m.sheared && m.dead == 0 && rng.next() % 1000 == 0 {
                 let under = (cell(m.pos.0), cell(m.pos.1) - 1, cell(m.pos.2));
                 if shared.world.block_at_resident(under.0, under.1, under.2).is_some_and(|s| shared.world.blocks().name_of(s) == "grass_block") {
                     if shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
@@ -2136,6 +2174,12 @@ impl Mobs {
                                 shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
                                 // The player's wolves go for whatever hit them.
                                 foes.insert(id, m.id);
+                                // A bee that stings loses its sting: it calms down, and dies within a minute.
+                                if m.kind == Kind::Bee {
+                                    m.angry = 0;
+                                    m.charge = 200 + (rng.next() % 1000) as u16;
+                                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, 4)] }), cell(m.pos.0), cell(m.pos.2));
+                                }
                                 // A cave spider's bite poisons on normal (7 seconds) and hard (15); a
                                 // wither skeleton's blow withers for 10.
                                 let poison = match (m.kind, shared.rules.difficulty()) {
@@ -2145,6 +2189,9 @@ impl Mobs {
                                     // A husk's hit makes you hungry, longer the harder the game.
                                     (Kind::Husk, d) if d > 0 => Some((crate::effects::id::HUNGER, 140 * i32::from(d))),
                                     (Kind::Frostbite, _) => Some((crate::effects::id::SLOWNESS, 60)),
+                                    // A bee's sting poisons for ten seconds on normal, eighteen on hard.
+                                    (Kind::Bee, 2) => Some((crate::effects::id::POISON, 200)),
+                                    (Kind::Bee, 3) => Some((crate::effects::id::POISON, 360)),
                                     _ => None,
                                 };
                                 if let Some((effect, ticks)) = poison {
@@ -2316,10 +2363,11 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         }
         Kind::Phantom => return fly_phantom(shared, m),
         Kind::Bat => return fly_bat(shared, m, rng),
+        Kind::Bee => return fly_bee(shared, m, rng),
         _ => {}
     }
     // A villager shuts the door it opened once it is through.
-    if let Some(door) = m.door {
+    if let Some(door) = m.door.filter(|_| m.kind == Kind::Villager) {
         let gap = (f64::from(door.0) + 0.5 - m.pos.0).hypot(f64::from(door.2) + 0.5 - m.pos.2);
         if gap > 1.6 {
             set_door(shared, door, false);
@@ -2604,6 +2652,89 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
             // Fish keep to the water; the others may climb out onto land.
             if water_at(shared, nx, ny, nz) || (!m.kind.swims() && passable(shared, nx, ny, nz)) {
                 m.pos = next;
+            } else {
+                m.target = None;
+            }
+            m.yaw = (-d.0).atan2(d.2).to_degrees() as f32;
+        }
+    }
+    m.vel = (m.vel.0 * 0.6, 0.0, m.vel.2 * 0.6);
+    m.on_ground = false;
+    m.dirty = m.pos != before;
+}
+
+/// A bee's day: off to a flower near its nest, a while on it, then home with
+/// the nectar, which fills the nest a step towards honey (`Bee`). Angry, it
+/// flies at its target instead (see the creature's tick).
+fn fly_bee(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
+    let before = m.pos;
+    if m.hurt > 0 {
+        m.hurt -= 1;
+    }
+    let goal = if m.angry > 0 || m.hunting {
+        m.target.map(|(x, z)| (x, m.high + 1.0, z))
+    } else if m.sheared {
+        // Carrying nectar: home.
+        m.hive.map(|h| (f64::from(h.0) + 0.5, f64::from(h.1) + 0.5, f64::from(h.2) + 0.5))
+    } else {
+        // Looking for a flower: try a spot near now and then, then keep to it.
+        if m.target.is_none() && rng.next() % 40 == 0 {
+            // The flowers within a few blocks of its nest; one of them, picked at random.
+            let centre = m.hive.unwrap_or((cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)));
+            let blocks = shared.world.blocks();
+            let flowers: Vec<(i32, i32, i32)> = (-6..=6)
+                .flat_map(|dx| (-6..=2).flat_map(move |dy| (-6..=6).map(move |dz| (centre.0 + dx, centre.1 + dy, centre.2 + dz))))
+                .filter(|p| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| crate::farming::flower(blocks.name_of(s))))
+                .collect();
+            if let Some(&spot) = flowers.get((rng.next() % flowers.len().max(1) as u64) as usize) {
+                m.target = Some((f64::from(spot.0) + 0.5, f64::from(spot.2) + 0.5));
+                m.high = f64::from(spot.1) + 0.3;
+            }
+        }
+        m.target.map(|(x, z)| (x, m.high, z)).or_else(|| Some((m.pos.0 + rng.range(-2.0, 2.0), m.pos.1 + rng.range(-1.0, 1.0), m.pos.2 + rng.range(-2.0, 2.0))))
+    };
+    if let Some(g) = goal {
+        let d = (g.0 - m.pos.0, g.1 - m.pos.1, g.2 - m.pos.2);
+        let length = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
+        // (The nest is solid: being at its side is being home.)
+        if length < if m.sheared { 1.3 } else { 0.6 } && m.angry == 0 {
+            if m.sheared {
+                // Home with nectar: the nest fills a step (to five, then it drips honey).
+                m.sheared = false;
+                if let Some(h) = m.hive {
+                    let blocks = shared.world.blocks();
+                    if let Some(state) = shared.world.block_at_resident(h.0, h.1, h.2).filter(|s| matches!(blocks.name_of(*s), "bee_nest" | "beehive")) {
+                        let level = blocks.property(state, "honey_level").and_then(|l| l.parse::<u8>().ok()).unwrap_or(0);
+                        if level < 5 {
+                            let _ = shared.edit_block(h, blocks.changed(state, &[("honey_level", &(level + 1).to_string())]));
+                        }
+                    }
+                }
+                m.target = None;
+                m.wait = 200 + (rng.next() % 400) as u32;
+            } else if m.target.is_some() {
+                // On the flower a while, then off home with the nectar.
+                if m.wait == 0 {
+                    m.wait = 200;
+                } else {
+                    m.wait -= 1;
+                    if m.wait == 0 {
+                        m.sheared = true;
+                        m.target = None;
+                        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, BEE_NECTAR)] }), cell(m.pos.0), cell(m.pos.2));
+                    }
+                }
+            }
+        } else if m.wait > 0 && !m.sheared && m.target.is_none() {
+            // Resting in or by the nest.
+            m.wait -= 1;
+        } else {
+            let step = if m.angry > 0 { 0.2 } else { 0.1_f64 }.min(length);
+            let next = (m.pos.0 + d.0 / length.max(0.001) * step + m.vel.0, m.pos.1 + d.1 / length.max(0.001) * step, m.pos.2 + d.2 / length.max(0.001) * step + m.vel.2);
+            if passable(shared, cell(next.0), cell(next.1), cell(next.2)) {
+                m.pos = next;
+            } else if passable(shared, cell(m.pos.0), cell(m.pos.1 + 1.0), cell(m.pos.2)) {
+                m.pos.1 += 0.1;
             } else {
                 m.target = None;
             }
@@ -3145,6 +3276,18 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                     }
                     state.list.push(m);
                 }
+                // Each bee nest made with the land has its bees (two or three), at home round it.
+                if shared.dim == 0 {
+                    for nest in shared.world.find_in_chunk(cx, cz, |n| n == "bee_nest") {
+                        for _ in 0..2 + state.rng.next() % 2 {
+                            let at = (f64::from(nest.0) + 0.5, f64::from(nest.1) - 0.5, f64::from(nest.2) + 0.5);
+                            let mut bee = make(shared, Kind::Bee, at, Some((cx, cz)), &mut state.rng);
+                            bee.hive = Some(nest);
+                            state.list.push(bee);
+                        }
+                        state.settled.insert((cx, cz));
+                    }
+                }
                 // As the game does when it makes a chunk: now and then a group of the animals of its biome,
                 // which stay there (kept when nobody is near, like a village's).
                 let born = shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && chunk_animals(shared, (cx, cz), &mut state.list);
@@ -3237,7 +3380,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     m.gear = equipment(kind, shared.rules.difficulty(), rng);
@@ -3942,6 +4085,23 @@ mod tests {
     }
 
     #[test]
+    fn a_bee_brings_nectar_home_and_fills_its_nest() {
+        let shared = flat();
+        let blocks = shared.world.blocks();
+        let nest = (0, -57, 0);
+        shared.edit_block(nest, blocks.parse_state("bee_nest[facing=south,honey_level=0]").unwrap()).unwrap();
+        shared.edit_block((3, -60, 2), blocks.state_of("poppy").unwrap()).unwrap();
+        let mut rng = Rng(11);
+        let mut bee = make(&shared, Kind::Bee, (0.5, -58.0, 1.5), None, &mut rng);
+        bee.hive = Some(nest);
+        for _ in 0..6000 {
+            step(&shared, &mut bee, &mut rng);
+        }
+        let level = blocks.property(shared.world.block_at(0, -57, 0).unwrap(), "honey_level").unwrap_or("0").to_owned();
+        assert_ne!(level, "0", "the nest has some honey");
+    }
+
+    #[test]
     fn a_sheep_is_shorn_once_until_its_wool_grows_back() {
         let shared = flat();
         let mut rng = Rng(5);
@@ -4110,7 +4270,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None }
     }
 
     #[test]
