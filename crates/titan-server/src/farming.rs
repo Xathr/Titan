@@ -62,6 +62,152 @@ fn grow(shared: &Shared, pos: Pos, stages: u32) -> bool {
     shared.edit_block(pos, blocks.changed(state, &[("age", &next)])).is_ok()
 }
 
+/// The chance something put in a composter raises its level (`ComposterBlock.COMPOSTABLES`).
+fn compost_chance(item: &str) -> Option<f64> {
+    Some(match item {
+        n if n.ends_with("_seeds") || n.ends_with("_leaves") || n.ends_with("_sapling") || n.ends_with("propagule") => 0.3,
+        "short_grass" | "kelp" | "dried_kelp" | "sweet_berries" | "glow_berries" | "hanging_roots" | "mangrove_roots" | "moss_carpet" | "pink_petals" | "small_dripleaf" | "seagrass" | "leaf_litter" | "short_dry_grass" => 0.3,
+        "cactus" | "dried_kelp_block" | "melon_slice" | "sugar_cane" | "tall_grass" | "vine" | "nether_sprouts" | "twisting_vines" | "weeping_vines" | "glow_lichen" | "tall_dry_grass" => 0.5,
+        "apple" | "beetroot" | "carrot" | "cocoa_beans" | "potato" | "wheat" | "fern" | "large_fern" | "lily_pad" | "melon" | "pumpkin" | "carved_pumpkin" | "sea_pickle" | "spore_blossom" | "moss_block" | "big_dripleaf" | "brown_mushroom" | "red_mushroom" | "nether_wart" | "crimson_fungus" | "warped_fungus" | "crimson_roots" | "warped_roots" | "shroomlight" | "mushroom_stem" | "azalea" | "torchflower" | "pitcher_plant" => 0.65,
+        n if crate::farming::flower(n) => 0.65,
+        "baked_potato" | "bread" | "cookie" | "hay_block" | "brown_mushroom_block" | "red_mushroom_block" | "nether_wart_block" | "warped_wart_block" | "flowering_azalea" => 0.85,
+        "cake" | "pumpkin_pie" => 1.0,
+        _ => return None,
+    })
+}
+
+/// A composter, cauldron, cake or respawn anchor used: what each does with
+/// what is held. `None` if the block is none of these.
+fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: u16, name: &str, held: &str) -> Option<bool> {
+    let blocks = shared.world.blocks();
+    let int = |p: &str| blocks.property(state, p).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0);
+    let set = |new: u16| {
+        let _ = shared.edit_block(click.pos, new);
+    };
+    let creative = slot.game_mode() == 1;
+    let use_up = || {
+        if !creative {
+            let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }));
+        }
+    };
+    // Swaps the held item for another (a bucket for a full one, a bottle for a potion).
+    let swap = |into: Vec<u8>| {
+        if creative {
+            return;
+        }
+        let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+        if crate::container::item_of(&left).is_none() {
+            slot.record_stack(36 + i16::from(slot.selected_hotbar()), &into);
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: into }));
+        } else {
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }));
+            if !slot.give(&into) {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), into);
+            }
+        }
+    };
+    let stack = |name: &str| crate::drops::item_named(name).map(|i| crate::drops::stack_of(i, 1));
+    match name {
+        "composter" => {
+            let level = int("level");
+            if level == 8 {
+                // Ready: out comes bone meal.
+                if let Some(meal) = stack("bone_meal") {
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 1.1, f64::from(click.pos.2) + 0.5), meal);
+                }
+                set(blocks.changed(state, &[("level", "0")]));
+                play(shared, "block.composter.empty", click.pos);
+                return Some(true);
+            }
+            let chance = compost_chance(held)?;
+            if level >= 7 {
+                return Some(true);
+            }
+            use_up();
+            let rose = roll(shared, click.pos, shared.world_ticks() as u64) % 1000 < (chance * 1000.0) as u64;
+            if rose {
+                // A seventh level fills to ready at once.
+                let next = if level + 1 >= 7 { 8 } else { level + 1 };
+                set(blocks.changed(state, &[("level", &next.to_string())]));
+            }
+            play(shared, if rose { "block.composter.fill_success" } else { "block.composter.fill" }, click.pos);
+            shared.players.broadcast(frame(&LevelEvent { event: 1500, pos: click.pos, data: i32::from(rose) }));
+            Some(true)
+        }
+        "cauldron" | "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => {
+            let level = if name == "water_cauldron" { int("level") } else { 0 };
+            match (name, held) {
+                ("cauldron", "water_bucket") => {
+                    set(blocks.parse_state("water_cauldron[level=3]").ok()?);
+                    swap(stack("bucket")?);
+                    play(shared, "item.bucket.empty", click.pos);
+                }
+                ("cauldron", "lava_bucket") => {
+                    set(blocks.state_of("lava_cauldron")?);
+                    swap(stack("bucket")?);
+                    play(shared, "item.bucket.empty_lava", click.pos);
+                }
+                ("cauldron", "powder_snow_bucket") => {
+                    set(blocks.parse_state("powder_snow_cauldron[level=3]").ok()?);
+                    swap(stack("bucket")?);
+                }
+                ("water_cauldron", "bucket") if level == 3 => {
+                    set(blocks.state_of("cauldron")?);
+                    swap(stack("water_bucket")?);
+                    play(shared, "item.bucket.fill", click.pos);
+                }
+                ("lava_cauldron", "bucket") => {
+                    set(blocks.state_of("cauldron")?);
+                    swap(stack("lava_bucket")?);
+                    play(shared, "item.bucket.fill_lava", click.pos);
+                }
+                ("water_cauldron", "glass_bottle") => {
+                    set(if level <= 1 { blocks.state_of("cauldron")? } else { blocks.changed(state, &[("level", &(level - 1).to_string())]) });
+                    swap(crate::effects::potion_stack("potion", "water", 1)?);
+                    play(shared, "item.bottle.fill", click.pos);
+                }
+                ("cauldron" | "water_cauldron", "potion") if level < 3 && crate::effects::potion_of(&slot.held_stack().to_raw()).is_some_and(|(_, p)| crate::effects::POTIONS.get(p as usize).is_some_and(|p| p.0 == "water")) => {
+                    set(blocks.parse_state(&format!("water_cauldron[level={}]", level + 1)).ok()?);
+                    swap(stack("glass_bottle")?);
+                    play(shared, "item.bottle.empty", click.pos);
+                }
+                _ => return None,
+            }
+            Some(true)
+        }
+        "cake" => {
+            // A slice: two food and a little saturation, when hungry (or in creative).
+            if slot.food() >= 20 && !creative {
+                return None;
+            }
+            let bites = int("bites");
+            slot.feed(2, 0.4);
+            set(if bites >= 6 { 0 } else { blocks.changed(state, &[("bites", &(bites + 1).to_string())]) });
+            play(shared, "entity.generic.eat", click.pos);
+            Some(true)
+        }
+        "respawn_anchor" => {
+            let charges = int("charges");
+            if held == "glowstone" && charges < 4 {
+                use_up();
+                set(blocks.changed(state, &[("charges", &(charges + 1).to_string())]));
+                play(shared, "block.respawn_anchor.charge", click.pos);
+                return Some(true);
+            }
+            // Charged, outside the nether, it blows up.
+            if charges > 0 && shared.dim != 1 {
+                set(0);
+                let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 0.5, f64::from(click.pos.2) + 0.5);
+                crate::explosion::explode(shared, at, 5.0);
+                return Some(true);
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
 /// Whether bees take nectar from a block of this name (the game's `flowers`).
 pub fn flower(name: &str) -> bool {
     matches!(
@@ -153,6 +299,9 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
             }
             return true;
         }
+    }
+    if let Some(done) = use_on_vessel(shared, slot, click, state, name, held) {
+        return done;
     }
     // A full nest or hive gives three honeycomb to shears and a honey bottle to a glass bottle;
     // its bees go for whoever took it, unless a campfire smokes them out below.

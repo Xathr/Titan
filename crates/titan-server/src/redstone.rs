@@ -803,8 +803,12 @@ fn comparator_output(v: &View<'_>, p: Pos) -> u8 {
     if v.is(p, "mode", "subtract") { input.saturating_sub(side) } else if input >= side { input } else { 0 }
 }
 
-/// How full a container is, as the game reads it for a comparator (0 to 15).
+/// How full a container is, as the game reads it for a comparator (0 to 15);
+/// for the blocks that tell a comparator something by their state, that.
 fn container_signal(v: &View<'_>, p: Pos) -> Option<u8> {
+    if let Some(signal) = state_signal(v, p) {
+        return Some(signal);
+    }
     let entities = v.shared.world.entities();
     let stacks: Vec<Vec<u8>> = if let Some(items) = entities.chest(p) {
         items
@@ -825,6 +829,28 @@ fn container_signal(v: &View<'_>, p: Pos) -> Option<u8> {
         }
     }
     Some(((full / stacks.len() as f32) * 14.0).floor() as u8 + u8::from(any))
+}
+
+/// What a block's state tells a comparator (`getAnalogOutputSignal`): a
+/// composter its level, a cauldron how full, a cake how much is left, an end
+/// portal frame whether it has an eye, a nest or hive its honey, a respawn
+/// anchor its charges.
+fn state_signal(v: &View<'_>, p: Pos) -> Option<u8> {
+    let state = v.state(p)?;
+    let blocks = v.shared.world.blocks();
+    let int = |name: &str| blocks.property(state, name).and_then(|l| l.parse::<u8>().ok());
+    Some(match blocks.name_of(state) {
+        "composter" => int("level")?,
+        "water_cauldron" | "powder_snow_cauldron" => int("level")?,
+        "lava_cauldron" => 3,
+        "cauldron" => 0,
+        "cake" => (7 - int("bites")?) * 2,
+        n if n.ends_with("_cake") => 14,
+        "end_portal_frame" => if blocks.property(state, "eye") == Some("true") { 15 } else { 0 },
+        "bee_nest" | "beehive" => int("honey_level")?,
+        "respawn_anchor" => (u16::from(int("charges")?) * 15 / 4) as u8,
+        _ => return None,
+    })
 }
 
 /// Whether a piston has power: from any side but its face, or (as in the game)
@@ -1396,6 +1422,22 @@ mod tests {
         assert!(name(&shared, (4, Y, 0)).contains("powered=false"));
         run(&shared, 5);
         assert!(name(&shared, (5, Y, 0)).contains("lit=false"));
+    }
+
+    #[test]
+    fn a_comparator_reads_a_composter_a_cake_and_a_frame() {
+        let shared = flat();
+        let v = View::new(&shared);
+        put(&shared, (0, Y, 0), "composter[level=4]");
+        put(&shared, (1, Y, 0), "cake[bites=3]");
+        put(&shared, (2, Y, 0), "end_portal_frame[eye=true,facing=north]");
+        put(&shared, (3, Y, 0), "respawn_anchor[charges=2]");
+        assert_eq!(container_signal(&v, (0, Y, 0)), Some(4));
+        assert_eq!(container_signal(&v, (1, Y, 0)), Some(8));
+        assert_eq!(container_signal(&v, (2, Y, 0)), Some(15));
+        assert_eq!(container_signal(&v, (3, Y, 0)), Some(7));
+        put(&shared, (4, Y, 0), "stone");
+        assert_eq!(container_signal(&v, (4, Y, 0)), None);
     }
 
     #[test]

@@ -283,6 +283,10 @@ struct Member {
     dig_speed: f32,
     /// Seconds to set the player burning for (a blaze's fireball), for their connection to take.
     ignite: u32,
+    /// How full the player is (as their connection last said), and food given
+    /// to them by a block (a slice of cake) for their connection to take.
+    food: i32,
+    fed: (i32, f32),
 }
 
 impl Member {
@@ -830,6 +834,8 @@ impl Players {
                 effects_in: Vec::new(),
                 dig_speed: 1.0,
                 ignite: 0,
+                food: 20,
+                fed: (0, 0.0),
             },
         );
         drop(members);
@@ -918,6 +924,28 @@ impl PlayerSlot<'_> {
     }
 
     /// Effects given to this player from elsewhere since the last look.
+    /// How full the player is, 0 to 20.
+    pub fn food(&self) -> i32 {
+        self.players.members().get(&self.uuid).map_or(20, |m| m.food)
+    }
+
+    pub fn set_food(&self, food: i32) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.food = food;
+        }
+    }
+
+    /// Gives the player food to eat (their connection takes it in).
+    pub fn feed(&self, nutrition: i32, saturation: f32) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.fed = (m.fed.0 + nutrition, m.fed.1 + saturation);
+        }
+    }
+
+    pub fn take_fed(&self) -> (i32, f32) {
+        self.players.members().get_mut(&self.uuid).map_or((0, 0.0), |m| std::mem::take(&mut m.fed))
+    }
+
     pub fn take_ignite(&self) -> u32 {
         self.players.members().get_mut(&self.uuid).map_or(0, |m| std::mem::take(&mut m.ignite))
     }

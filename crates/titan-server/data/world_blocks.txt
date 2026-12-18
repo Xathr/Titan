@@ -123,6 +123,7 @@ block brown_wool_stairs 3385 3396 facing=north,south,west,east half=top,bottom s
 block bubble_coral_wall_fan 19429 19429 facing=north,south,west,east waterlogged=true,false
 block budding_amethyst 27601 27601
 block cactus 9010 9010 age=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+block cake 9110 9110 bites=0,1,2,3,4,5,6
 block calcite_pillar 31359 31360 axis=x,y,z
 block calcite_slab 31362 31365 type=top,bottom,double waterlogged=true,false
 block calcite_stairs 31368 31379 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
@@ -171,6 +172,7 @@ block cobblestone_wall 12136 12139 east=none,low,tall north=none,low,tall south=
 block cocoa 11628 11628 age=0,1,2 facing=north,south,west,east
 block command_block 12123 12129 conditional=true,false facing=north,east,south,west,up,down
 block comparator 13443 13444 facing=north,south,west,east mode=compare,subtract powered=true,false
+block composter 25929 25929 level=0,1,2,3,4,5,6,7,8
 block copper_bars 10137 10168 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block copper_bulb 34970 34973 lit=true,false powered=true,false
 block copper_chain 10399 10402 axis=x,y,z waterlogged=true,false
@@ -590,6 +592,7 @@ block poplar_wall_hanging_sign 8407 8408 facing=north,south,west,east waterlogge
 block poplar_wall_sign 7487 7488 facing=north,south,west,east waterlogged=true,false
 block poplar_wood 234 235 axis=x,y,z
 block potatoes 12823 12823 age=0,1,2,3,4,5,6,7
+block powder_snow_cauldron 11612 11612 level=1,2,3
 block powered_rail 2302 2315 powered=true,false shape=north_south,east_west,ascending_east,ascending_west,ascending_north,ascending_south waterlogged=true,false
 block prismarine_brick_slab 15140 15143 type=top,bottom,double waterlogged=true,false
 block prismarine_brick_stairs 14974 14985 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
@@ -648,6 +651,7 @@ block repeating_command_block 17623 17629 conditional=true,false facing=north,ea
 block resin_brick_slab 11150 11153 type=top,bottom,double waterlogged=true,false
 block resin_brick_stairs 11070 11081 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block resin_brick_wall 11156 11159 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
+block respawn_anchor 26007 26007 charges=0,1,2,3,4
 block rose_bush 15591 15592 half=upper,lower
 block sandstone_slab 16080 16083 type=top,bottom,double waterlogged=true,false
 block sandstone_stairs 11648 11659 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
@@ -786,6 +790,7 @@ block warped_trapdoor 25364 25379 facing=north,south,west,east half=top,bottom o
 block warped_wall_hanging_sign 8423 8424 facing=north,south,west,east waterlogged=true,false
 block warped_wall_sign 25900 25901 facing=north,south,west,east waterlogged=true,false
 block water 89 89 level=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15
+block water_cauldron 11608 11608 level=1,2,3
 block waxed_copper_bars 10265 10296 east=true,false north=true,false south=true,false waterlogged=true,false west=true,false
 block waxed_copper_bulb 34986 34989 lit=true,false powered=true,false
 block waxed_copper_chain 10423 10426 axis=x,y,z waterlogged=true,false

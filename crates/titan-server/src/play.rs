@@ -1121,6 +1121,13 @@ where
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
                     }
                 }
+                // Food from a block (a slice of cake), and how full the player is, for blocks to see.
+                let (nutrition, saturation) = slot.take_fed();
+                if nutrition > 0 {
+                    vitals.eat(nutrition, saturation);
+                    changed = true;
+                }
+                slot.set_food(vitals.food());
                 // A map in either hand is drawn round its holder twice a second.
                 if now.duration_since(map_drawn) >= std::time::Duration::from_millis(500) {
                     map_drawn = now;
