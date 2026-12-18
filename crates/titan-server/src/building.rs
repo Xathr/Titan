@@ -401,7 +401,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    let used = !click.off_hand && !slot.is_sneaking() && (interact(shared, slot, hotbar, click) || crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click));
+    let used = !click.off_hand && !slot.is_sneaking() && (interact(shared, slot, hotbar, click) || crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click));
     let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, click)).flatten();
     if used {
         acknowledge(shared, slot, click.sequence);
@@ -434,6 +434,18 @@ fn use_vehicle(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> boo
     let Some((dx, dy, dz)) = face_offset(click.face) else { return false };
     let beside = (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz);
     if !within_reach(slot.position(), click.pos) || !shared.vehicles.place(shared, held, click.pos, beside, slot.rotation().0) {
+        return false;
+    }
+    if slot.game_mode() == 0 {
+        let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+    }
+    true
+}
+
+/// An end crystal put on obsidian or bedrock.
+fn use_crystal(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
+    if slot.held_item().and_then(crate::drops::item_name) != Some("end_crystal") || !within_reach(slot.position(), click.pos) || !shared.fight.place_crystal(shared, click.pos) {
         return false;
     }
     if slot.game_mode() == 0 {

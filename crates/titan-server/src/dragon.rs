@@ -74,6 +74,8 @@ struct State {
     dragon: Option<Dragon>,
     crystals: Vec<Crystal>,
     rng: u64,
+    /// Ticks until a dragon called back by four crystals rises.
+    respawn: u32,
 }
 
 #[derive(Default)]
@@ -142,6 +144,37 @@ impl Fight {
         BossEvent { id: BAR, change: BossChange::Remove }
     }
 
+    /// An end crystal put on obsidian or bedrock (with room over it). In the
+    /// end, four on the rim of the exit portal, one each side, call the
+    /// dragon back once it has been beaten. Returns whether it was put down.
+    pub fn place_crystal(&self, shared: &Shared, on: (i32, i32, i32)) -> bool {
+        let blocks = shared.world.blocks();
+        let name = |p: (i32, i32, i32)| shared.world.block_at(p.0, p.1, p.2).map_or("", |s| blocks.name_of(s));
+        if !matches!(name(on), "obsidian" | "bedrock") || !matches!(name((on.0, on.1 + 1, on.2)), "air" | "cave_air") || !matches!(name((on.0, on.1 + 2, on.2)), "air" | "cave_air") {
+            return false;
+        }
+        let pos = (f64::from(on.0) + 0.5, f64::from(on.1 + 1), f64::from(on.2) + 0.5);
+        let mut state = self.state();
+        self.load(&mut state);
+        if state.crystals.iter().any(|c| (c.pos.0 - pos.0).abs() < 1.0 && (c.pos.1 - pos.1).abs() < 1.0 && (c.pos.2 - pos.2).abs() < 1.0) {
+            return false;
+        }
+        let c = Crystal { id: shared.next_entity_id(), uuid: Uuid::new_v4(), pos };
+        shared.players.broadcast(frame(&crystal_spawn(&c)));
+        state.crystals.push(c);
+        if shared.dim == 2 && state.killed && state.dragon.is_none() && state.respawn == 0 {
+            if let Some(top) = podium_top(shared) {
+                let rim = f64::from(top - 3 + 1);
+                let on_side = |dx: f64, dz: f64| state.crystals.iter().any(|c| (c.pos.1 - rim).abs() < 0.5 && (c.pos.0 - 0.5 - dx * 3.0).abs() < 1.6 && (c.pos.2 - 0.5 - dz * 3.0).abs() < 1.6);
+                if on_side(1.0, 0.0) && on_side(-1.0, 0.0) && on_side(0.0, 1.0) && on_side(0.0, -1.0) {
+                    // Called back: in ten seconds the crystals go, the way home shuts and the dragon rises.
+                    state.respawn = 200;
+                }
+            }
+        }
+        true
+    }
+
     /// One tick of the fight (in the end only).
     pub fn tick(&self, shared: &Shared, ticks: i64) {
         if shared.dim != 2 {
@@ -152,6 +185,22 @@ impl Fight {
         self.load(&mut state);
         if players.is_empty() {
             return;
+        }
+        if state.respawn > 0 {
+            state.respawn -= 1;
+            if state.respawn == 0 {
+                let gone: Vec<i32> = state.crystals.drain(..).map(|c| c.id).collect();
+                shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
+                if let Some(top) = podium_top(shared) {
+                    let floor = top - 3;
+                    let edits: Vec<_> = (-2..=2i32).flat_map(|x| (-2..=2i32).map(move |z| (x, z))).filter(|&(x, z)| x * x + z * z < 7 && (x, z) != (0, 0)).map(|(x, z)| ((x, floor, z), 0u16)).collect();
+                    shared.edit_many(&edits);
+                    crate::explosion::explode(shared, (0.5, f64::from(top), 0.5), 0.0);
+                }
+                state.killed = false;
+                begin(shared, &mut state);
+                self.save(&state);
+            }
         }
         if !state.killed && state.dragon.is_none() {
             begin(shared, &mut state);
@@ -251,16 +300,17 @@ impl Fight {
     /// A player hit `entity_id` (with `damage`, from `from`). Returns whether it
     /// was the dragon (any part of it) or a crystal.
     pub fn attack(&self, shared: &Shared, by: (Uuid, i32), from: (f64, f64, f64), entity_id: i32, damage: f32) -> bool {
-        if shared.dim != 2 {
-            return false;
-        }
         let mut state = self.state();
+        // A crystal that is hit blows up, wherever it is.
         if let Some(i) = state.crystals.iter().position(|c| c.id == entity_id) {
             let crystal = state.crystals.remove(i);
             drop(state);
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![crystal.id] }));
             crate::explosion::explode(shared, crystal.pos, 6.0);
             return true;
+        }
+        if shared.dim != 2 {
+            return false;
         }
         let Some(d) = state.dragon.as_mut() else { return false };
         if !(d.id..=d.id + PARTS).contains(&entity_id) || d.phase == Phase::Dying {
@@ -498,5 +548,13 @@ mod tests {
         let (x, y, z) = gateway_spot(end.world.seed() as i64, 0).unwrap();
         assert_eq!(name((x, y, z)), "end_gateway");
         assert!(crate::portal::in_gateway(&end, (f64::from(x) + 0.5, f64::from(y) - 1.0, f64::from(z) + 0.5)));
+        // Four crystals on the rim, one each side, call it back.
+        let rim = top - 3;
+        for (i, (cx, cz)) in [(3, 0), (-3, 0), (0, 3), (0, -3)].into_iter().enumerate() {
+            assert_eq!(end.fight.state().respawn, 0, "not before the fourth");
+            assert!(end.fight.place_crystal(&end, (cx, rim, cz)), "crystal {i}");
+        }
+        assert_eq!(end.fight.state().respawn, 200);
+        assert!(!end.fight.place_crystal(&end, (0, rim + 50, 0)), "only on obsidian or bedrock");
     }
 }
