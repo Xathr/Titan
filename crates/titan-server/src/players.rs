@@ -1118,6 +1118,39 @@ impl PlayerSlot<'_> {
         }
     }
 
+    /// Takes one of the first stack of any of `names`: the off hand first,
+    /// then the hotbar, then the rest of the inventory (as a bow finds its
+    /// arrows). Returns the slot as `SetPlayerInventory` numbers it, what is
+    /// left there, and the item's name.
+    pub fn take_one_of(&self, names: &[&str]) -> Option<(i32, Vec<u8>, &'static str)> {
+        let mut members = self.players.members();
+        let member = members.get_mut(&self.uuid)?;
+        for key in std::iter::once(45u8).chain(36..=44).chain(9..=35) {
+            let Some(stack) = member.slots.get(&key) else { continue };
+            let Some(name) = crate::container::item_of(stack).and_then(crate::drops::item_name) else { continue };
+            if !names.contains(&name) {
+                continue;
+            }
+            let left = crate::drops::one_less(stack)?;
+            match &left {
+                Some(rest) => member.slots.insert(key, rest.clone()),
+                None => member.slots.remove(&key),
+            };
+            let slot = match key {
+                45 => 40,
+                36..=44 => i32::from(key - 36),
+                k => i32::from(k),
+            };
+            return Some((slot, left.unwrap_or_else(|| vec![0]), name));
+        }
+        None
+    }
+
+    /// Whether the player carries any of `names`.
+    pub fn carries(&self, names: &[&str]) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.slots.values().any(|s| crate::container::item_of(s).and_then(crate::drops::item_name).is_some_and(|n| names.contains(&n))))
+    }
+
     /// Takes one item out of a hotbar slot; returns the stack that is left, as the client writes it.
     pub fn use_one(&self, hotbar: u8) -> Option<Vec<u8>> {
         let mut members = self.players.members();

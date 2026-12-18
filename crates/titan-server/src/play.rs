@@ -140,6 +140,9 @@ fn prepare(world: &World, group: &[(i32, i32)]) {
 /// The chunk bytes are shared, so they go to the socket straight from where
 /// they are stored: each chunk costs a small header and no copy, and a player
 /// joining does not need a megabyte of buffers.
+/// What a bow shoots.
+const ARROWS: [&str; 3] = ["arrow", "spectral_arrow", "tipped_arrow"];
+
 async fn send_batch<W: AsyncWrite + Unpin>(
     w: &mut W,
     world: &World,
@@ -367,6 +370,8 @@ where
     let mut eating: Option<(Instant, i32, u8)> = None;
     // A potion or milk being drunk: when, which, from which hotbar slot.
     let mut drinking: Option<(Instant, i32, u8)> = None;
+    // A bow being drawn: since when, in which hotbar slot.
+    let mut drawing: Option<(Instant, u8)> = None;
     // A suspicious block being brushed: where, since when, and the dust shown so far.
     type Brushing = ((i32, i32, i32), Instant, Option<u8>);
     let mut brushing: Option<Brushing> = None;
@@ -555,7 +560,31 @@ where
                     }
                     serverbound::PLAYER_ACTION => {
                         let action: PlayerAction = packet.decode()?;
+                        // A drawn bow let go of shoots.
+                        if matches!(action.action, titan_protocol::packets::play::BlockAction::Other(titan_protocol::packets::play::RELEASE_USE_ITEM)) {
+                            if let Some((began, hotbar_slot)) = drawing.take() {
+                                let bow = slot.held_stack();
+                                if slot.selected_hotbar() == hotbar_slot && slot.held_item().and_then(crate::drops::item_name) == Some("bow") {
+                                    let creative = slot.game_mode() == 1;
+                                    let infinity = crate::enchant::level(&bow, "infinity") > 0;
+                                    // Creative and infinity need an arrow only to be there, and use none up.
+                                    let arrow = if creative || (infinity && slot.carries(&ARROWS)) { Some(None) } else { slot.take_one_of(&ARROWS).map(Some) };
+                                    if let Some(taken) = arrow {
+                                        let (x, y, z) = slot.position();
+                                        let (yaw, pitch) = slot.rotation();
+                                        crate::arrows::loose(&shared, (slot.uuid(), slot.entity_id()), (x, y + 1.52, z), yaw, pitch, began.elapsed().as_secs_f64(), crate::enchant::level(&bow, "power"), !creative && !infinity);
+                                        if let Some((inv_slot, left, _)) = taken {
+                                            write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: inv_slot, stack: left }).await?;
+                                        }
+                                        if !creative {
+                                            building::wear_held_tool(&shared, slot, |_| 1);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if matches!(action.action, titan_protocol::packets::play::BlockAction::Other(titan_protocol::packets::play::RELEASE_USE_ITEM | titan_protocol::packets::play::CANCEL_USE_ITEM)) {
+                            drawing = None;
                             eating = None; // let go of the item
                             drinking = None;
                             brushing = None;
@@ -567,6 +596,10 @@ where
                         let held_name = slot.held_item().and_then(crate::drops::item_name);
                         if !used.off_hand && slot.game_mode() != 3 {
                             match held_name {
+                                // A bow is drawn, if there are arrows to shoot (creative needs none).
+                                Some("bow") if slot.game_mode() == 1 || slot.carries(&ARROWS) || crate::enchant::level(&slot.held_stack(), "infinity") > 0 => {
+                                    drawing = Some((Instant::now(), slot.selected_hotbar()));
+                                }
                                 // Potions and milk are drunk (anyone may, creative players too).
                                 Some("potion" | "milk_bucket" | "ominous_bottle") => {
                                     drinking = slot.held_item().map(|item| (Instant::now(), item, slot.selected_hotbar()));
