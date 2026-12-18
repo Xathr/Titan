@@ -940,6 +940,12 @@ impl State {
         for ((x, y, z), kind) in spawners {
             let _ = writeln!(out, "W {x} {y} {z} {}", kind.name());
         }
+        // How long each player has gone without sleep (for phantoms).
+        let mut awake: Vec<_> = self.awake.iter().filter(|(_, t)| **t > 0).collect();
+        awake.sort_unstable();
+        for (uuid, ticks) in awake {
+            let _ = writeln!(out, "A {uuid} {ticks}");
+        }
         out
     }
 
@@ -968,6 +974,11 @@ impl State {
                     if let (Some(x), Some(y), Some(z), Some(kind)) = (int(1), int(2), int(3), parts.get(4).and_then(|n| Kind::of_structure(n))) {
                         let delay = SPAWNER_FIRST;
                         self.spawners.insert((x, y, z), (kind, delay));
+                    }
+                }
+                Some(&"A") => {
+                    if let (Some(uuid), Some(ticks)) = (parts.get(1).and_then(|u| Uuid::parse_str(u).ok()), parts.get(2).and_then(|t| t.parse::<u32>().ok())) {
+                        self.awake.insert(uuid, ticks);
                     }
                 }
                 _ => {}
@@ -2027,13 +2038,12 @@ impl Mobs {
         }
         // Phantoms for those who have gone without sleep.
         if shared.dim == 0 && ticks % 20 == 0 {
+            // Players who are away keep their count (it is saved) until they come back.
             let asleep = shared.players.asleep();
-            let mut up = std::mem::take(awake);
             for (uuid, _) in shared.players.targets_all() {
-                let t = up.get(&uuid).copied().unwrap_or(0);
-                awake.insert(uuid, if asleep.contains(&uuid) { 0 } else { t.saturating_add(20) });
+                let t = awake.entry(uuid).or_insert(0);
+                *t = if asleep.contains(&uuid) { 0 } else { t.saturating_add(20) };
             }
-            up.clear();
         }
         if shared.dim == 0 && monsters && dark_sky && ticks % 1200 == 600 && shared.rules.on(crate::gamerules::rule::SPAWN_PHANTOMS) {
             spawn_phantoms(shared, list, rng, awake);
