@@ -827,6 +827,12 @@ where
                                 Some(trader) => container::open_merchant(&shared, slot, &hotbar, entity, &trader),
                                 None => shared.mobs.refuse(&shared, entity),
                             }
+                        } else if let Some(used) = (hand == 0 && slot.game_mode() != 3).then(|| shared.mobs.tame_or_sit(&shared, entity, slot.uuid(), slot.held_item().and_then(crate::drops::item_name))).flatten() {
+                            // A bone or fish given (used up), or a pet told to sit or stand.
+                            if used && slot.game_mode() == 0 {
+                                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                            }
                         } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("shears") && shared.mobs.shear(&shared, entity) {
                             // Shorn: the shears wear.
                             if slot.game_mode() == 0 {
