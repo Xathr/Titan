@@ -1111,7 +1111,7 @@ impl Mobs {
                             if d2 < 256.0 && m.cooldown == 0 {
                                 m.cooldown = 40;
                                 let from = (m.pos.0, m.pos.1 + 1.5, m.pos.2);
-                                crate::arrows::shoot(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), 3.0);
+                                crate::arrows::shoot(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), shared.rules.monster_damage(3.0));
                                 m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
                                 if let Some(sound) = crate::sounds::id(sound_name) {
                                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -1197,6 +1197,17 @@ impl Mobs {
                                 m.cooldown = if m.kind == Kind::Phantom { 100 } else { HIT_EVERY };
                                 let far = d2.sqrt().max(0.01);
                                 shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                                // A cave spider's bite poisons on normal (7 seconds) and hard (15); a
+                                // wither skeleton's blow withers for 10.
+                                let poison = match (m.kind, shared.rules.difficulty()) {
+                                    (Kind::CaveSpider, 2) => Some((crate::effects::id::POISON, 140)),
+                                    (Kind::CaveSpider, 3) => Some((crate::effects::id::POISON, 300)),
+                                    (Kind::WitherSkeleton, _) => Some((crate::effects::id::WITHER, 200)),
+                                    _ => None,
+                                };
+                                if let Some((effect, ticks)) = poison {
+                                    shared.players.give_effect(id, crate::effects::Effect { id: effect, amplifier: 0, ticks });
+                                }
                             }
                         }
                     }
@@ -1289,7 +1300,7 @@ impl Mobs {
         drop(state);
         for at in booms {
             // With mob griefing off, a creeper hurts but leaves the blocks.
-            crate::explosion::explode_by(shared, (at.0, at.1 + 0.5, at.2), CREEPER_POWER, shared.rules.on(crate::gamerules::rule::MOB_GRIEFING));
+            crate::explosion::explode_by_monster(shared, (at.0, at.1 + 0.5, at.2), CREEPER_POWER, shared.rules.on(crate::gamerules::rule::MOB_GRIEFING));
         }
         wanted
     }

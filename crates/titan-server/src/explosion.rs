@@ -100,8 +100,19 @@ pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32) {
     explode_by(shared, center, power, true);
 }
 
-/// An explosion that may leave the blocks alone (a creeper with mob griefing off).
+/// An explosion that may leave the blocks alone.
 pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_blocks: bool) {
+    blow(shared, center, power, breaks_blocks, false);
+}
+
+/// A monster's explosion (a creeper's, a ghast's fireball): it hurts players
+/// more or less with the difficulty, as the game does, and leaves the blocks
+/// alone with mob griefing off.
+pub fn explode_by_monster(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_blocks: bool) {
+    blow(shared, center, power, breaks_blocks, true);
+}
+
+fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_blocks: bool, by_monster: bool) {
     let blocks = shared.world.blocks();
     let hit = if breaks_blocks { reached(shared, center, power) } else { BTreeSet::new() };
     shared.players.broadcast_near(packet(center, power, hit.len() as i32).into(), center.0.floor() as i32, center.2.floor() as i32);
@@ -147,7 +158,9 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_b
         let distance = (dx * dx + dy * dy + dz * dz).sqrt();
         if distance < reach {
             let flat = (dx * dx + dz * dz).sqrt().max(0.01);
-            shared.players.hit_player(uuid, damage_at(distance, power), 0, (dx / flat, dz / flat));
+            let damage = damage_at(distance, power);
+            let damage = if by_monster { shared.rules.monster_damage(damage) } else { damage };
+            shared.players.hit_player(uuid, damage, 0, (dx / flat, dz / flat));
         }
     }
     shared.mobs.blast(shared, center, power);

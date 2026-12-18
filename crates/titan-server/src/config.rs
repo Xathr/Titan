@@ -65,6 +65,9 @@ pub struct Config {
     pub pvp: bool,
     /// The game mode of a player joining for the first time.
     pub default_gamemode: String,
+    /// "peaceful", "easy", "normal" or "hard". A change here is taken on at
+    /// the next start; `/difficulty` changes it while the server runs.
+    pub difficulty: String,
     /// Whether survival players get hungry.
     pub hunger: bool,
     /// Whether falling hurts.
@@ -127,6 +130,7 @@ impl Default for Config {
             whitelist: false,
             pvp: true,
             default_gamemode: "creative".to_owned(),
+            difficulty: "normal".to_owned(),
             hunger: true,
             fall_damage: true,
             spawn_animals: true,
@@ -243,6 +247,11 @@ pvp = {pvp}
 # Players who have joined before keep the mode they had (/gamemode changes it).
 default_gamemode = "{default_gamemode}"
 
+# "peaceful", "easy", "normal" or "hard": how hard monsters hit, whether
+# hunger can kill, and on peaceful no monsters at all. A change here is used
+# at the next start; /difficulty changes it straight away.
+difficulty = "{difficulty}"
+
 # false = survival players never get hungry.
 hunger = {hunger}
 
@@ -348,6 +357,7 @@ seed = {seed}
             whitelist = self.whitelist,
             pvp = self.pvp,
             default_gamemode = self.default_gamemode,
+            difficulty = self.difficulty,
             hunger = self.hunger,
             fall_damage = self.fall_damage,
             item_despawn = self.item_despawn_seconds,
@@ -403,6 +413,9 @@ seed = {seed}
         }
         if crate::terrain::Kind::parse(&self.world_type).is_none() {
             return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"terrain\" or \"flat\"".into()));
+        }
+        if !crate::gamerules::DIFFICULTIES.contains(&self.difficulty.as_str()) {
+            return Err(ConfigError::Invalid("difficulty must be \"peaceful\", \"easy\", \"normal\" or \"hard\"".into()));
         }
         if self.port == 0 {
             return Err(ConfigError::Invalid("port must not be 0".into()));

@@ -168,48 +168,90 @@ pub mod rule {
 pub struct Rules {
     values: [AtomicI32; RULES.len()],
     difficulty: AtomicU8,
+    /// Locked from the game's options screen: it cannot be changed from there again.
+    locked: std::sync::atomic::AtomicBool,
     file: Mutex<Option<PathBuf>>,
+    config_seen: Mutex<Vec<(&'static str, String)>>,
 }
 
 impl Default for Rules {
     fn default() -> Self {
-        Self { values: std::array::from_fn(|i| AtomicI32::new(RULES[i].2)), difficulty: AtomicU8::new(2), file: Mutex::new(None) }
+        Self { values: std::array::from_fn(|i| AtomicI32::new(RULES[i].2)), difficulty: AtomicU8::new(2), locked: Default::default(), file: Mutex::new(None), config_seen: Mutex::new(Vec::new()) }
     }
 }
 
 impl Rules {
     /// The rules of a world: from `gamerules.txt` in `dir` if it is there,
     /// otherwise the defaults with the settings of `config` (and saved there).
+    /// A setting changed in `titan.toml` since the last start (the difficulty,
+    /// pvp, fall damage, animals, monsters) is taken on over what the world had.
     pub fn load(dir: Option<&Path>, config: &crate::config::Config) -> Self {
         let rules = Self::default();
-        rules.values[rule::PVP].store(i32::from(config.pvp), Ordering::Relaxed);
-        rules.values[rule::FALL_DAMAGE].store(i32::from(config.fall_damage), Ordering::Relaxed);
-        rules.values[rule::SPAWN_MOBS].store(i32::from(config.spawn_animals), Ordering::Relaxed);
-        rules.values[rule::SPAWN_MONSTERS].store(i32::from(config.spawn_monsters), Ordering::Relaxed);
+        let from_config = Self::from_config(config);
+        for (key, value) in &from_config {
+            rules.apply(key, value);
+        }
         let Some(dir) = dir else { return rules };
         let file = dir.join("gamerules.txt");
+        let mut seen: std::collections::HashMap<String, String> = std::collections::HashMap::new();
         if let Ok(text) = std::fs::read_to_string(&file) {
             for line in text.lines() {
                 let Some((key, value)) = line.split_once('=') else { continue };
                 let (key, value) = (key.trim(), value.trim());
-                if key == "difficulty" {
-                    let _ = rules.set_difficulty(value);
+                if let Some(setting) = key.strip_prefix("# titan.toml ") {
+                    seen.insert(setting.to_owned(), value.to_owned());
                 } else {
-                    let _ = rules.set(key, value);
+                    rules.apply(key, value);
+                }
+            }
+            // What titan.toml says now, where it says something new.
+            for (key, value) in &from_config {
+                if seen.get(*key).is_some_and(|was| was != value) {
+                    rules.apply(key, value);
+                    tracing::info!("{key} is now {value}, from titan.toml");
                 }
             }
         }
         *rules.file.lock().unwrap_or_else(|e| e.into_inner()) = Some(file);
+        *rules.config_seen.lock().unwrap_or_else(|e| e.into_inner()) = from_config;
         rules.save();
         rules
+    }
+
+    /// The settings of `titan.toml` that are rules of the world.
+    fn from_config(config: &crate::config::Config) -> Vec<(&'static str, String)> {
+        vec![
+            ("difficulty", config.difficulty.clone()),
+            ("pvp", config.pvp.to_string()),
+            ("fall_damage", config.fall_damage.to_string()),
+            ("spawn_mobs", config.spawn_animals.to_string()),
+            ("spawn_monsters", config.spawn_monsters.to_string()),
+        ]
+    }
+
+    fn apply(&self, key: &str, value: &str) {
+        if key == "difficulty" {
+            if let Some(level) = DIFFICULTIES.iter().position(|d| *d == value).or_else(|| value.parse::<usize>().ok().filter(|n| *n < 4)) {
+                self.difficulty.store(level as u8, Ordering::Relaxed);
+            }
+        } else if key == "difficulty_locked" {
+            self.locked.store(value == "true", Ordering::Relaxed);
+        } else {
+            let _ = self.set(key, value);
+        }
     }
 
     fn save(&self) {
         let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
         let mut text = String::from("# Titan: the world's game rules (/gamerule) and difficulty (/difficulty)\n");
         text.push_str(&format!("difficulty = {}\n", self.difficulty_name()));
+        text.push_str(&format!("difficulty_locked = {}\n", self.locked()));
         for (i, (name, ..)) in RULES.iter().enumerate() {
             text.push_str(&format!("{name} = {}\n", self.show(i)));
+        }
+        // What titan.toml said at the last start, to see when it is changed.
+        for (key, value) in self.config_seen.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            text.push_str(&format!("# titan.toml {key} = {value}\n"));
         }
         if let Err(err) = std::fs::write(&file, text) {
             tracing::warn!(%err, "could not save the game rules");
@@ -268,6 +310,15 @@ impl Rules {
         self.difficulty.load(Ordering::Relaxed)
     }
 
+    pub fn locked(&self) -> bool {
+        self.locked.load(Ordering::Relaxed)
+    }
+
+    pub fn set_locked(&self, locked: bool) {
+        self.locked.store(locked, Ordering::Relaxed);
+        self.save();
+    }
+
     pub fn difficulty_name(&self) -> &'static str {
         DIFFICULTIES[usize::from(self.difficulty().min(3))]
     }
@@ -304,7 +355,7 @@ impl Rules {
 
 /// The packet that tells a client the difficulty.
 pub fn difficulty_packet(rules: &Rules) -> titan_protocol::packets::play::ChangeDifficulty {
-    titan_protocol::packets::play::ChangeDifficulty { difficulty: rules.difficulty(), locked: false }
+    titan_protocol::packets::play::ChangeDifficulty { difficulty: rules.difficulty(), locked: rules.locked() }
 }
 
 #[cfg(test)]
@@ -329,11 +380,21 @@ mod tests {
         assert_eq!(rules.set_difficulty("hard"), Ok("hard"));
         assert_eq!(rules.set_difficulty("0"), Ok("peaceful"));
         assert!(rules.set_difficulty("brutal").is_err());
-        // Read back as the server starts again.
-        let again = Rules::load(Some(&dir), &crate::config::Config::default());
+        rules.set_locked(true);
+        // Read back as the server starts again, titan.toml unchanged: the world's own values stand.
+        let again = Rules::load(Some(&dir), &config);
         assert!(again.on(rule::KEEP_INVENTORY) && !again.on(rule::PVP));
         assert_eq!(again.number(rule::RANDOM_TICK_SPEED), 10);
         assert_eq!(again.difficulty_name(), "peaceful");
+        assert!(again.locked());
+        // A setting changed in titan.toml since is taken on; the others stay.
+        let changed = crate::config::Config { pvp: false, difficulty: "hard".to_owned(), ..Default::default() };
+        let third = Rules::load(Some(&dir), &changed);
+        assert_eq!(third.difficulty_name(), "hard");
+        assert!(!third.on(rule::PVP) && third.on(rule::KEEP_INVENTORY));
+        // And kept on the start after that.
+        third.set_difficulty("easy").unwrap();
+        assert_eq!(Rules::load(Some(&dir), &changed).difficulty_name(), "easy");
         let _ = std::fs::remove_dir_all(&dir);
     }
 

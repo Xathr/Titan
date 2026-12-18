@@ -40,6 +40,9 @@ pub mod serverbound {
     pub const PLAYER_INPUT: i32 = 0x2B;
     pub const MOVE_VEHICLE: i32 = 0x22;
     pub const PADDLE_BOAT: i32 = 0x23;
+    /// The difficulty chosen on the options screen, and locking it there.
+    pub const CHANGE_DIFFICULTY: i32 = 0x04;
+    pub const LOCK_DIFFICULTY: i32 = 0x1D;
     pub const PUNCH: i32 = 0x2E;
     pub const SET_CREATIVE_MODE_SLOT: i32 = 0x39;
     pub const PLAYER_ACTION: i32 = 0x29;

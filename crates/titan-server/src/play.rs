@@ -789,6 +789,19 @@ where
                             shared.vehicles.press(slot.uuid(), input.flags & PlayerInput::FORWARD != 0, slot.rotation().0);
                         }
                     }
+                    // An operator chose the difficulty, or locked it, on the game's options screen.
+                    serverbound::CHANGE_DIFFICULTY | serverbound::LOCK_DIFFICULTY if crate::access::is_op(name) => {
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        if packet.id == serverbound::LOCK_DIFFICULTY {
+                            shared.rules.set_locked(r.read_bool()?);
+                        } else if !shared.rules.locked() {
+                            let level = r.read_varint()?;
+                            if let Ok(now) = shared.rules.set_difficulty(&level.to_string()) {
+                                tracing::info!("§7[{name}: set the difficulty to {now}]");
+                            }
+                        }
+                        shared.players.broadcast_everywhere(crate::players::frame(&crate::gamerules::difficulty_packet(&shared.rules)));
+                    }
                     serverbound::PADDLE_BOAT => {
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let (left, right) = (r.read_bool()?, r.read_bool()?);

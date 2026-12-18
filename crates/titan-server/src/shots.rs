@@ -193,7 +193,7 @@ impl Shots {
                     if let Some(c) = creature {
                         shared.mobs.shot(shared, c, at, returned, 6.0);
                     }
-                    crate::explosion::explode_by(shared, at, 1.0, griefing);
+                    crate::explosion::explode_by_monster(shared, at, 1.0, griefing);
                     // It leaves fires round where it went off.
                     if griefing {
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
@@ -222,7 +222,7 @@ impl Shots {
                 }
                 Kind::Bullet => {
                     if let Some(p) = player {
-                        shared.players.hit_player(p, 4.0, owner, (0.0, 0.0));
+                        shared.players.hit_player(p, shared.rules.monster_damage(4.0), owner, (0.0, 0.0));
                         shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::LEVITATION, amplifier: 0, ticks: 200 });
                     } else if let Some(c) = creature {
                         shared.mobs.shot(shared, c, at, returned, 4.0);
