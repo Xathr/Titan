@@ -48,6 +48,7 @@ mod players;
 mod redstone;
 mod brewing;
 mod effects;
+mod archaeology;
 mod fishing;
 mod frames;
 mod genstore;

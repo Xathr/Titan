@@ -365,6 +365,9 @@ where
     let mut eating: Option<(Instant, i32, u8)> = None;
     // A potion or milk being drunk: when, which, from which hotbar slot.
     let mut drinking: Option<(Instant, i32, u8)> = None;
+    // A suspicious block being brushed: where, since when, and the dust shown so far.
+    type Brushing = ((i32, i32, i32), Instant, Option<u8>);
+    let mut brushing: Option<Brushing> = None;
     let mut last_move: Option<((f64, f64, f64), bool)> = None;
     let mut last_block: Option<(i32, i32, i32)> = None;
     let mut last_attack = Instant::now();
@@ -553,6 +556,7 @@ where
                         if matches!(action.action, titan_protocol::packets::play::BlockAction::Other(titan_protocol::packets::play::RELEASE_USE_ITEM | titan_protocol::packets::play::CANCEL_USE_ITEM)) {
                             eating = None; // let go of the item
                             drinking = None;
+                            brushing = None;
                         }
                         building::handle_action(&shared, slot, &action);
                     }
@@ -623,6 +627,11 @@ where
                     serverbound::USE_ITEM_ON => {
                         let used: UseItemOn = packet.decode()?;
                         building::handle_use(&shared, slot, &hotbar, &used);
+                        // A brush on suspicious sand or gravel starts brushing it.
+                        let suspicious = shared.world.block_at(used.pos.0, used.pos.1, used.pos.2).is_some_and(|s| shared.world.blocks().name_of(s).starts_with("suspicious_"));
+                        if !used.off_hand && suspicious && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("brush") {
+                            brushing = Some((used.pos, Instant::now(), None));
+                        }
                         if used.off_hand && slot.inventory().is_some_and(|inv| crate::container::item_of(&inv[45]).is_some()) {
                             slot.swing_off_hand();
                         }
@@ -1025,6 +1034,23 @@ where
                                 write_typed(w, &titan_protocol::packets::play::ContainerSetSlot { window: 0, state_id: 0, slot: 6, stack: new }).await?;
                                 if spent {
                                     slot.set_gliding(false);
+                                }
+                            }
+                        }
+                    }
+                }
+                // Brushing, a stroke each half second while the brush is held on the block.
+                if let Some((pos, since, shown)) = brushing {
+                    if slot.held_item().and_then(crate::drops::item_name) != Some("brush") {
+                        brushing = None;
+                    } else {
+                        let stage = crate::archaeology::brush_stage(now.duration_since(since));
+                        if stage != shown {
+                            brushing = Some((pos, since, stage));
+                            if crate::archaeology::brush(&shared, pos, stage) {
+                                brushing = None;
+                                if slot.game_mode() == 0 {
+                                    building::wear_held_tool(&shared, slot, |_| 1);
                                 }
                             }
                         }

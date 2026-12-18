@@ -1,6 +1,9 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Dragon respawning.** End crystals can be put on obsidian or bedrock (and blow up when hit). Four on the rim of the exit portal, one each side, after the dragon has been beaten, call it back: ten seconds later they go, the way home shuts, and a new dragon rises with new crystals on the spikes.
+- **Vaults.** A trial chamber vault opens to a trial key (an ominous vault to an ominous key) and throws out a reward from the game's own tables; each vault rewards each player once (kept in `vaults.txt`).
+- **Brushing.** A brush held on suspicious sand or gravel dusts it off in four strokes, then it gives up what was buried in it, from the archaeology table of the structure it is in, and turns back to plain sand or gravel.
 - **Elytra.** Gliding works: jump with an elytra on and glide; landing ends it, and gliding is no fall. The elytra wears a point a second and stops one short of breaking. A firework rocket used while gliding pulls you along. Each end city's ship has its elytra in an item frame.
 - **Item frames** (and glow item frames): put one against a block, right-click to put in what you hold and again to turn it, hit it to knock the item out and again to take the frame down. They are kept in `frames.txt`.
 - **Eyes of ender fly.** Thrown into the air in the overworld, an eye of ender flies off towards the nearest stronghold (the same one the game would pick, from its rings), rising as it goes, and after four seconds drops to be picked up again, or (one time in five) breaks.

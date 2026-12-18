@@ -255,7 +255,7 @@ fn loot_tables(dir: &Path) -> Result<String> {
         }
     }
     let mut out = String::new();
-    for group in ["chests", "dispensers", "spawners", "gameplay"] {
+    for group in ["chests", "dispensers", "spawners", "gameplay", "archaeology"] {
         let mut tables = serde_json::Map::new();
         if dir.join(group).is_dir() {
             collect_json(&dir.join(group), &format!("{group}/"), &mut tables)?;
@@ -817,7 +817,7 @@ const PLACEMENT_PROPERTIES: &[&str] = &["axis", "type", "facing", "face", "hangi
 /// Properties that change as blocks are used (redstone, beds, barrels, trial
 /// spawners): blocks with any of them are listed so the
 /// server can switch them.
-const REDSTONE_PROPERTIES: &[&str] = &["powered", "power", "lit", "triggered", "enabled", "note", "instrument", "extended", "locked", "delay", "mode", "inverted", "shape", "unstable", "trial_spawner_state", "occupied", "open", "has_bottle_0"];
+const REDSTONE_PROPERTIES: &[&str] = &["powered", "power", "lit", "triggered", "enabled", "note", "instrument", "extended", "locked", "delay", "mode", "inverted", "shape", "unstable", "trial_spawner_state", "occupied", "open", "has_bottle_0", "vault_state", "dusted"];
 
 /// Blocks world generation sets properties on that no other rule lists.
 const EXTRA_BLOCKS: &[&str] = &["vine", "sulfur_spike", "ice_crystal", "icicle", "snow", "glow_lichen", "sculk_vein", "bamboo", "kelp", "tall_seagrass", "sea_pickle", "pointed_dripstone", "bamboo_sapling", "cave_vines", "cave_vines_plant", "big_dripleaf", "small_dripleaf", "spore_blossom", "moss_carpet", "pale_moss_carpet", "hanging_roots", "azalea", "cherry_leaves", "mangrove_roots", "mangrove_propagule", "pink_petals", "sculk_catalyst", "sculk_shrieker", "sculk_sensor", "amethyst_cluster", "small_amethyst_bud", "medium_amethyst_bud", "large_amethyst_bud", "budding_amethyst", "chest", "spawner", "water", "lava", "brown_mushroom_block", "red_mushroom_block", "mushroom_stem", "redstone_wire"];

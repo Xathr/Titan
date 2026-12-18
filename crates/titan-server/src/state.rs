@@ -91,6 +91,7 @@ pub struct Shared {
     pub fishing: crate::fishing::Fishing,
     pub eyes: crate::portal::Eyes,
     pub frames: crate::frames::Frames,
+    pub vaults: crate::archaeology::Vaults,
     /// The game rules and difficulty, the same in every dimension.
     pub rules: Arc<crate::gamerules::Rules>,
     /// Index of the overworld clock in the `world_clock` registry.
@@ -200,6 +201,13 @@ impl Shared {
                 }
                 frames
             },
+            vaults: {
+                let vaults = crate::archaeology::Vaults::default();
+                if !config.world_dir.as_os_str().is_empty() {
+                    vaults.set_folder(&config.world_dir);
+                }
+                vaults
+            },
             rules: Arc::new(crate::gamerules::Rules::load((!config.world_dir.as_os_str().is_empty()).then_some(config.world_dir.as_path()), &config)),
             portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
             players,
@@ -275,6 +283,13 @@ impl Shared {
                     frames.set_folder(&self.config.world_dir.join(folder));
                 }
                 frames
+            },
+            vaults: {
+                let vaults = crate::archaeology::Vaults::default();
+                if saved {
+                    vaults.set_folder(&self.config.world_dir.join(folder));
+                }
+                vaults
             },
             rules: self.rules.clone(),
             #[cfg(feature = "online")]

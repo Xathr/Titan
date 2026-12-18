@@ -743,6 +743,8 @@ block sulfur_spike 35703 35708 thickness=tip_merge,tip,frustum,middle,base verti
 block sulfur_stairs 28897 28908 facing=north,south,west,east half=top,bottom shape=straight,inner_left,inner_right,outer_left,outer_right waterlogged=true,false
 block sulfur_wall 28977 28980 east=none,low,tall north=none,low,tall south=none,low,tall up=true,false waterlogged=true,false west=none,low,tall
 block sunflower 15587 15588 half=upper,lower
+block suspicious_gravel 128 128 dusted=0,1,2,3
+block suspicious_sand 122 122 dusted=0,1,2,3
 block sweet_berry_bush 25127 25127 age=0,1,2,3
 block tall_grass 15595 15596 half=upper,lower
 block tall_seagrass 2371 2372 half=upper,lower

@@ -1236,3 +1236,92 @@ I 1 pitcher_pod 1 1
 T gameplay/turtle_grow
 P 1 1
 I 1 turtle_scute 1 1
+T archaeology/desert_pyramid
+P 1 1
+I 1 archer_pottery_sherd 1 1
+I 1 miner_pottery_sherd 1 1
+I 1 prize_pottery_sherd 1 1
+I 1 skull_pottery_sherd 1 1
+I 1 diamond 1 1
+I 1 tnt 1 1
+I 1 gunpowder 1 1
+I 1 emerald 1 1
+T archaeology/desert_well
+P 1 1
+I 2 arms_up_pottery_sherd 1 1
+I 2 brewer_pottery_sherd 1 1
+I 1 brick 1 1
+I 1 emerald 1 1
+I 1 stick 1 1
+I 1 suspicious_stew 1 1
+T archaeology/ocean_ruin_cold
+P 1 1
+I 1 blade_pottery_sherd 1 1
+I 1 explorer_pottery_sherd 1 1
+I 1 mourner_pottery_sherd 1 1
+I 1 plenty_pottery_sherd 1 1
+I 1 iron_axe 1 1
+I 2 emerald 1 1
+I 2 wheat 1 1
+I 2 wooden_hoe 1 1
+I 2 coal 1 1
+I 2 gold_nugget 1 1
+T archaeology/ocean_ruin_warm
+P 1 1
+I 1 angler_pottery_sherd 1 1
+I 1 shelter_pottery_sherd 1 1
+I 1 snort_pottery_sherd 1 1
+I 1 sniffer_egg 1 1
+I 1 iron_axe 1 1
+I 2 emerald 1 1
+I 2 wheat 1 1
+I 2 wooden_hoe 1 1
+I 2 coal 1 1
+I 2 gold_nugget 1 1
+T archaeology/trail_ruins_common
+P 1 1
+I 2 emerald 1 1
+I 2 wheat 1 1
+I 2 wooden_hoe 1 1
+I 2 clay 1 1
+I 2 brick 1 1
+I 2 yellow_dye 1 1
+I 2 blue_dye 1 1
+I 2 light_blue_dye 1 1
+I 2 white_dye 1 1
+I 2 orange_dye 1 1
+I 2 red_candle 1 1
+I 2 green_candle 1 1
+I 2 purple_candle 1 1
+I 2 brown_candle 1 1
+I 1 magenta_stained_glass_pane 1 1
+I 1 pink_stained_glass_pane 1 1
+I 1 blue_stained_glass_pane 1 1
+I 1 light_blue_stained_glass_pane 1 1
+I 1 red_stained_glass_pane 1 1
+I 1 yellow_stained_glass_pane 1 1
+I 1 purple_stained_glass_pane 1 1
+I 1 spruce_hanging_sign 1 1
+I 1 oak_hanging_sign 1 1
+I 1 gold_nugget 1 1
+I 1 coal 1 1
+I 1 wheat_seeds 1 1
+I 1 beetroot_seeds 1 1
+I 1 dead_bush 1 1
+I 1 flower_pot 1 1
+I 1 string 1 1
+I 1 lead 1 1
+T archaeology/trail_ruins_rare
+P 1 1
+I 1 burn_pottery_sherd 1 1
+I 1 danger_pottery_sherd 1 1
+I 1 friend_pottery_sherd 1 1
+I 1 heart_pottery_sherd 1 1
+I 1 heartbreak_pottery_sherd 1 1
+I 1 howl_pottery_sherd 1 1
+I 1 sheaf_pottery_sherd 1 1
+I 1 wayfinder_armor_trim_smithing_template 1 1
+I 1 raiser_armor_trim_smithing_template 1 1
+I 1 shaper_armor_trim_smithing_template 1 1
+I 1 host_armor_trim_smithing_template 1 1
+I 1 music_disc_relic 1 1
