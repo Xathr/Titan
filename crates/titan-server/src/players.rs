@@ -331,6 +331,9 @@ struct Everyone {
 /// only the players in it, and only they are found nearby. Joining, leaving,
 /// names and the like cover everyone.
 #[derive(Clone)]
+/// Where a player's eyes are, and which way they look (yaw, pitch).
+pub type Gaze = ((f64, f64, f64), (f32, f32));
+
 pub struct Players {
     inner: Arc<Everyone>,
     /// The dimension this handle sees, or every one.
@@ -540,6 +543,11 @@ impl Players {
     /// The players in bed.
     pub fn asleep(&self) -> Vec<Uuid> {
         self.members().iter().filter(|(_, m)| m.asleep_since.is_some()).map(|(id, _)| *id).collect()
+    }
+
+    /// Where each player in this dimension stands (eyes at 1.62 above) and which way they look (yaw, pitch).
+    pub fn eyes(&self) -> Vec<Gaze> {
+        self.members().values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3).map(|m| ((m.motion.x, m.motion.y + 1.62, m.motion.z), (m.motion.yaw, m.motion.pitch))).collect()
     }
 
     pub fn targets_all(&self) -> Vec<(Uuid, (f64, f64, f64))> {

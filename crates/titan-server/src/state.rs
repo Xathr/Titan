@@ -96,6 +96,8 @@ pub struct Shared {
     pub shots: crate::shots::Shots,
     /// Sculk shriekers, their warnings, and the warden they call.
     pub sculk: crate::sculk::Sculk,
+    /// A raid on a village, if one is on.
+    pub raids: crate::raids::Raids,
     /// The game rules and difficulty, the same in every dimension.
     pub rules: Arc<crate::gamerules::Rules>,
     /// Every map, the same in each dimension.
@@ -209,6 +211,7 @@ impl Shared {
             },
             shots: Default::default(),
             sculk: Default::default(),
+            raids: Default::default(),
             vaults: {
                 let vaults = crate::archaeology::Vaults::default();
                 if !config.world_dir.as_os_str().is_empty() {
@@ -301,6 +304,7 @@ impl Shared {
             },
             shots: Default::default(),
             sculk: Default::default(),
+            raids: Default::default(),
             vaults: {
                 let vaults = crate::archaeology::Vaults::default();
                 if saved {

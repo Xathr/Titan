@@ -332,6 +332,9 @@ where
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
     shared.shots.join_packets(&mut out);
+    if let Some(bar) = shared.raids.join_packets() {
+        encode_typed(&mut out, &bar)?;
+    }
     shared.fight.join_packets(&mut out)?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
@@ -1134,7 +1137,12 @@ where
                 // A player with the bad omen who comes near a trial spawner has it turned into the
                 // trial omen (fifteen minutes), and the spawners near a player with that turn ominous.
                 if let (Some(bad), Some(trial)) = (crate::effects::effect_id("bad_omen"), crate::effects::effect_id("trial_omen")) {
-                    if vitals.effects.has(bad) && shared.mobs.omen_near(&shared, slot.position()) {
+                    let in_village = || shared.world.structure_at((slot.position().0.floor() as i32, slot.position().1.floor() as i32, slot.position().2.floor() as i32)).is_some_and(|s| s.contains("village"));
+                    if vitals.effects.has(bad) && shared.dim == 0 && in_village() && shared.raids.start(&shared, slot.position()) {
+                        // Bad omen brought into a village: a raid.
+                        let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }];
+                        take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
+                    } else if vitals.effects.has(bad) && shared.mobs.omen_near(&shared, slot.position()) {
                         let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }, crate::effects::Effect { id: trial, amplifier: 0, ticks: 18_000 }];
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
                     } else if vitals.effects.has(trial) {
@@ -1426,6 +1434,9 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
     shared.shots.join_packets(&mut out);
+    if let Some(bar) = shared.raids.join_packets() {
+        encode_typed(&mut out, &bar)?;
+    }
     shared.fight.join_packets(&mut out)?;
     if shared.dim != 2 {
         encode_typed(&mut out, &crate::dragon::Fight::leave_packet())?;

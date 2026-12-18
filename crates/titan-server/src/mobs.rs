@@ -176,6 +176,14 @@ enum Kind {
     Warden,
     /// Flies from its nest to flowers and back, filling the nest with honey.
     Bee,
+    /// The raids' great beast.
+    Ravager,
+    /// What an evoker calls up: small, flying through walls, short-lived.
+    Vex,
+    /// An illager of illusions and arrows.
+    Illusioner,
+    /// The pale garden's: still while watched, it cannot be hurt; breaking its heart ends it.
+    Creaking,
 }
 
 /// One creature (or spawner, as `<creature>_spawner`) a chunk's structures come with: where, and its name.
@@ -298,6 +306,10 @@ impl Kind {
             Kind::Wither => "wither",
             Kind::Warden => "warden",
             Kind::Bee => "bee",
+            Kind::Ravager => "ravager",
+            Kind::Vex => "vex",
+            Kind::Illusioner => "illusioner",
+            Kind::Creaking => "creaking",
         }
     }
 
@@ -326,6 +338,10 @@ impl Kind {
             Kind::Wither => Style::Spell(8.0, 20, 24.0, "entity.wither.shoot"),
             Kind::Warden => Style::Melee(30.0),
             Kind::Bee => Style::Melee(2.0),
+            Kind::Ravager => Style::Melee(12.0),
+            Kind::Vex => Style::Melee(4.0),
+            Kind::Illusioner => Style::Arrows("entity.illusioner.cast_spell"),
+            Kind::Creaking => Style::Melee(3.0),
             Kind::Phantom => Style::Melee(6.0),
             Kind::ZombieVillager => Style::Melee(3.0),
             Kind::Husk => Style::Melee(3.0),
@@ -421,12 +437,16 @@ impl Kind {
             "wither" => Kind::Wither,
             "warden" => Kind::Warden,
             "bee" => Kind::Bee,
+            "ravager" => Kind::Ravager,
+            "vex" => Kind::Vex,
+            "illusioner" => Kind::Illusioner,
+            "creaking" => Kind::Creaking,
             _ => return None,
         })
     }
 
     fn hostile(self) -> bool {
-        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker | Kind::Breeze | Kind::Wither | Kind::Warden | Kind::ZombieVillager | Kind::Husk | Kind::Frostbite | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Slime | Kind::ZombieNautilus)
+        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker | Kind::Breeze | Kind::Wither | Kind::Warden | Kind::Ravager | Kind::Vex | Kind::Illusioner | Kind::Creaking | Kind::ZombieVillager | Kind::Husk | Kind::Frostbite | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Slime | Kind::ZombieNautilus)
     }
 
     /// Leaves players be until one hurts it (or, for zombified piglins, one of its kind near it).
@@ -437,6 +457,11 @@ impl Kind {
     /// Floats in the air instead of walking (and falling).
     fn flies(self) -> bool {
         matches!(self, Kind::Ghast | Kind::Blaze | Kind::Phantom | Kind::Wither)
+    }
+
+    /// Takes part in raids, and goes for villagers and iron golems.
+    fn raider(self) -> bool {
+        matches!(self, Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Witch | Kind::Ravager | Kind::Illusioner | Kind::Vex)
     }
 
     /// A boss: it never wanders off, and has a bar at the top of the screen.
@@ -574,6 +599,10 @@ impl Kind {
             Kind::Wither => 151,
             Kind::Warden => 148,
             Kind::Bee => 11,
+            Kind::Ravager => 114,
+            Kind::Vex => 144,
+            Kind::Illusioner => 71,
+            Kind::Creaking => 31,
         }
     }
 
@@ -669,6 +698,10 @@ impl Kind {
             Kind::Wither => "entity.wither.ambient",
             Kind::Warden => "entity.warden.ambient",
             Kind::Bee => "entity.bee.loop",
+            Kind::Ravager => "entity.ravager.ambient",
+            Kind::Vex => "entity.vex.ambient",
+            Kind::Illusioner => "entity.illusioner.ambient",
+            Kind::Creaking => "entity.creaking.ambient",
         }
     }
 
@@ -739,6 +772,10 @@ impl Kind {
             Kind::Wither => WITHER_HEALTH,
             Kind::Warden => 500.0,
             Kind::Bee => 10.0,
+            Kind::Ravager => 100.0,
+            Kind::Vex => 14.0,
+            Kind::Illusioner => 32.0,
+            Kind::Creaking => 1.0,
         }
     }
 
@@ -926,6 +963,8 @@ struct State {
     asked: std::collections::HashSet<(i32, i32)>,
     /// Of those, the ones not handed out yet.
     queue: Vec<(i32, i32)>,
+    /// The pale garden's creaking hearts, and the creaking each has called up.
+    hearts: std::collections::HashMap<(i32, i32, i32), Option<i32>>,
     /// The creature each player last fought (hit, or was hit by): what their wolves go for.
     foes: std::collections::HashMap<Uuid, i32>,
 }
@@ -1047,7 +1086,7 @@ pub struct Mobs {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default() }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default() }) }
     }
 }
 
@@ -1401,6 +1440,36 @@ impl Mobs {
         turned
     }
 
+    /// Whether the creature with this id is still alive.
+    pub fn alive(&self, entity_id: i32) -> bool {
+        self.state().list.iter().any(|m| m.id == entity_id && m.dead == 0)
+    }
+
+    /// Whether any villager is within `reach` of `at`.
+    pub fn villagers_near(&self, at: (f64, f64, f64), reach: f64) -> bool {
+        self.state().list.iter().any(|m| m.kind == Kind::Villager && m.dead == 0 && (m.pos.0 - at.0).powi(2) + (m.pos.2 - at.2).powi(2) < reach * reach)
+    }
+
+    /// A creature (a raider) brought to `at`, heading for `toward`. Returns its id.
+    pub fn summon_toward(&self, shared: &Shared, name: &str, at: (f64, f64, f64), toward: (f64, f64)) -> Option<i32> {
+        let kind = Kind::of_structure(name)?;
+        let mut state = self.state();
+        let State { list, rng, .. } = &mut *state;
+        let mut m = make(shared, kind, at, None, rng);
+        m.target = Some(toward);
+        m.on_ground = true;
+        let id = m.id;
+        list.push(m);
+        Some(id)
+    }
+
+    #[cfg(test)]
+    pub fn kill_for_tests(&self, entity_id: i32) {
+        if let Some(m) = self.state().list.iter_mut().find(|m| m.id == entity_id) {
+            m.dead = 1;
+        }
+    }
+
     /// Whether a warden is within `reach` of `at`.
     pub fn warden_near(&self, at: (f64, f64, f64), reach: f64) -> bool {
         self.state().list.iter().any(|m| m.kind == Kind::Warden && m.dead == 0 && (m.pos.0 - at.0).powi(2) + (m.pos.1 - at.1).powi(2) + (m.pos.2 - at.2).powi(2) < reach * reach)
@@ -1614,7 +1683,14 @@ impl Mobs {
             return true;
         }
         // A wither gathering its strength cannot be hurt.
-        if m.charge > 0 {
+        if m.charge > 0 && m.kind == Kind::Wither {
+            return true;
+        }
+        // Nothing hurts a creaking: it only sways. Its heart must be broken.
+        if m.kind == Kind::Creaking {
+            if let Some(sound) = crate::sounds::id("entity.creaking.sway") {
+                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
             return true;
         }
         // Armour takes some of the hit, as the game works it out.
@@ -1769,7 +1845,7 @@ impl Mobs {
                 t.restock();
             }
         }
-        let State { list, rng, away, spawners, trials, awake, foes, .. } = &mut *state;
+        let State { list, rng, away, spawners, trials, awake, foes, hearts, .. } = &mut *state;
         if shared.rules.on(crate::gamerules::rule::SPAWNERS) && shared.rules.difficulty() > 0 {
             run_spawners(shared, &players, list, rng, spawners);
             // Trial spawners found among the spawners (from before they were told apart).
@@ -1808,6 +1884,8 @@ impl Mobs {
         let owners: std::collections::HashMap<Uuid, (f64, f64, f64)> = shared.players.targets_all().into_iter().collect();
         // Blows creatures dealt other creatures this tick: whom, how hard, from where.
         let mut blows: Vec<(i32, f32, (f64, f64, f64))> = Vec::new();
+        // Creatures called up this tick (an evoker's vexes): what, and where.
+        let mut summons: Vec<(Kind, (f64, f64, f64))> = Vec::new();
         // Where creepers went off this tick; dealt with once the creatures are let go of.
         let mut booms: Vec<(f64, f64, f64)> = Vec::new();
         // Where a wither burst out of its shield (a bigger blast, heard everywhere).
@@ -1836,7 +1914,7 @@ impl Mobs {
             let nearest = players.iter().map(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2)).fold(f64::MAX, f64::min).sqrt();
             // A wild monster nobody is near may wander off now and then (one chance in 800 a
             // tick, as in the game), so the ones out of sight do not use up the room for more.
-            if m.home.is_none() && m.dead == 0 && m.kind.category() != Category::Creature && !m.kind.boss() && m.kind != Kind::Warden && nearest > 32.0 && rng.next() % 800 == 0 {
+            if m.home.is_none() && m.dead == 0 && m.kind.category() != Category::Creature && !m.kind.boss() && m.kind != Kind::Warden && !m.kind.raider() && nearest > 32.0 && rng.next() % 800 == 0 {
                 gone.push(m.id);
                 continue;
             }
@@ -1852,8 +1930,8 @@ impl Mobs {
             if !shared.world.is_resident(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4) {
                 continue;
             }
-            // A bee that stung dies in a while.
-            if m.kind == Kind::Bee && m.charge > 0 && m.dead == 0 {
+            // A bee that stung, or a vex, dies in a while.
+            if matches!(m.kind, Kind::Bee | Kind::Vex) && m.charge > 0 && m.dead == 0 {
                 m.charge -= 1;
                 if m.charge == 0 {
                     m.dead = 1;
@@ -2117,7 +2195,23 @@ impl Mobs {
                                         m.cooldown = every + (rng.next() % 50) as u32;
                                         shared.shots.fire(shared, crate::shots::Kind::Bullet, m.id, (m.pos.0, m.pos.1 + 0.8, m.pos.2), (p.0, p.1 + 1.0, p.2), Some(id));
                                     }
-                                    _ => shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, (ux * 0.3, uz * 0.3)),
+                                    // Every third spell an evoker calls up three vexes instead.
+                                    Kind::Evoker if m.burst >= 2 => {
+                                        m.burst = 0;
+                                        for i in 0..3 {
+                                            let angle = f64::from(i) * 2.1;
+                                            summons.push((Kind::Vex, (m.pos.0 + angle.cos(), m.pos.1 + 1.0, m.pos.2 + angle.sin())));
+                                        }
+                                        if let Some(sound) = crate::sounds::id("entity.evoker.prepare_summon") {
+                                            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                                        }
+                                    }
+                                    _ => {
+                                        if m.kind == Kind::Evoker {
+                                            m.burst += 1;
+                                        }
+                                        shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, (ux * 0.3, uz * 0.3));
+                                    }
                                 }
                                 if let Some(sound) = crate::sounds::id(sound_name) {
                                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -2200,6 +2294,24 @@ impl Mobs {
                             }
                         }
                     }
+                } else if m.kind.raider() {
+                    // With no player to go for, raiders go for the villagers and their golems.
+                    let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
+                    let victim = bodies.iter().filter(|b| matches!(b.2, Kind::Villager | Kind::IronGolem) && d2(b.1) < 32.0 * 32.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))).copied();
+                    if let Some((victim, at, _)) = victim {
+                        m.hunting = true;
+                        m.target = Some((at.0, at.2));
+                        m.high = at.1;
+                        if d2(at) < 3.0 * 3.0 && m.cooldown == 0 {
+                            m.cooldown = HIT_EVERY;
+                            let damage = match m.kind.style() {
+                                Style::Melee(d) => d + weapon_bonus(&m.gear),
+                                Style::Spell(d, ..) => d,
+                                _ => 4.0,
+                            };
+                            blows.push((victim, shared.rules.monster_damage(damage), m.pos));
+                        }
+                    }
                 } else if m.kind == Kind::Shulker && m.burst == 1 {
                     // Nobody left to shoot at: it closes up.
                     m.burst = 0;
@@ -2236,6 +2348,12 @@ impl Mobs {
                     shared.players.broadcast_near(frame(&RotateHead { entity_id: m.id, yaw: m.yaw }), cell(m.pos.0), cell(m.pos.2));
                 }
             }
+        }
+        // A vex lives a short while.
+        for (kind, at) in summons {
+            let mut m = make(shared, kind, at, None, rng);
+            m.charge = 600 + (rng.next() % 1800) as u16;
+            list.push(m);
         }
         // Creatures struck by creatures: hurt, thrown back, and (killed) dropping what they drop.
         let mut fallen: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
@@ -2306,6 +2424,57 @@ impl Mobs {
                 spawn_zombie(shared, &players, dark_sky, list, rng);
             }
         }
+        // At night a creaking heart with a player near wakes and calls up its creaking near it;
+        // by day, or with its heart broken, the creaking goes.
+        if shared.dim == 0 && ticks % 20 == 7 {
+            let known: Vec<((i32, i32, i32), Option<i32>)> = hearts.iter().map(|(p, c)| (*p, *c)).collect();
+            for (heart, creaking) in known {
+                if !shared.world.is_resident(heart.0 >> 4, heart.2 >> 4) {
+                    continue;
+                }
+                let blocks = shared.world.blocks();
+                let state_now = shared.world.block_at_resident(heart.0, heart.1, heart.2);
+                let alive_heart = state_now.is_some_and(|s| blocks.name_of(s) == "creaking_heart");
+                let near = players.iter().any(|p| (p.0 - f64::from(heart.0)).powi(2) + (p.2 - f64::from(heart.2)).powi(2) < 32.0 * 32.0);
+                let creature = creaking.and_then(|id| list.iter_mut().find(|m| m.id == id && m.dead == 0));
+                match creature {
+                    Some(c) if !alive_heart || !dark_sky || (c.pos.0 - f64::from(heart.0)).hypot(c.pos.2 - f64::from(heart.2)) > 34.0 => {
+                        // It falls apart.
+                        c.dead = DEATH_TICKS;
+                        shared.players.broadcast_near(frame(&EntityEvent { entity_id: c.id, event: 3 }), cell(c.pos.0), cell(c.pos.2));
+                        hearts.insert(heart, None);
+                    }
+                    Some(_) => {}
+                    None if alive_heart && dark_sky && near && monsters => {
+                        let spot = (0..12).find_map(|_| {
+                            let (x, z) = (heart.0 + (rng.next() % 17) as i32 - 8, heart.2 + (rng.next() % 17) as i32 - 8);
+                            (heart.1 - 8..=heart.1 + 4).rev().find(|&y| dry_floor(shared, x, y, z) && passable(shared, x, y + 2, z)).map(|y| (x, y, z))
+                        });
+                        if let Some((x, y, z)) = spot {
+                            let m = make(shared, Kind::Creaking, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), None, rng);
+                            hearts.insert(heart, Some(m.id));
+                            list.push(m);
+                            if let Some(s) = state_now {
+                                let _ = shared.edit_block(heart, blocks.changed(s, &[("creaking_heart_state", "awake")]));
+                            }
+                        }
+                    }
+                    None => {
+                        if creaking.is_some() {
+                            hearts.insert(heart, None);
+                        }
+                        if let Some(s) = state_now.filter(|_| alive_heart && !dark_sky) {
+                            if blocks.property(s, "creaking_heart_state") == Some("awake") {
+                                let _ = shared.edit_block(heart, blocks.changed(s, &[("creaking_heart_state", "dormant")]));
+                            }
+                        }
+                    }
+                }
+                if !alive_heart {
+                    hearts.remove(&heart);
+                }
+            }
+        }
         // Phantoms for those who have gone without sleep.
         if shared.dim == 0 && ticks % 20 == 0 {
             // Players who are away keep their count (it is saved) until they come back.
@@ -2355,6 +2524,12 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     if m.hurt > 0 {
         m.hurt -= 1;
     }
+    // A creaking cannot move while a player looks at it.
+    if m.kind == Kind::Creaking && watched(shared, m.pos) {
+        m.vel = (0.0, 0.0, 0.0);
+        m.dirty = false;
+        return;
+    }
     match m.kind {
         // A shulker holds on to its wall.
         Kind::Shulker => {
@@ -2364,6 +2539,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         Kind::Phantom => return fly_phantom(shared, m),
         Kind::Bat => return fly_bat(shared, m, rng),
         Kind::Bee => return fly_bee(shared, m, rng),
+        Kind::Vex => return fly_vex(m, rng),
         _ => {}
     }
     // A villager shuts the door it opened once it is through.
@@ -2744,6 +2920,40 @@ fn fly_bee(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     m.vel = (m.vel.0 * 0.6, 0.0, m.vel.2 * 0.6);
     m.on_ground = false;
     m.dirty = m.pos != before;
+}
+
+/// A vex's flight: straight at its prey, through walls and all; idle, it drifts.
+fn fly_vex(m: &mut Mob, rng: &mut Rng) {
+    let before = m.pos;
+    if m.hurt > 0 {
+        m.hurt -= 1;
+    }
+    let goal = match m.target {
+        Some((x, z)) if m.hunting => (x, m.high + 1.0, z),
+        _ => (m.pos.0 + rng.range(-1.0, 1.0), m.pos.1 + rng.range(-0.5, 0.5), m.pos.2 + rng.range(-1.0, 1.0)),
+    };
+    let d = (goal.0 - m.pos.0, goal.1 - m.pos.1, goal.2 - m.pos.2);
+    let length = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt().max(0.001);
+    let step = 0.25_f64.min(length);
+    m.pos = (m.pos.0 + d.0 / length * step + m.vel.0, m.pos.1 + d.1 / length * step, m.pos.2 + d.2 / length * step + m.vel.2);
+    m.yaw = (-d.0).atan2(d.2).to_degrees() as f32;
+    m.vel = (m.vel.0 * 0.6, 0.0, m.vel.2 * 0.6);
+    m.on_ground = false;
+    m.dirty = m.pos != before;
+}
+
+/// Whether a player near is looking at what stands at `at` (within about thirty degrees).
+fn watched(shared: &Shared, at: (f64, f64, f64)) -> bool {
+    shared.players.eyes().into_iter().any(|(eye, (yaw, pitch))| {
+        let to = (at.0 - eye.0, at.1 + 1.3 - eye.1, at.2 - eye.2);
+        let far = (to.0 * to.0 + to.1 * to.1 + to.2 * to.2).sqrt();
+        if !(0.1..=24.0).contains(&far) {
+            return false;
+        }
+        let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
+        let look = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+        (look.0 * to.0 + look.1 * to.1 + look.2 * to.2) / far > 0.85
+    })
 }
 
 /// A bat's flight: it flits about in the air, this way and that.
@@ -3275,6 +3485,10 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                         show_villager(shared, &m);
                     }
                     state.list.push(m);
+                }
+                // The creaking hearts of the pale garden's trees.
+                for heart in shared.world.find_in_chunk(cx, cz, |n| n == "creaking_heart") {
+                    state.hearts.entry(heart).or_insert(None);
                 }
                 // Each bee nest made with the land has its bees (two or three), at home round it.
                 if shared.dim == 0 {
@@ -3815,12 +4029,12 @@ mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default() };
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)) }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)) }]);
@@ -4099,6 +4313,34 @@ mod tests {
         }
         let level = blocks.property(shared.world.block_at(0, -57, 0).unwrap(), "honey_level").unwrap_or("0").to_owned();
         assert_ne!(level, "0", "the nest has some honey");
+    }
+
+    #[test]
+    fn a_creaking_hearts_creaking_comes_at_night_and_goes_with_its_heart() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_animals: true, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let blocks = shared.world.blocks();
+        let heart = (0, -58, 0);
+        shared.edit_block(heart, blocks.parse_state("creaking_heart[axis=y,creaking_heart_state=dormant,natural=true]").unwrap()).unwrap();
+        shared.mobs.state().hearts.insert(heart, None);
+        shared.set_day_time(18_000);
+        let slot = shared.players.reserve(Uuid::from_u128(1), "Walker", 99).unwrap();
+        let _ = slot.announce();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((10.0, -60.0, 10.0)), rotation: Some((90.0, 0.0)), on_ground: true });
+        for t in 1..=40 {
+            shared.mobs.tick(&shared, t);
+        }
+        let creaking = shared.mobs.state().hearts[&heart].expect("a creaking came");
+        assert!(shared.mobs.alive(creaking));
+        // Nothing hurts it.
+        assert!(shared.mobs.attack_with(&shared, (10.0, -60.0, 10.0), (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY));
+        assert!(shared.mobs.alive(creaking));
+        // Its heart broken, it goes.
+        shared.edit_block(heart, 0).unwrap();
+        for t in 41..=80 {
+            shared.mobs.tick(&shared, t);
+        }
+        assert!(!shared.mobs.alive(creaking));
     }
 
     #[test]

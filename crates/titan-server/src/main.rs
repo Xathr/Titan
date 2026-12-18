@@ -55,6 +55,7 @@ mod shots;
 mod golems;
 mod sculk;
 mod maps;
+mod raids;
 mod spawns;
 mod mob_drops;
 mod genstore;

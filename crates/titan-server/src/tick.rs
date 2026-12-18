@@ -101,6 +101,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
         crate::arrows::tick(shared);
         shared.shots.tick(shared);
         shared.sculk.tick(shared, ticks);
+        shared.raids.tick(shared, ticks);
         shared.plugins.tick(shared, ticks);
         if ticks % 20 == 0 {
             shared.plugins.on_second(shared);
