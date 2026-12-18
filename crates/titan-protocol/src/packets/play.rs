@@ -1257,6 +1257,8 @@ pub mod entity_data {
     pub const SNEAKING: u8 = 1 << 1;
     pub const SPRINTING: u8 = 1 << 3;
     pub const INVISIBLE: u8 = 1 << 5;
+    /// Gliding with an elytra.
+    pub const FALL_FLYING: u8 = 1 << 7;
 
     pub const POSE_STANDING: i32 = 0;
     pub const POSE_SLEEPING: i32 = 2;
@@ -1282,6 +1284,8 @@ pub enum DataEntry {
     Villager { kind: i32, profession: i32, level: i32 },
     /// The bed a player or villager lies in, if any.
     SleepingAt(Option<(i32, i32, i32)>),
+    /// A number that may be missing (what a firework rocket is attached to).
+    OptionalUnsigned(u8, Option<i32>),
 }
 
 impl DataEntry {
@@ -1420,6 +1424,11 @@ impl Encode for SetEntityData {
                     out.write_u8(index);
                     out.write_varint(1);
                     out.write_varint(v);
+                }
+                DataEntry::OptionalUnsigned(index, v) => {
+                    out.write_u8(index);
+                    out.write_varint(19);
+                    out.write_varint(v.map_or(0, |v| v + 1));
                 }
                 DataEntry::SleepingAt(at) => {
                     out.write_u8(entity_data::SLEEPING_POS);

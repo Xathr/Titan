@@ -90,6 +90,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
         shared.splashes.tick(shared);
         shared.fishing.tick(shared);
         shared.eyes.tick(shared);
+        shared.frames.tick(shared);
         crate::brewing::tick(shared);
         crate::nature::tick(shared);
         crate::gravity::tick(shared, ticks);

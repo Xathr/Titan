@@ -326,6 +326,7 @@ where
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
     shared.vehicles.join_packets(&mut out)?;
+    shared.frames.join_packets(&mut out)?;
     shared.fight.join_packets(&mut out)?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
@@ -370,6 +371,8 @@ where
     // After being hit a player cannot be hit again for half a second.
     let mut last_hit: Option<Instant> = None;
     let mut scorch = false;
+    // Ticks of gliding since the elytra last wore.
+    let mut glide_ticks: u32 = 0;
     // Breath under water: 300 ticks, as the game counts it; what the client was last told.
     let mut air: i32 = 300;
     let mut shown_air: i32 = 300;
@@ -510,6 +513,11 @@ where
                                 if mv.on_ground && vitals.fallen(y) > 0.6 {
                                     crate::farming::trample(&shared, (bx, by, bz));
                                 }
+                                // Landing ends a glide; gliding itself is no fall.
+                                if mv.on_ground && slot.is_gliding() {
+                                    slot.set_gliding(false);
+                                }
+                                let soft = soft || slot.is_gliding();
                                 let damage = vitals.moved(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > -64.0);
                                 if damage > 0.0 {
                                     let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else { "fall" };
@@ -563,6 +571,16 @@ where
                                     if shared.eyes.throw(&shared, (x, y + 1.62, z)) && slot.game_mode() == 0 {
                                         let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                         write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                                    }
+                                }
+                                // A firework rocket while gliding pulls the player along.
+                                Some("firework_rocket") if slot.is_gliding() => {
+                                    if let Some(rocket) = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
+                                        shared.frames.boost(&shared, slot.entity_id(), slot.position(), &rocket);
+                                        if slot.game_mode() == 0 {
+                                            let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                            write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                                        }
                                     }
                                 }
                                 // A fishing rod casts its line, or reels it in.
@@ -622,7 +640,7 @@ where
                             let damage = (crate::combat::attack_damage(item) + vitals.effects.attack_bonus()).max(0.0) * strength * if strength > 0.9 && falling { 1.5 } else { 1.0 };
                             let me = slot.position();
                             let weapon = slot.held_stack();
-                            let mut landed = shared.vehicles.attack(&shared, me, slot.game_mode() == 1, hit.entity_id) || shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, damage) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
+                            let mut landed = shared.frames.attack(&shared, hit.entity_id, slot.game_mode() == 1) || shared.vehicles.attack(&shared, me, slot.game_mode() == 1, hit.entity_id) || shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, damage) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
                             if !landed && shared.rules.on(crate::gamerules::rule::PVP) {
                                 // Another player, if fighting is allowed and they are in reach.
                                 if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
@@ -695,7 +713,15 @@ where
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let (entity, hand) = (r.read_varint()?, r.read_varint()?);
                         let trader = if hand == 0 && slot.game_mode() != 3 { shared.mobs.trader(entity) } else { None };
-                        if hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking() && shared.vehicles.mount(&shared, (slot.uuid(), slot.entity_id()), entity) {
+                        let held = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).unwrap_or_else(|| vec![0]);
+                        let framed = if hand == 0 && slot.game_mode() != 3 { shared.frames.interact(&shared, entity, &held) } else { None };
+                        if let Some(took) = framed {
+                            // Put in a frame (one of what was in hand), or turned in it.
+                            if took && slot.game_mode() == 0 {
+                                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                            }
+                        } else if hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking() && shared.vehicles.mount(&shared, (slot.uuid(), slot.entity_id()), entity) {
                             // In it now (or it was taken).
                         } else if let Some(trader) = trader {
                             match trader {
@@ -764,6 +790,16 @@ where
                             match command.action {
                                 CommandAction::StartSprinting => slot.set_sprinting(true),
                                 CommandAction::StopSprinting => slot.set_sprinting(false),
+                                // Starting to glide: only with an elytra on (not worn out), and in the air.
+                                CommandAction::Other(6) => {
+                                    let chest = slot.inventory().map(|inv| inv[6].clone()).unwrap_or_else(|| vec![0]);
+                                    let elytra = crate::container::item_of(&chest).and_then(crate::drops::item_name) == Some("elytra");
+                                    let stack = crate::menu::Stack::from_raw(&chest);
+                                    let usable = crate::iteminfo::durability(stack.item).is_none_or(|max| crate::enchant::damage(&stack) + 1 < max);
+                                    if elytra && usable && !last_move.is_some_and(|(_, on_ground)| on_ground) {
+                                        slot.set_gliding(true);
+                                    }
+                                }
                                 // Getting out of bed.
                                 CommandAction::Other(0) => {
                                     if let Some(head) = slot.sleeping() {
@@ -968,6 +1004,31 @@ where
                 if air.max(0) != shown_air {
                     shown_air = air.max(0);
                     write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Int(1, shown_air)] }).await?;
+                }
+                // Gliding wears the elytra a point a second; it stops one short of breaking.
+                if slot.is_gliding() {
+                    glide_ticks += 5;
+                    if glide_ticks >= 20 {
+                        glide_ticks = 0;
+                        if slot.game_mode() == 0 {
+                            let chest = slot.inventory().map(|inv| inv[6].clone()).unwrap_or_else(|| vec![0]);
+                            let stack = crate::menu::Stack::from_raw(&chest);
+                            let max = crate::iteminfo::durability(stack.item).unwrap_or(432);
+                            let worn = match crate::wear::wear(&chest, 1) {
+                                crate::wear::Wear::Worn(s) => Some(s),
+                                crate::wear::Wear::Broken => Some(crate::enchant::with_damage(&stack, max - 1).to_raw()),
+                                crate::wear::Wear::Same => None,
+                            };
+                            if let Some(new) = worn {
+                                let spent = crate::enchant::damage(&crate::menu::Stack::from_raw(&new)) + 1 >= max;
+                                slot.record_stack(6, &new);
+                                write_typed(w, &titan_protocol::packets::play::ContainerSetSlot { window: 0, state_id: 0, slot: 6, stack: new }).await?;
+                                if spent {
+                                    slot.set_gliding(false);
+                                }
+                            }
+                        }
+                    }
                 }
                 // Putting the rod away takes the line in.
                 if shared.fishing.has_line(slot.uuid()) && slot.held_item().and_then(crate::drops::item_name) != Some("fishing_rod") {
@@ -1177,6 +1238,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
     shared.vehicles.join_packets(&mut out)?;
+    shared.frames.join_packets(&mut out)?;
     shared.fight.join_packets(&mut out)?;
     if shared.dim != 2 {
         encode_typed(&mut out, &crate::dragon::Fight::leave_packet())?;

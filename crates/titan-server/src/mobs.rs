@@ -1483,6 +1483,11 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 state.peopled.insert((cx, cz));
                 let creatures = shared.world.structure_creatures(cx, cz);
                 for ((x, y, z), name) in &creatures {
+                    // An end city ship's elytra, in its frame.
+                    if name == "elytra_frame" {
+                        shared.frames.add_elytra(shared, (*x, *y, *z));
+                        continue;
+                    }
                     // A spawn egg may have given it another creature since.
                     let name = shared.world.entities().spawner((*x, *y, *z)).map_or_else(|| name.clone(), |c| format!("{c}_spawner"));
                     if let Some(kind) = name.strip_suffix("_spawner").and_then(Kind::of_structure) {

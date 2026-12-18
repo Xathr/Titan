@@ -193,6 +193,7 @@ async fn save_world(shared: &Arc<Shared>) {
     let _ = tokio::task::spawn_blocking(move || players.players.save_all()).await;
     for dim in shared.dimensions() {
         dim.vehicles.save();
+        dim.frames.save();
     }
     if !shared.config.world_dir.as_os_str().is_empty() {
         let mobs = shared.clone();

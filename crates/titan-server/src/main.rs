@@ -49,6 +49,7 @@ mod redstone;
 mod brewing;
 mod effects;
 mod fishing;
+mod frames;
 mod genstore;
 mod vehicles;
 mod portal;

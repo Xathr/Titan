@@ -173,11 +173,13 @@ struct Look {
     main_hand: i32,
     /// The bed they lie in.
     sleeping: Option<(i32, i32, i32)>,
+    /// Gliding with an elytra.
+    gliding: bool,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { sneaking: false, sprinting: false, invisible: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None }
+        Self { sneaking: false, sprinting: false, invisible: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false }
     }
 }
 
@@ -187,6 +189,7 @@ impl Look {
             | (if self.sprinting { entity_data::SPRINTING } else { 0 })
             | (if self.invisible { entity_data::INVISIBLE } else { 0 })
             | (if self.burning { entity_data::ON_FIRE } else { 0 })
+            | (if self.gliding { entity_data::FALL_FLYING } else { 0 })
     }
 
     fn pose(&self) -> i32 {
@@ -907,6 +910,15 @@ impl PlayerSlot<'_> {
     /// The bed the player lies in, if they are asleep.
     pub fn sleeping(&self) -> Option<(i32, i32, i32)> {
         self.players.members().get(&self.uuid).and_then(|m| m.look.sleeping)
+    }
+
+    /// The player started or stopped gliding with an elytra.
+    pub fn set_gliding(&self, gliding: bool) {
+        self.update_look(|look| look.gliding = gliding);
+    }
+
+    pub fn is_gliding(&self) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.look.gliding)
     }
 
     /// The player started or stopped sneaking.
