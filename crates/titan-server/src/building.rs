@@ -284,6 +284,10 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     use crate::fluid;
     const REACH: f64 = 5.0;
     let blocks = shared.world.blocks();
+    // The stick a pig or strider follows, used while riding it, gives it a burst of speed.
+    if matches!(slot.held_item().and_then(crate::drops::item_name), Some("carrot_on_a_stick" | "warped_fungus_on_a_stick")) && shared.mobs.boost(shared, slot.uuid()) {
+        return;
+    }
     // A glass bottle dipped in water fills.
     if !packet.off_hand && slot.held_item().and_then(crate::drops::item_name) == Some("glass_bottle") {
         let (x, y, z) = slot.position();

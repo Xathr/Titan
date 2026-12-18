@@ -201,6 +201,7 @@ where
         fn drop(&mut self) {
             for dim in self.0.dimensions() {
                 dim.vehicles.dismount(&dim, self.1);
+                dim.mobs.dismount(&dim, self.1);
                 dim.fishing.reel_away(&dim, self.1);
             }
         }
@@ -457,7 +458,7 @@ where
                     let mut r = titan_protocol::Reader::new(&packet.body);
                     let (x, y, z) = (r.read_f64()?, r.read_f64()?, r.read_f64()?);
                     let yaw = r.read_f32()?;
-                    if shared.vehicles.steer(&shared, slot.uuid(), (x, y, z), yaw) {
+                    if shared.vehicles.steer(&shared, slot.uuid(), (x, y, z), yaw) || shared.mobs.steer(&shared, slot.uuid(), (x, y, z), yaw) {
                         let mut body = Vec::with_capacity(25);
                         titan_protocol::WriteExt::write_f64(&mut body, x);
                         titan_protocol::WriteExt::write_f64(&mut body, y);
@@ -733,6 +734,12 @@ where
                             }
                         } else if hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking() && shared.vehicles.mount(&shared, (slot.uuid(), slot.entity_id()), entity) {
                             // In it now (or it was taken).
+                        } else if let Some(used) = (hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking()).then(|| shared.mobs.ride(&shared, (slot.uuid(), slot.entity_id()), entity, slot.held_item().and_then(crate::drops::item_name))).flatten() {
+                            // Saddled it (the saddle is used up), or got on.
+                            if used && slot.game_mode() == 0 {
+                                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                            }
                         } else if let Some(trader) = trader {
                             match trader {
                                 Some(trader) => container::open_merchant(&shared, slot, &hotbar, entity, &trader),
@@ -782,7 +789,7 @@ where
                         slot.set_sneaking(input.sneaking());
                         // Sneaking gets a rider out; walking forward sets a minecart going.
                         if input.sneaking() {
-                            if let Some(at) = shared.vehicles.dismount(&shared, slot.uuid()) {
+                            if let Some(at) = shared.vehicles.dismount(&shared, slot.uuid()).or_else(|| shared.mobs.dismount(&shared, slot.uuid())) {
                                 shared.players.teleport(slot.name(), at);
                             }
                         } else {
@@ -908,7 +915,7 @@ where
             _ = heal_ticker.tick() => {
                 let now = Instant::now();
                 // Riding a minecart: the player goes where it goes, and chunks follow.
-                if let Some(at) = shared.vehicles.ridden_by(slot.uuid()) {
+                if let Some(at) = shared.vehicles.ridden_by(slot.uuid()).or_else(|| shared.mobs.ridden_by(slot.uuid())) {
                     slot.apply_move(&PlayerMove { position: Some(at), rotation: None, on_ground: true });
                     vitals.forget_fall();
                     let moved = ((at.0 / 16.0).floor() as i32, (at.2 / 16.0).floor() as i32);
@@ -1216,6 +1223,7 @@ where
                 }
             };
             shared.vehicles.dismount(&shared, slot.uuid());
+            shared.mobs.dismount(&shared, slot.uuid());
             let changed = there.dim != shared.dim;
             if changed {
                 info!("§7{name} went to {}", there.dimension_name().trim_start_matches("minecraft:"));
@@ -1414,6 +1422,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
     if died {
         let name = slot.name();
         shared.vehicles.dismount(shared, slot.uuid());
+        shared.mobs.dismount(shared, slot.uuid());
         write_typed(w, &titan_protocol::packets::play::PlayerDied { entity_id: slot.entity_id(), message: crate::lang::tr_with("player_died", &[("name", name)]) }).await?;
         if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
             shared.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_died", &[("name", name)]), "white")));

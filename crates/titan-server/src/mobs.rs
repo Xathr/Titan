@@ -44,6 +44,12 @@ const SLIME_SIZE: u8 = 17;
 /// Whether a ghast's mouth is open, and how far a shulker has opened, in their entity data.
 const GHAST_CHARGING: u8 = 16;
 const SHULKER_PEEK: u8 = 17;
+/// The equipment slot a saddle goes in, and where a horse's flags are (tamed is 2).
+const SADDLE_SLOT: u8 = 7;
+const HORSE_FLAGS: u8 = 18;
+const HORSE_TAME: u8 = 2;
+/// Where a pig's or strider's burst of speed is kept in its entity data.
+const BOOST_TIME: u8 = 18;
 /// Ticks without sleep before phantoms come (three days).
 const INSOMNIA: u32 = 72_000;
 const LOVE_TICKS: u32 = 600;
@@ -414,6 +420,25 @@ impl Kind {
         }
     }
 
+    /// Can carry a rider.
+    fn rideable(self) -> bool {
+        matches!(self, Kind::Pig | Kind::Strider | Kind::Camel) || self.tamed_by_riding()
+    }
+
+    /// Horses and their kin: tamed by riding them until they take to it.
+    fn tamed_by_riding(self) -> bool {
+        matches!(self, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::SkeletonHorse | Kind::ZombieHorse)
+    }
+
+    fn saddle_sound(self) -> &'static str {
+        match self {
+            Kind::Pig => "entity.pig.saddle",
+            Kind::Strider => "entity.strider.saddle",
+            Kind::Camel => "entity.camel.saddle",
+            _ => "entity.horse.saddle",
+        }
+    }
+
     /// Burns in sunlight.
     fn undead_burns(self) -> bool {
         matches!(self, Kind::Zombie | Kind::Skeleton | Kind::Phantom | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Stray | Kind::Bogged)
@@ -773,6 +798,12 @@ struct Mob {
     size: u8,
     /// What it holds and wears: equipment slot (0 main hand, 2 feet to 5 head) and item name.
     gear: Vec<(u8, &'static str)>,
+    /// The player riding it, and whether it has a saddle and (a horse) is tamed.
+    rider: Option<(Uuid, i32)>,
+    saddled: bool,
+    tamed: bool,
+    /// How used to riders an untamed horse is: the more, the likelier it lets one stay.
+    temper: u8,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -820,11 +851,13 @@ struct Kept {
     health: f32,
     look: i32,
     trader: Option<Box<crate::trades::Trader>>,
+    saddled: bool,
+    tamed: bool,
 }
 
 impl Kept {
     fn of(m: &Mob) -> Self {
-        Self { kind: m.kind, pos: m.pos, health: m.health, look: m.look, trader: m.trader.clone() }
+        Self { kind: m.kind, pos: m.pos, health: m.health, look: m.look, trader: m.trader.clone(), saddled: m.saddled, tamed: m.tamed }
     }
 }
 
@@ -850,7 +883,13 @@ impl State {
         let kept = self.away.iter().flat_map(|(home, list)| list.iter().map(move |k| (*home, k.clone())));
         for ((cx, cz), k) in living.chain(kept) {
             let trader = k.trader.as_ref().map_or_else(|| "-".to_owned(), |t| t.to_token());
-            let _ = writeln!(out, "C {cx} {cz} {} {:.2} {:.2} {:.2} {:.1} {} {trader}", k.kind.name(), k.pos.0, k.pos.1, k.pos.2, k.health, k.look);
+            let flags = match (k.saddled, k.tamed) {
+                (false, false) => "-",
+                (true, false) => "s",
+                (false, true) => "t",
+                (true, true) => "st",
+            };
+            let _ = writeln!(out, "C {cx} {cz} {} {:.2} {:.2} {:.2} {:.1} {} {trader} {flags}", k.kind.name(), k.pos.0, k.pos.1, k.pos.2, k.health, k.look);
         }
         // Trial spawners are kept with the others; they are told apart again by their block.
         let mut spawners: Vec<_> = self.spawners.iter().map(|(p, (k, _))| (*p, *k)).chain(self.trials.iter().map(|(p, t)| (*p, t.kind))).collect();
@@ -878,7 +917,8 @@ impl State {
                     if let (Some(cx), Some(cz), Some(kind), Some(x), Some(y), Some(z), Some(health)) = (int(1), int(2), parts.get(3).and_then(|n| Kind::of_structure(n)), float(4), float(5), float(6), float(7)) {
                         let look = int(8).unwrap_or(2);
                         let trader = parts.get(9).and_then(|t| crate::trades::Trader::from_token(t)).map(Box::new);
-                        self.away.entry((cx, cz)).or_default().push(Kept { kind, pos: (x, y, z), health: health as f32, look, trader });
+                        let flags = parts.get(10).copied().unwrap_or("-");
+                        self.away.entry((cx, cz)).or_default().push(Kept { kind, pos: (x, y, z), health: health as f32, look, trader, saddled: flags.contains('s'), tamed: flags.contains('t') });
                     }
                 }
                 Some(&"W") => {
@@ -1072,6 +1112,98 @@ impl Mobs {
     }
 
     /// Where every living creature is.
+    /// A player right-clicked a creature holding `held`: a saddle goes on one
+    /// that takes it, and one that can be ridden is got on (a horse not yet
+    /// tamed may throw them off). Returns `Some(used_the_item)` if this was riding.
+    pub fn ride(&self, shared: &Shared, rider: (Uuid, i32), entity_id: i32, held: Option<&str>) -> Option<bool> {
+        let mut state = self.state();
+        if state.list.iter().any(|m| m.rider.is_some_and(|r| r.0 == rider.0)) {
+            return None;
+        }
+        let State { list, rng, .. } = &mut *state;
+        let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && m.baby == 0 && m.kind.rideable())?;
+        let horse = m.kind.tamed_by_riding();
+        if held == Some("saddle") && !m.saddled && (m.tamed || !horse) {
+            m.saddled = true;
+            m.home = Some((cell(m.pos.0) >> 4, cell(m.pos.2) >> 4));
+            shared.players.broadcast_near(frame(&saddle_packet(m)), cell(m.pos.0), cell(m.pos.2));
+            if let Some(sound) = crate::sounds::id(m.kind.saddle_sound()) {
+                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id, volume: 0.5, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
+            return Some(true);
+        }
+        // A horse can be got on to tame it; the others only with a saddle on.
+        if m.rider.is_some() || (!m.saddled && !horse) {
+            return None;
+        }
+        m.rider = Some(rider);
+        m.target = None;
+        m.path.clear();
+        shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: entity_id, passengers: vec![rider.1] }));
+        if horse && !m.tamed {
+            // Each try makes it likelier to take to its rider (`AbstractHorse.tameWithName`).
+            if (rng.next() % 100) < u64::from(m.temper) {
+                m.tamed = true;
+                shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 7 }), cell(m.pos.0), cell(m.pos.2));
+                shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Byte(HORSE_FLAGS, HORSE_TAME)] }), cell(m.pos.0), cell(m.pos.2));
+            } else {
+                m.temper = m.temper.saturating_add(5).min(100);
+                // It bucks them off in a moment.
+                m.cooldown = 40;
+            }
+        }
+        Some(false)
+    }
+
+    /// The player gets off what they ride. Returns where they should stand.
+    pub fn dismount(&self, shared: &Shared, rider: Uuid) -> Option<(f64, f64, f64)> {
+        let mut state = self.state();
+        let m = state.list.iter_mut().find(|m| m.rider.is_some_and(|r| r.0 == rider))?;
+        m.rider = None;
+        // A creature someone saddled or tamed is theirs: kept, like a village's, where it was left.
+        if m.saddled || m.tamed {
+            m.home = Some((cell(m.pos.0) >> 4, cell(m.pos.2) >> 4));
+        }
+        shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: Vec::new() }));
+        Some((m.pos.0, m.pos.1 + 0.2, m.pos.2))
+    }
+
+    /// The rider of a saddled pig or strider used the stick it follows: it
+    /// runs faster for a while (its rider's game does the running).
+    pub fn boost(&self, shared: &Shared, rider: Uuid) -> bool {
+        let mut state = self.state();
+        let State { list, rng, .. } = &mut *state;
+        let Some(m) = list.iter_mut().find(|m| m.rider.is_some_and(|r| r.0 == rider) && matches!(m.kind, Kind::Pig | Kind::Strider)) else { return false };
+        let ticks = 140 + (rng.next() % 841) as i32;
+        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(BOOST_TIME, ticks)] }));
+        true
+    }
+
+    /// Where the creature a player rides is, if they ride one.
+    pub fn ridden_by(&self, rider: Uuid) -> Option<(f64, f64, f64)> {
+        self.state().list.iter().find(|m| m.rider.is_some_and(|r| r.0 == rider)).map(|m| m.pos)
+    }
+
+    /// The rider of a creature moved it (their game steers horses, camels,
+    /// and pigs and striders while they hold the stick).
+    pub fn steer(&self, shared: &Shared, rider: Uuid, pos: (f64, f64, f64), yaw: f32) -> bool {
+        let mut state = self.state();
+        let Some(m) = state.list.iter_mut().find(|m| m.rider.is_some_and(|r| r.0 == rider)) else { return false };
+        let jump = (pos.0 - m.pos.0).powi(2) + (pos.1 - m.pos.1).powi(2) + (pos.2 - m.pos.2).powi(2);
+        if jump > 100.0 || !pos.0.is_finite() || !pos.1.is_finite() || !pos.2.is_finite() {
+            return false;
+        }
+        m.pos = pos;
+        m.yaw = yaw;
+        m.sent = pos;
+        m.sent_yaw = yaw;
+        m.vel = (0.0, 0.0, 0.0);
+        let rider_id = m.rider.map_or(0, |r| r.1);
+        shared.players.broadcast_except(frame(&EntityPositionSync { entity_id: m.id, x: pos.0, y: pos.1, z: pos.2, yaw, pitch: 0.0, head_yaw: yaw, on_ground: true }), rider_id);
+        shared.players.broadcast_except(frame(&RotateHead { entity_id: m.id, yaw }), rider_id);
+        true
+    }
+
     /// Each living creature: its id, where its feet are and how tall it is.
     pub fn bodies(&self) -> Vec<(i32, (f64, f64, f64), f64)> {
         self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, if m.kind == Kind::Ghast { 4.0 } else if m.kind == Kind::Shulker { 1.0 } else { 1.8 })).collect()
@@ -1111,6 +1243,15 @@ impl Mobs {
             }
             if !m.gear.is_empty() {
                 titan_protocol::encode_typed(out, &gear_packet(m))?;
+            }
+            if m.saddled {
+                titan_protocol::encode_typed(out, &saddle_packet(m))?;
+            }
+            if m.tamed {
+                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(HORSE_FLAGS, HORSE_TAME)] })?;
+            }
+            if let Some(r) = m.rider {
+                titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: vec![r.1] })?;
             }
         }
         Ok(())
@@ -1248,6 +1389,9 @@ impl Mobs {
         if m.health <= 0.0 {
             m.dead = 1;
             m.target = None;
+            if m.rider.take().is_some() {
+                shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: Vec::new() }));
+            }
             reward = m.kind.experience();
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
             // Babies drop nothing; the rest what the game's loot table for them says.
@@ -1384,7 +1528,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new() };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -1428,6 +1572,22 @@ impl Mobs {
                 continue;
             }
             if !shared.world.is_resident(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4) {
+                continue;
+            }
+            // Ridden: its rider's game moves it. A horse not yet tamed throws them off.
+            if m.rider.is_some() {
+                if m.kind.tamed_by_riding() && !m.tamed {
+                    if m.cooldown > 0 {
+                        m.cooldown -= 1;
+                    } else {
+                        m.rider = None;
+                        shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: Vec::new() }));
+                        shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 6 }), cell(m.pos.0), cell(m.pos.2));
+                        if let Some(sound) = crate::sounds::id("entity.horse.angry") {
+                            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                        }
+                    }
+                }
                 continue;
             }
             m.love = m.love.saturating_sub(1);
@@ -2412,8 +2572,14 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 if let Some(kept) = state.away.remove(&(cx, cz)) {
                     for k in kept {
                         let m = make(shared, k.kind, k.pos, Some((cx, cz)), &mut state.rng);
-                        let m = Mob { health: k.health, look: k.look, trader: k.trader, ..m };
+                        let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, tamed: k.tamed, ..m };
                         show_villager(shared, &m);
+                        if m.saddled {
+                            shared.players.broadcast(frame(&saddle_packet(&m)));
+                        }
+                        if m.tamed {
+                            shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(HORSE_FLAGS, HORSE_TAME)] }));
+                        }
                         state.list.push(m);
                     }
                     continue;
@@ -2503,7 +2669,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new() };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     m.gear = equipment(kind, shared.rules.difficulty(), rng);
@@ -2567,6 +2733,12 @@ fn equipment(kind: Kind, difficulty: u8, rng: &mut Rng) -> Vec<(u8, &'static str
         }
     }
     gear
+}
+
+/// The saddle a creature wears, in the saddle slot.
+fn saddle_packet(m: &Mob) -> titan_protocol::packets::play::SetEquipment {
+    let saddle = if m.saddled { crate::drops::item_named("saddle").map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1)) } else { vec![0] };
+    titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(SADDLE_SLOT, saddle)] }
 }
 
 /// The packet showing what a creature holds and wears.
@@ -2846,13 +3018,13 @@ mod tests {
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
         let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default() };
         state.settled.insert((3, -4));
-        state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None }]);
+        state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
         let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
-        assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None }]);
+        assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true }]);
         assert_eq!(back.spawners[&(10, 20, 30)].0, Kind::CaveSpider);
     }
 
@@ -3002,6 +3174,36 @@ mod tests {
     }
 
     #[test]
+    fn saddled_creatures_are_ridden_and_horses_tamed_by_riding() {
+        let shared = flat();
+        let mut rng = Rng(5);
+        let pig = make(&shared, Kind::Pig, (0.5, -60.0, 0.5), None, &mut rng);
+        let horse = make(&shared, Kind::Horse, (5.5, -60.0, 0.5), None, &mut rng);
+        let (pig_id, horse_id) = (pig.id, horse.id);
+        shared.mobs.state().list.extend([pig, horse]);
+        let rider = (Uuid::from_u128(9), 99);
+        // A pig needs a saddle first.
+        assert_eq!(shared.mobs.ride(&shared, rider, pig_id, None), None);
+        assert_eq!(shared.mobs.ride(&shared, rider, pig_id, Some("saddle")), Some(true));
+        assert_eq!(shared.mobs.ride(&shared, rider, pig_id, None), Some(false));
+        assert!(shared.mobs.ridden_by(rider.0).is_some());
+        assert!(shared.mobs.steer(&shared, rider.0, (3.0, -60.0, 2.0), 90.0));
+        assert_eq!(shared.mobs.ridden_by(rider.0), Some((3.0, -60.0, 2.0)));
+        assert_eq!(shared.mobs.dismount(&shared, rider.0), Some((3.0, -59.8, 2.0)));
+        // A wild horse takes no saddle, but riding it again and again tames it.
+        assert_eq!(shared.mobs.ride(&shared, rider, horse_id, Some("saddle")), Some(false));
+        let mut tries = 1;
+        while !shared.mobs.state().list.iter().any(|m| m.id == horse_id && m.tamed) {
+            shared.mobs.dismount(&shared, rider.0);
+            shared.mobs.ride(&shared, rider, horse_id, None);
+            tries += 1;
+            assert!(tries < 40);
+        }
+        shared.mobs.dismount(&shared, rider.0);
+        assert_eq!(shared.mobs.ride(&shared, rider, horse_id, Some("saddle")), Some(true));
+    }
+
+    #[test]
     fn a_strider_walks_on_lava_and_a_phantom_swoops_down_on_its_player() {
         let shared = flat();
         let lava = shared.world.blocks().state_of("lava").unwrap();
@@ -3127,7 +3329,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new() }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0 }
     }
 
     #[test]
