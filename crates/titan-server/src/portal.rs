@@ -19,6 +19,9 @@ const MAX_SIZE: i32 = 21;
 
 /// The portals a dimension has, by the bottom corner of their inside, and the
 /// axis they run along (`'x'` or `'z'`). Kept in `portals.txt` of the world.
+/// A portal gone through: a place in it, and where one stands in the portal it leads to.
+type Link = (Pos, (f64, f64, f64));
+
 #[derive(Default)]
 pub struct Portals {
     known: Mutex<Vec<(Pos, char)>>,
@@ -26,7 +29,7 @@ pub struct Portals {
     /// Where each portal used leads (a place in it, and where one stands in the
     /// other world's), so a pair stays a pair even when the other is far from
     /// where the search for it would look.
-    links: Mutex<Vec<(Pos, (f64, f64, f64))>>,
+    links: Mutex<Vec<Link>>,
 }
 
 impl Portals {
