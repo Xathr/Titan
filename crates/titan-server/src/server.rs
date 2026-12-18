@@ -27,7 +27,10 @@ impl Server {
     pub async fn bind_with_timing(config: Config, timing: PlayTiming) -> std::io::Result<Self> {
         let addr = SocketAddr::new(config.address, config.port);
         let listener = TcpListener::bind(addr).await?;
-        Ok(Self { shared: Shared::new(config, timing)?.with_nether()?, listener })
+        let shared = Shared::new(config, timing)?.with_nether()?;
+        // Starting up reads and builds a lot that is then let go of: give it back.
+        crate::stats::give_back_memory();
+        Ok(Self { shared, listener })
     }
 
     pub fn local_addr(&self) -> std::io::Result<SocketAddr> {

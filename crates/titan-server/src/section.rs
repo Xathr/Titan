@@ -197,6 +197,15 @@ impl Section {
         Self::Packed(Packed { bits, palette, data })
     }
 
+    /// Whether any block of the section might satisfy `test` (by its palette).
+    pub fn may_hold_any(&self, test: impl Fn(u16) -> bool) -> bool {
+        match self {
+            Self::Uniform(state) => test(*state),
+            Self::Packed(p) => p.palette.iter().any(|s| test(*s)),
+            Self::Raw(blocks) => blocks.iter().any(|s| test(*s)),
+        }
+    }
+
     /// Every block's state, in order.
     pub fn to_dense(&self) -> Box<[u16; SECTION_VOLUME]> {
         match self {

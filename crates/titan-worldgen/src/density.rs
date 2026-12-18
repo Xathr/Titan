@@ -41,8 +41,16 @@ fn qualified(name: &str) -> String {
 impl Data {
     pub fn load() -> Self {
         let bundle: Value = serde_json::from_str(include_str!("../data/worldgen.json")).expect("embedded worldgen data is valid");
-        let table = |key: &str| -> HashMap<String, Value> {
-            bundle[key].as_object().map(|o| o.iter().map(|(k, v)| (k.clone(), v.clone())).collect()).unwrap_or_default()
+        // Each table is moved out of the bundle, not copied: the data is large.
+        let mut bundle = match bundle {
+            Value::Object(map) => map,
+            _ => serde_json::Map::new(),
+        };
+        let mut table = |key: &str| -> HashMap<String, Value> {
+            match bundle.remove(key) {
+                Some(Value::Object(o)) => o.into_iter().collect(),
+                _ => HashMap::new(),
+            }
         };
         Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider"), processors: table("processor_list"), structure_sets: table("structure_set"), pools: table("template_pool"), structures: table("structure"), structure_biomes: table("structure_biomes") }
     }

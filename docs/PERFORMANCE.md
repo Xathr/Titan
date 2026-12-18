@@ -115,3 +115,41 @@ What changed:
 * Memory is handed back to the system after the caches are emptied, not before.
 
 Most of what is left of the chunk cost is the terrain noise itself.
+
+## December 2026, second pass
+
+Measured with `perf` and `titan-bot` on a 4-core Linux machine: vanilla world,
+seed 42, view distance 8. "Rejoin" is 20 players joining and walking where the
+land was already made, after the server had been empty.
+
+| | Before | After |
+|---|---|---|
+| Nobody online | 44 MB | 19 MB |
+| After everyone has left | 61 MB | 25 MB |
+| One player making a new area (289 chunks) | 24.5 s CPU, peak 108 MB | 22 s CPU, peak 93 MB |
+| Rejoin, 20 players | 40.6 s CPU, 122 MB | 6.7 s CPU, 55 MB |
+| Highest memory over the whole run | 143 MB | 93 MB |
+| 21 players walking, steady | about 2% of one core | the same |
+
+What changed:
+
+* **Generated chunks are kept on disk** (`generated.bin` in each dimension's
+  folder, about 6.5 KB a chunk, up to `generated_cache_mb`). Before, a chunk
+  nobody had edited was made again with the full generator whenever it had
+  dropped out of memory: every time someone joined an empty server, or came
+  back to a place. Reading one back costs a fraction of a millisecond. Biomes
+  are kept with the blocks, so sending a chunk again never needs the generator.
+  The file names the generator it came from (a fingerprint of its code and
+  data), so a newer Titan never mixes in chunks from an older one.
+* **The generators are built when first needed, and let go of when the server
+  is empty.** The nether's and the end's were built at startup even if nobody
+  went there, and each takes several megabytes.
+* **Spawners are only looked for in chunks that have one.** Showing the
+  creature in a spawner meant working out the chunk's structures and features
+  again for every chunk sent.
+* **The generator's data is moved, not copied**, when it is read.
+* **The allocator keeps two arenas and keeps large buffers**, so the
+  generator's threads do not each hold their own freed memory, and a chunk's
+  working buffers are not handed back to the system and faulted in again
+  every time. Memory goes back to the system after startup and when the
+  server goes quiet.

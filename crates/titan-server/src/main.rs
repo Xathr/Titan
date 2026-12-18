@@ -49,6 +49,7 @@ mod redstone;
 mod brewing;
 mod effects;
 mod fishing;
+mod genstore;
 mod vehicles;
 mod portal;
 mod section;
@@ -81,6 +82,7 @@ const CONFIG_PATH: &str = "titan.toml";
 
 fn main() -> ExitCode {
     let _ = logging::STARTED.set(std::time::Instant::now());
+    stats::tune_allocator();
     let console = logging::Console::new();
     banner(console.colour());
     {

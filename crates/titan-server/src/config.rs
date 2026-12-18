@@ -97,6 +97,9 @@ pub struct Config {
     /// Warn in the console when the server falls this many milliseconds behind
     /// (0 turns the warning off).
     pub slow_tick_warning_ms: u64,
+    /// Megabytes of disk for generated chunks kept so they are made only once
+    /// (0 makes them again every time).
+    pub generated_cache_mb: u64,
     /// Load the WebAssembly plugins in the `plugins` folder.
     pub plugins: bool,
 }
@@ -138,6 +141,7 @@ impl Default for Config {
             log_commands: true,
             enforce_whitelist: true,
             slow_tick_warning_ms: 2000,
+            generated_cache_mb: 256,
             plugins: true,
         }
     }
@@ -295,6 +299,11 @@ enforce_whitelist = {enforce_whitelist}
 # milliseconds behind. 0 = never warn.
 slow_tick_warning_ms = {slow_tick}
 
+# Megabytes of disk for chunks the world generator made, kept so each is made
+# only once (about 6 KB a chunk; making one again costs far more CPU than
+# reading it). 0 = keep none.
+generated_cache_mb = {generated_cache_mb}
+
 # true = load the WebAssembly plugins (.wasm files) in the plugins folder.
 # How to write one: docs/PLUGINS.md in Titan's source.
 plugins = {plugins}
@@ -358,6 +367,7 @@ seed = {seed}
             log_commands = self.log_commands,
             enforce_whitelist = self.enforce_whitelist,
             slow_tick = self.slow_tick_warning_ms,
+            generated_cache_mb = self.generated_cache_mb,
             plugins = self.plugins,
         )
     }

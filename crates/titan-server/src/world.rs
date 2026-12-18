@@ -419,6 +419,8 @@ pub struct World {
     chunks: RwLock<HashMap<(i32, i32), Chunk>>,
     /// Where the world is saved, if it is saved at all.
     storage: Option<Storage>,
+    /// Chunks the generator made, kept on disk so they are made only once.
+    gen_store: Option<crate::genstore::GenStore>,
     /// Regions with changes not yet written to disk.
     dirty: Mutex<HashSet<(i32, i32)>>,
     /// Signs and the like.
@@ -449,6 +451,7 @@ impl World {
             cache: Mutex::default(),
             chunks: RwLock::default(),
             storage: None,
+            gen_store: None,
             dirty: Mutex::default(),
             entities: crate::blockentity::BlockEntities::default(),
             entities_path: None,
@@ -487,6 +490,9 @@ impl World {
         let mut world = Self::with_generator(biome, blocks, kind, seed);
         world.chunks = RwLock::new(loaded.into_iter().map(|(key, sections)| (key, Chunk::from_sections(sections))).collect());
         world.storage = Some(storage);
+        if matches!(kind, Kind::Vanilla | Kind::Nether | Kind::End) {
+            world.gen_store = crate::genstore::GenStore::open(dir, kind.name(), seed);
+        }
         if kind == Kind::Vanilla {
             let (x, y, z) = world.spawn();
             if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32)) {
@@ -512,6 +518,20 @@ impl World {
         self.generator.spawn_point()
     }
 
+    /// The biome of every block of a chunk, by section: kept on disk with the
+    /// chunk once worked out, so the generator is not needed to send it again.
+    fn biomes_of(&self, x: i32, z: i32) -> Vec<Vec<i32>> {
+        if let Some(store) = &self.gen_store {
+            if let Some(kept) = store.biomes((x, z)) {
+                return kept;
+            }
+            let made = self.generator.biomes(x, z);
+            store.put_biomes((x, z), &made);
+            return made;
+        }
+        self.generator.biomes(x, z)
+    }
+
     /// The blocks of an unedited chunk, from the cache when it is there.
     fn generated(&self, key: (i32, i32)) -> Arc<Vec<Section>> {
         if let Some(flat) = &self.flat_sections {
@@ -520,7 +540,16 @@ impl World {
         if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).section(key) {
             return found;
         }
+        // Made before and kept on disk: read back instead of made again.
+        if let Some(kept) = self.gen_store.as_ref().and_then(|s| s.get(key, self.blocks.state_count)) {
+            let kept = Arc::new(kept);
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, kept.clone());
+            return kept;
+        }
         let made = Arc::new(self.generator.chunk(key.0, key.1));
+        if let Some(store) = &self.gen_store {
+            store.put(key, &made);
+        }
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, made.clone());
         made
     }
@@ -556,6 +585,8 @@ impl World {
     /// the next time a player needs it. Called when nobody is online.
     pub fn trim_caches(&self) {
         let _ = self.generator.trim_if_idle(std::time::Duration::ZERO);
+        // With nobody here the generator itself goes too; chunks already made are on disk.
+        self.generator.release();
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
         for chunk in self.read().values() {
             *chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -600,7 +631,7 @@ impl World {
             // Make the unedited versions first, without the lock: that can take a while.
             let keys: Vec<(i32, i32)> = self.read().keys().filter(|key| region_of(key.0, key.1) == region).copied().collect();
             let grounds: HashMap<(i32, i32), Arc<Vec<Section>>> = keys.iter().map(|&key| (key, self.generated(key))).collect();
-            let biomes: HashMap<(i32, i32), Vec<Vec<i32>>> = keys.iter().map(|&(x, z)| ((x, z), self.generator.biomes(x, z))).collect();
+            let biomes: HashMap<(i32, i32), Vec<Vec<i32>>> = keys.iter().map(|&(x, z)| ((x, z), self.biomes_of(x, z))).collect();
             let (bytes, count) = {
                 let chunks = self.read();
                 let mut selected: Vec<crate::anvil::ChunkOut> = chunks
@@ -764,7 +795,7 @@ impl World {
     /// The kind of villager that lives at a spot, by its biome (`villager_type`:
     /// 0 desert, 1 jungle, 2 plains, 3 savanna, 4 snow, 5 swamp, 6 taiga).
     pub fn villager_kind_at(&self, x: i32, y: i32, z: i32) -> i32 {
-        let sections = self.generator.biomes(x >> 4, z >> 4);
+        let sections = self.biomes_of(x >> 4, z >> 4);
         let Some(section) = sections.get(((y + 64) >> 4).clamp(0, sections.len() as i32 - 1) as usize) else { return 2 };
         let Some(&id) = section.get((((y & 15) * 16 + (z & 15)) * 16 + (x & 15)) as usize) else { return 2 };
         let name = crate::config_data::registry_entry_name("worldgen/biome", id).unwrap_or_default();
@@ -824,6 +855,11 @@ impl World {
     /// creature that turns inside).
     fn chunk_entities(&self, x: i32, z: i32, sections: &[Section]) -> Vec<crate::blockentity::Entry> {
         let mut out = self.entities.in_chunk((x, z));
+        // Working out a chunk's structures is costly; most chunks have no spawner to look for.
+        let any = sections.iter().any(|s| s.may_hold_any(|st| matches!(self.blocks.name_of(st), "spawner" | "trial_spawner")));
+        if !any {
+            return out;
+        }
         for (pos, name) in self.generator.creatures_in(x, z) {
             let Some(kind) = name.strip_suffix("_spawner") else { continue };
             if out.iter().any(|e| e.0 == pos) {
@@ -854,7 +890,7 @@ impl World {
                 return cache
                     .get_or_insert_with(|| {
                         let edges = self.edges(&chunks, x, z);
-                        encode_body(&chunk.sections, &self.generator.biomes(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &chunk.sections)).into()
+                        encode_body(&chunk.sections, &self.biomes_of(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &chunk.sections)).into()
                     })
                     .clone();
             }
@@ -867,7 +903,7 @@ impl World {
         }
         let edges = self.edges(&self.read(), x, z);
         let sections = self.generated((x, z));
-        let body: Arc<[u8]> = encode_body(&sections, &self.generator.biomes(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &sections)).into();
+        let body: Arc<[u8]> = encode_body(&sections, &self.biomes_of(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &sections)).into();
         // If the chunk was edited while it was being made, this is out of date.
         if self.read().contains_key(&(x, z)) {
             return self.chunk_body(x, z);

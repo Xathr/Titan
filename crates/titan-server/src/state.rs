@@ -129,6 +129,7 @@ pub struct Shared {
 impl Shared {
     pub fn new(config: Config, timing: PlayTiming) -> std::io::Result<Self> {
         let config_data = ConfigData::load().expect("embedded registry data is valid");
+        crate::genstore::set_limit_mb(config.generated_cache_mb);
         let biome = registry_entry_id("worldgen/biome", "plains").expect("plains biome exists");
         let overworld_type =
             registry_entry_id("dimension_type", "overworld").expect("overworld dimension exists");

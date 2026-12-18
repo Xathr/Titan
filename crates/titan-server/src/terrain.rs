@@ -133,7 +133,11 @@ struct Palette {
 pub struct Generator {
     kind: Kind,
     seed: u64,
-    vanilla: Option<Box<Vanilla>>,
+    /// The game's generator, made the first time it is needed (the nether's
+    /// and the end's often never are, and it takes several megabytes).
+    vanilla: std::sync::RwLock<Option<std::sync::Arc<Vanilla>>>,
+    /// Where players arrive, worked out once (it outlives the generator).
+    spawn: std::sync::OnceLock<(i32, i32, i32)>,
     p: Palette,
     biomes: BiomeIds,
     /// What flat worlds are made of: one biome everywhere.
@@ -149,8 +153,6 @@ struct Vanilla {
     states: Vec<u16>,
     /// The registry ID of each biome the generator names.
     biome_ids: Vec<i32>,
-    /// Where players stand when they arrive, worked out once.
-    spawn: std::sync::OnceLock<(i32, i32, i32)>,
     /// Fluid blocks of newly made chunks that should be ticked (see [`Generator::take_pending_fluids`]).
     pending_fluids: std::sync::Mutex<Vec<(i32, i32, i32)>>,
 }
@@ -189,7 +191,7 @@ impl Vanilla {
         let biome_ids = (0..overworld.biome_count())
             .map(|i| crate::config_data::registry_entry_id("worldgen/biome", overworld.biome_name(i as u16)).unwrap_or(0))
             .collect();
-        Self { overworld, states, biome_ids, spawn: std::sync::OnceLock::new(), pending_fluids: std::sync::Mutex::new(Vec::new()) }
+        Self { overworld, states, biome_ids, pending_fluids: std::sync::Mutex::new(Vec::new()) }
     }
 
     /// A place to stand near `(x, z)`: open ground with nothing over it, read
@@ -339,27 +341,56 @@ impl Generator {
             spruce_leaves: state("spruce_leaves[persistent=true]"),
             ores,
         };
-        let vanilla = matches!(kind, Kind::Vanilla | Kind::Nether | Kind::End).then(|| Box::new(Vanilla::new(seed, blocks, kind)));
-        Self { kind, seed, vanilla, p, biomes: BiomeIds::load(), flat_biome }
+        let _ = blocks;
+        Self { kind, seed, vanilla: std::sync::RwLock::new(None), spawn: std::sync::OnceLock::new(), p, biomes: BiomeIds::load(), flat_biome }
     }
 
     pub fn kind(&self) -> Kind {
         self.kind
     }
 
+    /// The game's generator, made now if it was not yet (worlds of the game's kinds only).
+    fn vanilla(&self) -> Option<std::sync::Arc<Vanilla>> {
+        if !matches!(self.kind, Kind::Vanilla | Kind::Nether | Kind::End) {
+            return None;
+        }
+        if let Some(made) = self.vanilla.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            return Some(made.clone());
+        }
+        let mut slot = self.vanilla.write().unwrap_or_else(|e| e.into_inner());
+        let made = slot.get_or_insert_with(|| {
+            let made = std::sync::Arc::new(Vanilla::new(self.seed, &WorldBlocks::load(), self.kind));
+            // What was only needed while building it goes back to the system.
+            crate::stats::give_back_memory();
+            made
+        });
+        Some(made.clone())
+    }
+
+    /// The generator itself, if it is built, without building it.
+    fn built(&self) -> Option<std::sync::Arc<Vanilla>> {
+        self.vanilla.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// Lets go of the game's generator (its tables take several megabytes); it
+    /// is built again if a chunk nobody has seen is needed.
+    pub fn release(&self) {
+        *self.vanilla.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
     /// The creatures the structures in a chunk come with: where each stands and its kind.
     /// The structure whose piece holds the block at a spot, if one does.
     pub fn structure_at(&self, pos: (i32, i32, i32)) -> Option<String> {
-        self.vanilla.as_ref()?.overworld.structure_at(pos.0, pos.1, pos.2)
+        self.vanilla()?.overworld.structure_at(pos.0, pos.1, pos.2)
     }
 
     pub fn creatures_in(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
-        self.vanilla.as_ref().map_or_else(Vec::new, |v| v.overworld.chunk_creatures(cx, cz))
+        self.vanilla().map_or_else(Vec::new, |v| v.overworld.chunk_creatures(cx, cz))
     }
 
     /// The loot table of the container a generated structure put at a spot, if one did.
     pub fn loot_table_at(&self, pos: (i32, i32, i32)) -> Option<String> {
-        let vanilla = self.vanilla.as_ref()?;
+        let vanilla = self.vanilla()?;
         vanilla.overworld.chunk_loot(pos.0 >> 4, pos.2 >> 4).into_iter().find(|(at, _)| *at == pos).map(|(_, table)| table)
     }
 
@@ -422,7 +453,7 @@ impl Generator {
             Kind::Flat => [self.flat_biome; 256],
             Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4)))),
             Kind::Vanilla | Kind::Nether | Kind::End => {
-                let vanilla = self.vanilla.as_ref().expect("vanilla generator");
+                let vanilla = self.vanilla().expect("vanilla generator");
                 return vanilla.overworld.chunk_block_biomes(cx, cz).iter().map(|section| section.iter().map(|&i| vanilla.biome_ids[usize::from(i)]).collect()).collect();
             }
         };
@@ -437,7 +468,7 @@ impl Generator {
             Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - MIN_Y + 1) as u16,
             Kind::Nether | Kind::End => (128 - MIN_Y) as u16,
             Kind::Vanilla => {
-                let ground = self.vanilla.as_ref().expect("vanilla generator").overworld.surface_estimate(x, z);
+                let ground = self.vanilla().expect("vanilla generator").overworld.surface_estimate(x, z);
                 (ground.max(SEA_LEVEL) - MIN_Y + 1).clamp(1, HEIGHT) as u16
             }
         }
@@ -447,18 +478,18 @@ impl Generator {
     /// The fluid blocks of chunks made since the last call, to be ticked so
     /// water and lava that meet at the edge of aquifers settle.
     pub fn take_pending_fluids(&self) -> Vec<(i32, i32, i32)> {
-        self.vanilla.as_ref().map(|v| std::mem::take(&mut *v.pending_fluids.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default()
+        self.built().map(|v| std::mem::take(&mut *v.pending_fluids.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default()
     }
 
     /// How much the generator's caches hold, for measuring.
     #[cfg(test)]
     pub fn cache_bytes(&self) -> [(usize, usize); 3] {
-        self.vanilla.as_ref().map(|v| v.overworld.cache_bytes()).unwrap_or_default()
+        self.built().map(|v| v.overworld.cache_bytes()).unwrap_or_default()
     }
 
     /// Lets go of the generator's kept chunks when nothing was generated for `idle`.
     pub fn trim_if_idle(&self, idle: std::time::Duration) -> bool {
-        self.vanilla.as_ref().is_some_and(|vanilla| vanilla.overworld.trim_if_idle(idle))
+        self.built().is_some_and(|vanilla| vanilla.overworld.trim_if_idle(idle))
     }
 
     pub fn spawn_point(&self) -> (f64, f64, f64) {
@@ -467,7 +498,10 @@ impl Generator {
             Kind::Nether => (0.5, 64.0, 0.5),
             Kind::End => (100.5, 49.0, 0.5),
             Kind::Terrain | Kind::Vanilla => {
-                let ground_at = |x: i32, z: i32| match &self.vanilla {
+                if let Some(&(x, y, z)) = self.spawn.get() {
+                    return (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+                }
+                let ground_at = |x: i32, z: i32| match self.vanilla() {
                     Some(vanilla) => vanilla.overworld.surface_estimate(x, z),
                     None => self.surface(x, z),
                 };
@@ -487,9 +521,9 @@ impl Generator {
                         }
                     }
                 }
-                match &self.vanilla {
+                match self.vanilla() {
                     Some(v) => {
-                        let (x, y, z) = *v.spawn.get_or_init(|| v.stand_at(best.0, best.1));
+                        let (x, y, z) = *self.spawn.get_or_init(|| v.stand_at(best.0, best.1));
                         (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5)
                     }
                     None => (f64::from(best.0) + 0.5, f64::from(ground_at(best.0, best.1) + 1), f64::from(best.1) + 0.5),
@@ -503,7 +537,7 @@ impl Generator {
         match self.kind {
             Kind::Flat => self.flat(),
             Kind::Terrain => self.terrain(cx, cz),
-            Kind::Vanilla | Kind::Nether | Kind::End => self.vanilla.as_ref().expect("vanilla generator").sections(cx, cz),
+            Kind::Vanilla | Kind::Nether | Kind::End => self.vanilla().expect("vanilla generator").sections(cx, cz),
         }
     }
 

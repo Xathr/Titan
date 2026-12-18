@@ -120,6 +120,28 @@ pub fn process_memory() -> Option<(u64, u64)> {
     }
 }
 
+/// Sets up the memory allocator for a server (on Linux with glibc): at most
+/// two arenas, so the world generator's threads do not each keep their own
+/// pool of freed memory, and large buffers kept in the heap rather than
+/// handed back to the system after every chunk (which made each chunk fault
+/// its pages in afresh). Freed memory is still given back when the server
+/// goes quiet ([`give_back_memory`]).
+pub fn tune_allocator() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn mallopt(param: i32, value: i32) -> i32;
+        }
+        const M_MMAP_THRESHOLD: i32 = -3;
+        const M_ARENA_MAX: i32 = -8;
+        // SAFETY: `mallopt` is glibc's documented call; it takes plain numbers.
+        unsafe {
+            mallopt(M_ARENA_MAX, 2);
+            mallopt(M_MMAP_THRESHOLD, 32 << 20);
+        }
+    }
+}
+
 /// Hands memory the server has freed back to the operating system (on Linux
 /// with glibc, which keeps freed memory otherwise; elsewhere it already does).
 pub fn give_back_memory() {
