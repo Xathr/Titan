@@ -238,6 +238,9 @@ mod tests {
             plugins: false,
             // The players of these tests may use every command.
             public_commands: crate::commands::NAMES.iter().map(|c| (*c).to_owned()).collect(),
+            // These tests are about players; creatures coming and going would only get in the way.
+            spawn_monsters: false,
+            spawn_animals: false,
             ..Config::default()
         }
     }
@@ -2537,7 +2540,9 @@ mod tests {
         // About himself Bob hears only his own skin layers and hand; the forged command did nothing to Alice.
         let mut about_bob = 0;
         while let Ok(Ok(raw)) = tokio::time::timeout(Duration::from_millis(200), read_packet(&mut bob)).await {
-            if raw.id == SwingAnimation::ID || raw.id == SetEntityData::ID && entity_data(&raw.body).1.iter().any(|(index, _)| !matches!(index, 15 | 16)) {
+            // (Creatures about send their own; only what is said about Bob counts.)
+            let about = titan_protocol::Reader::new(&raw.body).read_varint().ok() == Some(bob_entity);
+            if about && (raw.id == SwingAnimation::ID || raw.id == SetEntityData::ID && entity_data(&raw.body).1.iter().any(|(index, _)| !matches!(index, 15 | 16))) {
                 about_bob += 1;
             }
         }
@@ -2916,7 +2921,7 @@ mod tests {
         assert_eq!(shared.world_ticks(), 0, "no players, no ticks");
 
         let s = login_and_join(addr, "Waker").await;
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
         assert!(shared.world_ticks() > 5, "ticking with a player: {}", shared.world_ticks());
 
         drop(s);

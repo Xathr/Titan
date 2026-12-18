@@ -153,3 +153,36 @@ What changed:
   working buffers are not handed back to the system and faulted in again
   every time. Memory goes back to the system after startup and when the
   server goes quiet.
+
+## December 2026, third pass: 20 real players
+
+The test bot used packet numbers from an older version of the game, so it
+never took part in the world (it was thrown out after 30 seconds and never
+walked); the earlier "20 walking players" figures were really idle
+connections. With the bot fixed (it now takes the numbers from the protocol
+crate), on the vanilla generator, seed 42, view distance 8:
+
+| | |
+|---|---|
+| Idle, existing world | 12 MB, ready in 0.006 s |
+| Idle after startup, new world | 20 MB, ready in 0.6 s |
+| 20 players arriving on new land | most of the CPU is the terrain generator, as expected |
+| 20 players walking, steady (100 creatures about) | about 4% of one core, 76 MB |
+| After everyone leaves | 28 MB |
+
+What changed:
+
+* **An existing world does not build the generator at startup.** Its spawn
+  point is read back from `level.dat`; the generator is built when a chunk
+  first has to be made.
+* **Creatures look at blocks through a table worked out once per block
+  state**, and chunks are found with a quicker hash (finding a path was most
+  of the CPU before; now it is not in the profile).
+* **A new chunk's structures are worked out away from the tick.** Peopling
+  new chunks with their structures' creatures and spawners worked out each
+  chunk's features in the middle of a tick, stalling the world for half a
+  second at a time while players explored; now that is done in the background
+  and the creatures put there when it is ready. The longest tick seen with 20
+  players arriving on new land fell from 600 ms to 73 ms.
+* **The chunks round each player stay in memory** (400 rather than 96), so
+  creatures move and spawn in all of them.

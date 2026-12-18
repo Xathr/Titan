@@ -120,6 +120,17 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
                 world.world.block_at(cx * 16, 64, cz * 16);
             });
         }
+        // The creatures of new chunks' structures are worked out in the background.
+        let wanted = shared.mobs.wanted_creatures();
+        if !wanted.is_empty() {
+            let world = std::sync::Arc::clone(shared);
+            tokio::task::spawn_blocking(move || {
+                for chunk in wanted {
+                    let found = world.world.structure_creatures(chunk.0, chunk.1);
+                    world.mobs.creatures_found(chunk, found);
+                }
+            });
+        }
         shared.tick_furnaces();
         shared.fight.tick(shared, ticks);
         if ticks % IDLE_CHECK_TICKS == 0 {

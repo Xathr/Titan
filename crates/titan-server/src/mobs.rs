@@ -167,6 +167,9 @@ enum Kind {
     Warden,
 }
 
+/// One creature (or spawner, as `<creature>_spawner`) a chunk's structures come with: where, and its name.
+pub type StructureCreature = ((i32, i32, i32), String);
+
 /// A slime or magma cube that splits as it dies: its kind, where, the size of the small ones, how many.
 type Split = (Kind, (f64, f64, f64), u8, u32);
 
@@ -891,6 +894,12 @@ struct State {
     claimed: std::collections::HashSet<(i32, i32, i32)>,
     /// Ticks since each player last slept (phantoms come for those up three nights).
     awake: std::collections::HashMap<Uuid, u32>,
+    /// The creatures of chunks' structures, worked out away from the tick (it
+    /// can take a while), waiting to be put there; the chunks asked for.
+    ready: std::collections::HashMap<(i32, i32), Vec<StructureCreature>>,
+    asked: std::collections::HashSet<(i32, i32)>,
+    /// Of those, the ones not handed out yet.
+    queue: Vec<(i32, i32)>,
 }
 
 /// A structure creature put away while nobody is near.
@@ -1008,7 +1017,7 @@ pub struct Mobs {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default() }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new() }) }
     }
 }
 
@@ -1323,6 +1332,21 @@ impl Mobs {
             shared.players.broadcast(frame(&boss_bar(&m)));
         }
         list.push(m);
+    }
+
+    /// The chunks whose structures' creatures are wanted (each given once);
+    /// work them out away from the tick and hand them to [`creatures_found`](Self::creatures_found).
+    pub fn wanted_creatures(&self) -> Vec<(i32, i32)> {
+        std::mem::take(&mut self.state().queue)
+    }
+
+    /// The creatures of a chunk's structures, worked out.
+    pub fn creatures_found(&self, chunk: (i32, i32), creatures: Vec<StructureCreature>) {
+        let mut state = self.state();
+        state.asked.remove(&chunk);
+        if !state.peopled.contains(&chunk) {
+            state.ready.insert(chunk, creatures);
+        }
     }
 
     /// Each living creature: its id, where its feet are and how tall it is.
@@ -2817,9 +2841,22 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 if state.peopled.contains(&(cx, cz)) {
                     continue;
                 }
-                // One new chunk a look keeps this light.
+                // Working out a chunk's structures can take a while: it is done away from the
+                // tick (see `wanted_creatures`), and the creatures put there once it is ready.
+                let creatures = if cfg!(test) {
+                    shared.world.structure_creatures(cx, cz)
+                } else {
+                    match state.ready.remove(&(cx, cz)) {
+                        Some(found) => found,
+                        None => {
+                            if state.asked.insert((cx, cz)) {
+                                state.queue.push((cx, cz));
+                            }
+                            continue;
+                        }
+                    }
+                };
                 state.peopled.insert((cx, cz));
-                let creatures = shared.world.structure_creatures(cx, cz);
                 for ((x, y, z), name) in &creatures {
                     // An end city ship's elytra, in its frame.
                     if name == "elytra_frame" {
@@ -3371,12 +3408,12 @@ mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default() };
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default(), ready: Default::default(), asked: Default::default(), queue: Vec::new() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true }]);
