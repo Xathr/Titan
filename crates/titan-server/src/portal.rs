@@ -23,6 +23,10 @@ const MAX_SIZE: i32 = 21;
 pub struct Portals {
     known: Mutex<Vec<(Pos, char)>>,
     file: Option<PathBuf>,
+    /// Where each portal used leads (a place in it, and where one stands in the
+    /// other world's), so a pair stays a pair even when the other is far from
+    /// where the search for it would look.
+    links: Mutex<Vec<(Pos, (f64, f64, f64))>>,
 }
 
 impl Portals {
@@ -41,7 +45,7 @@ impl Portals {
                     .collect()
             })
             .unwrap_or_default();
-        Self { known: Mutex::new(known), file }
+        Self { known: Mutex::new(known), file, links: Mutex::new(Vec::new()) }
     }
 
     pub fn save(&self) -> std::io::Result<()> {
@@ -62,6 +66,18 @@ impl Portals {
         if !known.iter().any(|(p, _)| *p == corner) {
             known.push((corner, axis));
         }
+    }
+
+    /// Remembers that the portal at `from` leads to `to`.
+    fn link(&self, from: Pos, to: (f64, f64, f64)) {
+        let mut links = self.links.lock().unwrap_or_else(|e| e.into_inner());
+        links.retain(|(p, _)| (p.0 - from.0).abs() > 3 || (p.1 - from.1).abs() > 4 || (p.2 - from.2).abs() > 3);
+        links.push((from, to));
+    }
+
+    /// Where the portal at (or within a few blocks of) `from` was last found to lead.
+    fn linked(&self, from: Pos) -> Option<(f64, f64, f64)> {
+        self.links.lock().unwrap_or_else(|e| e.into_inner()).iter().find(|(p, _)| (p.0 - from.0).abs() <= 3 && (p.1 - from.1).abs() <= 4 && (p.2 - from.2).abs() <= 3).map(|l| l.1)
     }
 
     fn forget(&self, corner: Pos) {
@@ -230,12 +246,20 @@ pub fn destination(here: &Shared, there: &Shared, from: (f64, f64, f64)) -> (f64
     let (x, z) = ((from.0 * scale).clamp(-limit, limit).floor() as i32, (from.2 * scale).clamp(-limit, limit).floor() as i32);
     let y = (from.1.floor() as i32).clamp(1, if there.dim == 1 { 120 } else { 300 });
     let axis = nearby_axis(here, from);
-    let radius = if there.dim == 1 { 16 } else { 128 };
-    if let Some(shape) = known_near(there, (x, y, z), radius) {
-        return shape.standing_place();
+    let cell = (from.0.floor() as i32, from.1.floor() as i32, from.2.floor() as i32);
+    // A portal that was gone through before leads where it led, while that one still stands.
+    if let Some(to) = here.portals.linked(cell).filter(|&to| inside(there, to)) {
+        return to;
     }
-    let shape = build(there, (x, y, z), axis);
-    shape.standing_place()
+    let radius = if there.dim == 1 { 16 } else { 128 };
+    let to = match known_near(there, (x, y, z), radius) {
+        Some(shape) => shape.standing_place(),
+        None => build(there, (x, y, z), axis).standing_place(),
+    };
+    // Both ways, so the way back is the way that was come.
+    here.portals.link(cell, to);
+    there.portals.link((to.0.floor() as i32, to.1.floor() as i32, to.2.floor() as i32), from);
+    to
 }
 
 /// The axis of the portal the player stands in, so the new one faces the same way.
