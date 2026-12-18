@@ -159,6 +159,7 @@ pub mod rule {
     pub const SPAWNERS: usize = index("spawner_blocks_work");
     pub const SPAWN_MOBS: usize = index("spawn_mobs");
     pub const SPAWN_MONSTERS: usize = index("spawn_monsters");
+    pub const SPAWN_PHANTOMS: usize = index("spawn_phantoms");
     pub const TNT_EXPLODES: usize = index("tnt_explodes");
     pub const WATER_SOURCE_CONVERSION: usize = index("water_source_conversion");
 }

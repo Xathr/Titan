@@ -327,6 +327,7 @@ where
     shared.mobs.join_packets(&mut out)?;
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
+    shared.shots.join_packets(&mut out);
     shared.fight.join_packets(&mut out)?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
@@ -649,7 +650,7 @@ where
                             let damage = (crate::combat::attack_damage(item) + vitals.effects.attack_bonus()).max(0.0) * strength * if strength > 0.9 && falling { 1.5 } else { 1.0 };
                             let me = slot.position();
                             let weapon = slot.held_stack();
-                            let mut landed = shared.frames.attack(&shared, hit.entity_id, slot.game_mode() == 1) || shared.vehicles.attack(&shared, me, slot.game_mode() == 1, hit.entity_id) || shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, damage) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
+                            let mut landed = shared.shots.attack(&shared, (me.0, me.1 + 1.62, me.2), (slot.uuid(), slot.entity_id()), hit.entity_id) || shared.frames.attack(&shared, hit.entity_id, slot.game_mode() == 1) || shared.vehicles.attack(&shared, me, slot.game_mode() == 1, hit.entity_id) || shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, damage) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
                             if !landed && shared.rules.on(crate::gamerules::rule::PVP) {
                                 // Another player, if fighting is allowed and they are in reach.
                                 if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
@@ -928,6 +929,12 @@ where
                         burning_until = Some(now + std::time::Duration::from_secs(lasts));
                     } else if burning_until.is_some_and(|t| t > now) && !wet && fire_hurts {
                         shared.players.hurt_player(slot.uuid(), 0.5);
+                    }
+                    // A blaze's fireball sets you alight.
+                    let lit = slot.take_ignite();
+                    if lit > 0 && fire_hurts && !wet {
+                        let until = now + std::time::Duration::from_secs(u64::from(lit));
+                        burning_until = Some(burning_until.map_or(until, |t| t.max(until)));
                     }
                     if wet {
                         burning_until = None;
@@ -1265,6 +1272,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     shared.mobs.join_packets(&mut out)?;
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
+    shared.shots.join_packets(&mut out);
     shared.fight.join_packets(&mut out)?;
     if shared.dim != 2 {
         encode_typed(&mut out, &crate::dragon::Fight::leave_packet())?;

@@ -92,6 +92,8 @@ pub struct Shared {
     pub eyes: crate::portal::Eyes,
     pub frames: crate::frames::Frames,
     pub vaults: crate::archaeology::Vaults,
+    /// Fireballs and shulker bullets in flight.
+    pub shots: crate::shots::Shots,
     /// The game rules and difficulty, the same in every dimension.
     pub rules: Arc<crate::gamerules::Rules>,
     /// Index of the overworld clock in the `world_clock` registry.
@@ -201,6 +203,7 @@ impl Shared {
                 }
                 frames
             },
+            shots: Default::default(),
             vaults: {
                 let vaults = crate::archaeology::Vaults::default();
                 if !config.world_dir.as_os_str().is_empty() {
@@ -284,6 +287,7 @@ impl Shared {
                 }
                 frames
             },
+            shots: Default::default(),
             vaults: {
                 let vaults = crate::archaeology::Vaults::default();
                 if saved {

@@ -1,6 +1,12 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Monsters in the dark, fixed.** Monsters now find caves and dark rooms: each try looks at every floor in a column near your height (not one random height), they come in small groups, there are twice as many tries, and monsters out of sight more than 32 blocks away wander off now and then (as in the game) so they no longer use up the room for new ones. New `titan.toml` files allow 20 monsters a player (was 5); an existing file keeps its number.
+- **Spawners start sooner.** A spawner makes its first creatures a second after you come near (it could take up to forty seconds), and places them the way the game does, a level up or down included.
+- **Ghast and blaze fireballs.** Ghasts open their mouths and shoot fireballs you can see; they blow up and set fires where they land, and hitting one sends it back (a ghast hit by its own fireball dies). Blazes shoot volleys of three small fireballs that burn.
+- **Shulkers** sit in end cities, open up when a player comes near and shoot bullets that follow you and make you float. They drop shulker shells.
+- **Phantoms.** After three days without sleep, phantoms come at night when you are under the open sky: they circle high and swoop down. They burn by day and drop membranes. The `spawn_phantoms` game rule turns them off.
+- **Striders** walk on the nether's lava seas and drop string.
 - **More redstone.** Tripwire hooks with string between them give a signal when something walks through. Target blocks give a signal for an arrow, stronger the nearer the middle. Sculk sensors hear steps and blocks changing within eight blocks and give a signal by how near. Pistons move slime and honey blocks with everything stuck to them (up to twelve blocks; slime and honey do not stick to each other).
 - **Dragon respawning.** End crystals can be put on obsidian or bedrock (and blow up when hit). Four on the rim of the exit portal, one each side, after the dragon has been beaten, call it back: ten seconds later they go, the way home shuts, and a new dragon rises with new crystals on the spikes.
 - **Vaults.** A trial chamber vault opens to a trial key (an ominous vault to an ominous key) and throws out a reward from the game's own tables; each vault rewards each player once (kept in `vaults.txt`).

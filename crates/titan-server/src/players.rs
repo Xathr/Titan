@@ -281,6 +281,8 @@ struct Member {
     effects_in: Vec<crate::effects::Effect>,
     /// How fast they dig, from their effects (1 normally).
     dig_speed: f32,
+    /// Seconds to set the player burning for (a blaze's fireball), for their connection to take.
+    ignite: u32,
 }
 
 impl Member {
@@ -535,6 +537,11 @@ impl Players {
     }
 
     /// Every player here with where they are, whatever their game mode.
+    /// The players in bed.
+    pub fn asleep(&self) -> Vec<Uuid> {
+        self.members().iter().filter(|(_, m)| m.asleep_since.is_some()).map(|(id, _)| *id).collect()
+    }
+
     pub fn targets_all(&self) -> Vec<(Uuid, (f64, f64, f64))> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
@@ -582,6 +589,13 @@ impl Players {
         if let Some(m) = self.members().get_mut(&uuid) {
             m.damage += amount;
             m.hit_by = Some((attacker, push));
+        }
+    }
+
+    /// Sets a player burning for `seconds`.
+    pub fn ignite(&self, uuid: Uuid, seconds: u32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.ignite = m.ignite.max(seconds);
         }
     }
 
@@ -804,6 +818,7 @@ impl Players {
                 asleep_since: None,
                 effects_in: Vec::new(),
                 dig_speed: 1.0,
+                ignite: 0,
             },
         );
         drop(members);
@@ -892,6 +907,10 @@ impl PlayerSlot<'_> {
     }
 
     /// Effects given to this player from elsewhere since the last look.
+    pub fn take_ignite(&self) -> u32 {
+        self.players.members().get_mut(&self.uuid).map_or(0, |m| std::mem::take(&mut m.ignite))
+    }
+
     pub fn take_effects(&self) -> Vec<crate::effects::Effect> {
         self.players.members().get_mut(&self.uuid).map(|m| std::mem::take(&mut m.effects_in)).unwrap_or_default()
     }

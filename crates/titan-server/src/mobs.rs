@@ -42,6 +42,11 @@ const BABY: u8 = 16;
 /// they now share with animals), and the size made.
 const SLIME_SIZE: u8 = 17;
 const MAGMA_CUBE_SIZE: i32 = 2;
+/// Whether a ghast's mouth is open, and how far a shulker has opened, in their entity data.
+const GHAST_CHARGING: u8 = 16;
+const SHULKER_PEEK: u8 = 17;
+/// Ticks without sleep before phantoms come (three days).
+const INSOMNIA: u32 = 72_000;
 const LOVE_TICKS: u32 = 600;
 const GROW_TICKS: u32 = 24_000;
 const REST_TICKS: u32 = 6_000;
@@ -92,6 +97,12 @@ enum Kind {
     Blaze,
     WitherSkeleton,
     Enderman,
+    /// Flies over players who have not slept for three nights.
+    Phantom,
+    /// Walks on the nether's lava.
+    Strider,
+    /// Sits in an end city's walls and shoots bullets that lift you.
+    Shulker,
 }
 
 /// How a monster fights.
@@ -147,6 +158,9 @@ impl Kind {
             Kind::Blaze => "blaze",
             Kind::WitherSkeleton => "wither_skeleton",
             Kind::Enderman => "enderman",
+            Kind::Phantom => "phantom",
+            Kind::Strider => "strider",
+            Kind::Shulker => "shulker",
         }
     }
 
@@ -168,7 +182,9 @@ impl Kind {
             Kind::MagmaCube => Style::Melee(4.0),
             Kind::Enderman => Style::Melee(7.0),
             Kind::Ghast => Style::Spell(6.0, 60, 32.0, "entity.ghast.shoot"),
-            Kind::Blaze => Style::Spell(5.0, 60, 16.0, "entity.blaze.shoot"),
+            Kind::Blaze => Style::Spell(5.0, 100, 16.0, "entity.blaze.shoot"),
+            Kind::Shulker => Style::Spell(4.0, 40, 16.0, "entity.shulker.shoot"),
+            Kind::Phantom => Style::Melee(6.0),
             _ => Style::Melee(HIT_DAMAGE),
         }
     }
@@ -210,12 +226,15 @@ impl Kind {
             "blaze" => Kind::Blaze,
             "wither_skeleton" => Kind::WitherSkeleton,
             "enderman" => Kind::Enderman,
+            "phantom" => Kind::Phantom,
+            "strider" => Kind::Strider,
+            "shulker" => Kind::Shulker,
             _ => return None,
         })
     }
 
     fn hostile(self) -> bool {
-        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton)
+        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker)
     }
 
     /// Leaves players be until one hurts it (or, for zombified piglins, one of its kind near it).
@@ -225,7 +244,7 @@ impl Kind {
 
     /// Floats in the air instead of walking (and falling).
     fn flies(self) -> bool {
-        matches!(self, Kind::Ghast | Kind::Blaze)
+        matches!(self, Kind::Ghast | Kind::Blaze | Kind::Phantom)
     }
 
     /// The id in the entity type registry.
@@ -261,6 +280,9 @@ impl Kind {
             Kind::Blaze => 14,
             Kind::WitherSkeleton => 152,
             Kind::Enderman => 42,
+            Kind::Phantom => 102,
+            Kind::Strider => 134,
+            Kind::Shulker => 117,
         }
     }
 
@@ -310,6 +332,9 @@ impl Kind {
             Kind::Blaze => "entity.blaze.ambient",
             Kind::WitherSkeleton => "entity.wither_skeleton.ambient",
             Kind::Enderman => "entity.enderman.ambient",
+            Kind::Phantom => "entity.phantom.ambient",
+            Kind::Strider => "entity.strider.ambient",
+            Kind::Shulker => "entity.shulker.ambient",
         }
     }
 
@@ -337,6 +362,8 @@ impl Kind {
             Kind::Ghast => 10.0,
             // The middle size of the three (as `MAGMA_CUBE_SIZE` makes them).
             Kind::MagmaCube => 4.0,
+            Kind::Phantom | Kind::Strider => 20.0,
+            Kind::Shulker => 30.0,
         }
     }
 
@@ -382,6 +409,9 @@ impl Kind {
             Kind::Blaze => &[("blaze_rod", 0, 1)],
             Kind::WitherSkeleton => &[("coal", 0, 1), ("bone", 0, 2)],
             Kind::Enderman => &[("ender_pearl", 0, 1)],
+            Kind::Phantom => &[("phantom_membrane", 0, 1)],
+            Kind::Strider => &[("string", 2, 5)],
+            Kind::Shulker => &[("shulker_shell", 0, 1)],
         }
     }
 }
@@ -438,6 +468,10 @@ struct Mob {
     angry: u32,
     /// Ticks a piglin has left looking over gold it was given, before it barters.
     admire: u32,
+    /// A blaze's fireballs so far in this volley; whether a shulker is open; a ghast's mouth.
+    burst: u8,
+    /// The height a phantom circles over.
+    high: f64,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -473,6 +507,8 @@ struct State {
     trials: std::collections::HashMap<(i32, i32, i32), Trial>,
     /// Workstations a villager has taken.
     claimed: std::collections::HashSet<(i32, i32, i32)>,
+    /// Ticks since each player last slept (phantoms come for those up three nights).
+    awake: std::collections::HashMap<Uuid, u32>,
 }
 
 /// A structure creature put away while nobody is near.
@@ -546,7 +582,7 @@ impl State {
                 }
                 Some(&"W") => {
                     if let (Some(x), Some(y), Some(z), Some(kind)) = (int(1), int(2), int(3), parts.get(4).and_then(|n| Kind::of_structure(n))) {
-                        let delay = self.rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
+                        let delay = SPAWNER_FIRST;
                         self.spawners.insert((x, y, z), (kind, delay));
                     }
                 }
@@ -560,6 +596,8 @@ impl State {
 const SPAWNER_REACH: f64 = 16.0;
 /// Ticks between a spawner's goes: the game picks from 200 to 800.
 const SPAWNER_DELAY: (f64, f64) = (200.0, 800.0);
+/// A spawner starts a second after a player comes near, as in the game.
+const SPAWNER_FIRST: u32 = 20;
 
 pub struct Mobs {
     state: Mutex<State>,
@@ -568,7 +606,7 @@ pub struct Mobs {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default() }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default() }) }
     }
 }
 
@@ -677,7 +715,7 @@ impl Mobs {
             shared.world.entities().set_spawner(clicked, creature);
             shared.world.forget_encoding((clicked.0 >> 4, clicked.2 >> 4));
             shared.players.broadcast(frame(&titan_protocol::packets::play::BlockEntityData { pos: clicked, kind: crate::blockentity::SPAWNER_TYPE, nbt: crate::blockentity::spawner_nbt(creature) }));
-            let delay = state.rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
+            let delay = SPAWNER_FIRST;
             state.spawners.insert(clicked, (kind, delay));
             return true;
         }
@@ -712,6 +750,18 @@ impl Mobs {
     }
 
     /// Where every living creature is.
+    /// Each living creature: its id, where its feet are and how tall it is.
+    pub fn bodies(&self) -> Vec<(i32, (f64, f64, f64), f64)> {
+        self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, if m.kind == Kind::Ghast { 4.0 } else if m.kind == Kind::Shulker { 1.0 } else { 1.8 })).collect()
+    }
+
+    /// A creature was struck by a fireball or bullet at `at`; `by` the player
+    /// who turned it back, if one did. A ghast's own fireball sent back kills it.
+    pub fn shot(&self, shared: &Shared, entity_id: i32, at: (f64, f64, f64), by: Option<(Uuid, i32)>, damage: f32) {
+        let ghast = self.state().list.iter().any(|m| m.id == entity_id && m.kind == Kind::Ghast);
+        self.hurt(shared, at, by, entity_id, if ghast && by.is_some() { 1000.0 } else { damage }, f64::MAX);
+    }
+
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
         self.state().list.iter().filter(|m| m.dead == 0).map(|m| m.pos).collect()
     }
@@ -942,7 +992,7 @@ impl Mobs {
                 t.restock();
             }
         }
-        let State { list, rng, away, spawners, trials, .. } = &mut *state;
+        let State { list, rng, away, spawners, trials, awake, .. } = &mut *state;
         if shared.rules.on(crate::gamerules::rule::SPAWNERS) && shared.rules.difficulty() > 0 {
             run_spawners(shared, &players, list, rng, spawners);
             // Trial spawners found among the spawners (from before they were told apart).
@@ -971,7 +1021,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -997,6 +1047,13 @@ impl Mobs {
                     shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 60 }), cell(m.pos.0), cell(m.pos.2));
                     gone.push(m.id);
                 }
+                continue;
+            }
+            let nearest = players.iter().map(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2)).fold(f64::MAX, f64::min).sqrt();
+            // A wild monster nobody is near may wander off now and then (one chance in 800 a
+            // tick, as in the game), so the ones out of sight do not use up the room for more.
+            if m.home.is_none() && m.dead == 0 && (m.kind.hostile() || m.kind.neutral()) && nearest > 32.0 && rng.next() % 800 == 0 {
+                gone.push(m.id);
                 continue;
             }
             let near = players.iter().any(|p| ((p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2)).sqrt() < DESPAWN_DISTANCE);
@@ -1026,7 +1083,7 @@ impl Mobs {
                     m.cooldown -= 1;
                 }
                 // Sunlight burns zombies away.
-                if matches!(m.kind, Kind::Zombie | Kind::Skeleton) && !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
+                if matches!(m.kind, Kind::Zombie | Kind::Skeleton | Kind::Phantom) && !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
                     gone.push(m.id);
                     continue;
                 }
@@ -1034,6 +1091,9 @@ impl Mobs {
                 m.hunting = prey.is_some();
                 if let Some((id, p, d2)) = prey {
                     m.target = Some((p.0, p.2));
+                    if m.kind == Kind::Phantom {
+                        m.high = p.1;
+                    }
                     m.panic = 0;
                     let style = m.kind.style();
                     // Guardians keep to their water; they only turn to look.
@@ -1064,11 +1124,47 @@ impl Mobs {
                                 m.target = None;
                                 m.path.clear();
                             }
-                            if d2 < reach * reach && (p.1 - m.pos.1).abs() < reach && m.cooldown == 0 {
+                            let in_reach = d2 < reach * reach && (p.1 - m.pos.1).abs() < reach;
+                            // A ghast opens its mouth half a second before it shoots.
+                            if m.kind == Kind::Ghast && in_reach && m.cooldown == 10 {
+                                m.burst = 1;
+                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(GHAST_CHARGING, true)] }), cell(m.pos.0), cell(m.pos.2));
+                            }
+                            // A shulker opens up while it has someone to shoot at.
+                            if m.kind == Kind::Shulker && in_reach && m.burst == 0 {
+                                m.burst = 1;
+                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(SHULKER_PEEK, 30)] }), cell(m.pos.0), cell(m.pos.2));
+                            }
+                            if in_reach && m.cooldown == 0 {
                                 m.cooldown = every;
                                 m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
                                 let far = d2.sqrt().max(0.01);
-                                shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far * 0.3, (p.2 - m.pos.2) / far * 0.3));
+                                let (ux, uz) = ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far);
+                                match m.kind {
+                                    Kind::Ghast => {
+                                        let from = (m.pos.0 + ux * 2.5, m.pos.1 + 2.0, m.pos.2 + uz * 2.5);
+                                        shared.shots.fire(shared, crate::shots::Kind::Fireball, m.id, from, (p.0, p.1 + 1.0, p.2), None);
+                                        m.burst = 0;
+                                        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(GHAST_CHARGING, false)] }), cell(m.pos.0), cell(m.pos.2));
+                                    }
+                                    Kind::Blaze => {
+                                        // Three in a volley, a little apart, then a rest.
+                                        let spread = far.sqrt() * 0.25;
+                                        let aim = (p.0 + rng.range(-spread, spread), p.1 + 1.0, p.2 + rng.range(-spread, spread));
+                                        shared.shots.fire(shared, crate::shots::Kind::Small, m.id, (m.pos.0 + ux * 0.6, m.pos.1 + 1.0, m.pos.2 + uz * 0.6), aim, None);
+                                        m.burst += 1;
+                                        if m.burst < 3 {
+                                            m.cooldown = 6;
+                                        } else {
+                                            m.burst = 0;
+                                        }
+                                    }
+                                    Kind::Shulker => {
+                                        m.cooldown = every + (rng.next() % 50) as u32;
+                                        shared.shots.fire(shared, crate::shots::Kind::Bullet, m.id, (m.pos.0, m.pos.1 + 0.8, m.pos.2), (p.0, p.1 + 1.0, p.2), Some(id));
+                                    }
+                                    _ => shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, (ux * 0.3, uz * 0.3)),
+                                }
                                 if let Some(sound) = crate::sounds::id(sound_name) {
                                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                                 }
@@ -1097,12 +1193,17 @@ impl Mobs {
                         }
                         Style::Melee(damage) => {
                             if d2 < HIT_RANGE * HIT_RANGE && (p.1 - m.pos.1).abs() < 1.6 && m.cooldown == 0 {
-                                m.cooldown = HIT_EVERY;
+                                // A phantom climbs away again after a swoop.
+                                m.cooldown = if m.kind == Kind::Phantom { 100 } else { HIT_EVERY };
                                 let far = d2.sqrt().max(0.01);
                                 shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
                             }
                         }
                     }
+                } else if m.kind == Kind::Shulker && m.burst == 1 {
+                    // Nobody left to shoot at: it closes up.
+                    m.burst = 0;
+                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(SHULKER_PEEK, 0)] }), cell(m.pos.0), cell(m.pos.2));
                 } else if m.fuse > 0 {
                     m.fuse = 0;
                     shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, -1)] }), cell(m.pos.0), cell(m.pos.2));
@@ -1154,11 +1255,31 @@ impl Mobs {
             wanted = spawn_pack(shared, &players, list, rng);
         }
         // Monsters come for everyone in the world, whatever their game mode, a few tries a second.
-        if shared.dim == 0 && monsters && ticks % 20 == 10 && zombies < shared.config.monsters_per_player as usize * players.len() {
+        if shared.dim == 0 && monsters && ticks % 10 == 5 && zombies < shared.config.monsters_per_player as usize * players.len() {
             for _ in 0..MONSTER_TRIES {
                 if let Some(chunk) = spawn_zombie(shared, &players, dark_sky, list, rng) {
                     wanted = Some(chunk);
                 }
+            }
+        }
+        // Phantoms for those who have gone without sleep.
+        if shared.dim == 0 && ticks % 20 == 0 {
+            let asleep = shared.players.asleep();
+            let mut up = std::mem::take(awake);
+            for (uuid, _) in shared.players.targets_all() {
+                let t = up.get(&uuid).copied().unwrap_or(0);
+                awake.insert(uuid, if asleep.contains(&uuid) { 0 } else { t.saturating_add(20) });
+            }
+            up.clear();
+        }
+        if shared.dim == 0 && monsters && dark_sky && ticks % 1200 == 600 && shared.rules.on(crate::gamerules::rule::SPAWN_PHANTOMS) {
+            spawn_phantoms(shared, list, rng, awake);
+        }
+        // Striders walk the nether's lava seas.
+        let striders = list.iter().filter(|m| m.kind == Kind::Strider).count();
+        if shared.dim == 1 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % SPAWN_EVERY == 45 && striders < 2 * players.len() {
+            if let Some(chunk) = spawn_striders(shared, &players, list, rng) {
+                wanted = Some(chunk);
             }
         }
         // The nether's creatures come whatever the light, and to creative players' worlds too.
@@ -1182,6 +1303,18 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     if m.hurt > 0 {
         m.hurt -= 1;
     }
+    match m.kind {
+        // A shulker holds on to its wall.
+        Kind::Shulker => {
+            m.vel = (0.0, 0.0, 0.0);
+            return;
+        }
+        Kind::Phantom => return fly_phantom(shared, m),
+        _ => {}
+    }
+    // Striders stand on lava as on the ground.
+    let strider = m.kind == Kind::Strider;
+    let firm = |x: i32, y: i32, z: i32| firm(shared, x, y, z) || (strider && lava_at(shared, x, y, z));
     let before = m.pos;
     // Where it wants to walk this tick.
     let mut walk = (0.0, 0.0);
@@ -1236,11 +1369,11 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         let walking = walk != (0.0, 0.0);
         let flying = m.kind.flies();
         // It does not walk off a drop of more than one block, but it can be knocked off one.
-        let floor_ahead = firm(shared, cx, y - 1, cz) || firm(shared, cx, y - 2, cz);
+        let floor_ahead = firm(cx, y - 1, cz) || firm(cx, y - 2, cz);
         if fits(y) && (!walking || floor_ahead || !m.on_ground || flying) {
             m.pos.0 = nx;
             m.pos.2 = nz;
-        } else if m.on_ground && fits(y + 1) && firm(shared, cx, y, cz) && passable(shared, cell(m.pos.0), y + 2, cell(m.pos.2)) {
+        } else if m.on_ground && fits(y + 1) && firm(cx, y, cz) && passable(shared, cell(m.pos.0), y + 2, cell(m.pos.2)) {
             // A step up of one block.
             m.pos = (nx, f64::from(y + 1), nz);
         } else {
@@ -1261,7 +1394,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     if m.kind.flies() {
         // Ghasts and blazes hover a few blocks over the ground, rising slowly when lower.
         let y = cell(m.pos.1);
-        let low = (1..=HOVER).any(|d| firm(shared, cx, y - d, cz));
+        let low = (1..=HOVER).any(|d| firm(cx, y - d, cz));
         m.vel.1 = 0.0;
         if low && passable(shared, cx, y + 2, cz) {
             m.pos.1 += 0.05;
@@ -1277,7 +1410,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     } else {
         m.vel.1 = (m.vel.1 - 0.08) * 0.98;
         let ny = m.pos.1 + m.vel.1;
-        if m.vel.1 <= 0.0 && firm(shared, cx, cell(ny), cz) {
+        if m.vel.1 <= 0.0 && firm(cx, cell(ny), cz) {
             m.pos.1 = f64::from(cell(ny) + 1);
             m.vel.1 = 0.0;
             m.on_ground = true;
@@ -1298,6 +1431,74 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         m.vel.2 = 0.0;
     }
     m.dirty = m.pos != before;
+}
+
+/// A phantom's flight: it circles high over its player, then swoops on them
+/// (and climbs away again after a hit).
+fn fly_phantom(shared: &Shared, m: &mut Mob) {
+    let before = m.pos;
+    m.repath = m.repath.wrapping_add(1);
+    let angle = f64::from(m.repath) * 0.05 + f64::from(m.id);
+    let (cx, cz) = m.target.unwrap_or((m.pos.0, m.pos.2));
+    let swoop = m.hunting && m.cooldown < 30;
+    let goal = if swoop { (cx, m.high + 0.9, cz) } else { (cx + angle.cos() * 10.0, m.high + 14.0, cz + angle.sin() * 10.0) };
+    let d = (goal.0 - m.pos.0, goal.1 - m.pos.1, goal.2 - m.pos.2);
+    let length = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt().max(0.001);
+    let speed = if swoop { 0.45_f64 } else { 0.3 }.min(length);
+    let next = (m.pos.0 + d.0 / length * speed + m.vel.0, m.pos.1 + d.1 / length * speed, m.pos.2 + d.2 / length * speed + m.vel.2);
+    if passable(shared, cell(next.0), cell(next.1), cell(next.2)) {
+        m.pos = next;
+    } else if passable(shared, cell(m.pos.0), cell(m.pos.1 + 1.0), cell(m.pos.2)) {
+        m.pos.1 += 0.3;
+    }
+    m.yaw = (-d.0).atan2(d.2).to_degrees() as f32;
+    m.vel = (m.vel.0 * 0.6, 0.0, m.vel.2 * 0.6);
+    m.on_ground = false;
+    m.dirty = m.pos != before;
+}
+
+/// Phantoms for the players who have not slept in three days: once a minute
+/// at night, for each such player out under the sky, a chance that grows the
+/// longer they have been up (`PhantomSpawner`), of one to (difficulty + 1)
+/// phantoms twenty to thirty-four blocks over them.
+fn spawn_phantoms(shared: &Shared, list: &mut Vec<Mob>, rng: &mut Rng, awake: &std::collections::HashMap<Uuid, u32>) {
+    for (uuid, p) in shared.players.targets() {
+        let up = awake.get(&uuid).copied().unwrap_or(0);
+        if up < INSOMNIA || (rng.next() % u64::from(up)) < u64::from(INSOMNIA) {
+            continue;
+        }
+        let (x, y, z) = (cell(p.0), cell(p.1), cell(p.2));
+        if y < 63 || !open_sky(shared, x, y, z) {
+            continue;
+        }
+        let count = 1 + rng.next() % (u64::from(shared.rules.difficulty()) + 1);
+        let at = (x + (rng.next() % 21) as i32 - 10, y + 20 + (rng.next() % 15) as i32, z + (rng.next() % 21) as i32 - 10);
+        if !passable(shared, at.0, at.1, at.2) {
+            continue;
+        }
+        for _ in 0..count {
+            let mut m = make(shared, Kind::Phantom, (f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5), None, rng);
+            m.high = p.1;
+            list.push(m);
+        }
+    }
+}
+
+/// Striders on a lava sea near a player in the nether, one or two together.
+fn spawn_striders(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
+    let origin = players[(rng.next() % players.len() as u64) as usize];
+    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
+    let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
+    if !shared.world.is_resident(x >> 4, z >> 4) {
+        return Some((x >> 4, z >> 4));
+    }
+    let base = cell(origin.1);
+    let y = (base - 24..=base + 16).rev().find(|&y| lava_at(shared, x, y, z) && passable(shared, x, y + 1, z) && passable(shared, x, y + 2, z) && !lava_at(shared, x, y + 1, z))?;
+    for i in 0..1 + rng.next() % 2 {
+        let at = (f64::from(x) + 0.5 + i as f64, f64::from(y + 1), f64::from(z) + 0.5);
+        list.push(make(shared, Kind::Strider, at, None, rng));
+    }
+    None
 }
 
 /// Whether a creature can stand in the cell: room for it, and floor under it.
@@ -1365,16 +1566,23 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
     if !shared.world.is_resident(x >> 4, z >> 4) {
         return Some((x >> 4, z >> 4));
     }
-    // A random height near the player's, then down to the first floor.
-    let start = cell(origin.1) + rng.range(-16.0, 17.0) as i32;
-    let y = (start - 16..=start).rev().find(|&y| y > -63 && passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z))?;
-    if players.iter().any(|p| (p.0 - f64::from(x)).powi(2) + (p.1 - f64::from(y)).powi(2) + (p.2 - f64::from(z)).powi(2) < 24.0 * 24.0) {
+    // Any floor in this column near the player's height: a cave, a room or the surface.
+    let base = cell(origin.1);
+    let floors: Vec<i32> = (base - 24..=base + 24).filter(|&y| y > -63 && standable(shared, x, y, z)).collect();
+    if floors.is_empty() {
         return None;
     }
-    let (sky, block) = shared.world.light_at(x, y, z).unwrap_or((15, 0));
-    // At night the sky's light counts for 11 less.
-    let sky = if night { sky.saturating_sub(11) } else { sky };
-    if block > 0 || sky > (rng.next() % 8) as u8 {
+    let y = floors[(rng.next() % floors.len() as u64) as usize];
+    let dark = |x: i32, y: i32, z: i32, rng: &mut Rng| {
+        if players.iter().any(|p| (p.0 - f64::from(x)).powi(2) + (p.1 - f64::from(y)).powi(2) + (p.2 - f64::from(z)).powi(2) < 24.0 * 24.0) {
+            return false;
+        }
+        let (sky, block) = shared.world.light_at(x, y, z).unwrap_or((15, 0));
+        // At night the sky's light counts for 11 less.
+        let sky = if night { sky.saturating_sub(11) } else { sky };
+        block == 0 && sky <= (rng.next() % 8) as u8
+    };
+    if !dark(x, y, z, rng) {
         return None;
     }
     // Mostly zombies, with spiders and creepers among them.
@@ -1384,10 +1592,31 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
         r if r < 0.8 => Kind::Skeleton,
         _ => Kind::Creeper,
     };
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0 };
+    // They come in small groups, as in the game: others of the kind close by, where it is as dark.
+    let group = 1 + (rng.next() % 4) as i32;
+    let mut spots = vec![(x, y, z)];
+    for _ in 1..group * 3 {
+        if spots.len() as i32 >= group {
+            break;
+        }
+        let (gx, gz) = (x + (rng.next() % 7) as i32 - 3, z + (rng.next() % 7) as i32 - 3);
+        if let Some(gy) = (y - 1..=y + 1).find(|&gy| standable(shared, gx, gy, gz)) {
+            if !spots.contains(&(gx, gy, gz)) && shared.world.light_at(gx, gy, gz).is_some_and(|(_, block)| block == 0) {
+                spots.push((gx, gy, gz));
+            }
+        }
+    }
+    for (x, y, z) in spots {
+        spawn_monster(shared, kind, (x, y, z), list, rng);
+    }
+    None
+}
+
+/// One wild monster, standing at `(x, y, z)`.
+fn spawn_monster(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), list: &mut Vec<Mob>, rng: &mut Rng) {
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     list.push(m);
-    None
 }
 
 /// What the nether's biomes bring, by the ground they are known by: the
@@ -1491,7 +1720,7 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                     // A spawn egg may have given it another creature since.
                     let name = shared.world.entities().spawner((*x, *y, *z)).map_or_else(|| name.clone(), |c| format!("{c}_spawner"));
                     if let Some(kind) = name.strip_suffix("_spawner").and_then(Kind::of_structure) {
-                        let delay = state.rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
+                        let delay = SPAWNER_FIRST;
                         state.spawners.insert((*x, *y, *z), (kind, delay));
                         continue;
                     }
@@ -1561,7 +1790,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     if kind == Kind::MagmaCube {
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(SLIME_SIZE, MAGMA_CUBE_SIZE)] }));
@@ -1708,7 +1937,6 @@ fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
             *delay -= 1;
             continue;
         }
-        *delay = rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
         // The spawner is gone (broken): it makes nothing more.
         if shared.world.block_at_resident(x, y, z).is_none_or(|s| !matches!(shared.world.blocks().name_of(s), "spawner" | "trial_spawner")) {
             *delay = u32::MAX;
@@ -1720,7 +1948,8 @@ fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
         }
         let mut made = false;
         for _ in 0..4 {
-            let (sx, sy, sz) = (x + rng.range(-4.0, 5.0) as i32, y + rng.range(-1.0, 2.0) as i32, z + rng.range(-4.0, 5.0) as i32);
+            // Up to four blocks off sideways, nearer more often, and a level up or down.
+            let (sx, sy, sz) = ((f64::from(x) + 0.5 + (rng.unit() - rng.unit()) * 4.0).floor() as i32, y + (rng.next() % 3) as i32 - 1, (f64::from(z) + 0.5 + (rng.unit() - rng.unit()) * 4.0).floor() as i32);
             if passable(shared, sx, sy, sz) && passable(shared, sx, sy + 1, sz) && firm(shared, sx, sy - 1, sz) {
                 let m = make(shared, *kind, (f64::from(sx) + 0.5, f64::from(sy), f64::from(sz) + 0.5), None, rng);
                 // The puff of smoke round what was made.
@@ -1729,7 +1958,9 @@ fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
                 made = true;
             }
         }
+        // It waits again only once it has made something; failing, it tries next tick.
         if made {
+            *delay = rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
             // The spawner's burst of flame and smoke.
             shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2004, pos: (x, y, z), data: 0 }), x, z);
         }
@@ -1758,7 +1989,7 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
         if !(passable(shared, x, y, z) && passable(shared, x, y + 1, z)) {
             continue;
         }
-        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0 });
+        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0 });
         let m = list.last().expect("just pushed");
         shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
@@ -1796,12 +2027,12 @@ mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default() };
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), awake: Default::default() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None }]);
@@ -1922,13 +2153,92 @@ mod tests {
         assert!(!shared.drops.positions().is_empty(), "a reward was thrown out");
     }
 
+    #[test]
+    fn a_strider_walks_on_lava_and_a_phantom_swoops_down_on_its_player() {
+        let shared = flat();
+        let lava = shared.world.blocks().state_of("lava").unwrap();
+        for x in -4..=4 {
+            for z in -4..=4 {
+                shared.edit_block((x, -61, z), lava).unwrap();
+            }
+        }
+        let mut rng = Rng(3);
+        let mut m = make(&shared, Kind::Strider, (0.5, -60.0, 0.5), None, &mut rng);
+        m.target = Some((3.5, 0.5));
+        for _ in 0..60 {
+            step(&shared, &mut m, &mut rng);
+        }
+        assert!((m.pos.1 + 60.0).abs() < 0.01, "on the lava, not in it: {:?}", m.pos);
+        assert!(m.pos.0 > 1.5, "it walked: {:?}", m.pos);
+        let mut p = make(&shared, Kind::Phantom, (0.5, -30.0, 0.5), None, &mut rng);
+        p.high = -60.0;
+        p.hunting = true;
+        p.target = Some((0.5, 0.5));
+        p.cooldown = 0;
+        for _ in 0..200 {
+            fly_phantom(&shared, &mut p);
+        }
+        assert!(p.pos.1 < -57.0, "it came down: {:?}", p.pos);
+    }
+
+    #[test]
+    #[ignore]
+    fn a_dungeon_spawner_in_a_real_world_makes_monsters() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), seed: 42, online_mode: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let found = (-8..8).flat_map(|cx| (-8..8).map(move |cz| (cx, cz))).flat_map(|(cx, cz)| shared.world.structure_creatures(cx, cz)).find(|(_, n)| n.ends_with("_spawner"));
+        let ((x, y, z), name) = found.expect("a dungeon near the middle");
+        eprintln!("spawner {name} at {x} {y} {z}: {:?}", shared.world.block_at(x, y, z).map(|s| shared.world.blocks().name_of(s)));
+        let players = [(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5)];
+        for (cx, cz) in [(x >> 4, z >> 4)] {
+            for dx in -3..=3 {
+                for dz in -3..=3 {
+                    let _ = shared.world.block_at((cx + dx) * 16, 0, (cz + dz) * 16);
+                }
+            }
+        }
+        let mut state = shared.mobs.state();
+        for _ in 0..30 {
+            people_structures(&shared, &players, &mut state);
+        }
+        eprintln!("spawners known: {:?}", state.spawners);
+        let State { list, rng, spawners, .. } = &mut *state;
+        for _ in 0..900 {
+            run_spawners(&shared, &players, list, rng, spawners);
+        }
+        eprintln!("made: {:?}", list.iter().map(|m| (m.kind, m.pos)).collect::<Vec<_>>());
+        assert!(!list.is_empty());
+    }
+
+    #[test]
+    #[ignore]
+    fn monsters_come_in_the_dark_underground_by_day() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), seed: 42, online_mode: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let players = [(-117.5, -25.0, 47.5)];
+        let mut list = Vec::new();
+        let mut rng = Rng(5);
+        for cx in -11..=-4 {
+            for cz in -1..=6 {
+                let _ = shared.world.chunk_body(cx, cz);
+            }
+        }
+        let started = std::time::Instant::now();
+        // Ten seconds of tries, as the game loop makes them.
+        for _ in 0..80 {
+            spawn_zombie(&shared, &players, false, &mut list, &mut rng);
+        }
+        eprintln!("{} monsters in {:?}: {:?}", list.len(), started.elapsed(), list.iter().map(|m| (m.kind, m.pos)).collect::<Vec<_>>());
+        assert!(list.len() >= 2);
+    }
+
     fn flat() -> Shared {
         let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
         Shared::new(config, Default::default()).unwrap()
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0 }
     }
 
     #[test]

@@ -36,6 +36,7 @@ pub mod id {
     pub const HEALTH_BOOST: u8 = 20;
     pub const ABSORPTION: u8 = 21;
     pub const SATURATION: u8 = 22;
+    pub const LEVITATION: u8 = 24;
 }
 
 /// Every potion, by its id in the `minecraft:potion` registry, with what it

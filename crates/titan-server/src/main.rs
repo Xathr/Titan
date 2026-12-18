@@ -51,6 +51,7 @@ mod effects;
 mod archaeology;
 mod fishing;
 mod frames;
+mod shots;
 mod genstore;
 mod vehicles;
 mod portal;

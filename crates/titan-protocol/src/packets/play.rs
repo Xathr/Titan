@@ -1286,6 +1286,8 @@ pub enum DataEntry {
     SleepingAt(Option<(i32, i32, i32)>),
     /// A number that may be missing (what a firework rocket is attached to).
     OptionalUnsigned(u8, Option<i32>),
+    /// A small number at the given place (how far a shulker has opened).
+    Byte(u8, u8),
 }
 
 impl DataEntry {
@@ -1424,6 +1426,11 @@ impl Encode for SetEntityData {
                     out.write_u8(index);
                     out.write_varint(1);
                     out.write_varint(v);
+                }
+                DataEntry::Byte(index, v) => {
+                    out.write_u8(index);
+                    out.write_varint(DataEntry::BYTE);
+                    out.write_u8(v);
                 }
                 DataEntry::OptionalUnsigned(index, v) => {
                     out.write_u8(index);
