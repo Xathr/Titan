@@ -17,12 +17,18 @@ use crate::state::Shared;
 /// Ticks between spawn attempts.
 const SPAWN_EVERY: i64 = 60;
 /// Animals farther than this from every player are removed.
-const DESPAWN_DISTANCE: f64 = 96.0;
+/// Beyond this a creature nobody is near goes at once (as in the game).
+const DESPAWN_DISTANCE: f64 = 128.0;
 /// How far from a player animals appear.
 const SPAWN_RING: (f64, f64) = (16.0, 40.0);
 /// How far from a player monsters appear (never closer than 24 blocks), and how many tries a second.
-const MONSTER_RING: (f64, f64) = (24.0, 44.0);
-const MONSTER_TRIES: u32 = 4;
+/// Ticks between tries for more animals (the game's 400), since most come with their chunks.
+const ANIMALS_EVERY: i64 = 400;
+/// The chance a new chunk comes with a group of animals (the game's usual
+/// `creature_spawn_probability`).
+const CHUNK_ANIMALS: f64 = 0.1;
+/// Places tried for a monster each tick while there is room for more.
+const MONSTER_TRIES: u32 = 8;
 /// Blocks per tick when strolling and when fleeing.
 const WALK: f64 = 0.05;
 const RUN: f64 = 0.12;
@@ -292,8 +298,9 @@ impl Kind {
             Kind::ElderGuardian => Style::Spell(8.0, 80, 14.0, "entity.elder_guardian.curse"),
             Kind::Spider | Kind::CaveSpider => Style::Melee(2.0),
             Kind::Silverfish => Style::Melee(1.0),
-            Kind::Vindicator | Kind::ZombifiedPiglin | Kind::WitherSkeleton => Style::Melee(8.0),
-            Kind::Piglin => Style::Melee(5.0),
+            // Their own strength; the weapon they hold adds to it (see `weapon_bonus`).
+            Kind::Vindicator | Kind::ZombifiedPiglin | Kind::Piglin => Style::Melee(5.0),
+            Kind::WitherSkeleton => Style::Melee(4.0),
             Kind::Hoglin => Style::Melee(6.0),
             Kind::MagmaCube => Style::Melee(4.0),
             Kind::Enderman => Style::Melee(7.0),
@@ -1695,7 +1702,7 @@ impl Mobs {
                 continue;
             }
             // A boss stays wherever it is.
-            let near = m.kind.boss() || players.iter().any(|p| ((p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2)).sqrt() < DESPAWN_DISTANCE);
+            let near = m.kind.boss() || nearest < DESPAWN_DISTANCE;
             if !near {
                 if let (Some(home), true) = (m.home, m.dead == 0) {
                     away.entry(home).or_default().push(Kept::of(m));
@@ -1824,7 +1831,7 @@ impl Mobs {
                                     Kind::Parched => Some(crate::effects::Effect { id: crate::effects::id::WEAKNESS, amplifier: 0, ticks: 600 }),
                                     _ => None,
                                 };
-                                crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), shared.rules.monster_damage(3.0), effect);
+                                crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), shared.rules.monster_damage(4.0), effect);
                                 m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
                                 if let Some(sound) = crate::sounds::id(sound_name) {
                                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -1933,10 +1940,8 @@ impl Mobs {
                                 // A cube hits by its size; the smallest slime not at all.
                                 let damage = match (m.kind, m.size) {
                                     (Kind::Slime, size) => f32::from(size),
-                                    (Kind::MagmaCube, 1) => 3.0,
-                                    (Kind::MagmaCube, 2) => 5.0,
-                                    (Kind::MagmaCube, _) => 6.0,
-                                    _ => damage,
+                                    (Kind::MagmaCube, size) => f32::from(size) + 2.0,
+                                    _ => damage + weapon_bonus(&m.gear),
                                 };
                                 shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
                                 // A cave spider's bite poisons on normal (7 seconds) and hard (15); a
@@ -2010,11 +2015,12 @@ impl Mobs {
         let zombies = count(Category::Monster);
         // Monsters come while the rules allow, and never on peaceful.
         let monsters = shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && shared.rules.difficulty() > 0;
-        let animals = list.iter().filter(|m| m.kind.category() == Category::Creature && !m.kind.resident() && m.home.is_none()).count();
+        // Animals near players, those that came with their chunks too (they stay, as in the game).
+        let animals = list.iter().filter(|m| m.kind.category() == Category::Creature && !m.kind.resident() && m.trader.is_none() && !m.saddled && !m.tamed).count();
         // The water's creatures and bats, each with a small limit of its own per player.
         let room: std::collections::HashMap<Category, bool> = [(Category::Water, 2), (Category::Fish, 6), (Category::Underground, 2), (Category::Axolotl, 2), (Category::Ambient, 2)].into_iter().map(|(c, per)| (c, count(c) < per * players.len())).collect();
         let mut wanted = None;
-        if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % SPAWN_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
+        if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % ANIMALS_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
             wanted = spawn_pack(shared, &players, list, rng);
         }
         if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % 40 == 20 {
@@ -2029,11 +2035,9 @@ impl Mobs {
             }
         }
         // Monsters come for everyone in the world, whatever their game mode, a few tries a second.
-        if shared.dim == 0 && monsters && ticks % 10 == 5 && zombies < shared.config.monsters_per_player as usize * players.len() {
+        if shared.dim == 0 && monsters && zombies < shared.config.monsters_per_player as usize * players.len() {
             for _ in 0..MONSTER_TRIES {
-                if let Some(chunk) = spawn_zombie(shared, &players, dark_sky, list, rng) {
-                    wanted = Some(chunk);
-                }
+                spawn_zombie(shared, &players, dark_sky, list, rng);
             }
         }
         // Phantoms for those who have gone without sleep.
@@ -2514,35 +2518,25 @@ fn open_sky(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     (y + 2..y + 48).all(|h| passable(shared, x, h, z) || shared.world.block_at_resident(x, h, z).is_none())
 }
 
-/// A monster in the dark near a player, as the game decides: somewhere 24 to
-/// 44 blocks away at any height near theirs (caves too), on solid ground with
-/// room to stand, with no light from blocks, and dark enough under the sky
-/// (outside only at night).
+/// A monster in the dark near a player, as the game decides
+/// (`NaturalSpawner`): a random place in a random chunk within eight chunks
+/// of them, at any height from the bottom of the world to the top of the
+/// ground there (so mostly in caves), 24 to 128 blocks from every player, on
+/// solid ground with room to stand (or in water, for those of the water), with
+/// no light from blocks and dark enough under the sky (outside only at night).
 fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
     let origin = players[(rng.next() % players.len() as u64) as usize];
-    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(MONSTER_RING.0, MONSTER_RING.1));
-    let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
-    if !shared.world.is_resident(x >> 4, z >> 4) {
-        return Some((x >> 4, z >> 4));
-    }
-    // Any floor in this column near the player's height (a cave, a room or the
-    // surface), or water, as the creature picked needs.
-    let base = cell(origin.1);
-    let spots: Vec<(i32, bool)> = (base - 24..=base + 24)
-        .filter(|&y| y > -63)
-        .filter_map(|y| {
-            if water_at(shared, x, y, z) {
-                water_at(shared, x, y + 1, z).then_some((y, true))
-            } else {
-                dry_floor(shared, x, y, z).then_some((y, false))
-            }
-        })
-        .collect();
-    if spots.is_empty() {
+    let (cx, cz) = ((cell(origin.0) >> 4) + (rng.next() % 17) as i32 - 8, (cell(origin.2) >> 4) + (rng.next() % 17) as i32 - 8);
+    let (x, z) = (cx * 16 + (rng.next() % 16) as i32, cz * 16 + (rng.next() % 16) as i32);
+    // Only where the land is already there; no chunk is made just to look.
+    let (top, _) = shared.world.top_block(x, z)?;
+    let y = -64 + (rng.next() % (top + 66).max(1) as u64) as i32;
+    let wet = water_at(shared, x, y, z);
+    if !(if wet { water_at(shared, x, y + 1, z) } else { dry_floor(shared, x, y, z) }) {
         return None;
     }
-    let (y, wet) = spots[(rng.next() % spots.len() as u64) as usize];
-    if players.iter().any(|p| (p.0 - f64::from(x)).powi(2) + (p.1 - f64::from(y)).powi(2) + (p.2 - f64::from(z)).powi(2) < 24.0 * 24.0) {
+    let nearest = players.iter().map(|p| (p.0 - f64::from(x) - 0.5).powi(2) + (p.1 - f64::from(y)).powi(2) + (p.2 - f64::from(z) - 0.5).powi(2)).fold(f64::MAX, f64::min);
+    if !(24.0 * 24.0..=128.0 * 128.0).contains(&nearest) {
         return None;
     }
     // What this biome brings, by the game's weights.
@@ -2837,6 +2831,12 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                     }
                     state.list.push(m);
                 }
+                // As the game does when it makes a chunk: now and then a group of the animals of its biome,
+                // which stay there (kept when nobody is near, like a village's).
+                let born = shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && chunk_animals(shared, (cx, cz), &mut state.list);
+                if born {
+                    state.settled.insert((cx, cz));
+                }
                 if !creatures.is_empty() {
                     state.settled.insert((cx, cz));
                     return;
@@ -2844,6 +2844,44 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
             }
         }
     }
+}
+
+/// The animals a chunk comes with, the first time players are near it
+/// (`NaturalSpawner.spawnMobsForChunkGeneration`): one time in ten, a group of
+/// one creature of its biome, on grass and the like in daylight. The roll
+/// follows from the world's seed and the chunk, so it comes out the same
+/// whenever it is made. Returns whether any came.
+fn chunk_animals(shared: &Shared, (cx, cz): (i32, i32), list: &mut Vec<Mob>) -> bool {
+    let mut rng = Rng((shared.world.seed() ^ (cx as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (cz as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F)) | 1);
+    for _ in 0..3 {
+        rng.next();
+    }
+    if rng.unit() >= CHUNK_ANIMALS {
+        return false;
+    }
+    // The grass under any plants or trees on top.
+    let ground = |x: i32, z: i32| {
+        let (top, _) = shared.world.top_block(x, z)?;
+        (top - 40..=top).rev().find(|&y| grazing(shared, x, y, z) && dry_floor(shared, x, y + 1, z)).map(|y| y + 1)
+    };
+    let (mx, mz) = (cx * 16 + 8, cz * 16 + 8);
+    let Some(y) = ground(mx, mz) else { return false };
+    let biome = shared.world.biome_at(mx, y, mz);
+    let Some((name, count)) = crate::spawns::pick(&biome, "creature", rng.next(), rng.next()) else { return false };
+    let Some(kind) = Kind::of_structure(name).filter(|k| k.category() == Category::Creature) else { return false };
+    let mut made = 0;
+    for _ in 0..count * 4 {
+        if made >= count {
+            break;
+        }
+        let (x, z) = (cx * 16 + (rng.next() % 16) as i32, cz * 16 + (rng.next() % 16) as i32);
+        let Some(y) = ground(x, z) else { continue };
+        let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), Some((cx, cz)), &mut rng);
+        m.on_ground = true;
+        list.push(m);
+        made += 1;
+    }
+    made > 0
 }
 
 /// How far round a villager it looks for a workstation.
@@ -2961,6 +2999,15 @@ fn boss_bar(m: &Mob) -> titan_protocol::packets::play::BossEvent {
 fn saddle_packet(m: &Mob) -> titan_protocol::packets::play::SetEquipment {
     let saddle = if m.saddled { crate::drops::item_named("saddle").map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1)) } else { vec![0] };
     titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(SADDLE_SLOT, saddle)] }
+}
+
+/// What the weapon a creature holds adds to its blows (the weapon's own attack
+/// damage, less the bare hand's one).
+fn weapon_bonus(gear: &[(u8, &str)]) -> f32 {
+    gear.iter().find(|g| g.0 == 0).map_or(0.0, |&(_, weapon)| match weapon {
+        "bow" | "crossbow" | "trident" => 0.0,
+        w => crate::combat::attack_damage(Some(w)) - 1.0,
+    })
 }
 
 /// The packet showing what a creature holds and wears.
@@ -3319,7 +3366,10 @@ mod tests {
             assert!(kind.hostile() && Kind::of_structure(kind.name()) == Some(kind), "{kind:?}");
         }
         assert_eq!([Kind::Vindicator, Kind::Evoker, Kind::Pillager, Kind::Witch, Kind::Drowned, Kind::Guardian, Kind::ElderGuardian, Kind::Allay].map(Kind::entity_type), [146, 47, 106, 150, 39, 65, 41, 2]);
-        assert!(matches!(Kind::Pillager.style(), Style::Arrows(_)) && matches!(Kind::Evoker.style(), Style::Spell(..)) && Kind::Vindicator.style() == Style::Melee(8.0));
+        assert!(matches!(Kind::Pillager.style(), Style::Arrows(_)) && matches!(Kind::Evoker.style(), Style::Spell(..)) && Kind::Vindicator.style() == Style::Melee(5.0));
+        // With its iron axe a vindicator hits for 13, as in the game; a wither skeleton with its stone sword for 8.
+        assert_eq!(5.0 + weapon_bonus(&[(0, "iron_axe")]), 13.0);
+        assert_eq!(4.0 + weapon_bonus(&[(0, "stone_sword")]), 8.0);
         assert!(!Kind::Allay.hostile() && Kind::Allay.resident());
     }
 
@@ -3634,14 +3684,15 @@ mod tests {
         let players = [(-117.5, -25.0, 47.5)];
         let mut list = Vec::new();
         let mut rng = Rng(5);
-        for cx in -11..=-4 {
-            for cz in -1..=6 {
-                let _ = shared.world.chunk_body(cx, cz);
+        // The chunks round the player, as a joined player would have them.
+        for cx in -16..=0 {
+            for cz in -6..=10 {
+                let _ = shared.world.block_at(cx * 16, 0, cz * 16);
             }
         }
         let started = std::time::Instant::now();
         // Ten seconds of tries, as the game loop makes them.
-        for _ in 0..80 {
+        for _ in 0..200 * MONSTER_TRIES {
             spawn_zombie(&shared, &players, false, &mut list, &mut rng);
         }
         eprintln!("{} monsters in {:?}: {:?}", list.len(), started.elapsed(), list.iter().map(|m| (m.kind, m.pos)).collect::<Vec<_>>());

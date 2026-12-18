@@ -2486,23 +2486,32 @@ mod tests {
         let (bob_entity, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
         assert_eq!(entries, [(0, 0), (6, 0), (15, 1), (16, 0x7F)]);
         assert_ne!(alice_entity, bob_entity);
+        // What a player sees next of Bob (creatures about may send theirs in between).
+        async fn data_of(stream: &mut tokio::net::TcpStream, entity: i32) -> (i32, Vec<(u8, i32)>) {
+            loop {
+                let found = entity_data(&next_with_id(stream, titan_protocol::packets::play::SetEntityData::ID).await);
+                if found.0 == entity {
+                    return found;
+                }
+            }
+        }
 
         // Bob sneaks: Alice sees the flag and the crouching pose.
         write_packet(&mut bob, serverbound::PLAYER_INPUT, &[PlayerInput::SHIFT]).await.unwrap();
-        let (entity, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
+        let (entity, entries) = data_of(&mut alice, bob_entity).await;
         assert_eq!((entity, entries), (bob_entity, vec![(0, 0b10), (6, 5)]));
         // Holding the key down again is not news.
         write_packet(&mut bob, serverbound::PLAYER_INPUT, &[PlayerInput::SHIFT | PlayerInput::FORWARD]).await.unwrap();
         // He lets go and starts sprinting.
         write_packet(&mut bob, serverbound::PLAYER_INPUT, &[PlayerInput::FORWARD]).await.unwrap();
-        let (_, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
+        let (_, entries) = data_of(&mut alice, bob_entity).await;
         assert_eq!(entries, [(0, 0), (6, 0)], "standing up again");
         let mut command = Vec::new();
         command.write_varint(bob_entity);
         command.write_varint(1); // start sprinting
         command.write_varint(0);
         write_packet(&mut bob, serverbound::PLAYER_COMMAND, &command).await.unwrap();
-        let (_, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
+        let (_, entries) = data_of(&mut alice, bob_entity).await;
         assert_eq!(entries, [(0, 0b1000)], "sprinting sets a flag but not the pose");
 
         // A sprint command for someone else's entity is ignored.
@@ -2521,7 +2530,7 @@ mod tests {
         let mut change = Vec::new();
         titan_protocol::Encode::encode(&settings(0x40, 0), &mut change);
         write_packet(&mut bob, serverbound::CLIENT_INFORMATION, &change).await.unwrap();
-        let (_, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
+        let (_, entries) = data_of(&mut alice, bob_entity).await;
         assert_eq!(entries, [(15, 0), (16, 0x40)]);
 
         // About himself Bob hears only his own skin layers and hand; the forged command did nothing to Alice.

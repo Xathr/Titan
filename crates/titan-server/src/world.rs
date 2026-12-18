@@ -366,7 +366,7 @@ struct GenCache {
 
 /// How many encoded chunks and block lists are kept.
 const BODY_CACHE: usize = 384;
-const SECTION_CACHE: usize = 96;
+const SECTION_CACHE: usize = 400;
 
 fn evict<V>(map: &mut Recent<V>, limit: usize) {
     while map.len() > limit {

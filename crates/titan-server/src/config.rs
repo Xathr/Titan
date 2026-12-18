@@ -136,7 +136,7 @@ impl Default for Config {
             spawn_animals: true,
             spawn_monsters: true,
             animals_per_player: 12,
-            monsters_per_player: 20,
+            monsters_per_player: 70,
             item_despawn_seconds: 300,
             multiversion: true,
             allowed_versions: vec!["*".to_owned()],

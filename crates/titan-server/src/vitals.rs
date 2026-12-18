@@ -147,14 +147,23 @@ impl Vitals {
 
     /// The player moved to height `y`. Returns the damage from landing after
     /// a long fall, or from the void. `soft` is true in water or when flying.
+    #[cfg(test)]
     pub fn moved(&mut self, y: f64, on_ground: bool, soft: bool) -> f32 {
+        self.moved_onto(y, on_ground, soft, 3.0, 1.0)
+    }
+
+    /// As [`moved`](Self::moved), with the height that can be fallen without
+    /// harm (three blocks, more with jump boost) and how much of the fall the
+    /// ground lets through (a hay bale a fifth, a bed half, slime none):
+    /// `ceil((fallen - safe) * multiplier)`, as `LivingEntity.calculateFallDamage`.
+    pub fn moved_onto(&mut self, y: f64, on_ground: bool, soft: bool, safe: f64, multiplier: f64) -> f32 {
         if self.dead {
             return 0.0;
         }
         if soft || on_ground {
             let fell = self.peak.take().map_or(0.0, |peak| peak - y);
-            if on_ground && !soft && fell > 3.0 {
-                return (fell - 3.0).ceil() as f32;
+            if on_ground && !soft && fell > safe {
+                return ((fell - safe) * multiplier).ceil() as f32;
             }
         } else {
             self.peak = Some(self.peak.map_or(y, |p| p.max(y)));
@@ -195,6 +204,21 @@ impl Vitals {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn soft_ground_and_jump_boost_take_some_of_a_fall() {
+        let fall = |safe: f64, multiplier: f64| {
+            let mut v = Vitals::default();
+            v.moved(80.0, true, false);
+            v.moved(80.0, false, false);
+            v.moved_onto(60.0, true, false, safe, multiplier)
+        };
+        assert_eq!(fall(3.0, 1.0), 17.0, "twenty blocks");
+        assert_eq!(fall(3.0, 0.2), 4.0, "onto a hay bale");
+        assert_eq!(fall(3.0, 0.5), 9.0, "onto a bed");
+        assert_eq!(fall(3.0, 0.0), 0.0, "onto slime");
+        assert_eq!(fall(5.0, 1.0), 15.0, "with jump boost II");
+    }
 
     #[test]
     fn short_falls_are_free_and_long_ones_cost_a_point_per_block_over_three() {

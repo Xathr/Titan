@@ -587,8 +587,11 @@ impl Players {
     /// A creature hit a player: damage, who did it, and the direction of the push.
     pub fn hit_player(&self, uuid: Uuid, amount: f32, attacker: i32, push: (f64, f64)) {
         if let Some(m) = self.members().get_mut(&uuid) {
-            m.damage += amount;
-            m.hit_by = Some((attacker, push));
+            // Blows landing together count as the strongest of them, as in the game.
+            if m.hit_by.is_none() || amount >= m.damage {
+                m.hit_by = Some((attacker, push));
+            }
+            m.damage = m.damage.max(amount);
         }
     }
 

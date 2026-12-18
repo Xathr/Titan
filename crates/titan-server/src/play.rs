@@ -382,7 +382,9 @@ where
     let mut last_block: Option<(i32, i32, i32)> = None;
     let mut last_attack = Instant::now();
     // After being hit a player cannot be hit again for half a second.
-    let mut last_hit: Option<Instant> = None;
+    // The last blow taken and how hard: for half a second after it only a harder one hurts,
+    // and then only by as much as it is harder (`LivingEntity.hurtServer`).
+    let mut last_hit: Option<(Instant, f32)> = None;
     let mut scorch = false;
     // Ticks of gliding since the elytra last wore.
     let mut glide_ticks: u32 = 0;
@@ -511,7 +513,14 @@ where
                         if let Some((x, y, z)) = mv.position {
                             if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                                 let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
-                                let soft = shared.world.block_at(bx, by, bz).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some());
+                                let blocks = shared.world.blocks();
+                                let at_feet = shared.world.block_at(bx, by, bz);
+                                // Water and lava, ladders, vines and scaffolding, cobwebs and powder snow break a fall,
+                                // as do slow falling and levitation.
+                                let soft = at_feet.is_some_and(|s| {
+                                    let name = blocks.name_of(s);
+                                    blocks.fluid_of(s).is_some() || matches!(name, "ladder" | "vine" | "scaffolding" | "cobweb" | "powder_snow" | "twisting_vines" | "twisting_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "cave_vines" | "cave_vines_plant" | "sweet_berry_bush" | "bubble_column")
+                                }) || vitals.effects.has(crate::effects::id::SLOW_FALLING) || vitals.effects.has(crate::effects::id::LEVITATION);
                                 if let Some(((px, py, pz), was_on_ground)) = last_move {
                                     let flat = ((x - px).powi(2) + (z - pz).powi(2)).sqrt().min(10.0);
                                     if slot.is_sprinting() {
@@ -531,7 +540,18 @@ where
                                     slot.set_gliding(false);
                                 }
                                 let soft = soft || slot.is_gliding();
-                                let damage = vitals.moved(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > -64.0);
+                                // What is landed on takes some of the fall: slime all of it (unless sneaking),
+                                // hay bales and honey four fifths, beds half.
+                                let under = shared.world.block_at(bx, (y - 0.01).floor() as i32, bz).map_or("", |s| blocks.name_of(s));
+                                let multiplier = match under {
+                                    "slime_block" if !slot.is_sneaking() => 0.0,
+                                    "hay_block" | "honey_block" => 0.2,
+                                    n if n.ends_with("_bed") => 0.5,
+                                    _ => 1.0,
+                                };
+                                // Jump boost lets each level fall a block further unharmed.
+                                let safe = 3.0 + vitals.effects.amplifier(crate::effects::id::JUMP_BOOST).map_or(0.0, |a| f64::from(a) + 1.0);
+                                let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > -64.0, safe, multiplier);
                                 if damage > 0.0 {
                                     let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else { "fall" };
                                     // Feather falling counts three points of protection a level against falls.
@@ -1033,11 +1053,19 @@ where
                     slot.set_burning(burning);
                 }
                 let (dealt, hit_by) = slot.take_damage();
-                let shielded = hit_by.is_some() && last_hit.is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500));
+                let recent = last_hit.filter(|(t, _)| t.elapsed() < std::time::Duration::from_millis(500)).map(|(_, amount)| amount);
+                let shielded = hit_by.is_some() && recent.is_some_and(|before| dealt <= before);
                 if dealt > 0.0 && !shielded && crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
                     let (cause, dealt) = match hit_by {
                         Some(_) => {
-                            last_hit = Some(Instant::now());
+                            let full = dealt;
+                            let dealt = dealt - recent.unwrap_or(0.0);
+                            // The half second runs from the first blow; a harder one only raises the bar.
+                            let since = match (recent, last_hit) {
+                                (Some(_), Some((t, _))) => t,
+                                _ => Instant::now(),
+                            };
+                            last_hit = Some((since, full));
                             let (points, toughness) = slot.armour();
                             let protection = slot.armour_enchantment("protection");
                             ("mob_attack", crate::enchant::after_protection(crate::combat::after_armour(dealt, points, toughness), protection))
