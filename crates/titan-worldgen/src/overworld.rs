@@ -663,6 +663,12 @@ impl Overworld {
         self.decorations.lock().unwrap_or_else(|e| e.into_inner()).creatures.get(&(cx, cz)).map(|c| c.to_vec()).unwrap_or_default()
     }
 
+    /// The stronghold nearest a block, as the middle of the chunk it starts in.
+    pub fn nearest_stronghold(&self, x: i32, z: i32) -> Option<(i32, i32)> {
+        let (cx, cz) = self.structures.nearest_ring_place(x >> 4, z >> 4, self)?;
+        Some((cx * 16 + 8, cz * 16 + 8))
+    }
+
     /// The structures that start in a chunk.
     pub fn structures_starting_in(&self, cx: i32, cz: i32) -> crate::structure::Starts {
         self.structures.starting_in(cx, cz, self)
@@ -1625,6 +1631,8 @@ mod tests {
         let world = Overworld::new(&data, 1);
         // The first ring place, moved from its guess to a preferred biome (as the game moves it).
         assert_eq!(world.structures.ring_place(0, &world), Some(((-14, -120), (-9, -113))));
+        // An eye of ender thrown nearby leads there.
+        assert_eq!(world.nearest_stronghold(-200, -1700), Some((-9 * 16 + 8, -113 * 16 + 8)));
         let start = world.structures_starting_in(-9, -113);
         assert_eq!((start[0].name.as_str(), start[0].pieces.len()), ("stronghold", 186));
         let rooms = |want: fn(&crate::stronghold::Room) -> bool| start[0].pieces.iter().filter(|p| p.hall.as_ref().is_some_and(|h| want(&h.room))).count();

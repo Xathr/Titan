@@ -666,6 +666,16 @@ impl Structures {
         Some((rings.guesses.get(index)?.0, rings.place(index, land)))
     }
 
+    /// The ring structure (stronghold) nearest a chunk, as the chunk it starts in.
+    pub fn nearest_ring_place(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Option<(i32, i32)> {
+        let rings = self.rings.as_ref()?;
+        let far = |p: (i32, i32)| i64::from(p.0 - chunk_x).pow(2) + i64::from(p.1 - chunk_z).pow(2);
+        // A place moves at most seven chunks from its guess: the three nearest guesses settle it.
+        let mut order: Vec<usize> = (0..rings.guesses.len()).collect();
+        order.sort_by_key(|&i| far(rings.guesses[i].0));
+        order.into_iter().take(3).map(|i| rings.place(i, land)).min_by_key(|&p| far(p))
+    }
+
     /// The places of ring structures (strongholds) within reach of a chunk.
     fn ring_places_near(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Vec<(i32, i32)> {
         let Some(rings) = &self.rings else { return Vec::new() };

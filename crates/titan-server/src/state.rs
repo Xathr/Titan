@@ -89,6 +89,7 @@ pub struct Shared {
     pub brewing: crate::brewing::Brewing,
     pub splashes: crate::effects::Splashes,
     pub fishing: crate::fishing::Fishing,
+    pub eyes: crate::portal::Eyes,
     /// The game rules and difficulty, the same in every dimension.
     pub rules: Arc<crate::gamerules::Rules>,
     /// Index of the overworld clock in the `world_clock` registry.
@@ -183,6 +184,7 @@ impl Shared {
             brewing: Default::default(),
             splashes: Default::default(),
             fishing: Default::default(),
+            eyes: Default::default(),
             vehicles: {
                 let vehicles = crate::vehicles::Vehicles::default();
                 if !config.world_dir.as_os_str().is_empty() {
@@ -251,6 +253,7 @@ impl Shared {
             brewing: Default::default(),
             splashes: Default::default(),
             fishing: Default::default(),
+            eyes: Default::default(),
             vehicles: {
                 let vehicles = crate::vehicles::Vehicles::default();
                 if saved {

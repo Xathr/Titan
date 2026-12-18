@@ -557,6 +557,14 @@ where
                                 Some("potion" | "milk_bucket") => {
                                     drinking = slot.held_item().map(|item| (Instant::now(), item, slot.selected_hotbar()));
                                 }
+                                // An eye of ender thrown into the air flies towards the nearest stronghold.
+                                Some("ender_eye") if shared.dim == 0 => {
+                                    let (x, y, z) = slot.position();
+                                    if shared.eyes.throw(&shared, (x, y + 1.62, z)) && slot.game_mode() == 0 {
+                                        let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                        write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                                    }
+                                }
                                 // A fishing rod casts its line, or reels it in.
                                 Some("fishing_rod") => {
                                     let (x, y, z) = slot.position();

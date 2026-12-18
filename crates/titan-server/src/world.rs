@@ -823,6 +823,11 @@ impl World {
     }
 
     /// The creatures the structures in a chunk come with.
+    /// The nearest stronghold to a block, if the world has strongholds.
+    pub fn nearest_stronghold(&self, x: i32, z: i32) -> Option<(i32, i32)> {
+        self.generator.nearest_stronghold(x, z)
+    }
+
     pub fn structure_creatures(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
         self.generator.creatures_in(cx, cz)
     }

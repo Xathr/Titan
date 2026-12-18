@@ -372,6 +372,14 @@ impl Generator {
         self.vanilla.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
+    /// The nearest stronghold to a block (its middle, by x and z), in worlds of the game's kind.
+    pub fn nearest_stronghold(&self, x: i32, z: i32) -> Option<(i32, i32)> {
+        if self.kind != Kind::Vanilla {
+            return None;
+        }
+        self.vanilla()?.overworld.nearest_stronghold(x, z)
+    }
+
     /// Lets go of the game's generator (its tables take several megabytes); it
     /// is built again if a chunk nobody has seen is needed.
     pub fn release(&self) {

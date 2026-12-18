@@ -472,3 +472,85 @@ fn exit_podium(end: &Shared) {
     }
     end.edit_many(&edits);
 }
+
+/// Eyes of ender thrown into the air, flying towards the nearest stronghold
+/// (`EyeOfEnder`): up and away for four seconds, then they either drop to be
+/// picked up again (four times in five) or break.
+#[derive(Default)]
+pub struct Eyes {
+    list: std::sync::Mutex<Vec<Eye>>,
+}
+
+struct Eye {
+    id: i32,
+    pos: (f64, f64, f64),
+    target: (f64, f64, f64),
+    vel: (f64, f64, f64),
+    age: u32,
+    survives: bool,
+}
+
+impl Eyes {
+    /// Throws an eye from `eyes` towards the stronghold nearest it. Returns
+    /// false if the world has none (the eye is kept).
+    pub fn throw(&self, shared: &Shared, eyes: (f64, f64, f64)) -> bool {
+        let Some((sx, sz)) = shared.world.nearest_stronghold(eyes.0.floor() as i32, eyes.2.floor() as i32) else { return false };
+        let (dx, dz) = (f64::from(sx) - eyes.0, f64::from(sz) - eyes.2);
+        let far = dx.hypot(dz);
+        // Far away it heads for a point twelve blocks off and eight up; close by, the place itself.
+        let target = if far > 12.0 { (eyes.0 + dx / far * 12.0, eyes.1 + 8.0, eyes.2 + dz / far * 12.0) } else { (f64::from(sx), eyes.1, f64::from(sz)) };
+        let id = shared.next_entity_id();
+        let pos = (eyes.0, eyes.1 - 0.4, eyes.2);
+        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid: uuid::Uuid::new_v4(), kind: 51, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }));
+        if let Some(eye) = crate::drops::item_named("ender_eye") {
+            shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: crate::drops::stack_of(eye, 1) }));
+        }
+        sound(shared, "entity.ender_eye.launch", (pos.0.floor() as i32, pos.1.floor() as i32, pos.2.floor() as i32));
+        let survives = shared.drops.roll() < 0.8;
+        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Eye { id, pos, target, vel: (0.0, 0.0, 0.0), age: 0, survives });
+        true
+    }
+
+    /// One tick: eyes drift towards their mark, rising, and come down at the end.
+    pub fn tick(&self, shared: &Shared) {
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        if list.is_empty() {
+            return;
+        }
+        let mut done = Vec::new();
+        for (i, e) in list.iter_mut().enumerate() {
+            e.age += 1;
+            // `EyeOfEnder.tick`: a little faster each tick towards the mark, bobbing up to it.
+            let (dx, dz) = (e.target.0 - e.pos.0, e.target.2 - e.pos.2);
+            let flat = dx.hypot(dz);
+            let speed = e.vel.0.hypot(e.vel.2) + (flat - e.vel.0.hypot(e.vel.2)) * 0.0025;
+            let angle = dz.atan2(dx);
+            let mut vy = e.vel.1;
+            if flat < 1.0 {
+                vy *= 0.8;
+            }
+            vy += ((if e.pos.1 < e.target.1 { 1.0 } else { -1.0 }) - vy) * 0.015;
+            e.vel = (angle.cos() * speed, vy, angle.sin() * speed);
+            e.pos = (e.pos.0 + e.vel.0, e.pos.1 + e.vel.1, e.pos.2 + e.vel.2);
+            shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::EntityPositionSync { entity_id: e.id, x: e.pos.0, y: e.pos.1, z: e.pos.2, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, on_ground: false }));
+            if e.age >= 80 {
+                done.push(i);
+            }
+        }
+        let gone: Vec<Eye> = done.into_iter().rev().map(|i| list.swap_remove(i)).collect();
+        drop(list);
+        for e in gone {
+            shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::RemoveEntities { entity_ids: vec![e.id] }));
+            let at = (e.pos.0.floor() as i32, e.pos.1.floor() as i32, e.pos.2.floor() as i32);
+            if e.survives {
+                if let Some(eye) = crate::drops::item_named("ender_eye") {
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), e.pos, crate::drops::stack_of(eye, 1));
+                }
+            } else {
+                // It breaks: its particles and sound.
+                shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::LevelEvent { event: 2003, pos: at, data: 0 }), at.0, at.2);
+                sound(shared, "entity.ender_eye.death", at);
+            }
+        }
+    }
+}
