@@ -95,6 +95,75 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
     }
     let above = (x, y + 1, z);
     let air_above = shared.world.block_at(above.0, above.1, above.2).is_some_and(|s| blocks.is_air(s));
+    // An axe strips a log or wood, scrapes a step of rust off copper, or takes its wax off.
+    if held.ends_with("_axe") {
+        let stripped = if name.starts_with("waxed_") {
+            Some((name.trim_start_matches("waxed_").to_owned(), "item.axe.wax_off", 3004))
+        } else if let Some(rest) = name.strip_prefix("exposed_") {
+            Some((rest.to_owned(), "item.axe.scrape", 3005))
+        } else if let Some(rest) = name.strip_prefix("weathered_") {
+            Some((format!("exposed_{rest}"), "item.axe.scrape", 3005))
+        } else if let Some(rest) = name.strip_prefix("oxidized_") {
+            Some((format!("weathered_{rest}"), "item.axe.scrape", 3005))
+        } else if !name.starts_with("stripped_") && (name.ends_with("_log") || name.ends_with("_wood") || name.ends_with("_stem") || name.ends_with("_hyphae") || name == "bamboo_block") {
+            Some((format!("stripped_{name}"), "item.axe.strip", 0))
+        } else {
+            None
+        };
+        if let Some((into, sound, event)) = stripped {
+            if let Some(new) = blocks.state_of(&into) {
+                // Its other properties (which way a log lies, the shape of a copper stair) stay.
+                let mut state_new = new;
+                if let Some(def) = blocks.def_of(state) {
+                    for property in def.properties() {
+                        if let Some(value) = def.get(state, property) {
+                            state_new = blocks.changed(state_new, &[(property, value)]);
+                        }
+                    }
+                }
+                if shared.edit_block(click.pos, state_new).is_ok() {
+                    play(shared, sound, click.pos);
+                    if event != 0 {
+                        shared.players.broadcast(frame(&LevelEvent { event, pos: click.pos, data: 0 }));
+                    }
+                    if slot.game_mode() == 0 {
+                        crate::building::wear_held_tool(shared, slot, |_| 1);
+                    }
+                }
+                return true;
+            }
+        }
+    }
+    // A shovel flattens grass and dirt into a path.
+    if held.ends_with("_shovel") && click.face != 0 && air_above && matches!(name, "grass_block" | "dirt" | "podzol" | "coarse_dirt" | "mycelium" | "rooted_dirt") {
+        if let Some(path) = blocks.state_of("dirt_path") {
+            if shared.edit_block(click.pos, path).is_ok() {
+                play(shared, "item.shovel.flatten", click.pos);
+                if slot.game_mode() == 0 {
+                    crate::building::wear_held_tool(shared, slot, |_| 1);
+                }
+            }
+            return true;
+        }
+    }
+    // Shears carve a face into a pumpkin, and four seeds fall out.
+    if held == "shears" && name == "pumpkin" && click.face >= 2 {
+        let facing = ["down", "up", "north", "south", "west", "east"][usize::from(click.face)];
+        if let Ok(carved) = blocks.parse_state(&format!("carved_pumpkin[facing={facing}]")) {
+            if shared.edit_block(click.pos, carved).is_ok() {
+                play(shared, "block.pumpkin.carve", click.pos);
+                if let Some(seeds) = crate::drops::item_named("pumpkin_seeds") {
+                    let face = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][usize::from(click.face)];
+                    let at = (f64::from(x) + 0.5 + f64::from(face.0) * 0.65, f64::from(y) + 0.1, f64::from(z) + 0.5 + f64::from(face.2) * 0.65);
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(seeds, 4));
+                }
+                if slot.game_mode() == 0 {
+                    crate::building::wear_held_tool(shared, slot, |_| 1);
+                }
+            }
+            return true;
+        }
+    }
     if held.ends_with("_hoe") && click.face != 0 && air_above {
         let tilled = match name {
             "dirt" | "grass_block" | "dirt_path" => blocks.state_of("farmland").map(|farmland| {

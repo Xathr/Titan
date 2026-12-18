@@ -286,6 +286,10 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     let blocks = shared.world.blocks();
     // The stick a pig or strider follows, used while riding it, gives it a burst of speed.
     if matches!(slot.held_item().and_then(crate::drops::item_name), Some("carrot_on_a_stick" | "warped_fungus_on_a_stick")) && shared.mobs.boost(shared, slot.uuid()) {
+        // A carrot on a stick wears by seven uses each time, a warped fungus on a stick by one.
+        if slot.game_mode() == 0 {
+            wear_held_tool(shared, slot, |name| if name == "carrot_on_a_stick" { 7 } else { 1 });
+        }
         return;
     }
     // A glass bottle dipped in water fills.

@@ -778,6 +778,11 @@ where
                                 Some(trader) => container::open_merchant(&shared, slot, &hotbar, entity, &trader),
                                 None => shared.mobs.refuse(&shared, entity),
                             }
+                        } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("shears") && shared.mobs.shear(&shared, entity) {
+                            // Shorn: the shears wear.
+                            if slot.game_mode() == 0 {
+                                building::wear_held_tool(&shared, slot, |_| 1);
+                            }
                         } else if hand == 0 && slot.game_mode() != 3 {
                             if let Some(food) = slot.held_item().and_then(crate::drops::item_name) {
                                 if shared.mobs.feed(&shared, entity, food) && slot.game_mode() == 0 {

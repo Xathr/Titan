@@ -51,6 +51,11 @@ impl BlockDef {
         self.default
     }
 
+    /// The names of its properties.
+    pub fn properties(&self) -> impl Iterator<Item = &str> {
+        self.props.iter().map(|(name, _)| name.as_str())
+    }
+
     pub fn has(&self, property: &str) -> bool {
         self.props.iter().any(|(k, _)| k == property)
     }

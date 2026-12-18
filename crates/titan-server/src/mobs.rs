@@ -48,6 +48,8 @@ const SHULKER_PEEK: u8 = 17;
 const SADDLE_SLOT: u8 = 7;
 const HORSE_FLAGS: u8 = 18;
 const HORSE_TAME: u8 = 2;
+/// Where a sheep's wool (its colour, and 0x10 once shorn) is kept in its entity data.
+const SHEEP_WOOL: u8 = 18;
 /// Where a pig's or strider's burst of speed is kept in its entity data.
 const BOOST_TIME: u8 = 18;
 /// The wither's health, the ticks it gathers its strength before it first
@@ -843,6 +845,8 @@ struct Mob {
     temper: u8,
     /// A newly made wither's ticks left gathering its strength (it cannot be hurt meanwhile).
     charge: u16,
+    /// A sheep with its wool shorn off (until it eats grass).
+    sheared: bool,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -1218,6 +1222,26 @@ impl Mobs {
         true
     }
 
+    /// A player used shears on a creature: a sheep with its wool gives one to
+    /// three of it and is shorn. Returns whether something was shorn.
+    pub fn shear(&self, shared: &Shared, entity_id: i32) -> bool {
+        let mut state = self.state();
+        let State { list, rng, .. } = &mut *state;
+        let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && m.kind == Kind::Sheep && m.baby == 0 && !m.sheared) else { return false };
+        m.sheared = true;
+        shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Byte(SHEEP_WOOL, 0x10)] }), cell(m.pos.0), cell(m.pos.2));
+        if let Some(sound) = crate::sounds::id("entity.sheep.shear") {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::PLAYERS, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+        }
+        let count = 1 + (rng.next() % 3) as u32;
+        let at = (m.pos.0, m.pos.1 + 1.0, m.pos.2);
+        drop(state);
+        if let Some(wool) = crate::drops::item_named("white_wool") {
+            shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(wool, count));
+        }
+        true
+    }
+
     /// Where the creature a player rides is, if they ride one.
     pub fn ridden_by(&self, rider: Uuid) -> Option<(f64, f64, f64)> {
         self.state().list.iter().find(|m| m.rider.is_some_and(|r| r.0 == rider)).map(|m| m.pos)
@@ -1331,6 +1355,9 @@ impl Mobs {
             }
             if m.tamed {
                 titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(HORSE_FLAGS, HORSE_TAME)] })?;
+            }
+            if m.sheared {
+                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(SHEEP_WOOL, 0x10)] })?;
             }
             if let Some(r) = m.rider {
                 titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: vec![r.1] })?;
@@ -1494,7 +1521,7 @@ impl Mobs {
                         drops.push((m.pos, item, count));
                     }
                     // A sheep's wool goes by its colour, which the table asks of it: ours are white.
-                    if m.kind == Kind::Sheep {
+                    if m.kind == Kind::Sheep && !m.sheared {
                         drops.push((m.pos, "white_wool", 1));
                     }
                 } else {
@@ -1619,7 +1646,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -1704,6 +1731,20 @@ impl Mobs {
                 }
                 if ticks % 20 == 0 && m.health < WITHER_HEALTH {
                     m.health = (m.health + 1.0).min(WITHER_HEALTH);
+                }
+            }
+            // A shorn sheep now and then eats the grass under it, and its wool grows back.
+            if m.sheared && m.dead == 0 && rng.next() % 1000 == 0 {
+                let under = (cell(m.pos.0), cell(m.pos.1) - 1, cell(m.pos.2));
+                if shared.world.block_at_resident(under.0, under.1, under.2).is_some_and(|s| shared.world.blocks().name_of(s) == "grass_block") {
+                    if shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
+                        if let Some(dirt) = shared.world.blocks().state_of("dirt") {
+                            let _ = shared.edit_block(under, dirt);
+                        }
+                    }
+                    m.sheared = false;
+                    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 10 }), cell(m.pos.0), cell(m.pos.2));
+                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(SHEEP_WOOL, 0)] }), cell(m.pos.0), cell(m.pos.2));
                 }
             }
             // Ridden: its rider's game moves it. A horse not yet tamed throws them off.
@@ -2834,7 +2875,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     m.gear = equipment(kind, shared.rules.difficulty(), rng);
@@ -3436,6 +3477,18 @@ mod tests {
     }
 
     #[test]
+    fn a_sheep_is_shorn_once_until_its_wool_grows_back() {
+        let shared = flat();
+        let mut rng = Rng(5);
+        let sheep = make(&shared, Kind::Sheep, (0.5, -60.0, 0.5), None, &mut rng);
+        let id = sheep.id;
+        shared.mobs.state().list.push(sheep);
+        assert!(shared.mobs.shear(&shared, id));
+        assert!(!shared.mobs.shear(&shared, id), "nothing left to shear");
+        assert_eq!(shared.drops.positions().len(), 1, "wool fell");
+    }
+
+    #[test]
     fn saddled_creatures_are_ridden_and_horses_tamed_by_riding() {
         let shared = flat();
         let mut rng = Rng(5);
@@ -3591,7 +3644,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false }
     }
 
     #[test]
