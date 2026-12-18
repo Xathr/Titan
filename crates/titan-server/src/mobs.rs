@@ -864,6 +864,8 @@ struct Mob {
     /// The player a tamed wolf or cat belongs to, and whether it has been told to sit.
     owner: Option<Uuid>,
     sitting: bool,
+    /// The door a villager opened to go through, to shut once it is through.
+    door: Option<(i32, i32, i32)>,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -1055,6 +1057,9 @@ fn cell_flags(shared: &Shared, x: i32, y: i32, z: i32) -> u8 {
                 } else if blocks.fluid_of(state).is_some() {
                     0
                 } else if walk_through(blocks.name_of(state)) {
+                    PASS
+                } else if blocks.property(state, "open") == Some("true") && (blocks.name_of(state).ends_with("_door") || blocks.name_of(state).ends_with("fence_gate")) {
+                    // An open door or gate is a way through.
                     PASS
                 } else {
                     FIRM
@@ -1748,7 +1753,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -2272,6 +2277,14 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         Kind::Bat => return fly_bat(shared, m, rng),
         _ => {}
     }
+    // A villager shuts the door it opened once it is through.
+    if let Some(door) = m.door {
+        let gap = (f64::from(door.0) + 0.5 - m.pos.0).hypot(f64::from(door.2) + 0.5 - m.pos.2);
+        if gap > 1.6 {
+            set_door(shared, door, false);
+            m.door = None;
+        }
+    }
     // Water creatures swim; those at home in both swim while in water.
     let wet = water_at(shared, cell(m.pos.0), cell(m.pos.1 + 0.3), cell(m.pos.2));
     if m.kind.swims() || (m.kind.amphibious() && wet) {
@@ -2307,7 +2320,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 let here = (cell(m.pos.0), cell(m.pos.1 + 0.01), cell(m.pos.2));
                 if m.repath == 0 {
                     m.repath = if m.hunting { 20 } else { 60 };
-                    m.path = find_path(shared, here, (cell(tx), cell(tz))).unwrap_or_default();
+                    m.path = find_path_through(shared, here, (cell(tx), cell(tz)), m.kind == Kind::Villager).unwrap_or_default();
                 } else {
                     m.repath -= 1;
                 }
@@ -2367,6 +2380,11 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         } else {
             m.vel.0 = 0.0;
             m.vel.2 = 0.0;
+            // A villager opens a wooden door in its way (and shuts it behind it, below).
+            if walking && m.kind == Kind::Villager && (wooden_door(shared, cx, y, cz) || wooden_door(shared, cx, y + 1, cz)) {
+                set_door(shared, (cx, y, cz), true);
+                m.door = Some((cx, y, cz));
+            }
             // On hard a zombie after its prey beats down a wooden door in its way.
             if walking && m.hunting && shared.rules.difficulty() == 3 && matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Frostbite) {
                 batter_door(shared, m, (cx, y, cz));
@@ -2650,7 +2668,42 @@ fn standable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
 /// The cells to walk through from `from` to the column `to`, last first, going
 /// round walls and up and down single steps. `None` if there is no way within
 /// a short search.
+#[cfg(test)]
 fn find_path(shared: &Shared, from: (i32, i32, i32), to: (i32, i32)) -> Option<Vec<(i32, i32, i32)>> {
+    find_path_through(shared, from, to, false)
+}
+
+/// Whether the block at a place is a wooden door (which a villager opens).
+fn wooden_door(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
+    shared.world.block_at_resident(x, y, z).is_some_and(|s| {
+        let name = shared.world.blocks().name_of(s);
+        name.ends_with("_door") && name != "iron_door"
+    })
+}
+
+/// Opens or shuts the door with a half at `pos` (both halves), with its sound.
+fn set_door(shared: &Shared, pos: (i32, i32, i32), open: bool) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { return };
+    let bottom = if blocks.property(state, "half") == Some("upper") { (pos.0, pos.1 - 1, pos.2) } else { pos };
+    let value = if open { "true" } else { "false" };
+    let mut changed = false;
+    for half in [bottom, (bottom.0, bottom.1 + 1, bottom.2)] {
+        if let Some(s) = shared.world.block_at_resident(half.0, half.1, half.2).filter(|s| blocks.name_of(*s).ends_with("_door")) {
+            if blocks.property(s, "open") != Some(value) {
+                let _ = shared.edit_block(half, blocks.changed(s, &[("open", value)]));
+                changed = true;
+            }
+        }
+    }
+    if changed {
+        // The game's door sounds: 1006 opening, 1012 shutting.
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: if open { 1006 } else { 1012 }, pos: bottom, data: 0 }), bottom.0, bottom.2);
+    }
+}
+
+/// As [`find_path`], and (for villagers) through wooden doors.
+fn find_path_through(shared: &Shared, from: (i32, i32, i32), to: (i32, i32), doors: bool) -> Option<Vec<(i32, i32, i32)>> {
     use std::cmp::Reverse;
     use std::collections::{BinaryHeap, HashMap};
     const MOST: usize = 220;
@@ -2661,6 +2714,7 @@ fn find_path(shared: &Shared, from: (i32, i32, i32), to: (i32, i32)) -> Option<V
     open.push((Reverse(h(from)), 0, from));
     came.insert(from, (from, 0));
     let mut looked = 0;
+    let room = |x: i32, y: i32, z: i32| passable(shared, x, y, z) || (doors && wooden_door(shared, x, y, z));
     while let Some((_, cost, node)) = open.pop() {
         if h(node) <= 1 {
             // Walk back to the start.
@@ -2679,7 +2733,7 @@ fn find_path(shared: &Shared, from: (i32, i32, i32), to: (i32, i32)) -> Option<V
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let (x, z) = (node.0 + dx, node.2 + dz);
             // Level, one step up (with headroom to climb), or one step down.
-            let next = [node.1, node.1 + 1, node.1 - 1].into_iter().find(|&y| standable(shared, x, y, z) && (y <= node.1 || passable(shared, node.0, node.1 + 2, node.2)) && (y >= node.1 || passable(shared, x, node.1 + 1, z)));
+            let next = [node.1, node.1 + 1, node.1 - 1].into_iter().find(|&y| room(x, y, z) && room(x, y + 1, z) && firm(shared, x, y - 1, z) && (y <= node.1 || passable(shared, node.0, node.1 + 2, node.2)) && (y >= node.1 || room(x, node.1 + 1, z)));
             let Some(y) = next else { continue };
             let (n, c) = ((x, y, z), cost + 1);
             if came.get(&n).is_none_or(|&(_, old)| c < old) {
@@ -3134,7 +3188,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     m.gear = equipment(kind, shared.rules.difficulty(), rng);
@@ -3792,6 +3846,36 @@ mod tests {
     }
 
     #[test]
+    fn a_villager_opens_a_door_goes_through_and_shuts_it() {
+        let shared = flat();
+        let blocks = shared.world.blocks();
+        shared.edit_block((2, -60, 0), blocks.parse_state("oak_door[facing=west,half=lower,hinge=left,open=false,powered=false]").unwrap()).unwrap();
+        shared.edit_block((2, -59, 0), blocks.parse_state("oak_door[facing=west,half=upper,hinge=left,open=false,powered=false]").unwrap()).unwrap();
+        for z in (-40..=40).filter(|&z| z != 0) {
+            for y in [-60, -59, -58] {
+                shared.edit_block((2, y, z), blocks.state_of("stone").unwrap()).unwrap();
+            }
+        }
+        let mut rng = Rng(3);
+        let mut v = make(&shared, Kind::Villager, (0.5, -60.0, 0.5), None, &mut rng);
+        v.on_ground = true;
+        let mut opened = false;
+        for _ in 0..400 {
+            if v.target.is_none() {
+                v.target = Some((6.5, 0.5));
+            }
+            step(&shared, &mut v, &mut rng);
+            opened |= blocks.describe(shared.world.block_at(2, -60, 0).unwrap()).contains("open=true");
+            if v.pos.0 > 5.0 && v.door.is_none() {
+                break;
+            }
+        }
+        assert!(opened, "it opened the door");
+        assert!(v.pos.0 > 3.0, "it went through: {:?}", v.pos);
+        assert!(blocks.describe(shared.world.block_at(2, -60, 0).unwrap()).contains("open=false"), "and shut it");
+    }
+
+    #[test]
     fn a_sheep_is_shorn_once_until_its_wool_grows_back() {
         let shared = flat();
         let mut rng = Rng(5);
@@ -3960,7 +4044,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None }
     }
 
     #[test]
