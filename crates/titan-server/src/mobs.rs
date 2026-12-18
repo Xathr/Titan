@@ -771,6 +771,8 @@ struct Mob {
     high: f64,
     /// A slime's or magma cube's size (1, 2 or 4); 0 for other creatures.
     size: u8,
+    /// What it holds and wears: equipment slot (0 main hand, 2 feet to 5 head) and item name.
+    gear: Vec<(u8, &'static str)>,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -1107,6 +1109,9 @@ impl Mobs {
             if m.size > 0 {
                 titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(SLIME_SIZE, i32::from(m.size))] })?;
             }
+            if !m.gear.is_empty() {
+                titan_protocol::encode_typed(out, &gear_packet(m))?;
+            }
         }
         Ok(())
     }
@@ -1215,6 +1220,9 @@ impl Mobs {
         if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach || m.hurt > 0 {
             return true;
         }
+        // Armour takes some of the hit, as the game works it out.
+        let (armor, toughness) = armor_of(&m.gear);
+        let damage = if armor > 0.0 { damage * (1.0 - (armor - damage / (2.0 + toughness / 4.0)).max(armor / 5.0).min(20.0) / 25.0) } else { damage };
         m.health -= damage;
         m.hurt = HURT_TICKS;
         let away = dz.atan2(dx);
@@ -1261,6 +1269,14 @@ impl Mobs {
                         if count > 0 {
                             drops.push((m.pos, item, count));
                         }
+                    }
+                }
+            }
+            // What it held or wore drops now and then, for a player's kill (8.5%, 1% more each level of looting).
+            if by.is_some() && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
+                for &(_, item) in &m.gear {
+                    if rng.unit() < 0.085 + 0.01 * f64::from(looting) {
+                        drops.push((m.pos, item, 1));
                     }
                 }
             }
@@ -1368,7 +1384,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new() };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -1793,6 +1809,10 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         } else {
             m.vel.0 = 0.0;
             m.vel.2 = 0.0;
+            // On hard a zombie after its prey beats down a wooden door in its way.
+            if walking && m.hunting && shared.rules.difficulty() == 3 && matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Frostbite) {
+                batter_door(shared, m, (cx, y, cz));
+            }
             if walking {
                 m.repath = 0; // look for another way
                 if !m.hunting && m.path.is_empty() {
@@ -1845,6 +1865,36 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         m.vel.2 = 0.0;
     }
     m.dirty = m.pos != before;
+}
+
+/// A zombie knocks at a wooden door in its way: a knock a second, and after
+/// twelve seconds (`BreakDoorGoal`) the door gives way.
+fn batter_door(shared: &Shared, m: &mut Mob, ahead: (i32, i32, i32)) {
+    let blocks = shared.world.blocks();
+    let door = [ahead, (ahead.0, ahead.1 + 1, ahead.2)].into_iter().find(|p| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| {
+        let name = blocks.name_of(s);
+        name.ends_with("_door") && name != "iron_door" && blocks.property(s, "open") == Some("false")
+    }));
+    let Some(door) = door else {
+        m.burst = 0;
+        return;
+    };
+    m.burst = m.burst.saturating_add(1);
+    if m.burst % 20 == 0 {
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1019, pos: door, data: 0 }), door.0, door.2);
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id: m.id, action: 0 }), door.0, door.2);
+    }
+    if m.burst >= 240 {
+        m.burst = 0;
+        // Both halves go.
+        let bottom = if shared.world.block_at_resident(door.0, door.1, door.2).and_then(|s| blocks.property(s, "half")) == Some("upper") { (door.0, door.1 - 1, door.2) } else { door };
+        if let Some(state) = shared.world.block_at_resident(bottom.0, bottom.1, bottom.2) {
+            shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1021, pos: bottom, data: 0 }), bottom.0, bottom.2);
+            shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: bottom, data: i32::from(state) }), bottom.0, bottom.2);
+            crate::building::break_by_world(shared, bottom, state);
+            let _ = shared.edit_block((bottom.0, bottom.1 + 1, bottom.2), 0);
+        }
+    }
 }
 
 fn water_at(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
@@ -2453,15 +2503,97 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new() };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
+    m.gear = equipment(kind, shared.rules.difficulty(), rng);
+    if !m.gear.is_empty() {
+        shared.players.broadcast(frame(&gear_packet(&m)));
+    }
     if matches!(kind, Kind::Slime | Kind::MagmaCube) {
         // One, two or four blocks across, as the game picks them.
         let size = 1 << (rng.next() % 3);
         set_size(shared, &mut m, size);
     }
     m
+}
+
+/// What a new creature holds and wears: archers their bows, illagers and
+/// piglins their weapons, and (more often the harder the game) zombies and
+/// skeletons a set of armour from leather to diamond, from the feet up, and
+/// zombies an iron sword or shovel (as `Mob.populateDefaultEquipmentSlots`).
+fn equipment(kind: Kind, difficulty: u8, rng: &mut Rng) -> Vec<(u8, &'static str)> {
+    let mut gear = Vec::new();
+    match kind {
+        Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched => gear.push((0, "bow")),
+        Kind::Pillager => gear.push((0, "crossbow")),
+        Kind::Vindicator => gear.push((0, "iron_axe")),
+        Kind::WitherSkeleton => gear.push((0, "stone_sword")),
+        Kind::ZombifiedPiglin => gear.push((0, "golden_sword")),
+        Kind::Piglin => gear.push((0, if rng.unit() < 0.5 { "golden_sword" } else { "crossbow" })),
+        Kind::Drowned if rng.unit() < 0.0625 => gear.push((0, "trident")),
+        _ => {}
+    }
+    let humanoid = matches!(kind, Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Frostbite | Kind::Drowned | Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched);
+    if !humanoid || difficulty == 0 {
+        return gear;
+    }
+    let zombie = matches!(kind, Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Frostbite);
+    if zombie && rng.unit() < if difficulty == 3 { 0.05 } else { 0.01 } {
+        gear.push((0, if rng.unit() < 1.0 / 3.0 { "iron_sword" } else { "iron_shovel" }));
+    }
+    let chance = [0.0, 0.03, 0.08, 0.15][usize::from(difficulty.min(3))];
+    if rng.unit() < chance {
+        // The tier: leather or gold mostly, now and then better.
+        let mut tier = (rng.next() % 2) as usize;
+        for _ in 0..3 {
+            if rng.unit() < 0.095 {
+                tier += 1;
+            }
+        }
+        const PIECES: [[&str; 4]; 5] = [
+            ["leather_boots", "leather_leggings", "leather_chestplate", "leather_helmet"],
+            ["golden_boots", "golden_leggings", "golden_chestplate", "golden_helmet"],
+            ["chainmail_boots", "chainmail_leggings", "chainmail_chestplate", "chainmail_helmet"],
+            ["iron_boots", "iron_leggings", "iron_chestplate", "iron_helmet"],
+            ["diamond_boots", "diamond_leggings", "diamond_chestplate", "diamond_helmet"],
+        ];
+        let stop = if difficulty == 3 { 0.1 } else { 0.25 };
+        for (i, piece) in PIECES[tier.min(4)].iter().enumerate() {
+            if i > 0 && rng.unit() < stop {
+                break;
+            }
+            gear.push((2 + i as u8, *piece));
+        }
+    }
+    gear
+}
+
+/// The packet showing what a creature holds and wears.
+fn gear_packet(m: &Mob) -> titan_protocol::packets::play::SetEquipment {
+    let entries = m.gear.iter().filter_map(|&(slot, name)| Some((slot, crate::drops::stack_of(crate::drops::item_named(name)?, 1)))).collect();
+    titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries }
+}
+
+/// The armour points (and toughness) of what a creature wears.
+fn armor_of(gear: &[(u8, &str)]) -> (f32, f32) {
+    let mut points = 0.0;
+    let mut toughness = 0.0;
+    for &(slot, name) in gear.iter().filter(|g| g.0 >= 2) {
+        let per: [f32; 4] = match name.split('_').next().unwrap_or("") {
+            "leather" => [1.0, 2.0, 3.0, 1.0],
+            "golden" => [1.0, 3.0, 5.0, 2.0],
+            "chainmail" => [1.0, 4.0, 5.0, 2.0],
+            "iron" => [2.0, 5.0, 6.0, 2.0],
+            "diamond" => [3.0, 6.0, 8.0, 3.0],
+            _ => [0.0; 4],
+        };
+        points += per[usize::from(slot - 2).min(3)];
+        if name.starts_with("diamond") {
+            toughness += 2.0;
+        }
+    }
+    (points, toughness)
 }
 
 /// Makes a slime or magma cube `size` blocks across: its health goes with it.
@@ -2839,6 +2971,37 @@ mod tests {
     }
 
     #[test]
+    fn monsters_are_armed_and_armoured_and_zombies_break_doors_on_hard() {
+        let mut rng = Rng(77);
+        assert_eq!(equipment(Kind::Skeleton, 0, &mut rng), vec![(0, "bow")]);
+        assert_eq!(equipment(Kind::Vindicator, 2, &mut rng), vec![(0, "iron_axe")]);
+        assert!(equipment(Kind::Zombie, 0, &mut rng).is_empty(), "no armour on peaceful");
+        // On hard about one zombie in seven has armour.
+        let armoured = (0..2000).filter(|_| equipment(Kind::Zombie, 3, &mut rng).iter().any(|g| g.0 >= 2)).count();
+        assert!((200..420).contains(&armoured), "{armoured}");
+        assert_eq!(armor_of(&[(2, "iron_boots"), (3, "iron_leggings"), (4, "iron_chestplate"), (5, "iron_helmet")]), (15.0, 0.0));
+        let shared = flat();
+        shared.rules.set_difficulty("hard").unwrap();
+        let blocks = shared.world.blocks();
+        shared.edit_block((2, -60, 0), blocks.parse_state("oak_door[facing=west,half=lower,hinge=left,open=false,powered=false]").unwrap()).unwrap();
+        shared.edit_block((2, -59, 0), blocks.parse_state("oak_door[facing=west,half=upper,hinge=left,open=false,powered=false]").unwrap()).unwrap();
+        for z in (-40..=40).filter(|&z| z != 0) {
+            for y in [-60, -59, -58] {
+                shared.edit_block((2, y, z), blocks.state_of("stone").unwrap()).unwrap();
+            }
+        }
+        let mut z = make(&shared, Kind::Zombie, (1.5, -60.0, 0.5), None, &mut rng);
+        z.on_ground = true;
+        for _ in 0..300 {
+            z.hunting = true;
+            z.target = Some((6.5, 0.5));
+            step(&shared, &mut z, &mut rng);
+        }
+        assert!(shared.world.blocks().is_air(shared.world.block_at(2, -60, 0).unwrap()), "the door is still there");
+        assert!(shared.world.blocks().is_air(shared.world.block_at(2, -59, 0).unwrap()));
+    }
+
+    #[test]
     fn a_strider_walks_on_lava_and_a_phantom_swoops_down_on_its_player() {
         let shared = flat();
         let lava = shared.world.blocks().state_of("lava").unwrap();
@@ -2964,7 +3127,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new() }
     }
 
     #[test]
