@@ -1,0 +1,122 @@
+//! Creatures built from blocks (`CarvedPumpkinBlock`, `WitherSkullBlock`):
+//! a T of soul sand or soul soil with three wither skeleton skulls on top
+//! calls up the wither, and a T of iron blocks with a carved pumpkin on top
+//! an iron golem. The blocks go and the creature stands in their place.
+
+use crate::state::Shared;
+
+type Pos = (i32, i32, i32);
+
+/// A block was placed at `pos`: if it finishes a wither or an iron golem, that comes to life.
+pub fn built(shared: &Shared, pos: Pos) {
+    let blocks = shared.world.blocks();
+    let name = shared.world.block_at(pos.0, pos.1, pos.2).map_or("", |s| blocks.name_of(s));
+    match name {
+        "wither_skeleton_skull" | "wither_skeleton_wall_skull" | "carved_pumpkin" | "jack_o_lantern" => {
+            try_build(shared, pos);
+        }
+        // The body may be finished last too, under a head already there.
+        "soul_sand" | "soul_soil" | "iron_block" => {
+            for dy in 1..=2 {
+                for dx in -2..=2 {
+                    for dz in -2..=2 {
+                        let at = (pos.0 + dx, pos.1 + dy, pos.2 + dz);
+                        let n = shared.world.block_at(at.0, at.1, at.2).map_or("", |s| blocks.name_of(s));
+                        if matches!(n, "wither_skeleton_skull" | "wither_skeleton_wall_skull" | "carved_pumpkin" | "jack_o_lantern") && try_build(shared, at) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Tries every way the creature whose head is at `head_pos` could be built round it.
+fn try_build(shared: &Shared, head_pos: Pos) -> bool {
+    let blocks = shared.world.blocks();
+    let name_at = |p: Pos| shared.world.block_at(p.0, p.1, p.2).map_or("", |s| blocks.name_of(s));
+    let empty = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s));
+    let wither = matches!(name_at(head_pos), "wither_skeleton_skull" | "wither_skeleton_wall_skull");
+    let is_head = |n: &str| if wither { matches!(n, "wither_skeleton_skull" | "wither_skeleton_wall_skull") } else { matches!(n, "carved_pumpkin" | "jack_o_lantern") };
+    let is_body = |n: &str| if wither { matches!(n, "soul_sand" | "soul_soil") } else { n == "iron_block" };
+    for axis in [(1, 0), (0, 1)] {
+        // The head is one of the three along the top (the wither) or the middle one (the golem).
+        let offsets: &[i32] = if wither { &[-2, -1, 0] } else { &[-1] };
+        for &start in offsets {
+            let col = |i: i32, dy: i32| (head_pos.0 + axis.0 * (start + i), head_pos.1 + dy, head_pos.2 + axis.1 * (start + i));
+            let top_ok = (0..3).all(|i| if wither || i == 1 { is_head(name_at(col(i, 0))) } else { empty(col(i, 0)) });
+            let arms_ok = (0..3).all(|i| is_body(name_at(col(i, -1))));
+            let foot_ok = is_body(name_at(col(1, -2))) && empty(col(0, -2)) && empty(col(2, -2));
+            if !(top_ok && arms_ok && foot_ok) {
+                continue;
+            }
+            // The blocks go, with their breaking dust, and the creature stands where the foot was.
+            let mut parts: Vec<Pos> = (0..3).map(|i| col(i, -1)).collect();
+            parts.push(col(1, -2));
+            if wither {
+                parts.extend((0..3).map(|i| col(i, 0)));
+            } else {
+                parts.push(col(1, 0));
+            }
+            for p in parts {
+                if let Some(state) = shared.world.block_at(p.0, p.1, p.2) {
+                    shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: p, data: i32::from(state) }), p.0, p.2);
+                }
+                let _ = shared.edit_block(p, 0);
+            }
+            let foot = col(1, -2);
+            let at = (f64::from(foot.0) + 0.5, f64::from(foot.1) + 0.05, f64::from(foot.2) + 0.5);
+            shared.mobs.summon(shared, if wither { "wither" } else { "iron_golem" }, at);
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn flat() -> std::sync::Arc<Shared> {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        std::sync::Arc::new(Shared::new(config, Default::default()).unwrap())
+    }
+
+    fn put(shared: &Shared, pos: Pos, name: &str) {
+        shared.edit_block(pos, shared.world.blocks().parse_state(name).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_t_of_soul_sand_and_three_skulls_calls_up_the_wither() {
+        let shared = flat();
+        for x in 0..3 {
+            put(&shared, (x, -59, 0), "soul_sand");
+        }
+        put(&shared, (1, -60, 0), "soul_soil");
+        put(&shared, (0, -58, 0), "wither_skeleton_skull");
+        put(&shared, (2, -58, 0), "wither_skeleton_skull");
+        built(&shared, (2, -58, 0));
+        assert!(!shared.world.blocks().is_air(shared.world.block_at(1, -60, 0).unwrap()), "not finished yet");
+        put(&shared, (1, -58, 0), "wither_skeleton_skull");
+        built(&shared, (1, -58, 0));
+        for p in [(0, -59, 0), (1, -60, 0), (1, -58, 0)] {
+            assert!(shared.world.blocks().is_air(shared.world.block_at(p.0, p.1, p.2).unwrap()));
+        }
+        assert!(shared.mobs.bodies().iter().any(|b| (b.1 .0 - 1.5).abs() < 0.01 && b.2 > 3.0), "the wither is there");
+    }
+
+    #[test]
+    fn iron_blocks_and_a_pumpkin_make_an_iron_golem() {
+        let shared = flat();
+        put(&shared, (5, -60, 5), "iron_block");
+        put(&shared, (5, -59, 4), "iron_block");
+        put(&shared, (5, -59, 5), "iron_block");
+        put(&shared, (5, -59, 6), "iron_block");
+        put(&shared, (5, -58, 5), "carved_pumpkin[facing=north]");
+        built(&shared, (5, -58, 5));
+        assert!(shared.world.blocks().is_air(shared.world.block_at(5, -59, 5).unwrap()));
+        assert_eq!(shared.mobs.bodies().len(), 1);
+    }
+}

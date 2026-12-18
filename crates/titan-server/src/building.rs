@@ -415,6 +415,10 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         // Survival uses the block up; the client has already taken one off its own count.
         let _ = slot.use_one(slot.selected_hotbar());
     }
+    // The last block of a wither or an iron golem brings it to life.
+    if let Some(pos) = placed {
+        crate::golems::built(shared, pos);
+    }
     // As the game does: say what the clicked block and the one beside it really
     // are, whatever the client guessed.
     resync(shared, slot, click.pos);

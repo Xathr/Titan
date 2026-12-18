@@ -23,6 +23,8 @@ pub enum Kind {
     Bullet,
     /// A breeze's: a gust that bursts where it lands and throws players back.
     WindCharge,
+    /// The wither's: it bursts where it lands and withers whoever it hits.
+    WitherSkull,
 }
 
 impl Kind {
@@ -33,6 +35,7 @@ impl Kind {
             Kind::Small => 123,
             Kind::Bullet => 118,
             Kind::WindCharge => 18,
+            Kind::WitherSkull => 153,
         }
     }
 }
@@ -225,6 +228,24 @@ impl Shots {
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
                         let _ = [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)].iter().any(|d| crate::fire::light(shared, (c.0 + d.0, c.1 + d.1, c.2 + d.2)));
                     }
+                }
+                Kind::WitherSkull => {
+                    if let Some(p) = player {
+                        shared.players.hit_player(p, shared.rules.monster_damage(8.0), owner, (0.0, 0.0));
+                        // Withering: ten seconds on normal, forty on hard.
+                        let ticks = match shared.rules.difficulty() {
+                            2 => 200,
+                            3 => 800,
+                            _ => 0,
+                        };
+                        if ticks > 0 {
+                            shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 1, ticks });
+                        }
+                    }
+                    if let Some(c) = creature {
+                        shared.mobs.shot(shared, c, at, returned, 8.0);
+                    }
+                    crate::explosion::explode_by_monster(shared, at, 1.0, griefing);
                 }
                 Kind::WindCharge => {
                     if let Some(p) = player {

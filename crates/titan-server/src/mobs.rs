@@ -50,6 +50,11 @@ const HORSE_FLAGS: u8 = 18;
 const HORSE_TAME: u8 = 2;
 /// Where a pig's or strider's burst of speed is kept in its entity data.
 const BOOST_TIME: u8 = 18;
+/// The wither's health, the ticks it gathers its strength before it first
+/// strikes, and where its shield's countdown is in its entity data.
+const WITHER_HEALTH: f32 = 300.0;
+const WITHER_CHARGE: u16 = 220;
+const WITHER_INVULNERABLE: u8 = 19;
 /// Ticks without sleep before phantoms come (three days).
 const INSOMNIA: u32 = 72_000;
 const LOVE_TICKS: u32 = 600;
@@ -147,6 +152,8 @@ enum Kind {
     Bat,
     /// The trial chambers' wind spirit: it hops about and shoots wind charges.
     Breeze,
+    /// The boss called up with soul sand and wither skeleton skulls.
+    Wither,
 }
 
 /// A slime or magma cube that splits as it dies: its kind, where, the size of the small ones, how many.
@@ -263,6 +270,7 @@ impl Kind {
             Kind::Nautilus => "nautilus",
             Kind::Bat => "bat",
             Kind::Breeze => "breeze",
+            Kind::Wither => "wither",
         }
     }
 
@@ -287,6 +295,7 @@ impl Kind {
             Kind::Blaze => Style::Spell(5.0, 100, 16.0, "entity.blaze.shoot"),
             Kind::Shulker => Style::Spell(4.0, 40, 16.0, "entity.shulker.shoot"),
             Kind::Breeze => Style::Spell(1.0, 40, 16.0, "entity.breeze.shoot"),
+            Kind::Wither => Style::Spell(8.0, 20, 24.0, "entity.wither.shoot"),
             Kind::Phantom => Style::Melee(6.0),
             Kind::ZombieVillager => Style::Melee(3.0),
             Kind::Husk => Style::Melee(3.0),
@@ -379,12 +388,13 @@ impl Kind {
             "nautilus" => Kind::Nautilus,
             "bat" => Kind::Bat,
             "breeze" => Kind::Breeze,
+            "wither" => Kind::Wither,
             _ => return None,
         })
     }
 
     fn hostile(self) -> bool {
-        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker | Kind::Breeze | Kind::ZombieVillager | Kind::Husk | Kind::Frostbite | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Slime | Kind::ZombieNautilus)
+        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker | Kind::Breeze | Kind::Wither | Kind::ZombieVillager | Kind::Husk | Kind::Frostbite | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Slime | Kind::ZombieNautilus)
     }
 
     /// Leaves players be until one hurts it (or, for zombified piglins, one of its kind near it).
@@ -394,7 +404,12 @@ impl Kind {
 
     /// Floats in the air instead of walking (and falling).
     fn flies(self) -> bool {
-        matches!(self, Kind::Ghast | Kind::Blaze | Kind::Phantom)
+        matches!(self, Kind::Ghast | Kind::Blaze | Kind::Phantom | Kind::Wither)
+    }
+
+    /// A boss: it never wanders off, and has a bar at the top of the screen.
+    fn boss(self) -> bool {
+        matches!(self, Kind::Wither)
     }
 
     /// Lives in water: swims there, and flops about out of it.
@@ -524,12 +539,14 @@ impl Kind {
             Kind::Nautilus => 91,
             Kind::Bat => 10,
             Kind::Breeze => 17,
+            Kind::Wither => 151,
         }
     }
 
     /// Experience for killing it: animals give a little, zombies five.
     fn experience(self) -> u32 {
         match self {
+            Kind::Wither => 50,
             Kind::Evoker | Kind::ElderGuardian | Kind::Blaze => 10,
             Kind::Allay => 0,
             kind if kind.hostile() || kind.neutral() => 5,
@@ -614,6 +631,7 @@ impl Kind {
             Kind::Nautilus => "entity.nautilus.ambient",
             Kind::Bat => "entity.bat.ambient",
             Kind::Breeze => "entity.breeze.idle_ground",
+            Kind::Wither => "entity.wither.ambient",
         }
     }
 
@@ -681,6 +699,7 @@ impl Kind {
             Kind::Nautilus => 15.0,
             Kind::Bat => 6.0,
             Kind::Breeze => 30.0,
+            Kind::Wither => WITHER_HEALTH,
         }
     }
 
@@ -812,6 +831,8 @@ struct Mob {
     tamed: bool,
     /// How used to riders an untamed horse is: the more, the likelier it lets one stay.
     temper: u8,
+    /// A newly made wither's ticks left gathering its strength (it cannot be hurt meanwhile).
+    charge: u16,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -1231,9 +1252,25 @@ impl Mobs {
         turned
     }
 
+    /// A creature built from blocks (the wither, an iron golem) comes to life at `at`.
+    pub fn summon(&self, shared: &Shared, name: &str, at: (f64, f64, f64)) {
+        let Some(kind) = Kind::of_structure(name) else { return };
+        let mut state = self.state();
+        let State { list, rng, .. } = &mut *state;
+        let mut m = make(shared, kind, at, None, rng);
+        if kind == Kind::Wither {
+            // It gathers its strength, glowing blue, healing up from a third of its health.
+            m.charge = WITHER_CHARGE;
+            m.health = WITHER_HEALTH / 3.0;
+            shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(WITHER_INVULNERABLE, i32::from(WITHER_CHARGE))] }));
+            shared.players.broadcast(frame(&boss_bar(&m)));
+        }
+        list.push(m);
+    }
+
     /// Each living creature: its id, where its feet are and how tall it is.
     pub fn bodies(&self) -> Vec<(i32, (f64, f64, f64), f64)> {
-        self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, if m.kind == Kind::Ghast { 4.0 } else if m.kind == Kind::Shulker { 1.0 } else { 1.8 })).collect()
+        self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, match m.kind { Kind::Ghast => 4.0, Kind::Wither => 3.5, Kind::Shulker => 1.0, _ => 1.8 })).collect()
     }
 
     /// A creature was struck by a fireball or bullet at `at`; `by` the player
@@ -1273,6 +1310,9 @@ impl Mobs {
             }
             if m.saddled {
                 titan_protocol::encode_typed(out, &saddle_packet(m))?;
+            }
+            if m.kind.boss() {
+                titan_protocol::encode_typed(out, &boss_bar(m))?;
             }
             if m.tamed {
                 titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(HORSE_FLAGS, HORSE_TAME)] })?;
@@ -1388,6 +1428,10 @@ impl Mobs {
         if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach || m.hurt > 0 {
             return true;
         }
+        // A wither gathering its strength cannot be hurt.
+        if m.charge > 0 {
+            return true;
+        }
         // Armour takes some of the hit, as the game works it out.
         let (armor, toughness) = armor_of(&m.gear);
         let damage = if armor > 0.0 { damage * (1.0 - (armor - damage / (2.0 + toughness / 4.0)).max(armor / 5.0).min(20.0) / 25.0) } else { damage };
@@ -1412,6 +1456,11 @@ impl Mobs {
         if m.on_ground {
             m.vel.1 = 0.36;
             m.on_ground = false;
+        }
+        if m.kind.boss() {
+            use titan_protocol::packets::play::{BossChange, BossEvent};
+            let change = if m.health <= 0.0 { BossChange::Remove } else { BossChange::Progress((m.health / m.kind.health()).max(0.0)) };
+            shared.players.broadcast(frame(&BossEvent { id: m.uuid, change }));
         }
         if m.health <= 0.0 {
             m.dead = 1;
@@ -1555,13 +1604,15 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
         }
         // Where creepers went off this tick; dealt with once the creatures are let go of.
         let mut booms: Vec<(f64, f64, f64)> = Vec::new();
+        // Where a wither burst out of its shield (a bigger blast, heard everywhere).
+        let mut wither_born: Vec<(f64, f64, f64)> = Vec::new();
         for m in list.iter_mut() {
             // A piglin looking over gold stands still, then throws out what it barters for it.
             if m.admire > 0 && m.dead == 0 {
@@ -1586,11 +1637,12 @@ impl Mobs {
             let nearest = players.iter().map(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2)).fold(f64::MAX, f64::min).sqrt();
             // A wild monster nobody is near may wander off now and then (one chance in 800 a
             // tick, as in the game), so the ones out of sight do not use up the room for more.
-            if m.home.is_none() && m.dead == 0 && m.kind.category() != Category::Creature && nearest > 32.0 && rng.next() % 800 == 0 {
+            if m.home.is_none() && m.dead == 0 && m.kind.category() != Category::Creature && !m.kind.boss() && nearest > 32.0 && rng.next() % 800 == 0 {
                 gone.push(m.id);
                 continue;
             }
-            let near = players.iter().any(|p| ((p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2)).sqrt() < DESPAWN_DISTANCE);
+            // A boss stays wherever it is.
+            let near = m.kind.boss() || players.iter().any(|p| ((p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2)).sqrt() < DESPAWN_DISTANCE);
             if !near {
                 if let (Some(home), true) = (m.home, m.dead == 0) {
                     away.entry(home).or_default().push(Kept::of(m));
@@ -1600,6 +1652,25 @@ impl Mobs {
             }
             if !shared.world.is_resident(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4) {
                 continue;
+            }
+            // The wither gathers its strength, then bursts out; after that it heals slowly.
+            if m.kind == Kind::Wither {
+                if m.charge > 0 {
+                    m.charge -= 1;
+                    m.health = (m.health + WITHER_HEALTH * 2.0 / 3.0 / f32::from(WITHER_CHARGE)).min(WITHER_HEALTH);
+                    if m.charge % 20 == 0 {
+                        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(WITHER_INVULNERABLE, i32::from(m.charge))] }), cell(m.pos.0), cell(m.pos.2));
+                        shared.players.broadcast(frame(&titan_protocol::packets::play::BossEvent { id: m.uuid, change: titan_protocol::packets::play::BossChange::Progress(m.health / WITHER_HEALTH) }));
+                    }
+                    if m.charge == 0 {
+                        booms.push((m.pos.0, m.pos.1 - 0.5, m.pos.2));
+                        wither_born.push(m.pos);
+                    }
+                    continue;
+                }
+                if ticks % 20 == 0 && m.health < WITHER_HEALTH {
+                    m.health = (m.health + 1.0).min(WITHER_HEALTH);
+                }
             }
             // Ridden: its rider's game moves it. A horse not yet tamed throws them off.
             if m.rider.is_some() {
@@ -1715,6 +1786,9 @@ impl Mobs {
                                             m.burst = 0;
                                         }
                                     }
+                                    Kind::Wither => {
+                                        shared.shots.fire(shared, crate::shots::Kind::WitherSkull, m.id, (m.pos.0, m.pos.1 + 3.0, m.pos.2), (p.0, p.1 + 1.0, p.2), None);
+                                    }
                                     Kind::Breeze => {
                                         shared.shots.fire(shared, crate::shots::Kind::WindCharge, m.id, (m.pos.0 + ux * 0.6, m.pos.1 + 1.0, m.pos.2 + uz * 0.6), (p.0, p.1 + 0.9, p.2), None);
                                     }
@@ -1824,6 +1898,10 @@ impl Mobs {
             gone.extend(monsters);
         }
         if !gone.is_empty() {
+            // A boss sent away takes its bar with it.
+            for m in list.iter().filter(|m| m.kind.boss() && m.dead == 0 && gone.contains(&m.id)) {
+                shared.players.broadcast(frame(&titan_protocol::packets::play::BossEvent { id: m.uuid, change: titan_protocol::packets::play::BossChange::Remove }));
+            }
             list.retain(|m| !gone.contains(&m.id));
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
@@ -1883,8 +1961,12 @@ impl Mobs {
         }
         drop(state);
         for at in booms {
+            let power = if wither_born.contains(&(at.0, at.1 + 0.5, at.2)) { 7.0 } else { CREEPER_POWER };
             // With mob griefing off, a creeper hurts but leaves the blocks.
-            crate::explosion::explode_by_monster(shared, (at.0, at.1 + 0.5, at.2), CREEPER_POWER, shared.rules.on(crate::gamerules::rule::MOB_GRIEFING));
+            crate::explosion::explode_by_monster(shared, (at.0, at.1 + 0.5, at.2), power, shared.rules.on(crate::gamerules::rule::MOB_GRIEFING));
+        }
+        for at in wither_born {
+            shared.players.broadcast(frame(&titan_protocol::packets::play::LevelEvent { event: 1023, pos: (cell(at.0), cell(at.1), cell(at.2)), data: 0 }));
         }
         wanted
     }
@@ -2703,7 +2785,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     m.gear = equipment(kind, shared.rules.difficulty(), rng);
@@ -2767,6 +2849,12 @@ fn equipment(kind: Kind, difficulty: u8, rng: &mut Rng) -> Vec<(u8, &'static str
         }
     }
     gear
+}
+
+/// A boss's bar, shown to everyone in its dimension.
+fn boss_bar(m: &Mob) -> titan_protocol::packets::play::BossEvent {
+    use titan_protocol::packets::play::{BossChange, BossEvent};
+    BossEvent { id: m.uuid, change: BossChange::Add { title: "Wither".to_owned(), progress: (m.health / m.kind.health()).clamp(0.0, 1.0), color: 5, flags: 1 } }
 }
 
 /// The saddle a creature wears, in the saddle slot.
@@ -3454,7 +3542,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0 }
     }
 
     #[test]
