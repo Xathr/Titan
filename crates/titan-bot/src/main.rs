@@ -39,9 +39,10 @@ const LOGIN_DISCONNECT: i32 = 0x00;
 const LOGIN_SUCCESS: i32 = 0x02;
 const CONFIG_FINISH: i32 = 0x03;
 const CONFIG_KNOWN_PACKS: i32 = 0x0F;
-const PLAY_DISCONNECT: i32 = 0x20;
-const PLAY_KEEP_ALIVE: i32 = 0x2D;
-const PLAY_LOGIN: i32 = 0x32;
+// Taken from the protocol crate so they follow the game version.
+const PLAY_DISCONNECT: i32 = <titan_protocol::packets::play::PlayDisconnect as titan_protocol::Packet>::ID;
+const PLAY_KEEP_ALIVE: i32 = <titan_protocol::packets::play::KeepAlive as titan_protocol::Packet>::ID;
+const PLAY_LOGIN: i32 = <titan_protocol::packets::play::LoginPlay as titan_protocol::Packet>::ID;
 
 #[derive(Clone)]
 struct Options {

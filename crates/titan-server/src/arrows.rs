@@ -21,10 +21,17 @@ pub struct Arrow {
     damage: f32,
     /// The creature that shot it, which it cannot hit.
     owner: i32,
+    /// What it does to whoever it hits (a stray's slows them).
+    effect: Option<crate::effects::Effect>,
 }
 
 /// Looses an arrow from `from` with velocity `vel` (blocks a tick).
 pub fn shoot(shared: &Shared, owner: i32, from: Vec3, vel: Vec3, damage: f32) {
+    shoot_with(shared, owner, from, vel, damage, None);
+}
+
+/// Looses an arrow that gives `effect` to the player it hits.
+pub fn shoot_with(shared: &Shared, owner: i32, from: Vec3, vel: Vec3, damage: f32, effect: Option<crate::effects::Effect>) {
     let id = shared.next_entity_id();
     let (yaw, pitch) = ((vel.0.atan2(vel.2)).to_degrees() as f32, (vel.1.atan2((vel.0 * vel.0 + vel.2 * vel.2).sqrt())).to_degrees() as f32);
     shared.players.broadcast_near(
@@ -32,7 +39,7 @@ pub fn shoot(shared: &Shared, owner: i32, from: Vec3, vel: Vec3, damage: f32) {
         from.0.floor() as i32,
         from.2.floor() as i32,
     );
-    shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).push(Arrow { id, pos: from, vel, age: 0, damage, owner });
+    shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).push(Arrow { id, pos: from, vel, age: 0, damage, owner, effect });
 }
 
 /// The velocity that sends an arrow from `from` towards `at`, the way a skeleton aims.
@@ -64,6 +71,9 @@ pub fn tick(shared: &Shared) {
             if let Some((uuid, _)) = hit_player {
                 let flat = (a.vel.0 * a.vel.0 + a.vel.2 * a.vel.2).sqrt().max(0.01);
                 shared.players.hit_player(*uuid, a.damage, a.owner, (a.vel.0 / flat, a.vel.2 / flat));
+                if let Some(effect) = a.effect {
+                    shared.players.give_effect(*uuid, effect);
+                }
                 gone.push(a.id);
                 return false;
             }

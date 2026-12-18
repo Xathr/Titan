@@ -435,6 +435,141 @@ fn brewing(dir: &Path) -> Result<String> {
     Ok(out)
 }
 
+/// What creatures drop, from the game's entity loot tables: `E name` starts a
+/// creature, `P chance bonus player size` a pool (its chance, the chance added
+/// per level of looting, whether only a player's kill counts, and the slime size
+/// it needs, 0 for any), then `I weight item min max looting` for an item (how
+/// many, and up to how many more per level of looting) or `R weight table` for
+/// another table. Pools and entries that hang on other things (what killed it,
+/// what it rides) are left out; burning ones drop their food raw.
+fn mob_drops(dir: &Path) -> Result<String> {
+    fn kind(v: &Value) -> &str {
+        v["type"].as_str().or_else(|| v["condition"].as_str()).or_else(|| v["function"].as_str()).unwrap_or("").trim_start_matches("minecraft:")
+    }
+    fn number(v: &Value) -> (f64, f64) {
+        match v {
+            Value::Object(m) => (m.get("min").and_then(Value::as_f64).unwrap_or(0.0), m.get("max").and_then(Value::as_f64).unwrap_or(0.0)),
+            other => {
+                let n = other.as_f64().unwrap_or(1.0);
+                (n, n)
+            }
+        }
+    }
+    /// What a list of conditions asks: (chance, looting bonus, player only, slime size), or None if it is something left out.
+    fn conditions(c: &Value, out: &mut (f64, f64, bool, i64)) -> bool {
+        let list: Vec<&Value> = match c {
+            Value::Array(l) => l.iter().collect(),
+            Value::Null => Vec::new(),
+            other => vec![other],
+        };
+        for c in list {
+            match kind(c) {
+                "all_of" => {
+                    if !conditions(&c["terms"], out) {
+                        return false;
+                    }
+                }
+                "killed_by_player" => out.2 = true,
+                "random_chance" => out.0 *= c["chance"].as_f64().unwrap_or(1.0),
+                "random_chance_with_enchanted_bonus" => {
+                    out.0 *= c["unenchanted_chance"].as_f64().unwrap_or(1.0);
+                    let e = &c["enchanted_chance"];
+                    out.1 = e["per_level_above_first"].as_f64().or_else(|| e.as_f64()).unwrap_or(0.0);
+                }
+                // Not killed by a frog, not burning, not a baby and the like: as nearly always.
+                "inverted" => {}
+                "entity_properties" => {
+                    let p = &c["predicate"];
+                    if let Some(size) = p["minecraft:type_specific/cube_mob"]["size"].as_i64() {
+                        out.3 = size;
+                    } else {
+                        return false;
+                    }
+                }
+                _ => return false,
+            }
+        }
+        true
+    }
+    fn functions(f: &Value) -> (f64, f64, f64) {
+        let list: Vec<&Value> = match f {
+            Value::Array(l) => l.iter().collect(),
+            Value::Null => Vec::new(),
+            other => vec![other],
+        };
+        let (mut min, mut max, mut looting) = (1.0, 1.0, 0.0);
+        for f in list {
+            match kind(f) {
+                "set_count" => (min, max) = number(&f["count"]),
+                "enchanted_count_increase" => looting = number(&f["count"]).1,
+                _ => {}
+            }
+        }
+        (min, max, looting)
+    }
+    let mut tables = serde_json::Map::new();
+    collect_json(dir, "", &mut tables)?;
+    let mut names: Vec<&String> = tables.keys().collect();
+    names.sort();
+    let mut out = String::from("# What creatures drop (see titan-datagen's mob_drops).\n");
+    for name in names {
+        let table = &tables[name];
+        let _ = writeln!(out, "E {}", name.trim_start_matches("minecraft:"));
+        for pool in table["pools"].as_array().into_iter().flatten() {
+            let mut c = (1.0, 0.0, false, 0);
+            if !conditions(&pool["condition"], &mut c) || !conditions(&pool["conditions"], &mut c) {
+                continue;
+            }
+            let _ = writeln!(out, "P {} {} {} {}", c.0, c.1, u8::from(c.2), c.3);
+            for entry in pool["entries"].as_array().into_iter().flatten() {
+                let mut ec = (1.0, 0.0, false, 0);
+                if !conditions(&entry["condition"], &mut ec) || !conditions(&entry["conditions"], &mut ec) {
+                    continue;
+                }
+                let weight = entry["weight"].as_i64().unwrap_or(1);
+                match kind(entry) {
+                    "item" => {
+                        let (min, max, looting) = functions(entry.get("modifier").or_else(|| entry.get("functions")).unwrap_or(&Value::Null));
+                        let _ = writeln!(out, "I {weight} {} {} {} {}", entry["name"].as_str().unwrap_or("").trim_start_matches("minecraft:"), min as i64, max as i64, looting as i64);
+                    }
+                    "loot_table" => {
+                        let _ = writeln!(out, "R {weight} {}", entry["value"].as_str().unwrap_or("").trim_start_matches("minecraft:").trim_start_matches("entities/"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// What each biome brings to life: `biome category creature weight fewest most`.
+fn spawns(dir: &Path) -> Result<String> {
+    let mut biomes = serde_json::Map::new();
+    collect_json(dir, "", &mut biomes)?;
+    let short = |v: &Value| v.as_str().unwrap_or("").trim_start_matches("minecraft:").to_owned();
+    let mut out = String::from("# Natural spawns by biome: biome category creature weight fewest most.\n");
+    let mut names: Vec<&String> = biomes.keys().collect();
+    names.sort();
+    for name in names {
+        let biome = &biomes[name];
+        let Some(categories) = biome["attributes"]["minecraft:gameplay/natural_mob_spawns"]["argument"]["spawns_by_category"].as_object() else { continue };
+        let mut cats: Vec<&String> = categories.keys().collect();
+        cats.sort();
+        for cat in cats {
+            for entry in categories[cat].as_array().into_iter().flatten() {
+                let count = &entry["count"];
+                let (least, most) = match count.as_u64() {
+                    Some(n) => (n, n),
+                    None => (count["min_inclusive"].as_u64().unwrap_or(1), count["max_inclusive"].as_u64().unwrap_or(1)),
+                };
+                out.push_str(&format!("{} {cat} {} {} {least} {most}\n", name.trim_start_matches("minecraft:"), short(&entry["type"]), entry["weight"].as_u64().unwrap_or(1)));
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn collect_json(dir: &Path, prefix: &str, target: &mut serde_json::Map<String, Value>) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
@@ -584,6 +719,8 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("smelting.txt"), &smelting(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
     write(output.join("loot.txt"), &loot_tables(&data.join("loot_table"))?)?;
     write(output.join("brewing.txt"), &brewing(&data.join("recipe/brewing"))?)?;
+    write(output.join("spawns.txt"), &spawns(&data.join("worldgen/biome"))?)?;
+    write(output.join("mob_drops.txt"), &mob_drops(&data.join("loot_table/entities"))?)?;
     write(output.join("trades.txt"), &villager_trades(&data)?)?;
     write(output.join("enchantments.txt"), &enchantments(&data, &input.join("reports/minecraft/components/item"), lookup.get("minecraft:enchantment").ok_or("no enchantment registry")?, item_ids, &tags)?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;

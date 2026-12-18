@@ -52,6 +52,8 @@ mod archaeology;
 mod fishing;
 mod frames;
 mod shots;
+mod spawns;
+mod mob_drops;
 mod genstore;
 mod vehicles;
 mod portal;

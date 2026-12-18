@@ -312,7 +312,50 @@ impl Chunk {
 /// Recently generated chunks, so players moving about do not make the server
 /// generate the same ground again and again.
 /// Cache entries by chunk, each with the tick it was last used.
-type Recent<V> = HashMap<(i32, i32), (u64, V)>;
+type Recent<V> = HashMap<(i32, i32), (u64, V), ChunkHash>;
+
+/// Hashes chunk coordinates with a multiply, much quicker than the standard
+/// hasher; they are not chosen by anyone who could make them collide on purpose.
+#[derive(Default, Clone, Copy)]
+pub struct ChunkHash;
+
+pub struct ChunkHasher(u64);
+
+impl std::hash::BuildHasher for ChunkHash {
+    type Hasher = ChunkHasher;
+    fn build_hasher(&self) -> ChunkHasher {
+        ChunkHasher(0)
+    }
+}
+
+impl ChunkHasher {
+    fn add(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x517c_c1b7_2722_0a95);
+    }
+}
+
+impl std::hash::Hasher for ChunkHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for &b in bytes {
+            self.add(u64::from(b));
+        }
+    }
+    fn write_i32(&mut self, i: i32) {
+        self.add(u64::from(i as u32));
+    }
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+}
+
+/// The edited chunks, by position.
+type ChunkMap = HashMap<(i32, i32), Chunk, ChunkHash>;
 
 #[derive(Default)]
 struct GenCache {
@@ -369,8 +412,8 @@ impl GenCache {
     }
 
     fn clear(&mut self) {
-        self.bodies = HashMap::new();
-        self.sections = HashMap::new();
+        self.bodies = HashMap::default();
+        self.sections = HashMap::default();
     }
 }
 
@@ -416,7 +459,7 @@ pub struct World {
     flat_sections: Option<Arc<Vec<Section>>>,
     /// Recently generated chunks that nobody has edited.
     cache: Mutex<GenCache>,
-    chunks: RwLock<HashMap<(i32, i32), Chunk>>,
+    chunks: RwLock<ChunkMap>,
     /// Where the world is saved, if it is saved at all.
     storage: Option<Storage>,
     /// Chunks the generator made, kept on disk so they are made only once.
@@ -564,7 +607,28 @@ impl World {
     /// The block at a place if its chunk is in memory; `None` otherwise (the
     /// chunk is not made just to look).
     pub fn block_at_resident(&self, x: i32, y: i32, z: i32) -> Option<u16> {
-        if self.is_resident(x >> 4, z >> 4) { self.block_at(x, y, z) } else { None }
+        if !Self::in_bounds(x, y, z) {
+            return None;
+        }
+        // One look in each place, without copying anything: creatures look at many blocks a tick.
+        let key = (x >> 4, z >> 4);
+        let (section, index) = (((y - MIN_Y) >> 4) as usize, block_index(x, y, z));
+        if let Some(state) = self.read().get(&key).map(|chunk| chunk.sections[section].get(index)) {
+            return Some(state);
+        }
+        if let Some(flat) = &self.flat_sections {
+            return Some(flat[section].get(index));
+        }
+        if !matches!(self.generator.kind(), Kind::Vanilla | Kind::Nether | Kind::End) {
+            return self.block_at(x, y, z);
+        }
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        cache.tick += 1;
+        let tick = cache.tick;
+        cache.sections.get_mut(&key).map(|(t, sections)| {
+            *t = tick;
+            sections[section].get(index)
+        })
     }
 
     /// Fluid blocks of newly generated chunks that should be ticked.
@@ -663,11 +727,11 @@ impl World {
         &self.blocks
     }
 
-    fn read(&self) -> RwLockReadGuard<'_, HashMap<(i32, i32), Chunk>> {
+    fn read(&self) -> RwLockReadGuard<'_, ChunkMap> {
         self.chunks.read().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn write(&self) -> RwLockWriteGuard<'_, HashMap<(i32, i32), Chunk>> {
+    fn write(&self) -> RwLockWriteGuard<'_, ChunkMap> {
         self.chunks.write().unwrap_or_else(|e| e.into_inner())
     }
 
@@ -775,7 +839,7 @@ impl World {
     }
 
     /// The column heights just outside a chunk, for lighting its edges.
-    fn edges(&self, chunks: &HashMap<(i32, i32), Chunk>, x: i32, z: i32) -> Edges {
+    fn edges(&self, chunks: &ChunkMap, x: i32, z: i32) -> Edges {
         let height = |wx: i32, wz: i32| -> u16 {
             match chunks.get(&(wx >> 4, wz >> 4)) {
                 Some(chunk) => column_height(&chunk.sections, &self.blocks, (wx & 15) as usize, (wz & 15) as usize) as u16,
@@ -792,6 +856,14 @@ impl World {
     }
 
     /// Signs and other blocks with data.
+    /// The name of the biome at a spot (without `minecraft:`).
+    pub fn biome_at(&self, x: i32, y: i32, z: i32) -> String {
+        let sections = self.biomes_of(x >> 4, z >> 4);
+        let id = sections.get(((y + 64) >> 4).clamp(0, sections.len().max(1) as i32 - 1) as usize).and_then(|s| s.get((((y & 15) * 16 + (z & 15)) * 16 + (x & 15)) as usize)).copied();
+        let name = id.and_then(|id| crate::config_data::registry_entry_name("worldgen/biome", id)).unwrap_or_default();
+        name.trim_start_matches("minecraft:").to_owned()
+    }
+
     /// The kind of villager that lives at a spot, by its biome (`villager_type`:
     /// 0 desert, 1 jungle, 2 plains, 3 savanna, 4 snow, 5 swamp, 6 taiga).
     pub fn villager_kind_at(&self, x: i32, y: i32, z: i32) -> i32 {

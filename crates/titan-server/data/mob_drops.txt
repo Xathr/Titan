@@ -1,0 +1,361 @@
+# What creatures drop (see titan-datagen's mob_drops).
+E allay
+E armadillo
+E armor_stand
+E axolotl
+E bat
+E bee
+E blaze
+P 1 0 1 0
+I 1 blaze_rod 0 1 1
+E bogged
+P 1 0 0 0
+I 1 arrow 0 2 1
+P 1 0 0 0
+I 1 bone 0 2 1
+P 1 0 1 0
+I 1 tipped_arrow 0 1 1
+E breeze
+P 1 0 1 0
+I 1 breeze_rod 1 2 2
+E camel
+E camel_husk
+P 1 0 0 0
+I 1 rotten_flesh 2 3 1
+E cat
+P 1 0 0 0
+I 1 string 0 2 0
+E cave_spider
+P 1 0 0 0
+I 1 string 0 2 1
+P 1 0 1 0
+I 1 spider_eye -1 1 1
+E chicken
+P 1 0 0 0
+I 1 feather 0 2 1
+P 1 0 0 0
+I 1 chicken 1 1 1
+E cod
+P 1 0 0 0
+I 1 cod 1 1 0
+P 0.05 0 0 0
+I 1 bone_meal 1 1 0
+E copper_golem
+P 1 0 0 0
+I 1 copper_ingot 1 3 1
+E cow
+P 1 0 0 0
+I 1 leather 0 2 1
+P 1 0 0 0
+I 1 beef 1 3 1
+E creaking
+E creeper
+P 1 0 0 0
+I 1 gunpowder 0 2 1
+E dolphin
+P 1 0 0 0
+I 1 cod 0 1 1
+E donkey
+P 1 0 0 0
+I 1 leather 0 2 1
+E drowned
+P 1 0 0 0
+I 1 rotten_flesh 0 2 1
+P 0.11 0.02 1 0
+I 1 copper_ingot 1 1 0
+E elder_guardian
+P 1 0 0 0
+I 1 prismarine_shard 0 2 1
+P 1 0 0 0
+I 3 cod 1 1 1
+I 2 prismarine_crystals 1 1 1
+P 1 0 1 0
+I 1 wet_sponge 1 1 0
+P 0.025 0.01 1 0
+R 1 gameplay/fishing/fish
+P 1 0 0 0
+I 1 tide_armor_trim_smithing_template 1 1 0
+E ender_dragon
+E enderman
+P 1 0 0 0
+I 1 ender_pearl 0 1 1
+E endermite
+E evoker
+P 1 0 0 0
+I 1 totem_of_undying 1 1 0
+P 1 0 1 0
+I 1 emerald 0 1 1
+E fox
+E frog
+E frostbite
+P 1 0 0 0
+I 1 rotten_flesh 0 2 1
+P 1 0 0 0
+I 1 ice_ball 0 3 1
+E ghast
+P 1 0 0 0
+I 1 ghast_tear 0 1 1
+P 1 0 0 0
+I 1 gunpowder 0 2 1
+E giant
+E glow_squid
+P 1 0 0 0
+I 1 glow_ink_sac 1 3 1
+E goat
+E guardian
+P 1 0 0 0
+I 1 prismarine_shard 0 2 1
+P 1 0 0 0
+I 2 cod 1 1 1
+I 2 prismarine_crystals 1 1 1
+P 0.025 0.01 1 0
+R 1 gameplay/fishing/fish
+E happy_ghast
+E hoglin
+P 1 0 0 0
+I 1 porkchop 2 4 1
+P 1 0 0 0
+I 1 leather 0 1 1
+E horse
+P 1 0 0 0
+I 1 leather 0 2 1
+E husk
+P 1 0 0 0
+I 1 rotten_flesh 0 2 1
+P 1 0 0 0
+P 0.025 0.01 1 0
+I 1 iron_ingot 1 1 0
+I 1 carrot 1 1 0
+I 1 potato 1 1 0
+E illusioner
+E iron_golem
+P 1 0 0 0
+I 1 poppy 0 2 0
+P 1 0 0 0
+I 1 iron_ingot 3 5 0
+E llama
+P 1 0 0 0
+I 1 leather 0 2 1
+E magma_cube
+P 1 0 0 0
+E mannequin
+E mooshroom
+P 1 0 0 0
+I 1 leather 0 2 1
+P 1 0 0 0
+I 1 beef 1 3 1
+E mule
+P 1 0 0 0
+I 1 leather 0 2 1
+E nautilus
+P 0.05 0.01 1 0
+I 1 nautilus_shell 1 1 0
+E ocelot
+E panda
+P 1 0 0 0
+I 1 bamboo 1 1 0
+E parched
+P 1 0 0 0
+I 1 arrow 0 2 1
+P 1 0 0 0
+I 1 bone 0 2 1
+P 1 0 1 0
+I 1 tipped_arrow 0 1 1
+E parrot
+P 1 0 0 0
+I 1 feather 1 2 1
+E phantom
+P 1 0 1 0
+I 1 phantom_membrane 0 1 1
+E pig
+P 1 0 0 0
+I 1 porkchop 1 3 1
+E piglin
+E piglin_brute
+E pillager
+E player
+E polar_bear
+P 1 0 0 0
+I 3 cod 0 2 1
+I 1 salmon 0 2 1
+E pufferfish
+P 1 0 0 0
+I 1 pufferfish 1 1 0
+P 0.05 0 0 0
+I 1 bone_meal 1 1 0
+E rabbit
+P 1 0 0 0
+I 1 rabbit_hide 0 1 1
+P 1 0 0 0
+I 1 rabbit 1 1 1
+P 0.1 0.03 1 0
+I 1 rabbit_foot 1 1 0
+E ravager
+P 1 0 0 0
+I 1 saddle 1 1 0
+E salmon
+P 1 0 0 0
+I 1 salmon 1 1 0
+P 0.05 0 0 0
+I 1 bone_meal 1 1 0
+E sheep
+P 1 0 0 0
+I 1 mutton 1 2 1
+P 1 0 0 0
+E sheep/black
+P 1 0 0 0
+I 1 black_wool 1 1 0
+E sheep/blue
+P 1 0 0 0
+I 1 blue_wool 1 1 0
+E sheep/brown
+P 1 0 0 0
+I 1 brown_wool 1 1 0
+E sheep/cyan
+P 1 0 0 0
+I 1 cyan_wool 1 1 0
+E sheep/gray
+P 1 0 0 0
+I 1 gray_wool 1 1 0
+E sheep/green
+P 1 0 0 0
+I 1 green_wool 1 1 0
+E sheep/light_blue
+P 1 0 0 0
+I 1 light_blue_wool 1 1 0
+E sheep/light_gray
+P 1 0 0 0
+I 1 light_gray_wool 1 1 0
+E sheep/lime
+P 1 0 0 0
+I 1 lime_wool 1 1 0
+E sheep/magenta
+P 1 0 0 0
+I 1 magenta_wool 1 1 0
+E sheep/orange
+P 1 0 0 0
+I 1 orange_wool 1 1 0
+E sheep/pink
+P 1 0 0 0
+I 1 pink_wool 1 1 0
+E sheep/purple
+P 1 0 0 0
+I 1 purple_wool 1 1 0
+E sheep/red
+P 1 0 0 0
+I 1 red_wool 1 1 0
+E sheep/white
+P 1 0 0 0
+I 1 white_wool 1 1 0
+E sheep/yellow
+P 1 0 0 0
+I 1 yellow_wool 1 1 0
+E shulker
+P 0.5 0.0625 0 0
+I 1 shulker_shell 1 1 0
+E silverfish
+E skeleton
+P 1 0 0 0
+I 1 arrow 0 2 1
+P 1 0 0 0
+I 1 bone 0 2 1
+E skeleton_horse
+P 1 0 0 0
+I 1 bone 0 2 1
+E slime
+P 1 0 0 1
+I 1 slime_ball 0 2 1
+E sniffer
+E snow_golem
+P 1 0 0 0
+I 1 snowball 0 15 0
+E spider
+P 1 0 0 0
+I 1 string 0 2 1
+P 1 0 1 0
+I 1 spider_eye -1 1 1
+E squid
+P 1 0 0 0
+I 1 ink_sac 1 3 1
+E stray
+P 1 0 0 0
+I 1 arrow 0 2 1
+P 1 0 0 0
+I 1 bone 0 2 1
+P 1 0 1 0
+I 1 tipped_arrow 0 1 1
+E strider
+P 1 0 0 0
+I 1 string 2 5 1
+E sulfur_cube
+E tadpole
+E trader_llama
+P 1 0 0 0
+I 1 leather 0 2 1
+E tropical_fish
+P 1 0 0 0
+I 1 tropical_fish 1 1 0
+P 0.05 0 0 0
+I 1 bone_meal 1 1 0
+E turtle
+P 1 0 0 0
+I 3 seagrass 0 2 1
+E vex
+E villager
+E vindicator
+P 1 0 1 0
+I 1 emerald 0 1 1
+E wandering_trader
+E warden
+P 1 0 0 0
+I 1 sculk_catalyst 1 1 0
+E witch
+P 1 0 0 0
+I 1 glowstone_dust 0 2 1
+I 1 sugar 0 2 1
+I 1 spider_eye 0 2 1
+I 1 glass_bottle 0 2 1
+I 1 gunpowder 0 2 1
+I 2 stick 0 2 1
+P 1 0 0 0
+I 1 redstone 4 8 1
+E wither
+E wither_skeleton
+P 1 0 0 0
+I 1 coal -1 1 1
+P 1 0 0 0
+I 1 bone 0 2 1
+P 0.025 0.01 1 0
+I 1 wither_skeleton_skull 1 1 0
+E wolf
+E zoglin
+P 1 0 0 0
+I 1 rotten_flesh 1 3 1
+E zombie
+P 1 0 0 0
+I 1 rotten_flesh 0 2 1
+P 1 0 0 0
+P 0.025 0.01 1 0
+I 1 iron_ingot 1 1 0
+I 1 carrot 1 1 0
+I 1 potato 1 1 0
+E zombie_horse
+P 1 0 0 0
+I 1 rotten_flesh 2 3 1
+E zombie_nautilus
+P 1 0 1 0
+I 1 rotten_flesh 0 3 1
+E zombie_villager
+P 1 0 0 0
+I 1 rotten_flesh 0 2 1
+P 0.025 0.01 1 0
+I 1 iron_ingot 1 1 0
+I 1 carrot 1 1 0
+I 1 potato 1 1 0
+E zombified_piglin
+P 1 0 0 0
+I 1 rotten_flesh 0 1 1
+P 1 0 0 0
+I 1 gold_nugget 0 1 1
+P 0.025 0.01 1 0
+I 1 gold_ingot 1 1 0

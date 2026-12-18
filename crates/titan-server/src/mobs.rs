@@ -41,7 +41,6 @@ const BABY: u8 = 16;
 /// Where a slime's or magma cube's size is in its entity data (after the "is a baby"
 /// they now share with animals), and the size made.
 const SLIME_SIZE: u8 = 17;
-const MAGMA_CUBE_SIZE: i32 = 2;
 /// Whether a ghast's mouth is open, and how far a shulker has opened, in their entity data.
 const GHAST_CHARGING: u8 = 16;
 const SHULKER_PEEK: u8 = 17;
@@ -103,6 +102,62 @@ enum Kind {
     Strider,
     /// Sits in an end city's walls and shoots bullets that lift you.
     Shulker,
+    ZombieVillager,
+    Husk,
+    Frostbite,
+    Stray,
+    Bogged,
+    Parched,
+    Slime,
+    SulfurCube,
+    ZombieNautilus,
+    ZombieHorse,
+    SkeletonHorse,
+    Rabbit,
+    Wolf,
+    Fox,
+    Donkey,
+    Mule,
+    Llama,
+    Goat,
+    PolarBear,
+    Parrot,
+    Panda,
+    Ocelot,
+    Frog,
+    Turtle,
+    Mooshroom,
+    Camel,
+    Armadillo,
+    Axolotl,
+    Squid,
+    GlowSquid,
+    Cod,
+    Salmon,
+    TropicalFish,
+    Pufferfish,
+    Dolphin,
+    Nautilus,
+    Bat,
+}
+
+/// A slime or magma cube that splits as it dies: its kind, where, the size of the small ones, how many.
+type Split = (Kind, (f64, f64, f64), u8, u32);
+
+/// Which of the game's spawn counts a creature is in (each has its own limit).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Category {
+    Monster,
+    Creature,
+    /// Squid, dolphins and nautili.
+    Water,
+    /// Fish.
+    Fish,
+    /// Glow squid, deep down.
+    Underground,
+    Axolotl,
+    /// Bats.
+    Ambient,
 }
 
 /// How a monster fights.
@@ -118,6 +173,7 @@ enum Style {
 }
 
 impl Kind {
+    #[cfg(test)]
     const ANIMALS: [Kind; 4] = [Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken];
 
     /// Whether it belongs to a structure (and so does not count against the wild animals).
@@ -161,6 +217,43 @@ impl Kind {
             Kind::Phantom => "phantom",
             Kind::Strider => "strider",
             Kind::Shulker => "shulker",
+            Kind::ZombieVillager => "zombie_villager",
+            Kind::Husk => "husk",
+            Kind::Frostbite => "frostbite",
+            Kind::Stray => "stray",
+            Kind::Bogged => "bogged",
+            Kind::Parched => "parched",
+            Kind::Slime => "slime",
+            Kind::SulfurCube => "sulfur_cube",
+            Kind::ZombieNautilus => "zombie_nautilus",
+            Kind::ZombieHorse => "zombie_horse",
+            Kind::SkeletonHorse => "skeleton_horse",
+            Kind::Rabbit => "rabbit",
+            Kind::Wolf => "wolf",
+            Kind::Fox => "fox",
+            Kind::Donkey => "donkey",
+            Kind::Mule => "mule",
+            Kind::Llama => "llama",
+            Kind::Goat => "goat",
+            Kind::PolarBear => "polar_bear",
+            Kind::Parrot => "parrot",
+            Kind::Panda => "panda",
+            Kind::Ocelot => "ocelot",
+            Kind::Frog => "frog",
+            Kind::Turtle => "turtle",
+            Kind::Mooshroom => "mooshroom",
+            Kind::Camel => "camel",
+            Kind::Armadillo => "armadillo",
+            Kind::Axolotl => "axolotl",
+            Kind::Squid => "squid",
+            Kind::GlowSquid => "glow_squid",
+            Kind::Cod => "cod",
+            Kind::Salmon => "salmon",
+            Kind::TropicalFish => "tropical_fish",
+            Kind::Pufferfish => "pufferfish",
+            Kind::Dolphin => "dolphin",
+            Kind::Nautilus => "nautilus",
+            Kind::Bat => "bat",
         }
     }
 
@@ -185,6 +278,16 @@ impl Kind {
             Kind::Blaze => Style::Spell(5.0, 100, 16.0, "entity.blaze.shoot"),
             Kind::Shulker => Style::Spell(4.0, 40, 16.0, "entity.shulker.shoot"),
             Kind::Phantom => Style::Melee(6.0),
+            Kind::ZombieVillager => Style::Melee(3.0),
+            Kind::Husk => Style::Melee(3.0),
+            Kind::Frostbite => Style::Melee(3.0),
+            Kind::Stray => Style::Arrows("entity.stray.shoot"),
+            Kind::Bogged => Style::Arrows("entity.bogged.shoot"),
+            Kind::Parched => Style::Arrows("entity.skeleton.shoot"),
+            Kind::Slime => Style::Melee(4.0),
+            Kind::ZombieNautilus => Style::Melee(3.0),
+            Kind::Wolf => Style::Melee(4.0),
+            Kind::PolarBear => Style::Melee(6.0),
             _ => Style::Melee(HIT_DAMAGE),
         }
     }
@@ -199,7 +302,6 @@ impl Kind {
             "sheep" => Kind::Sheep,
             "cow" => Kind::Cow,
             "pig" => Kind::Pig,
-            "zombie_villager" => Kind::Zombie,
             "zombie" => Kind::Zombie,
             "chicken" => Kind::Chicken,
             "creeper" => Kind::Creeper,
@@ -214,9 +316,9 @@ impl Kind {
             "elder_guardian" => Kind::ElderGuardian,
             "allay" => Kind::Allay,
             "cave_spider" => Kind::CaveSpider,
-            // The trial chambers' kin of these, made as them for now.
-            "stray" | "bogged" | "poison_skeleton" => Kind::Skeleton,
-            "husk" | "baby_zombie" => Kind::Zombie,
+            // The trial chambers' poisonous skeleton is the bogged.
+            "poison_skeleton" => Kind::Bogged,
+            "baby_zombie" => Kind::Zombie,
             "silverfish" => Kind::Silverfish,
             "zombified_piglin" => Kind::ZombifiedPiglin,
             "piglin" | "piglin_brute" => Kind::Piglin,
@@ -229,23 +331,94 @@ impl Kind {
             "phantom" => Kind::Phantom,
             "strider" => Kind::Strider,
             "shulker" => Kind::Shulker,
+            "zombie_villager" => Kind::ZombieVillager,
+            "husk" => Kind::Husk,
+            "frostbite" => Kind::Frostbite,
+            "stray" => Kind::Stray,
+            "bogged" => Kind::Bogged,
+            "parched" => Kind::Parched,
+            "slime" => Kind::Slime,
+            "sulfur_cube" => Kind::SulfurCube,
+            "zombie_nautilus" => Kind::ZombieNautilus,
+            "zombie_horse" => Kind::ZombieHorse,
+            "skeleton_horse" => Kind::SkeletonHorse,
+            "rabbit" => Kind::Rabbit,
+            "wolf" => Kind::Wolf,
+            "fox" => Kind::Fox,
+            "donkey" => Kind::Donkey,
+            "mule" => Kind::Mule,
+            "llama" => Kind::Llama,
+            "goat" => Kind::Goat,
+            "polar_bear" => Kind::PolarBear,
+            "parrot" => Kind::Parrot,
+            "panda" => Kind::Panda,
+            "ocelot" => Kind::Ocelot,
+            "frog" => Kind::Frog,
+            "turtle" => Kind::Turtle,
+            "mooshroom" => Kind::Mooshroom,
+            "camel" => Kind::Camel,
+            "armadillo" => Kind::Armadillo,
+            "axolotl" => Kind::Axolotl,
+            "squid" => Kind::Squid,
+            "glow_squid" => Kind::GlowSquid,
+            "cod" => Kind::Cod,
+            "salmon" => Kind::Salmon,
+            "tropical_fish" => Kind::TropicalFish,
+            "pufferfish" => Kind::Pufferfish,
+            "dolphin" => Kind::Dolphin,
+            "nautilus" => Kind::Nautilus,
+            "bat" => Kind::Bat,
             _ => return None,
         })
     }
 
     fn hostile(self) -> bool {
-        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker)
+        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker | Kind::ZombieVillager | Kind::Husk | Kind::Frostbite | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Slime | Kind::ZombieNautilus)
     }
 
     /// Leaves players be until one hurts it (or, for zombified piglins, one of its kind near it).
     fn neutral(self) -> bool {
-        matches!(self, Kind::ZombifiedPiglin | Kind::Enderman)
+        matches!(self, Kind::ZombifiedPiglin | Kind::Enderman | Kind::Wolf | Kind::PolarBear)
     }
 
     /// Floats in the air instead of walking (and falling).
     fn flies(self) -> bool {
         matches!(self, Kind::Ghast | Kind::Blaze | Kind::Phantom)
     }
+
+    /// Lives in water: swims there, and flops about out of it.
+    fn swims(self) -> bool {
+        matches!(self, Kind::ZombieNautilus | Kind::Squid | Kind::GlowSquid | Kind::Cod | Kind::Salmon | Kind::TropicalFish | Kind::Pufferfish | Kind::Dolphin | Kind::Nautilus)
+    }
+
+    /// At home both in water and on land.
+    fn amphibious(self) -> bool {
+        matches!(self, Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::Frog | Kind::Turtle | Kind::Axolotl)
+    }
+
+    /// Gets about by hopping (slimes and the like).
+    fn hops(self) -> bool {
+        matches!(self, Kind::MagmaCube | Kind::Slime | Kind::SulfurCube)
+    }
+
+    fn category(self) -> Category {
+        match self {
+            Kind::Squid | Kind::Dolphin | Kind::Nautilus => Category::Water,
+            Kind::Cod | Kind::Salmon | Kind::TropicalFish | Kind::Pufferfish => Category::Fish,
+            Kind::GlowSquid => Category::Underground,
+            Kind::Axolotl => Category::Axolotl,
+            Kind::Bat => Category::Ambient,
+            Kind::Wolf | Kind::PolarBear => Category::Creature,
+            kind if kind.hostile() || kind.neutral() || kind == Kind::SulfurCube => Category::Monster,
+            _ => Category::Creature,
+        }
+    }
+
+    /// Burns in sunlight.
+    fn undead_burns(self) -> bool {
+        matches!(self, Kind::Zombie | Kind::Skeleton | Kind::Phantom | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Stray | Kind::Bogged)
+    }
+
 
     /// The id in the entity type registry.
     fn entity_type(self) -> i32 {
@@ -283,6 +456,43 @@ impl Kind {
             Kind::Phantom => 102,
             Kind::Strider => 134,
             Kind::Shulker => 117,
+            Kind::ZombieVillager => 159,
+            Kind::Husk => 69,
+            Kind::Frostbite => 57,
+            Kind::Stray => 133,
+            Kind::Bogged => 16,
+            Kind::Parched => 100,
+            Kind::Slime => 122,
+            Kind::SulfurCube => 135,
+            Kind::ZombieNautilus => 158,
+            Kind::ZombieHorse => 157,
+            Kind::SkeletonHorse => 121,
+            Kind::Rabbit => 113,
+            Kind::Wolf => 154,
+            Kind::Fox => 55,
+            Kind::Donkey => 37,
+            Kind::Mule => 90,
+            Kind::Llama => 81,
+            Kind::Goat => 64,
+            Kind::PolarBear => 107,
+            Kind::Parrot => 101,
+            Kind::Panda => 99,
+            Kind::Ocelot => 94,
+            Kind::Frog => 56,
+            Kind::Turtle => 143,
+            Kind::Mooshroom => 89,
+            Kind::Camel => 19,
+            Kind::Armadillo => 4,
+            Kind::Axolotl => 7,
+            Kind::Squid => 132,
+            Kind::GlowSquid => 63,
+            Kind::Cod => 27,
+            Kind::Salmon => 115,
+            Kind::TropicalFish => 142,
+            Kind::Pufferfish => 112,
+            Kind::Dolphin => 36,
+            Kind::Nautilus => 91,
+            Kind::Bat => 10,
         }
     }
 
@@ -335,6 +545,43 @@ impl Kind {
             Kind::Phantom => "entity.phantom.ambient",
             Kind::Strider => "entity.strider.ambient",
             Kind::Shulker => "entity.shulker.ambient",
+            Kind::ZombieVillager => "entity.zombie_villager.ambient",
+            Kind::Husk => "entity.husk.ambient",
+            Kind::Frostbite => "entity.frostbite.ambient",
+            Kind::Stray => "entity.stray.ambient",
+            Kind::Bogged => "entity.bogged.ambient",
+            Kind::Parched => "entity.parched.ambient",
+            Kind::Slime => "entity.slime.ambient",
+            Kind::SulfurCube => "entity.sulfur_cube.ambient",
+            Kind::ZombieNautilus => "entity.zombie_nautilus.ambient",
+            Kind::ZombieHorse => "entity.zombie_horse.ambient",
+            Kind::SkeletonHorse => "entity.skeleton_horse.ambient",
+            Kind::Rabbit => "entity.rabbit.ambient",
+            Kind::Wolf => "entity.wolf.ambient",
+            Kind::Fox => "entity.fox.ambient",
+            Kind::Donkey => "entity.donkey.ambient",
+            Kind::Mule => "entity.mule.ambient",
+            Kind::Llama => "entity.llama.ambient",
+            Kind::Goat => "entity.goat.ambient",
+            Kind::PolarBear => "entity.polar_bear.ambient",
+            Kind::Parrot => "entity.parrot.ambient",
+            Kind::Panda => "entity.panda.ambient",
+            Kind::Ocelot => "entity.ocelot.ambient",
+            Kind::Frog => "entity.frog.ambient",
+            Kind::Turtle => "entity.turtle.ambient_land",
+            Kind::Mooshroom => "entity.cow.ambient",
+            Kind::Camel => "entity.camel.ambient",
+            Kind::Armadillo => "entity.armadillo.ambient",
+            Kind::Axolotl => "entity.axolotl.idle_air",
+            Kind::Squid => "entity.squid.ambient",
+            Kind::GlowSquid => "entity.glow_squid.ambient",
+            Kind::Cod => "entity.cod.ambient",
+            Kind::Salmon => "entity.salmon.ambient",
+            Kind::TropicalFish => "entity.tropical_fish.ambient",
+            Kind::Pufferfish => "entity.puffer_fish.ambient",
+            Kind::Dolphin => "entity.dolphin.ambient",
+            Kind::Nautilus => "entity.nautilus.ambient",
+            Kind::Bat => "entity.bat.ambient",
         }
     }
 
@@ -360,10 +607,47 @@ impl Kind {
             Kind::Piglin => 16.0,
             Kind::Hoglin | Kind::Enderman => 40.0,
             Kind::Ghast => 10.0,
-            // The middle size of the three (as `MAGMA_CUBE_SIZE` makes them).
+            // The middle size of the three (see `set_size`).
             Kind::MagmaCube => 4.0,
             Kind::Phantom | Kind::Strider => 20.0,
             Kind::Shulker => 30.0,
+            Kind::ZombieVillager => 20.0,
+            Kind::Husk => 20.0,
+            Kind::Frostbite => 24.0,
+            Kind::Stray => 20.0,
+            Kind::Bogged => 16.0,
+            Kind::Parched => 16.0,
+            Kind::Slime => 16.0,
+            Kind::SulfurCube => 20.0,
+            Kind::ZombieNautilus => 15.0,
+            Kind::ZombieHorse => 25.0,
+            Kind::SkeletonHorse => 15.0,
+            Kind::Rabbit => 3.0,
+            Kind::Wolf => 8.0,
+            Kind::Fox => 10.0,
+            Kind::Donkey => 22.0,
+            Kind::Mule => 22.0,
+            Kind::Llama => 22.0,
+            Kind::Goat => 10.0,
+            Kind::PolarBear => 30.0,
+            Kind::Parrot => 6.0,
+            Kind::Panda => 20.0,
+            Kind::Ocelot => 10.0,
+            Kind::Frog => 10.0,
+            Kind::Turtle => 30.0,
+            Kind::Mooshroom => 10.0,
+            Kind::Camel => 32.0,
+            Kind::Armadillo => 12.0,
+            Kind::Axolotl => 14.0,
+            Kind::Squid => 10.0,
+            Kind::GlowSquid => 10.0,
+            Kind::Cod => 3.0,
+            Kind::Salmon => 3.0,
+            Kind::TropicalFish => 3.0,
+            Kind::Pufferfish => 3.0,
+            Kind::Dolphin => 10.0,
+            Kind::Nautilus => 15.0,
+            Kind::Bat => 6.0,
         }
     }
 
@@ -373,6 +657,18 @@ impl Kind {
             Kind::Cow | Kind::Sheep => food == "wheat",
             Kind::Pig => matches!(food, "carrot" | "potato" | "beetroot"),
             Kind::Chicken => food.ends_with("_seeds"),
+            Kind::Rabbit => matches!(food, "carrot" | "golden_carrot" | "dandelion"),
+            Kind::Fox => matches!(food, "sweet_berries" | "glow_berries"),
+            Kind::Donkey => matches!(food, "golden_apple" | "golden_carrot"),
+            Kind::Llama => matches!(food, "hay_block"),
+            Kind::Goat => matches!(food, "wheat"),
+            Kind::Panda => matches!(food, "bamboo"),
+            Kind::Ocelot => matches!(food, "cod" | "salmon"),
+            Kind::Frog => matches!(food, "slime_ball"),
+            Kind::Turtle => matches!(food, "seagrass"),
+            Kind::Mooshroom => matches!(food, "wheat"),
+            Kind::Camel => matches!(food, "cactus"),
+            Kind::Armadillo => matches!(food, "spider_eye"),
             _ => false,
         }
     }
@@ -412,6 +708,7 @@ impl Kind {
             Kind::Phantom => &[("phantom_membrane", 0, 1)],
             Kind::Strider => &[("string", 2, 5)],
             Kind::Shulker => &[("shulker_shell", 0, 1)],
+            _ => &[],
         }
     }
 }
@@ -472,6 +769,8 @@ struct Mob {
     burst: u8,
     /// The height a phantom circles over.
     high: f64,
+    /// A slime's or magma cube's size (1, 2 or 4); 0 for other creatures.
+    size: u8,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -612,12 +911,35 @@ impl Default for Mobs {
 
 /// Whether an animal can walk through the block (air and small plants).
 pub fn passable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
-    let Some(state) = shared.world.block_at_resident(x, y, z) else { return false };
-    let blocks = shared.world.blocks();
-    if blocks.is_air(state) {
-        return true;
-    }
-    blocks.fluid_of(state).is_none() && walk_through(blocks.name_of(state))
+    cell_flags(shared, x, y, z) & PASS != 0
+}
+
+/// What creatures make of each block state: walk through it, stand on it, swim in it.
+const PASS: u8 = 1;
+const FIRM: u8 = 2;
+
+/// The flags of the block at a place (0 where the chunk is not in memory).
+fn cell_flags(shared: &Shared, x: i32, y: i32, z: i32) -> u8 {
+    let Some(state) = shared.world.block_at_resident(x, y, z) else { return 0 };
+    static FLAGS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let flags = FLAGS.get_or_init(|| {
+        let blocks = shared.world.blocks();
+        (0..blocks.states())
+            .map(|s| {
+                let state = s as u16;
+                if blocks.is_air(state) {
+                    PASS
+                } else if blocks.fluid_of(state).is_some() {
+                    0
+                } else if walk_through(blocks.name_of(state)) {
+                    PASS
+                } else {
+                    FIRM
+                }
+            })
+            .collect()
+    });
+    flags.get(usize::from(state)).copied().unwrap_or(0)
 }
 
 /// Whether a block of this name can be walked through: small plants and thin snow.
@@ -630,9 +952,7 @@ pub fn walk_through(n: &str) -> bool {
 
 /// Whether the block can be stood on.
 pub fn firm(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
-    let Some(state) = shared.world.block_at_resident(x, y, z) else { return false };
-    let blocks = shared.world.blocks();
-    !blocks.is_air(state) && blocks.fluid_of(state).is_none() && !passable(shared, x, y, z)
+    cell_flags(shared, x, y, z) & FIRM != 0
 }
 
 fn cell(v: f64) -> i32 {
@@ -784,8 +1104,8 @@ impl Mobs {
             if m.kind == Kind::Villager {
                 titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![villager_data(m)] })?;
             }
-            if m.kind == Kind::MagmaCube {
-                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(SLIME_SIZE, MAGMA_CUBE_SIZE)] })?;
+            if m.size > 0 {
+                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(SLIME_SIZE, i32::from(m.size))] })?;
             }
         }
         Ok(())
@@ -886,6 +1206,8 @@ impl Mobs {
         let mut state = self.state();
         let State { list, rng, .. } = &mut *state;
         let mut drops: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
+        // Slimes to make from one that split: kind, where, size, how many.
+        let mut splits: Vec<Split> = Vec::new();
         let mut reward = 0;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
@@ -920,15 +1242,31 @@ impl Mobs {
             m.target = None;
             reward = m.kind.experience();
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
-            // Babies drop nothing.
+            // Babies drop nothing; the rest what the game's loot table for them says.
             let looting = std::mem::take(&mut m.looting);
-            for (item, least, most) in m.kind.drops().iter().filter(|_| m.baby == 0 && shared.rules.on(crate::gamerules::rule::MOB_DROPS)) {
-                // Looting raises the most of each drop by its level.
-                let most = most + looting;
-                let count = least + (rng.next() % u64::from(most - least + 1)) as u32;
-                if count > 0 {
-                    drops.push((m.pos, item, count));
+            if m.baby == 0 && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
+                if crate::mob_drops::known(m.kind.name()) {
+                    let size = m.size;
+                    for (item, count) in crate::mob_drops::roll(m.kind.name(), looting, by.is_some(), size, &mut || rng.unit()) {
+                        drops.push((m.pos, item, count));
+                    }
+                    // A sheep's wool goes by its colour, which the table asks of it: ours are white.
+                    if m.kind == Kind::Sheep {
+                        drops.push((m.pos, "white_wool", 1));
+                    }
+                } else {
+                    for (item, least, most) in m.kind.drops() {
+                        let most = most + looting;
+                        let count = least + (rng.next() % u64::from(most - least + 1)) as u32;
+                        if count > 0 {
+                            drops.push((m.pos, item, count));
+                        }
+                    }
                 }
+            }
+            // A slime or magma cube bigger than the smallest splits into two to four smaller ones.
+            if m.size > 1 {
+                splits.push((m.kind, m.pos, m.size / 2, 2 + (rng.next() % 3) as u32));
             }
         } else if m.kind.neutral() && by.is_some() {
             m.angry = ANGRY_TICKS;
@@ -944,6 +1282,15 @@ impl Mobs {
                 if (other.pos.0 - at.0).powi(2) + (other.pos.2 - at.2).powi(2) < 400.0 {
                     other.angry = ANGRY_TICKS;
                 }
+            }
+        }
+        for (kind, at, size, count) in splits {
+            for i in 0..count {
+                let angle = f64::from(i) * 2.1;
+                let spot = (at.0 + angle.cos() * 0.3, at.1 + 0.3, at.2 + angle.sin() * 0.3);
+                let mut small = make(shared, kind, spot, None, rng);
+                set_size(shared, &mut small, size);
+                list.push(small);
             }
         }
         drop(state);
@@ -1021,7 +1368,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -1052,7 +1399,7 @@ impl Mobs {
             let nearest = players.iter().map(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2)).fold(f64::MAX, f64::min).sqrt();
             // A wild monster nobody is near may wander off now and then (one chance in 800 a
             // tick, as in the game), so the ones out of sight do not use up the room for more.
-            if m.home.is_none() && m.dead == 0 && (m.kind.hostile() || m.kind.neutral()) && nearest > 32.0 && rng.next() % 800 == 0 {
+            if m.home.is_none() && m.dead == 0 && m.kind.category() != Category::Creature && nearest > 32.0 && rng.next() % 800 == 0 {
                 gone.push(m.id);
                 continue;
             }
@@ -1083,7 +1430,7 @@ impl Mobs {
                     m.cooldown -= 1;
                 }
                 // Sunlight burns zombies away.
-                if matches!(m.kind, Kind::Zombie | Kind::Skeleton | Kind::Phantom) && !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
+                if m.kind.undead_burns() && !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
                     gone.push(m.id);
                     continue;
                 }
@@ -1091,9 +1438,8 @@ impl Mobs {
                 m.hunting = prey.is_some();
                 if let Some((id, p, d2)) = prey {
                     m.target = Some((p.0, p.2));
-                    if m.kind == Kind::Phantom {
-                        m.high = p.1;
-                    }
+                    // How high its prey is, for those that fly and swim.
+                    m.high = p.1;
                     m.panic = 0;
                     let style = m.kind.style();
                     // Guardians keep to their water; they only turn to look.
@@ -1111,7 +1457,14 @@ impl Mobs {
                             if d2 < 256.0 && m.cooldown == 0 {
                                 m.cooldown = 40;
                                 let from = (m.pos.0, m.pos.1 + 1.5, m.pos.2);
-                                crate::arrows::shoot(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), shared.rules.monster_damage(3.0));
+                                // A stray's arrows slow, a bogged's poison, a parched's weaken.
+                                let effect = match m.kind {
+                                    Kind::Stray => Some(crate::effects::Effect { id: crate::effects::id::SLOWNESS, amplifier: 0, ticks: 600 }),
+                                    Kind::Bogged => Some(crate::effects::Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 80 }),
+                                    Kind::Parched => Some(crate::effects::Effect { id: crate::effects::id::WEAKNESS, amplifier: 0, ticks: 600 }),
+                                    _ => None,
+                                };
+                                crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), shared.rules.monster_damage(3.0), effect);
                                 m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
                                 if let Some(sound) = crate::sounds::id(sound_name) {
                                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -1196,6 +1549,14 @@ impl Mobs {
                                 // A phantom climbs away again after a swoop.
                                 m.cooldown = if m.kind == Kind::Phantom { 100 } else { HIT_EVERY };
                                 let far = d2.sqrt().max(0.01);
+                                // A cube hits by its size; the smallest slime not at all.
+                                let damage = match (m.kind, m.size) {
+                                    (Kind::Slime, size) => f32::from(size),
+                                    (Kind::MagmaCube, 1) => 3.0,
+                                    (Kind::MagmaCube, 2) => 5.0,
+                                    (Kind::MagmaCube, _) => 6.0,
+                                    _ => damage,
+                                };
                                 shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
                                 // A cave spider's bite poisons on normal (7 seconds) and hard (15); a
                                 // wither skeleton's blow withers for 10.
@@ -1203,6 +1564,9 @@ impl Mobs {
                                     (Kind::CaveSpider, 2) => Some((crate::effects::id::POISON, 140)),
                                     (Kind::CaveSpider, 3) => Some((crate::effects::id::POISON, 300)),
                                     (Kind::WitherSkeleton, _) => Some((crate::effects::id::WITHER, 200)),
+                                    // A husk's hit makes you hungry, longer the harder the game.
+                                    (Kind::Husk, d) if d > 0 => Some((crate::effects::id::HUNGER, 140 * i32::from(d))),
+                                    (Kind::Frostbite, _) => Some((crate::effects::id::SLOWNESS, 60)),
                                     _ => None,
                                 };
                                 if let Some((effect, ticks)) = poison {
@@ -1257,13 +1621,27 @@ impl Mobs {
             list.retain(|m| !gone.contains(&m.id));
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
-        let zombies = list.iter().filter(|m| (m.kind.hostile() || m.kind.neutral()) && m.home.is_none()).count();
+        let count = |c: Category| list.iter().filter(|m| m.home.is_none() && m.kind.category() == c).count();
+        let zombies = count(Category::Monster);
         // Monsters come while the rules allow, and never on peaceful.
         let monsters = shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && shared.rules.difficulty() > 0;
-        let animals = list.iter().filter(|m| !m.kind.hostile() && !m.kind.resident() && m.home.is_none()).count();
+        let animals = list.iter().filter(|m| m.kind.category() == Category::Creature && !m.kind.resident() && m.home.is_none()).count();
+        // The water's creatures and bats, each with a small limit of its own per player.
+        let room: std::collections::HashMap<Category, bool> = [(Category::Water, 2), (Category::Fish, 6), (Category::Underground, 2), (Category::Axolotl, 2), (Category::Ambient, 2)].into_iter().map(|(c, per)| (c, count(c) < per * players.len())).collect();
         let mut wanted = None;
         if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % SPAWN_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
             wanted = spawn_pack(shared, &players, list, rng);
+        }
+        if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % 40 == 20 {
+            let fits = |c: Category| room.get(&c).copied().unwrap_or(false);
+            if let Some(chunk) = spawn_water(shared, &players, list, rng, &fits) {
+                wanted = Some(chunk);
+            }
+            if fits(Category::Ambient) {
+                if let Some(chunk) = spawn_bats(shared, &players, list, rng) {
+                    wanted = Some(chunk);
+                }
+            }
         }
         // Monsters come for everyone in the world, whatever their game mode, a few tries a second.
         if shared.dim == 0 && monsters && ticks % 10 == 5 && zombies < shared.config.monsters_per_player as usize * players.len() {
@@ -1321,7 +1699,13 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
             return;
         }
         Kind::Phantom => return fly_phantom(shared, m),
+        Kind::Bat => return fly_bat(shared, m, rng),
         _ => {}
+    }
+    // Water creatures swim; those at home in both swim while in water.
+    let wet = water_at(shared, cell(m.pos.0), cell(m.pos.1 + 0.3), cell(m.pos.2));
+    if m.kind.swims() || (m.kind.amphibious() && wet) {
+        return swim(shared, m, rng, wet);
     }
     // Striders stand on lava as on the ground.
     let strider = m.kind == Kind::Strider;
@@ -1368,6 +1752,25 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 walk = (hx / far * speed, hz / far * speed);
                 m.yaw = (-hx).atan2(hz).to_degrees() as f32;
             }
+        }
+    }
+    // Slimes go by hops: still on the ground, then a jump that carries them on.
+    if m.kind.hops() && walk != (0.0, 0.0) {
+        if m.on_ground {
+            if m.burst == 0 {
+                m.vel.1 = 0.42;
+                m.on_ground = false;
+                m.burst = 10 + (rng.next() % 20) as u8;
+                let jump = if m.kind == Kind::MagmaCube { "entity.magma_cube.jump" } else { "entity.slime.jump" };
+                if let Some(sound) = crate::sounds::id(jump) {
+                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 0.6, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                }
+            } else {
+                m.burst -= 1;
+                walk = (0.0, 0.0);
+            }
+        } else {
+            walk = (walk.0 * 1.5, walk.1 * 1.5);
         }
     }
     // Sideways: its own steps plus whatever a hit gave it.
@@ -1441,6 +1844,125 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     if m.vel.2.abs() < 0.003 {
         m.vel.2 = 0.0;
     }
+    m.dirty = m.pos != before;
+}
+
+fn water_at(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
+    shared.world.block_at_resident(x, y, z).and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)
+}
+
+/// One tick of a creature in or out of water: in it, it swims about (or
+/// after its prey) in three dimensions and never leaves it; out of it, a fish
+/// flops and slowly dies.
+fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
+    let before = m.pos;
+    if m.hurt > 0 {
+        m.hurt -= 1;
+    }
+    if !wet {
+        // Stranded: it falls, flops, and (if it cannot live out of water) dries up.
+        m.vel.1 = (m.vel.1 - 0.08) * 0.98;
+        let (cx, cz) = (cell(m.pos.0), cell(m.pos.2));
+        let ny = m.pos.1 + m.vel.1;
+        if m.vel.1 <= 0.0 && firm(shared, cx, cell(ny), cz) {
+            m.pos.1 = f64::from(cell(ny) + 1);
+            m.vel.1 = 0.0;
+            m.on_ground = true;
+            if rng.unit() < 0.1 {
+                m.vel = (rng.range(-0.1, 0.1), 0.3, rng.range(-0.1, 0.1));
+                m.on_ground = false;
+            }
+        } else {
+            m.pos.1 = ny;
+        }
+        let (nx, nz) = (m.pos.0 + m.vel.0, m.pos.2 + m.vel.2);
+        if passable(shared, cell(nx), cell(m.pos.1), cell(nz)) {
+            m.pos.0 = nx;
+            m.pos.2 = nz;
+        }
+        m.vel.0 *= 0.8;
+        m.vel.2 *= 0.8;
+        m.panic = m.panic.saturating_add(1);
+        if m.kind.swims() && m.panic % 20 == 0 {
+            m.health -= 1.0;
+            if m.health <= 0.0 {
+                m.dead = 1;
+                shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 3 }), cell(m.pos.0), cell(m.pos.2));
+            }
+        }
+        m.dirty = m.pos != before;
+        return;
+    }
+    m.panic = 0;
+    // Where to: its prey, or now and then somewhere new close by.
+    let goal = match m.target {
+        Some((tx, tz)) if m.hunting => Some((tx, m.high + 0.5, tz)),
+        _ => {
+            if m.wait > 0 {
+                m.wait -= 1;
+                None
+            } else {
+                m.wait = rng.range(40.0, 120.0) as u32;
+                let g = (m.pos.0 + rng.range(-6.0, 6.0), m.pos.1 + rng.range(-3.0, 3.0), m.pos.2 + rng.range(-6.0, 6.0));
+                m.high = g.1;
+                m.target = Some((g.0, g.2));
+                Some(g)
+            }
+        }
+    }
+    .or_else(|| m.target.map(|(tx, tz)| (tx, m.high, tz)));
+    let speed: f64 = match m.kind {
+        Kind::Dolphin => 0.2,
+        Kind::Squid | Kind::GlowSquid | Kind::Nautilus | Kind::ZombieNautilus => 0.06,
+        Kind::Drowned | Kind::Axolotl | Kind::Turtle | Kind::Frog => 0.08,
+        _ => 0.07,
+    };
+    if let Some(g) = goal {
+        let d = (g.0 - m.pos.0, g.1 - m.pos.1, g.2 - m.pos.2);
+        let length = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
+        if length < 0.5 {
+            m.target = None;
+        } else {
+            let step = speed.min(length);
+            let next = (m.pos.0 + d.0 / length * step + m.vel.0, m.pos.1 + d.1 / length * step, m.pos.2 + d.2 / length * step + m.vel.2);
+            let (nx, ny, nz) = (cell(next.0), cell(next.1 + 0.3), cell(next.2));
+            // Fish keep to the water; the others may climb out onto land.
+            if water_at(shared, nx, ny, nz) || (!m.kind.swims() && passable(shared, nx, ny, nz)) {
+                m.pos = next;
+            } else {
+                m.target = None;
+            }
+            m.yaw = (-d.0).atan2(d.2).to_degrees() as f32;
+        }
+    }
+    m.vel = (m.vel.0 * 0.6, 0.0, m.vel.2 * 0.6);
+    m.on_ground = false;
+    m.dirty = m.pos != before;
+}
+
+/// A bat's flight: it flits about in the air, this way and that.
+fn fly_bat(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
+    let before = m.pos;
+    if m.wait == 0 || m.target.is_none() {
+        m.wait = rng.range(10.0, 40.0) as u32;
+        m.target = Some((m.pos.0 + rng.range(-4.0, 4.0), m.pos.2 + rng.range(-4.0, 4.0)));
+        m.high = m.pos.1 + rng.range(-2.0, 2.0);
+    } else {
+        m.wait -= 1;
+    }
+    let (tx, tz) = m.target.unwrap_or((m.pos.0, m.pos.2));
+    let d = (tx - m.pos.0, m.high - m.pos.1, tz - m.pos.2);
+    let length = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt().max(0.001);
+    let step = 0.12_f64.min(length);
+    let next = (m.pos.0 + d.0 / length * step + m.vel.0, m.pos.1 + d.1 / length * step, m.pos.2 + d.2 / length * step + m.vel.2);
+    if passable(shared, cell(next.0), cell(next.1), cell(next.2)) && !water_at(shared, cell(next.0), cell(next.1), cell(next.2)) {
+        m.pos = next;
+    } else {
+        m.wait = 0;
+    }
+    m.yaw = (-d.0).atan2(d.2).to_degrees() as f32;
+    m.vel = (m.vel.0 * 0.6, 0.0, m.vel.2 * 0.6);
+    m.on_ground = false;
     m.dirty = m.pos != before;
 }
 
@@ -1577,65 +2099,187 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
     if !shared.world.is_resident(x >> 4, z >> 4) {
         return Some((x >> 4, z >> 4));
     }
-    // Any floor in this column near the player's height: a cave, a room or the surface.
+    // Any floor in this column near the player's height (a cave, a room or the
+    // surface), or water, as the creature picked needs.
     let base = cell(origin.1);
-    let floors: Vec<i32> = (base - 24..=base + 24).filter(|&y| y > -63 && standable(shared, x, y, z)).collect();
-    if floors.is_empty() {
+    let spots: Vec<(i32, bool)> = (base - 24..=base + 24)
+        .filter(|&y| y > -63)
+        .filter_map(|y| {
+            if water_at(shared, x, y, z) {
+                water_at(shared, x, y + 1, z).then_some((y, true))
+            } else {
+                dry_floor(shared, x, y, z).then_some((y, false))
+            }
+        })
+        .collect();
+    if spots.is_empty() {
         return None;
     }
-    let y = floors[(rng.next() % floors.len() as u64) as usize];
+    let (y, wet) = spots[(rng.next() % spots.len() as u64) as usize];
+    if players.iter().any(|p| (p.0 - f64::from(x)).powi(2) + (p.1 - f64::from(y)).powi(2) + (p.2 - f64::from(z)).powi(2) < 24.0 * 24.0) {
+        return None;
+    }
+    // What this biome brings, by the game's weights.
+    let biome = shared.world.biome_at(x, y, z);
+    let (name, count) = crate::spawns::pick(&biome, "monster", rng.next(), rng.next())?;
+    let kind = Kind::of_structure(name).filter(|k| k.category() == Category::Monster)?;
+    if wet != in_water_spawner(kind) {
+        return None;
+    }
     let dark = |x: i32, y: i32, z: i32, rng: &mut Rng| {
-        if players.iter().any(|p| (p.0 - f64::from(x)).powi(2) + (p.1 - f64::from(y)).powi(2) + (p.2 - f64::from(z)).powi(2) < 24.0 * 24.0) {
-            return false;
-        }
         let (sky, block) = shared.world.light_at(x, y, z).unwrap_or((15, 0));
         // At night the sky's light counts for 11 less.
         let sky = if night { sky.saturating_sub(11) } else { sky };
         block == 0 && sky <= (rng.next() % 8) as u8
     };
-    if !dark(x, y, z, rng) {
+    if kind == Kind::Slime {
+        // Slimes come deep down in their own chunks whatever the light, and to swamps' surface at night.
+        let chunk = slime_chunk(shared.world.seed() as i64, x >> 4, z >> 4) && y < 40;
+        let swamp = biome.contains("swamp") && (51..70).contains(&y) && dark(x, y, z, rng);
+        if !chunk && !swamp {
+            return None;
+        }
+    } else if !dark(x, y, z, rng) {
         return None;
     }
-    // The game's weights for the overworld's dark: zombies, skeletons, spiders
-    // and creepers alike, now and then an enderman, and rarely a witch.
-    let kind = match rng.next() % 415 {
-        0..100 => Kind::Zombie,
-        100..200 => Kind::Skeleton,
-        200..300 => Kind::Spider,
-        300..400 => Kind::Creeper,
-        400..410 => Kind::Enderman,
-        _ => Kind::Witch,
-    };
     // An enderman is three blocks tall.
     if kind == Kind::Enderman && !passable(shared, x, y + 2, z) {
         return None;
     }
-    // They come in small groups, as in the game: others of the kind close by, where it is as dark
-    // (endermen one to four, a witch alone).
-    let group = if kind == Kind::Witch { 1 } else { 1 + (rng.next() % 4) as i32 };
-    let mut spots = vec![(x, y, z)];
-    for _ in 1..group * 3 {
-        if spots.len() as i32 >= group {
+    // Others of the kind close by, where there is room and no light from blocks.
+    let mut placed = vec![(x, y, z)];
+    for _ in 1..count * 3 {
+        if placed.len() as u32 >= count {
             break;
         }
         let (gx, gz) = (x + (rng.next() % 7) as i32 - 3, z + (rng.next() % 7) as i32 - 3);
-        if let Some(gy) = (y - 1..=y + 1).find(|&gy| standable(shared, gx, gy, gz)) {
-            if !spots.contains(&(gx, gy, gz)) && shared.world.light_at(gx, gy, gz).is_some_and(|(_, block)| block == 0) {
-                spots.push((gx, gy, gz));
+        let fits = |gy: i32| if wet { water_at(shared, gx, gy, gz) } else { dry_floor(shared, gx, gy, gz) };
+        if let Some(gy) = (y - 1..=y + 1).find(|&gy| fits(gy)) {
+            if !placed.contains(&(gx, gy, gz)) && shared.world.light_at(gx, gy, gz).is_some_and(|(_, block)| block == 0) {
+                placed.push((gx, gy, gz));
             }
         }
     }
-    for (x, y, z) in spots {
-        spawn_monster(shared, kind, (x, y, z), list, rng);
+    for at in placed {
+        spawn_monster(shared, kind, at, list, rng);
     }
     None
 }
 
+/// Whether a creature comes into being in water (the drowned and the sea's creatures).
+fn in_water_spawner(kind: Kind) -> bool {
+    kind.swims() || matches!(kind, Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::Axolotl)
+}
+
+/// Room to stand on solid ground, out of water.
+fn dry_floor(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
+    standable(shared, x, y, z) && !water_at(shared, x, y, z)
+}
+
+/// Whether slimes live under this chunk, as the game decides it from the
+/// world's seed (Java's `Random`, seeded from the chunk, gives 0 of 10).
+fn slime_chunk(seed: i64, cx: i32, cz: i32) -> bool {
+    let s = seed
+        .wrapping_add(i64::from(cx.wrapping_mul(cx).wrapping_mul(4_987_142)))
+        .wrapping_add(i64::from(cx.wrapping_mul(5_947_611)))
+        .wrapping_add(i64::from(cz.wrapping_mul(cz)).wrapping_mul(4_392_871))
+        .wrapping_add(i64::from(cz.wrapping_mul(389_711)))
+        ^ 987_234_911;
+    let mut state = (s ^ 0x5_DEEC_E66D) & ((1 << 48) - 1);
+    let mut next = || {
+        state = (state.wrapping_mul(0x5_DEEC_E66D).wrapping_add(0xB)) & ((1 << 48) - 1);
+        (state >> 17) as i32
+    };
+    // nextInt(10)
+    loop {
+        let bits = next();
+        let value = bits % 10;
+        if bits.wrapping_sub(value).wrapping_add(9) >= 0 {
+            return value == 0;
+        }
+    }
+}
+
 /// One wild monster, standing at `(x, y, z)`.
 fn spawn_monster(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), list: &mut Vec<Mob>, rng: &mut Rng) {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0 };
-    shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
+    let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), None, rng);
+    m.on_ground = true;
+    m.wait = 0;
     list.push(m);
+}
+
+/// Creatures of the water near a player: squid and dolphins, fish, glow squid
+/// deep down and axolotls in lush caves, as the biome there has them.
+fn spawn_water(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng, room: &dyn Fn(Category) -> bool) -> Option<(i32, i32)> {
+    let origin = players[(rng.next() % players.len() as u64) as usize];
+    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
+    let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
+    if !shared.world.is_resident(x >> 4, z >> 4) {
+        return Some((x >> 4, z >> 4));
+    }
+    let base = cell(origin.1);
+    let cells: Vec<i32> = (base - 24..=base + 16).filter(|&y| y > -63 && water_at(shared, x, y, z) && water_at(shared, x, y + 1, z)).collect();
+    if cells.is_empty() {
+        return None;
+    }
+    let y = cells[(rng.next() % cells.len() as u64) as usize];
+    let biome = shared.world.biome_at(x, y, z);
+    let category = if y < 30 && biome == "lush_caves" && rng.unit() < 0.5 {
+        "axolotls"
+    } else if y < 30 {
+        "underground_water_creature"
+    } else if rng.unit() < 0.5 {
+        "water_creature"
+    } else {
+        "water_ambient"
+    };
+    let (name, count) = crate::spawns::pick(&biome, category, rng.next(), rng.next())?;
+    let kind = Kind::of_structure(name)?;
+    if !room(kind.category()) || !in_water_spawner(kind) {
+        return None;
+    }
+    // Deep down only in the dark.
+    if y < 30 && shared.world.light_at(x, y, z).is_none_or(|(sky, block)| sky > 0 || block > 0) && kind != Kind::Axolotl {
+        return None;
+    }
+    // Fewer than the game makes at once: a small school is enough to see, and lighter to run.
+    for i in 0..count.min(4) {
+        let (gx, gz) = (x + (i % 2) as i32, z + (i / 2) as i32);
+        if water_at(shared, gx, y, gz) {
+            let mut m = make(shared, kind, (f64::from(gx) + 0.5, f64::from(y) + 0.2, f64::from(gz) + 0.5), None, rng);
+            m.wait = 0;
+            list.push(m);
+        }
+    }
+    None
+}
+
+/// Bats in the dark under the ground near a player.
+fn spawn_bats(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
+    let origin = players[(rng.next() % players.len() as u64) as usize];
+    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
+    let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
+    if !shared.world.is_resident(x >> 4, z >> 4) {
+        return Some((x >> 4, z >> 4));
+    }
+    let base = cell(origin.1);
+    let air: Vec<i32> = (base - 24..=(base + 16).min(62)).filter(|&y| y > -63 && passable(shared, x, y, z) && !water_at(shared, x, y, z) && !open_sky(shared, x, y, z)).collect();
+    if air.is_empty() {
+        return None;
+    }
+    let y = air[(rng.next() % air.len() as u64) as usize];
+    if shared.world.light_at(x, y, z).is_none_or(|(sky, block)| sky > 3 || block > 3) {
+        return None;
+    }
+    let biome = shared.world.biome_at(x, y, z);
+    let (name, count) = crate::spawns::pick(&biome, "ambient", rng.next(), rng.next())?;
+    let kind = Kind::of_structure(name)?;
+    for i in 0..count.min(3) {
+        let mut m = make(shared, kind, (f64::from(x) + 0.5 + f64::from(i) * 0.3, f64::from(y) + 0.2, f64::from(z) + 0.5), None, rng);
+        m.wait = 0;
+        list.push(m);
+    }
+    None
 }
 
 /// What the nether's biomes bring, by the ground they are known by: the
@@ -1809,12 +2453,27 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
-    if kind == Kind::MagmaCube {
-        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(SLIME_SIZE, MAGMA_CUBE_SIZE)] }));
+    let mut m = m;
+    if matches!(kind, Kind::Slime | Kind::MagmaCube) {
+        // One, two or four blocks across, as the game picks them.
+        let size = 1 << (rng.next() % 3);
+        set_size(shared, &mut m, size);
     }
     m
+}
+
+/// Makes a slime or magma cube `size` blocks across: its health goes with it.
+fn set_size(shared: &Shared, m: &mut Mob, size: u8) {
+    m.size = size;
+    m.health = cube_health(m.kind, size);
+    shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(SLIME_SIZE, i32::from(size))] }));
+}
+
+/// A slime's or magma cube's health: its size squared.
+fn cube_health(kind: Kind, size: u8) -> f32 {
+    if matches!(kind, Kind::Slime | Kind::MagmaCube) { f32::from(size) * f32::from(size) } else { kind.health() }
 }
 
 /// Where a trial spawner is in its trial.
@@ -1990,29 +2649,36 @@ fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
 fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
     let origin = players[(rng.next() % players.len() as u64) as usize];
     let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
-    let centre = (origin.0 + angle.cos() * dist, origin.2 + angle.sin() * dist);
-    let kind = Kind::ANIMALS[(rng.next() % 4) as usize];
-    let blocks = shared.world.blocks();
-    for _ in 0..(2 + rng.next() % 3) {
-        let (x, z) = (cell(centre.0 + rng.range(-3.0, 3.0)), cell(centre.1 + rng.range(-3.0, 3.0)));
-        if !shared.world.is_resident(x >> 4, z >> 4) {
-            return Some((x >> 4, z >> 4));
+    let centre = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
+    if !shared.world.is_resident(centre.0 >> 4, centre.1 >> 4) {
+        return Some((centre.0 >> 4, centre.1 >> 4));
+    }
+    // The ground under the open sky near the player's height.
+    // The ground near the player's height, in daylight (light of nine or more, under trees too).
+    // (The highest such ground: under trees, not on their leaves.)
+    let ground = |x: i32, z: i32| (cell(origin.1) - 24..=cell(origin.1) + 16).rev().find(|&y| dry_floor(shared, x, y, z) && grazing(shared, x, y - 1, z)).filter(|&y| shared.world.light_at(x, y, z).is_some_and(|(sky, block)| sky.max(block) > 8));
+    let y = ground(centre.0, centre.1)?;
+    let biome = shared.world.biome_at(centre.0, y, centre.1);
+    let (name, count) = crate::spawns::pick(&biome, "creature", rng.next(), rng.next())?;
+    let kind = Kind::of_structure(name).filter(|k| k.category() == Category::Creature)?;
+    for _ in 0..count.min(4) * 2 {
+        let (x, z) = (centre.0 + (rng.next() % 7) as i32 - 3, centre.1 + (rng.next() % 7) as i32 - 3);
+        let Some(y) = ground(x, z) else { continue };
+        let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), None, rng);
+        m.on_ground = true;
+        m.cooldown = 0;
+        list.push(m);
+        if list.iter().rev().take(4).filter(|o| o.kind == kind).count() as u32 >= count.min(4) {
+            break;
         }
-        // The first grass block below the player's height with room above.
-        let top = cell(origin.1) + 16;
-        let ground = (cell(origin.1) - 24..=top).rev().find(|&y| {
-            shared.world.block_at_resident(x, y, z).is_some_and(|s| blocks.name_of(s) == "grass_block")
-        });
-        let Some(ground) = ground else { continue };
-        let y = ground + 1;
-        if !(passable(shared, x, y, z) && passable(shared, x, y + 1, z)) {
-            continue;
-        }
-        list.push(Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0 });
-        let m = list.last().expect("just pushed");
-        shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: m.pos.0, y: f64::from(y), z: m.pos.2, yaw: m.yaw }));
     }
     None
+}
+
+/// Ground animals come out on: grass and the like, not leaves or stone floors of buildings.
+fn grazing(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
+    let name = shared.world.block_at_resident(x, y, z).map_or("", |s| shared.world.blocks().name_of(s));
+    matches!(name, "grass_block" | "snow_block" | "snow" | "sand" | "red_sand" | "mycelium" | "mud" | "podzol" | "coarse_dirt" | "dirt" | "moss_block" | "stone" | "gravel" | "ice" | "packed_ice" | "terracotta" | "powder_snow")
 }
 
 #[cfg(test)]
@@ -2231,6 +2897,47 @@ mod tests {
 
     #[test]
     #[ignore]
+    fn animals_and_sea_creatures_come_near_the_spawn() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), seed: 42, online_mode: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let players = [(104.5, 72.0, 0.5)];
+        for cx in 0..=13 {
+            for cz in -7..=7 {
+                let _ = shared.world.block_at(cx * 16, 0, cz * 16);
+            }
+        }
+        let mut biomes: std::collections::BTreeMap<String, u32> = Default::default();
+        for x in (40..170).step_by(8) {
+            for z in (-60..60).step_by(8) {
+                *biomes.entry(shared.world.biome_at(x, 63, z)).or_default() += 1;
+            }
+        }
+        eprintln!("biomes: {biomes:?}");
+        let mut list = Vec::new();
+        let mut rng = Rng(9);
+        for _ in 0..60 {
+            spawn_pack(&shared, &players, &mut list, &mut rng);
+        }
+        eprintln!("animals: {:?}", list.iter().map(|m| m.kind).collect::<Vec<_>>());
+        let animals = list.len();
+        // The nearest ocean.
+        let sea = (-40..40).flat_map(|i| (-40..40).map(move |j| (i * 16, j * 16))).filter(|&(x, z)| shared.world.biome_at(x, 50, z).contains("ocean")).min_by_key(|&(x, z)| x * x + z * z).expect("an ocean");
+        eprintln!("sea at {sea:?}: {}", shared.world.biome_at(sea.0, 50, sea.1));
+        for cx in (sea.0 >> 4) - 4..=(sea.0 >> 4) + 4 {
+            for cz in (sea.1 >> 4) - 4..=(sea.1 >> 4) + 4 {
+                let _ = shared.world.block_at(cx * 16, 0, cz * 16);
+            }
+        }
+        let swimmer = [(f64::from(sea.0), 63.0, f64::from(sea.1))];
+        for _ in 0..60 {
+            spawn_water(&shared, &swimmer, &mut list, &mut rng, &|_| true);
+        }
+        eprintln!("water: {:?}", list[animals..].iter().map(|m| m.kind).collect::<Vec<_>>());
+        assert!(animals > 0 && list.len() > animals);
+    }
+
+    #[test]
+    #[ignore]
     fn monsters_come_in_the_dark_underground_by_day() {
         let config = crate::config::Config { world_dir: std::path::PathBuf::new(), seed: 42, online_mode: false, ..Default::default() };
         let shared = Shared::new(config, Default::default()).unwrap();
@@ -2257,7 +2964,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0 }
     }
 
     #[test]
