@@ -46,7 +46,7 @@ const CREEPER_POWER: f32 = 3.0;
 const BABY: u8 = 16;
 /// Where a slime's or magma cube's size is in its entity data (after the "is a baby"
 /// they now share with animals), and the size made.
-const SLIME_SIZE: u8 = 17;
+const SLIME_SIZE: u8 = 18;
 /// Whether a ghast's mouth is open, and how far a shulker has opened, in their entity data.
 const GHAST_CHARGING: u8 = 16;
 const SHULKER_PEEK: u8 = 17;
@@ -2539,49 +2539,61 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
     if !(24.0 * 24.0..=128.0 * 128.0).contains(&nearest) {
         return None;
     }
-    // What this biome brings, by the game's weights.
-    let biome = shared.world.biome_at(x, y, z);
-    let (name, count) = crate::spawns::pick(&biome, "monster", rng.next(), rng.next())?;
-    let kind = Kind::of_structure(name).filter(|k| k.category() == Category::Monster)?;
-    if wet != in_water_spawner(kind) {
-        return None;
-    }
     let dark = |x: i32, y: i32, z: i32, rng: &mut Rng| {
         let (sky, block) = shared.world.light_at(x, y, z).unwrap_or((15, 0));
         // At night the sky's light counts for 11 less.
         let sky = if night { sky.saturating_sub(11) } else { sky };
         block == 0 && sky <= (rng.next() % 8) as u8
     };
-    if kind == Kind::Slime {
-        // Slimes come deep down in their own chunks whatever the light, and to swamps' surface at night.
-        let chunk = slime_chunk(shared.world.seed() as i64, x >> 4, z >> 4) && y < 40;
-        let swamp = biome.contains("swamp") && (51..70).contains(&y) && dark(x, y, z, rng);
-        if !chunk && !swamp {
-            return None;
-        }
-    } else if !dark(x, y, z, rng) {
-        return None;
-    }
-    // An enderman is three blocks tall.
-    if kind == Kind::Enderman && !passable(shared, x, y + 2, z) {
-        return None;
-    }
-    // Others of the kind close by, where there is room and no light from blocks.
-    let mut placed = vec![(x, y, z)];
-    for _ in 1..count * 3 {
-        if placed.len() as u32 >= count {
-            break;
-        }
-        let (gx, gz) = (x + (rng.next() % 7) as i32 - 3, z + (rng.next() % 7) as i32 - 3);
-        let fits = |gy: i32| if wet { water_at(shared, gx, gy, gz) } else { dry_floor(shared, gx, gy, gz) };
-        if let Some(gy) = (y - 1..=y + 1).find(|&gy| fits(gy)) {
-            if !placed.contains(&(gx, gy, gz)) && shared.world.light_at(gx, gy, gz).is_some_and(|(_, block)| block == 0) {
-                placed.push((gx, gy, gz));
+    // As the game does it (`NaturalSpawner.spawnCategoryForPosition`): three packs
+    // wander out from the spot a few blocks a step; each takes the creature of
+    // the biome picked at its first good place, and puts up to a group of it
+    // wherever it finds room on the way. So creatures come spread out, and mixed.
+    for _ in 0..3 {
+        let (mut px, mut pz) = (x, z);
+        let mut pack: Option<(Kind, u32)> = None;
+        let mut placed = 0;
+        for _ in 0..4 {
+            px += (rng.next() % 6) as i32 - (rng.next() % 6) as i32;
+            pz += (rng.next() % 6) as i32 - (rng.next() % 6) as i32;
+            let wet = water_at(shared, px, y, pz);
+            if !(if wet { water_at(shared, px, y + 1, pz) } else { dry_floor(shared, px, y, pz) }) {
+                continue;
+            }
+            let nearest = players.iter().map(|p| (p.0 - f64::from(px) - 0.5).powi(2) + (p.1 - f64::from(y)).powi(2) + (p.2 - f64::from(pz) - 0.5).powi(2)).fold(f64::MAX, f64::min);
+            if !(24.0 * 24.0..=128.0 * 128.0).contains(&nearest) {
+                continue;
+            }
+            let biome = shared.world.biome_at(px, y, pz);
+            let (kind, count) = match pack {
+                Some(p) => p,
+                None => {
+                    // What this biome brings, by the game's weights.
+                    let Some((name, count)) = crate::spawns::pick(&biome, "monster", rng.next(), rng.next()) else { break };
+                    let Some(kind) = Kind::of_structure(name).filter(|k| k.category() == Category::Monster) else { break };
+                    pack = Some((kind, count));
+                    (kind, count)
+                }
+            };
+            if wet != in_water_spawner(kind) {
+                continue;
+            }
+            let fits = if kind == Kind::Slime {
+                // Slimes come deep down in their own chunks whatever the light, and to swamps' surface at night.
+                (slime_chunk(shared.world.seed() as i64, px >> 4, pz >> 4) && y < 40) || (biome.contains("swamp") && (51..70).contains(&y) && dark(px, y, pz, rng))
+            } else {
+                // An enderman is three blocks tall.
+                dark(px, y, pz, rng) && (kind != Kind::Enderman || passable(shared, px, y + 2, pz))
+            };
+            if !fits {
+                continue;
+            }
+            spawn_monster(shared, kind, (px, y, pz), list, rng);
+            placed += 1;
+            if placed >= count {
+                break;
             }
         }
-    }
-    for at in placed {
-        spawn_monster(shared, kind, at, list, rng);
     }
     None
 }
@@ -2663,8 +2675,10 @@ fn spawn_water(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>
         return None;
     }
     // Fewer than the game makes at once: a small school is enough to see, and lighter to run.
-    for i in 0..count.min(4) {
-        let (gx, gz) = (x + (i % 2) as i32, z + (i / 2) as i32);
+    let (mut gx, mut gz) = (x, z);
+    for _ in 0..count.min(4) {
+        gx += (rng.next() % 5) as i32 - (rng.next() % 5) as i32;
+        gz += (rng.next() % 5) as i32 - (rng.next() % 5) as i32;
         if water_at(shared, gx, y, gz) {
             let mut m = make(shared, kind, (f64::from(gx) + 0.5, f64::from(y) + 0.2, f64::from(gz) + 0.5), None, rng);
             m.wait = 0;
@@ -2694,8 +2708,14 @@ fn spawn_bats(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
     let biome = shared.world.biome_at(x, y, z);
     let (name, count) = crate::spawns::pick(&biome, "ambient", rng.next(), rng.next())?;
     let kind = Kind::of_structure(name)?;
-    for i in 0..count.min(3) {
-        let mut m = make(shared, kind, (f64::from(x) + 0.5 + f64::from(i) * 0.3, f64::from(y) + 0.2, f64::from(z) + 0.5), None, rng);
+    let (mut bx, mut bz) = (x, z);
+    for _ in 0..count.min(3) {
+        bx += (rng.next() % 5) as i32 - (rng.next() % 5) as i32;
+        bz += (rng.next() % 5) as i32 - (rng.next() % 5) as i32;
+        if !passable(shared, bx, y, bz) || water_at(shared, bx, y, bz) {
+            continue;
+        }
+        let mut m = make(shared, kind, (f64::from(bx) + 0.5, f64::from(y) + 0.2, f64::from(bz) + 0.5), None, rng);
         m.wait = 0;
         list.push(m);
     }
@@ -3297,8 +3317,11 @@ fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
     let biome = shared.world.biome_at(centre.0, y, centre.1);
     let (name, count) = crate::spawns::pick(&biome, "creature", rng.next(), rng.next())?;
     let kind = Kind::of_structure(name).filter(|k| k.category() == Category::Creature)?;
+    // A few blocks on from the last each time, as the game's packs wander.
+    let (mut x, mut z) = centre;
     for _ in 0..count.min(4) * 2 {
-        let (x, z) = (centre.0 + (rng.next() % 7) as i32 - 3, centre.1 + (rng.next() % 7) as i32 - 3);
+        x += (rng.next() % 6) as i32 - (rng.next() % 6) as i32;
+        z += (rng.next() % 6) as i32 - (rng.next() % 6) as i32;
         let Some(y) = ground(x, z) else { continue };
         let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), None, rng);
         m.on_ground = true;

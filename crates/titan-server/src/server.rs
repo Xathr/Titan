@@ -2482,10 +2482,6 @@ mod tests {
         assert_eq!(entries, [(0, 0), (6, 0), (15, 0), (16, 3)]);
 
         // Alice is told how Bob looks when he arrives.
-        next_with_id(&mut alice, SpawnPlayer::ID).await;
-        let (bob_entity, entries) = entity_data(&next_with_id(&mut alice, SetEntityData::ID).await);
-        assert_eq!(entries, [(0, 0), (6, 0), (15, 1), (16, 0x7F)]);
-        assert_ne!(alice_entity, bob_entity);
         // What a player sees next of Bob (creatures about may send theirs in between).
         async fn data_of(stream: &mut tokio::net::TcpStream, entity: i32) -> (i32, Vec<(u8, i32)>) {
             loop {
@@ -2495,6 +2491,11 @@ mod tests {
                 }
             }
         }
+        let spawn = next_with_id(&mut alice, SpawnPlayer::ID).await;
+        let bob_entity = titan_protocol::Reader::new(&spawn).read_varint().unwrap();
+        let (_, entries) = data_of(&mut alice, bob_entity).await;
+        assert_eq!(entries, [(0, 0), (6, 0), (15, 1), (16, 0x7F)]);
+        assert_ne!(alice_entity, bob_entity);
 
         // Bob sneaks: Alice sees the flag and the crouching pose.
         write_packet(&mut bob, serverbound::PLAYER_INPUT, &[PlayerInput::SHIFT]).await.unwrap();
