@@ -17,8 +17,10 @@ use crate::players::frame;
 use crate::state::Shared;
 
 /// The vehicles the game has, by item: the entity type it makes, and whether it runs on rails.
-const KINDS: [(&str, i32, bool); 13] = [
+const KINDS: [(&str, i32, bool); 14] = [
     ("minecart", 88, true),
+    ("chest_minecart", 25, true),
+    ("hopper_minecart", 67, true),
     ("oak_boat", 92, false),
     ("spruce_boat", 130, false),
     ("birch_boat", 12, false),
@@ -30,9 +32,27 @@ const KINDS: [(&str, i32, bool); 13] = [
     ("mangrove_boat", 84, false),
     ("poplar_boat", 108, false),
     ("bamboo_raft", 9, false),
-    // (the chest kinds are not made yet)
-    ("", 0, false),
 ];
+
+/// A hopper minecart: where it is, and where its items are kept.
+pub type HopperCart = ((f64, f64, f64), (i32, i32, i32));
+
+/// Where a cart's contents are kept: as a box in the world's block entities,
+/// at a place no block can be (one for each cart, by its number).
+const STORE_Y: i32 = -30_000_000;
+
+fn store_pos(store: i32) -> (i32, i32, i32) {
+    (store, STORE_Y, 0)
+}
+
+/// How many slots a cart of this kind holds, if it holds any.
+fn slots_of(item: &str) -> Option<usize> {
+    match item {
+        "chest_minecart" => Some(27),
+        "hopper_minecart" => Some(5),
+        _ => None,
+    }
+}
 
 /// Where a vehicle's hurt, which way it was hit, and its damage are in its entity data.
 const HURT: u8 = 8;
@@ -60,6 +80,8 @@ struct Vehicle {
     hurt: u32,
     /// Where the players were last told it is.
     sent: (f64, f64, f64),
+    /// The number of a chest or hopper minecart's store of items.
+    store: Option<i32>,
 }
 
 impl Vehicle {
@@ -77,6 +99,8 @@ pub struct Vehicles {
     list: Mutex<Vec<Vehicle>>,
     file: Mutex<Option<std::path::PathBuf>>,
     loaded: std::sync::atomic::AtomicBool,
+    /// The next number for a cart's store.
+    next_store: std::sync::atomic::AtomicI32,
 }
 
 impl Vehicles {
@@ -102,7 +126,11 @@ impl Vehicles {
                 let num = |i: usize| parts.get(i).and_then(|v| v.parse::<f64>().ok());
                 if let (Some(kind), Some(x), Some(y), Some(z), Some(yaw)) = (parts.first().and_then(|k| kind_of(k)), num(1), num(2), num(3), num(4)) {
                     let pos = (x, y, z);
-                    let v = Vehicle { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos, vel: (0.0, 0.0, 0.0), yaw: yaw as f32, rider: None, push: None, damage: 0.0, hurt: 0, sent: pos };
+                    let store = parts.get(5).and_then(|s| s.parse::<i32>().ok());
+                    if let Some(n) = store {
+                        self.next_store.fetch_max(n + 1, std::sync::atomic::Ordering::Relaxed);
+                    }
+                    let v = Vehicle { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos, vel: (0.0, 0.0, 0.0), yaw: yaw as f32, rider: None, push: None, damage: 0.0, hurt: 0, sent: pos, store };
                     shared.players.broadcast(frame(&v.spawn()));
                     list.push(v);
                 }
@@ -115,7 +143,7 @@ impl Vehicles {
             return;
         }
         let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
-        let text: String = self.list().iter().map(|v| format!("{} {:.3} {:.3} {:.3} {:.1}\n", KINDS[v.kind].0, v.pos.0, v.pos.1, v.pos.2, v.yaw)).collect();
+        let text: String = self.list().iter().map(|v| format!("{} {:.3} {:.3} {:.3} {:.1}{}\n", KINDS[v.kind].0, v.pos.0, v.pos.1, v.pos.2, v.yaw, v.store.map_or_else(String::new, |s| format!(" {s}")))).collect();
         if let Err(err) = std::fs::write(&file, text) {
             tracing::warn!(%err, "could not save the vehicles");
         }
@@ -159,16 +187,55 @@ impl Vehicles {
     }
 
     fn add(&self, shared: &Shared, kind: usize, pos: (f64, f64, f64), yaw: f32) {
-        let v = Vehicle { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos, vel: (0.0, 0.0, 0.0), yaw, rider: None, push: None, damage: 0.0, hurt: 0, sent: pos };
+        self.load(shared);
+        // A chest or hopper minecart has a store of its own.
+        let store = slots_of(KINDS[kind].0).map(|slots| {
+            let n = self.next_store.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            shared.world.entities().create_box(store_pos(n), slots);
+            n
+        });
+        let v = Vehicle { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos, vel: (0.0, 0.0, 0.0), yaw, rider: None, push: None, damage: 0.0, hurt: 0, sent: pos, store };
         shared.players.broadcast(frame(&v.spawn()));
         sound(shared, if KINDS[kind].2 { "entity.minecart.inside" } else { "entity.boat.paddle_water" }, pos, 0.0);
         self.list().push(v);
+    }
+
+    /// A chest minecart with `loot` in it, where a mineshaft has one.
+    pub fn add_loot_cart(&self, shared: &Shared, at: (i32, i32, i32), loot: &str) {
+        let Some(kind) = kind_of("chest_minecart") else { return };
+        let pos = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.0625, f64::from(at.2) + 0.5);
+        self.add(shared, kind, pos, 0.0);
+        let store = self.list().last().and_then(|v| v.store);
+        if let Some(n) = store {
+            let seed = shared.world.seed() ^ (at.0 as u64).wrapping_mul(31) ^ (at.2 as u64).wrapping_mul(17);
+            shared.world.entities().set_chest(store_pos(n), crate::loot::fill(loot, seed, at, 27));
+        }
+    }
+
+    /// The store of the chest or hopper minecart with this entity id (where its
+    /// items are kept, and the kind of window to show).
+    pub fn storage(&self, entity_id: i32) -> Option<((i32, i32, i32), &'static str)> {
+        self.list().iter().find(|v| v.id == entity_id).and_then(|v| Some((store_pos(v.store?), if KINDS[v.kind].0 == "hopper_minecart" { "hopper" } else { "barrel" })))
+    }
+
+    /// The store of a chest or hopper minecart standing in the block at `cell`.
+    pub fn store_at(&self, cell: (i32, i32, i32)) -> Option<(i32, i32, i32)> {
+        self.list().iter().find(|v| v.store.is_some() && (v.pos.0.floor() as i32, v.pos.1.floor() as i32, v.pos.2.floor() as i32) == cell).and_then(|v| v.store.map(store_pos))
+    }
+
+    /// Where each hopper minecart is, with its store (it takes in what is above it and items lying by it).
+    pub fn hopper_carts(&self) -> Vec<HopperCart> {
+        self.list().iter().filter(|v| KINDS[v.kind].0 == "hopper_minecart").filter_map(|v| Some((v.pos, store_pos(v.store?)))).collect()
     }
 
     /// A player right-clicked `entity_id`: if it is a free vehicle they get in.
     /// Returns whether it was a vehicle.
     pub fn mount(&self, shared: &Shared, rider: (Uuid, i32), entity_id: i32) -> bool {
         let mut list = self.list();
+        // A chest or hopper minecart is opened, not ridden.
+        if list.iter().any(|v| v.id == entity_id && v.store.is_some()) {
+            return false;
+        }
         if list.iter().any(|v| v.rider.is_some_and(|r| r.0 == rider.0)) {
             return list.iter().any(|v| v.id == entity_id);
         }
@@ -248,9 +315,24 @@ impl Vehicles {
             }
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![v.id] }));
             if !creative {
-                if let Some(item) = crate::drops::item_named(KINDS[v.kind].0) {
-                    shared.drops.spawn(&shared.players, shared.next_entity_id(), v.pos, crate::drops::stack_of(item, 1));
+                // A chest or hopper minecart breaks into the cart and the chest or hopper.
+                let parts: &[&str] = match KINDS[v.kind].0 {
+                    "chest_minecart" => &["minecart", "chest"],
+                    "hopper_minecart" => &["minecart", "hopper"],
+                    other => &[other][..],
+                };
+                for part in parts {
+                    if let Some(item) = crate::drops::item_named(part) {
+                        shared.drops.spawn(&shared.players, shared.next_entity_id(), v.pos, crate::drops::stack_of(item, 1));
+                    }
                 }
+            }
+            // What it carried falls out.
+            if let Some(n) = v.store {
+                for stack in shared.world.entities().chest(store_pos(n)).into_iter().flatten().filter(|s| crate::container::item_of(s).is_some()) {
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), v.pos, stack);
+                }
+                shared.world.entities().remove(store_pos(n));
             }
             sound(shared, if v.on_rails() { "entity.minecart.riding" } else { "entity.boat.paddle_land" }, v.pos, 0.0);
         }
@@ -465,6 +547,35 @@ mod tests {
 
     fn put(shared: &Shared, pos: (i32, i32, i32), spec: &str) {
         shared.edit_block(pos, shared.world.blocks().parse_state(spec).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_chest_minecart_keeps_things_and_a_hopper_under_it_empties_it() {
+        let shared = flat();
+        put(&shared, (0, -61, 0), "hopper[enabled=true,facing=down]");
+        shared.world.entities().create_box((0, -61, 0), 5);
+        put(&shared, (0, -60, 0), "rail[shape=north_south,waterlogged=false]");
+        assert!(shared.vehicles.place(&shared, "chest_minecart", (0, -60, 0), (0, -59, 0), 0.0));
+        let id = shared.vehicles.list()[0].id;
+        let (store, kind) = shared.vehicles.storage(id).expect("it holds things");
+        assert_eq!(kind, "barrel");
+        let mut items = shared.world.entities().chest(store).unwrap();
+        assert_eq!(items.len(), 27);
+        items[0] = crate::drops::stack_of(crate::drops::item_named("diamond").unwrap(), 3);
+        shared.world.entities().set_chest(store, items);
+        assert!(!shared.vehicles.mount(&shared, (Uuid::nil(), 9), id), "opened, not ridden");
+        for _ in 0..3 {
+            crate::hopper::tick(&shared);
+        }
+        let hopper = shared.world.entities().chest((0, -61, 0)).unwrap();
+        assert!(hopper.iter().any(|s| crate::container::item_of(s) == crate::drops::item_named("diamond")), "the hopper took from it");
+        // Broken, it drops the cart, the chest and what is left in it.
+        assert!(shared.vehicles.attack(&shared, (0.5, -60.0, 0.5), false, id));
+        for _ in 0..4 {
+            shared.vehicles.attack(&shared, (0.5, -60.0, 0.5), false, id);
+        }
+        assert!(shared.vehicles.list().is_empty());
+        assert!(shared.world.entities().chest(store).is_none());
     }
 
     #[test]

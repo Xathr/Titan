@@ -3456,6 +3456,11 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 };
                 state.peopled.insert((cx, cz));
                 for ((x, y, z), name) in &creatures {
+                    // A mineshaft's chest minecart, with its loot.
+                    if name == "chest_minecart" {
+                        shared.vehicles.add_loot_cart(shared, (*x, *y, *z), "chests/abandoned_mineshaft");
+                        continue;
+                    }
                     // An end city ship's elytra, in its frame.
                     if name == "elytra_frame" {
                         shared.frames.add_elytra(shared, (*x, *y, *z));

@@ -58,9 +58,26 @@ fn offset(facing: &str) -> Pos {
     }
 }
 
-/// One round for every hopper in a loaded chunk.
+/// One round for every hopper in a loaded chunk, and every hopper minecart.
 pub fn tick(shared: &Shared) {
     let entities = shared.world.entities();
+    // A hopper minecart takes in from the container above it and the items lying where it is.
+    for (at, store) in shared.vehicles.hopper_carts() {
+        let Some(mut own) = entities.chest(store) else { continue };
+        let before = own.clone();
+        let cell = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
+        let above = (cell.0, cell.1 + 1, cell.2);
+        if let Some(mut theirs) = entities.chest(above) {
+            if move_one(&mut theirs, &mut own) {
+                entities.set_chest(above, theirs);
+            }
+        } else {
+            shared.drops.take_into(&shared.players, cell, |stack| insert(&mut own, stack));
+        }
+        if own != before {
+            entities.set_chest(store, own);
+        }
+    }
     for pos in entities.boxes_of(5) {
         if !shared.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
             continue;
@@ -100,8 +117,10 @@ pub fn tick(shared: &Shared) {
             }
         }
 
-        // Take one from what is above: a container, a furnace's result, or an item lying there.
+        // Take one from what is above: a container, a chest minecart on a rail there,
+        // a furnace's result, or an item lying there.
         let above = (pos.0, pos.1 + 1, pos.2);
+        let above = shared.vehicles.store_at(above).unwrap_or(above);
         if let Some(mut theirs) = entities.chest(above) {
             if move_one(&mut theirs, &mut own) {
                 entities.set_chest(above, theirs);

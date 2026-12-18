@@ -180,6 +180,16 @@ pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Po
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
+/// Opens the store of a chest or hopper minecart (kept at `pos`, a place no
+/// block can be): a window like a barrel's or a hopper's.
+pub fn open_cart(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos, name: &str) {
+    let Some((slots, menu, _)) = box_of(name) else { return };
+    let title = if name == "hopper" { "Minecart with Hopper" } else { "Minecart with Chest" };
+    let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
+    let id = open_plain(shared, slot, hotbar, stacks, menu, title);
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+}
+
 /// Opens the player's ender chest.
 pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos) {
     opened(shared, pos, true);

@@ -817,6 +817,9 @@ where
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                 write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
                             }
+                        } else if let Some((store, kind)) = (hand == 0 && slot.game_mode() != 3).then(|| shared.vehicles.storage(entity)).flatten() {
+                            // A chest or hopper minecart is opened.
+                            container::open_cart(&shared, slot, &hotbar, store, kind);
                         } else if hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking() && shared.vehicles.mount(&shared, (slot.uuid(), slot.entity_id()), entity) {
                             // In it now (or it was taken).
                         } else if let Some(used) = (hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking()).then(|| shared.mobs.ride(&shared, (slot.uuid(), slot.entity_id()), entity, slot.held_item().and_then(crate::drops::item_name))).flatten() {
