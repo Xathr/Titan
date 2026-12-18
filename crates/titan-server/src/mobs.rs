@@ -154,6 +154,9 @@ enum Kind {
     Breeze,
     /// The boss called up with soul sand and wither skeleton skulls.
     Wither,
+    /// What an ancient city's shriekers call up: blind, terribly strong, it
+    /// hunts by sound and goes back underground when left alone.
+    Warden,
 }
 
 /// A slime or magma cube that splits as it dies: its kind, where, the size of the small ones, how many.
@@ -271,6 +274,7 @@ impl Kind {
             Kind::Bat => "bat",
             Kind::Breeze => "breeze",
             Kind::Wither => "wither",
+            Kind::Warden => "warden",
         }
     }
 
@@ -296,6 +300,7 @@ impl Kind {
             Kind::Shulker => Style::Spell(4.0, 40, 16.0, "entity.shulker.shoot"),
             Kind::Breeze => Style::Spell(1.0, 40, 16.0, "entity.breeze.shoot"),
             Kind::Wither => Style::Spell(8.0, 20, 24.0, "entity.wither.shoot"),
+            Kind::Warden => Style::Melee(30.0),
             Kind::Phantom => Style::Melee(6.0),
             Kind::ZombieVillager => Style::Melee(3.0),
             Kind::Husk => Style::Melee(3.0),
@@ -389,12 +394,13 @@ impl Kind {
             "bat" => Kind::Bat,
             "breeze" => Kind::Breeze,
             "wither" => Kind::Wither,
+            "warden" => Kind::Warden,
             _ => return None,
         })
     }
 
     fn hostile(self) -> bool {
-        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker | Kind::Breeze | Kind::Wither | Kind::ZombieVillager | Kind::Husk | Kind::Frostbite | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Slime | Kind::ZombieNautilus)
+        matches!(self, Kind::Zombie | Kind::Spider | Kind::Creeper | Kind::Skeleton | Kind::Vindicator | Kind::Evoker | Kind::Pillager | Kind::Witch | Kind::Drowned | Kind::Guardian | Kind::ElderGuardian | Kind::CaveSpider | Kind::Silverfish | Kind::Piglin | Kind::Hoglin | Kind::Ghast | Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton | Kind::Phantom | Kind::Shulker | Kind::Breeze | Kind::Wither | Kind::Warden | Kind::ZombieVillager | Kind::Husk | Kind::Frostbite | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Slime | Kind::ZombieNautilus)
     }
 
     /// Leaves players be until one hurts it (or, for zombified piglins, one of its kind near it).
@@ -540,6 +546,7 @@ impl Kind {
             Kind::Bat => 10,
             Kind::Breeze => 17,
             Kind::Wither => 151,
+            Kind::Warden => 148,
         }
     }
 
@@ -547,6 +554,7 @@ impl Kind {
     fn experience(self) -> u32 {
         match self {
             Kind::Wither => 50,
+            Kind::Warden => 5,
             Kind::Evoker | Kind::ElderGuardian | Kind::Blaze => 10,
             Kind::Allay => 0,
             kind if kind.hostile() || kind.neutral() => 5,
@@ -632,6 +640,7 @@ impl Kind {
             Kind::Bat => "entity.bat.ambient",
             Kind::Breeze => "entity.breeze.idle_ground",
             Kind::Wither => "entity.wither.ambient",
+            Kind::Warden => "entity.warden.ambient",
         }
     }
 
@@ -700,6 +709,7 @@ impl Kind {
             Kind::Bat => 6.0,
             Kind::Breeze => 30.0,
             Kind::Wither => WITHER_HEALTH,
+            Kind::Warden => 500.0,
         }
     }
 
@@ -1252,6 +1262,11 @@ impl Mobs {
         turned
     }
 
+    /// Whether a warden is within `reach` of `at`.
+    pub fn warden_near(&self, at: (f64, f64, f64), reach: f64) -> bool {
+        self.state().list.iter().any(|m| m.kind == Kind::Warden && m.dead == 0 && (m.pos.0 - at.0).powi(2) + (m.pos.1 - at.1).powi(2) + (m.pos.2 - at.2).powi(2) < reach * reach)
+    }
+
     /// A creature built from blocks (the wither, an iron golem) comes to life at `at`.
     pub fn summon(&self, shared: &Shared, name: &str, at: (f64, f64, f64)) {
         let Some(kind) = Kind::of_structure(name) else { return };
@@ -1637,7 +1652,7 @@ impl Mobs {
             let nearest = players.iter().map(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2)).fold(f64::MAX, f64::min).sqrt();
             // A wild monster nobody is near may wander off now and then (one chance in 800 a
             // tick, as in the game), so the ones out of sight do not use up the room for more.
-            if m.home.is_none() && m.dead == 0 && m.kind.category() != Category::Creature && !m.kind.boss() && nearest > 32.0 && rng.next() % 800 == 0 {
+            if m.home.is_none() && m.dead == 0 && m.kind.category() != Category::Creature && !m.kind.boss() && m.kind != Kind::Warden && nearest > 32.0 && rng.next() % 800 == 0 {
                 gone.push(m.id);
                 continue;
             }
@@ -1652,6 +1667,25 @@ impl Mobs {
             }
             if !shared.world.is_resident(cell(m.pos.0) >> 4, cell(m.pos.2) >> 4) {
                 continue;
+            }
+            // The warden darkens the sight of those near it now and then, and left
+            // alone for a minute it digs back down into the ground.
+            if m.kind == Kind::Warden && m.dead == 0 {
+                if ticks % 120 == 0 {
+                    if let Some(darkness) = crate::effects::effect_id("darkness") {
+                        for (uuid, _) in targets.iter().filter(|(_, p)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) < 400.0) {
+                            shared.players.give_effect(*uuid, crate::effects::Effect { id: darkness, amplifier: 0, ticks: 260 });
+                        }
+                    }
+                }
+                m.charge = if m.hunting { 0 } else { m.charge.saturating_add(1) };
+                if m.charge >= 1200 {
+                    if let Some(sound) = crate::sounds::id("entity.warden.dig") {
+                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                    }
+                    gone.push(m.id);
+                    continue;
+                }
             }
             // The wither gathers its strength, then bursts out; after that it heals slowly.
             if m.kind == Kind::Wither {
@@ -1822,6 +1856,21 @@ impl Mobs {
                                     gone.push(m.id);
                                     continue;
                                 }
+                            }
+                        }
+                        Style::Melee(_) if m.kind == Kind::Warden && d2 > HIT_RANGE * HIT_RANGE && d2 < 15.0 * 15.0 && m.cooldown == 0 => {
+                            // Out of reach of its fists, the warden roars a sonic boom straight through everything.
+                            m.cooldown = 40;
+                            let far = d2.sqrt().max(0.01);
+                            shared.players.hit_player(id, shared.rules.monster_damage(10.0), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                            m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
+                            for i in 1..(far as i32) {
+                                let f = f64::from(i) / far;
+                                let at = (m.pos.0 + (p.0 - m.pos.0) * f, m.pos.1 + 1.6 + (p.1 - m.pos.1) * f, m.pos.2 + (p.2 - m.pos.2) * f);
+                                crate::particles::show(shared, "sonic_boom", at, (0.0, 0.0, 0.0), 0.0, 1);
+                            }
+                            if let Some(sound) = crate::sounds::id("entity.warden.sonic_boom") {
+                                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 3.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                             }
                         }
                         Style::Melee(damage) => {

@@ -53,6 +53,7 @@ mod fishing;
 mod frames;
 mod shots;
 mod golems;
+mod sculk;
 mod spawns;
 mod mob_drops;
 mod genstore;

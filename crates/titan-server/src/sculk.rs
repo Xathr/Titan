@@ -1,0 +1,221 @@
+//! Sculk shriekers and the warden (`SculkShriekerBlockEntity`,
+//! `WardenSpawnTracker`). A shrieker is set off by a player stepping on it,
+//! or by a sculk sensor near it that a player made go off. One of an ancient
+//! city's (those that can summon) warns the players near it, darkens their
+//! sight, and on the fourth warning a warden climbs out of the ground beside
+//! it. Generated sensors and shriekers are found by looking through the
+//! chunks near players once.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::Mutex;
+
+use uuid::Uuid;
+
+use crate::players::frame;
+use crate::state::Shared;
+
+type Pos = (i32, i32, i32);
+
+/// Ticks a shrieker shrieks for (and cannot again), and between a player's warnings.
+const SHRIEK_TICKS: i64 = 90;
+const WARNING_GAP: i64 = 200;
+/// A warning is forgotten after ten minutes without another.
+const FORGET_TICKS: i64 = 12_000;
+/// How near the sensor that heard a player, and the player who set it off, a shrieker must be.
+const REACH: f64 = 8.0;
+
+#[derive(Default)]
+pub struct Sculk {
+    /// Chunks already looked through for sensors and shriekers.
+    scanned: Mutex<HashSet<(i32, i32)>>,
+    shriekers: Mutex<BTreeSet<Pos>>,
+    /// Sensors that went off since the last tick.
+    heard: Mutex<Vec<Pos>>,
+    /// Each player's warning level (0 to 4) and the tick of their last warning.
+    warnings: Mutex<HashMap<Uuid, (u8, i64)>>,
+    /// Shriekers shrieking, until when.
+    shrieking: Mutex<HashMap<Pos, i64>>,
+}
+
+impl Sculk {
+    /// A sculk sensor went off.
+    pub fn heard(&self, sensor: Pos) {
+        self.heard.lock().unwrap_or_else(|e| e.into_inner()).push(sensor);
+    }
+
+    pub fn tick(&self, shared: &Shared, now: i64) {
+        // Look through new chunks near players for sensors and shriekers.
+        if now % 40 == 0 {
+            let players = shared.players.positions();
+            let mut scanned = self.scanned.lock().unwrap_or_else(|e| e.into_inner());
+            for p in &players {
+                let (pcx, pcz) = ((p.0.floor() as i32) >> 4, (p.2.floor() as i32) >> 4);
+                for cx in pcx - 2..=pcx + 2 {
+                    for cz in pcz - 2..=pcz + 2 {
+                        if scanned.contains(&(cx, cz)) || !shared.world.is_resident(cx, cz) {
+                            continue;
+                        }
+                        scanned.insert((cx, cz));
+                        for pos in shared.world.find_in_chunk(cx, cz, |n| matches!(n, "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker")) {
+                            let name = shared.world.block_at(pos.0, pos.1, pos.2).map_or("", |s| shared.world.blocks().name_of(s));
+                            if name == "sculk_shrieker" {
+                                self.shriekers.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
+                            } else {
+                                crate::redstone::add_sensor(shared, pos);
+                            }
+                        }
+                    }
+                }
+            }
+            if scanned.len() > 20_000 {
+                scanned.clear();
+            }
+        }
+        // Shrieks end.
+        let ended: Vec<Pos> = {
+            let mut shrieking = self.shrieking.lock().unwrap_or_else(|e| e.into_inner());
+            let ended: Vec<Pos> = shrieking.iter().filter(|(_, until)| **until <= now).map(|(p, _)| *p).collect();
+            for p in &ended {
+                shrieking.remove(p);
+            }
+            ended
+        };
+        for p in ended {
+            set(shared, p, "shrieking", "false");
+        }
+        let heard = std::mem::take(&mut *self.heard.lock().unwrap_or_else(|e| e.into_inner()));
+        let shriekers: Vec<Pos> = self.shriekers.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+        if shriekers.is_empty() {
+            return;
+        }
+        let targets = shared.players.targets();
+        // A player standing on a shrieker, or near a sensor that just went off, sets off shriekers near it.
+        let mut set_off: Vec<(Pos, Uuid)> = Vec::new();
+        for (uuid, p) in &targets {
+            let below = (p.0.floor() as i32, (p.1 - 0.1).floor() as i32, p.2.floor() as i32);
+            if shriekers.contains(&below) {
+                set_off.push((below, *uuid));
+            }
+            for sensor in &heard {
+                if dist(*sensor, *p) <= REACH {
+                    set_off.extend(shriekers.iter().filter(|s| dist(**s, *p) <= REACH * 2.0 && dist_blocks(**s, *sensor) <= REACH).map(|s| (*s, *uuid)));
+                }
+            }
+        }
+        for (shrieker, player) in set_off {
+            self.shriek(shared, shrieker, player, now);
+        }
+    }
+
+    fn shriek(&self, shared: &Shared, pos: Pos, player: Uuid, now: i64) {
+        let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { return };
+        let blocks = shared.world.blocks();
+        if blocks.name_of(state) != "sculk_shrieker" {
+            self.shriekers.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos);
+            return;
+        }
+        {
+            let mut shrieking = self.shrieking.lock().unwrap_or_else(|e| e.into_inner());
+            if shrieking.contains_key(&pos) {
+                return;
+            }
+            shrieking.insert(pos, now + SHRIEK_TICKS);
+        }
+        set(shared, pos, "shrieking", "true");
+        let centre = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
+        sound(shared, "block.sculk_shrieker.shriek", centre);
+        crate::particles::show(shared, "sculk_soul", (centre.0, centre.1 + 0.6, centre.2), (0.2, 0.2, 0.2), 0.02, 6);
+        // Only an ancient city's shriekers warn, and call the warden.
+        if blocks.property(state, "can_summon") != Some("true") || shared.rules.difficulty() == 0 {
+            return;
+        }
+        let level = {
+            let mut warnings = self.warnings.lock().unwrap_or_else(|e| e.into_inner());
+            let entry = warnings.entry(player).or_insert((0, -WARNING_GAP));
+            if now - entry.1 >= FORGET_TICKS {
+                entry.0 = entry.0.saturating_sub(((now - entry.1) / FORGET_TICKS) as u8);
+            }
+            if now - entry.1 < WARNING_GAP {
+                return;
+            }
+            entry.0 = (entry.0 + 1).min(4);
+            entry.1 = now;
+            entry.0
+        };
+        // Everyone near has their sight darkened.
+        if let Some(darkness) = crate::effects::effect_id("darkness") {
+            for (uuid, p) in shared.players.targets() {
+                if dist(pos, p) < 40.0 {
+                    shared.players.give_effect(uuid, crate::effects::Effect { id: darkness, amplifier: 0, ticks: 260 });
+                }
+            }
+        }
+        match level {
+            1 => sound(shared, "entity.warden.nearby_close", centre),
+            2 => sound(shared, "entity.warden.nearby_closer", centre),
+            3 => sound(shared, "entity.warden.nearby_closest", centre),
+            _ => {
+                // The fourth: the warden climbs out beside the shrieker, unless one is about already.
+                self.warnings.lock().unwrap_or_else(|e| e.into_inner()).insert(player, (0, now));
+                if shared.mobs.warden_near(centre, 48.0) {
+                    return;
+                }
+                let spot = (-5..=5).flat_map(|dx| (-5..=5).map(move |dz| (dx, dz))).flat_map(|(dx, dz)| (-6..=6).map(move |dy| (pos.0 + dx, pos.1 + dy, pos.2 + dz))).find(|&(x, y, z)| {
+                    (0..3).all(|h| crate::mobs::passable(shared, x, y + h, z)) && crate::mobs::firm(shared, x, y - 1, z)
+                });
+                if let Some((x, y, z)) = spot {
+                    shared.mobs.summon(shared, "warden", (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5));
+                    sound(shared, "entity.warden.emerge", (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5));
+                    crate::particles::show(shared, "block", (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), (0.5, 0.1, 0.5), 0.0, 20);
+                }
+            }
+        }
+    }
+}
+
+fn dist(a: Pos, p: (f64, f64, f64)) -> f64 {
+    ((f64::from(a.0) + 0.5 - p.0).powi(2) + (f64::from(a.1) + 0.5 - p.1).powi(2) + (f64::from(a.2) + 0.5 - p.2).powi(2)).sqrt()
+}
+
+fn dist_blocks(a: Pos, b: Pos) -> f64 {
+    f64::from((a.0 - b.0).pow(2) + (a.1 - b.1).pow(2) + (a.2 - b.2).pow(2)).sqrt()
+}
+
+fn set(shared: &Shared, pos: Pos, property: &str, value: &str) {
+    if let Some(s) = shared.world.block_at_resident(pos.0, pos.1, pos.2) {
+        let _ = shared.edit_block(pos, shared.world.blocks().changed(s, &[(property, value)]));
+    }
+}
+
+fn sound(shared: &Shared, name: &str, at: (f64, f64, f64)) {
+    if let Some(sound) = crate::sounds::id(name) {
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 2.0, pitch: 1.0 }), at.0.floor() as i32, at.2.floor() as i32);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn four_warnings_call_the_warden() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let blocks = shared.world.blocks();
+        shared.edit_block((0, -61, 0), blocks.parse_state("sculk_shrieker[can_summon=true,shrieking=false,waterlogged=false]").unwrap()).unwrap();
+        shared.sculk.shriekers.lock().unwrap().insert((0, -61, 0));
+        let player = Uuid::from_u128(5);
+        let mut now = 1000;
+        for warning in 1..=4 {
+            shared.sculk.shriek(&shared, (0, -61, 0), player, now);
+            assert!(blocks.describe(shared.world.block_at(0, -61, 0).unwrap()).contains("shrieking=true"));
+            if warning < 4 {
+                assert_eq!(shared.sculk.warnings.lock().unwrap()[&player].0, warning);
+                assert!(!shared.mobs.warden_near((0.5, -60.0, 0.5), 48.0));
+            }
+            now += 300;
+            shared.sculk.tick(&shared, now);
+        }
+        assert!(shared.mobs.warden_near((0.5, -60.0, 0.5), 48.0), "the warden came");
+    }
+}

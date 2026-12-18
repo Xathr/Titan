@@ -635,6 +635,11 @@ fn hooks_of(v: &View<'_>, p: Pos) -> Vec<Pos> {
     out
 }
 
+/// A sculk sensor found where the world was made (an ancient city's), to listen from now on.
+pub fn add_sensor(shared: &Shared, pos: Pos) {
+    shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
+}
+
 /// Something moved or changed at `at`: sculk sensors within eight blocks that
 /// are listening go off, stronger the nearer (`SculkSensorBlock`).
 fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
@@ -654,6 +659,7 @@ fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
         let power = (15 - (distance / 8.0 * 15.0).floor() as i32).max(1);
         v.set(s, &[("sculk_sensor_phase", "active"), ("power", &power.to_string())]);
         sound(v.shared, "block.sculk_sensor.clicking", s, 1.0, 1.0);
+        v.shared.sculk.heard(s);
         v.shared.schedule(30, s);
     }
 }

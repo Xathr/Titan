@@ -856,6 +856,35 @@ impl World {
     }
 
     /// Signs and other blocks with data.
+    /// The places in a chunk (if it is in memory) whose block passes `test`, by
+    /// name: only sections whose palette could hold one are looked through.
+    pub fn find_in_chunk(&self, cx: i32, cz: i32, test: impl Fn(&str) -> bool) -> Vec<(i32, i32, i32)> {
+        let mut found = Vec::new();
+        let mut look = |sections: &[Section]| {
+            for (i, section) in sections.iter().enumerate() {
+                if !section.may_hold_any(|s| test(self.blocks.name_of(s))) {
+                    continue;
+                }
+                for index in 0..4096usize {
+                    if test(self.blocks.name_of(section.get(index))) {
+                        let (x, y, z) = (index as i32 & 15, (index >> 8) as i32, (index >> 4) as i32 & 15);
+                        found.push((cx * 16 + x, MIN_Y + i as i32 * 16 + y, cz * 16 + z));
+                    }
+                }
+            }
+        };
+        if let Some(chunk) = self.read().get(&(cx, cz)) {
+            look(&chunk.sections);
+            return found;
+        }
+        if !self.is_resident(cx, cz) {
+            return found;
+        }
+        let sections = self.generated((cx, cz));
+        look(&sections);
+        found
+    }
+
     /// The name of the biome at a spot (without `minecraft:`).
     pub fn biome_at(&self, x: i32, y: i32, z: i32) -> String {
         let sections = self.biomes_of(x >> 4, z >> 4);
