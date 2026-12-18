@@ -1,6 +1,7 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Armour trims.** A smithing table puts a trim on a piece of armour: a trim template, the armour, and a material (an ingot of iron, copper, gold or netherite, a diamond, emerald, lapis, quartz, redstone, amethyst shard or resin brick) give the piece with that pattern in that material, and the table lets those go in its slots.
 - **Bees.** Each bee nest the land comes with has two or three bees, which fly to the flowers near it, stay a while, and bring the nectar home: each trip fills the nest a step, up to full. Shears on a full nest or beehive give three honeycomb, a glass bottle a honey bottle; unless a lit campfire below smokes them out, the bees go for you, and a sting poisons (ten seconds on normal, eighteen on hard) and costs the bee its life within a minute.
 - **Endermen carry blocks.** With mob griefing on, an enderman now and then picks up a block near it (grass, dirt, sand, gravel, clay, flowers, mushrooms, pumpkins, melons, cactus, TNT and the nether's nylium and fungi, as the game's list has it), carries it for all to see, and later puts it down somewhere; killed, it drops it.
 - **Villagers use doors.** A villager finds its way through wooden doors, opens one in its way and shuts it behind it. Open doors and fence gates no longer stop creatures.

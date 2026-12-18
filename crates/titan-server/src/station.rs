@@ -131,7 +131,7 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
             match data().upgrades.iter().find(|(t, b, a, _)| t.contains(&template.item) && b.contains(&base.item) && a.contains(&addition.item)) {
                 // The upgraded item keeps its wear, name and enchantments.
                 Some((_, _, _, item)) => (Stack { item: *item, count: 1, data: base.data.clone() }, 0),
-                None => none,
+                None => trim(&template, &base, &addition).map_or(none, |made| (made, 0)),
             }
         }
         Station::Grindstone => grindstone(&slot(0), &slot(1)),
@@ -141,6 +141,47 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
 
 /// `GrindstoneMenu.createResult`: an item (or two of a kind, their uses put
 /// together with 5% on top) with all but its curses taken off.
+/// An armour trim (`SmithingTrimRecipe`): a trim template, a piece of armour
+/// and a material (an ingot, a gem, quartz, redstone, amethyst, resin) give
+/// the piece with that pattern in that material, as the `trim` component.
+fn trim(template: &Stack, base: &Stack, addition: &Stack) -> Option<Stack> {
+    const TRIM: i32 = 59;
+    let pattern = crate::drops::item_name(template.item)?.strip_suffix("_armor_trim_smithing_template")?;
+    let armour = crate::drops::item_name(base.item)?;
+    if !["_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|p| armour.ends_with(p)) {
+        return None;
+    }
+    let material = match crate::drops::item_name(addition.item)? {
+        "amethyst_shard" => "amethyst",
+        "copper_ingot" => "copper",
+        "diamond" => "diamond",
+        "emerald" => "emerald",
+        "gold_ingot" => "gold",
+        "iron_ingot" => "iron",
+        "lapis_lazuli" => "lapis",
+        "netherite_ingot" => "netherite",
+        "quartz" => "quartz",
+        "redstone" => "redstone",
+        "resin_brick" => "resin",
+        _ => return None,
+    };
+    let material = crate::config_data::registry_entry_id("trim_material", material)?;
+    let pattern = crate::config_data::registry_entry_id("trim_pattern", pattern)?;
+    // The patch the piece had (how many components it adds and takes away,
+    // then those added, then those taken away), with the trim added first.
+    let (added, a) = read_varint(&base.data).unwrap_or((0, 0));
+    let (removed, b) = base.data.get(a..).and_then(read_varint).unwrap_or((0, 0));
+    let entries = base.data.get(a + b..).unwrap_or(&[]);
+    let mut data = Vec::new();
+    write_varint(&mut data, added + 1);
+    write_varint(&mut data, removed);
+    write_varint(&mut data, TRIM as u32);
+    write_varint(&mut data, material as u32 + 1);
+    write_varint(&mut data, pattern as u32 + 1);
+    data.extend_from_slice(entries);
+    Some(Stack { item: base.item, count: 1, data })
+}
+
 fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
     use crate::enchant;
     let none = (Stack::EMPTY, 0);
@@ -341,6 +382,17 @@ pub fn recipes_packet() -> Vec<u8> {
         sets[1].1.extend(base);
         sets[2].1.extend(addition);
     }
+    // And what armour trims take: the trim templates, the pieces of armour, the materials.
+    for id in 0..4096 {
+        let Some(name) = crate::drops::item_name(id) else { continue };
+        if name.ends_with("_armor_trim_smithing_template") {
+            sets[0].1.push(id);
+        } else if ["_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|p| name.ends_with(p)) {
+            sets[1].1.push(id);
+        } else if matches!(name, "amethyst_shard" | "copper_ingot" | "diamond" | "emerald" | "gold_ingot" | "iron_ingot" | "lapis_lazuli" | "netherite_ingot" | "quartz" | "redstone" | "resin_brick") {
+            sets[2].1.push(id);
+        }
+    }
     for (name, kind) in [("furnace_input", 0), ("blast_furnace_input", 1), ("smoker_input", 2)] {
         sets.push((name, crate::smelting::inputs(kind)));
     }
@@ -414,6 +466,18 @@ mod tests {
         // The grindstone takes it off again.
         let (plain, _) = result(Station::Grindstone, &[made, Stack::EMPTY], 0, None);
         assert!(enchant::of(&plain).is_empty() && plain.item == item("diamond_sword"));
+    }
+
+    #[test]
+    fn a_smithing_table_trims_armour() {
+        let inputs = [Stack::new(item("coast_armor_trim_smithing_template"), 1), Stack::new(item("iron_chestplate"), 1), Stack::new(item("gold_ingot"), 1)];
+        let (made, _) = result(Station::Smithing, &inputs, 0, None);
+        assert_eq!(made.item, item("iron_chestplate"));
+        // One component added (the trim, 59), none taken away: gold (4th material, +1) and coast (2nd pattern, +1).
+        let gold = crate::config_data::registry_entry_id("trim_material", "gold").unwrap() as u8;
+        let coast = crate::config_data::registry_entry_id("trim_pattern", "coast").unwrap() as u8;
+        assert_eq!(made.data, vec![1, 0, 59, gold + 1, coast + 1]);
+        assert!(result(Station::Smithing, &[inputs[0].clone(), Stack::new(item("stone"), 1), inputs[2].clone()], 0, None).0.is_empty());
     }
 
     #[test]
