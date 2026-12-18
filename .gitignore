@@ -5,3 +5,7 @@ titan.toml
 *.log
 /plugin-example/target
 /plugins
+/ops.txt
+/banned.txt
+/whitelist.txt
+/lang.toml
