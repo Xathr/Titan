@@ -86,6 +86,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
         }
         shared.run_scheduled(ticks);
         crate::redstone::tick(shared, ticks);
+        shared.vehicles.tick(shared);
         crate::nature::tick(shared);
         crate::gravity::tick(shared, ticks);
         crate::leaves::tick(shared, ticks);

@@ -282,6 +282,20 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     use crate::fluid;
     const REACH: f64 = 5.0;
     let blocks = shared.world.blocks();
+    // A boat used at water goes on its surface (the client does not point at water itself).
+    if let Some(boat) = (!packet.off_hand).then(|| slot.held_item().and_then(crate::drops::item_name)).flatten().filter(|n| n.ends_with("_boat") || n.ends_with("_raft")) {
+        let (x, y, z) = slot.position();
+        let found = crate::fluid::cast((x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s)));
+        if let Some(ray) = found
+            && shared.world.block_at(ray.hit.0, ray.hit.1, ray.hit.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)
+            && shared.vehicles.place_on_water(shared, boat, ray.hit, packet.yaw)
+            && slot.game_mode() == 0
+        {
+            let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+        }
+        return;
+    }
     let bucket = (!packet.off_hand).then(|| slot.held_item().and_then(|item| blocks.bucket(item))).flatten();
     if let Some(held) = bucket {
         let (x, y, z) = slot.position();
@@ -361,7 +375,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    let used = !click.off_hand && !slot.is_sneaking() && (interact(shared, slot, hotbar, click) || crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click));
+    let used = !click.off_hand && !slot.is_sneaking() && (interact(shared, slot, hotbar, click) || crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click));
     let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, click)).flatten();
     if used {
         acknowledge(shared, slot, click.sequence);
@@ -385,6 +399,22 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hand), stack }));
     }
     acknowledge(shared, slot, click.sequence);
+}
+
+/// A minecart used on a rail, or a boat on a block: it is put there, and
+/// survival uses it up.
+fn use_vehicle(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
+    let Some(held) = slot.held_item().and_then(crate::drops::item_name).filter(|n| *n == "minecart" || n.ends_with("_boat") || n.ends_with("_raft")) else { return false };
+    let Some((dx, dy, dz)) = face_offset(click.face) else { return false };
+    let beside = (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz);
+    if !within_reach(slot.position(), click.pos) || !shared.vehicles.place(shared, held, click.pos, beside, slot.rotation().0) {
+        return false;
+    }
+    if slot.game_mode() == 0 {
+        let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+    }
+    true
 }
 
 /// A spawn egg used on a block: a spawner takes its creature, anywhere else

@@ -195,6 +195,16 @@ where
     let name = slot.name();
     // The dimension the player is in; it changes when they go through a portal.
     let mut shared = home.dimension(slot.dim());
+    // However the connection ends, a player leaves any vehicle they were in.
+    struct OutOfVehicles(std::sync::Arc<Shared>, uuid::Uuid);
+    impl Drop for OutOfVehicles {
+        fn drop(&mut self) {
+            for dim in self.0.dimensions() {
+                dim.vehicles.dismount(&dim, self.1);
+            }
+        }
+    }
+    let _out_of_vehicles = OutOfVehicles(home.dimension(0), slot.uuid());
     if let Some(info) = info {
         slot.set_client_info(info.skin_parts, info.main_hand);
     }
@@ -314,6 +324,7 @@ where
     }
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
+    shared.vehicles.join_packets(&mut out)?;
     shared.fight.join_packets(&mut out)?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
@@ -426,7 +437,22 @@ where
                 }
             }
             packet = r.next_packet() => {
-                let packet = packet?;
+                let mut packet = packet?;
+                // A boat steered by its rider moves the rider too: from here on it
+                // is handled as the player moving there (chunks follow them).
+                if packet.id == serverbound::MOVE_VEHICLE {
+                    let mut r = titan_protocol::Reader::new(&packet.body);
+                    let (x, y, z) = (r.read_f64()?, r.read_f64()?, r.read_f64()?);
+                    let yaw = r.read_f32()?;
+                    if shared.vehicles.steer(&shared, slot.uuid(), (x, y, z), yaw) {
+                        let mut body = Vec::with_capacity(25);
+                        titan_protocol::WriteExt::write_f64(&mut body, x);
+                        titan_protocol::WriteExt::write_f64(&mut body, y);
+                        titan_protocol::WriteExt::write_f64(&mut body, z);
+                        titan_protocol::WriteExt::write_u8(&mut body, 1);
+                        packet = titan_protocol::RawPacket { id: serverbound::MOVE_PLAYER_POS, body };
+                    }
+                }
                 slot.note_packet(packet.id);
                 match packet.id {
                     serverbound::KEEP_ALIVE => {
@@ -548,7 +574,7 @@ where
                             let damage = crate::combat::attack_damage(item) * strength * if strength > 0.9 && falling { 1.5 } else { 1.0 };
                             let me = slot.position();
                             let weapon = slot.held_stack();
-                            let mut landed = shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, damage) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
+                            let mut landed = shared.vehicles.attack(&shared, me, slot.game_mode() == 1, hit.entity_id) || shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, damage) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
                             if !landed && shared.rules.on(crate::gamerules::rule::PVP) {
                                 // Another player, if fighting is allowed and they are in reach.
                                 if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
@@ -617,11 +643,13 @@ where
                         container::handle_click(&shared, slot, &mut hotbar, &packet.decode::<titan_protocol::packets::play::ContainerClick>()?);
                     }
                     serverbound::INTERACT => {
-                        // Holding food out to an animal, or trading with a villager.
+                        // Getting into a vehicle, holding food out to an animal, or trading with a villager.
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let (entity, hand) = (r.read_varint()?, r.read_varint()?);
                         let trader = if hand == 0 && slot.game_mode() != 3 { shared.mobs.trader(entity) } else { None };
-                        if let Some(trader) = trader {
+                        if hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking() && shared.vehicles.mount(&shared, (slot.uuid(), slot.entity_id()), entity) {
+                            // In it now (or it was taken).
+                        } else if let Some(trader) = trader {
                             match trader {
                                 Some(trader) => container::open_merchant(&shared, slot, &hotbar, entity, &trader),
                                 None => shared.mobs.refuse(&shared, entity),
@@ -668,6 +696,19 @@ where
                     serverbound::PLAYER_INPUT => {
                         let input: PlayerInput = packet.decode()?;
                         slot.set_sneaking(input.sneaking());
+                        // Sneaking gets a rider out; walking forward sets a minecart going.
+                        if input.sneaking() {
+                            if let Some(at) = shared.vehicles.dismount(&shared, slot.uuid()) {
+                                shared.players.teleport(slot.name(), at);
+                            }
+                        } else {
+                            shared.vehicles.press(slot.uuid(), input.flags & PlayerInput::FORWARD != 0, slot.rotation().0);
+                        }
+                    }
+                    serverbound::PADDLE_BOAT => {
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        let (left, right) = (r.read_bool()?, r.read_bool()?);
+                        shared.vehicles.paddle(&shared, slot.uuid(), left, right);
                     }
                     serverbound::PLAYER_COMMAND => {
                         let command: PlayerCommand = packet.decode()?;
@@ -759,6 +800,22 @@ where
             }
             _ = heal_ticker.tick() => {
                 let now = Instant::now();
+                // Riding a minecart: the player goes where it goes, and chunks follow.
+                if let Some(at) = shared.vehicles.ridden_by(slot.uuid()) {
+                    slot.apply_move(&PlayerMove { position: Some(at), rotation: None, on_ground: true });
+                    vitals.forget_fall();
+                    let moved = ((at.0 / 16.0).floor() as i32, (at.2 / 16.0).floor() as i32);
+                    if moved != center {
+                        let old = center;
+                        center = moved;
+                        let fresh: Vec<_> = square(center, radius).into_iter().filter(|&c| !in_square(old, radius, c)).collect();
+                        write_typed(w, &SetCenterChunk { x: center.0, z: center.1 }).await?;
+                        to_send.retain(|&c| in_square(center, radius, c));
+                        to_send.extend(fresh);
+                        ready = 0;
+                        ahead = None;
+                    }
+                }
                 let mut changed = false;
                 // Standing in fire or lava burns, every other time round (twice a second).
                 scorch = !scorch;
@@ -919,6 +976,7 @@ where
                     }
                 }
             };
+            shared.vehicles.dismount(&shared, slot.uuid());
             let changed = there.dim != shared.dim;
             if changed {
                 info!("§7{name} went to {}", there.dimension_name().trim_start_matches("minecraft:"));
@@ -986,6 +1044,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     }
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
+    shared.vehicles.join_packets(&mut out)?;
     shared.fight.join_packets(&mut out)?;
     if shared.dim != 2 {
         encode_typed(&mut out, &crate::dragon::Fight::leave_packet())?;
@@ -1031,6 +1090,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
     }
     if died {
         let name = slot.name();
+        shared.vehicles.dismount(shared, slot.uuid());
         write_typed(w, &titan_protocol::packets::play::PlayerDied { entity_id: slot.entity_id(), message: crate::lang::tr_with("player_died", &[("name", name)]) }).await?;
         if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
             shared.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_died", &[("name", name)]), "white")));

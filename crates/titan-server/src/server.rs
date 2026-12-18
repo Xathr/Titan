@@ -188,6 +188,9 @@ async fn save_world(shared: &Arc<Shared>) {
     }
     let players = shared.clone();
     let _ = tokio::task::spawn_blocking(move || players.players.save_all()).await;
+    for dim in shared.dimensions() {
+        dim.vehicles.save();
+    }
     if !shared.config.world_dir.as_os_str().is_empty() {
         let mobs = shared.clone();
         if let Ok(Err(err)) = tokio::task::spawn_blocking(move || mobs.mobs.save(&mobs.config.world_dir)).await {
@@ -1311,8 +1314,21 @@ mod tests {
             assert!(crate::fire::ignite(dim, "flint_and_steel", (x, y - 1, z), 1));
         };
         build(&shared, 11, -60, 20);
-        let mut s = login_and_join(addr, "Traveller").await;
-        async fn step(s: &mut TcpStream, at: (f64, f64, f64)) {
+        let s = login_and_join(addr, "Traveller").await;
+        // Packets are read on their own task and handed over, so waiting for
+        // one can be cut short without losing the rest of the stream.
+        let (mut read, mut s) = s.into_split();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tokio::spawn(async move {
+            while let Ok(raw) = read_packet(&mut read).await {
+                if tx.send(raw).is_err() {
+                    break;
+                }
+            }
+        });
+        type Out = tokio::net::tcp::OwnedWriteHalf;
+        type In = tokio::sync::mpsc::UnboundedReceiver<titan_protocol::RawPacket>;
+        async fn step(s: &mut Out, at: (f64, f64, f64)) {
             let mut body = Vec::new();
             body.write_f64(at.0);
             body.write_f64(at.1);
@@ -1320,12 +1336,33 @@ mod tests {
             body.write_u8(1);
             write_packet(s, titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, &body).await.unwrap();
         }
+        // The next packet, if one comes within `wait`; keep-alives are answered on the way.
+        async fn next(s: &mut Out, rx: &mut In, wait: Duration) -> Option<titan_protocol::RawPacket> {
+            let raw = tokio::time::timeout(wait, rx.recv()).await.ok()?.expect("still connected");
+            assert_ne!(raw.id, PlayDisconnect::ID, "kicked: {}", String::from_utf8_lossy(&raw.body));
+            if raw.id == <titan_protocol::packets::play::KeepAlive as Packet>::ID {
+                let id = Reader::new(&raw.body).read_i64().unwrap();
+                let mut body = Vec::new();
+                titan_protocol::Encode::encode(&titan_protocol::packets::play::KeepAliveResponse { id }, &mut body);
+                write_packet(s, <titan_protocol::packets::play::KeepAliveResponse as Packet>::ID, &body).await.unwrap();
+            }
+            Some(raw)
+        }
+        async fn expect(s: &mut Out, rx: &mut In, id: i32) -> Vec<u8> {
+            let until = tokio::time::Instant::now() + Duration::from_secs(20);
+            loop {
+                let raw = next(s, rx, until.saturating_duration_since(tokio::time::Instant::now())).await.expect("timed out waiting for a packet");
+                if raw.id == id {
+                    return raw.body;
+                }
+            }
+        }
         // Waits for a trip, playing the client's part; returns where it landed.
-        async fn trip(s: &mut TcpStream, from: (f64, f64, f64)) -> (f64, f64, f64) {
-            next_with_id(s, Respawn::ID).await;
+        async fn trip(s: &mut Out, rx: &mut In, from: (f64, f64, f64)) -> (f64, f64, f64) {
+            expect(s, rx, Respawn::ID).await;
             // Still where it was, until the new place is taken in.
             step(s, from).await;
-            let body = next_with_id(s, SYNC_POSITION).await;
+            let body = expect(s, rx, SYNC_POSITION).await;
             let mut r = Reader::new(&body);
             let id = r.read_varint().unwrap();
             let to = (r.read_f64().unwrap(), r.read_f64().unwrap(), r.read_f64().unwrap());
@@ -1340,38 +1377,34 @@ mod tests {
             to
         }
         // Stands at `at` for a while: no trip may come.
-        async fn stay(s: &mut TcpStream, at: (f64, f64, f64)) {
+        async fn stay(s: &mut Out, rx: &mut In, at: (f64, f64, f64)) {
             for _ in 0..30 {
                 step(s, at).await;
-                let quiet = tokio::time::timeout(Duration::from_millis(50), async {
-                    loop {
-                        let raw = read_packet(s).await.unwrap();
-                        assert_ne!(raw.id, Respawn::ID, "sent through again while standing in the portal it came by");
-                    }
-                })
-                .await;
-                assert!(quiet.is_err());
+                let until = tokio::time::Instant::now() + Duration::from_millis(50);
+                while let Some(raw) = next(s, rx, until.saturating_duration_since(tokio::time::Instant::now())).await {
+                    assert_ne!(raw.id, Respawn::ID, "sent through again while standing in the portal it came by");
+                }
             }
         }
         const SYNC_POSITION: i32 = <titan_protocol::packets::play::SyncPlayerPosition as Packet>::ID;
         let start = (12.0, -60.0, 20.5);
         step(&mut s, start).await;
-        let there = trip(&mut s, start).await;
+        let there = trip(&mut s, &mut rx, start).await;
         assert!(crate::portal::inside(&nether, there), "{there:?}");
-        stay(&mut s, there).await;
+        stay(&mut s, &mut rx, there).await;
         // A second portal in the nether, well away from the first.
         let (bx, by, bz) = (there.0.floor() as i32 + 40, there.1.floor() as i32, there.2.floor() as i32 + 40);
         build(&nether, bx, by, bz);
         let second = (f64::from(bx) + 1.0, f64::from(by), f64::from(bz) + 0.5);
-        // Out of the first (for a moment), and into the second.
+        // Out of the first for long enough (half a second, checked four times a second), and into the second.
         step(&mut s, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
-        tokio::time::sleep(Duration::from_millis(700)).await;
+        stay(&mut s, &mut rx, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
         step(&mut s, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
         step(&mut s, second).await;
-        let home = trip(&mut s, second).await;
+        let home = trip(&mut s, &mut rx, second).await;
         assert!(crate::portal::inside(&shared, home), "{home:?}");
-        stay(&mut s, home).await;
+        stay(&mut s, &mut rx, home).await;
     }
 
     /// Fire lit on the ground burns for a while and goes out; next to wood it may take the wood with it.

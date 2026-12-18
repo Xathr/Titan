@@ -38,6 +38,8 @@ pub mod serverbound {
     pub const PLAYER_ABILITIES: i32 = 0x28;
     pub const PLAYER_COMMAND: i32 = 0x2A;
     pub const PLAYER_INPUT: i32 = 0x2B;
+    pub const MOVE_VEHICLE: i32 = 0x22;
+    pub const PADDLE_BOAT: i32 = 0x23;
     pub const PUNCH: i32 = 0x2E;
     pub const SET_CREATIVE_MODE_SLOT: i32 = 0x39;
     pub const PLAYER_ACTION: i32 = 0x29;
@@ -2611,6 +2613,27 @@ impl Encode for LevelParticles {
         out.write_f32(self.speed);
         out.write_varint(self.count);
         out.write_varint(0); // the ordinary way of scattering them
+    }
+}
+
+/// Clientbound, Play state, ID 0x6E (Set Passengers): who rides a vehicle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetPassengers {
+    pub vehicle: i32,
+    pub passengers: Vec<i32>,
+}
+
+impl Packet for SetPassengers {
+    const ID: i32 = 0x6E;
+}
+
+impl Encode for SetPassengers {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.vehicle);
+        out.write_varint(self.passengers.len() as i32);
+        for p in &self.passengers {
+            out.write_varint(*p);
+        }
     }
 }
 

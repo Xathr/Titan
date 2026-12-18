@@ -46,6 +46,7 @@ mod particles;
 mod gamerules;
 mod players;
 mod redstone;
+mod vehicles;
 mod portal;
 mod section;
 mod server;

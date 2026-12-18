@@ -85,6 +85,7 @@ pub struct Shared {
     /// The fight with the dragon (in the end).
     pub fight: crate::dragon::Fight,
     pub redstone: crate::redstone::Redstone,
+    pub vehicles: crate::vehicles::Vehicles,
     /// The game rules and difficulty, the same in every dimension.
     pub rules: Arc<crate::gamerules::Rules>,
     /// Index of the overworld clock in the `world_clock` registry.
@@ -175,6 +176,13 @@ impl Shared {
             kept: OnceLock::new(),
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
+            vehicles: {
+                let vehicles = crate::vehicles::Vehicles::default();
+                if !config.world_dir.as_os_str().is_empty() {
+                    vehicles.set_folder(&config.world_dir);
+                }
+                vehicles
+            },
             rules: Arc::new(crate::gamerules::Rules::load((!config.world_dir.as_os_str().is_empty()).then_some(config.world_dir.as_path()), &config)),
             portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
             players,
@@ -233,6 +241,13 @@ impl Shared {
         Ok(Self {
             fight,
             redstone: crate::redstone::Redstone::default(),
+            vehicles: {
+                let vehicles = crate::vehicles::Vehicles::default();
+                if saved {
+                    vehicles.set_folder(&self.config.world_dir.join(folder));
+                }
+                vehicles
+            },
             rules: self.rules.clone(),
             #[cfg(feature = "online")]
             auth: None,
