@@ -330,10 +330,10 @@ struct Everyone {
 /// The players online, as one dimension sees them: what it broadcasts reaches
 /// only the players in it, and only they are found nearby. Joining, leaving,
 /// names and the like cover everyone.
-#[derive(Clone)]
 /// Where a player's eyes are, and which way they look (yaw, pitch).
 pub type Gaze = ((f64, f64, f64), (f32, f32));
 
+#[derive(Clone)]
 pub struct Players {
     inner: Arc<Everyone>,
     /// The dimension this handle sees, or every one.
