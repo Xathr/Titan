@@ -1585,15 +1585,23 @@ fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list:
     if !dark(x, y, z, rng) {
         return None;
     }
-    // Mostly zombies, with spiders and creepers among them.
-    let kind = match rng.unit() {
-        r if r < 0.4 => Kind::Zombie,
-        r if r < 0.6 => Kind::Spider,
-        r if r < 0.8 => Kind::Skeleton,
-        _ => Kind::Creeper,
+    // The game's weights for the overworld's dark: zombies, skeletons, spiders
+    // and creepers alike, now and then an enderman, and rarely a witch.
+    let kind = match rng.next() % 415 {
+        0..100 => Kind::Zombie,
+        100..200 => Kind::Skeleton,
+        200..300 => Kind::Spider,
+        300..400 => Kind::Creeper,
+        400..410 => Kind::Enderman,
+        _ => Kind::Witch,
     };
-    // They come in small groups, as in the game: others of the kind close by, where it is as dark.
-    let group = 1 + (rng.next() % 4) as i32;
+    // An enderman is three blocks tall.
+    if kind == Kind::Enderman && !passable(shared, x, y + 2, z) {
+        return None;
+    }
+    // They come in small groups, as in the game: others of the kind close by, where it is as dark
+    // (endermen one to four, a witch alone).
+    let group = if kind == Kind::Witch { 1 } else { 1 + (rng.next() % 4) as i32 };
     let mut spots = vec![(x, y, z)];
     for _ in 1..group * 3 {
         if spots.len() as i32 >= group {
