@@ -1,6 +1,7 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **More redstone.** Tripwire hooks with string between them give a signal when something walks through. Target blocks give a signal for an arrow, stronger the nearer the middle. Sculk sensors hear steps and blocks changing within eight blocks and give a signal by how near. Pistons move slime and honey blocks with everything stuck to them (up to twelve blocks; slime and honey do not stick to each other).
 - **Dragon respawning.** End crystals can be put on obsidian or bedrock (and blow up when hit). Four on the rim of the exit portal, one each side, after the dragon has been beaten, call it back: ten seconds later they go, the way home shuts, and a new dragon rises with new crystals on the spikes.
 - **Vaults.** A trial chamber vault opens to a trial key (an ominous vault to an ominous key) and throws out a reward from the game's own tables; each vault rewards each player once (kept in `vaults.txt`).
 - **Brushing.** A brush held on suspicious sand or gravel dusts it off in four strokes, then it gives up what was buried in it, from the archaeology table of the structure it is in, and turns back to plain sand or gravel.

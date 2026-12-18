@@ -68,6 +68,10 @@ pub fn tick(shared: &Shared) {
                 return false;
             }
             let blocked = shared.world.is_resident(cell.0 >> 4, cell.2 >> 4) && !crate::mobs::passable(shared, cell.0, cell.1, cell.2) && shared.world.block_at(cell.0, cell.1, cell.2).is_some_and(|s| shared.world.blocks().fluid_of(s).is_none());
+            if blocked {
+                // A target block gives a signal by how well it was hit.
+                crate::redstone::hit_target(shared, cell, a.pos);
+            }
             if blocked || a.age > LIFETIME {
                 if let Some(sound) = crate::sounds::id("entity.arrow.hit").filter(|_| blocked) {
                     shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::NEUTRAL, pos: a.pos, volume: 1.0, pitch: 1.2 }), cell.0, cell.2);

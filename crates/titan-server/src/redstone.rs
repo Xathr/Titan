@@ -94,6 +94,10 @@ enum Role {
     Rail,
     Bell,
     Bulb,
+    Hook,
+    Tripwire,
+    Target,
+    Sensor,
 }
 
 impl Role {
@@ -125,6 +129,10 @@ impl Role {
             _ if name.ends_with("_door") => Role::Door,
             _ if name.ends_with("_fence_gate") => Role::Gate,
             _ if name.ends_with("copper_bulb") => Role::Bulb,
+            "tripwire_hook" => Role::Hook,
+            "tripwire" => Role::Tripwire,
+            "target" => Role::Target,
+            "sculk_sensor" | "calibrated_sculk_sensor" => Role::Sensor,
             // Whole, solid blocks carry power; light ones like glass and glowstone do not.
             _ if blocks.dampening(state) >= 15 && !matches!(name, "piston_head" | "moving_piston") => Role::Conductor,
             _ => Role::None,
@@ -133,7 +141,7 @@ impl Role {
 
     /// Parts that do something when the power round them changes.
     fn reacts(self) -> bool {
-        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Daylight)
+        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Daylight | Role::Target | Role::Sensor)
     }
 }
 
@@ -148,6 +156,10 @@ pub struct Redstone {
     outputs: Mutex<HashMap<Pos, u8>>,
     /// Daylight detectors, which follow the sun.
     detectors: Mutex<BTreeSet<Pos>>,
+    /// Sculk sensors, which listen for vibrations.
+    sensors: Mutex<BTreeSet<Pos>>,
+    /// Where players and creatures were last tick (their steps make vibrations).
+    walkers: Mutex<Vec<(f64, f64, f64)>>,
 }
 
 impl Redstone {
@@ -214,6 +226,7 @@ impl<'a> View<'a> {
         match self.role(p) {
             Role::Torch | Role::Wire | Role::Plate | Role::WeightedPlate => Some(DOWN),
             Role::WallTorch => self.facing(p).map(neg),
+            Role::Hook => self.facing(p).map(neg),
             Role::Lever | Role::Button => match self.prop(p, "face") {
                 Some("floor") => Some(DOWN),
                 Some("ceiling") => Some(UP),
@@ -230,7 +243,14 @@ impl<'a> View<'a> {
         let on = |v: bool| if v { 15 } else { 0 };
         match self.role(p) {
             Role::RedstoneBlock => on(!direct),
-            Role::Lever | Role::Button => on(self.is(p, "powered", "true") && (!direct || self.attached(p) == Some(toward))),
+            Role::Lever | Role::Button | Role::Hook => on(self.is(p, "powered", "true") && (!direct || self.attached(p) == Some(toward))),
+            Role::Target => {
+                if direct { 0 } else { self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0) }
+            }
+            Role::Sensor => {
+                let power = self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0);
+                if !direct || toward == DOWN { power } else { 0 }
+            }
             Role::Torch | Role::WallTorch => {
                 let lit = self.is(p, "lit", "true");
                 if direct { on(lit && toward == UP) } else { on(lit && self.attached(p) != Some(toward)) }
@@ -387,6 +407,10 @@ pub fn tick(shared: &Shared, ticks: i64) {
                 shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()).extend_from_slice(&batch[i..]);
                 return;
             }
+            // A sculk sensor near hears the change (not the redstone working itself).
+            if matches!(view.role(pos), Role::None | Role::Conductor) {
+                vibration(&view, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
+            }
             // An observer watching this block sees it change.
             for &d in &ALL {
                 let o = add(pos, d);
@@ -405,6 +429,9 @@ pub fn tick(shared: &Shared, ticks: i64) {
                         let role = view.role(p);
                         if role == Role::Daylight {
                             note_detector(shared, p);
+                        }
+                        if role == Role::Sensor {
+                            shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
                         }
                         if role.reacts() && seen.insert(p) {
                             update(&view, p);
@@ -544,9 +571,107 @@ fn update(v: &View<'_>, p: Pos) {
                 v.set(p, &[("powered", if powered { "true" } else { "false" }), ("lit", if lit { "true" } else { "false" })]);
             }
         }
+        Role::Hook => hook_update(v, p),
+        Role::Tripwire => {
+            // A string joins the strings and hooks beside it.
+            let joins = |d: Dir| {
+                let q = add(p, d);
+                v.role(q) == Role::Tripwire || (v.role(q) == Role::Hook && v.facing(q) == Some(neg(d)))
+            };
+            let side = |d: Dir| if joins(d) { "true" } else { "false" };
+            v.set(p, &[("north", side((0, 0, -1))), ("south", side((0, 0, 1))), ("east", side((1, 0, 0))), ("west", side((-1, 0, 0)))]);
+        }
         Role::Observer => {}
         _ => {}
     }
+}
+
+/// A tripwire hook: hooked up (with string all the way to a hook facing it,
+/// at most forty blocks off) and pulled (if any of the string is stepped on).
+fn hook_update(v: &View<'_>, p: Pos) {
+    let Some(face) = v.facing(p) else { return };
+    let mut line = Vec::new();
+    let mut other = None;
+    for i in 1..=41 {
+        let q = (p.0 + face.0 * i, p.1, p.2 + face.2 * i);
+        match v.role(q) {
+            Role::Tripwire => line.push(q),
+            Role::Hook if v.facing(q) == Some(neg(face)) && i > 1 => {
+                other = Some(q);
+                break;
+            }
+            _ => break,
+        }
+    }
+    let attached = other.is_some();
+    let pulled = attached && line.iter().any(|q| v.is(*q, "powered", "true") && !v.is(*q, "disarmed", "true"));
+    let flag = |b: bool| if b { "true" } else { "false" };
+    let was = v.is(p, "powered", "true");
+    for hook in std::iter::once(p).chain(other) {
+        v.set(hook, &[("attached", flag(attached)), ("powered", flag(pulled))]);
+    }
+    for q in &line {
+        v.set(*q, &[("attached", flag(attached))]);
+    }
+    if was != pulled {
+        sound(v.shared, if pulled { "block.tripwire.click_on" } else { "block.tripwire.click_off" }, p, 0.4, 0.6);
+    }
+}
+
+/// Hooks joined to the string at `p`, so they can look again.
+fn hooks_of(v: &View<'_>, p: Pos) -> Vec<Pos> {
+    let mut out = Vec::new();
+    for d in SIDES {
+        for i in 1..=41 {
+            let q = (p.0 + d.0 * i, p.1, p.2 + d.2 * i);
+            match v.role(q) {
+                Role::Tripwire => continue,
+                Role::Hook if v.facing(q) == Some(neg(d)) => out.push(q),
+                _ => {}
+            }
+            break;
+        }
+    }
+    out
+}
+
+/// Something moved or changed at `at`: sculk sensors within eight blocks that
+/// are listening go off, stronger the nearer (`SculkSensorBlock`).
+fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
+    let sensors: Vec<Pos> = v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
+    for s in sensors {
+        let distance = ((f64::from(s.0) + 0.5 - at.0).powi(2) + (f64::from(s.1) + 0.5 - at.1).powi(2) + (f64::from(s.2) + 0.5 - at.2).powi(2)).sqrt();
+        if !(0.5..=8.0).contains(&distance) {
+            continue;
+        }
+        if v.role(s) != Role::Sensor {
+            v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).remove(&s);
+            continue;
+        }
+        if !v.is(s, "sculk_sensor_phase", "inactive") {
+            continue;
+        }
+        let power = (15 - (distance / 8.0 * 15.0).floor() as i32).max(1);
+        v.set(s, &[("sculk_sensor_phase", "active"), ("power", &power.to_string())]);
+        sound(v.shared, "block.sculk_sensor.clicking", s, 1.0, 1.0);
+        v.shared.schedule(30, s);
+    }
+}
+
+/// An arrow (or other shot) struck the block at `cell`, at `hit`: a target
+/// gives a signal by how near the middle of its face it was hit (`TargetBlock`).
+pub fn hit_target(shared: &Shared, cell: Pos, hit: (f64, f64, f64)) {
+    let v = View::new(shared);
+    if v.role(cell) != Role::Target {
+        return;
+    }
+    let rel = (hit.0 - f64::from(cell.0) - 0.5, hit.1 - f64::from(cell.1) - 0.5, hit.2 - f64::from(cell.2) - 0.5);
+    // The axis it came in on is the one it got furthest along; the other two say how far off the middle.
+    let (ax, ay, az) = (rel.0.abs(), rel.1.abs(), rel.2.abs());
+    let off = if ax >= ay && ax >= az { ay.max(az) } else if ay >= az { ax.max(az) } else { ax.max(ay) };
+    let power = ((15.0 * ((0.5 - off) / 0.5).clamp(0.0, 1.0)).ceil() as i32).clamp(1, 15);
+    v.set(cell, &[("power", &power.to_string())]);
+    shared.schedule(20, cell);
 }
 
 /// A part whose time came (from the world's schedule). Returns whether `pos`
@@ -608,6 +733,28 @@ pub fn scheduled(shared: &Shared, p: Pos) -> bool {
             }
         }
         Role::Dispenser | Role::Dropper => dispense(&v, p),
+        Role::Tripwire => {
+            // Still stepped on: it stays down.
+            let on = standing_on(&v, p) > 0;
+            v.set(p, &[("powered", if on { "true" } else { "false" })]);
+            if on {
+                shared.schedule(10, p);
+            }
+            for hook in hooks_of(&v, p) {
+                hook_update(&v, hook);
+            }
+        }
+        Role::Target => {
+            v.set(p, &[("power", "0")]);
+        }
+        Role::Sensor => {
+            if v.is(p, "sculk_sensor_phase", "active") {
+                v.set(p, &[("sculk_sensor_phase", "cooldown"), ("power", "0")]);
+                shared.schedule(10, p);
+            } else {
+                v.set(p, &[("sculk_sensor_phase", "inactive")]);
+            }
+        }
         _ => return false,
     }
     true
@@ -696,48 +843,97 @@ fn breaks(v: &View<'_>, state: u16) -> bool {
         || name == "candle"
 }
 
+/// Whether a block sticks to the blocks round it when a piston moves it.
+fn sticky(name: &str) -> bool {
+    matches!(name, "slime_block" | "honey_block")
+}
+
+/// The blocks a piston at `piston` moves one step `dir` when it moves the
+/// block at `start` (`PistonStructureResolver`): each block pushes the one in
+/// front of it, and slime and honey drag the blocks stuck to them (slime and
+/// honey do not stick to each other). At most twelve; `None` if something
+/// cannot move. Also what is broken on the way (plants and the like).
+type Moves = (Vec<(Pos, u16)>, Vec<(Pos, u16)>);
+
+fn resolve(v: &View<'_>, start: Pos, dir: Dir, piston: Pos) -> Option<Moves> {
+    let blocks = v.shared.world.blocks();
+    let mut moving: Vec<(Pos, u16)> = Vec::new();
+    let mut broken: Vec<(Pos, u16)> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    // (place, whether it is only being dragged by a sticky block beside it)
+    let mut queue = std::collections::VecDeque::from([(start, false)]);
+    while let Some((q, dragged)) = queue.pop_front() {
+        if q == piston || !seen.insert(q) {
+            continue;
+        }
+        let state = v.state(q)?;
+        if blocks.is_air(state) {
+            continue;
+        }
+        if breaks(v, state) {
+            // Pushed into, it breaks; merely beside a sticky block, it stays.
+            if !dragged {
+                broken.push((q, state));
+            }
+            continue;
+        }
+        if immovable(v, q, state) || !(-63..319).contains(&q.1) {
+            if dragged {
+                continue;
+            }
+            return None;
+        }
+        moving.push((q, state));
+        if moving.len() > 12 {
+            return None;
+        }
+        queue.push_back((add(q, dir), false));
+        let name = blocks.name_of(state);
+        if sticky(name) {
+            for d in ALL {
+                let n = add(q, d);
+                if d == dir || seen.contains(&n) {
+                    continue;
+                }
+                let other = v.state(n).map(|s| blocks.name_of(s)).unwrap_or("");
+                // Slime and honey do not hold each other.
+                if sticky(other) && other != name {
+                    continue;
+                }
+                queue.push_back((n, true));
+            }
+        }
+    }
+    Some((moving, broken))
+}
+
+/// Moves what `resolve` worked out one step `dir`.
+fn shift(v: &View<'_>, (moving, broken): Moves, dir: Dir) {
+    for (spot, state) in broken {
+        crate::building::break_by_world(v.shared, spot, state);
+    }
+    let mut edits: Vec<(Pos, u16)> = moving.iter().map(|&(pos, _)| (pos, 0)).collect();
+    edits.extend(moving.iter().map(|&(pos, state)| (add(pos, dir), state)));
+    v.shared.edit_many(&edits);
+}
+
 /// Pushes the blocks in front of a piston one step and puts out its head.
 fn extend(v: &View<'_>, p: Pos) {
     let shared = v.shared;
     let Some(face) = v.facing(p) else { return };
     let blocks = shared.world.blocks();
-    // The line of blocks to move: up to twelve, ending at a gap.
-    let mut line = Vec::new();
-    let mut at = add(p, face);
-    let mut doomed = None;
-    loop {
-        let Some(state) = v.state(at) else { return };
-        if blocks.is_air(state) {
-            break;
-        }
-        if breaks(v, state) {
-            doomed = Some((at, state));
-            break;
-        }
-        if immovable(v, at, state) || line.len() == 12 || !(-64..320).contains(&at.1) {
-            return;
-        }
-        line.push((at, state));
-        at = add(at, face);
-    }
-    if let Some((spot, state)) = doomed {
-        crate::building::break_by_world(shared, spot, state);
-    }
-    let mut edits: Vec<(Pos, u16)> = Vec::new();
-    for &(pos, state) in line.iter().rev() {
-        edits.push((add(pos, face), state));
-    }
+    let Some(moves) = resolve(v, add(p, face), face, p) else { return };
+    shift(v, moves, face);
     let sticky = v.state(p).is_some_and(|s| blocks.name_of(s) == "sticky_piston");
     let head = blocks.parse_state(&format!("piston_head[facing={},short=false,type={}]", side_name(face), if sticky { "sticky" } else { "normal" })).unwrap_or(0);
-    edits.push((add(p, face), head));
-    // Blocks moved: their old places that nothing moved into are left empty.
     let state = v.state(p).unwrap_or(0);
     let _ = shared.edit_block(p, blocks.changed(state, &[("extended", "true")]));
-    shared.edit_many(&edits);
+    let _ = shared.edit_block(add(p, face), head);
     sound(shared, "block.piston.extend", p, 0.5, 0.7);
 }
 
-/// Pulls a piston's head back in, and with it the block in front if it is sticky.
+/// Pulls a piston's head back in, and with it (if it is sticky) the block in
+/// front and whatever is stuck to it.
 fn retract(v: &View<'_>, p: Pos) {
     let shared = v.shared;
     let Some(face) = v.facing(p) else { return };
@@ -751,8 +947,12 @@ fn retract(v: &View<'_>, p: Pos) {
     }
     if sticky {
         let pulled = add(head, face);
-        if let Some(s) = v.state(pulled).filter(|&s| !blocks.is_air(s) && !breaks(v, s) && !immovable(v, pulled, s)) {
-            shared.edit_many(&[(pulled, 0), (head, s)]);
+        let pullable = v.state(pulled).is_some_and(|s| !blocks.is_air(s) && !breaks(v, s) && !immovable(v, pulled, s));
+        if pullable {
+            if let Some((moving, _)) = resolve(v, pulled, neg(face), p) {
+                // Pulling breaks nothing: what would be crushed stops it.
+                shift(v, (moving, Vec::new()), neg(face));
+            }
         }
     }
     sound(shared, "block.piston.contract", p, 0.5, 0.65);
@@ -882,6 +1082,27 @@ fn set_plate(v: &View<'_>, p: Pos, weight: usize) {
 fn plates(v: &View<'_>) {
     let mut spots: Vec<(f64, f64, f64)> = v.shared.players.positions();
     spots.extend(v.shared.mobs.positions());
+    // Steps make vibrations, heard by sculk sensors.
+    if !v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        let before = std::mem::replace(&mut *v.shared.redstone.walkers.lock().unwrap_or_else(|e| e.into_inner()), spots.clone());
+        for at in &spots {
+            let moved = before.iter().all(|b| (b.0 - at.0).hypot(b.2 - at.2) > 0.05 || (b.1 - at.1).abs() > 0.05);
+            if moved && !before.is_empty() {
+                vibration(v, *at);
+            }
+        }
+    }
+    // String stepped on pulls its hooks.
+    for at in &spots {
+        let p = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
+        if v.role(p) == Role::Tripwire && !v.is(p, "powered", "true") {
+            v.set(p, &[("powered", "true")]);
+            v.shared.schedule(10, p);
+            for hook in hooks_of(v, p) {
+                hook_update(v, hook);
+            }
+        }
+    }
     for at in spots {
         let p = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
         if matches!(v.role(p), Role::Plate | Role::WeightedPlate) && !(v.is(p, "powered", "true") || v.prop(p, "power").is_some_and(|w| w != "0")) {
@@ -1113,6 +1334,57 @@ mod tests {
         put(&shared, (0, Y, 1), "redstone_block");
         run(&shared, 2);
         assert!(name(&shared, (0, Y, 0)).contains("extended=false"));
+    }
+
+    #[test]
+    fn slime_drags_what_is_stuck_to_it_and_a_tripwire_pulls_its_hooks() {
+        let shared = flat();
+        // Off the ground: slime on the floor would drag the whole floor.
+        const U: i32 = Y + 3;
+        put(&shared, (0, U, 0), "sticky_piston[extended=false,facing=east]");
+        put(&shared, (1, U, 0), "slime_block");
+        put(&shared, (1, U + 1, 0), "stone");
+        put(&shared, (1, U, 1), "oak_planks");
+        put(&shared, (-1, U, 0), "redstone_block");
+        run(&shared, 3);
+        assert_eq!(name(&shared, (2, U, 0)), "slime_block");
+        assert_eq!(name(&shared, (2, U + 1, 0)), "stone", "carried on top");
+        assert_eq!(name(&shared, (2, U, 1)), "oak_planks", "dragged at the side");
+        shared.edit_block((-1, U, 0), 0).unwrap();
+        run(&shared, 3);
+        assert_eq!(name(&shared, (1, U, 0)), "slime_block", "pulled back");
+        assert_eq!(name(&shared, (1, U + 1, 0)), "stone");
+        // Two hooks with string between them.
+        put(&shared, (10, Y, 0), "tripwire_hook[attached=false,facing=east,powered=false]");
+        for x in 11..14 {
+            put(&shared, (x, Y, 0), "tripwire[attached=false,disarmed=false,east=false,north=false,powered=false,south=false,west=false]");
+        }
+        put(&shared, (14, Y, 0), "tripwire_hook[attached=false,facing=west,powered=false]");
+        run(&shared, 2);
+        assert!(name(&shared, (10, Y, 0)).contains("attached=true"), "{}", name(&shared, (10, Y, 0)));
+        assert!(name(&shared, (12, Y, 0)).contains("east=true"));
+        put(&shared, (12, Y, 0), "tripwire[attached=true,disarmed=false,east=true,north=false,powered=true,south=false,west=true]");
+        run(&shared, 2);
+        assert!(name(&shared, (14, Y, 0)).contains("powered=true"), "{}", name(&shared, (14, Y, 0)));
+    }
+
+    #[test]
+    fn a_target_answers_an_arrow_and_a_sculk_sensor_hears_blocks_change() {
+        let shared = flat();
+        put(&shared, (0, Y, 0), "target[power=0]");
+        run(&shared, 1);
+        hit_target(&shared, (0, Y, 0), (0.5, f64::from(Y) + 0.5, 0.0));
+        assert!(name(&shared, (0, Y, 0)).contains("power=15"), "{}", name(&shared, (0, Y, 0)));
+        run(&shared, 22);
+        assert!(name(&shared, (0, Y, 0)).contains("power=0"), "{}", name(&shared, (0, Y, 0)));
+        put(&shared, (10, Y, 0), "sculk_sensor[power=0,sculk_sensor_phase=inactive,waterlogged=false]");
+        run(&shared, 2);
+        put(&shared, (13, Y, 0), "stone");
+        run(&shared, 2);
+        let s = name(&shared, (10, Y, 0));
+        assert!(s.contains("phase=active") && !s.contains("power=0"), "{s}");
+        run(&shared, 45);
+        assert!(name(&shared, (10, Y, 0)).contains("phase=inactive"), "{}", name(&shared, (10, Y, 0)));
     }
 
     #[test]
