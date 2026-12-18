@@ -91,6 +91,24 @@ pub fn write_missing(dir: &Path, seed: u64, spawn: (i32, i32, i32)) -> io::Resul
     write_new(&dir.join(SETTINGS), &settings_tag(seed as i64))
 }
 
+/// The spawn point recorded in `level.dat` (as the game writes it now, or
+/// the older `SpawnX`, `SpawnY`, `SpawnZ`), if there is one.
+pub fn read_spawn(dir: &Path) -> Option<(i32, i32, i32)> {
+    let bytes = std::fs::read(dir.join("level.dat")).ok()?;
+    let tag = nbt::read_root(&nbt::ungzip(&bytes).ok()?).ok()?;
+    let data = tag.get("Data")?;
+    if let Some(Tag::IntArray(pos)) = data.get("spawn").and_then(|s| s.get("pos")) {
+        if let [x, y, z] = pos[..] {
+            return Some((x, y, z));
+        }
+    }
+    let int = |key: &str| match data.get(key)? {
+        Tag::Int(v) => Some(*v),
+        _ => None,
+    };
+    Some((int("SpawnX")?, int("SpawnY")?, int("SpawnZ")?))
+}
+
 /// The seed recorded by the game or Paper, if the world has one.
 pub fn read_seed(dir: &Path) -> Option<u64> {
     let bytes = std::fs::read(dir.join(SETTINGS)).ok()?;
@@ -110,6 +128,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("titan-level-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         write_missing(&dir, (-5i64) as u64, (0, 70, 0)).unwrap();
+        assert_eq!(read_spawn(&dir), Some((0, 70, 0)));
         assert_eq!(read_seed(&dir), Some((-5i64) as u64));
         write_missing(&dir, 9, (0, 70, 0)).unwrap();
         assert_eq!(read_seed(&dir), Some((-5i64) as u64), "an existing file is not overwritten");

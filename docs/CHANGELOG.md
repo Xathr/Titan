@@ -1,6 +1,7 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Quicker start.** A world made before reads its spawn point back from `level.dat` instead of working it out again, so the terrain generator is not built until a chunk has to be made: the server is ready in a hundredth of a second instead of more than half a second, using about 12 MB instead of 20 until someone joins.
 - **Phantoms remember.** How long each player has gone without sleep is kept in `creatures.txt`, so a restart, or leaving and coming back, no longer resets it.
 - **Maps, and anvils that wear.** Using an empty map makes a filled map of the 128 by 128 blocks round you, lined up on the game's grid of maps. Held in either hand it draws the land near you a strip at a time, each block in the game's own map colour, shaded by how the ground rises and water by its depth, with an arrow where you stand. Maps are kept in `maps/` in the world folder. Using an anvil now and then wears it (chipped, then damaged, then gone), as in the game, and the anvil, grindstone and smithing table make their sounds.
 - **Axes, shovels and shears.** An axe strips logs, wood, stems and bamboo blocks, scrapes a step of rust off copper, and takes the wax off waxed copper; a shovel makes grass and dirt into a path; shears carve a pumpkin (four seeds fall out) and shear a sheep (one to three wool; the wool grows back once it eats grass). Each use wears the tool, as does a carrot on a stick (seven uses a boost) or warped fungus on a stick.

@@ -537,6 +537,11 @@ impl World {
             world.gen_store = crate::genstore::GenStore::open(dir, kind.name(), seed);
         }
         if kind == Kind::Vanilla {
+            // A world made before already knows its spawn: the generator is not
+            // needed (nor built) until a chunk has to be made.
+            if let Some(spawn) = crate::leveldat::read_spawn(dir) {
+                world.generator.set_spawn(spawn);
+            }
             let (x, y, z) = world.spawn();
             if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32)) {
                 tracing::warn!(%err, "could not write level.dat");

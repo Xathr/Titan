@@ -500,6 +500,11 @@ impl Generator {
         self.built().is_some_and(|vanilla| vanilla.overworld.trim_if_idle(idle))
     }
 
+    /// Where new players appear, as the world remembers it.
+    pub fn set_spawn(&self, at: (i32, i32, i32)) {
+        let _ = self.spawn.set(at);
+    }
+
     pub fn spawn_point(&self) -> (f64, f64, f64) {
         match self.kind {
             Kind::Flat => (0.5, f64::from(MIN_Y + 4), 0.5),
