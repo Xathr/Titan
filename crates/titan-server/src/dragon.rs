@@ -520,7 +520,8 @@ mod tests {
     /// leaves the egg on top and makes a gateway.
     #[test]
     fn beating_the_dragon_opens_the_way_home() {
-        let config = crate::config::Config { world_dir: PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        // A seed of its own: the island round the exit portal is the same every time.
+        let config = crate::config::Config { world_dir: PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, seed: 7, ..Default::default() };
         let overworld = Shared::new(config, Default::default()).unwrap().with_nether().unwrap();
         let end = overworld.dimension(2);
         crate::portal::end_arrival(&end);
