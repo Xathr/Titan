@@ -189,6 +189,16 @@ enum Kind {
 /// One creature (or spawner, as `<creature>_spawner`) a chunk's structures come with: where, and its name.
 pub type StructureCreature = ((i32, i32, i32), String);
 
+/// The entity type number of a creature, by the game's name for it.
+pub fn entity_type_of(name: &str) -> Option<i32> {
+    Kind::of_structure(name).map(Kind::entity_type)
+}
+
+/// The game's name of a creature, by its entity type number.
+pub fn entity_name_of(id: i32) -> Option<&'static str> {
+    ALL_KINDS.iter().find(|k| k.entity_type() == id).map(|k| k.name())
+}
+
 /// A slime or magma cube that splits as it dies: its kind, where, the size of the small ones, how many.
 type Split = (Kind, (f64, f64, f64), u8, u32);
 
@@ -207,6 +217,9 @@ enum Category {
     /// Bats.
     Ambient,
 }
+
+/// Every kind of creature (for looking them up by their entity type).
+const ALL_KINDS: [Kind; 78] = [Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken, Kind::Zombie, Kind::Spider, Kind::Creeper, Kind::Skeleton, Kind::Villager, Kind::IronGolem, Kind::Cat, Kind::Horse, Kind::Vindicator, Kind::Evoker, Kind::Pillager, Kind::Witch, Kind::Drowned, Kind::Guardian, Kind::ElderGuardian, Kind::Allay, Kind::CaveSpider, Kind::Silverfish, Kind::ZombifiedPiglin, Kind::Piglin, Kind::Hoglin, Kind::Ghast, Kind::MagmaCube, Kind::Blaze, Kind::WitherSkeleton, Kind::Enderman, Kind::Phantom, Kind::Strider, Kind::Shulker, Kind::ZombieVillager, Kind::Husk, Kind::Frostbite, Kind::Stray, Kind::Bogged, Kind::Parched, Kind::Slime, Kind::SulfurCube, Kind::ZombieNautilus, Kind::ZombieHorse, Kind::SkeletonHorse, Kind::Rabbit, Kind::Wolf, Kind::Fox, Kind::Donkey, Kind::Mule, Kind::Llama, Kind::Goat, Kind::PolarBear, Kind::Parrot, Kind::Panda, Kind::Ocelot, Kind::Frog, Kind::Turtle, Kind::Mooshroom, Kind::Camel, Kind::Armadillo, Kind::Axolotl, Kind::Squid, Kind::GlowSquid, Kind::Cod, Kind::Salmon, Kind::TropicalFish, Kind::Pufferfish, Kind::Dolphin, Kind::Nautilus, Kind::Bat, Kind::Breeze, Kind::Wither, Kind::Warden, Kind::Bee, Kind::Ravager, Kind::Vex, Kind::Illusioner, Kind::Creaking];
 
 /// How a monster fights.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -1440,6 +1453,11 @@ impl Mobs {
         turned
     }
 
+    /// The entity type of the creature with this id.
+    pub fn type_of(&self, entity_id: i32) -> Option<i32> {
+        self.state().list.iter().find(|m| m.id == entity_id).map(|m| m.kind.entity_type())
+    }
+
     /// Whether the creature with this id is still alive.
     pub fn alive(&self, entity_id: i32) -> bool {
         self.state().list.iter().any(|m| m.id == entity_id && m.dead == 0)
@@ -1629,8 +1647,18 @@ impl Mobs {
                 m.knockback = level(weapon, "knockback").max(0) as u32;
             }
         }
+        let alive_before = self.alive(entity_id);
         let landed = self.hurt(shared, from, Some(by), entity_id, damage + bonus, ATTACK_REACH);
         if landed {
+            // Statistics: damage dealt (in tenths), and a creature killed.
+            use crate::statistics::{custom, kind};
+            shared.statistics.add(by.0, kind::CUSTOM, custom::DAMAGE_DEALT, ((damage + bonus) * 10.0).round() as i32);
+            if alive_before && !self.alive(entity_id) {
+                shared.statistics.add(by.0, kind::CUSTOM, custom::MOB_KILLS, 1);
+                if let Some(t) = self.type_of(entity_id) {
+                    shared.statistics.add(by.0, kind::KILLED, t, 1);
+                }
+            }
             // Their wolves go for it too.
             self.state().foes.insert(by.0, entity_id);
         }
@@ -4346,6 +4374,14 @@ mod tests {
             shared.mobs.tick(&shared, t);
         }
         assert!(!shared.mobs.alive(creaking));
+    }
+
+    #[test]
+    fn every_kind_is_found_by_its_name_and_number() {
+        for kind in ALL_KINDS {
+            assert_eq!(Kind::of_structure(kind.name()), Some(kind), "{kind:?}");
+            assert_eq!(entity_name_of(kind.entity_type()), Some(kind.name()), "{kind:?}");
+        }
     }
 
     #[test]

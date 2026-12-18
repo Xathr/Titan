@@ -196,6 +196,9 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     let old = if shulker.is_some() { None } else { old };
                     drop_for_break(shared, old, pos, chest, slot.held_item().and_then(crate::drops::item_name), &slot.held_stack());
                     wear_held_tool(shared, slot, crate::wear::cost_of_breaking);
+                    if let Some(block) = old.and_then(crate::statistics::block_id) {
+                        shared.statistics.add(slot.uuid(), crate::statistics::kind::MINED, block, 1);
+                    }
                     if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
                         let points = match name.trim_start_matches("deepslate_") {
                             "coal_ore" => 1,

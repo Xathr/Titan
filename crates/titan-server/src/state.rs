@@ -102,6 +102,8 @@ pub struct Shared {
     pub rules: Arc<crate::gamerules::Rules>,
     /// Every map, the same in each dimension.
     pub maps: Arc<crate::maps::Maps>,
+    /// Players' statistics, the same in each dimension.
+    pub statistics: Arc<crate::statistics::Statistics>,
     /// Index of the overworld clock in the `world_clock` registry.
     overworld_clock: i32,
     pub players: Players,
@@ -219,6 +221,13 @@ impl Shared {
                 }
                 vaults
             },
+            statistics: {
+                let statistics = crate::statistics::Statistics::default();
+                if !config.world_dir.as_os_str().is_empty() {
+                    statistics.set_folder(&config.world_dir);
+                }
+                Arc::new(statistics)
+            },
             maps: {
                 let maps = crate::maps::Maps::default();
                 if !config.world_dir.as_os_str().is_empty() {
@@ -314,6 +323,7 @@ impl Shared {
             },
             rules: self.rules.clone(),
             maps: self.maps.clone(),
+            statistics: self.statistics.clone(),
             #[cfg(feature = "online")]
             auth: None,
             dim,

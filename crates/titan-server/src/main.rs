@@ -56,6 +56,7 @@ mod golems;
 mod sculk;
 mod maps;
 mod raids;
+mod statistics;
 mod spawns;
 mod mob_drops;
 mod genstore;

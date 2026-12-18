@@ -630,6 +630,28 @@ impl Encode for RotateHead {
     }
 }
 
+/// Clientbound, Play state (Award Stats): a player's statistics, each as its
+/// kind (in `minecraft:stat_type`), what it counts, and how many.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AwardStats {
+    pub entries: Vec<(i32, i32, i32)>,
+}
+
+impl Packet for AwardStats {
+    const ID: i32 = 0x04;
+}
+
+impl Encode for AwardStats {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entries.len() as i32);
+        for &(kind, what, value) in &self.entries {
+            out.write_varint(kind);
+            out.write_varint(what);
+            out.write_varint(value);
+        }
+    }
+}
+
 /// Clientbound, Play state (Map Item Data): a map's markers and the colours
 /// of a rectangle of it (`width` 0 sends no colours).
 #[derive(Debug, Clone, PartialEq)]

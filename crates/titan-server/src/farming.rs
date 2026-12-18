@@ -183,6 +183,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
             }
             let bites = int("bites");
             slot.feed(2, 0.4);
+            shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::EAT_CAKE_SLICE, 1);
             set(if bites >= 6 { 0 } else { blocks.changed(state, &[("bites", &(bites + 1).to_string())]) });
             play(shared, "entity.generic.eat", click.pos);
             Some(true)
@@ -473,6 +474,7 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     }
     set_occupied(shared, &[head, foot], true);
     slot.set_sleeping(Some(head));
+    shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::SLEEP_IN_BED, 1);
     shared.players.send_to(slot.entity_id(), frame(&SystemChat::new(crate::lang::tr("bed_spawn_set"))));
 }
 

@@ -207,6 +207,7 @@ where
                 dim.mobs.dismount(&dim, self.1);
                 dim.fishing.reel_away(&dim, self.1);
             }
+            self.0.statistics.add(self.1, crate::statistics::kind::CUSTOM, crate::statistics::custom::LEAVE_GAME, 1);
         }
     }
     let _out_of_vehicles = OutOfVehicles(home.dimension(0), slot.uuid());
@@ -531,6 +532,19 @@ where
                                     }
                                     if was_on_ground && !mv.on_ground && y - py > 0.2 {
                                         vitals.exhaust(if slot.is_sprinting() { 0.2 } else { 0.05 });
+                                        shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::JUMP, 1);
+                                    }
+                                    // Statistics: how far, and how (in centimetres).
+                                    {
+                                        use crate::statistics::{custom, kind};
+                                        let cm = (flat * 100.0).round() as i32;
+                                        let how = if soft { custom::SWIM_ONE_CM } else if slot.is_gliding() { custom::FLY_ONE_CM } else if !mv.on_ground { 0 } else if slot.is_sprinting() { custom::SPRINT_ONE_CM } else { custom::WALK_ONE_CM };
+                                        if how != 0 && cm > 0 {
+                                            shared.statistics.add(slot.uuid(), kind::CUSTOM, how, cm);
+                                        }
+                                        if !mv.on_ground && y < py && !soft {
+                                            shared.statistics.add(slot.uuid(), kind::CUSTOM, custom::FALL_ONE_CM, ((py - y) * 100.0).round() as i32);
+                                        }
                                     }
                                 }
                                 last_move = Some(((x, y, z), mv.on_ground));
@@ -791,6 +805,10 @@ where
                     }
                     serverbound::CLIENT_COMMAND => {
                         let command: titan_protocol::packets::play::ClientCommand = packet.decode()?;
+                        // The statistics screen asks for them.
+                        if command.action == 1 {
+                            write_typed(w, &titan_protocol::packets::play::AwardStats { entries: shared.statistics.all(slot.uuid()) }).await?;
+                        }
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
                             shared.plugins.on_respawn(&shared, name);
@@ -1134,6 +1152,13 @@ where
                 // A map in either hand is drawn round its holder twice a second.
                 if now.duration_since(map_drawn) >= std::time::Duration::from_millis(500) {
                     map_drawn = now;
+                    // Ten ticks of play.
+                    {
+                        use crate::statistics::{custom, kind};
+                        for stat in [custom::PLAY_TIME, custom::TOTAL_WORLD_TIME, custom::TIME_SINCE_DEATH] {
+                            shared.statistics.add(slot.uuid(), kind::CUSTOM, stat, 10);
+                        }
+                    }
                     let hands = slot.inventory().map(|inv| [inv[36 + usize::from(slot.selected_hotbar())].clone(), inv[45].clone()]);
                     for stack in hands.into_iter().flatten() {
                         if let Some(id) = crate::maps::id_of(&stack) {
@@ -1558,6 +1583,19 @@ async fn hurt<W: AsyncWrite + Unpin>(
     let amount = if matches!(cause, "starve" | "out_of_world" | "generic_kill") { amount } else { vitals.effects.resisted(amount) };
     let shielded = vitals.absorption() > 0.0;
     let died = vitals.hurt(amount);
+    // Statistics: damage taken (in tenths), and a death, and (by a creature) what killed them.
+    {
+        use crate::statistics::{custom, kind};
+        let stats = &shared.statistics;
+        stats.add(slot.uuid(), kind::CUSTOM, custom::DAMAGE_TAKEN, (amount * 10.0).round() as i32);
+        if died {
+            stats.add(slot.uuid(), kind::CUSTOM, custom::DEATHS, 1);
+            stats.set(slot.uuid(), kind::CUSTOM, custom::TIME_SINCE_DEATH, 0);
+            if let Some(killer) = hit_by.and_then(|h| shared.mobs.type_of(h.0)) {
+                stats.add(slot.uuid(), kind::KILLED_BY, killer, 1);
+            }
+        }
+    }
     if shielded {
         write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
     }
