@@ -189,7 +189,21 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
     if def.has("hanging") && click.face == 0 {
         changes.push(("hanging", "true"));
     }
-    if def.has("face") {
+    if def.has("orientation") {
+        // A crafter faces the player (its front where they look from), its top up,
+        // or (facing up or down) towards where they look.
+        let looking = horizontal(click.yaw);
+        let orientation = if click.pitch > 45.0 {
+            format!("up_{looking}")
+        } else if click.pitch < -45.0 {
+            format!("down_{}", opposite(looking))
+        } else {
+            format!("{}_up", opposite(looking))
+        };
+        if let Some(value) = def.values("orientation").and_then(|v| v.iter().find(|o| **o == orientation)) {
+            changes.push(("orientation", value));
+        }
+    } else if def.has("face") {
         changes.push(("face", ["ceiling", "floor", "wall", "wall", "wall", "wall"][usize::from(click.face)]));
         changes.push(("facing", if side { face_name(click.face) } else { horizontal(click.yaw) }));
     } else if let Some(values) = def.values("facing") {

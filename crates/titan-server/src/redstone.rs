@@ -91,6 +91,8 @@ enum Role {
     Dispenser,
     Dropper,
     Hopper,
+    /// Crafts what its grid holds when powered.
+    Crafter,
     Rail,
     Bell,
     Bulb,
@@ -120,6 +122,7 @@ impl Role {
             "dispenser" => Role::Dispenser,
             "dropper" => Role::Dropper,
             "hopper" => Role::Hopper,
+            "crafter" => Role::Crafter,
             "powered_rail" | "activator_rail" => Role::Rail,
             "bell" => Role::Bell,
             "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate" => Role::WeightedPlate,
@@ -546,6 +549,16 @@ fn update(v: &View<'_>, p: Pos) {
                 v.set(p, &[("triggered", "false")]);
             }
         }
+        Role::Crafter => {
+            let powered = v.input(p) > 0;
+            let triggered = v.is(p, "triggered", "true");
+            if powered && !triggered {
+                v.set(p, &[("triggered", "true")]);
+                shared.schedule(4, p);
+            } else if !powered && triggered {
+                v.set(p, &[("triggered", "false")]);
+            }
+        }
         Role::Hopper => {
             let enabled = v.input(p) == 0;
             v.set(p, &[("enabled", if enabled { "true" } else { "false" })]);
@@ -739,6 +752,13 @@ pub fn scheduled(shared: &Shared, p: Pos) -> bool {
             }
         }
         Role::Dispenser | Role::Dropper => dispense(&v, p),
+        Role::Crafter => {
+            if v.is(p, "crafting", "true") {
+                v.set(p, &[("crafting", "false")]);
+            } else {
+                craft(&v, p);
+            }
+        }
         Role::Tripwire => {
             // Still stepped on: it stays down.
             let on = standing_on(&v, p) > 0;
@@ -1150,6 +1170,56 @@ pub fn note_detector(shared: &Shared, p: Pos) {
     shared.redstone.detectors.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
 }
 
+/// A crafter was powered: what its grid makes comes out of its front (into a
+/// container there if there is one), one of each thing in the grid used up.
+fn craft(v: &View<'_>, p: Pos) {
+    let shared = v.shared;
+    let Some(state) = v.state(p) else { return };
+    let face = match shared.world.blocks().property(state, "orientation").and_then(|o| o.split('_').next()) {
+        Some("down") => DOWN,
+        Some("up") => UP,
+        Some("north") => (0, 0, -1),
+        Some("south") => (0, 0, 1),
+        Some("west") => (-1, 0, 0),
+        _ => (1, 0, 0),
+    };
+    let Some(mut items) = shared.world.entities().chest(p) else { return };
+    items.resize(9, crate::blockentity::EMPTY.to_vec());
+    let grid: Vec<Option<i32>> = items.iter().map(|s| crate::container::item_of(s)).collect();
+    let Some((item, count)) = crate::crafting::craft(&grid, 3, 3) else {
+        sound(shared, "block.crafter.fail", p, 1.0, 1.0);
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1050, pos: p, data: 0 }), p.0, p.2);
+        return;
+    };
+    for slot in items.iter_mut() {
+        let Some(used) = crate::container::item_of(slot) else { continue };
+        // A bucket in a recipe is given back empty.
+        let left = match crate::drops::item_name(used) {
+            Some("milk_bucket" | "water_bucket" | "lava_bucket") => crate::drops::item_named("bucket").map(|b| crate::drops::stack_of(b, 1)),
+            _ => None,
+        };
+        *slot = left.unwrap_or_else(|| crate::drops::one_less(slot).flatten().unwrap_or_else(|| crate::blockentity::EMPTY.to_vec()));
+    }
+    shared.world.entities().set_chest(p, items);
+    let made = crate::drops::stack_of(item, count);
+    let front = add(p, face);
+    let into_container = shared.world.entities().chest(front).is_some_and(|mut theirs| {
+        let put = crate::hopper::put(&mut theirs, &made);
+        if put {
+            shared.world.entities().set_chest(front, theirs);
+        }
+        put
+    });
+    if !into_container {
+        let at = (f64::from(p.0) + 0.5 + f64::from(face.0) * 0.7, f64::from(p.1) + 0.5 + f64::from(face.1) * 0.7, f64::from(p.2) + 0.5 + f64::from(face.2) * 0.7);
+        shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), at, (f64::from(face.0) * 0.1, f64::from(face.1) * 0.1, f64::from(face.2) * 0.1), made, 10);
+    }
+    v.set(p, &[("crafting", "true")]);
+    shared.schedule(6, p);
+    sound(shared, "block.crafter.craft", p, 1.0, 1.0);
+    shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1049, pos: p, data: 0 }), p.0, p.2);
+}
+
 /// A dispenser or dropper was set off: out goes one of the things in it.
 fn dispense(v: &View<'_>, p: Pos) {
     let shared = v.shared;
@@ -1198,6 +1268,16 @@ fn dispense(v: &View<'_>, p: Pos) {
         shared.mobs.use_egg(shared, name, add(front, DOWN), front);
     } else if dispenser && name == "bone_meal" {
         crate::farming::bone_meal_at(shared, front);
+    } else if let (false, Some(mut theirs)) = (dispenser, shared.world.entities().chest(front)) {
+        // A dropper facing a container puts the item into it (or keeps it, if it is full).
+        let Some(one) = crate::drops::with_count_one(&stack) else { return };
+        if crate::hopper::put(&mut theirs, &one) {
+            shared.world.entities().set_chest(front, theirs);
+            sound(shared, "block.dispenser.dispense", p, 1.0, 1.0);
+        } else {
+            used_up = false;
+            sound(shared, "block.dispenser.fail", p, 1.0, 1.2);
+        }
     } else {
         // Anything else is thrown out as an item.
         let Some(one) = crate::drops::with_count_one(&stack) else { return };
@@ -1316,6 +1396,35 @@ mod tests {
         assert!(name(&shared, (4, Y, 0)).contains("powered=false"));
         run(&shared, 5);
         assert!(name(&shared, (5, Y, 0)).contains("lit=false"));
+    }
+
+    #[test]
+    fn a_crafter_crafts_when_powered_and_a_dropper_fills_a_chest() {
+        let shared = flat();
+        let item = |n: &str| crate::drops::stack_of(crate::drops::item_named(n).unwrap(), 1);
+        put(&shared, (0, Y, 0), "crafter[crafting=false,orientation=east_up,triggered=false]");
+        let mut grid = vec![crate::blockentity::EMPTY.to_vec(); 9];
+        grid[4] = item("oak_log");
+        shared.world.entities().create_box((0, Y, 0), 9);
+        shared.world.entities().set_chest((0, Y, 0), grid);
+        put(&shared, (1, Y, 0), "chest[facing=north,type=single,waterlogged=false]");
+        shared.world.entities().create_chest((1, Y, 0));
+        put(&shared, (-1, Y, 0), "redstone_block");
+        run(&shared, 12);
+        let chest = shared.world.entities().chest((1, Y, 0)).unwrap();
+        assert!(chest.iter().any(|s| crate::container::item_of(s) == crate::drops::item_named("oak_planks") && crate::drops::count_of(s) == 4), "four planks in the chest");
+        assert!(shared.world.entities().chest((0, Y, 0)).unwrap().iter().all(|s| crate::container::item_of(s).is_none()), "the log was used");
+        // A dropper puts its things into the chest in front of it.
+        put(&shared, (5, Y, 0), "dropper[facing=east,triggered=false]");
+        shared.world.entities().create_box((5, Y, 0), 9);
+        let mut held = vec![crate::blockentity::EMPTY.to_vec(); 9];
+        held[0] = item("diamond");
+        shared.world.entities().set_chest((5, Y, 0), held);
+        put(&shared, (6, Y, 0), "chest[facing=north,type=single,waterlogged=false]");
+        shared.world.entities().create_chest((6, Y, 0));
+        put(&shared, (4, Y, 0), "redstone_block");
+        run(&shared, 8);
+        assert!(shared.world.entities().chest((6, Y, 0)).unwrap().iter().any(|s| crate::container::item_of(s) == crate::drops::item_named("diamond")));
     }
 
     #[test]

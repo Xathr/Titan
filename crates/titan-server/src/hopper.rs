@@ -31,6 +31,11 @@ fn insert(slots: &mut [Vec<u8>], stack: &[u8]) -> bool {
     }
 }
 
+/// Puts `stack` into a container's slots, as a hopper or dropper does. True if it went in.
+pub fn put(slots: &mut [Vec<u8>], stack: &[u8]) -> bool {
+    insert(slots, stack)
+}
+
 /// Moves one item from `from` into `into`. True if one moved.
 fn move_one(from: &mut [Vec<u8>], into: &mut [Vec<u8>]) -> bool {
     for slot in from.iter_mut() {
@@ -63,6 +68,10 @@ pub fn tick(shared: &Shared) {
         let blocks = shared.world.blocks();
         let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { continue };
         let Some(def) = blocks.def_of(state).filter(|d| d.name == "hopper") else { continue };
+        // A hopper given a redstone signal is locked: it neither takes nor passes on.
+        if def.get(state, "enabled") == Some("false") {
+            continue;
+        }
         let Some(mut own) = entities.chest(pos) else { continue };
         let before = own.clone();
 
