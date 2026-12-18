@@ -1813,6 +1813,7 @@ mod tests {
         add("Passengers", &|o| encode_typed(o, &SetPassengers { vehicle: 9, passengers: vec![5] }).unwrap());
         add("MapData", &|o| encode_typed(o, &MapItemData { map_id: 3, scale: 0, locked: false, markers: Some(vec![(0, -5, 12, 7)]), patch: Some((2, 2, 10, 20, vec![5, 6, 7, 8])) }).unwrap());
         add("MapData", &|o| encode_typed(o, &MapItemData { map_id: 3, scale: 0, locked: false, markers: None, patch: None }).unwrap());
+        add("Sleeping", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::OptionalBlock(16, Some(9)), DataEntry::OptionalBlock(16, None), DataEntry::Byte(18, 5), DataEntry::Int(18, 2)] }).unwrap());
         std::fs::create_dir_all("/tmp/mca").unwrap();
         std::fs::write("/tmp/mca/packets.txt", lines.join("\n")).unwrap();
     }

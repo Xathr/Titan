@@ -54,6 +54,8 @@ const SHULKER_PEEK: u8 = 17;
 const SADDLE_SLOT: u8 = 7;
 const HORSE_FLAGS: u8 = 18;
 const HORSE_TAME: u8 = 2;
+/// Where the block an enderman carries is in its entity data.
+const ENDERMAN_CARRIED: u8 = 16;
 /// Where a wolf's or cat's flags are (sitting 1, tamed 4).
 const TAMABLE_FLAGS: u8 = 18;
 const TAMABLE_SITTING: u8 = 1;
@@ -866,6 +868,8 @@ struct Mob {
     sitting: bool,
     /// The door a villager opened to go through, to shut once it is through.
     door: Option<(i32, i32, i32)>,
+    /// The block an enderman carries.
+    carried: Option<u16>,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -1453,6 +1457,9 @@ impl Mobs {
             if m.saddled {
                 titan_protocol::encode_typed(out, &saddle_packet(m))?;
             }
+            if m.carried.is_some() {
+                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried)] })?;
+            }
             if m.kind.boss() {
                 titan_protocol::encode_typed(out, &boss_bar(m))?;
             }
@@ -1641,6 +1648,15 @@ impl Mobs {
                     }
                 }
             }
+            // An enderman drops the block it carried.
+            if let Some(state) = m.carried.take() {
+                let name = shared.world.blocks().name_of(state);
+                if let Some(item) = crate::drops::item_named(name) {
+                    if let Some(name) = crate::drops::item_name(item) {
+                        drops.push((m.pos, name, 1));
+                    }
+                }
+            }
             // What it held or wore drops now and then, for a player's kill (8.5%, 1% more each level of looting).
             if by.is_some() && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
                 for &(_, item) in &m.gear {
@@ -1753,7 +1769,7 @@ impl Mobs {
             }
         }
         for (kind, at) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             list.push(m);
@@ -1857,6 +1873,31 @@ impl Mobs {
                     m.sheared = false;
                     shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 10 }), cell(m.pos.0), cell(m.pos.2));
                     shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(SHEEP_WOOL, 0)] }), cell(m.pos.0), cell(m.pos.2));
+                }
+            }
+            // An enderman now and then picks up a block near it (the game's `enderman_holdable`
+            // blocks: grass, dirt, sand, flowers and the like), and later puts it down somewhere.
+            if m.kind == Kind::Enderman && m.dead == 0 && shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
+                let blocks = shared.world.blocks();
+                match m.carried {
+                    None if rng.next() % 20 == 0 => {
+                        let spot = (cell(m.pos.0) + (rng.next() % 5) as i32 - 2, cell(m.pos.1) + (rng.next() % 4) as i32 - 1, cell(m.pos.2) + (rng.next() % 5) as i32 - 2);
+                        if let Some(state) = shared.world.block_at_resident(spot.0, spot.1, spot.2).filter(|s| enderman_holdable(blocks.name_of(*s))) {
+                            if shared.edit_block(spot, 0).is_ok() {
+                                m.carried = Some(blocks.state_of(blocks.name_of(state)).unwrap_or(state));
+                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried)] }), cell(m.pos.0), cell(m.pos.2));
+                            }
+                        }
+                    }
+                    Some(state) if rng.next() % 2000 == 0 => {
+                        let spot = (cell(m.pos.0) + (rng.next() % 3) as i32 - 1, cell(m.pos.1) + (rng.next() % 3) as i32, cell(m.pos.2) + (rng.next() % 3) as i32 - 1);
+                        let empty = shared.world.block_at_resident(spot.0, spot.1, spot.2).is_some_and(|s| blocks.is_air(s));
+                        if empty && firm(shared, spot.0, spot.1 - 1, spot.2) && shared.edit_block(spot, state).is_ok() {
+                            m.carried = None;
+                            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::OptionalBlock(ENDERMAN_CARRIED, None)] }), cell(m.pos.0), cell(m.pos.2));
+                        }
+                    }
+                    _ => {}
                 }
             }
             // Ridden: its rider's game moves it. A horse not yet tamed throws them off.
@@ -2441,6 +2482,14 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         m.vel.2 = 0.0;
     }
     m.dirty = m.pos != before;
+}
+
+/// The blocks an enderman picks up (the game's `enderman_holdable` tag).
+fn enderman_holdable(name: &str) -> bool {
+    matches!(
+        name,
+        "grass_block" | "dirt" | "coarse_dirt" | "podzol" | "mycelium" | "rooted_dirt" | "moss_block" | "pale_moss_block" | "mud" | "muddy_mangrove_roots" | "sand" | "red_sand" | "gravel" | "clay" | "tnt" | "cactus" | "pumpkin" | "carved_pumpkin" | "melon" | "brown_mushroom" | "red_mushroom" | "crimson_fungus" | "crimson_nylium" | "crimson_roots" | "warped_fungus" | "warped_nylium" | "warped_roots" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "wither_rose" | "torchflower" | "closed_eyeblossom" | "open_eyeblossom"
+    )
 }
 
 /// A zombie knocks at a wooden door in its way: a knock a second, and after
@@ -3188,7 +3237,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     m.gear = equipment(kind, shared.rules.difficulty(), rng);
@@ -3876,6 +3925,23 @@ mod tests {
     }
 
     #[test]
+    fn an_enderman_picks_up_grass() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let mut rng = Rng(5);
+        let enderman = make(&shared, Kind::Enderman, (0.5, -60.0, 0.5), Some((0, 0)), &mut rng);
+        shared.mobs.state().list.push(enderman);
+        let slot = shared.players.reserve(Uuid::from_u128(1), "Watcher", 99).unwrap();
+        let _ = slot.announce();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((60.0, -60.0, 60.0)), rotation: None, on_ground: true });
+        for t in 1..400 {
+            shared.mobs.tick(&shared, t);
+        }
+        let carried = shared.mobs.state().list[0].carried;
+        assert!(carried.is_some_and(|s| shared.world.blocks().name_of(s) == "grass_block"), "{carried:?}");
+    }
+
+    #[test]
     fn a_sheep_is_shorn_once_until_its_wool_grows_back() {
         let shared = flat();
         let mut rng = Rng(5);
@@ -4044,7 +4110,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None }
     }
 
     #[test]
