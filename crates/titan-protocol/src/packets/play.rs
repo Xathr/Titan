@@ -935,10 +935,44 @@ impl Packet for SetCreativeModeSlot {
     const ID: i32 = serverbound::SET_CREATIVE_MODE_SLOT;
 }
 
+/// An item stack the game wrote towards the server (from the creative
+/// inventory) in the form the server writes towards the game. Going that way
+/// each data component's value comes with its length in front, which the
+/// game does not expect coming back; the lengths are taken out. `None` if the
+/// stack does not read as that form to its very end.
+pub fn trusted_stack(untrusted: &[u8]) -> Option<Vec<u8>> {
+    let mut r = Reader::new(untrusted);
+    let count = r.read_varint().ok()?;
+    if count <= 0 {
+        return Some(vec![0]);
+    }
+    let item = r.read_varint().ok()?;
+    let added = r.read_varint().ok()?;
+    let removed = r.read_varint().ok()?;
+    if !(0..=256).contains(&added) || !(0..=256).contains(&removed) {
+        return None;
+    }
+    let mut out = Vec::with_capacity(untrusted.len());
+    out.write_varint(count);
+    out.write_varint(item);
+    out.write_varint(added);
+    out.write_varint(removed);
+    for _ in 0..added {
+        out.write_varint(r.read_varint().ok()?);
+        let len = usize::try_from(r.read_varint().ok()?).ok()?;
+        out.extend_from_slice(r.read_bytes(len).ok()?);
+    }
+    for _ in 0..removed {
+        out.write_varint(r.read_varint().ok()?);
+    }
+    r.is_empty().then_some(out)
+}
+
 impl Decode for SetCreativeModeSlot {
     fn decode(r: &mut Reader<'_>) -> Result<Self> {
         let slot = r.read_i16()?;
-        let stack = r.read_bytes(r.remaining())?.to_vec();
+        // Kept in the form it is sent back in; one that does not read is no item.
+        let stack = trusted_stack(r.read_bytes(r.remaining())?).unwrap_or_else(|| vec![0]);
         let mut inner = Reader::new(&stack);
         let count = inner.read_varint()?;
         let item = if count > 0 { Some(inner.read_varint()?) } else { None };
@@ -1845,8 +1879,9 @@ mod tests {
         };
         // slot 36, count 1, item 1 (stone), no components added or removed
         assert_eq!(decode(&[0, 36, 1, 1, 0, 0]), SetCreativeModeSlot { slot: 36, item: Some(1), stack: vec![1, 1, 0, 0] });
-        // a stack with components: the patch after the item is ignored
-        assert_eq!(decode(&[0, 40, 64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF]).item, Some(178));
+        // a stack with components (each value after its length): kept without the lengths
+        let with = decode(&[0, 40, 64, 0xB2, 0x01, 1, 0, 0x05, 2, 0xFF, 0x7F]);
+        assert_eq!((with.item, with.stack), (Some(178), vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0x7F]));
         // an empty slot is a single zero count
         assert_eq!(decode(&[0, 36, 0]), SetCreativeModeSlot { slot: 36, item: None, stack: vec![0] });
         // negative slots (such as -1 for "dropped") decode too
@@ -2871,6 +2906,19 @@ impl Encode for ContainerSetSlot {
 #[cfg(test)]
 mod slot_tests {
     use super::*;
+
+    #[test]
+    fn creative_stacks_lose_the_lengths_in_front_of_their_data() {
+        // 2 of item 900 with a damage of 5 (component 3) and one removed (component 7).
+        assert_eq!(trusted_stack(&[2, 0x84, 0x07, 1, 1, 3, 1, 5, 7]), Some(vec![2, 0x84, 0x07, 1, 1, 3, 5, 7]));
+        assert_eq!(trusted_stack(&[1, 9, 0, 0]), Some(vec![1, 9, 0, 0]));
+        assert_eq!(trusted_stack(&[0]), Some(vec![0]));
+        assert_eq!(trusted_stack(&[1, 9, 1, 0, 3, 4, 5]), None, "a length longer than what follows");
+        let mut body = vec![0, 36];
+        body.extend([2, 0x84, 0x07, 1, 1, 3, 1, 5, 7]);
+        let set = SetCreativeModeSlot::decode(&mut Reader::new(&body)).unwrap();
+        assert_eq!((set.slot, set.item, set.stack), (36, Some(900), vec![2, 0x84, 0x07, 1, 1, 3, 5, 7]));
+    }
 
     #[test]
     fn blank_and_emptied_stacks_go_out_as_an_empty_slot() {

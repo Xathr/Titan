@@ -122,6 +122,10 @@ impl PlayerData {
         if let (Some(seed), Tag::Compound(items)) = (self.world_seed, &mut tag) {
             items.push(("TitanWorldSeed".to_owned(), Tag::Long(seed)));
         }
+        if let Tag::Compound(items) = &mut tag {
+            // The stacks are all in the form the server sends.
+            items.push(("TitanStacks".to_owned(), Tag::Int(2)));
+        }
         if let (Some((x, y, z)), Tag::Compound(items)) = (self.bed, &mut tag) {
             items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String("minecraft:overworld".into())), ("forced", Tag::Byte(i8::from(self.respawn_forced)))])));
         }
@@ -134,9 +138,13 @@ impl PlayerData {
         let (&[x, y, z], &[yaw, pitch]) = (doubles.as_slice(), floats.as_slice()) else { return None };
         let game_mode = tag.get("playerGameType").and_then(Tag::as_int).unwrap_or(1);
         let mut slots = Vec::new();
+        let fixed = tag.get("TitanStacks").and_then(Tag::as_int).is_some_and(|v| v >= 2);
         for item in tag.get("Inventory").and_then(Tag::as_list).unwrap_or(&[]) {
             let Some(slot) = item.get("Slot").and_then(Tag::as_int).and_then(network_slot) else { continue };
             let stack = match item.get("titan_stack") {
+                // Files from before stacks were kept in one form may hold one from the
+                // creative inventory still in the form the game sent it in: put right.
+                Some(Tag::ByteArray(raw)) if !fixed => titan_protocol::packets::play::trusted_stack(raw).filter(|t| t != raw && t.len() >= 4).unwrap_or_else(|| raw.clone()),
                 Some(Tag::ByteArray(raw)) => raw.clone(),
                 _ => {
                     let name = item.get("id").and_then(Tag::as_str)?;
@@ -265,6 +273,22 @@ mod tests {
 
     fn sample() -> PlayerData {
         PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0 }
+    }
+
+    #[test]
+    fn a_creative_stack_saved_as_the_game_sent_it_is_put_right_on_loading() {
+        // An enchanted, worn diamond pickaxe picked in creative and saved by an earlier
+        // version: each component's value still has its length in front (01, 03).
+        let sent = vec![0x01, 0xB3, 0x08, 0x02, 0x00, 0x03, 0x01, 0x1E, 0x0D, 0x03, 0x01, 0x08, 0x05];
+        let mut data = sample();
+        data.slots = vec![(37, sent)];
+        let Tag::Compound(mut items) = data.to_nbt(Uuid::nil()) else { panic!() };
+        items.retain(|(k, _)| k != "TitanStacks");
+        let loaded = PlayerData::from_nbt(&Tag::Compound(items)).unwrap();
+        assert_eq!(loaded.slots, [(37, vec![0x01, 0xB3, 0x08, 0x02, 0x00, 0x03, 0x1E, 0x0D, 0x01, 0x08, 0x05])]);
+        // Saved now, it is kept as it is.
+        let again = PlayerData::from_nbt(&loaded.to_nbt(Uuid::nil())).unwrap();
+        assert_eq!(again.slots, loaded.slots);
     }
 
     #[test]
