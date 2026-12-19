@@ -511,6 +511,8 @@ struct Looked {
     light: HashMap<(i32, i32), (u64, Vec<LightSlice>)>,
     /// Each chunk's biomes, one for every four blocks each way, and when last asked for.
     biomes: HashMap<(i32, i32), (u64, Vec<u8>)>,
+    /// Whether a structure that brings its own monsters touches each chunk asked about.
+    haunts: HashMap<(i32, i32), bool>,
     /// Counts up as the server runs, so what has not been asked for in a while can go.
     now: u64,
 }
@@ -1067,6 +1069,9 @@ impl World {
             let oldest = looked.now.saturating_sub(LOOKED_KEPT_FOR);
             looked.light.retain(|_, (asked, _)| *asked >= oldest);
             looked.biomes.retain(|_, (asked, _)| *asked >= oldest);
+            if looked.haunts.len() > 8192 {
+                looked.haunts.clear();
+            }
         }
     }
 
@@ -1108,12 +1113,34 @@ impl World {
         self.generator.structure_at(pos)
     }
 
-    /// The creatures the structures in a chunk come with.
+    /// The structure with monsters of its own that a spot is in, if it is in
+    /// one: an ocean monument, a witch's hut or a pillager outpost. Which chunks
+    /// such a structure touches is kept, so asking costs little anywhere else.
+    pub fn haunt_at(&self, pos: (i32, i32, i32)) -> Option<&'static str> {
+        const HAUNTS: [&str; 3] = ["monument", "swamp_hut", "pillager_outpost"];
+        let chunk = (pos.0 >> 4, pos.2 >> 4);
+        let known = self.looked.lock().unwrap_or_else(|e| e.into_inner()).haunts.get(&chunk).copied();
+        let any = match known {
+            Some(any) => any,
+            None => {
+                let any = self.generator.structures_touching(chunk.0, chunk.1).iter().any(|n| HAUNTS.contains(&n.as_str()));
+                self.looked.lock().unwrap_or_else(|e| e.into_inner()).haunts.insert(chunk, any);
+                any
+            }
+        };
+        if !any {
+            return None;
+        }
+        let name = self.generator.structure_at(pos)?;
+        HAUNTS.iter().find(|h| **h == name).copied()
+    }
+
     /// The nearest stronghold to a block, if the world has strongholds.
     pub fn nearest_stronghold(&self, x: i32, z: i32) -> Option<(i32, i32)> {
         self.generator.nearest_stronghold(x, z)
     }
 
+    /// The creatures the structures in a chunk come with.
     pub fn structure_creatures(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
         self.generator.creatures_in(cx, cz)
     }

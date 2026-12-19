@@ -285,7 +285,7 @@ const MERCHANT_MENU: i32 = 20;
 /// Opens a villager's trading window and shows its offers.
 pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, villager: i32, trader: &crate::trades::Trader) {
     let job = crate::trades::PROFESSIONS[usize::from(trader.profession)];
-    let title: String = job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect();
+    let title: String = if trader.profession == crate::trades::WANDERING { "Wandering Trader".to_owned() } else { job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect() };
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, &title);
     shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, trader)));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });

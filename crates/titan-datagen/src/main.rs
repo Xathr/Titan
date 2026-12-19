@@ -1377,9 +1377,11 @@ fn villager_trades(data: &Path) -> Result<String> {
     let bare = |s: &str| s.trim_start_matches("minecraft:").to_owned();
     let mut professions: Vec<_> = std::fs::read_dir(data.join("trade_set")).map_err(|e| e.to_string())?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
     professions.sort();
-    for profession in professions.iter().filter(|p| *p != "wandering_trader") {
-        for level in 1..=5 {
-            let set = read(&data.join(format!("trade_set/{profession}/level_{level}.json")))?;
+    for profession in professions.iter() {
+        // The wandering trader has no levels: what it buys, its common and its rarer wares stand in for three.
+        let sets: Vec<String> = if profession == "wandering_trader" { ["buying", "common", "uncommon"].map(str::to_owned).to_vec() } else { (1..=5).map(|l| format!("level_{l}")).collect() };
+        for (level, file) in sets.iter().enumerate().map(|(i, f)| (i + 1, f)) {
+            let set = read(&data.join(format!("trade_set/{profession}/{file}.json")))?;
             let amount = set["amount"].as_i64().unwrap_or(2);
             out.push_str(&format!("L {profession} {level} {amount}\n"));
             let tag = set["trades"].as_str().unwrap_or("").trim_start_matches('#');

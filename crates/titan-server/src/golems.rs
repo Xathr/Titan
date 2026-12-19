@@ -16,7 +16,7 @@ pub fn built(shared: &Shared, pos: Pos) {
             try_build(shared, pos);
         }
         // The body may be finished last too, under a head already there.
-        "soul_sand" | "soul_soil" | "iron_block" => {
+        "soul_sand" | "soul_soil" | "iron_block" | "snow_block" => {
             for dy in 1..=2 {
                 for dx in -2..=2 {
                     for dz in -2..=2 {
@@ -39,6 +39,9 @@ fn try_build(shared: &Shared, head_pos: Pos) -> bool {
     let name_at = |p: Pos| shared.world.block_at(p.0, p.1, p.2).map_or("", |s| blocks.name_of(s));
     let empty = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s));
     let wither = matches!(name_at(head_pos), "wither_skeleton_skull" | "wither_skeleton_wall_skull");
+    if !wither && small_golem(shared, head_pos) {
+        return true;
+    }
     let is_head = |n: &str| if wither { matches!(n, "wither_skeleton_skull" | "wither_skeleton_wall_skull") } else { matches!(n, "carved_pumpkin" | "jack_o_lantern") };
     let is_body = |n: &str| if wither { matches!(n, "soul_sand" | "soul_soil") } else { n == "iron_block" };
     for axis in [(1, 0), (0, 1)] {
@@ -82,6 +85,47 @@ fn try_build(shared: &Shared, head_pos: Pos) -> bool {
     false
 }
 
+/// The chest a block of copper becomes, as weathered and as waxed as the block was.
+fn copper_chest_of(block: &str) -> Option<String> {
+    let plain = block.strip_suffix("_block").unwrap_or(block);
+    plain.ends_with("copper").then(|| format!("{plain}_chest"))
+}
+
+/// A pumpkin on two blocks of snow is a snow golem; on a block of copper, a
+/// copper golem, and the copper is the chest it keeps.
+fn small_golem(shared: &Shared, head: Pos) -> bool {
+    let blocks = shared.world.blocks();
+    let name_at = |p: Pos| shared.world.block_at(p.0, p.1, p.2).map_or("", |s| blocks.name_of(s));
+    let (below, foot) = ((head.0, head.1 - 1, head.2), (head.0, head.1 - 2, head.2));
+    let dust = |p: Pos| {
+        if let Some(state) = shared.world.block_at(p.0, p.1, p.2) {
+            shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: p, data: i32::from(state) }), p.0, p.2);
+        }
+    };
+    let (name, stands) = if name_at(below) == "snow_block" && name_at(foot) == "snow_block" {
+        for p in [head, below, foot] {
+            dust(p);
+            let _ = shared.edit_block(p, 0);
+        }
+        ("snow_golem", foot)
+    } else if let Some(chest) = copper_chest_of(name_at(below)).and_then(|chest| blocks.parse_state(&chest).ok()) {
+        dust(head);
+        let _ = shared.edit_block(head, 0);
+        let _ = shared.edit_block(below, chest);
+        ("copper_golem", head)
+    } else {
+        return false;
+    };
+    let at = (f64::from(stands.0) + 0.5, f64::from(stands.1) + 0.05, f64::from(stands.2) + 0.5);
+    shared.mobs.summon(shared, name, at);
+    for (uuid, p) in shared.players.targets_all() {
+        if (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 25.0 {
+            crate::advancements::award(shared, uuid, "summoned_entity", &crate::advancements::Event { entity: Some(name), ..Default::default() });
+        }
+    }
+    true
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -93,6 +137,25 @@ mod tests {
 
     fn put(shared: &Shared, pos: Pos, name: &str) {
         shared.edit_block(pos, shared.world.blocks().parse_state(name).unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_pumpkin_on_snow_or_copper_is_a_small_golem() {
+        let shared = flat();
+        put(&shared, (5, -60, 5), "snow_block");
+        put(&shared, (5, -59, 5), "snow_block");
+        built(&shared, (5, -59, 5));
+        put(&shared, (5, -58, 5), "carved_pumpkin[facing=north]");
+        built(&shared, (5, -58, 5));
+        let air = |p: Pos| shared.world.blocks().is_air(shared.world.block_at(p.0, p.1, p.2).unwrap());
+        assert!(air((5, -60, 5)) && air((5, -59, 5)) && air((5, -58, 5)));
+        put(&shared, (9, -60, 9), "exposed_copper");
+        put(&shared, (9, -59, 9), "carved_pumpkin[facing=north]");
+        built(&shared, (9, -59, 9));
+        assert!(air((9, -59, 9)));
+        assert_eq!(shared.world.blocks().name_of(shared.world.block_at(9, -60, 9).unwrap()), "exposed_copper_chest");
+        let types: Vec<i32> = shared.mobs.bodies().iter().filter_map(|b| shared.mobs.type_of(b.0)).collect();
+        assert!(types.contains(&126) && types.contains(&28), "{types:?}");
     }
 
     #[test]

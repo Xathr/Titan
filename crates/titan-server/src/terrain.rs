@@ -386,12 +386,17 @@ impl Generator {
         *self.vanilla.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
-    /// The creatures the structures in a chunk come with: where each stands and its kind.
     /// The structure whose piece holds the block at a spot, if one does.
     pub fn structure_at(&self, pos: (i32, i32, i32)) -> Option<String> {
         self.vanilla()?.overworld.structure_at(pos.0, pos.1, pos.2)
     }
 
+    /// The names of the structures whose boxes touch a chunk.
+    pub fn structures_touching(&self, cx: i32, cz: i32) -> Vec<String> {
+        self.vanilla().map_or_else(Vec::new, |v| v.overworld.structures_touching(cx, cz))
+    }
+
+    /// The creatures the structures in a chunk come with: where each stands and its kind.
     pub fn creatures_in(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
         self.vanilla().map_or_else(Vec::new, |v| v.overworld.chunk_creatures(cx, cz))
     }

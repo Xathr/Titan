@@ -626,6 +626,11 @@ impl Overworld {
 
     /// The structure whose piece holds the block at a spot, if one does (where
     /// a structure brings its own creatures, as a fortress does).
+    /// The names of the structures whose boxes touch a chunk.
+    pub fn structures_touching(&self, cx: i32, cz: i32) -> Vec<String> {
+        self.structures.reaching(cx, cz, self).iter().map(|s| s.name.clone()).collect()
+    }
+
     pub fn structure_at(&self, x: i32, y: i32, z: i32) -> Option<String> {
         let starts = self.structures.reaching(x >> 4, z >> 4, self);
         starts

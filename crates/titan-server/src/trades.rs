@@ -10,7 +10,11 @@ use std::sync::OnceLock;
 use crate::menu::Stack;
 
 /// The professions, as the `minecraft:villager_profession` registry numbers them.
-pub const PROFESSIONS: [&str; 15] = ["none", "armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason", "nitwit", "shepherd", "toolsmith", "weaponsmith"];
+pub const PROFESSIONS: [&str; 16] = ["none", "armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason", "nitwit", "shepherd", "toolsmith", "weaponsmith", "wandering_trader"];
+
+/// The wandering trader, kept with the jobs though it is not one: its three
+/// "levels" are what it buys, its common wares and its rarer ones.
+pub const WANDERING: u8 = 15;
 
 /// The experience a villager needs for each level after the first (`VillagerData`).
 const LEVEL_XP: [u32; 4] = [10, 70, 150, 250];
@@ -166,6 +170,17 @@ impl Trader {
         trader
     }
 
+    /// A wandering trader: two things it buys, five common wares and two rarer ones, for good.
+    pub fn wandering(roll: &mut dyn FnMut(usize) -> usize) -> Self {
+        let mut trader = Self { profession: WANDERING, level: 1, xp: 0, offers: Vec::new() };
+        for part in 1..=3 {
+            trader.level = part;
+            trader.add_offers(roll);
+        }
+        trader.level = 1;
+        trader
+    }
+
     /// Whether it has anything to trade at all (a nitwit or a villager without a job does not).
     pub fn trades(&self) -> bool {
         !self.offers.is_empty()
@@ -188,6 +203,9 @@ impl Trader {
     pub fn traded(&mut self, offer: usize, roll: &mut dyn FnMut(usize) -> usize) -> bool {
         let Some(o) = self.offers.get_mut(offer) else { return false };
         o.uses += 1;
+        if self.profession == WANDERING {
+            return false;
+        }
         self.xp += o.trade.xp.max(0) as u32;
         let next = LEVEL_XP.get(usize::from(self.level) - 1).copied();
         if next.is_some_and(|need| self.xp >= need) && self.level < 5 {
@@ -200,6 +218,9 @@ impl Trader {
 
     /// Restocks every offer, as a villager does at its workstation.
     pub fn restock(&mut self) {
+        if self.profession == WANDERING {
+            return;
+        }
         for o in &mut self.offers {
             o.uses = 0;
         }
@@ -241,7 +262,7 @@ impl Trader {
 
     /// The level bar: progress toward the next level is shown until the last.
     pub fn shows_progress(&self) -> bool {
-        self.level < 5
+        self.level < 5 && self.profession != WANDERING
     }
 }
 
@@ -263,7 +284,7 @@ pub fn offers_packet(window: i32, trader: &Trader) -> titan_protocol::packets::p
         })
         .collect();
     let total = trader.xp as i32;
-    MerchantOffers { window, offers, level: i32::from(trader.level), xp: total, show_progress: trader.shows_progress(), can_restock: true }
+    MerchantOffers { window, offers, level: i32::from(trader.level), xp: total, show_progress: trader.shows_progress(), can_restock: trader.profession != WANDERING }
 }
 
 #[cfg(test)]
@@ -274,7 +295,14 @@ mod tests {
     fn every_job_has_trades_from_the_game() {
         for (i, name) in PROFESSIONS.iter().enumerate() {
             let first = &table().levels[i][0];
-            if matches!(*name, "none" | "nitwit") {
+            if i == usize::from(WANDERING) {
+                assert_eq!((first.0, table().levels[i][1].0, table().levels[i][2].0), (2, 5, 2));
+                let mut pick = |n: usize| n - 1;
+                let mut trader = Trader::wandering(&mut pick);
+                assert!(trader.offers.len() >= 8 && !trader.shows_progress(), "{}", trader.offers.len());
+                assert!(!trader.traded(0, &mut pick) && trader.level == 1);
+                assert_eq!(Trader::from_token(&trader.to_token()).unwrap(), trader);
+            } else if matches!(*name, "none" | "nitwit") {
                 assert!(first.1.is_empty());
             } else {
                 assert!(first.0 >= 2 && !first.1.is_empty(), "{name}");
