@@ -174,7 +174,7 @@ mod tests {
     #[test]
     fn the_older_way_packs_the_details_into_the_host() {
         let host = legacy_host("play.example.com", &player(), None);
-        assert_eq!(host, "play.example.com\0203.0.113.7\0069a79f444e94726a5befca90e38aaf5\0[{\"name\":\"textures\",\"value\":\"abc\",\"signature\":\"sig\"}]");
+        assert_eq!(host, "play.example.com\x00203.0.113.7\x00069a79f444e94726a5befca90e38aaf5\x00[{\"name\":\"textures\",\"value\":\"abc\",\"signature\":\"sig\"}]");
         let guarded = legacy_host("h", &Forwarded { properties: Vec::new(), ..player() }, Some("tok"));
         assert!(guarded.ends_with("\0[{\"name\":\"bungeeguard-token\",\"value\":\"tok\",\"signature\":\"\"}]"));
     }

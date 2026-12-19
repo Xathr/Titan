@@ -105,6 +105,19 @@ blocks, and so on. They run sandboxed, so a broken plugin can't take the
 server down. [docs/PLUGINS.md](docs/PLUGINS.md) explains how to write one,
 and there's a working example in [`plugin-example/`](plugin-example).
 
+## A proxy for several servers
+
+`titan-proxy` is a separate program that puts one address in front of many
+servers and lets players move between them with `/server`. The servers can
+be Titan, Paper, Folia, Purpur or others. It checks accounts once, tells
+each server who the player really is, and passes packets through without
+decoding them, so it stays small too (about 5 MB idle).
+[docs/PROXY.md](docs/PROXY.md) has the setup.
+
+```bash
+cargo build --release -p titan-proxy
+```
+
 ## How light is it?
 
 These are numbers from release builds. There's more detail in
@@ -126,6 +139,7 @@ These are numbers from release builds. There's more detail in
 | `titan-server` | The server itself (the `titan` binary) |
 | `titan-worldgen` | World generation |
 | `titan-multiversion` | Translation for older clients |
+| `titan-proxy` | The proxy for running several servers behind one address ([docs/PROXY.md](docs/PROXY.md)) |
 | `titan-bot` | A fake player for load testing ([docs/TESTING.md](docs/TESTING.md)) |
 | `titan-datagen` | Builds the game data that gets embedded ([docs/DATAGEN.md](docs/DATAGEN.md)) |
 

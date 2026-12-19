@@ -134,7 +134,8 @@ hub_command = true
 # PROXY protocol header (v1 or v2). Leave off otherwise, or nobody can connect.
 proxy_protocol = false
 
-# Threads handling connections. 0 picks by the machine (up to 4).
+# Threads handling connections. 0 uses two (one on a single-core machine), which is
+# enough for thousands of players; more threads cost a little more CPU, not less.
 worker_threads = 0
 connect_timeout_seconds = 5
 debug = false

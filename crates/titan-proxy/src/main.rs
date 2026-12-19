@@ -48,7 +48,9 @@ fn main() {
         Vec::new()
     };
     let threads = match config.worker_threads {
-        0 => std::thread::available_parallelism().map_or(1, usize::from).min(4),
+        // Passing packets on is light work, and every extra thread is more waking up
+        // and going back to sleep: two carry thousands of players.
+        0 => std::thread::available_parallelism().map_or(1, usize::from).min(2),
         n => n,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()

@@ -1212,6 +1212,7 @@ name = "titan-proxy"
 version = "0.80.0"
 dependencies = [
  "flate2",
+ "miniz_oxide",
  "rand_core",
  "rsa",
  "serde",

@@ -13,7 +13,10 @@ use std::cell::RefCell;
 use std::io;
 use std::time::Duration;
 
-use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
+use flate2::{Compress, Compression, FlushCompress, Status};
+use miniz_oxide::inflate::TINFLStatus;
+use miniz_oxide::inflate::core::inflate_flags::{TINFL_FLAG_PARSE_ZLIB_HEADER, TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF};
+use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
 use titan_protocol::crypto::{Decrypt, Encrypt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
@@ -81,26 +84,27 @@ thread_local! {
     /// One inflater and one deflater for each worker thread, used by whichever
     /// connection that thread is serving: their state (tens of kilobytes, and
     /// hundreds for the deflater) is not paid once for every player.
-    static INFLATER: RefCell<Decompress> = RefCell::new(Decompress::new(true));
+    static INFLATER: RefCell<Box<DecompressorOxide>> = RefCell::new(Box::default());
     static DEFLATER: RefCell<Option<(u32, Compress)>> = const { RefCell::new(None) };
 }
 
 /// Inflates the whole of a compressed packet, which must come to `size` bytes.
+///
+/// The packet is inflated straight into its own buffer: there is no sliding
+/// window to keep (or to clear between packets), as a stream would need.
 pub fn inflate(data: &[u8], size: usize) -> io::Result<Vec<u8>> {
     if size > MAX_PLAIN {
         return Err(bad("a packet that expands too far"));
     }
     INFLATER.with(|cell| {
         let mut z = cell.borrow_mut();
-        z.reset(true);
-        // One byte more than claimed, so a packet that lies about its size is caught
-        // without letting it take more memory than that.
-        let mut out = Vec::with_capacity(size + 1);
-        let status = z.decompress_vec(data, &mut out, FlushDecompress::Finish).map_err(|_| bad("a badly compressed packet"))?;
-        if out.len() != size || status != Status::StreamEnd {
-            return Err(bad("a badly compressed packet"));
+        z.init();
+        let mut out = vec![0u8; size];
+        // A packet that claims to be smaller than it is runs out of room, and is refused.
+        match decompress(&mut z, data, &mut out, 0, TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF) {
+            (TINFLStatus::Done, _, written) if written == size => Ok(out),
+            _ => Err(bad("a badly compressed packet")),
         }
-        Ok(out)
     })
 }
 
@@ -108,11 +112,13 @@ pub fn inflate(data: &[u8], size: usize) -> io::Result<Vec<u8>> {
 fn inflate_start(data: &[u8]) -> io::Result<[u8; 5]> {
     INFLATER.with(|cell| {
         let mut z = cell.borrow_mut();
-        z.reset(true);
+        z.init();
         let mut out = [0u8; 5];
-        z.decompress(data, &mut out, FlushDecompress::None).map_err(|_| bad("a badly compressed packet"))?;
-        // A packet shorter than five bytes leaves the rest as zeroes, which end the number.
-        Ok(out)
+        match decompress(&mut z, data, &mut out, 0, TINFL_FLAG_PARSE_ZLIB_HEADER | TINFL_FLAG_USING_NON_WRAPPING_OUTPUT_BUF) {
+            // A packet shorter than five bytes leaves the rest as zeroes, which end the number.
+            (TINFLStatus::Done | TINFLStatus::HasMoreOutput, _, _) => Ok(out),
+            _ => Err(bad("a badly compressed packet")),
+        }
     })
 }
 
