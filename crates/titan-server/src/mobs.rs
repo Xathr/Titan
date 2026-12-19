@@ -1591,9 +1591,45 @@ impl Mobs {
 
     /// A player used shears on a creature: a sheep with its wool gives one to
     /// three of it and is shorn. Returns whether something was shorn.
+    /// A player holds an empty bucket or bowl out to a creature: a grown cow,
+    /// mooshroom or goat fills the bucket with milk, a mooshroom the bowl with
+    /// stew. Returns what the empty one becomes.
+    pub fn milk(&self, shared: &Shared, entity_id: i32, held: &str) -> Option<&'static str> {
+        let state = self.state();
+        let m = state.list.iter().find(|m| m.id == entity_id && m.dead == 0 && m.baby == 0)?;
+        let (filled, sound) = match (m.kind, held) {
+            (Kind::Cow, "bucket") => ("milk_bucket", "entity.cow.milk"),
+            (Kind::Mooshroom, "bucket") => ("milk_bucket", "entity.cow.milk"),
+            (Kind::Goat, "bucket") => ("milk_bucket", "entity.goat.milk"),
+            (Kind::Mooshroom, "bowl") => ("mushroom_stew", "entity.mooshroom.milk"),
+            _ => return None,
+        };
+        if let Some(sound) = crate::sounds::id(sound) {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::PLAYERS, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+        }
+        Some(filled)
+    }
+
     pub fn shear(&self, shared: &Shared, entity_id: i32) -> bool {
         let mut state = self.state();
         let State { list, rng, .. } = &mut *state;
+        // A shorn mooshroom is a cow, and its mushrooms fall off.
+        if let Some(i) = list.iter().position(|m| m.id == entity_id && m.dead == 0 && m.kind == Kind::Mooshroom && m.baby == 0) {
+            let was = list.remove(i);
+            shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![was.id] }));
+            let mut cow = make(shared, Kind::Cow, was.pos, was.home, rng);
+            cow.health = was.health.min(cow.health);
+            list.push(cow);
+            if let Some(sound) = crate::sounds::id("entity.mooshroom.shear") {
+                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::PLAYERS, entity_id, volume: 1.0, pitch: 1.0 }), cell(was.pos.0), cell(was.pos.2));
+            }
+            crate::particles::show(shared, "explosion", (was.pos.0, was.pos.1 + 0.7, was.pos.2), (0.0, 0.0, 0.0), 0.0, 1);
+            drop(state);
+            if let Some(mushroom) = crate::drops::item_named("red_mushroom") {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), (was.pos.0, was.pos.1 + 1.0, was.pos.2), crate::drops::stack_of(mushroom, 5));
+            }
+            return true;
+        }
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && m.kind == Kind::Sheep && m.baby == 0 && !m.sheared) else { return false };
         m.sheared = true;
         let wool = format!("{}_wool", COLOURS[(m.look & 15) as usize]);
@@ -2164,6 +2200,12 @@ impl Mobs {
         // Where every creature is, for those that fight other creatures, and where each player is.
         let bodies: Vec<(i32, (f64, f64, f64), Kind)> = list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, m.kind)).collect();
         let owners: std::collections::HashMap<Uuid, (f64, f64, f64)> = shared.players.targets_all().into_iter().collect();
+        // What players hold (animals follow their food), the animals in love, the grown ones
+        // (their young keep by them) and the smallest cubes (frogs eat them).
+        let holding = shared.players.holding();
+        let in_love: Vec<(i32, (f64, f64, f64), Kind)> = list.iter().filter(|m| m.dead == 0 && m.love > 0).map(|m| (m.id, m.pos, m.kind)).collect();
+        let grown: Vec<((f64, f64, f64), Kind)> = list.iter().filter(|m| m.dead == 0 && m.baby == 0 && !m.kind.hostile()).map(|m| (m.pos, m.kind)).collect();
+        let small: std::collections::HashSet<i32> = list.iter().filter(|m| m.size == 1).map(|m| m.id).collect();
         // Blows creatures dealt other creatures this tick: whom, how hard, from where.
         let mut blows: Vec<(i32, f32, (f64, f64, f64))> = Vec::new();
         // Creatures called up this tick (an evoker's vexes): what, and where.
@@ -2300,6 +2342,36 @@ impl Mobs {
                                 Some(trader) if d2(trader.1) > 36.0 => m.target = Some((trader.1 .0, trader.1 .2)),
                                 Some(_) => {}
                                 None => m.timer = m.timer.max(47_000),
+                            }
+                        }
+                    }
+                    // A hen lays an egg every five to ten minutes.
+                    Kind::Chicken if m.baby == 0 && m.mount.is_none() => {
+                        if m.timer == 0 {
+                            m.timer = 6000 + (rng.next() % 6000) as u32;
+                        }
+                        m.timer -= 1;
+                        if m.timer == 0 {
+                            if let Some(egg) = crate::drops::item_named("egg") {
+                                shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + 0.3, m.pos.2), crate::drops::stack_of(egg, 1));
+                            }
+                            if let Some(sound) = crate::sounds::id("entity.chicken.egg") {
+                                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                            }
+                        }
+                    }
+                    // A pufferfish poisons whoever swims up against it; a dolphin speeds the swimmers near it.
+                    Kind::Pufferfish | Kind::Dolphin if ticks % 20 == i64::from(m.id.rem_euclid(20)) => {
+                        let (reach, effect, time) = if m.kind == Kind::Pufferfish { (2.0, crate::effects::effect_id("poison"), 60) } else { (9.0, crate::effects::effect_id("dolphins_grace"), 100) };
+                        for (uuid, p) in targets.iter().filter(|(_, p)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) < reach * reach) {
+                            if m.kind == Kind::Dolphin && !water_at(shared, cell(p.0), cell(p.1 + 0.5), cell(p.2)) {
+                                continue;
+                            }
+                            if let Some(id) = effect {
+                                shared.players.give_effect(*uuid, crate::effects::Effect { id, amplifier: 0, ticks: time });
+                            }
+                            if m.kind == Kind::Pufferfish {
+                                shared.players.hit_player(*uuid, shared.rules.monster_damage(2.0), m.id, (0.0, 0.0));
                             }
                         }
                     }
@@ -2509,6 +2581,9 @@ impl Mobs {
                 }
                 continue;
             }
+            if !m.kind.hostile() && m.angry == 0 && m.rider.is_none() && m.mount.is_none() && !m.sitting && m.admire == 0 {
+                animal_mind(shared, m, &Around { bodies: &bodies, targets: &targets, sneaking: &sneaking, holding: &holding, in_love: &in_love, grown: &grown, small: &small }, &mut blows, ticks, rng);
+            }
             if m.kind.hostile() || m.angry > 0 {
                 if m.cooldown > 0 {
                     m.cooldown -= 1;
@@ -2517,7 +2592,12 @@ impl Mobs {
                 if m.kind.undead_burns() && !dark_sky && ticks % 20 == i64::from(m.id.rem_euclid(20)) && shared.weather() == 0 && !m.gear.iter().any(|g| g.0 == 5) && !water_at(shared, cell(m.pos.0), cell(m.pos.1 + 0.3), cell(m.pos.2)) && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
                     set_alight(shared, m, 160);
                 }
-                let prey = prey_of(shared, m, &targets, &sneaking, ticks, dark_sky, rng);
+                // What it dreads comes first: a creeper runs from a cat, a skeleton from a wolf.
+                let dread = dread_of(m, &bodies, &targets, &sneaking);
+                if let Some(from) = dread {
+                    flee(m, from);
+                }
+                let prey = if dread.is_some() { None } else { prey_of(shared, m, &targets, &sneaking, ticks, dark_sky, rng) };
                 m.hunting = prey.is_some();
                 if let Some((id, p, d2)) = prey {
                     m.target = Some((p.0, p.2));
@@ -3102,6 +3182,10 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         m.on_ground = false;
     } else {
         m.vel.1 = (m.vel.1 - 0.08) * 0.98;
+        // A chicken flaps its way down.
+        if m.kind == Kind::Chicken && m.vel.1 < 0.0 {
+            m.vel.1 *= 0.6;
+        }
         let ny = m.pos.1 + m.vel.1;
         if m.vel.1 <= 0.0 && firm(cx, cell(ny), cz) {
             m.fall += (m.pos.1 - f64::from(cell(ny) + 1)).max(0.0) as f32;
@@ -3136,6 +3220,156 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         m.vel.2 = 0.0;
     }
     m.dirty = m.pos != before;
+}
+
+/// What a creature can tell of the world round it in one tick.
+struct Around<'a> {
+    /// Every living creature: its id, where it is, its kind.
+    bodies: &'a [(i32, (f64, f64, f64), Kind)],
+    /// The players creatures may go for.
+    targets: &'a [(Uuid, (f64, f64, f64))],
+    sneaking: &'a std::collections::HashSet<Uuid>,
+    holding: &'a [(Uuid, (f64, f64, f64), [Option<&'static str>; 2])],
+    in_love: &'a [(i32, (f64, f64, f64), Kind)],
+    grown: &'a [((f64, f64, f64), Kind)],
+    small: &'a std::collections::HashSet<i32>,
+}
+
+/// Turns a creature to run from a spot: a few blocks the other way, at its fleeing pace.
+fn flee(m: &mut Mob, from: (f64, f64, f64)) {
+    let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
+    let far = (dx * dx + dz * dz).sqrt().max(0.01);
+    m.target = Some((m.pos.0 + dx / far * 8.0, m.pos.2 + dz / far * 8.0));
+    m.panic = m.panic.max(15);
+    m.hunting = false;
+    m.wait = 0;
+}
+
+/// What a creature runs from, if any of it is near (the game's
+/// `AvoidEntityGoal`s): where the nearest such thing is.
+fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>) -> Option<(f64, f64, f64)> {
+    let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
+    // Which creatures, how near; and how near a player (a sneaking one does not count for a fox).
+    let (creatures, near, players): (fn(Kind) -> bool, f64, f64) = match m.kind {
+        Kind::Creeper => (|k| matches!(k, Kind::Cat | Kind::Ocelot), 6.0, 0.0),
+        Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::WitherSkeleton => (|k| k == Kind::Wolf, 6.0, 0.0),
+        Kind::Rabbit => (|k| k == Kind::Wolf || k.hostile(), 10.0, 8.0),
+        Kind::Fox => (|k| matches!(k, Kind::Wolf | Kind::PolarBear), 8.0, 16.0),
+        Kind::Ocelot => (|_| false, 0.0, 10.0),
+        Kind::Cat if !m.tamed => (|_| false, 0.0, 7.0),
+        Kind::Evoker | Kind::Illusioner => (|_| false, 0.0, 8.0),
+        Kind::Villager | Kind::WanderingTrader => (|k| matches!(k, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Zoglin | Kind::Vex) || (k.raider() && k != Kind::Witch), 8.0, 0.0),
+        Kind::Phantom => (|k| k == Kind::Cat, 16.0, 0.0),
+        _ => return None,
+    };
+    let beast = bodies.iter().filter(|b| b.0 != m.id && creatures(b.2) && d2(b.1) < near * near).map(|b| b.1);
+    let fox = m.kind == Kind::Fox;
+    let person = targets.iter().filter(|(id, p)| d2(*p) < players * players && !(fox && sneaking.contains(id))).map(|t| t.1);
+    beast.chain(person).min_by(|a, b| d2(*a).total_cmp(&d2(*b)))
+}
+
+/// What a kind of animal hunts, how far off it notices it and how hard it bites.
+fn quarry_of(m: &Mob) -> Option<(fn(Kind) -> bool, f64, f32)> {
+    Some(match m.kind {
+        Kind::Wolf if !m.tamed && m.baby == 0 => (|k| matches!(k, Kind::Sheep | Kind::Rabbit | Kind::Fox | Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::WitherSkeleton), 16.0, 4.0),
+        Kind::Fox if m.baby == 0 => (|k| matches!(k, Kind::Chicken | Kind::Rabbit), 16.0, 2.0),
+        Kind::Ocelot if m.baby == 0 => (|k| k == Kind::Chicken, 16.0, 3.0),
+        Kind::Cat if !m.tamed && m.baby == 0 => (|k| k == Kind::Rabbit, 16.0, 3.0),
+        Kind::PolarBear if m.baby == 0 => (|k| k == Kind::Fox, 10.0, 6.0),
+        Kind::Axolotl => (|k| matches!(k, Kind::Cod | Kind::Salmon | Kind::TropicalFish | Kind::Pufferfish | Kind::Squid | Kind::GlowSquid | Kind::Tadpole | Kind::Drowned | Kind::Guardian), 8.0, 2.0),
+        Kind::Frog => (|k| matches!(k, Kind::Slime | Kind::MagmaCube), 10.0, 10.0),
+        _ => return None,
+    })
+}
+
+/// What an animal makes up its mind to do this tick, by the game's order of
+/// things: run from what it dreads, go to its mate, hunt, follow the food a
+/// player holds out, keep by its parents. Otherwise it is left to wander.
+#[allow(clippy::too_many_arguments)]
+fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Vec<(i32, f32, (f64, f64, f64))>, ticks: i64, rng: &mut Rng) {
+    let was_going = std::mem::take(&mut m.hunting);
+    if m.panic > 0 {
+        return;
+    }
+    let pos = m.pos;
+    let d2 = |p: (f64, f64, f64)| (p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2) + (p.2 - pos.2).powi(2);
+    if let Some(from) = dread_of(m, around.bodies, around.targets, around.sneaking) {
+        flee(m, from);
+        return;
+    }
+    // Animals in love go to each other.
+    if m.love > 0 {
+        if let Some(mate) = around.in_love.iter().filter(|l| l.0 != m.id && l.2 == m.kind && d2(l.1) < 64.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))) {
+            m.target = Some((mate.1 .0, mate.1 .2));
+            m.hunting = true;
+            return;
+        }
+    }
+    if let Some((quarry, range, bite)) = quarry_of(m) {
+        m.cooldown = m.cooldown.saturating_sub(1);
+        let frog = m.kind == Kind::Frog;
+        let found = around.bodies.iter().filter(|b| quarry(b.2) && d2(b.1) < range * range && (!frog || around.small.contains(&b.0))).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)));
+        if let Some(&(id, at, _)) = found {
+            m.target = Some((at.0, at.2));
+            m.hunting = true;
+            // A frog's tongue reaches a little way; the rest must come up close.
+            let reach = if frog { 3.0 } else { reach_of(m) + 0.4 };
+            if d2(at) < reach * reach && m.cooldown == 0 {
+                m.cooldown = 20;
+                blows.push((id, bite, pos));
+                m.yaw = (-(at.0 - pos.0)).atan2(at.2 - pos.2).to_degrees() as f32;
+                let sound = match m.kind {
+                    Kind::Frog => "entity.frog.eat",
+                    Kind::Fox => "entity.fox.bite",
+                    Kind::Axolotl => "entity.axolotl.attack",
+                    _ => "",
+                };
+                if let Some(sound) = crate::sounds::id(sound) {
+                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(pos.0), cell(pos.2));
+                }
+            }
+            return;
+        }
+    }
+    // Food held out within ten blocks draws it, up to a couple of blocks off.
+    let kind = m.kind;
+    let tempter = around.holding.iter().filter(|h| d2(h.1) < 100.0 && h.2.iter().flatten().any(|item| kind.eats(item))).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)));
+    if let Some((_, at, _)) = tempter {
+        if d2(*at) > 6.25 {
+            m.target = Some((at.0, at.2));
+            m.hunting = true;
+        } else {
+            // Near enough: it stands and looks at them.
+            m.target = None;
+            m.path.clear();
+            m.wait = 10;
+            let yaw = (-(at.0 - pos.0)).atan2(at.2 - pos.2).to_degrees() as f32;
+            if (yaw - m.yaw).abs() > 5.0 {
+                m.yaw = yaw;
+                shared.players.broadcast_near(frame(&MoveEntityPosRot { entity_id: m.id, delta: [0, 0, 0], yaw, pitch: 0.0, on_ground: m.on_ground }), cell(pos.0), cell(pos.2));
+                shared.players.broadcast_near(frame(&RotateHead { entity_id: m.id, yaw }), cell(pos.0), cell(pos.2));
+            }
+        }
+        return;
+    }
+    // The young keep by a grown one of their kind.
+    if m.baby > 0 && m.baby != ALWAYS_A_BABY {
+        if (ticks + i64::from(m.id)).rem_euclid(10) == 0 || was_going {
+            if let Some((at, _)) = around.grown.iter().filter(|g| g.1 == kind && d2(g.0) < 256.0).min_by(|a, b| d2(a.0).total_cmp(&d2(b.0))) {
+                if d2(*at) > 9.0 {
+                    m.target = Some((at.0, at.2));
+                    m.hunting = true;
+                    return;
+                }
+            }
+        }
+    }
+    // Whatever it was going after is gone: it stops and thinks again.
+    if was_going {
+        m.target = None;
+        m.path.clear();
+        m.wait = 10 + (rng.next() % 30) as u32;
+    }
 }
 
 /// Sets a creature on fire for so many ticks (or keeps it burning that long).
@@ -5742,6 +5976,55 @@ mod tests {
             shared.mobs.tick(&shared, t);
         }
         assert!(!shared.mobs.state().list.iter().any(|m| m.kind == Kind::Zombie && m.dead == 0), "burnt away");
+    }
+
+    #[test]
+    fn animals_follow_food_and_their_parents_hunt_flee_and_give_eggs_and_milk() {
+        let shared = flat_with_a_player();
+        shared.players.set_game_mode("Near", 0);
+        let wheat = crate::drops::stack_of(crate::drops::item_named("wheat").unwrap(), 1);
+        shared.players.give(Uuid::from_u128(1), &wheat);
+        let held = shared.players.holding();
+        assert!(held[0].2.iter().flatten().any(|i| *i == "wheat"), "{:?}", held[0].2);
+        let mut rng = Rng(21);
+        let mut add = |kind: Kind, at: (f64, f64), baby: u32| {
+            let m = make(&shared, kind, (at.0, -60.0, at.1), Some((0, 0)), &mut rng);
+            let id = m.id;
+            shared.mobs.state().list.push(Mob { baby, timer: if kind == Kind::Chicken { 40 } else { 0 }, ..m });
+            id
+        };
+        // A cow eight blocks from the player and their wheat; a pig that does not care for wheat.
+        let cow = add(Kind::Cow, (20.5, 12.5), 0);
+        let pig = add(Kind::Pig, (12.5, 20.5), 0);
+        // A lamb a long way from the only grown sheep; a wolf with that sheep in sight.
+        let sheep = add(Kind::Sheep, (40.5, 40.5), 0);
+        let lamb = add(Kind::Sheep, (40.5, 52.5), GROW_TICKS);
+        let wolf = add(Kind::Wolf, (52.5, 40.5), 0);
+        // A creeper with a cat beside it, and a hen about to lay.
+        let creeper = add(Kind::Creeper, (-20.5, -20.5), 0);
+        let _cat = add(Kind::Cat, (-22.5, -20.5), 0);
+        let _hen = add(Kind::Chicken, (30.5, -10.5), 0);
+        let at = |id: i32| shared.mobs.state().list.iter().find(|m| m.id == id).map(|m| m.pos);
+        let far = |a: (f64, f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.2 - b.1);
+        for t in 1..=120 {
+            shared.mobs.tick(&shared, t);
+        }
+        assert!(far(at(cow).unwrap(), (12.0, 12.0)) < 3.5, "the cow came to the wheat: {:?}", at(cow));
+        assert!(far(at(pig).unwrap(), (12.0, 12.0)) > 4.0, "the pig did not: {:?}", at(pig));
+        assert!(far(at(creeper).unwrap(), (-22.5, -20.5)) > 5.0, "the creeper ran from the cat: {:?}", at(creeper));
+        assert!(shared.drops.positions().iter().any(|p| (p.0 - 30.5).abs() < 6.0 && (p.2 + 10.5).abs() < 6.0), "an egg was laid");
+        // The wolf has been at the sheep (dead or hurt), and the lamb came toward where it was.
+        let sheep_now = shared.mobs.state().list.iter().find(|m| m.id == sheep).map(|m| (m.health, m.dead));
+        assert!(sheep_now.is_none_or(|(health, dead)| health < 8.0 || dead > 0), "{sheep_now:?}");
+        assert!(at(lamb).is_some_and(|p| p.2 < 50.0), "{:?}", at(lamb));
+        let _ = wolf;
+        // Milk from the cow, stew from a mooshroom; a shorn mooshroom is a cow.
+        assert_eq!(shared.mobs.milk(&shared, cow, "bucket"), Some("milk_bucket"));
+        assert_eq!(shared.mobs.milk(&shared, pig, "bucket"), None);
+        let mooshroom = add(Kind::Mooshroom, (0.5, 0.5), 0);
+        assert_eq!(shared.mobs.milk(&shared, mooshroom, "bowl"), Some("mushroom_stew"));
+        assert!(shared.mobs.shear(&shared, mooshroom));
+        assert!(at(mooshroom).is_none() && shared.mobs.state().list.iter().any(|m| m.kind == Kind::Cow && (m.pos.0 - 0.5).abs() < 0.1));
     }
 
     #[test]

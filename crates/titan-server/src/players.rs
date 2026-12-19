@@ -558,6 +558,12 @@ impl Players {
         self.members().values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3).map(|m| ((m.motion.x, m.motion.y + 1.62, m.motion.z), (m.motion.yaw, m.motion.pitch))).collect()
     }
 
+    /// What each player (not the onlookers) holds in their hands: who, where, and the items' names.
+    pub fn holding(&self) -> Vec<(Uuid, (f64, f64, f64), [Option<&'static str>; 2])> {
+        let name = |m: &Member, slot: u8| m.slots.get(&slot).and_then(|raw| crate::container::item_of(raw)).and_then(crate::drops::item_name);
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), [name(m, 36 + m.selected), name(m, 45)])).collect()
+    }
+
     /// The players creeping about: creatures notice them from less far off.
     pub fn sneaking(&self) -> std::collections::HashSet<Uuid> {
         self.members().iter().filter(|(_, m)| m.look.sneaking).map(|(id, _)| *id).collect()

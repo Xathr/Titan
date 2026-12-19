@@ -872,6 +872,19 @@ where
                             if slot.game_mode() == 0 {
                                 building::wear_held_tool(&shared, slot, |_| 1);
                             }
+                        } else if let Some(filled) = (hand == 0 && slot.game_mode() != 3).then(|| slot.held_item().and_then(crate::drops::item_name)).flatten().and_then(|held| shared.mobs.milk(&shared, entity, held)) {
+                            // A bucket of milk, or a bowl of stew from a mooshroom, for the empty one.
+                            if slot.game_mode() == 0 {
+                                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                                if let Some(item) = crate::drops::item_named(filled) {
+                                    let stack = crate::drops::stack_of(item, 1);
+                                    if !slot.give(&stack) {
+                                        let at = slot.position();
+                                        shared.drops.spawn(&shared.players, shared.next_entity_id(), (at.0, at.1 + 1.0, at.2), stack);
+                                    }
+                                }
+                            }
                         } else if hand == 0 && slot.game_mode() != 3 {
                             if let Some(food) = slot.held_item().and_then(crate::drops::item_name) {
                                 if shared.mobs.feed(&shared, entity, food, slot.uuid()) && slot.game_mode() == 0 {
