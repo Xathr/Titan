@@ -123,7 +123,7 @@ they're added to your file without touching what you've set.
 | `difficulty` | `normal` | `peaceful`, `easy`, `normal` or `hard`. |
 | `pvp` | `true` | Whether players can hurt each other. |
 | `spawn_animals`, `spawn_monsters` | `true` | Turn mobs off entirely. |
-| `monsters_per_player` | see file | How many monsters are kept near each player. |
+| `monsters_per_player`, `animals_per_player` | `70`, `10` | How many are kept round each player. These are the game's own numbers. |
 | `multiversion` | `true` | Let other Minecraft versions join. |
 | `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. |
 | `autosave_seconds` | `30` | How often changes are written to disk. |

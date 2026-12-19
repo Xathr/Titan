@@ -139,7 +139,7 @@ impl Default for Config {
             fall_damage: true,
             spawn_animals: true,
             spawn_monsters: true,
-            animals_per_player: 12,
+            animals_per_player: 10,
             monsters_per_player: 70,
             item_despawn_seconds: 300,
             multiversion: true,
@@ -282,7 +282,9 @@ spawn_animals = {spawn_animals}
 # Whether zombies appear at night.
 spawn_monsters = {spawn_monsters}
 
-# The most animals and monsters kept near each player. Lower uses less CPU.
+# The most animals and monsters in the chunks round each player (the game's own
+# numbers are 10 and 70). They come as fast as in the game until the number is
+# reached. Lower uses less CPU.
 animals_per_player = {animals}
 monsters_per_player = {monsters}
 

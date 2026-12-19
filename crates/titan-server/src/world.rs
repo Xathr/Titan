@@ -469,7 +469,54 @@ pub struct World {
     /// Signs and the like.
     entities: crate::blockentity::BlockEntities,
     entities_path: Option<std::path::PathBuf>,
+    /// Light and biomes worked out for chunks creatures may appear in.
+    looked: Mutex<Looked>,
 }
+
+/// One 16-block-high slice of one kind of a chunk's light (the sky's, or the
+/// blocks'). Most slices are the same throughout (solid rock, open sky, no
+/// torch anywhere near) and are kept as one value; the rest take half a byte
+/// a cell.
+enum LightSlice {
+    Same(u8),
+    Each(Box<[u8; CELLS_PER_SECTION / 2]>),
+}
+
+impl LightSlice {
+    fn of(levels: &[u8]) -> Self {
+        if levels.iter().all(|l| *l == levels[0]) {
+            return Self::Same(levels[0]);
+        }
+        let mut packed = Box::new([0u8; CELLS_PER_SECTION / 2]);
+        for (i, level) in levels.iter().enumerate() {
+            packed[i / 2] |= (level & 15) << (4 * (i & 1));
+        }
+        Self::Each(packed)
+    }
+
+    fn at(&self, cell: usize) -> u8 {
+        match self {
+            Self::Same(level) => *level,
+            Self::Each(packed) => (packed[cell / 2] >> (4 * (cell & 1))) & 15,
+        }
+    }
+}
+
+/// What has been worked out about chunks for the creatures that appear in
+/// them: working out a chunk's light or its biomes takes a millisecond or
+/// two, far too long to do each time one cell is asked about.
+#[derive(Default)]
+struct Looked {
+    /// Each chunk's light (the sky's slices, then the blocks'), and when it was last asked for.
+    light: HashMap<(i32, i32), (u64, Vec<LightSlice>)>,
+    /// Each chunk's biomes, one for every four blocks each way, and when last asked for.
+    biomes: HashMap<(i32, i32), (u64, Vec<u8>)>,
+    /// Counts up as the server runs, so what has not been asked for in a while can go.
+    now: u64,
+}
+
+/// Chunks whose light or biomes nobody has asked about for this long are forgotten.
+const LOOKED_KEPT_FOR: u64 = 1200;
 
 impl World {
     /// A superflat world kept in memory.
@@ -498,6 +545,7 @@ impl World {
             dirty: Mutex::default(),
             entities: crate::blockentity::BlockEntities::default(),
             entities_path: None,
+            looked: Mutex::default(),
         }
     }
 
@@ -793,6 +841,13 @@ impl World {
         section.set(index, state);
         chunk.invalidate();
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(key);
+        // Its light has changed, and its neighbours' may have along the border.
+        {
+            let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+            for near in [key, (key.0 - 1, key.1), (key.0 + 1, key.1), (key.0, key.1 - 1), (key.0, key.1 + 1)] {
+                looked.light.remove(&near);
+            }
+        }
         if self.storage.is_some() {
             self.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(region_of(key.0, key.1));
         }
@@ -918,10 +973,109 @@ impl World {
 
     /// The name of the biome at a spot (without `minecraft:`).
     pub fn biome_at(&self, x: i32, y: i32, z: i32) -> String {
-        let sections = self.biomes_of(x >> 4, z >> 4);
-        let id = sections.get(((y + 64) >> 4).clamp(0, sections.len().max(1) as i32 - 1) as usize).and_then(|s| s.get((((y & 15) * 16 + (z & 15)) * 16 + (x & 15)) as usize)).copied();
-        let name = id.and_then(|id| crate::config_data::registry_entry_name("worldgen/biome", id)).unwrap_or_default();
-        name.trim_start_matches("minecraft:").to_owned()
+        let key = (x >> 4, z >> 4);
+        // One biome for every four blocks each way, 64 to a 16-block slice.
+        let cell = |slices: usize| {
+            let slice = ((y - MIN_Y) >> 4).clamp(0, slices.max(1) as i32 - 1) as usize;
+            slice * 64 + ((((y & 15) >> 2) * 4 + ((z & 15) >> 2)) * 4 + ((x & 15) >> 2)) as usize
+        };
+        let kept = {
+            let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+            let now = looked.now;
+            looked.biomes.get_mut(&key).map(|(asked, biomes)| {
+                *asked = now;
+                biomes.get(cell(biomes.len() / 64)).copied()
+            })
+        };
+        let id = match kept {
+            Some(id) => id,
+            None => {
+                // Worked out once for the chunk, and kept small.
+                let sections = self.biomes_of(key.0, key.1);
+                let mut biomes = Vec::with_capacity(sections.len() * 64);
+                for section in &sections {
+                    for q in 0..64usize {
+                        let (qy, qz, qx) = (q >> 4, (q >> 2) & 3, q & 3);
+                        biomes.push(section.get(((qy * 4) * 16 + qz * 4) * 16 + qx * 4).copied().unwrap_or(0) as u8);
+                    }
+                }
+                let id = biomes.get(cell(sections.len())).copied();
+                let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+                let now = looked.now;
+                looked.biomes.insert(key, (now, biomes));
+                id
+            }
+        };
+        // The names, read from the game's list once.
+        static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+        let names = NAMES.get_or_init(|| (0..256).map_while(|id| crate::config_data::registry_entry_name("worldgen/biome", id)).map(|name| name.trim_start_matches("minecraft:").to_owned()).collect());
+        id.and_then(|id| names.get(usize::from(id))).cloned().unwrap_or_default()
+    }
+
+    /// Whether a chunk's biomes have been worked out already, so asking about one costs nothing.
+    pub fn biomes_kept(&self, cx: i32, cz: i32) -> bool {
+        self.looked.lock().unwrap_or_else(|e| e.into_inner()).biomes.contains_key(&(cx, cz))
+    }
+
+    /// The sky's light and the blocks' light at a place, if its chunk's light
+    /// has been worked out (see [`work_out_light`](Self::work_out_light)).
+    pub fn light_kept(&self, x: i32, y: i32, z: i32) -> Option<(u8, u8)> {
+        if !Self::in_bounds(x, y, z) {
+            return None;
+        }
+        let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        let now = looked.now;
+        let (asked, slices) = looked.light.get_mut(&(x >> 4, z >> 4))?;
+        *asked = now;
+        // Light has one slice below the world before the world's own.
+        let layer = (y - MIN_Y) as usize + 16;
+        let cell = light::cell((x & 15) as usize, layer & 15, (z & 15) as usize);
+        Some((slices.get(layer >> 4)?.at(cell), slices.get(LIGHT_SECTIONS + (layer >> 4))?.at(cell)))
+    }
+
+    /// Works out a chunk's light and keeps it, for a chunk that is in memory.
+    /// This is the slow part (a millisecond or two); it is done again only
+    /// after a block in the chunk changes.
+    pub fn work_out_light(&self, cx: i32, cz: i32) {
+        let key = (cx, cz);
+        let light = {
+            let made = if self.read().contains_key(&key) { None } else { Some(self.generated(key)) };
+            let chunks = self.read();
+            let late;
+            let sections = match chunks.get(&key) {
+                Some(chunk) => &chunk.sections,
+                None => {
+                    late = made.unwrap_or_else(|| self.generated(key));
+                    &late[..]
+                }
+            };
+            let (dampening, emission) = light_inputs(sections, &self.blocks);
+            light::compute(&dampening, &emission, &self.edges(&chunks, cx, cz))
+        };
+        let slices: Vec<LightSlice> = light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect();
+        let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        let now = looked.now;
+        looked.light.insert(key, (now, slices));
+    }
+
+    /// Counts a tick, and now and then forgets the light and biomes of chunks
+    /// nobody has asked about for a while (players have moved on).
+    pub fn tick_looked(&self) {
+        let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        looked.now += 1;
+        if looked.now % 200 == 0 {
+            let oldest = looked.now.saturating_sub(LOOKED_KEPT_FOR);
+            looked.light.retain(|_, (asked, _)| *asked >= oldest);
+            looked.biomes.retain(|_, (asked, _)| *asked >= oldest);
+        }
+    }
+
+    /// How many chunks have their light kept, and how many bytes that takes (for `memory`).
+    #[cfg(test)]
+    pub fn looked_size(&self) -> (usize, usize) {
+        let looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+        let light: usize = looked.light.values().map(|(_, slices)| slices.iter().map(|s| if matches!(s, LightSlice::Each(_)) { CELLS_PER_SECTION / 2 + 16 } else { 16 }).sum::<usize>()).sum();
+        (looked.light.len(), light + looked.biomes.values().map(|(_, b)| b.len()).sum::<usize>())
     }
 
     /// The kind of villager that lives at a spot, by its biome (`villager_type`:

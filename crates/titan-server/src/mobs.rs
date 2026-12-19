@@ -14,21 +14,12 @@ use uuid::Uuid;
 use crate::players::frame;
 use crate::state::Shared;
 
-/// Ticks between spawn attempts.
-const SPAWN_EVERY: i64 = 60;
 /// Animals farther than this from every player are removed.
 /// Beyond this a creature nobody is near goes at once (as in the game).
 const DESPAWN_DISTANCE: f64 = 128.0;
-/// How far from a player animals appear.
-const SPAWN_RING: (f64, f64) = (16.0, 40.0);
-/// How far from a player monsters appear (never closer than 24 blocks), and how many tries a second.
-/// Ticks between tries for more animals (the game's 400), since most come with their chunks.
-const ANIMALS_EVERY: i64 = 400;
 /// The chance a new chunk comes with a group of animals (the game's usual
 /// `creature_spawn_probability`).
 const CHUNK_ANIMALS: f64 = 0.1;
-/// Places tried for a monster each tick while there is room for more.
-const MONSTER_TRIES: u32 = 8;
 /// Blocks per tick when strolling and when fleeing.
 const WALK: f64 = 0.05;
 const RUN: f64 = 0.12;
@@ -2444,34 +2435,13 @@ impl Mobs {
             list.retain(|m| !gone.contains(&m.id));
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
-        let count = |c: Category| list.iter().filter(|m| m.home.is_none() && m.kind.category() == c).count();
-        let zombies = count(Category::Monster);
         // Monsters come while the rules allow, and never on peaceful.
         let monsters = shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && shared.rules.difficulty() > 0;
-        // Animals near players, those that came with their chunks too (they stay, as in the game).
-        let animals = list.iter().filter(|m| m.kind.category() == Category::Creature && !m.kind.resident() && m.trader.is_none() && !m.saddled && !m.tamed).count();
-        // The water's creatures and bats, each with a small limit of its own per player.
-        let room: std::collections::HashMap<Category, bool> = [(Category::Water, 2), (Category::Fish, 6), (Category::Underground, 2), (Category::Axolotl, 2), (Category::Ambient, 2)].into_iter().map(|(c, per)| (c, count(c) < per * players.len())).collect();
-        let mut wanted = None;
-        if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % ANIMALS_EVERY == 0 && animals < shared.config.animals_per_player as usize * players.len() {
-            wanted = spawn_pack(shared, &players, list, rng);
-        }
-        if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % 40 == 20 {
-            let fits = |c: Category| room.get(&c).copied().unwrap_or(false);
-            if let Some(chunk) = spawn_water(shared, &players, list, rng, &fits) {
-                wanted = Some(chunk);
-            }
-            if fits(Category::Ambient) {
-                if let Some(chunk) = spawn_bats(shared, &players, list, rng) {
-                    wanted = Some(chunk);
-                }
-            }
-        }
-        // Monsters come for everyone in the world, whatever their game mode, a few tries a second.
-        if shared.dim == 0 && monsters && zombies < shared.config.monsters_per_player as usize * players.len() {
-            for _ in 0..MONSTER_TRIES {
-                spawn_zombie(shared, &players, dark_sky, list, rng);
-            }
+        let wanted = None;
+        // Creatures come as the game brings them: a try in every chunk near a player, for
+        // every kind of creature there is still room for.
+        if shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) {
+            natural_spawns(shared, &players, monsters, ticks, list, rng);
         }
         // At night a creaking heart with a player near wakes and calls up its creaking near it;
         // by day, or with its heart broken, the creaking goes.
@@ -2535,17 +2505,6 @@ impl Mobs {
         }
         if shared.dim == 0 && monsters && dark_sky && ticks % 1200 == 600 && shared.rules.on(crate::gamerules::rule::SPAWN_PHANTOMS) {
             spawn_phantoms(shared, list, rng, awake);
-        }
-        // Striders walk the nether's lava seas.
-        let striders = list.iter().filter(|m| m.kind == Kind::Strider).count();
-        if shared.dim == 1 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && ticks % SPAWN_EVERY == 45 && striders < 2 * players.len() {
-            if let Some(chunk) = spawn_striders(shared, &players, list, rng) {
-                wanted = Some(chunk);
-            }
-        }
-        // The nether's creatures come whatever the light, and to creative players' worlds too.
-        if shared.dim >= 1 && monsters && ticks % SPAWN_EVERY == 30 && zombies < shared.config.monsters_per_player as usize * players.len() {
-            wanted = spawn_nether(shared, &players, list, rng);
         }
         drop(state);
         for (pos, name, count) in fallen {
@@ -3082,23 +3041,6 @@ fn spawn_phantoms(shared: &Shared, list: &mut Vec<Mob>, rng: &mut Rng, awake: &s
     }
 }
 
-/// Striders on a lava sea near a player in the nether, one or two together.
-fn spawn_striders(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
-    let origin = players[(rng.next() % players.len() as u64) as usize];
-    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
-    let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
-    if !shared.world.is_resident(x >> 4, z >> 4) {
-        return Some((x >> 4, z >> 4));
-    }
-    let base = cell(origin.1);
-    let y = (base - 24..=base + 16).rev().find(|&y| lava_at(shared, x, y, z) && passable(shared, x, y + 1, z) && passable(shared, x, y + 2, z) && !lava_at(shared, x, y + 1, z))?;
-    for i in 0..1 + rng.next() % 2 {
-        let at = (f64::from(x) + 0.5 + i as f64, f64::from(y + 1), f64::from(z) + 0.5);
-        list.push(make(shared, Kind::Strider, at, None, rng));
-    }
-    None
-}
-
 /// Whether a creature can stand in the cell: room for it, and floor under it.
 fn standable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z)
@@ -3189,84 +3131,424 @@ fn open_sky(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     (y + 2..y + 48).all(|h| passable(shared, x, h, z) || shared.world.block_at_resident(x, h, z).is_none())
 }
 
-/// A monster in the dark near a player, as the game decides
-/// (`NaturalSpawner`): a random place in a random chunk within eight chunks
-/// of them, at any height from the bottom of the world to the top of the
-/// ground there (so mostly in caves), 24 to 128 blocks from every player, on
-/// solid ground with room to stand (or in water, for those of the water), with
-/// no light from blocks and dark enough under the sky (outside only at night).
-fn spawn_zombie(shared: &Shared, players: &[(f64, f64, f64)], night: bool, list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
-    let origin = players[(rng.next() % players.len() as u64) as usize];
-    let (cx, cz) = ((cell(origin.0) >> 4) + (rng.next() % 17) as i32 - 8, (cell(origin.2) >> 4) + (rng.next() % 17) as i32 - 8);
-    let (x, z) = (cx * 16 + (rng.next() % 16) as i32, cz * 16 + (rng.next() % 16) as i32);
-    // Only where the land is already there; no chunk is made just to look.
-    let (top, _) = shared.world.top_block(x, z)?;
-    let y = -64 + (rng.next() % (top + 66).max(1) as u64) as i32;
-    let wet = water_at(shared, x, y, z);
-    if !(if wet { water_at(shared, x, y + 1, z) } else { dry_floor(shared, x, y, z) }) {
-        return None;
+/// The kinds of creature the game brings by itself, each with the name its
+/// biome lists go by and how many a full set of chunks round one player may
+/// hold (the game's `MobCategory`; monsters and animals follow the settings).
+const SPAWNING: [(Category, &str, usize); 7] = [
+    (Category::Monster, "monster", 70),
+    (Category::Creature, "creature", 10),
+    (Category::Ambient, "ambient", 15),
+    (Category::Axolotl, "axolotls", 5),
+    (Category::Underground, "underground_water_creature", 5),
+    (Category::Water, "water_creature", 5),
+    (Category::Fish, "water_ambient", 20),
+];
+/// The chunks round one player that creatures are counted over: 17 by 17.
+const SPAWN_CHUNKS: usize = 289;
+/// Creatures come no nearer a player than this, and no further than the next.
+const SPAWN_NEAREST: f64 = 24.0;
+/// Animals are only tried for this often; everything else every tick.
+const ANIMALS_EVERY: i64 = 400;
+const SEA_LEVEL: i32 = 63;
+
+/// How much the sky's light is dimmed just now, 0 at noon to 11 at midnight,
+/// and more in rain and thunder (the game's `getSkyDarken`).
+fn sky_darken(day_time: i64, weather: u8) -> u8 {
+    let f = (day_time.rem_euclid(24_000) as f64 / 24_000.0 - 0.25).rem_euclid(1.0);
+    let g = 0.5 - (f * std::f64::consts::PI).cos() / 2.0;
+    let angle = (f * 2.0 + g) / 3.0;
+    let mut h = 1.0 - (1.0 - ((angle * std::f64::consts::TAU).cos() * 2.0 + 0.5)).clamp(0.0, 1.0);
+    if weather >= 1 {
+        h *= 1.0 - 5.0 / 16.0;
     }
-    let nearest = players.iter().map(|p| (p.0 - f64::from(x) - 0.5).powi(2) + (p.1 - f64::from(y)).powi(2) + (p.2 - f64::from(z) - 0.5).powi(2)).fold(f64::MAX, f64::min);
-    if !(24.0 * 24.0..=128.0 * 128.0).contains(&nearest) {
-        return None;
+    if weather >= 2 {
+        h *= 1.0 - 5.0 / 16.0;
     }
-    let dark = |x: i32, y: i32, z: i32, rng: &mut Rng| {
-        let (sky, block) = shared.world.light_at(x, y, z).unwrap_or((15, 0));
-        // At night the sky's light counts for 11 less.
-        let sky = if night { sky.saturating_sub(11) } else { sky };
-        block == 0 && sky <= (rng.next() % 8) as u8
-    };
-    // As the game does it (`NaturalSpawner.spawnCategoryForPosition`): three packs
-    // wander out from the spot a few blocks a step; each takes the creature of
-    // the biome picked at its first good place, and puts up to a group of it
-    // wherever it finds room on the way. So creatures come spread out, and mixed.
-    for _ in 0..3 {
-        let (mut px, mut pz) = (x, z);
-        let mut pack: Option<(Kind, u32)> = None;
-        let mut placed = 0;
-        for _ in 0..4 {
-            px += (rng.next() % 6) as i32 - (rng.next() % 6) as i32;
-            pz += (rng.next() % 6) as i32 - (rng.next() % 6) as i32;
-            let wet = water_at(shared, px, y, pz);
-            if !(if wet { water_at(shared, px, y + 1, pz) } else { dry_floor(shared, px, y, pz) }) {
-                continue;
+    ((1.0 - h) * 11.0) as u8
+}
+
+/// What the light is like where a creature might come: the sky's dimming, and the weather.
+struct Light {
+    darken: u8,
+    thunder: bool,
+    /// How bright the moon is, 0 to 1 (slimes of the swamp come by it).
+    moon: f64,
+    /// How many more chunks may have their light or biomes worked out this
+    /// tick. That is the one slow thing here; a place in a chunk not worked
+    /// out yet, once this runs out, is passed over until a later tick.
+    budget: std::cell::Cell<u32>,
+}
+
+/// Chunks whose light or biomes may be worked out in one tick (a millisecond or two each).
+const WORKED_OUT_A_TICK: u32 = 2;
+
+impl Light {
+    fn now(shared: &Shared, ticks: i64) -> Self {
+        const MOON: [f64; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
+        let weather = if shared.dim == 0 { shared.weather() } else { 0 };
+        Self { darken: sky_darken(shared.day_time(), weather), thunder: weather >= 2, moon: MOON[(ticks.div_euclid(24_000).rem_euclid(8)) as usize], budget: std::cell::Cell::new(WORKED_OUT_A_TICK) }
+    }
+
+    /// Spends one of the tick's slow lookups, if any are left.
+    fn spend(&self) -> bool {
+        let left = self.budget.get();
+        self.budget.set(left.saturating_sub(1));
+        left > 0
+    }
+
+    /// The sky's light and the blocks' light at a place; `None` if the chunk's
+    /// light is not worked out and there is no time left to do it this tick.
+    fn at(&self, shared: &Shared, x: i32, y: i32, z: i32) -> Option<(u8, u8)> {
+        let found = shared.world.light_kept(x, y, z).or_else(|| {
+            if !self.spend() {
+                return None;
             }
-            let nearest = players.iter().map(|p| (p.0 - f64::from(px) - 0.5).powi(2) + (p.1 - f64::from(y)).powi(2) + (p.2 - f64::from(pz) - 0.5).powi(2)).fold(f64::MAX, f64::min);
-            if !(24.0 * 24.0..=128.0 * 128.0).contains(&nearest) {
-                continue;
-            }
-            let biome = shared.world.biome_at(px, y, pz);
-            let (kind, count) = match pack {
-                Some(p) => p,
-                None => {
-                    // What this biome brings, by the game's weights.
-                    let Some((name, count)) = crate::spawns::pick(&biome, "monster", rng.next(), rng.next()) else { break };
-                    let Some(kind) = Kind::of_structure(name).filter(|k| k.category() == Category::Monster) else { break };
-                    pack = Some((kind, count));
-                    (kind, count)
-                }
-            };
-            if wet != in_water_spawner(kind) {
-                continue;
-            }
-            let fits = if kind == Kind::Slime {
-                // Slimes come deep down in their own chunks whatever the light, and to swamps' surface at night.
-                (slime_chunk(shared.world.seed() as i64, px >> 4, pz >> 4) && y < 40) || (biome.contains("swamp") && (51..70).contains(&y) && dark(px, y, pz, rng))
-            } else {
-                // An enderman is three blocks tall.
-                dark(px, y, pz, rng) && (kind != Kind::Enderman || passable(shared, px, y + 2, pz))
-            };
-            if !fits {
-                continue;
-            }
-            spawn_monster(shared, kind, (px, y, pz), list, rng);
-            placed += 1;
-            if placed >= count {
-                break;
+            shared.world.work_out_light(x >> 4, z >> 4);
+            shared.world.light_kept(x, y, z)
+        })?;
+        // Only the overworld has a sky.
+        Some(if shared.dim == 0 { found } else { (0, found.1) })
+    }
+
+    /// The biome at a place, on the same terms.
+    fn biome(&self, shared: &Shared, x: i32, y: i32, z: i32) -> Option<String> {
+        (shared.world.biomes_kept(x >> 4, z >> 4) || self.spend()).then(|| shared.world.biome_at(x, y, z))
+    }
+
+    /// The light a creature would see: the brighter of the blocks' light and what is left of the sky's.
+    fn seen(&self, shared: &Shared, x: i32, y: i32, z: i32, darken: u8) -> Option<u8> {
+        self.at(shared, x, y, z).map(|(sky, block)| block.max(sky.saturating_sub(darken)))
+    }
+
+    /// Dark enough for a monster (the game's `isDarkEnoughToSpawn`): the less of the
+    /// sky's light reaches the place the likelier; no light from blocks at all in the
+    /// overworld and the end; and then dark by the luck of a throw.
+    fn dark(&self, shared: &Shared, x: i32, y: i32, z: i32, rng: &mut Rng) -> bool {
+        let Some((sky, block)) = self.at(shared, x, y, z) else { return false };
+        if u64::from(sky) > rng.next() % 32 {
+            return false;
+        }
+        // The nether allows any light from blocks; the others none.
+        if shared.dim != 1 && block > 0 {
+            return false;
+        }
+        let seen = block.max(sky.saturating_sub(if self.thunder { 10 } else { self.darken }));
+        let most = match shared.dim {
+            0 => (rng.next() % 8) as u8,
+            1 => 7,
+            _ => 15,
+        };
+        seen <= most
+    }
+}
+
+/// The fluid at a place in a chunk that is in memory.
+fn fluid_here(shared: &Shared, x: i32, y: i32, z: i32) -> Option<crate::fluid::Fluid> {
+    shared.world.block_at_resident(x, y, z).and_then(|s| shared.world.blocks().fluid_of(s)).map(|f| f.0)
+}
+
+/// The name of the block at a place in a chunk that is in memory.
+fn block_here(shared: &Shared, x: i32, y: i32, z: i32) -> &'static str {
+    shared.world.block_at_resident(x, y, z).map_or("", |s| shared.world.blocks().name_of(s))
+}
+
+/// One round of the game's natural spawning (`NaturalSpawner`), which is what
+/// decides how fast a world fills and where.
+///
+/// Creatures are counted by kind over the chunks within eight of a player.
+/// Each kind with room left gets one try in every such chunk within 128
+/// blocks of a player: a place anywhere in it from the bottom of the world
+/// to just over the ground. From that place up to three packs wander a few
+/// blocks a step, each taking a creature from the biome's list at its first
+/// good spot and putting up to a group of it wherever the creature's own
+/// rules allow. Most tries land in rock or open air and come to nothing,
+/// which is how the game gets the rates it has.
+fn natural_spawns(shared: &Shared, players: &[(f64, f64, f64)], monsters: bool, ticks: i64, list: &mut Vec<Mob>, rng: &mut Rng) {
+    let chunk_of = |p: &(f64, f64, f64)| (cell(p.0) >> 4, cell(p.2) >> 4);
+    // The chunks in memory within eight of a player.
+    let mut near: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::with_capacity(SPAWN_CHUNKS * players.len().min(8));
+    for p in players {
+        let (cx, cz) = chunk_of(p);
+        for dx in -8..=8 {
+            for dz in -8..=8 {
+                near.insert((cx + dx, cz + dz));
             }
         }
     }
-    None
+    let loaded: Vec<(i32, i32)> = near.into_iter().filter(|c| shared.world.is_resident(c.0, c.1)).collect();
+    if loaded.is_empty() {
+        return;
+    }
+    // How many of each kind there are: over all, and near each player.
+    let slot = |c: Category| SPAWNING.iter().position(|s| s.0 == c);
+    let counted = |m: &Mob| {
+        m.dead == 0
+            && match m.kind.category() {
+                // Animals that came with their chunks count; tamed and ridden ones, and villagers, do not.
+                Category::Creature => !m.kind.resident() && m.trader.is_none() && !m.saddled && !m.tamed,
+                // Creatures that belong to a structure are not the wild ones being counted.
+                _ => m.home.is_none() && !m.kind.boss(),
+            }
+    };
+    let mut total = [0usize; 7];
+    let mut local = vec![[0usize; 7]; players.len()];
+    for m in list.iter().filter(|m| counted(m)) {
+        let Some(i) = slot(m.kind.category()) else { continue };
+        total[i] += 1;
+        let (mx, mz) = (cell(m.pos.0) >> 4, cell(m.pos.2) >> 4);
+        for (n, p) in players.iter().enumerate() {
+            let (cx, cz) = chunk_of(p);
+            if (mx - cx).abs() <= 8 && (mz - cz).abs() <= 8 {
+                local[n][i] += 1;
+            }
+        }
+    }
+    let most = |i: usize| match SPAWNING[i].0 {
+        Category::Monster => shared.config.monsters_per_player as usize,
+        Category::Creature => shared.config.animals_per_player as usize,
+        _ => SPAWNING[i].2,
+    };
+    // The kinds with room left over all; animals only now and then.
+    let open: Vec<usize> = (0..SPAWNING.len())
+        .filter(|&i| match SPAWNING[i].0 {
+            Category::Monster => monsters,
+            Category::Creature => ticks % ANIMALS_EVERY == 0,
+            _ => true,
+        })
+        .filter(|&i| total[i] < most(i) * loaded.len() / SPAWN_CHUNKS)
+        .collect();
+    if open.is_empty() {
+        return;
+    }
+    let light = Light::now(shared, ticks);
+    shared.world.tick_looked();
+    for &(cx, cz) in &loaded {
+        // Only chunks with a player within 128 blocks of their middle.
+        let (mx, mz) = (f64::from(cx * 16 + 8), f64::from(cz * 16 + 8));
+        if !players.iter().any(|p| (p.0 - mx).powi(2) + (p.2 - mz).powi(2) < DESPAWN_DISTANCE * DESPAWN_DISTANCE) {
+            continue;
+        }
+        for &i in &open {
+            // Room near at least one of the players this chunk is near.
+            let in_reach = |p: &(f64, f64, f64)| {
+                let (px, pz) = chunk_of(p);
+                (cx - px).abs() <= 8 && (cz - pz).abs() <= 8
+            };
+            if !players.iter().enumerate().any(|(n, p)| in_reach(p) && local[n][i] < most(i)) {
+                continue;
+            }
+            let before = list.len();
+            spawn_try(shared, players, SPAWNING[i], (cx, cz), &light, list, rng);
+            for m in &list[before..] {
+                let (ax, az) = (cell(m.pos.0) >> 4, cell(m.pos.2) >> 4);
+                for (n, p) in players.iter().enumerate() {
+                    let (px, pz) = chunk_of(p);
+                    if (ax - px).abs() <= 8 && (az - pz).abs() <= 8 {
+                        local[n][i] += 1;
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One try for one kind of creature in one chunk (the game's `spawnCategoryForChunk`).
+fn spawn_try(shared: &Shared, players: &[(f64, f64, f64)], (category, table, _): (Category, &str, usize), (cx, cz): (i32, i32), light: &Light, list: &mut Vec<Mob>, rng: &mut Rng) {
+    let (x, z) = (cx * 16 + (rng.next() % 16) as i32, cz * 16 + (rng.next() % 16) as i32);
+    let Some((top, _)) = shared.world.top_block(x, z) else { return };
+    // Anywhere from the bottom of the world to just over the highest block.
+    let bottom = if shared.dim == 0 { -64 } else { 0 };
+    let y = bottom + (rng.next() % (top + 2 - bottom + 1).max(1) as u64) as i32;
+    if y < bottom + 1 {
+        return;
+    }
+    // Inside solid rock, which is where most tries end.
+    let flags = cell_flags(shared, x, y, z);
+    if flags & FIRM != 0 && flags & PASS == 0 {
+        return;
+    }
+    let spawn = if shared.dim == 0 { Some(shared.world.spawn()) } else { None };
+    let mut cluster = 0;
+    'packs: for _ in 0..3 {
+        let (mut px, mut pz) = (x, z);
+        let mut pack: Option<Kind> = None;
+        let mut tries = (rng.unit() * 4.0).ceil() as u32;
+        let mut made = 0;
+        let mut n = 0;
+        while n < tries {
+            n += 1;
+            px += (rng.next() % 6) as i32 - (rng.next() % 6) as i32;
+            pz += (rng.next() % 6) as i32 - (rng.next() % 6) as i32;
+            let at = (f64::from(px) + 0.5, f64::from(y), f64::from(pz) + 0.5);
+            let nearest = players.iter().map(|p| (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2)).fold(f64::MAX, f64::min);
+            // Not within sight of a player, nor on top of where new players appear.
+            if nearest <= SPAWN_NEAREST * SPAWN_NEAREST || spawn.is_some_and(|s| (s.0 - at.0).powi(2) + (s.1 - at.1).powi(2) + (s.2 - at.2).powi(2) < SPAWN_NEAREST * SPAWN_NEAREST) {
+                continue;
+            }
+            if (px >> 4, pz >> 4) != (cx, cz) && !shared.world.is_resident(px >> 4, pz >> 4) {
+                continue;
+            }
+            let kind = match pack {
+                Some(kind) => kind,
+                None => {
+                    // The pack is of whatever the biome brings at its first good place.
+                    let Some((kind, count)) = creature_for(shared, category, table, (px, y, pz), light, rng) else { continue 'packs };
+                    pack = Some(kind);
+                    tries = count;
+                    kind
+                }
+            };
+            if nearest > DESPAWN_DISTANCE * DESPAWN_DISTANCE || !may_come(shared, kind, (px, y, pz), light, rng) {
+                continue;
+            }
+            put_wild(shared, kind, (px, y, pz), list, rng);
+            made += 1;
+            cluster += 1;
+            if cluster >= most_together(kind) {
+                return;
+            }
+            // A school of fish is full at its own size; other packs go on to their count.
+            if kind.category() == Category::Fish && made >= most_together(kind) {
+                continue 'packs;
+            }
+        }
+    }
+}
+
+/// The creature a biome brings of one kind at a place, by the game's weights,
+/// and how many of it come together. `None` where the biome brings none, or
+/// brings one the server does not have.
+fn creature_for(shared: &Shared, category: Category, table: &str, (x, y, z): (i32, i32, i32), light: &Light, rng: &mut Rng) -> Option<(Kind, u32)> {
+    // Inside a nether fortress, on its bricks, its own monsters come instead.
+    if category == Category::Monster && shared.dim == 1 && block_here(shared, x, y - 1, z) == "nether_bricks" && shared.world.structure_at((x, y, z)).is_some_and(|s| s == "fortress") {
+        return pick_of(FORTRESS_SPAWNS, rng);
+    }
+    let biome = light.biome(shared, x, y, z)?;
+    // Rivers have few fish: nearly every try there comes to nothing.
+    if category == Category::Fish && biome.contains("river") && rng.unit() < 0.98 {
+        return None;
+    }
+    if crate::spawns::of(&biome, table).is_empty() && category == Category::Monster && shared.dim >= 1 {
+        // A biome the server knows only by its ground.
+        return pick_of(if shared.dim == 2 { END_SPAWNS } else { nether_spawns(block_here(shared, x, y - 1, z)) }, rng);
+    }
+    let (name, count) = crate::spawns::pick(&biome, table, rng.next(), rng.next())?;
+    let kind = Kind::of_structure(name)?;
+    // The nether's striders are listed with its animals; everything else goes by its own kind.
+    (kind.category() == category || kind == Kind::Strider).then_some((kind, count))
+}
+
+/// One of a list of creatures, by weight, and how many come together.
+fn pick_of(table: &[(Kind, u32, u32, u32)], rng: &mut Rng) -> Option<(Kind, u32)> {
+    let total: u32 = table.iter().map(|e| e.1).sum();
+    let mut pick = (rng.next() % u64::from(total.max(1))) as u32;
+    let &(kind, _, least, most) = table.iter().find(|e| {
+        let hit = pick < e.1;
+        pick = pick.saturating_sub(e.1);
+        hit
+    })?;
+    Some((kind, least + (rng.next() % u64::from(most - least + 1)) as u32))
+}
+
+/// The most of a creature one try makes (the game's `getMaxSpawnClusterSize`).
+fn most_together(kind: Kind) -> u32 {
+    match kind {
+        Kind::Ghast => 1,
+        Kind::Salmon => 5,
+        Kind::Horse | Kind::Donkey | Kind::Llama => 6,
+        Kind::Wolf | Kind::Rabbit | Kind::TropicalFish => 8,
+        _ => 4,
+    }
+}
+
+/// Whether a creature may come into being at a place: somewhere of the right
+/// sort for it to be (on ground, in water, in lava), and then its own rules
+/// (the game's `SpawnPlacements`).
+fn may_come(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), light: &Light, rng: &mut Rng) -> bool {
+    use crate::fluid::Fluid;
+    let below = block_here(shared, x, y - 1, z);
+    let water = |y: i32| fluid_here(shared, x, y, z) == Some(Fluid::Water);
+    // Near the sea's surface, with water under and over.
+    let surface_water = |y: i32| (SEA_LEVEL - 13..=SEA_LEVEL).contains(&y) && water(y - 1) && water(y + 1);
+    if kind == Kind::Strider {
+        // In lava that has air over it.
+        let top = (y..y + 64).find(|&h| fluid_here(shared, x, h, z) != Some(Fluid::Lava));
+        return fluid_here(shared, x, y, z) == Some(Fluid::Lava) && top.is_some_and(|h| passable(shared, x, h, z));
+    }
+    if in_water_spawner(kind) {
+        // In water, with no solid block right over it.
+        let over = cell_flags(shared, x, y + 1, z);
+        if !water(y) || (over & FIRM != 0 && over & PASS == 0) {
+            return false;
+        }
+        return match kind {
+            Kind::Drowned => {
+                let Some(biome) = light.biome(shared, x, y, z) else { return false };
+                let often = if biome.contains("river") { rng.next() % 15 == 0 } else { rng.next() % 40 == 0 && y < SEA_LEVEL - 5 };
+                water(y - 1) && often && light.dark(shared, x, y, z, rng)
+            }
+            // Guardians belong to their monument, which brings its own.
+            Kind::Guardian | Kind::ElderGuardian => false,
+            Kind::GlowSquid => y <= SEA_LEVEL - 33 && light.seen(shared, x, y, z, 0) == Some(0),
+            Kind::Axolotl => below == "clay",
+            Kind::TropicalFish => water(y - 1) && water(y + 1) && (surface_water(y) || light.biome(shared, x, y, z).is_some_and(|b| b == "lush_caves")),
+            _ => surface_water(y),
+        };
+    }
+    // On the ground: something firm underfoot and two clear blocks, out of any fluid.
+    if !standable(shared, x, y, z) || fluid_here(shared, x, y, z).is_some() || fluid_here(shared, x, y + 1, z).is_some() {
+        return false;
+    }
+    // The light an animal needs, whatever the hour: the sky's counts in full.
+    let bright = |shared: &Shared| light.seen(shared, x, y, z, 0).is_some_and(|seen| seen > 8);
+    match kind {
+        Kind::Bat => {
+            // Under the surface, in near darkness, on plain stone.
+            let under = shared.world.top_block(x, z).is_some_and(|(top, _)| y < top);
+            under && matches!(below, "stone" | "granite" | "diorite" | "andesite" | "tuff" | "deepslate") && light.seen(shared, x, y, z, light.darken).is_some_and(|seen| u64::from(seen) <= rng.next() % 4)
+        }
+        Kind::Slime => {
+            // Deep down in one chunk in ten, whatever the light.
+            if y < 40 {
+                return rng.next() % 10 == 0 && slime_chunk(shared.world.seed() as i64, x >> 4, z >> 4);
+            }
+            // On a swamp's surface by night, the likelier the fuller the moon.
+            (51..70).contains(&y) && rng.unit() < 0.5 && rng.unit() < light.moon && light.biome(shared, x, y, z).is_some_and(|b| b.contains("swamp")) && light.seen(shared, x, y, z, light.darken).is_some_and(|seen| u64::from(seen) <= rng.next() % 8)
+        }
+        Kind::Ghast => rng.next() % 20 == 0 && (2..5).all(|d| passable(shared, x, y + d, z)),
+        Kind::ZombifiedPiglin | Kind::Piglin | Kind::Hoglin => below != "nether_wart_block",
+        Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton => true,
+        // Under the open sky only.
+        Kind::Husk | Kind::Stray => light.dark(shared, x, y, z, rng) && open_sky(shared, x, y, z),
+        // Three blocks tall.
+        Kind::Enderman => light.dark(shared, x, y, z, rng) && passable(shared, x, y + 2, z),
+        Kind::Rabbit => matches!(below, "grass_block" | "snow" | "snow_block" | "sand") && bright(shared),
+        Kind::Fox | Kind::Wolf => matches!(below, "grass_block" | "snow" | "snow_block" | "podzol" | "coarse_dirt") && bright(shared),
+        Kind::Goat => matches!(below, "stone" | "snow" | "snow_block" | "packed_ice" | "gravel") && bright(shared),
+        Kind::PolarBear => matches!(below, "ice" | "grass_block" | "snow_block") && bright(shared),
+        Kind::Mooshroom => below == "mycelium" && bright(shared),
+        Kind::Parrot => (below == "grass_block" || below.ends_with("_leaves") || below.ends_with("_log")) && bright(shared),
+        Kind::Ocelot => rng.next() % 3 != 0 && (below == "grass_block" || below.ends_with("_leaves")),
+        Kind::Frog => matches!(below, "grass_block" | "mud" | "mangrove_roots" | "muddy_mangrove_roots") && bright(shared),
+        Kind::Armadillo => (matches!(below, "grass_block" | "red_sand" | "coarse_dirt") || below.ends_with("terracotta")) && bright(shared),
+        Kind::Turtle => below == "sand" && y < SEA_LEVEL + 4 && bright(shared),
+        kind if kind.category() == Category::Creature => below == "grass_block" && bright(shared),
+        _ => light.dark(shared, x, y, z, rng),
+    }
+}
+
+/// One wild creature, where the spawner put it.
+fn put_wild(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), list: &mut Vec<Mob>, rng: &mut Rng) {
+    let wet = in_water_spawner(kind);
+    // A strider sits on top of its lava.
+    let y = if kind == Kind::Strider { (y..y + 64).find(|&h| fluid_here(shared, x, h, z) != Some(crate::fluid::Fluid::Lava)).unwrap_or(y) } else { y };
+    let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y) + if wet { 0.2 } else { 0.0 }, f64::from(z) + 0.5), None, rng);
+    m.on_ground = !wet;
+    m.wait = 0;
+    if kind.category() == Category::Creature {
+        m.cooldown = 0;
+    }
+    list.push(m);
 }
 
 /// Whether a creature comes into being in water (the drowned and the sea's creatures).
@@ -3303,96 +3585,6 @@ fn slime_chunk(seed: i64, cx: i32, cz: i32) -> bool {
     }
 }
 
-/// One wild monster, standing at `(x, y, z)`.
-fn spawn_monster(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), list: &mut Vec<Mob>, rng: &mut Rng) {
-    let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), None, rng);
-    m.on_ground = true;
-    m.wait = 0;
-    list.push(m);
-}
-
-/// Creatures of the water near a player: squid and dolphins, fish, glow squid
-/// deep down and axolotls in lush caves, as the biome there has them.
-fn spawn_water(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng, room: &dyn Fn(Category) -> bool) -> Option<(i32, i32)> {
-    let origin = players[(rng.next() % players.len() as u64) as usize];
-    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
-    let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
-    if !shared.world.is_resident(x >> 4, z >> 4) {
-        return Some((x >> 4, z >> 4));
-    }
-    let base = cell(origin.1);
-    let cells: Vec<i32> = (base - 24..=base + 16).filter(|&y| y > -63 && water_at(shared, x, y, z) && water_at(shared, x, y + 1, z)).collect();
-    if cells.is_empty() {
-        return None;
-    }
-    let y = cells[(rng.next() % cells.len() as u64) as usize];
-    let biome = shared.world.biome_at(x, y, z);
-    let category = if y < 30 && biome == "lush_caves" && rng.unit() < 0.5 {
-        "axolotls"
-    } else if y < 30 {
-        "underground_water_creature"
-    } else if rng.unit() < 0.5 {
-        "water_creature"
-    } else {
-        "water_ambient"
-    };
-    let (name, count) = crate::spawns::pick(&biome, category, rng.next(), rng.next())?;
-    let kind = Kind::of_structure(name)?;
-    if !room(kind.category()) || !in_water_spawner(kind) {
-        return None;
-    }
-    // Deep down only in the dark.
-    if y < 30 && shared.world.light_at(x, y, z).is_none_or(|(sky, block)| sky > 0 || block > 0) && kind != Kind::Axolotl {
-        return None;
-    }
-    // Fewer than the game makes at once: a small school is enough to see, and lighter to run.
-    let (mut gx, mut gz) = (x, z);
-    for _ in 0..count.min(4) {
-        gx += (rng.next() % 5) as i32 - (rng.next() % 5) as i32;
-        gz += (rng.next() % 5) as i32 - (rng.next() % 5) as i32;
-        if water_at(shared, gx, y, gz) {
-            let mut m = make(shared, kind, (f64::from(gx) + 0.5, f64::from(y) + 0.2, f64::from(gz) + 0.5), None, rng);
-            m.wait = 0;
-            list.push(m);
-        }
-    }
-    None
-}
-
-/// Bats in the dark under the ground near a player.
-fn spawn_bats(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
-    let origin = players[(rng.next() % players.len() as u64) as usize];
-    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
-    let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
-    if !shared.world.is_resident(x >> 4, z >> 4) {
-        return Some((x >> 4, z >> 4));
-    }
-    let base = cell(origin.1);
-    let air: Vec<i32> = (base - 24..=(base + 16).min(62)).filter(|&y| y > -63 && passable(shared, x, y, z) && !water_at(shared, x, y, z) && !open_sky(shared, x, y, z)).collect();
-    if air.is_empty() {
-        return None;
-    }
-    let y = air[(rng.next() % air.len() as u64) as usize];
-    if shared.world.light_at(x, y, z).is_none_or(|(sky, block)| sky > 3 || block > 3) {
-        return None;
-    }
-    let biome = shared.world.biome_at(x, y, z);
-    let (name, count) = crate::spawns::pick(&biome, "ambient", rng.next(), rng.next())?;
-    let kind = Kind::of_structure(name)?;
-    let (mut bx, mut bz) = (x, z);
-    for _ in 0..count.min(3) {
-        bx += (rng.next() % 5) as i32 - (rng.next() % 5) as i32;
-        bz += (rng.next() % 5) as i32 - (rng.next() % 5) as i32;
-        if !passable(shared, bx, y, bz) || water_at(shared, bx, y, bz) {
-            continue;
-        }
-        let mut m = make(shared, kind, (f64::from(bx) + 0.5, f64::from(y) + 0.2, f64::from(bz) + 0.5), None, rng);
-        m.wait = 0;
-        list.push(m);
-    }
-    None
-}
-
 /// What the nether's biomes bring, by the ground they are known by: the
 /// game's monster spawns for each (kind, weight, fewest and most in a group).
 fn nether_spawns(ground: &str) -> &'static [(Kind, u32, u32, u32)] {
@@ -3410,43 +3602,6 @@ const END_SPAWNS: &[(Kind, u32, u32, u32)] = &[(Kind::Enderman, 10, 4, 4)];
 
 /// The monsters a fortress brings, inside its pieces (the game's `FORTRESS_ENEMIES`).
 const FORTRESS_SPAWNS: &[(Kind, u32, u32, u32)] = &[(Kind::Blaze, 10, 2, 3), (Kind::ZombifiedPiglin, 5, 4, 4), (Kind::WitherSkeleton, 8, 5, 5), (Kind::Skeleton, 2, 5, 5), (Kind::MagmaCube, 3, 4, 4)];
-
-/// A group of the nether's creatures near a player, chosen as the biome
-/// (known by its ground) would: on solid ground with room to stand, out of lava.
-fn spawn_nether(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
-    let origin = players[(rng.next() % players.len() as u64) as usize];
-    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
-    let (x, z) = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
-    if !shared.world.is_resident(x >> 4, z >> 4) {
-        return Some((x >> 4, z >> 4));
-    }
-    let base = cell(origin.1);
-    let stands = |x: i32, y: i32, z: i32| (1..=127).contains(&y) && passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z) && !lava_at(shared, x, y, z);
-    let y = (base - 16..=base + 16).rev().find(|&y| stands(x, y, z))?;
-    let ground = shared.world.block_at(x, y - 1, z).map_or("", |s| shared.world.blocks().name_of(s));
-    // Inside a fortress its own monsters come instead.
-    let in_fortress = shared.world.structure_at((x, y, z)).is_some_and(|s| s == "fortress");
-    let table = if shared.dim == 2 { END_SPAWNS } else if in_fortress { FORTRESS_SPAWNS } else { nether_spawns(ground) };
-    let total: u32 = table.iter().map(|e| e.1).sum();
-    let mut pick = (rng.next() % u64::from(total)) as u32;
-    let &(kind, _, least, most) = table.iter().find(|e| {
-        let hit = pick < e.1;
-        pick = pick.saturating_sub(e.1);
-        hit
-    })?;
-    let count = least + (rng.next() % u64::from(most - least + 1)) as u32;
-    for _ in 0..count {
-        let (gx, gz) = (x + (rng.next() % 5) as i32 - 2, z + (rng.next() % 5) as i32 - 2);
-        let Some(gy) = (y - 2..=y + 2).rev().find(|&gy| stands(gx, gy, gz)) else { continue };
-        // A ghast is big: it needs open space over it.
-        if kind == Kind::Ghast && !(2..5).all(|d| passable(shared, gx, gy + d, gz)) {
-            continue;
-        }
-        let m = make(shared, kind, (f64::from(gx) + 0.5, f64::from(gy), f64::from(gz) + 0.5), None, rng);
-        list.push(m);
-    }
-    None
-}
 
 fn lava_at(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     shared.world.block_at(x, y, z).and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava)
@@ -4014,38 +4169,6 @@ fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
     spawners.retain(|_, (_, delay)| *delay != u32::MAX);
 }
 
-fn spawn_pack(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng) -> Option<(i32, i32)> {
-    let origin = players[(rng.next() % players.len() as u64) as usize];
-    let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(SPAWN_RING.0, SPAWN_RING.1));
-    let centre = (cell(origin.0 + angle.cos() * dist), cell(origin.2 + angle.sin() * dist));
-    if !shared.world.is_resident(centre.0 >> 4, centre.1 >> 4) {
-        return Some((centre.0 >> 4, centre.1 >> 4));
-    }
-    // The ground under the open sky near the player's height.
-    // The ground near the player's height, in daylight (light of nine or more, under trees too).
-    // (The highest such ground: under trees, not on their leaves.)
-    let ground = |x: i32, z: i32| (cell(origin.1) - 24..=cell(origin.1) + 16).rev().find(|&y| dry_floor(shared, x, y, z) && grazing(shared, x, y - 1, z)).filter(|&y| shared.world.light_at(x, y, z).is_some_and(|(sky, block)| sky.max(block) > 8));
-    let y = ground(centre.0, centre.1)?;
-    let biome = shared.world.biome_at(centre.0, y, centre.1);
-    let (name, count) = crate::spawns::pick(&biome, "creature", rng.next(), rng.next())?;
-    let kind = Kind::of_structure(name).filter(|k| k.category() == Category::Creature)?;
-    // A few blocks on from the last each time, as the game's packs wander.
-    let (mut x, mut z) = centre;
-    for _ in 0..count.min(4) * 2 {
-        x += (rng.next() % 6) as i32 - (rng.next() % 6) as i32;
-        z += (rng.next() % 6) as i32 - (rng.next() % 6) as i32;
-        let Some(y) = ground(x, z) else { continue };
-        let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), None, rng);
-        m.on_ground = true;
-        m.cooldown = 0;
-        list.push(m);
-        if list.iter().rev().take(4).filter(|o| o.kind == kind).count() as u32 >= count.min(4) {
-            break;
-        }
-    }
-    None
-}
-
 /// Ground animals come out on: grass and the like, not leaves or stone floors of buildings.
 fn grazing(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     let name = shared.world.block_at_resident(x, y, z).map_or("", |s| shared.world.blocks().name_of(s));
@@ -4139,10 +4262,14 @@ mod tests {
         let players = [(f64::from(x) + 0.5, f64::from(feet), f64::from(z) + 0.5)];
         let mut list = Vec::new();
         let mut rng = Rng(99);
-        for _ in 0..400 {
-            if let Some((cx, cz)) = spawn_nether(&nether, &players, &mut list, &mut rng) {
-                nether.world.block_at(cx * 16, 64, cz * 16);
+        // The chunks round the player, as a joined player would have them.
+        for cx in -3..=3 {
+            for cz in -3..=3 {
+                let _ = nether.world.block_at(cx * 16, 64, cz * 16);
             }
+        }
+        for tick in 1..4000 {
+            natural_spawns(&nether, &players, true, tick, &mut list, &mut rng);
             if list.len() >= 4 {
                 break;
             }
@@ -4524,8 +4651,8 @@ mod tests {
         eprintln!("biomes: {biomes:?}");
         let mut list = Vec::new();
         let mut rng = Rng(9);
-        for _ in 0..60 {
-            spawn_pack(&shared, &players, &mut list, &mut rng);
+        for round in 0..60 {
+            natural_spawns(&shared, &players, false, round * ANIMALS_EVERY, &mut list, &mut rng);
         }
         eprintln!("animals: {:?}", list.iter().map(|m| m.kind).collect::<Vec<_>>());
         let animals = list.len();
@@ -4538,8 +4665,8 @@ mod tests {
             }
         }
         let swimmer = [(f64::from(sea.0), 63.0, f64::from(sea.1))];
-        for _ in 0..60 {
-            spawn_water(&shared, &swimmer, &mut list, &mut rng, &|_| true);
+        for tick in 1..60 {
+            natural_spawns(&shared, &swimmer, false, tick, &mut list, &mut rng);
         }
         eprintln!("water: {:?}", list[animals..].iter().map(|m| m.kind).collect::<Vec<_>>());
         assert!(animals > 0 && list.len() > animals);
@@ -4561,11 +4688,147 @@ mod tests {
         }
         let started = std::time::Instant::now();
         // Ten seconds of tries, as the game loop makes them.
-        for _ in 0..200 * MONSTER_TRIES {
-            spawn_zombie(&shared, &players, false, &mut list, &mut rng);
+        for tick in 1..200 {
+            natural_spawns(&shared, &players, true, tick, &mut list, &mut rng);
         }
-        eprintln!("{} monsters in {:?}: {:?}", list.len(), started.elapsed(), list.iter().map(|m| (m.kind, m.pos)).collect::<Vec<_>>());
+        eprintln!("{} creatures in {:?}: {:?}", list.len(), started.elapsed(), list.iter().map(|m| (m.kind, m.pos)).collect::<Vec<_>>());
         assert!(list.len() >= 2);
+        // What a tick costs once the chunks' light is worked out: with every kind at its
+        // limit or not, and with the monsters cleared away so that they are tried for again.
+        let count = |list: &Vec<Mob>| SPAWNING.iter().map(|s| (s.1, list.iter().filter(|m| m.kind.category() == s.0).count())).collect::<Vec<_>>();
+        let started = std::time::Instant::now();
+        for tick in 200..600 {
+            natural_spawns(&shared, &players, true, tick, &mut list, &mut rng);
+        }
+        eprintln!("settled: {:?} a tick, {:?}", started.elapsed() / 400, count(&list));
+        let started = std::time::Instant::now();
+        let mut made = 0;
+        for tick in 600..1000 {
+            list.retain(|m| m.kind.category() != Category::Monster);
+            let before = list.len();
+            natural_spawns(&shared, &players, true, tick, &mut list, &mut rng);
+            made += list.len() - before;
+        }
+        eprintln!("trying for monsters every tick: {:?} a tick, {made} made in 400 ticks", started.elapsed() / 400);
+    }
+
+    #[test]
+    #[ignore]
+    fn lookup_costs() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), seed: 42, online_mode: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        for cx in -16..=0 {
+            for cz in -6..=10 {
+                let _ = shared.world.block_at(cx * 16, 0, cz * 16);
+            }
+        }
+        let mut rng = Rng(1);
+        let mut spots = Vec::new();
+        for _ in 0..20_000 {
+            spots.push((-256 + (rng.next() % 272) as i32, -64 + (rng.next() % 140) as i32, -96 + (rng.next() % 272) as i32));
+        }
+        let time = |name: &str, f: &dyn Fn(i32, i32, i32)| {
+            let t = std::time::Instant::now();
+            for &(x, y, z) in &spots {
+                f(x, y, z);
+            }
+            eprintln!("{name}: {:?} each", t.elapsed() / spots.len() as u32);
+        };
+        time("top_block", &|x, _, z| { std::hint::black_box(shared.world.top_block(x, z)); });
+        time("cell_flags", &|x, y, z| { std::hint::black_box(cell_flags(&shared, x, y, z)); });
+        time("block_here", &|x, y, z| { std::hint::black_box(block_here(&shared, x, y, z)); });
+        let light = Light::now(&shared, 1);
+        light.budget.set(u32::MAX);
+        time("light, first", &|x, y, z| { std::hint::black_box(light.at(&shared, x, y, z)); });
+        time("light, kept", &|x, y, z| { std::hint::black_box(light.at(&shared, x, y, z)); });
+        eprintln!("kept: {:?} (chunks, bytes)", shared.world.looked_size());
+        time("biome_at, first", &|x, y, z| { std::hint::black_box(shared.world.biome_at(x, y, z)); });
+        time("biome_at, kept", &|x, y, z| { std::hint::black_box(shared.world.biome_at(x, y, z)); });
+        time("is_resident", &|x, _, z| { std::hint::black_box(shared.world.is_resident(x >> 4, z >> 4)); });
+        time("standable", &|x, y, z| { std::hint::black_box(standable(&shared, x, y, z)); });
+    }
+
+    #[test]
+    fn the_sky_dims_from_noon_to_midnight_and_in_storms() {
+        assert_eq!(sky_darken(6_000, 0), 0, "noon");
+        assert_eq!(sky_darken(18_000, 0), 11, "midnight");
+        assert!((1..11).contains(&sky_darken(12_500, 0)), "dusk is in between");
+        assert!(sky_darken(6_000, 1) > 0 && sky_darken(6_000, 2) > sky_darken(6_000, 1), "rain dims the day, thunder more");
+    }
+
+    /// A player on open flat ground with every chunk round them in memory.
+    fn open_ground(time: i64) -> (Shared, [(f64, f64, f64); 1]) {
+        let shared = flat();
+        shared.set_day_time(time);
+        for cx in -8..=8 {
+            for cz in -8..=8 {
+                let _ = shared.world.block_at(cx * 16, 0, cz * 16);
+            }
+        }
+        // Well away from where new players appear, which nothing spawns near.
+        (shared, [(0.5, -60.0, 0.5)])
+    }
+
+    #[test]
+    fn at_night_monsters_fill_the_land_round_a_player_up_to_the_limit() {
+        let (shared, players) = open_ground(18_000);
+        let (mut list, mut rng) = (Vec::new(), Rng(3));
+        let limit = shared.config.monsters_per_player as usize;
+        let mut full_after = None;
+        for tick in 1..=1200 {
+            natural_spawns(&shared, &players, true, tick, &mut list, &mut rng);
+            let monsters = list.iter().filter(|m| m.kind.category() == Category::Monster).count();
+            if monsters >= limit && full_after.is_none() {
+                full_after = Some(tick);
+            }
+        }
+        // As in the game, open dark ground is at its limit within a minute.
+        let full_after = full_after.expect("the limit is reached");
+        assert!(full_after <= 1200, "full after {full_after} ticks");
+        let monsters: Vec<&Mob> = list.iter().filter(|m| m.kind.category() == Category::Monster).collect();
+        // One round can go a little over (every chunk tries before the count is taken again), never far.
+        assert!(monsters.len() < limit + 40, "{} monsters", monsters.len());
+        for m in &monsters {
+            let from_player = ((m.pos.0 - 0.5).powi(2) + (m.pos.1 + 60.0).powi(2) + (m.pos.2 - 0.5).powi(2)).sqrt();
+            assert!(from_player > SPAWN_NEAREST && from_player <= DESPAWN_DISTANCE, "{:?} at {from_player} blocks", m.kind);
+        }
+        // What plains bring, and more than one kind of it.
+        let kinds: std::collections::HashSet<_> = monsters.iter().map(|m| format!("{:?}", m.kind)).collect();
+        assert!(kinds.len() >= 3, "{kinds:?}");
+        // With the limit reached, nothing more comes.
+        let before = list.len();
+        for tick in 1201..=1300 {
+            natural_spawns(&shared, &players, true, tick, &mut list, &mut rng);
+        }
+        assert_eq!(list.len(), before);
+    }
+
+    #[test]
+    fn by_day_no_monsters_come_out_in_the_open_and_animals_only_now_and_then() {
+        let (shared, players) = open_ground(6_000);
+        let (mut list, mut rng) = (Vec::new(), Rng(4));
+        // Every tick but the ones animals are tried on.
+        for tick in (1..=800).filter(|t| t % ANIMALS_EVERY != 0) {
+            natural_spawns(&shared, &players, true, tick, &mut list, &mut rng);
+        }
+        // A flat world's ground is deep enough for slimes, which come in their own chunks
+        // whatever the light (as they do in the game's flat worlds). Nothing else does.
+        assert!(list.iter().all(|m| m.kind == Kind::Slime || (m.kind.category() != Category::Monster && m.kind.category() != Category::Creature)), "{:?}", list.iter().map(|m| m.kind).collect::<Vec<_>>());
+        assert!(list.iter().filter(|m| m.kind == Kind::Slime).all(|m| slime_chunk(shared.world.seed() as i64, cell(m.pos.0) >> 4, cell(m.pos.2) >> 4)));
+        // On their tick animals come, onto grass, up to their own limit.
+        for round in 1..=40 {
+            natural_spawns(&shared, &players, true, round * ANIMALS_EVERY, &mut list, &mut rng);
+        }
+        let animals = list.iter().filter(|m| m.kind.category() == Category::Creature).count();
+        let limit = shared.config.animals_per_player as usize;
+        assert!(animals >= limit.min(4) && animals < limit + 12, "{animals} animals");
+        // With monsters switched off none come, whatever the hour.
+        shared.set_day_time(18_000);
+        let mut quiet = Vec::new();
+        for tick in 1..=200 {
+            natural_spawns(&shared, &players, false, tick, &mut quiet, &mut rng);
+        }
+        assert!(quiet.iter().all(|m: &Mob| m.kind.category() != Category::Monster));
     }
 
     fn flat() -> Shared {
