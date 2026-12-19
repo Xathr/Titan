@@ -578,14 +578,17 @@ where
                                 // What is landed on takes some of the fall: slime all of it (unless sneaking),
                                 // hay bales and honey four fifths, beds half.
                                 let under = shared.world.block_at(bx, (y - 0.01).floor() as i32, bz).map_or("", |s| blocks.name_of(s));
+                                // Landing on the point of a stalagmite hurts twice over, and from lower down.
+                                let spike = under == "pointed_dripstone" && shared.world.block_at(bx, (y - 0.01).floor() as i32, bz).is_some_and(|s| blocks.property(s, "vertical_direction") == Some("up") && blocks.property(s, "thickness") == Some("tip"));
                                 let multiplier = match under {
+                                    _ if spike => 2.0,
                                     "slime_block" if !slot.is_sneaking() => 0.0,
                                     "hay_block" | "honey_block" => 0.2,
                                     n if n.ends_with("_bed") => 0.5,
                                     _ => 1.0,
                                 };
                                 // Jump boost lets each level fall a block further unharmed.
-                                let safe = 3.0 + vitals.effects.amplifier(crate::effects::id::JUMP_BOOST).map_or(0.0, |a| f64::from(a) + 1.0);
+                                let safe = 3.0 + vitals.effects.amplifier(crate::effects::id::JUMP_BOOST).map_or(0.0, |a| f64::from(a) + 1.0) - if spike { 2.5 } else { 0.0 };
                                 let fell = vitals.fallen(y);
                                 let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > -64.0, safe, multiplier);
                                 // A hard landing throws up dust from the block landed on, more the further the fall,
@@ -610,9 +613,9 @@ where
                                     }
                                 }
                                 if damage > 0.0 {
-                                    let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else { "fall" };
+                                    let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else if spike { "stalagmite" } else { "fall" };
                                     // Feather falling counts three points of protection a level against falls.
-                                    let damage = if cause == "fall" { crate::enchant::after_protection(damage, slot.armour_enchantment("protection") + 3 * slot.armour_enchantment("feather_falling")) } else { damage };
+                                    let damage = shielded_by_armour(slot, cause, damage);
                                     hurt(w, &shared, slot, &mut vitals, damage, cause, None).await?;
                                 }
                             }
