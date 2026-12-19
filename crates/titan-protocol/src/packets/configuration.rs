@@ -159,6 +159,44 @@ impl Encode for FeatureFlags {
     }
 }
 
+/// Clientbound, Configuration state, ID 0x11: links the game offers for this
+/// server. A bug report link gets its own button in the pause menu and on
+/// the screen shown when the connection ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerLinks {
+    /// Links of a kind the game knows, by its number (0 is "Report Bug"), with their address.
+    pub known: Vec<(i32, String)>,
+}
+
+/// The game's own kinds of link.
+pub mod link_kind {
+    pub const REPORT_BUG: i32 = 0;
+    pub const COMMUNITY_GUIDELINES: i32 = 1;
+    pub const SUPPORT: i32 = 2;
+    pub const STATUS: i32 = 3;
+    pub const FEEDBACK: i32 = 4;
+    pub const COMMUNITY: i32 = 5;
+    pub const WEBSITE: i32 = 6;
+    pub const FORUMS: i32 = 7;
+    pub const NEWS: i32 = 8;
+    pub const ANNOUNCEMENTS: i32 = 9;
+}
+
+impl Packet for ServerLinks {
+    const ID: i32 = 0x11;
+}
+
+impl Encode for ServerLinks {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.known.len() as i32);
+        for (kind, url) in &self.known {
+            out.write_bool(true); // a known kind, not a name of the server's own
+            out.write_varint(*kind);
+            out.write_string(url);
+        }
+    }
+}
+
 /// A data pack both sides can refer to by name instead of by contents.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KnownPack {

@@ -406,6 +406,11 @@ where
     let mut out = Vec::with_capacity(256);
     encode_typed(&mut out, &PluginMessage::brand("Titan"))?;
     encode_typed(&mut out, &FeatureFlags { flags: vec!["minecraft:vanilla".to_owned()] })?;
+    let report = &shared.config.bug_report_link;
+    if !report.is_empty() {
+        let links = titan_protocol::packets::configuration::ServerLinks { known: vec![(titan_protocol::packets::configuration::link_kind::REPORT_BUG, report.clone())] };
+        encode_typed(&mut out, &links)?;
+    }
     encode_typed(&mut out, &KnownPacksRequest { packs: vec![core.clone()] })?;
     w.write_all(&out).await.map_err(ProtocolError::from)?;
 
