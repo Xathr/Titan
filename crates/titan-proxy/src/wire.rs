@@ -27,7 +27,7 @@ pub const MAX_FRAME: usize = (1 << 21) - 1;
 pub const MAX_PLAIN: usize = 8 * 1024 * 1024;
 /// Compressed frames that expand to more than this are never one of the
 /// packets the proxy handles itself, so their packet number is not looked up.
-const PEEK_LIMIT: usize = 32 * 1024;
+pub const PEEK_LIMIT: usize = 32 * 1024;
 /// How long a peer may refuse what is written to it before it is dropped.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(30);
 const MIN_READ: usize = 4 * 1024;
@@ -269,8 +269,9 @@ impl Inbound {
         self.pos == self.buf.len()
     }
 
-    /// Looks at a frame without decoding it.
-    pub fn peek(&self, frame: Frame) -> io::Result<Peek> {
+    /// Looks at a frame without decoding it. `deep` looks into large compressed
+    /// frames too, for the rare large packet the proxy wants.
+    pub fn peek(&self, frame: Frame, deep: bool) -> io::Result<Peek> {
         let body = &self.buf[frame.body..frame.end];
         if !self.compressed {
             return Ok(Peek { id: Some(varint_whole(body)?.0), size: 0 });
@@ -280,7 +281,7 @@ impl Inbound {
             return Ok(Peek { id: Some(varint_whole(&body[n..])?.0), size: 0 });
         }
         let size = usize::try_from(size).map_err(|_| bad("a negative size"))?;
-        if size > PEEK_LIMIT {
+        if size > PEEK_LIMIT && !deep {
             return Ok(Peek { id: None, size });
         }
         let start = inflate_start(&body[n..])?;
@@ -492,7 +493,7 @@ mod tests {
             }
             inbound.fill().await.unwrap();
         };
-        let peek = inbound.peek(frame).unwrap();
+        let peek = inbound.peek(frame, false).unwrap();
         assert_eq!((peek.id, peek.size), (Some(9), 0));
         assert_eq!(inbound.packet(frame).unwrap(), (9, b"small".to_vec()));
         let frame = loop {
@@ -501,7 +502,7 @@ mod tests {
             }
             inbound.fill().await.unwrap();
         };
-        let peek = inbound.peek(frame).unwrap();
+        let peek = inbound.peek(frame, false).unwrap();
         assert_eq!((peek.id, peek.size), (Some(300), big.len() + 2), "the number is read without inflating the rest");
         assert!(frame.end - frame.start < 200, "it was compressed");
         assert_eq!(inbound.packet(frame).unwrap(), (300, big.clone()));

@@ -812,3 +812,24 @@ async fn a_second_login_under_the_same_account_replaces_the_first() {
     assert!(first.try_recv().await.is_none());
     assert_eq!(proxy.online(), 1);
 }
+
+#[tokio::test]
+async fn the_proxys_commands_are_added_to_what_the_game_completes() {
+    // A small list, and one large enough to be compressed beyond where the proxy usually looks.
+    for (threshold, padding) in [(-1, 0usize), (64, 0), (64, 60_000)] {
+        let lobby = Server::start(ServerKind { threshold, ..kind("lobby") }).await;
+        let (addr, _) = proxy(&[("lobby", &lobby)]).await;
+        let (mut game, ids) = join(addr, "Typist").await;
+        // The root with one command; the command's name is the padding.
+        let name: String = (0..padding.max(4)).map(|i| char::from(b'a' + (i * 7 % 26) as u8)).collect();
+        let mut tree = vec![2, 0, 1, 1, 0b101, 0];
+        tree.write_string(&name);
+        tree.push(0);
+        lobby.send(ids.c_commands, &tree);
+        let (id, got) = game.recv().await;
+        assert_eq!(id, ids.c_commands);
+        assert_eq!(got[..7], [6, 0, 4, 1, 2, 4, 5], "three commands more under the root (threshold {threshold}, {padding} bytes)");
+        let tail = String::from_utf8_lossy(&got[got.len() - 40..]).into_owned();
+        assert!(tail.contains("server") && tail.contains("lobby") && tail.contains("hub"), "{tail:?}");
+    }
+}

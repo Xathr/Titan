@@ -71,6 +71,9 @@ struct Session {
     tried: Vec<String>,
     /// Since when the player has been on no server.
     limbo: Option<Instant>,
+    /// How many more large packets from the server to look into for its list of
+    /// commands, which comes early and can be large. Chunks, which follow, are not looked into.
+    commands_watch: u32,
 }
 
 /// Serves a player who is through login until they leave.
@@ -100,6 +103,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
         brand: None,
         tried: Vec::new(),
         limbo: Some(Instant::now()),
+        commands_watch: 0,
     };
     session.serve().await;
     if let Some((_, connecting)) = session.pending.take() {
@@ -186,7 +190,7 @@ impl Session {
                 Ok(None) => break,
                 Err(_) => return Err(Gone),
             };
-            let peek = self.client_in.peek(frame).map_err(|_| Gone)?;
+            let peek = self.client_in.peek(frame, false).map_err(|_| Gone)?;
             if peek.id.is_some_and(|id| self.client_packet_matters(id)) {
                 // Whatever came before it goes first, so the order is kept.
                 self.flush_to_backend(&mut run).await;
@@ -322,10 +326,10 @@ impl Session {
     async fn backend_data(&mut self) -> Result<(), Gone> {
         let mut run: Option<(usize, usize)> = None;
         loop {
-            let (phase, ids) = (self.phase, self.ids);
+            let (phase, ids, deep) = (self.phase, self.ids, self.commands_watch > 0);
             let Some(backend) = self.backend.as_mut() else { break };
             let found = backend.inbound.next_frame().and_then(|frame| match frame {
-                Some(frame) => backend.inbound.peek(frame).map(|peek| Some((frame, peek))),
+                Some(frame) => backend.inbound.peek(frame, deep).map(|peek| Some((frame, peek))),
                 None => Ok(None),
             });
             let (frame, peek) = match found {
@@ -337,8 +341,11 @@ impl Session {
                     return self.backend_lost(None).await;
                 }
             };
+            if deep && peek.size > crate::wire::PEEK_LIMIT {
+                self.commands_watch -= 1;
+            }
             let matters = peek.id.is_some_and(|id| match phase {
-                Phase::Play => in_list(&[ids.c_start_configuration, ids.c_boss_event, ids.c_disconnect, ids.c_payload], id),
+                Phase::Play => in_list(&[ids.c_start_configuration, ids.c_boss_event, ids.c_disconnect, ids.c_payload, ids.c_commands], id),
                 Phase::Configuration => id == ids.cc_disconnect,
             });
             if matters {
@@ -398,6 +405,17 @@ impl Session {
         if self.phase == Phase::Configuration || id == ids.c_disconnect {
             // Turned out. The reason is already in the form the game reads.
             return self.backend_lost(Some(body)).await.map(|()| false);
+        }
+        if id == ids.c_commands {
+            // The proxy's own commands go into the list, so the game completes them too.
+            self.commands_watch = 0;
+            return Ok(match crate::commands::with_proxy_commands(&body, &self.proxy.config) {
+                Some(tree) => {
+                    self.client_out.queue(id, &tree);
+                    false
+                }
+                None => true,
+            });
         }
         if id == ids.c_start_configuration {
             self.reconfiguring = true;
@@ -542,6 +560,7 @@ impl Session {
         self.tried.clear();
         self.limbo = None;
         self.bars.clear();
+        self.commands_watch = 64;
         // The game says these once, when it first logs in; each server needs to hear them.
         if let Some(settings) = &self.settings {
             new.outbound.queue(self.ids.sc_client_information, settings);

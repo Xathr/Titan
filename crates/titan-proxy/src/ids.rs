@@ -60,6 +60,7 @@ pub mod login {
 pub struct Ids {
     pub c_start_configuration: i32,
     pub c_boss_event: i32,
+    pub c_commands: i32,
     pub c_disconnect: i32,
     pub c_system_chat: i32,
     pub c_payload: i32,
@@ -84,6 +85,8 @@ const fn play(start: i32, boss: i32, disconnect: i32, chat: i32, payload: i32, a
     Ids {
         c_start_configuration: start,
         c_boss_event: boss,
+        // Seven after the boss bar in every version (the list is alphabetical).
+        c_commands: boss + 7,
         c_disconnect: disconnect,
         c_system_chat: chat,
         c_payload: payload,
@@ -151,6 +154,7 @@ mod tests {
         assert_eq!((old.c_start_configuration, old.c_system_chat, old.s_payload, old.s_client_information), (0x65, 0x67, 0x0F, 0x09));
         let new = for_protocol(779).unwrap();
         assert_eq!((new.c_start_configuration, new.c_boss_event, new.c_disconnect, new.c_system_chat, new.c_payload), (121, 10, 33, 125, 25));
+        assert_eq!((old.c_commands, for_protocol(770).unwrap().c_commands, new.c_commands), (17, 16, 17));
         assert_eq!((new.s_configuration_acknowledged, new.s_client_information, new.s_chat_command, new.s_chat_command_signed, new.s_chat_ack, new.s_payload), (16, 14, 7, 8, 6, 22));
         assert_eq!((new.cc_payload, new.cc_disconnect, new.cc_finish, new.sc_payload, new.sc_finish), (1, 2, 3, 2, 3));
     }

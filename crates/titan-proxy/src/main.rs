@@ -7,6 +7,7 @@
 
 mod backend;
 mod client;
+mod commands;
 mod config;
 mod ids;
 mod log;

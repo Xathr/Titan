@@ -108,6 +108,9 @@ should only be able to reach the proxy.
 - `/server <name>` moves you.
 - `/hub` or `/lobby` takes you back to the first server.
 
+These complete with Tab like a server's own commands, server names included:
+the proxy adds them to the list of commands each server sends the game.
+
 If a server stops, or kicks a player, the player is moved to the next server
 in `try` and told why, instead of being disconnected. (`fallback_on_kick`
 turns that off for kicks.)
