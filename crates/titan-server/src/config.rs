@@ -110,6 +110,8 @@ pub struct Config {
     pub plugins: bool,
     /// The plugins that may use the network (TCP, UDP and HTTP), by name; `*` for all.
     pub plugin_network: Vec<String>,
+    /// Say in the console when a newer Titan release is out.
+    pub update_check: bool,
 }
 
 /// What players who are not operators may use, unless `titan.toml` says otherwise.
@@ -153,6 +155,7 @@ impl Default for Config {
             slow_tick_warning_ms: 2000,
             generated_cache_mb: 256,
             plugins: true,
+            update_check: true,
             plugin_network: Vec::new(),
         }
     }
@@ -341,6 +344,10 @@ plugins = {plugins}
 # can send what it sees anywhere.
 plugin_network = {plugin_network}
 
+# true = at start-up, ask GitHub whether a newer Titan release is out, and say
+# so in the console. Nothing about the server is sent.
+update_check = {update_check}
+
 # --- World -------------------------------------------------
 
 # Folder the world is saved in. Leave it as "" to never save
@@ -405,6 +412,7 @@ seed = {seed}
             generated_cache_mb = self.generated_cache_mb,
             plugins = self.plugins,
             plugin_network = toml::Value::Array(self.plugin_network.iter().cloned().map(toml::Value::String).collect()),
+            update_check = self.update_check,
         )
     }
 

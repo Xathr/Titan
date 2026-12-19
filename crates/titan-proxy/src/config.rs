@@ -50,6 +50,8 @@ pub struct Config {
     pub log_to_file: bool,
     pub proxy_protocol: bool,
     pub ping_passthrough: bool,
+    /// Say in the console when a newer release is out.
+    pub update_check: bool,
     pub fallback_on_kick: bool,
     pub server_command: bool,
     pub hub_command: bool,
@@ -104,6 +106,7 @@ impl Default for Config {
             log_to_file: true,
             proxy_protocol: false,
             ping_passthrough: false,
+            update_check: true,
             fallback_on_kick: true,
             server_command: true,
             hub_command: true,
@@ -303,6 +306,9 @@ health_check_seconds = 10
 usage_report_seconds = 60
 # Keep what the console shows in logs/latest.log as well (older logs are packed away).
 log_to_file = true
+# At start-up, ask GitHub whether a newer release is out and say so in the console.
+# Nothing about the proxy is sent.
+update_check = true
 debug = false
 
 # Where a player goes on joining: the first server in the list that lets them in.

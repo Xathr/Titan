@@ -44,6 +44,7 @@ mod online;
 mod play;
 mod plugin_net;
 mod plugins;
+mod updates;
 mod placement;
 mod playerdata;
 mod dragon;
@@ -162,12 +163,13 @@ fn banner(colour: bool) {
     let (on, off) = if colour { ("\x1b[36;1m", "\x1b[0m") } else { ("", "") };
     println!("{on}  _____ _ _              {off}");
     println!("{on} |_   _(_) |_ __ _ _ _    {off}  Minecraft {} server", titan_protocol::GAME_VERSION);
-    println!("{on}   | | | |  _/ _` | ' \\   {off}  version {}", env!("CARGO_PKG_VERSION"));
+    println!("{on}   | | | |  _/ _` | ' \\   {off}  version {}", updates::RELEASE.unwrap_or(env!("CARGO_PKG_VERSION")));
     println!("{on}   |_| |_|\\__\\__,_|_||_|  {off}");
     println!();
 }
 
 async fn run(config: Config) -> ExitCode {
+    updates::check(config.update_check);
     let server = match Server::bind(config).await {
         Ok(server) => server,
         Err(err) => {

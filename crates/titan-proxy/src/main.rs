@@ -15,6 +15,7 @@ mod log;
 mod session;
 mod state;
 mod text;
+mod updates;
 mod usage;
 #[cfg(test)]
 mod tests;
@@ -98,6 +99,7 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
     if proxy.maintenance.load(Relaxed) {
         warn!("Maintenance is on: only admins may join. \"maintenance off\" opens the network again.");
     }
+    updates::check(proxy.config().update_check);
     tokio::spawn(backend::watch_servers(proxy.clone()));
     tokio::spawn(report_usage(proxy.clone()));
     info!("Done ({:.3}s)! For help, type \"help\"; \"stop\" or Ctrl+C stops.", log::uptime());
