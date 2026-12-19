@@ -1,0 +1,83 @@
+# Publishes a version: ready-to-run programs for Windows and Linux, attached
+# to a release on GitHub.
+#
+# Two ways to start it:
+#   1. On GitHub, open Releases, "Draft a new release", give it a new tag such
+#      as v0.80.0 and publish. The programs are built and attached to it.
+#   2. Push a tag from your computer:  git tag v0.80.0  then  git push origin v0.80.0
+#      A release is made for the tag, with the programs attached.
+# It can also be run by hand from the Actions tab for a tag that already exists.
+name: Publish a version
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "The tag to build and publish, e.g. v0.80.0 (it must already exist)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          - os: ubuntu-latest
+            name: linux
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p titan-server -p titan-proxy
+      # One file to download for each system: the server, the proxy and how to use them.
+      - name: Pack for Windows
+        if: matrix.name == 'windows'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path pack | Out-Null
+          Copy-Item target/release/titan.exe, target/release/titan-proxy.exe, README.md, LICENSE, docs/INSTALL.md, docs/PROXY.md -Destination pack
+          Compress-Archive -Path pack/* -DestinationPath "titan-$env:TAG-windows.zip"
+      - name: Pack for Linux
+        if: matrix.name == 'linux'
+        run: |
+          mkdir -p pack
+          cp target/release/titan target/release/titan-proxy README.md LICENSE docs/INSTALL.md docs/PROXY.md pack/
+          tar -czf "titan-$TAG-linux.tar.gz" -C pack .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: titan-${{ env.TAG }}-${{ matrix.name }}.*
+          retention-days: 1
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ env.TAG }}
+      - uses: actions/download-artifact@v4
+        with:
+          path: files
+          merge-multiple: true
+      # A release made by hand on GitHub is kept as it was written; one is made
+      # if the tag was only pushed.
+      - name: Attach the programs to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view "$TAG" > /dev/null 2>&1 || gh release create "$TAG" --title "Titan $TAG" --generate-notes
+          gh release upload "$TAG" files/* --clobber

@@ -22,3 +22,30 @@ download the build from the latest workflow run.
 
 There are no version tags. The version in `Cargo.toml` is what `/version`
 reports; what changed is listed in [CHANGELOG.md](CHANGELOG.md), newest first.
+
+## Publishing a version
+
+A version is a tag such as `v0.80.0` with a release on GitHub that has the
+ready-to-run programs attached. Either way of making one starts the
+"Publish a version" workflow, which builds the server and the proxy for
+Windows and Linux and attaches them:
+
+- On GitHub: Releases, "Draft a new release", type a new tag, pick `main`
+  as the target, write what changed, and publish.
+- From your computer, on the commit to publish:
+
+  ```bash
+  git tag v0.80.0
+  ```
+  ```bash
+  git push origin v0.80.0
+  ```
+
+  A release is then made for the tag, with notes listing the commits since
+  the last one.
+
+Each release gets two files: `titan-<tag>-windows.zip` and
+`titan-<tag>-linux.tar.gz`. Inside are `titan`, `titan-proxy` and the install
+notes. If the build fails, the release stays but has no files; fix the
+problem and run the workflow again by hand from the Actions tab, giving it
+the tag.

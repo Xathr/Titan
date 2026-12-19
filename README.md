@@ -52,6 +52,10 @@ cd titan
 cargo run --release
 ```
 
+If you'd rather not build it, published versions are on the
+[Releases page](https://github.com/xathr/titan/releases): one download for
+Windows and one for Linux, each with the server and the proxy ready to run.
+
 Then add `localhost` as a server in Minecraft 26.4.1 (26.4 works too). There are more detailed
 instructions for Linux, macOS, Windows and systemd in
 [docs/INSTALL.md](docs/INSTALL.md).
