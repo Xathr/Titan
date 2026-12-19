@@ -19,3 +19,13 @@ mod tests {
         assert_eq!(super::id("no.such.sound"), None);
     }
 }
+
+/// The sound a block makes when something lands on it hard (its sound set's
+/// fall sound, from `data/block_fall_sounds.txt`); empty for blocks with none.
+pub fn fall_of(block: &str) -> &'static str {
+    static TABLE: std::sync::OnceLock<std::collections::HashMap<&'static str, &'static str>> = std::sync::OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        include_str!("../data/block_fall_sounds.txt").lines().filter(|l| !l.starts_with('#')).filter_map(|l| l.split_once(' ')).map(|(block, sound)| (block, if sound == "-" { "" } else { sound })).collect()
+    });
+    table.get(block).copied().unwrap_or("block.stone.fall")
+}

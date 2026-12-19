@@ -572,7 +572,29 @@ where
                                 };
                                 // Jump boost lets each level fall a block further unharmed.
                                 let safe = 3.0 + vitals.effects.amplifier(crate::effects::id::JUMP_BOOST).map_or(0.0, |a| f64::from(a) + 1.0);
+                                let fell = vitals.fallen(y);
                                 let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > -64.0, safe, multiplier);
+                                // A hard landing throws up dust from the block landed on, more the further the fall,
+                                // and those round about hear it (the player's own game makes the sounds for them).
+                                let power = (fell + 1e-6 - safe).floor();
+                                if mv.on_ground && !soft && power > 0.0 && !under.is_empty() && under != "air" {
+                                    if let Some(state) = shared.world.block_at(bx, (y - 0.01).floor() as i32, bz) {
+                                        let mut options = Vec::new();
+                                        titan_protocol::WriteExt::write_varint(&mut options, i32::from(state));
+                                        let count = (150.0 * (0.2 + power / 15.0).min(2.5)) as i32;
+                                        if let Some(particle) = crate::particles::id("block") {
+                                            crate::particles::show_with(&shared, particle, options, (x, y, z), (0.0, 0.0, 0.0), 0.15, count);
+                                        }
+                                    }
+                                }
+                                if damage > 0.0 && multiplier > 0.0 {
+                                    let thud = if damage > 4.0 { "entity.player.big_fall" } else { "entity.player.small_fall" };
+                                    for (sound, volume, pitch) in [(thud, 1.0, 1.0), (crate::sounds::fall_of(under), 0.5, 0.75)] {
+                                        if let Some(sound) = crate::sounds::id(sound) {
+                                            shared.players.broadcast_except(frame(&titan_protocol::packets::play::EntitySound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, entity_id: slot.entity_id(), volume, pitch }), slot.entity_id());
+                                        }
+                                    }
+                                }
                                 if damage > 0.0 {
                                     let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else { "fall" };
                                     // Feather falling counts three points of protection a level against falls.
@@ -1653,11 +1675,24 @@ async fn hurt<W: AsyncWrite + Unpin>(
         write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
     }
     send_health(w, vitals).await?;
-    // Everyone, the player included, sees and hears the hit.
+    // Everyone, the player included, sees the hit (the player's camera tilts with it).
     let kind = crate::config_data::registry_entry_id("damage_type", cause).unwrap_or(0);
     shared.players.broadcast(frame(&titan_protocol::packets::play::DamageEvent { entity_id: slot.entity_id(), kind, attacker: hit_by.map(|h| h.0) }));
-    if let Some(sound) = crate::sounds::id(if died { "entity.player.death" } else { "entity.player.hurt" }) {
-        shared.players.broadcast(frame(&titan_protocol::packets::play::EntitySound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, entity_id: slot.entity_id(), volume: 1.0, pitch: 1.0 }));
+    // Hit from one side, the camera tilts away from it (`ServerPlayer.indicateDamage`).
+    if let Some((_, (dx, dz))) = hit_by {
+        let yaw = ((-dz).atan2(-dx).to_degrees() - f64::from(slot.rotation().0)) as f32;
+        write_typed(w, &titan_protocol::packets::play::HurtAnimation { entity_id: slot.entity_id(), yaw }).await?;
+    }
+    // The cry: everyone else hears it from here; the player's own game makes it for them.
+    let cry = match cause {
+        "drown" => "entity.player.hurt_drown",
+        "on_fire" | "in_fire" | "lava" | "hot_floor" | "campfire" => "entity.player.hurt_on_fire",
+        "freeze" => "entity.player.hurt_freeze",
+        "sweet_berry_bush" => "entity.player.hurt_sweet_berry_bush",
+        _ => "entity.player.hurt",
+    };
+    if let Some(sound) = crate::sounds::id(if died { "entity.player.death" } else { cry }) {
+        shared.players.broadcast_except(frame(&titan_protocol::packets::play::EntitySound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, entity_id: slot.entity_id(), volume: 1.0, pitch: 1.0 }), slot.entity_id());
     }
     if let Some((_, (dx, dz))) = hit_by {
         // A hit pushes the player back and a little up, as the game does.

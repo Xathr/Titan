@@ -155,7 +155,8 @@ impl Vitals {
     /// As [`moved`](Self::moved), with the height that can be fallen without
     /// harm (three blocks, more with jump boost) and how much of the fall the
     /// ground lets through (a hay bale a fifth, a bed half, slime none):
-    /// `ceil((fallen - safe) * multiplier)`, as `LivingEntity.calculateFallDamage`.
+    /// `floor((fallen - safe) * multiplier)`, as `LivingEntity.calculateFallDamage`
+    /// (so a fall of up to a block past the safe height does no harm).
     pub fn moved_onto(&mut self, y: f64, on_ground: bool, soft: bool, safe: f64, multiplier: f64) -> f32 {
         if self.dead {
             return 0.0;
@@ -163,7 +164,7 @@ impl Vitals {
         if soft || on_ground {
             let fell = self.peak.take().map_or(0.0, |peak| peak - y);
             if on_ground && !soft && fell > safe {
-                return ((fell - safe) * multiplier).ceil() as f32;
+                return ((fell + 1e-6 - safe) * multiplier).floor().max(0.0) as f32;
             }
         } else {
             self.peak = Some(self.peak.map_or(y, |p| p.max(y)));
@@ -214,8 +215,8 @@ mod tests {
             v.moved_onto(60.0, true, false, safe, multiplier)
         };
         assert_eq!(fall(3.0, 1.0), 17.0, "twenty blocks");
-        assert_eq!(fall(3.0, 0.2), 4.0, "onto a hay bale");
-        assert_eq!(fall(3.0, 0.5), 9.0, "onto a bed");
+        assert_eq!(fall(3.0, 0.2), 3.0, "onto a hay bale: a fifth of 17, rounded down");
+        assert_eq!(fall(3.0, 0.5), 8.0, "onto a bed");
         assert_eq!(fall(3.0, 0.0), 0.0, "onto slime");
         assert_eq!(fall(5.0, 1.0), 15.0, "with jump boost II");
     }
@@ -228,7 +229,12 @@ mod tests {
         assert_eq!(v.moved(67.5, true, false), 0.0, "2.5 blocks");
         v.moved(80.0, false, false);
         v.moved(70.0, false, false);
-        assert_eq!(v.moved(63.6, true, false), 14.0, "16.4 blocks down is ceil(13.4) points");
+        assert_eq!(v.moved(63.6, true, false), 13.0, "16.4 blocks down is 13.4 past the safe three, rounded down");
+        // Up to a block past the safe height does no harm, as in the game.
+        for (from, harm) in [(73.5, 0.0), (73.99, 0.0), (74.0, 1.0), (74.2, 1.0), (75.0, 2.0)] {
+            v.moved(from, false, false);
+            assert_eq!(v.moved(70.0, true, false), harm, "a fall of {}", from - 70.0);
+        }
     }
 
     #[test]
