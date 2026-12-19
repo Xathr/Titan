@@ -465,18 +465,18 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     let time = shared.day_time();
     let night = (12_542..23_460).contains(&time) || shared.weather() == 2;
     if !night || shared.dim != 0 {
-        shared.players.send_to(slot.entity_id(), frame(&SystemChat::new(crate::lang::tr("bed_not_night"))));
+        shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_not_night"))));
         return;
     }
     if shared.world.block_at(head.0, head.1, head.2).is_some_and(|s| blocks.property(s, "occupied") == Some("true")) {
-        shared.players.send_to(slot.entity_id(), frame(&SystemChat::new(crate::lang::tr("bed_occupied"))));
+        shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_occupied"))));
         return;
     }
     set_occupied(shared, &[head, foot], true);
     slot.set_sleeping(Some(head));
     shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::SLEEP_IN_BED, 1);
     crate::advancements::award(shared, slot.uuid(), "slept_in_bed", &crate::advancements::Event::default());
-    shared.players.send_to(slot.entity_id(), frame(&SystemChat::new(crate::lang::tr("bed_spawn_set"))));
+    shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
 }
 
 fn set_occupied(shared: &Shared, parts: &[Pos], occupied: bool) {

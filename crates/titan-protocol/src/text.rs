@@ -25,6 +25,16 @@ pub fn write_component_nbt(out: &mut Vec<u8>, text: &str, color: Option<&str>) {
     let Some(color) = color else {
         return write_plain_nbt(out, text);
     };
+    // Text with codes of its own starts in the given colour and goes on from there.
+    if text.contains('§') {
+        const NAMES: [&str; 16] = ["black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray", "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white"];
+        let start = NAMES.iter().position(|name| *name == color).and_then(|i| char::from_digit(i as u32, 16));
+        let coded = match start {
+            Some(code) => format!("§{code}{}", text.replace("§r", &format!("§{code}"))),
+            None => text.to_owned(),
+        };
+        return write_styled_nbt(out, &coded);
+    }
     const TAG_COMPOUND: u8 = 10;
     const TAG_END: u8 = 0;
     out.write_u8(TAG_COMPOUND);
@@ -62,37 +72,112 @@ fn legacy_colour(code: char) -> Option<&'static str> {
     })
 }
 
-/// Splits text with `§` colour codes into runs of one colour each. `§r`
-/// goes back to no colour; other format codes are dropped.
-pub fn colour_runs(text: &str) -> Vec<(String, Option<&'static str>)> {
-    let mut runs: Vec<(String, Option<&'static str>)> = Vec::new();
-    let mut colour = None;
-    let mut current = String::new();
-    let mut chars = text.chars();
-    while let Some(c) = chars.next() {
-        if c != '§' {
-            current.push(c);
+/// A stretch of text in one style.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Run {
+    pub text: String,
+    /// A colour's name (`"gold"`), or a hex colour as the game writes it (`"#ffaa00"`).
+    pub colour: Option<String>,
+    pub bold: bool,
+    pub italic: bool,
+    pub underlined: bool,
+    pub strikethrough: bool,
+    pub obfuscated: bool,
+}
+
+impl Run {
+    fn is_plain(&self) -> bool {
+        self.colour.is_none() && !(self.bold || self.italic || self.underlined || self.strikethrough || self.obfuscated)
+    }
+}
+
+/// Turns the `&` codes people write in settings files into the `§` codes the
+/// rest of the server uses: `&c` for a colour, `&l` for bold and so on, and
+/// `&#ff8800` for any colour by its hex number. An `&` that is not followed
+/// by a code is left as it is, so "salt & pepper" stays as written.
+pub fn ampersand(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::with_capacity(text.len());
+    for (i, &c) in chars.iter().enumerate() {
+        let next = chars.get(i + 1).copied();
+        let is_code = next.is_some_and(|n| n == '#' && chars.get(i + 2..i + 8).is_some_and(|hex| hex.iter().all(char::is_ascii_hexdigit)) || "0123456789abcdefklmnorABCDEFKLMNOR".contains(n));
+        out.push(if c == '&' && is_code { '§' } else { c });
+    }
+    out
+}
+
+/// Splits text with `§` codes into runs of one style each: `§0`-`§f` and
+/// `§#rrggbb` set the colour (and, as in the game, clear bold and the rest),
+/// `§l` `§o` `§n` `§m` `§k` are bold, italic, underlined, struck through and
+/// obfuscated, and `§r` goes back to plain.
+pub fn styled_runs(text: &str) -> Vec<Run> {
+    let mut runs: Vec<Run> = Vec::new();
+    let mut style = Run::default();
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    let flush = |style: &mut Run, runs: &mut Vec<Run>| {
+        if !style.text.is_empty() {
+            runs.push(Run { text: std::mem::take(&mut style.text), ..style.clone() });
+        }
+    };
+    while i < chars.len() {
+        if chars[i] != '§' {
+            style.text.push(chars[i]);
+            i += 1;
             continue;
         }
-        let Some(code) = chars.next() else { break };
-        if !current.is_empty() {
-            runs.push((std::mem::take(&mut current), colour));
+        let Some(&code) = chars.get(i + 1) else { break };
+        flush(&mut style, &mut runs);
+        i += 2;
+        if code == '#' && chars.get(i..i + 6).is_some_and(|hex| hex.iter().all(char::is_ascii_hexdigit)) {
+            let hex: String = chars[i..i + 6].iter().collect();
+            style = Run { colour: Some(format!("#{}", hex.to_ascii_lowercase())), ..Run::default() };
+            i += 6;
+            continue;
         }
-        match legacy_colour(code) {
-            Some(name) => colour = Some(name),
-            None if code.eq_ignore_ascii_case(&'r') => colour = None,
-            None => {}
+        match code.to_ascii_lowercase() {
+            'l' => style.bold = true,
+            'o' => style.italic = true,
+            'n' => style.underlined = true,
+            'm' => style.strikethrough = true,
+            'k' => style.obfuscated = true,
+            'r' => style = Run::default(),
+            other => {
+                if let Some(name) = legacy_colour(other) {
+                    style = Run { colour: Some(name.to_owned()), ..Run::default() };
+                }
+            }
         }
     }
-    if !current.is_empty() {
-        runs.push((current, colour));
-    }
+    flush(&mut style, &mut runs);
     runs
 }
 
-/// Appends a component made of several coloured pieces, from text with `§`
-/// colour codes, as a network NBT compound with an `extra` list.
+/// Text with its `§` codes taken out.
+pub fn strip_codes(text: &str) -> String {
+    styled_runs(text).into_iter().map(|run| run.text).collect()
+}
+
+/// Splits text with `§` colour codes into runs of one named colour each
+/// (hex colours and the other styles are left out). For the console.
+pub fn colour_runs(text: &str) -> Vec<(String, Option<&'static str>)> {
+    const NAMES: [&str; 16] = ["black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray", "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white"];
+    let mut out: Vec<(String, Option<&'static str>)> = Vec::new();
+    for run in styled_runs(text) {
+        let colour = run.colour.as_deref().and_then(|c| NAMES.iter().find(|n| **n == c).copied());
+        match out.last_mut() {
+            Some((text, last)) if *last == colour => text.push_str(&run.text),
+            _ => out.push((run.text, colour)),
+        }
+    }
+    out
+}
+
+/// Appends a component made of several styled pieces, from text with `§`
+/// codes, as a network NBT compound with an `extra` list. Text without any
+/// is the compact String tag.
 pub fn write_styled_nbt(out: &mut Vec<u8>, text: &str) {
+    const TAG_BYTE: u8 = 1;
     const TAG_LIST: u8 = 9;
     const TAG_COMPOUND: u8 = 10;
     const TAG_END: u8 = 0;
@@ -104,7 +189,10 @@ pub fn write_styled_nbt(out: &mut Vec<u8>, text: &str) {
         out.write_u16(u16::try_from(value.len()).expect("text component under 64 KiB"));
         out.write_bytes(&value);
     };
-    let runs = colour_runs(text);
+    let runs = styled_runs(text);
+    if runs.iter().all(Run::is_plain) {
+        return write_plain_nbt(out, &runs.into_iter().map(|run| run.text).collect::<String>());
+    }
     out.write_u8(TAG_COMPOUND);
     write_string(out, "text", "");
     out.write_u8(TAG_LIST);
@@ -112,20 +200,25 @@ pub fn write_styled_nbt(out: &mut Vec<u8>, text: &str) {
     out.write_bytes(b"extra");
     out.write_u8(TAG_COMPOUND);
     out.write_bytes(&(runs.len() as i32).to_be_bytes());
-    for (piece, colour) in &runs {
-        write_string(out, "text", piece);
-        if let Some(colour) = colour {
+    for run in &runs {
+        write_string(out, "text", &run.text);
+        if let Some(colour) = &run.colour {
             write_string(out, "color", colour);
+        }
+        for (name, on) in [("bold", run.bold), ("italic", run.italic), ("underlined", run.underlined), ("strikethrough", run.strikethrough), ("obfuscated", run.obfuscated)] {
+            if on {
+                out.write_u8(TAG_BYTE);
+                out.write_u16(name.len() as u16);
+                out.write_bytes(name.as_bytes());
+                out.write_u8(1);
+            }
         }
         out.write_u8(TAG_END);
     }
     out.write_u8(TAG_END);
 }
 
-/// Renders plain text as a JSON text component, e.g. `{"text":"hi"}`.
-pub fn plain_json(text: &str) -> String {
-    let mut out = String::with_capacity(text.len() + 12);
-    out.push_str("{\"text\":\"");
+fn json_escaped(out: &mut String, text: &str) {
     for c in text.chars() {
         match c {
             '"' => out.push_str("\\\""),
@@ -137,6 +230,45 @@ pub fn plain_json(text: &str) -> String {
             c => out.push(c),
         }
     }
+}
+
+/// Renders text with `§` codes as a JSON text component, for the places that
+/// still take JSON (login disconnects, the server list).
+pub fn styled_json(text: &str) -> String {
+    let runs = styled_runs(text);
+    if runs.iter().all(Run::is_plain) {
+        return plain_json(&runs.into_iter().map(|run| run.text).collect::<String>());
+    }
+    let mut out = String::with_capacity(text.len() + 32 * runs.len());
+    out.push_str("{\"text\":\"\",\"extra\":[");
+    for (i, run) in runs.iter().enumerate() {
+        if i > 0 {
+            out.push(',');
+        }
+        out.push_str("{\"text\":\"");
+        json_escaped(&mut out, &run.text);
+        out.push('"');
+        if let Some(colour) = &run.colour {
+            out.push_str(",\"color\":\"");
+            out.push_str(colour);
+            out.push('"');
+        }
+        for (name, on) in [("bold", run.bold), ("italic", run.italic), ("underlined", run.underlined), ("strikethrough", run.strikethrough), ("obfuscated", run.obfuscated)] {
+            if on {
+                out.push_str(&format!(",\"{name}\":true"));
+            }
+        }
+        out.push('}');
+    }
+    out.push_str("]}");
+    out
+}
+
+/// Renders plain text as a JSON text component, e.g. `{"text":"hi"}`.
+pub fn plain_json(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 12);
+    out.push_str("{\"text\":\"");
+    json_escaped(&mut out, text);
     out.push_str("\"}");
     out
 }
@@ -176,6 +308,28 @@ mod tests {
     }
 
     #[test]
+    fn styles_hex_colours_and_ampersands() {
+        use super::{Run, ampersand, strip_codes, styled_json, styled_runs};
+        assert_eq!(ampersand("&cRed &#FF8800orange &lbold R&D salt & pepper &zno"), "§cRed §#FF8800orange §lbold R§D salt & pepper &zno");
+        assert_eq!(ampersand("ends with &"), "ends with &");
+        let runs = styled_runs("§#FF8800§lHi§r there\n§cbye");
+        assert_eq!(runs[0], Run { text: "Hi".into(), colour: Some("#ff8800".into()), bold: true, ..Run::default() });
+        assert_eq!(runs[1], Run { text: " there\n".into(), ..Run::default() });
+        assert_eq!(runs[2].colour.as_deref(), Some("red"));
+        // A colour clears bold, as in the game.
+        assert!(!styled_runs("§lA§cB")[1].bold);
+        assert_eq!(strip_codes("§#00ff00§lHi §rthere"), "Hi there");
+        assert_eq!(styled_json("plain \"text\""), r#"{"text":"plain \"text\""}"#);
+        assert_eq!(styled_json("§cDown\n§#00ff00§oback soon"), r##"{"text":"","extra":[{"text":"Down\n","color":"red"},{"text":"back soon","color":"#00ff00","italic":true}]}"##);
+        let mut nbt = Vec::new();
+        super::write_styled_nbt(&mut nbt, "§#00ff00§lHi");
+        assert!(nbt.windows(7).any(|w| w == b"#00ff00") && nbt.windows(4).any(|w| w == b"bold"));
+        let mut plain = Vec::new();
+        super::write_styled_nbt(&mut plain, "no codes");
+        assert_eq!(plain[0], 8, "plain text stays a bare string tag");
+    }
+
+    #[test]
     fn styled_text_is_a_compound_with_extra_pieces() {
         let mut out = Vec::new();
         super::write_styled_nbt(&mut out, "§aHi§cYo");
@@ -211,6 +365,11 @@ mod tests {
         let mut plain = Vec::new();
         write_component_nbt(&mut plain, "hi", None);
         assert_eq!(plain, [8, 0, 2, b'h', b'i']);
+        // Codes inside coloured text: it starts in that colour and "reset" comes back to it.
+        let (mut coded, mut same) = (Vec::new(), Vec::new());
+        write_component_nbt(&mut coded, "a §#ff8800b§r c", Some("yellow"));
+        write_styled_nbt(&mut same, "§ea §#ff8800b§e c");
+        assert_eq!(coded, same);
     }
 
     #[test]

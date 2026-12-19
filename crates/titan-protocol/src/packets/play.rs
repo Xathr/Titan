@@ -73,7 +73,8 @@ impl Packet for PlayDisconnect {
 
 impl Encode for PlayDisconnect {
     fn encode(&self, out: &mut Vec<u8>) {
-        text::write_plain_nbt(out, &self.reason);
+        // The reason is the server's own text: colours and several lines are shown.
+        text::write_styled_nbt(out, &self.reason);
     }
 }
 
@@ -2313,7 +2314,7 @@ impl Packet for PlayerDied {
 impl Encode for PlayerDied {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.entity_id);
-        text::write_plain_nbt(out, &self.message);
+        text::write_styled_nbt(out, &self.message);
     }
 }
 

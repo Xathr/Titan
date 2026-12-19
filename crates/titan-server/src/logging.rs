@@ -70,13 +70,19 @@ impl Visit for Collect {
 /// Turns the `§` colour codes in a message into terminal colours, or drops
 /// them when the terminal has none.
 fn paint(text: &str, colour: bool) -> String {
-    use titan_protocol::text::colour_runs;
+    use titan_protocol::text::{strip_codes, styled_runs};
     if !colour {
-        return colour_runs(text).into_iter().map(|(t, _)| t).collect();
+        return strip_codes(text);
     }
     let mut out = String::with_capacity(text.len() + 16);
-    for (piece, name) in colour_runs(text) {
-        let code = match name {
+    for run in styled_runs(text) {
+        let piece = &run.text;
+        // A hex colour is given to the terminal as it is.
+        if let Some(hex) = run.colour.as_deref().and_then(|c| c.strip_prefix('#')).and_then(|h| u32::from_str_radix(h, 16).ok()) {
+            out.push_str(&format!("\x1b[0;38;2;{};{};{}m{piece}", hex >> 16 & 255, hex >> 8 & 255, hex & 255));
+            continue;
+        }
+        let code = match run.colour.as_deref() {
             Some("black") => "30",
             Some("dark_blue") => "34",
             Some("dark_green") => "32",

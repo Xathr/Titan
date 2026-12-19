@@ -138,7 +138,7 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
     }
     info!("Stopping the proxy");
     for player in proxy.everyone() {
-        player.ask(Control::Kick("§eThe proxy is shutting down.".to_owned()));
+        player.ask(Control::Kick(proxy.say(|m| &m.shutdown, &player.identity.name, &[])));
     }
     // Long enough for the goodbyes to be written.
     for _ in 0..20 {
@@ -197,7 +197,8 @@ fn command(proxy: &Proxy, line: &str) -> bool {
         "kick" => match words.next().map(|who| (who, proxy.find(who))) {
             Some((_, Some(player))) => {
                 let reason = words.collect::<Vec<_>>().join(" ");
-                player.ask(Control::Kick(if reason.is_empty() { "Kicked from the proxy.".to_owned() } else { reason }));
+                // A reason typed at the console may use & codes, as the settings do.
+                player.ask(Control::Kick(if reason.is_empty() { proxy.say(|m| &m.kicked, &player.identity.name, &[]) } else { titan_protocol::text::ampersand(&reason) }));
                 info!("Kicked {}.", player.identity.name);
             }
             Some((who, None)) => info!("Nobody called {who} is online."),
@@ -206,7 +207,7 @@ fn command(proxy: &Proxy, line: &str) -> bool {
         "alert" | "say" => {
             let message = words.collect::<Vec<_>>().join(" ");
             for player in proxy.everyone() {
-                player.ask(Control::Chat(format!("§d[Proxy] §f{message}")));
+                player.ask(Control::Chat(proxy.say(|m| &m.alert, &player.identity.name, &[("message", &titan_protocol::text::ampersand(&message))])));
             }
             info!("[Proxy] {message}");
         }
@@ -218,7 +219,7 @@ fn command(proxy: &Proxy, line: &str) -> bool {
                     let config = proxy.config();
                     for player in proxy.everyone() {
                         if !config.is_admin(&player.identity.name, player.identity.uuid) {
-                            player.ask(Control::Kick("§eThe network is down for maintenance. Please come back later.".to_owned()));
+                            player.ask(Control::Kick(proxy.say(|m| &m.maintenance, &player.identity.name, &[])));
                         }
                     }
                 } else {

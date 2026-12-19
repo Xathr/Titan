@@ -204,7 +204,9 @@ port = {port}
 
 # --- Server list -------------------------------------------
 
-# The line of text shown under the server name in the multiplayer list.
+# The text shown under the server name in the multiplayer list. It can have colours
+# (&a green, &c red, &#ff8800 any colour by its hex number, &l bold), a second line (\n),
+# and {{online}} and {{max}} for the player counts.
 motd = {motd}
 
 # How many players may be online at once (also shown in the list).

@@ -159,7 +159,8 @@ impl Session {
                 },
                 _ = clock.tick() => {
                     if self.limbo.is_some_and(|since| since.elapsed() > LIMBO) {
-                        self.disconnect(&text::component(self.who.protocol, "§cNo server could take you. Please try again.")).await;
+                        let message = self.msg(|m| &m.no_server, &[]);
+                        self.disconnect(&text::component(self.who.protocol, &message)).await;
                         Err(Gone)
                     } else {
                         Ok(())
@@ -456,6 +457,17 @@ impl Session {
         self.pending = Some((name, connecting));
     }
 
+    /// One of the proxy's messages, with its `{places}` filled in for this player.
+    fn msg(&self, pick: impl Fn(&crate::config::Messages) -> &String, values: &[(&str, &str)]) -> String {
+        self.proxy.say(pick, &self.who.name, values)
+    }
+
+    /// Chats one of the proxy's messages about a server.
+    fn tell(&mut self, pick: impl Fn(&crate::config::Messages) -> &String, server: &str) {
+        let message = self.msg(pick, &[("server", server)]);
+        self.chat(&message);
+    }
+
     /// Whether the game can be shown chat just now.
     fn can_chat(&self) -> bool {
         self.phase == Phase::Play && !self.reconfiguring
@@ -494,18 +506,19 @@ impl Session {
         let config = self.proxy.config();
         // A server, or a group of them: then whichever is up and has the fewest players.
         let Some(place) = config.place_named(wanted).filter(|place| !chosen || config.may_choose(place, self.is_admin())) else {
-            return self.chat(&format!("§cThere is no server called {wanted}."));
+            return self.tell(|m| &m.unknown_server, wanted);
         };
         if self.pending.is_some() || self.next.is_some() {
-            return self.chat("§cYou are already being moved to a server.");
+            return self.tell(|m| &m.already_moving, "");
         }
         if let Some(current) = self.backend.as_ref().map(|b| &b.name).filter(|current| config.members(place).contains(current)) {
-            return self.chat(&format!("§cYou are already on {current}."));
+            let current = current.clone();
+            return self.tell(|m| &m.already_there, &current);
         }
         let Some(name) = self.proxy.pick(&config, place, &[], true) else {
-            return self.chat(&format!("§cThere is no server called {wanted}."));
+            return self.tell(|m| &m.unknown_server, wanted);
         };
-        self.chat(&format!("§7Connecting you to {name}..."));
+        self.tell(|m| &m.connecting, &name);
         self.begin(name);
     }
 
@@ -539,11 +552,11 @@ impl Session {
                 if self.backend.is_some() {
                     match &error {
                         ConnectError::Refused(json) => {
-                            self.chat(&format!("§cCould not connect you to {name}:"));
+                            self.tell(|m| &m.connect_refused, &name);
                             let reason = text::component_from_json(self.who.protocol, json);
                             self.chat_component(&reason);
                         }
-                        ConnectError::Unreachable(_) => self.chat(&format!("§cCould not connect you to {name}. Try again in a moment.")),
+                        ConnectError::Unreachable(_) => self.tell(|m| &m.connect_failed, &name),
                     }
                     return self.flush_client().await;
                 }
@@ -556,7 +569,7 @@ impl Session {
                 }
                 let reason = match &error {
                     ConnectError::Refused(json) => text::component_from_json(self.who.protocol, json),
-                    ConnectError::Unreachable(_) => text::component(self.who.protocol, &format!("§cCould not connect you to {name}. Try again in a moment.")),
+                    ConnectError::Unreachable(_) => text::component(self.who.protocol, &self.msg(|m| &m.connect_failed, &[("server", &name)])),
                 };
                 self.disconnect(&reason).await;
                 Err(Gone)
@@ -612,17 +625,17 @@ impl Session {
             Some(other) => {
                 match &reason {
                     Some(reason) => {
-                        self.chat(&format!("§cYou were disconnected from {name}:"));
+                        self.tell(|m| &m.kicked_from, &name);
                         self.chat_component(reason);
                     }
-                    None => self.chat(&format!("§cThe connection to {name} was lost.")),
+                    None => self.tell(|m| &m.lost, &name),
                 }
-                self.chat(&format!("§7Moving you to {other}..."));
+                self.tell(|m| &m.moving, &other);
                 self.begin(other);
                 self.flush_client().await
             }
             None => {
-                let reason = reason.unwrap_or_else(|| text::component(self.who.protocol, &format!("§cThe connection to {name} was lost.")));
+                let reason = reason.unwrap_or_else(|| text::component(self.who.protocol, &self.msg(|m| &m.lost, &[("server", &name)])));
                 self.disconnect(&reason).await;
                 Err(Gone)
             }
@@ -713,13 +726,13 @@ impl Session {
             ("alert", [_, ..]) => {
                 let message = words.join(" ");
                 for player in proxy.everyone() {
-                    player.ask(Control::Chat(format!("§d[Proxy] §f{message}")));
+                    player.ask(Control::Chat(proxy.say(|m| &m.alert, &player.identity.name, &[("message", &titan_protocol::text::ampersand(&message))])));
                 }
                 info!("§d[Proxy] §f{message}§7 (from {})", self.who.name);
             }
             ("send", [who, server]) => {
                 let Some(server) = config.place_named(server) else {
-                    return self.chat(&format!("§cThere is no server called {server}."));
+                    return self.tell(|m| &m.unknown_server, server);
                 };
                 let targets = if who.eq_ignore_ascii_case("all") { proxy.everyone() } else { proxy.find(who).into_iter().collect() };
                 if targets.is_empty() {

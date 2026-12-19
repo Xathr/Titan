@@ -215,11 +215,18 @@ impl Proxy {
         self.limiter.enter(ip, config.max_connections_per_ip, config.new_connections_per_ip).then(|| Slot { proxy: self.clone(), ip: Some(ip) })
     }
 
+    /// One of the proxy's messages for a player, with its `{places}` filled in.
+    pub fn say(&self, pick: impl Fn(&crate::config::Messages) -> &String, player: &str, values: &[(&str, &str)]) -> String {
+        let config = self.config();
+        let filled = crate::config::fill(pick(&config.messages), values);
+        crate::config::fill(&filled, &[("player", player), ("online", &self.online().to_string()), ("max", &config.max_players.to_string())])
+    }
+
     /// Why a player may not join, if they may not: the network is closed for
     /// maintenance and they are not an admin. (Bans and whitelists are each
     /// server's own business.)
     pub fn refusal(&self, name: &str, uuid: Uuid) -> Option<String> {
-        (self.maintenance.load(Ordering::Relaxed) && !self.config().is_admin(name, uuid)).then(|| "The network is down for maintenance. Please come back later.".to_owned())
+        (self.maintenance.load(Ordering::Relaxed) && !self.config().is_admin(name, uuid)).then(|| self.say(|m| &m.maintenance, name, &[]))
     }
 
     pub fn icon(&self) -> Option<Arc<str>> {
@@ -277,8 +284,10 @@ impl Proxy {
 
     /// Adds a player. Someone already online under the same account is told to go.
     pub fn join(&self, player: Arc<Player>) {
-        if let Some(old) = self.players().insert(player.identity.uuid, player) {
-            old.ask(Control::Kick("You logged in from another location".to_owned()));
+        // The list is let go of before the message is made, which counts who is online.
+        let old = self.players().insert(player.identity.uuid, player);
+        if let Some(old) = old {
+            old.ask(Control::Kick(self.say(|m| &m.replaced, &old.identity.name, &[])));
         }
     }
 

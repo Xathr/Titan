@@ -5,7 +5,7 @@
 
 use serde_json::Value;
 use titan_protocol::WriteExt;
-use titan_protocol::text::{plain_json, write_styled_nbt};
+use titan_protocol::text::{styled_json, write_styled_nbt};
 
 /// The first version whose text components are NBT.
 const NBT_SINCE: i32 = 765;
@@ -16,8 +16,7 @@ pub fn component(protocol: i32, text: &str) -> Vec<u8> {
     if protocol >= NBT_SINCE {
         write_styled_nbt(&mut out, text);
     } else {
-        // The old colour codes still work inside a JSON component's text.
-        out.write_string(&plain_json(text));
+        out.write_string(&styled_json(text));
     }
     out
 }
@@ -186,8 +185,12 @@ mod tests {
     fn text_is_json_for_1_20_2_and_nbt_after() {
         let old = component(764, "hi");
         assert_eq!(&old[1..], br#"{"text":"hi"}"#);
-        let new = component(765, "hi");
+        assert_eq!(component(765, "hi"), [8, 0, 2, b'h', b'i'], "plain text is a bare string tag");
+        let new = component(765, "§#ff8800hi\n§lthere");
         assert_eq!(new[0], 10, "a compound");
+        assert!(new.windows(7).any(|w| w == b"#ff8800") && new.windows(4).any(|w| w == b"bold"));
+        let old = component(764, "§#ff8800hi");
+        assert_eq!(&old[1..], br##"{"text":"","extra":[{"text":"hi","color":"#ff8800"}]}"##);
     }
 
     #[test]

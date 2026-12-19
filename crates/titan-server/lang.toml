@@ -1,6 +1,11 @@
 # Titan language file. Edit the text after each "=" to translate or reword it.
 # {name}-style words are filled in by the server; keep them in your text.
-# Colour codes use the section sign (§a green, §c red, §e yellow, §7 grey, §r reset).
+# Colours and styles (each lasts until the next one):
+#   &0-&9, &a-&f    the game's sixteen colours (&a green, &c red, &e yellow, &7 grey...)
+#   &#ff8800        any colour, by its hex number
+#   &l &o &n &m &k  bold, italic, underlined, struck through, scrambled;  &r back to plain
+#   \n              a new line, for the messages shown on a disconnect screen
+# The older section-sign codes (§a and so on) work as well.
 # Delete a line to get the built-in English text back.
 
 player_joined = "{name} joined the game"

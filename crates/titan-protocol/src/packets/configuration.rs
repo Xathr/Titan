@@ -77,7 +77,7 @@ impl Packet for ConfigDisconnect {
 
 impl Encode for ConfigDisconnect {
     fn encode(&self, out: &mut Vec<u8>) {
-        text::write_plain_nbt(out, &self.reason);
+        text::write_styled_nbt(out, &self.reason);
     }
 }
 

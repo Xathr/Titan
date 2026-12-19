@@ -38,7 +38,8 @@ pub struct LoginDisconnect {
 
 impl LoginDisconnect {
     pub fn plain(message: &str) -> Self {
-        Self { reason_json: text::plain_json(message) }
+        // Colour codes and line breaks in the message show on the disconnect screen.
+        Self { reason_json: text::styled_json(message) }
     }
 }
 

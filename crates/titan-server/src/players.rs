@@ -635,8 +635,10 @@ impl Players {
     /// Sends a player off the server with a reason. Returns their name as spelt.
     pub fn kick(&self, name: &str, reason: &str) -> Option<String> {
         let (entity_id, spelt) = self.entity_of(name)?;
-        tracing::info!("§c! §f{spelt}§r was kicked: §c{reason}");
-        self.send_to(entity_id, frame(&titan_protocol::packets::play::PlayDisconnect { reason: reason.to_owned() }));
+        // A reason typed by an operator may use & codes, as the language file does.
+        let reason = titan_protocol::text::ampersand(reason);
+        tracing::info!("§c! §f{spelt}§r was kicked: §c{}", titan_protocol::text::strip_codes(&reason).replace('\n', " "));
+        self.send_to(entity_id, frame(&titan_protocol::packets::play::PlayDisconnect { reason }));
         Some(spelt)
     }
 

@@ -68,6 +68,7 @@ pub struct Config {
     pub groups: BTreeMap<String, Vec<String>>,
     /// The server list's message for players who typed a given address.
     pub host_motd: BTreeMap<String, String>,
+    pub messages: Messages,
     /// The shared secret for forwarding, read from `forwarding_secret_file`.
     #[serde(skip)]
     pub secret: Vec<u8>,
@@ -95,7 +96,7 @@ impl Default for Config {
             disabled_plugin_requests: Vec::new(),
             whitelist: None,
             maintenance: false,
-            maintenance_motd: "§cDown for maintenance. Back soon!".to_owned(),
+            maintenance_motd: "§cDown for maintenance.\n§7Back soon!".to_owned(),
             show_players_in_list: true,
             health_check_seconds: 10,
             log_to_file: true,
@@ -113,9 +114,81 @@ impl Default for Config {
             server_forwarding: BTreeMap::new(),
             groups: BTreeMap::new(),
             host_motd: BTreeMap::new(),
+            messages: Messages::default(),
             secret: Vec::new(),
         }
     }
+}
+
+/// What the proxy says to players. Each can be changed in the settings.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Messages {
+    pub maintenance: String,
+    pub unsupported_version: String,
+    pub not_verified: String,
+    pub auth_unavailable: String,
+    pub no_server: String,
+    pub replaced: String,
+    pub shutdown: String,
+    pub kicked: String,
+    pub unknown_server: String,
+    pub already_moving: String,
+    pub already_there: String,
+    pub connecting: String,
+    pub connect_failed: String,
+    pub connect_refused: String,
+    pub kicked_from: String,
+    pub lost: String,
+    pub moving: String,
+    pub alert: String,
+}
+
+impl Default for Messages {
+    fn default() -> Self {
+        let mut messages = Self {
+            maintenance: "&cThe network is down for maintenance.\n&7Please come back later.".to_owned(),
+            unsupported_version: "&cThis server takes Minecraft {oldest} to {newest}.".to_owned(),
+            not_verified: "&cFailed to verify username!\n&7Try restarting your game and the launcher.".to_owned(),
+            auth_unavailable: "&cCould not reach the authentication servers.\n&7Please try again.".to_owned(),
+            no_server: "&cNo server could take you.\n&7Please try again.".to_owned(),
+            replaced: "&eYou logged in from another location.".to_owned(),
+            shutdown: "&eThe proxy is shutting down.".to_owned(),
+            kicked: "&cYou were kicked from the network.".to_owned(),
+            unknown_server: "&cThere is no server called {server}.".to_owned(),
+            already_moving: "&cYou are already being moved to a server.".to_owned(),
+            already_there: "&cYou are already on {server}.".to_owned(),
+            connecting: "&7Connecting you to {server}...".to_owned(),
+            connect_failed: "&cCould not connect you to {server}.\n&7Try again in a moment.".to_owned(),
+            connect_refused: "&cCould not connect you to {server}:".to_owned(),
+            kicked_from: "&cYou were disconnected from {server}:".to_owned(),
+            lost: "&cThe connection to {server} was lost.".to_owned(),
+            moving: "&7Moving you to {server}...".to_owned(),
+            alert: "&d[Proxy] &f{message}".to_owned(),
+        };
+        messages.read_codes();
+        messages
+    }
+}
+
+impl Messages {
+    /// Turns the `&` codes they are written with into the codes used inside the proxy.
+    fn read_codes(&mut self) {
+        for message in [&mut self.maintenance, &mut self.unsupported_version, &mut self.not_verified, &mut self.auth_unavailable, &mut self.no_server, &mut self.replaced, &mut self.shutdown, &mut self.kicked, &mut self.unknown_server, &mut self.already_moving, &mut self.already_there, &mut self.connecting, &mut self.connect_failed, &mut self.connect_refused, &mut self.kicked_from, &mut self.lost, &mut self.moving, &mut self.alert] {
+            *message = titan_protocol::text::ampersand(message);
+        }
+    }
+}
+
+/// Puts values in a message's `{places}`.
+pub fn fill(message: &str, values: &[(&str, &str)]) -> String {
+    let mut out = message.to_owned();
+    for (name, value) in values {
+        if out.contains('{') {
+            out = out.replace(&format!("{{{name}}}"), value);
+        }
+    }
+    out
 }
 
 /// The proxy's own commands in game.
@@ -132,8 +205,9 @@ pub const TEMPLATE: &str = r#"# Titan Proxy settings. Restart the proxy after ch
 # Where players connect.
 bind = "0.0.0.0:25565"
 
-# Shown in the game's server list. § colour codes work.
-motd = "§bA Titan Proxy server"
+# Shown in the game's server list. Colours, a second line and {online}/{max} work
+# here as in [messages] at the end of this file.
+motd = "&bA Titan Proxy server"
 max_players = 100
 
 # Ask the first server in `try` for the server list entry instead of using the two lines above.
@@ -145,7 +219,7 @@ show_players_in_list = true
 # Start with the network closed to everyone but admins, with this message in the server
 # list. "maintenance on" and "maintenance off" in the console switch it while running.
 maintenance = false
-maintenance_motd = "§cDown for maintenance. Back soon!"
+maintenance_motd = "&cDown for maintenance.\n&7Back soon!"
 
 # Check each player's account with Mojang. Leave on unless every player is offline-mode.
 # The servers behind the proxy must have their own online mode OFF: the proxy does the checking.
@@ -250,7 +324,48 @@ lobby = "127.0.0.1:25566"
 
 # A different message in the server list for players who typed a given address.
 [host_motd]
-# "survival.example.com" = "§aSurvival"
+# "survival.example.com" = "&aSurvival"
+
+# What the proxy says to players. In these, and in motd and maintenance_motd above:
+#   &0-&9, &a-&f   the game's sixteen colours (&c is red, &a green, &7 grey, &e yellow...)
+#   &#ff8800       any colour, by its hex number
+#   &l &o &n &m &k bold, italic, underlined, struck through, scrambled;  &r back to plain
+#   \n             a new line (disconnect screens and the server list can have several)
+#   {player}       the player's name       {online}  how many are on the proxy
+#   {max}          max_players             {server}  the server the message is about
+[messages]
+# Shown to players who cannot join during maintenance, and to those sent off by "maintenance on kick".
+maintenance = "&cThe network is down for maintenance.\n&7Please come back later."
+# A game too old or too new to join.
+unsupported_version = "&cThis server takes Minecraft {oldest} to {newest}."
+# Mojang does not vouch for the account.
+not_verified = "&cFailed to verify username!\n&7Try restarting your game and the launcher."
+# Mojang could not be asked.
+auth_unavailable = "&cCould not reach the authentication servers.\n&7Please try again."
+# Nowhere to put the player.
+no_server = "&cNo server could take you.\n&7Please try again."
+# The same account joined again.
+replaced = "&eYou logged in from another location."
+# The proxy is stopped while players are on.
+shutdown = "&eThe proxy is shutting down."
+# "kick <player>" without a reason. With one, the reason is what is shown.
+kicked = "&cYou were kicked from the network."
+# /server with a name that is not a server.
+unknown_server = "&cThere is no server called {server}."
+already_moving = "&cYou are already being moved to a server."
+already_there = "&cYou are already on {server}."
+connecting = "&7Connecting you to {server}..."
+# The server could not be reached.
+connect_failed = "&cCould not connect you to {server}.\n&7Try again in a moment."
+# The server turned the player away; its own reason follows.
+connect_refused = "&cCould not connect you to {server}:"
+# A server kicked the player, who is being moved on; its own reason follows.
+kicked_from = "&cYou were disconnected from {server}:"
+# A server stopped.
+lost = "&cThe connection to {server} was lost."
+moving = "&7Moving you to {server}..."
+# How "alert" and /alert show what was said.
+alert = "&d[Proxy] &f{message}"
 "#;
 
 impl Config {
@@ -263,6 +378,7 @@ impl Config {
         let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
         let mut config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         config.check()?;
+        config.read_codes();
         if config.whitelist.take().is_some() {
             crate::warn!("`whitelist` is no longer a proxy setting and is ignored: each server keeps its own whitelist and bans. The line can be removed from {}.", path.display());
         }
@@ -332,6 +448,15 @@ impl Config {
         self.servers.keys().any(|s| matches!(self.forwarding_for(s), Forwarding::Modern | Forwarding::Bungeeguard))
     }
 
+    /// Turns the `&` codes in messages into the codes used inside the proxy.
+    pub(crate) fn read_codes(&mut self) {
+        use titan_protocol::text::ampersand;
+        self.messages.read_codes();
+        self.motd = ampersand(&self.motd);
+        self.maintenance_motd = ampersand(&self.maintenance_motd);
+        self.host_motd.values_mut().for_each(|motd| *motd = ampersand(motd));
+    }
+
     /// Whether a name is a server or a group of them.
     pub fn is_place(&self, name: &str) -> bool {
         self.servers.contains_key(name) || self.groups.contains_key(name)
@@ -399,7 +524,8 @@ mod tests {
 
     #[test]
     fn the_file_written_on_first_start_gives_the_defaults() {
-        let config: Config = toml::from_str(TEMPLATE).unwrap();
+        let mut config: Config = toml::from_str(TEMPLATE).unwrap();
+        config.read_codes();
         config.check().unwrap();
         let default = Config::default();
         assert_eq!(config.bind, default.bind);
@@ -410,6 +536,8 @@ mod tests {
         assert_eq!((config.compression_threshold, config.compression_level, config.online_mode), (256, 4, true));
         assert_eq!((config.max_connections_per_ip, config.new_connections_per_ip), (default.max_connections_per_ip, default.new_connections_per_ip));
         assert!(config.admins.is_empty() && config.restricted_servers.is_empty());
+        assert_eq!(config.maintenance_motd, default.maintenance_motd);
+        assert_eq!(format!("{:?}", config.messages), format!("{:?}", default.messages), "the messages written out are the built-in ones");
     }
 
     #[test]
@@ -436,6 +564,17 @@ mod tests {
         let config: Config = toml::from_str("whitelist = false\nmaintenance = true").unwrap();
         config.check().unwrap();
         assert!(config.maintenance);
+    }
+
+    #[test]
+    fn messages_take_colours_hex_and_values() {
+        let mut config: Config = toml::from_str("motd = \"&#ff8800Orange &lbold\"\n[messages]\nconnecting = \"&aOff to &#00ffcc{server}&a, {player}!\\n&7({online}/{max})\"").unwrap();
+        config.read_codes();
+        assert_eq!(config.motd, "§#ff8800Orange §lbold");
+        assert_eq!(fill(&config.messages.connecting, &[("server", "lobby"), ("player", "Steve"), ("online", "3"), ("max", "100")]), "§aOff to §#00ffcclobby§a, Steve!\n§7(3/100)");
+        // The rest keep what they say when nothing is set, and a misspelt one is named.
+        assert_eq!(config.messages.replaced, Messages::default().replaced);
+        assert!(toml::from_str::<Config>("[messages]\nconecting = \"x\"").unwrap_err().to_string().contains("conecting"));
     }
 
     #[test]

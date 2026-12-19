@@ -537,7 +537,7 @@ async fn the_oldest_version_is_spoken_in_its_own_numbers_and_text() {
     assert_eq!(lobby.got(false, ids.s_chat_ack).await, [5]);
     let before = game.recv_until(ids.c_start_configuration).await;
     let chat = before.iter().find(|(id, _)| *id == ids.c_system_chat).expect("a line of chat");
-    assert!(chat.1.starts_with(&string("{\"text\":\"§7Connecting you to other...\"}")), "JSON text for 1.20.2");
+    assert!(chat.1.starts_with(&string(r#"{"text":"","extra":[{"text":"Connecting you to other...","color":"gray"}]}"#)), "JSON text for 1.20.2");
     game.send(ids.s_configuration_acknowledged, &[]).await;
     into_play(&mut game, ids, false).await;
     assert_eq!(game.recv().await, (PLAIN, b"world of other".to_vec()));
@@ -998,10 +998,13 @@ async fn maintenance_closes_the_network_to_everyone_but_admins() {
     crate::command(&proxy, "maintenance on kick");
     let last = player.recv_until(ids.c_disconnect).await;
     assert!(String::from_utf8_lossy(&last.last().unwrap().1).contains("maintenance"));
-    assert!(turned_away(addr, "Latecomer").await.contains("maintenance"));
+    // The disconnect screen has the message's colours and its two lines.
+    let screen = turned_away(addr, "Latecomer").await;
+    assert!(screen.ends_with(r#"{"text":"","extra":[{"text":"The network is down for maintenance.\n","color":"red"},{"text":"Please come back later.","color":"gray"}]}"#), "{screen}");
     let during = server_list(addr, "h").await;
     assert_eq!((during["version"]["name"].as_str(), during["version"]["protocol"].as_i64()), (Some("Maintenance"), Some(-1)));
-    assert!(during["description"]["text"].as_str().unwrap().contains("maintenance"));
+    assert_eq!(during["description"]["extra"][0], serde_json::json!({ "text": "Down for maintenance.\n", "color": "red" }), "two lines, each in its colour");
+    assert_eq!(during["description"]["extra"][1]["color"], "gray");
     // The admin was left alone and can still play.
     boss.send(PLAIN, b"still on").await;
     assert_eq!(lobby.got(false, PLAIN).await, b"still on");
@@ -1121,4 +1124,37 @@ async fn the_server_list_has_a_picture_and_a_message_for_each_address() {
     assert_eq!(plain["players"]["sample"].as_array().map(Vec::len), Some(0));
     assert_eq!(server_list(addr, "Survival.Example.com").await["description"]["text"], "Survival");
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[tokio::test]
+async fn messages_can_be_reworded_with_colours_values_and_several_lines() {
+    let lobby = Server::start(kind("lobby")).await;
+    let (addr, proxy) = proxy_with(&[("lobby", &lobby)], |config| {
+        config.messages.unknown_server = "&#ff8800&lOops, {player}!\\n&7Nothing called &f{server}&7 here ({online}/{max}).".replace("\\n", "\n");
+        config.messages.kicked = "&cBye {player}".to_owned();
+        config.motd = "&#00ffccHello\n&7{online} of {max} on".to_owned();
+        config.read_codes();
+    })
+    .await;
+    let (mut game, ids) = join(addr, "Steve").await;
+    let (id, body) = command(ids, "server nowhere");
+    game.send(id, &body).await;
+    let (_, said) = game.recv().await;
+    // As NBT: the pieces with their styles, and the values filled in.
+    let text = String::from_utf8_lossy(&said).into_owned();
+    for piece in ["#ff8800", "bold", "Oops, Steve!\n", "Nothing called ", "nowhere", " here (1/100)."] {
+        assert!(text.contains(piece), "{piece:?} in {text:?}");
+    }
+    // The server list entry is coloured the same way.
+    let list = server_list(addr, "h").await;
+    assert_eq!(list["description"]["extra"], serde_json::json!([{ "text": "Hello\n", "color": "#00ffcc" }, { "text": "1 of 100 on", "color": "gray" }]));
+    // A kick from the console: the message set for it, or a reason typed with codes.
+    crate::command(&proxy, "kick Steve");
+    let last = game.recv_until(ids.c_disconnect).await;
+    assert!(String::from_utf8_lossy(&last.last().unwrap().1).contains("Bye Steve"));
+    let (mut game, ids) = join(addr, "Steve").await;
+    crate::command(&proxy, "kick Steve &#123456see you");
+    let last = game.recv_until(ids.c_disconnect).await;
+    let text = String::from_utf8_lossy(&last.last().unwrap().1).into_owned();
+    assert!(text.contains("#123456") && text.contains("see you"), "{text:?}");
 }

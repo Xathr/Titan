@@ -1852,7 +1852,7 @@ mod tests {
         add("SwingAnimation", &|o| encode_typed(o, &SwingAnimation { entity_id: 5, off_hand: false }).unwrap());
         add("SyncPlayerPosition", &|o| encode_typed(o, &SyncPlayerPosition { teleport_id: 3, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
         add("SystemChat", &|o| encode_typed(o, &SystemChat { text: "hello".into(), color: Some("yellow"), overlay: false }).unwrap());
-        add("PlayDisconnect", &|o| encode_typed(o, &PlayDisconnect { reason: "bye".into() }).unwrap());
+        add("PlayDisconnect", &|o| encode_typed(o, &PlayDisconnect { reason: "§#ff8800§lBye\n§7see you §oagain".into() }).unwrap());
         add("SpawnPlayer", &|o| encode_typed(o, &SpawnPlayer { entity_id: 5, uuid, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
         add("SetEntityData", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::Flags(2), DataEntry::Pose(5), DataEntry::MainHand(1), DataEntry::SkinParts(127)] }).unwrap());
         add("SpawnItem", &|o| encode_typed(o, &SpawnItem { entity_id: 5, uuid, x: 1.0, y: 70.0, z: 2.0, velocity: (0.1, 0.2, -0.1) }).unwrap());

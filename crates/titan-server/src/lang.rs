@@ -13,8 +13,12 @@ pub const DEFAULT: &str = include_str!("../lang.toml");
 
 static ACTIVE: OnceLock<HashMap<String, String>> = OnceLock::new();
 
+/// Reads the file. The `&` codes people write colours with become the `§`
+/// codes the server uses; only the file's own text is read that way, never
+/// the names and messages later put into it.
 fn parse(text: &str) -> Result<HashMap<String, String>, toml::de::Error> {
-    toml::from_str(text)
+    let map: HashMap<String, String> = toml::from_str(text)?;
+    Ok(map.into_iter().map(|(key, value)| (key, titan_protocol::text::ampersand(&value))).collect())
 }
 
 fn defaults() -> &'static HashMap<String, String> {
@@ -50,6 +54,14 @@ pub fn tr_with(key: &str, values: &[(&str, &str)]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn colour_codes_are_read_from_the_file_but_not_from_what_is_filled_in() {
+        let map = parse("kick_spam = \"&c&lKicked\\n&#ff8800for spamming, {name}\"").unwrap();
+        assert_eq!(map["kick_spam"], "§c§lKicked\n§#ff8800for spamming, {name}");
+        // A player called "&cRed" stays as typed: only the file's own text has codes.
+        assert_eq!(map["kick_spam"].replace("{name}", "&cRed"), "§c§lKicked\n§#ff8800for spamming, &cRed");
+    }
 
     #[test]
     fn built_in_file_parses_and_fills_in_values() {

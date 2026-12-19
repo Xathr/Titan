@@ -16,7 +16,7 @@ use titan_multiversion::proto::buf::offline_uuid;
 use titan_multiversion::proto::login as wire_login;
 use titan_protocol::crypto::ciphers;
 use titan_protocol::packets::login::Property;
-use titan_protocol::text::plain_json;
+use titan_protocol::text::{strip_codes, styled_json};
 use titan_protocol::{Reader, WriteExt};
 use tokio::net::TcpStream;
 use uuid::Uuid;
@@ -128,14 +128,14 @@ impl Connection {
 
     async fn refuse(&mut self, message: &str) -> io::Result<Option<Identity>> {
         let mut out = Vec::new();
-        out.write_string(&plain_json(message));
+        out.write_string(&styled_json(message));
         self.outbound.send(login::C_DISCONNECT, &out).await?;
         Ok(None)
     }
 
     async fn login(&mut self, proxy: &Arc<Proxy>, protocol: i32, host: String) -> io::Result<Option<Identity>> {
         if !ids::supported(protocol) {
-            let message = format!("This server takes Minecraft {} to {}.", ids::version_name(ids::OLDEST), ids::version_name(ids::NEWEST));
+            let message = proxy.say(|m| &m.unsupported_version, "", &[("oldest", ids::version_name(ids::OLDEST)), ("newest", ids::version_name(ids::NEWEST))]);
             return self.refuse(&message).await;
         }
         let (id, body) = self.inbound.next_packet().await?;
@@ -159,7 +159,7 @@ impl Connection {
 
         // Closed for maintenance: told now, before any server hears of them.
         if let Some(reason) = proxy.refusal(&name, uuid) {
-            crate::info!("§c! §f{name}§r ({}) was turned away: {reason}", self.peer.ip());
+            crate::info!("§c! §f{name}§r ({}) was turned away: {}", self.peer.ip(), strip_codes(&reason).replace('\n', " "));
             return self.refuse(&reason).await;
         }
 
@@ -254,11 +254,11 @@ impl Connection {
             AuthOutcome::Ok(profile) => profile,
             AuthOutcome::InvalidSession => {
                 crate::info!("§c! §f{name}§r ({}) could not be verified by Mojang", self.peer.ip());
-                return self.refuse("Failed to verify username! Try restarting your game and the launcher.").await.map(|_| None);
+                return self.refuse(&proxy.say(|m| &m.not_verified, name, &[])).await.map(|_| None);
             }
             AuthOutcome::Error(e) => {
                 crate::warn!("Could not check {name}'s account: {e}");
-                return self.refuse("Could not reach the authentication servers. Please try again.").await.map(|_| None);
+                return self.refuse(&proxy.say(|m| &m.auth_unavailable, name, &[])).await.map(|_| None);
             }
         };
 
@@ -354,6 +354,9 @@ fn own_status(proxy: &Proxy, protocol: i32, host: &str) -> String {
         }),
     };
     let motd = if maintenance { &config.maintenance_motd } else { config.host_motd.get(host).unwrap_or(&config.motd) };
+    let motd = crate::config::fill(motd, &[("online", &proxy.online().to_string()), ("max", &config.max_players.to_string())]);
+    // Colours, hex ones included, as the game reads them in a server list entry.
+    let description: serde_json::Value = serde_json::from_str(&styled_json(&motd)).unwrap_or_else(|_| serde_json::json!({ "text": motd }));
     let mut players = serde_json::json!({ "max": config.max_players, "online": proxy.online() });
     if config.show_players_in_list {
         // Shown when the mouse is over the player count: a dozen names is what fits.
@@ -361,7 +364,7 @@ fn own_status(proxy: &Proxy, protocol: i32, host: &str) -> String {
         everyone.sort_by(|a, b| a.identity.name.cmp(&b.identity.name));
         players["sample"] = everyone.iter().take(12).map(|p| serde_json::json!({ "name": p.identity.name, "id": p.identity.uuid.to_string() })).collect();
     }
-    let mut status = serde_json::json!({ "version": version, "players": players, "description": { "text": motd } });
+    let mut status = serde_json::json!({ "version": version, "players": players, "description": description });
     if let Some(icon) = proxy.icon() {
         status["favicon"] = serde_json::Value::String(icon.to_string());
     }
