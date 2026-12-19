@@ -512,6 +512,10 @@ fn shatter(shared: &crate::state::Shared, t: &Thrown) {
             shared.players.give_effect(uuid, Effect { id: e.id, amplifier, ticks });
         }
     }
+    // Weakness on the creatures near it too (what curing a zombie villager needs).
+    if let Some(weak) = effects.iter().find(|e| e.id == id::WEAKNESS) {
+        shared.mobs.weaken(t.pos, REACH, (weak.ticks / if t.lingering { 4 } else { 1 }).max(1) as u32);
+    }
     let harm = effects.iter().filter(|e| e.id == id::INSTANT_DAMAGE).map(|e| (6 << e.amplifier.min(10)) as f32).sum();
     let heal = effects.iter().filter(|e| e.id == id::INSTANT_HEALTH).map(|e| (4 << e.amplifier.min(10)) as f32).sum();
     if harm > 0.0 || heal > 0.0 {

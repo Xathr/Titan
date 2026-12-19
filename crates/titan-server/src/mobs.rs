@@ -31,6 +31,8 @@ const CREEPER_FUSE: u32 = 30;
 const CREEPER_POWER: f32 = 3.0;
 /// Where an animal's "is a baby" is in its entity data; how long love, growing up and resting last.
 const BABY: u8 = 16;
+/// Where a zombie villager shows it is being cured (shaking) in its entity data.
+const ZOMBIE_VILLAGER_CONVERTING: u8 = 19;
 /// Where a slime's or magma cube's size is in its entity data (after the "is a baby"
 /// they now share with animals), and the size made.
 const SLIME_SIZE: u8 = 18;
@@ -199,6 +201,12 @@ pub fn entity_type_of(name: &str) -> Option<i32> {
 pub fn entity_name_of(id: i32) -> Option<&'static str> {
     ALL_KINDS.iter().find(|k| k.entity_type() == id).map(|k| k.name())
 }
+
+/// A villager a zombie killed, to rise as a zombie villager: its id, where, its job and trades, its look.
+type Infected = (i32, (f64, f64, f64), Option<Box<crate::trades::Trader>>, i32);
+
+/// A zombie villager just cured: where, its job and trades, its look, and who cured it.
+type CuredVillager = ((f64, f64, f64), Option<Box<crate::trades::Trader>>, i32, Option<Uuid>);
 
 /// A slime or magma cube that splits as it dies: its kind, where, the size of the small ones, how many.
 type Split = (Kind, (f64, f64, f64), u8, u32);
@@ -1118,6 +1126,10 @@ struct Mob {
     /// Ticks a villager stays in hiding after hearing a bell; ticks before it may call up a golem again.
     hide: u16,
     gossip: u16,
+    /// Ticks of weakness left (a splash potion's); ticks left before a zombie villager is cured, and who cured it.
+    weak: u32,
+    curing: u32,
+    curer: Option<Uuid>,
     /// What a copper golem carries between chests, and the chest it is making for.
     carry: Option<Vec<u8>>,
     chest: Option<(i32, i32, i32)>,
@@ -1844,6 +1856,16 @@ impl Mobs {
         }
     }
 
+    /// Weakness splashed on the creatures near a spot (for so many ticks): what a zombie villager needs to be cured.
+    pub fn weaken(&self, at: (f64, f64, f64), reach: f64, ticks: u32) {
+        for m in self.state().list.iter_mut().filter(|m| m.dead == 0) {
+            let d = ((m.pos.0 - at.0).powi(2) + (m.pos.1 + 0.9 - at.1).powi(2) + (m.pos.2 - at.2).powi(2)).sqrt();
+            if d < reach {
+                m.weak = m.weak.max((f64::from(ticks) * (1.0 - d / reach)) as u32);
+            }
+        }
+    }
+
     /// Where a creature is, if it is alive.
     pub fn position_of(&self, entity_id: i32) -> Option<(f64, f64, f64)> {
         self.state().list.iter().find(|m| m.id == entity_id && m.dead == 0).map(|m| m.pos)
@@ -1986,6 +2008,17 @@ impl Mobs {
             if let Some(sound) = crate::sounds::id("entity.piglin.admiring_item") {
                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
             }
+            return true;
+        }
+        // A zombie villager under weakness given a golden apple starts to be cured: it
+        // shakes for three to five minutes, then is a villager again.
+        if m.kind == Kind::ZombieVillager && food == "golden_apple" && m.weak > 0 && m.curing == 0 {
+            let wait = 3600 + (state.rng.next() % 2401) as u32;
+            let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id) else { return false };
+            m.curing = wait;
+            m.curer = Some(player);
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Bool(ZOMBIE_VILLAGER_CONVERTING, true)] }), cell(m.pos.0), cell(m.pos.2));
+            shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 16 }), cell(m.pos.0), cell(m.pos.2));
             return true;
         }
         if !m.kind.eats(food) {
@@ -2342,7 +2375,7 @@ impl Mobs {
                 }
                 continue;
             }
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             let m = Mob { look, ..m };
@@ -2380,6 +2413,8 @@ impl Mobs {
         let mut summons: Vec<(Kind, (f64, f64, f64))> = Vec::new();
         // Creatures that became another kind this tick: what they are now, and where.
         let mut changed: Vec<(Kind, (f64, f64, f64))> = Vec::new();
+        // Zombie villagers cured this tick: where, their job and trades, their look, who cured them.
+        let mut cured: Vec<CuredVillager> = Vec::new();
         // Where creepers went off this tick; dealt with once the creatures are let go of.
         let mut booms: Vec<(f64, f64, f64)> = Vec::new();
         // Where a wither burst out of its shield (a bigger blast, heard everywhere).
@@ -2438,6 +2473,7 @@ impl Mobs {
                     continue;
                 }
             }
+            m.weak = m.weak.saturating_sub(1);
             // A bell's glow wears off.
             if m.glow > 0 {
                 m.glow -= 1;
@@ -2522,6 +2558,24 @@ impl Mobs {
                                 Some(_) => {}
                                 None => m.timer = m.timer.max(47_000),
                             }
+                        }
+                    }
+                    // A zombie villager being cured: once its time is up, a villager again, with its old job.
+                    Kind::ZombieVillager if m.curing > 0 => {
+                        m.curing -= 1;
+                        if m.curing == 0 {
+                            if let Some(sound) = crate::sounds::id("entity.zombie_villager.converted") {
+                                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                            }
+                            let mut trader = m.trader.take();
+                            if let (Some(t), Some(curer)) = (trader.as_mut(), m.curer) {
+                                if !t.cured_by.contains(&curer) {
+                                    t.cured_by.push(curer);
+                                }
+                            }
+                            cured.push((m.pos, trader, m.look, m.curer));
+                            gone.push(m.id);
+                            continue;
                         }
                     }
                     // Half a minute under water makes a drowned of a zombie, and a zombie of a husk.
@@ -3138,6 +3192,15 @@ impl Mobs {
             let m = make(shared, kind, at, None, rng);
             list.push(m);
         }
+        for (at, trader, look, curer) in cured {
+            let m = make(shared, Kind::Villager, at, None, rng);
+            let m = Mob { trader, look, ..m };
+            show_villager(shared, &m);
+            if let Some(curer) = curer {
+                earned.push((curer, "cured_zombie_villager", "zombie_villager", None));
+            }
+            list.push(m);
+        }
         for (kind, at) in summons {
             let mut m = make(shared, kind, at, None, rng);
             m.charge = 600 + (rng.next() % 1800) as u16;
@@ -3145,7 +3208,7 @@ impl Mobs {
         }
         // Creatures struck by creatures: hurt, thrown back, and (killed) dropping what they drop.
         let mut fallen: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
-        let mut turned: Vec<(i32, (f64, f64, f64))> = Vec::new();
+        let mut turned: Vec<Infected> = Vec::new();
         for (id, damage, from) in blows {
             let Some(m) = list.iter_mut().find(|m| m.id == id && m.dead == 0) else { continue };
             if m.hurt > 0 || m.charge > 0 {
@@ -3176,7 +3239,7 @@ impl Mobs {
                 _ => false,
             } {
                 shared.players.broadcast(frame(&titan_protocol::packets::play::LevelEvent { event: 1026, pos: (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)), data: 0 }));
-                turned.push((id, m.pos));
+                turned.push((id, m.pos, m.trader.take(), m.look));
                 continue;
             }
             if m.health <= 0.0 {
@@ -3190,10 +3253,11 @@ impl Mobs {
                 }
             }
         }
-        for (id, at) in turned {
+        // It keeps its job and trades, to have them back if it is cured.
+        for (id, at, trader, look) in turned {
             gone.push(id);
             let m = make(shared, Kind::ZombieVillager, at, None, rng);
-            list.push(m);
+            list.push(Mob { trader, look, ..m });
         }
         // Peaceful sends every monster away.
         if shared.rules.difficulty() == 0 {
@@ -5469,7 +5533,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     // One zombie in twenty, of any of their kinds, is a baby.
@@ -6970,6 +7034,43 @@ mod tests {
     }
 
     #[test]
+    fn a_zombie_villager_is_cured_with_weakness_and_a_golden_apple_and_remembers_who_cured_it() {
+        let shared = flat_with_a_player();
+        let mut rng = Rng(41);
+        let farmer = crate::trades::PROFESSIONS.iter().position(|p| *p == "farmer").unwrap() as u8;
+        let trader = crate::trades::Trader::new(farmer, &mut |n| n - 1);
+        let z = make(&shared, Kind::ZombieVillager, (6.5, -60.0, 6.5), Some((0, 0)), &mut rng);
+        let id = z.id;
+        shared.mobs.state().list.push(Mob { trader: Some(Box::new(trader.clone())), baby: 0, ..z });
+        let amy = Uuid::from_u128(1);
+        // Without weakness a golden apple does nothing.
+        assert!(!shared.mobs.feed(&shared, id, "golden_apple", amy));
+        shared.mobs.weaken((6.5, -59.0, 6.5), 4.0, 1800);
+        assert!(shared.mobs.feed(&shared, id, "golden_apple", amy));
+        assert!(!shared.mobs.feed(&shared, id, "golden_apple", amy), "already being cured");
+        // Time passes: a villager again, the same farmer, and Amy gets the curing price.
+        let wait = shared.mobs.state().list.iter().find(|m| m.id == id).unwrap().curing;
+        assert!((3600..=6000).contains(&wait));
+        if let Some(m) = shared.mobs.state().list.iter_mut().find(|m| m.id == id) {
+            m.curing = 3;
+        }
+        shared.set_day_time(13_000);
+        for t in 1..=5 {
+            shared.mobs.tick(&shared, t);
+        }
+        let state = shared.mobs.state();
+        assert!(!state.list.iter().any(|m| m.id == id && m.dead == 0), "the zombie villager is gone");
+        let villager = state.list.iter().find(|m| m.kind == Kind::Villager).expect("a villager again");
+        let back = villager.trader.as_ref().unwrap();
+        assert_eq!((back.profession, back.offers.len(), back.cured_by.clone()), (farmer, trader.offers.len(), vec![amy]));
+        let cheaper = back.for_player(amy);
+        let usual = back.for_player(Uuid::from_u128(2));
+        assert!(cheaper.offers.iter().zip(&usual.offers).all(|(c, u)| c.price().1 <= u.price().1));
+        assert!(cheaper.offers.iter().zip(&usual.offers).any(|(c, u)| c.price().1 < u.price().1), "a discount for the one who cured it");
+        assert_eq!(crate::trades::Trader::from_token(&back.to_token()).unwrap().cured_by, vec![amy]);
+    }
+
+    #[test]
     fn the_newer_creatures_are_known_by_the_games_names_and_numbers() {
         let all = [(Kind::PiglinBrute, "piglin_brute", 105), (Kind::Endermite, "endermite", 43), (Kind::Zoglin, "zoglin", 155), (Kind::SnowGolem, "snow_golem", 126), (Kind::Tadpole, "tadpole", 136), (Kind::Sniffer, "sniffer", 124), (Kind::HappyGhast, "happy_ghast", 60), (Kind::CopperGolem, "copper_golem", 28), (Kind::CamelHusk, "camel_husk", 20), (Kind::WanderingTrader, "wandering_trader", 147), (Kind::TraderLlama, "trader_llama", 140), (Kind::Giant, "giant", 61)];
         for (kind, name, id) in all {
@@ -7144,7 +7245,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 }
     }
 
     #[test]
