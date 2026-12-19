@@ -22,6 +22,8 @@ const DESPAWN_DISTANCE: f64 = 128.0;
 const CHUNK_ANIMALS: f64 = 0.1;
 /// Blocks per tick when strolling and when fleeing.
 const WALK: f64 = 0.05;
+/// A monster that is a baby stays one (animals grow up; a baby zombie never does).
+const ALWAYS_A_BABY: u32 = u32::MAX;
 const RUN: f64 = 0.12;
 /// How fast a zombie closes in, how far it notices a player, how close it must be to hit, and the damage.
 const CHASE: f64 = 0.1;
@@ -924,6 +926,8 @@ struct Mob {
     carried: Option<u16>,
     /// A bee's nest or hive.
     hive: Option<(i32, i32, i32)>,
+    /// The creature this one rides, by its entity id (a skeleton on a spider, a baby zombie on a chicken).
+    mount: Option<i32>,
 }
 
 /// A small random number generator; mobs only need something unpredictable-looking.
@@ -1612,6 +1616,13 @@ impl Mobs {
                 titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: vec![r.1] })?;
             }
         }
+        // Creatures that ride other creatures, once both have been shown.
+        let state = self.state();
+        for m in state.list.iter().filter(|m| m.dead == 0) {
+            if let Some(mount) = m.mount.filter(|mount| state.list.iter().any(|o| o.id == *mount && o.dead == 0)) {
+                titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: mount, passengers: vec![m.id] })?;
+            }
+        }
         Ok(())
     }
 
@@ -1788,7 +1799,7 @@ impl Mobs {
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
             // Babies drop nothing; the rest what the game's loot table for them says.
             let looting = std::mem::take(&mut m.looting);
-            if m.baby == 0 && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
+            if (m.baby == 0 || m.baby == ALWAYS_A_BABY) && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
                 if crate::mob_drops::known(m.kind.name()) {
                     let size = m.size;
                     for (item, count) in crate::mob_drops::roll(m.kind.name(), looting, by.is_some(), size, &mut || rng.unit()) {
@@ -1938,7 +1949,7 @@ impl Mobs {
             }
         }
         for (kind, at, look) in born {
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             let m = Mob { look, ..m };
@@ -2100,7 +2111,7 @@ impl Mobs {
             }
             m.love = m.love.saturating_sub(1);
             m.rest = m.rest.saturating_sub(1);
-            if m.baby > 0 {
+            if m.baby > 0 && m.baby != ALWAYS_A_BABY {
                 m.baby -= 1;
                 if m.baby == 0 {
                     shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, false)] }));
@@ -2387,7 +2398,20 @@ impl Mobs {
                     shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, -1)] }), cell(m.pos.0), cell(m.pos.2));
                 }
             }
-            step(shared, m, rng);
+            match m.mount.map(|mount| bodies.iter().find(|b| b.0 == mount)) {
+                // Riding: it goes where its mount goes, and the players' games draw it there.
+                Some(Some(mount)) => {
+                    m.pos = (mount.1.0, mount.1.1 + seat_height(mount.2), mount.1.2);
+                    m.vel = (0.0, 0.0, 0.0);
+                    m.sent = m.pos;
+                }
+                // Its mount is gone: it is on its own feet again.
+                Some(None) => {
+                    m.mount = None;
+                    m.dirty = true;
+                }
+                None => step(shared, m, rng),
+            }
             if m.chatter == 0 {
                 m.chatter = rng.range(200.0, 600.0) as u32;
                 if let Some(sound) = crate::sounds::id(m.kind.ambient()) {
@@ -2441,7 +2465,7 @@ impl Mobs {
                 m.dead = 1;
                 m.target = None;
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id: id, event: 3 }), cell(m.pos.0), cell(m.pos.2));
-                if m.baby == 0 && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
+                if (m.baby == 0 || m.baby == ALWAYS_A_BABY) && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
                     for (item, count) in crate::mob_drops::roll(m.kind.name(), 0, false, m.size, &mut || rng.unit()) {
                         fallen.push((m.pos, item, count));
                     }
@@ -2630,7 +2654,9 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 let (gx, gz) = m.path.last().map_or((tx, tz), |w| (f64::from(w.0) + 0.5, f64::from(w.2) + 0.5));
                 let (hx, hz) = (gx - m.pos.0, gz - m.pos.2);
                 let far = (hx * hx + hz * hz).sqrt().max(0.001);
-                let speed = if m.panic > 0 { RUN } else if m.hunting { CHASE } else { WALK }.min(dist);
+                // A baby monster is half as fast again.
+                let quick = if m.baby == ALWAYS_A_BABY { 1.5 } else { 1.0 };
+                let speed = (if m.panic > 0 { RUN } else if m.hunting { CHASE } else { WALK } * quick).min(dist);
                 walk = (hx / far * speed, hz / far * speed);
                 m.yaw = (-hx).atan2(hz).to_degrees() as f32;
             }
@@ -3574,7 +3600,43 @@ fn put_wild(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), list: &mut 
     if kind.category() == Category::Creature {
         m.cooldown = 0;
     }
+    // One spider in a hundred carries a skeleton; one baby zombie in twenty rides a chicken.
+    let jockey = match kind {
+        Kind::Spider if rng.next() % 100 == 0 => Some((Kind::Skeleton, true)),
+        Kind::Zombie | Kind::Husk | Kind::ZombieVillager if m.baby == ALWAYS_A_BABY && rng.next() % 20 == 0 => Some((Kind::Chicken, false)),
+        _ => None,
+    };
+    let id = m.id;
     list.push(m);
+    if let Some((other, other_rides)) = jockey {
+        ride_together(shared, id, other, other_rides, list, rng);
+    }
+}
+
+/// Makes a second creature for one just made and sets one on the other's back:
+/// `other_rides` says whether the new one is the rider (a skeleton on a
+/// spider) or the mount (a chicken under a baby zombie).
+fn ride_together(shared: &Shared, first: i32, other: Kind, other_rides: bool, list: &mut Vec<Mob>, rng: &mut Rng) {
+    let Some(at) = list.iter().find(|m| m.id == first).map(|m| m.pos) else { return };
+    let mut o = make(shared, other, at, None, rng);
+    o.wait = 0;
+    let (rider, mount) = if other_rides { (o.id, first) } else { (first, o.id) };
+    if other_rides {
+        o.mount = Some(mount);
+    } else if let Some(m) = list.iter_mut().find(|m| m.id == first) {
+        m.mount = Some(mount);
+    }
+    list.push(o);
+    shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: mount, passengers: vec![rider] }));
+}
+
+/// How far above a mount's feet its rider sits.
+fn seat_height(mount: Kind) -> f64 {
+    match mount {
+        Kind::Spider => 0.6,
+        Kind::Chicken => 0.45,
+        _ => 0.9,
+    }
 }
 
 /// Whether a creature comes into being in water (the drowned and the sea's creatures).
@@ -3831,9 +3893,14 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
+    // One zombie in twenty, of any of their kinds, is a baby.
+    if matches!(kind, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::ZombifiedPiglin) && rng.next() % 20 == 0 {
+        m.baby = ALWAYS_A_BABY;
+        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+    }
     m.look = variety_for(shared, kind, at, rng);
     show_variety(shared, &m);
     m.gear = equipment(kind, shared.rules.difficulty(), rng);
@@ -5026,6 +5093,54 @@ mod tests {
     }
 
     #[test]
+    fn a_skeleton_rides_its_spider_and_baby_zombies_stay_babies() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        shared.set_day_time(18_000);
+        let mut rng = Rng(5);
+        let mut list = vec![make(&shared, Kind::Spider, (0.5, -60.0, 0.5), Some((0, 0)), &mut rng)];
+        let spider = list[0].id;
+        ride_together(&shared, spider, Kind::Skeleton, true, &mut list, &mut rng);
+        let skeleton = list[1].id;
+        assert_eq!((list[1].kind, list[1].mount), (Kind::Skeleton, Some(spider)));
+        // One zombie in twenty is a baby; a baby never grows up.
+        let zombies: Vec<Mob> = (0..400).map(|_| make(&shared, Kind::Zombie, (30.5, -60.0, 30.5), Some((1, 1)), &mut rng)).collect();
+        let babies = zombies.iter().filter(|m| m.baby == ALWAYS_A_BABY).count();
+        assert!((8..40).contains(&babies), "{babies} of 400");
+        let baby = zombies.into_iter().find(|m| m.baby == ALWAYS_A_BABY).unwrap();
+        let baby_id = baby.id;
+        list.push(baby);
+        shared.mobs.state().list.extend(list);
+        // A new arrival is told who rides whom.
+        let mut seen = Vec::new();
+        shared.mobs.join_packets(&mut seen).unwrap();
+        let mut riding = Vec::new();
+        titan_protocol::encode_typed(&mut riding, &titan_protocol::packets::play::SetPassengers { vehicle: spider, passengers: vec![skeleton] }).unwrap();
+        assert!(seen.windows(riding.len()).any(|w| w == riding));
+        let slot = shared.players.reserve(Uuid::from_u128(1), "Far", 99).unwrap();
+        let _ = slot.announce();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((60.0, -60.0, 60.0)), rotation: None, on_ground: true });
+        for t in 1..=100 {
+            shared.mobs.tick(&shared, t);
+            let state = shared.mobs.state();
+            let at = |id: i32| state.list.iter().find(|m| m.id == id).map(|m| m.pos);
+            if let (Some(mount), Some(rider)) = (at(spider), at(skeleton)) {
+                // Wherever the spider has got to, the skeleton is on its back (as of the tick before).
+                assert!((mount.0 - rider.0).hypot(mount.2 - rider.2) < 1.5, "tick {t}: {mount:?} and {rider:?}");
+            }
+        }
+        assert_eq!(shared.mobs.state().list.iter().find(|m| m.id == baby_id).map(|m| m.baby), Some(ALWAYS_A_BABY));
+        // The spider dies under it: the skeleton is on its own feet.
+        shared.mobs.kill_for_tests(spider);
+        for t in 101..=160 {
+            shared.mobs.tick(&shared, t);
+        }
+        let state = shared.mobs.state();
+        let rider = state.list.iter().find(|m| m.id == skeleton).expect("the skeleton lives on");
+        assert_eq!(rider.mount, None);
+    }
+
+    #[test]
     fn creatures_come_in_their_varieties() {
         let shared = flat();
         let mut rng = Rng(11);
@@ -5081,7 +5196,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None }
     }
 
     #[test]
