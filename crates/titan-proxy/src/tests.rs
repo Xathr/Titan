@@ -183,6 +183,15 @@ impl Server {
             }
         }
         let options = if kind.threshold >= 0 { 2 } else { 0 };
+        if ids::before_configuration(protocol) {
+            // Straight into play, the way games before 1.20.2 go.
+            let mut success = string("00000000-0000-0000-0000-000000000001");
+            success.write_string(&name);
+            conn.send(login::C_SUCCESS, &success).await;
+            seen.lock().unwrap().logins.push(Login { protocol, host, name, forwarded });
+            conn.send(ids.c_join, &join_packet(protocol, 7)).await;
+            return Self::play(conn, kind, seen, to_player).await;
+        }
         conn.send(login::C_SUCCESS, &wire_login::login_finished(protocol, 1, &name, &[], 2, options)).await;
         let (id, _) = conn.try_recv().await?;
         assert_eq!(id, login::S_ACKNOWLEDGED);
@@ -201,6 +210,10 @@ impl Server {
                 break;
             }
         }
+        Self::play(conn, kind, seen, to_player).await
+    }
+
+    async fn play(mut conn: Conn, kind: ServerKind, seen: &Mutex<Seen>, to_player: &ToPlayer) -> Option<()> {
         let (tx, mut rx) = unbounded_channel();
         *to_player.lock().unwrap() = Some(tx);
         conn.send(PLAIN, format!("world of {}", kind.name).as_bytes()).await;
@@ -307,7 +320,9 @@ async fn finish_login(conn: &mut Conn, protocol: i32) -> Vec<u8> {
                 }
             }
             login::C_SUCCESS => {
-                conn.send(login::S_ACKNOWLEDGED, &[]).await;
+                if !ids::before_configuration(protocol) {
+                    conn.send(login::S_ACKNOWLEDGED, &[]).await;
+                }
                 if let (true, Some(threshold)) = (late, threshold) {
                     assert_eq!(body.last(), Some(&2), "compression is among the options");
                     conn.compress(threshold);
@@ -543,16 +558,176 @@ async fn the_oldest_version_is_spoken_in_its_own_numbers_and_text() {
     assert_eq!(game.recv().await, (PLAIN, b"world of other".to_vec()));
 }
 
+/// A server's join packet in a version before 1.20.2, in the overworld.
+fn join_packet(protocol: i32, entity: i32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.write_i32(entity);
+    match protocol {
+        ..735 => {
+            out.push(1); // creative
+            if protocol >= 108 {
+                out.write_i32(0);
+            } else {
+                out.push(0);
+            }
+            out.push(2); // difficulty
+            out.push(20);
+            out.write_string("default");
+            out.push(0);
+        }
+        _ => {
+            out.extend([0, 1, 255]); // not hardcore, creative, no previous mode
+            out.write_varint(1);
+            out.write_string("minecraft:overworld");
+            out.extend([10, 0, 0, 0]); // the registries: an empty compound
+            if protocol < 759 {
+                out.extend([10, 0, 0, 0]);
+            } else {
+                out.write_string("minecraft:overworld");
+            }
+            out.write_string("minecraft:overworld");
+            out.write_i64(42);
+            out.write_varint(20);
+            out.write_varint(10);
+            if protocol >= 757 {
+                out.write_varint(10);
+            }
+            out.extend([0, 1, 0, 0]);
+            if protocol >= 759 {
+                out.push(0); // never died
+            }
+            if protocol >= 763 {
+                out.write_varint(0);
+            }
+        }
+    }
+    out
+}
+
+#[tokio::test]
+async fn games_from_1_8_to_1_20_1_play_and_are_moved_with_a_join_and_a_respawn() {
+    for protocol in [47, 340, 754, 763] {
+        let lobby = Server::start(kind("lobby")).await;
+        let survival = Server::start(kind("survival")).await;
+        let (addr, proxy) = proxy(&[("lobby", &lobby), ("survival", &survival)]).await;
+        let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
+        game.send(0, &handshake(protocol, "h", 2)).await;
+        game.send(login::S_START, &crate::backend::login_start(protocol, "Retro", uuid::Uuid::nil())).await;
+        let success = finish_login(&mut game, protocol).await;
+        if protocol < 735 {
+            let offline = uuid::Uuid::from_u128(titan_multiversion::proto::buf::offline_uuid("Retro"));
+            assert_eq!(Reader::new(&success).read_string(36).unwrap(), offline.hyphenated().to_string(), "the UUID as text before 1.16");
+        }
+        let ids = ids::for_protocol(protocol).unwrap();
+        assert_eq!(game.recv().await, (ids.c_join, join_packet(protocol, 7)), "{protocol}: the first join goes through as it is");
+        assert_eq!(game.recv().await, (PLAIN, b"world of lobby".to_vec()));
+        assert_eq!(lobby.logins()[0].protocol, protocol);
+
+        // The game says its settings and brand once, in play.
+        game.send(ids.s_client_information, b"my settings").await;
+        let mut brand = string(if protocol < 393 { "MC|Brand" } else { "minecraft:brand" });
+        brand.extend_from_slice(&string("vanilla"));
+        game.send(ids.s_payload, &brand).await;
+        // The lobby's keep-alive is answered.
+        let ping = if protocol < 340 { vec![5] } else { 5i64.to_be_bytes().to_vec() };
+        lobby.send(ids.c_keep_alive, &ping);
+        assert_eq!(game.recv().await.0, ids.c_keep_alive);
+        game.send(ids.s_keep_alive, &ping).await;
+        assert_eq!(lobby.got(false, ids.s_keep_alive).await, ping);
+        // It puts someone on the player list, and shows a boss bar.
+        let someone = uuid::Uuid::from_u128(77);
+        let mut add = Vec::new();
+        if ids.c_player_info >= 0 {
+            add.write_varint(0);
+            add.write_varint(1);
+            add.write_uuid(someone);
+            add.write_string("Someone");
+            add.write_varint(0);
+            add.write_varint(0);
+            add.write_varint(0);
+            add.write_bool(false);
+            lobby.send(ids.c_player_info, &add);
+            assert_eq!(game.recv().await.0, ids.c_player_info);
+        } else {
+            add.push(1);
+            add.write_varint(1);
+            add.write_uuid(someone);
+            add.write_string("Someone");
+            add.write_varint(0);
+            lobby.send(ids.c_player_info_update, &add);
+            assert_eq!(game.recv().await.0, ids.c_player_info_update);
+        }
+        if ids.c_boss_event >= 0 {
+            let mut bar = vec![9u8; 16];
+            bar.push(0);
+            lobby.send(ids.c_boss_event, &bar);
+            assert_eq!(game.recv().await.0, ids.c_boss_event);
+        }
+
+        // /server survival: chat with a slash up to 1.18.2, the command packet after.
+        let mut line = string(if protocol < 759 { "/server survival" } else { "server survival" });
+        if protocol >= 761 {
+            line.write_i64(1);
+            line.write_i64(2);
+            line.write_varint(0);
+            line.write_varint(3);
+            line.extend_from_slice(&[0, 0, 0]);
+        }
+        game.send(ids.s_chat_command, &line).await;
+        if protocol >= 761 {
+            assert_eq!(lobby.got(false, ids.s_chat_ack).await, [3], "the chat seen is still counted");
+        }
+        let seen = game.recv_until(ids.c_respawn).await;
+        let order: Vec<i32> = seen.iter().map(|(id, _)| *id).collect();
+        let mut expected = vec![ids.c_system_chat];
+        if ids.c_boss_event >= 0 {
+            expected.push(ids.c_boss_event);
+        }
+        expected.extend([if ids.c_player_info >= 0 { ids.c_player_info } else { ids.c_player_info_remove }, if ids.c_title >= 0 { ids.c_title } else { ids.c_clear_titles }, ids.c_join, ids.c_respawn]);
+        assert_eq!(order, expected, "{protocol}: told, the old server's things taken away, then the new world");
+        let join = &seen[seen.len() - 2].1;
+        if protocol < 735 {
+            assert_ne!(join, &join_packet(protocol, 7), "{protocol}: the join names another dimension");
+        } else {
+            assert_eq!(join, &join_packet(protocol, 7));
+        }
+        assert_eq!(game.recv().await, (PLAIN, b"world of survival".to_vec()));
+        lobby.closed(1).await;
+        assert_eq!(proxy.names_on("survival"), ["Retro"]);
+        assert!(!lobby.seen.lock().unwrap().packets.iter().any(|(_, _, body)| body.ends_with(b"server survival")), "the command was the proxy's");
+
+        // The new server hears the settings and brand; a late answer to the old
+        // server's keep-alive does not reach it, an answer to its own does.
+        assert_eq!(survival.got(false, ids.s_client_information).await, b"my settings");
+        assert!(survival.got(false, ids.s_payload).await.ends_with(b"vanilla"));
+        game.send(ids.s_keep_alive, &ping).await;
+        let ping2 = if protocol < 340 { vec![6] } else { 6i64.to_be_bytes().to_vec() };
+        survival.send(ids.c_keep_alive, &ping2);
+        assert_eq!(game.recv().await, (ids.c_keep_alive, ping2.clone()));
+        game.send(ids.s_keep_alive, &ping2).await;
+        assert_eq!(survival.got(false, ids.s_keep_alive).await, ping2);
+        assert!(!survival.seen.lock().unwrap().packets.iter().any(|(_, id, body)| *id == ids.s_keep_alive && body == &ping), "{protocol}");
+
+        // Chat from the proxy is in the version's own form.
+        game.send(ids.s_chat_command, &string(if protocol < 759 { "/server" } else { "server" })).await;
+        let (id, body) = game.recv().await;
+        assert_eq!(id, ids.c_system_chat);
+        let mut r = Reader::new(&body);
+        assert!(r.read_string(32767).unwrap().contains("You are on"));
+        assert_eq!(r.remaining(), match protocol { ..735 => 1, 735..759 => 17, 759 => 1, _ => 1 });
+    }
+}
+
 #[tokio::test]
 async fn versions_the_proxy_does_not_take_are_told_so() {
     let lobby = Server::start(kind("lobby")).await;
     let (addr, _) = proxy(&[("lobby", &lobby)]).await;
     let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
-    game.send(0, &handshake(763, "h", 2)).await;
+    game.send(0, &handshake(5, "h", 2)).await;
     game.send(login::S_START, &string("TooOld")).await;
     let (id, body) = game.recv().await;
     assert_eq!(id, login::C_DISCONNECT);
-    assert!(String::from_utf8_lossy(&body).contains("1.20.2 to 26.4.1"));
+    assert!(String::from_utf8_lossy(&body).contains("1.8 to 26.4.1"));
     assert!(lobby.logins().is_empty());
 }
 
@@ -780,6 +955,25 @@ async fn accounts_are_checked_and_connections_encrypted_in_each_versions_way() {
         let forwarded = lobby.logins()[n].forwarded.clone().unwrap();
         assert_eq!((forwarded.name.as_str(), forwarded.uuid.to_string().as_str()), ("Notch", "069a79f4-44e9-4726-a5be-fca90e38aaf5"));
         assert_eq!(forwarded.properties[0].signature.as_deref(), Some("c2ln"));
+        drop(game);
+        lobby.closed(n + 1).await;
+    }
+    // Older games, which go straight into play: 1.8, 1.16.5 and 1.20.1.
+    for (n, protocol) in [47, 754, 763].into_iter().enumerate() {
+        let n = n + 4;
+        let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
+        let digest = encrypted_login(&mut game, protocol, "notch").await;
+        let success = finish_login(&mut game, protocol).await;
+        let mut r = Reader::new(&success);
+        let uuid = if protocol < 735 { r.read_string(36).unwrap() } else { r.read_uuid().unwrap().to_string() };
+        assert_eq!(uuid, "069a79f4-44e9-4726-a5be-fca90e38aaf5", "protocol {protocol}");
+        assert!(asked.lock().unwrap()[n].contains(&format!("serverId={digest} ")));
+        let ids = ids::for_protocol(protocol).unwrap();
+        assert_eq!(game.recv().await.0, ids.c_join);
+        assert_eq!(game.recv().await.0, PLAIN);
+        let big = vec![5u8; 5000];
+        lobby.send(PLAIN, &big);
+        assert_eq!(game.recv().await, (PLAIN, big), "through the cipher and compression, protocol {protocol}");
         drop(game);
         lobby.closed(n + 1).await;
     }

@@ -10,6 +10,7 @@ mod client;
 mod commands;
 mod config;
 mod ids;
+mod legacy;
 mod log;
 mod session;
 mod state;

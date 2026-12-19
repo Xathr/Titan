@@ -179,11 +179,14 @@ impl Connection {
         let options = if threshold >= 0 { OPTION_COMPRESSION } else { 0 };
         let props: Vec<(&str, &str, Option<&str>)> = properties.iter().map(|p| (p.name.as_str(), p.value.as_str(), p.signature.as_deref())).collect();
         let session = u128::from_be_bytes(random_bytes(16).try_into().expect("16 bytes"));
-        self.outbound.send(login::C_SUCCESS, &wire_login::login_finished(protocol, uuid.as_u128(), &name, &props, session, options)).await?;
+        self.outbound.send(login::C_SUCCESS, &login_success(protocol, uuid, &name, &props, session, options)).await?;
 
-        let (id, _) = self.inbound.next_packet().await?;
-        if id != login::S_ACKNOWLEDGED {
-            return Err(bad("expected login to be acknowledged"));
+        // Before 1.20.2 the game goes straight into the world; it acknowledges nothing.
+        if !ids::before_configuration(protocol) {
+            let (id, _) = self.inbound.next_packet().await?;
+            if id != login::S_ACKNOWLEDGED {
+                return Err(bad("expected login to be acknowledged"));
+            }
         }
         if threshold >= 0 && late {
             self.outbound.threshold = threshold;
@@ -221,12 +224,17 @@ impl Connection {
             }
             let (secret, answered) = wire_login::parse_encryption_response(protocol, &body).map_err(|_| bad("a bad encryption response"))?;
             let secret = proxy.keys.decrypt(secret).map_err(|_| bad("an undecipherable secret"))?;
-            let answered = proxy.keys.decrypt(answered.unwrap_or_default()).map_err(|_| bad("an undecipherable token"))?;
             let Ok(key) = <[u8; 16]>::try_from(secret.as_slice()) else {
                 return Err(bad("a secret of the wrong length"));
             };
-            if answered != token {
-                return Err(bad("the wrong token"));
+            // 1.19 to 1.19.2 may sign the token with the player's chat key instead of
+            // sending it back. The secret came under the proxy's own key either way, and
+            // Mojang checks the account with it below.
+            if let Some(answered) = answered {
+                let answered = proxy.keys.decrypt(answered).map_err(|_| bad("an undecipherable token"))?;
+                if answered != token {
+                    return Err(bad("the wrong token"));
+                }
             }
             let (encrypt, decrypt) = ciphers(&key, &key, &key, &key);
             self.outbound.enable_encryption(encrypt);
@@ -289,6 +297,17 @@ impl Connection {
             }
         }
     }
+}
+
+/// Login success in the player's version. Before 1.16 the UUID is written as text.
+fn login_success(protocol: i32, uuid: Uuid, name: &str, props: &[(&str, &str, Option<&str>)], session: u128, options: u8) -> Vec<u8> {
+    if protocol < 735 {
+        let mut out = Vec::with_capacity(54);
+        out.write_string(&uuid.hyphenated().to_string());
+        out.write_string(name);
+        return out;
+    }
+    wire_login::login_finished(protocol, uuid.as_u128(), name, props, session, options)
 }
 
 /// Whether an address is on this machine or the local network.
