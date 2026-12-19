@@ -11,6 +11,7 @@
 //! in to the new server on the player's behalf, then tells their game to go
 //! back to the configuration phase. Once the game says it has, the new
 //! server configures it and sends it into its world as if it had just joined.
+//! Older games have no configuration phase: see `legacy` for how they are moved.
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -74,12 +75,23 @@ struct Session {
     /// How many more large packets from the server to look into for its list of
     /// commands, which comes early and can be large. Chunks, which follow, are not looked into.
     commands_watch: u32,
+    /// The game is older than 1.20.2: always in play, moved with a join packet.
+    legacy: bool,
+    /// The game has been put in a world (by its first server's join packet).
+    spawned: bool,
+    /// Who the current server has put on the player list (games before 1.20.2).
+    listed: Vec<uuid::Uuid>,
+    /// The current server's last keep-alive (games before 1.20.2): the game's
+    /// answer goes on only if it matches, so a late answer to the old server's
+    /// does not get the player thrown off the new one.
+    last_ping: Option<Vec<u8>>,
 }
 
 /// Serves a player who is through login until they leave.
 pub async fn run(client: Client, proxy: Arc<Proxy>) {
     let Some(ids) = crate::ids::for_protocol(client.identity.protocol) else { return };
     let who = Arc::new(client.identity);
+    let legacy = crate::ids::before_configuration(who.protocol);
     let (tx, control) = unbounded_channel();
     let player = Arc::new(Player::new(who.clone(), tx));
     proxy.join(player.clone());
@@ -96,7 +108,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
         backend: None,
         next: None,
         pending: None,
-        phase: Phase::Configuration,
+        phase: if legacy { Phase::Play } else { Phase::Configuration },
         reconfiguring: false,
         broken: false,
         bars: Vec::new(),
@@ -105,6 +117,10 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
         tried: Vec::new(),
         limbo: Some(Instant::now()),
         commands_watch: 0,
+        legacy,
+        spawned: false,
+        listed: Vec::new(),
+        last_ping: None,
     };
     session.serve().await;
     if let Some((_, connecting)) = session.pending.take() {
@@ -178,7 +194,7 @@ impl Session {
     fn client_packet_matters(&self, id: i32) -> bool {
         let ids = self.ids;
         match self.phase {
-            Phase::Play => in_list(&[ids.s_configuration_acknowledged, ids.s_chat_command, ids.s_chat_command_signed, ids.s_client_information, ids.s_payload], id),
+            Phase::Play => in_list(&[ids.s_configuration_acknowledged, ids.s_chat_command, ids.s_chat_command_signed, ids.s_client_information, ids.s_payload, ids.s_keep_alive], id),
             Phase::Configuration => in_list(&[ids.sc_finish, ids.sc_client_information, ids.sc_payload], id),
         }
     }
@@ -269,24 +285,39 @@ impl Session {
                 if self.next.is_some() {
                     return Ok(false);
                 }
+                if id == ids.s_keep_alive {
+                    return Ok(self.last_ping.as_deref() == Some(body));
+                }
                 if id == ids.s_client_information {
                     self.settings = Some(body.to_vec());
                     return Ok(true);
                 }
                 if id == ids.s_payload {
+                    let channel = Reader::new(body).read_string(32767).unwrap_or_default();
+                    // Older games name their brand in play; each new server needs to hear it.
+                    if self.legacy && crate::legacy::is_brand(&channel) {
+                        self.brand = Some(body.to_vec());
+                    }
                     // A game must not be able to speak to servers in the proxy's name.
-                    return Ok(!Reader::new(body).read_string(32767).is_ok_and(|channel| is_bungee_channel(&channel)));
+                    return Ok(!is_bungee_channel(&channel));
                 }
-                // A command.
+                // A command: up to 1.18.2, a chat message starting with a slash.
                 let mut r = Reader::new(body);
                 let Ok(line) = r.read_string(32767) else { return Ok(true) };
+                let line = match self.who.protocol < 759 {
+                    true => match line.strip_prefix('/') {
+                        Some(line) => line.to_owned(),
+                        None => return Ok(true),
+                    },
+                    false => line,
+                };
                 if !self.command(&line).await? {
                     return Ok(true);
                 }
                 // The signed kind of command also says how many chat messages the game
                 // has seen. The server still needs to hear that, or its count goes
                 // wrong and it turns the player's later chat away.
-                let signed = id == ids.s_chat_command_signed || self.who.protocol < 766;
+                let signed = id == ids.s_chat_command_signed || (761..766).contains(&self.who.protocol);
                 if signed {
                     let seen = (|| {
                         r.read_i64().ok()?;
@@ -347,7 +378,7 @@ impl Session {
                 self.commands_watch -= 1;
             }
             let matters = peek.id.is_some_and(|id| match phase {
-                Phase::Play => in_list(&[ids.c_start_configuration, ids.c_boss_event, ids.c_disconnect, ids.c_payload, ids.c_commands], id),
+                Phase::Play => in_list(&[ids.c_start_configuration, ids.c_boss_event, ids.c_disconnect, ids.c_payload, ids.c_commands, ids.c_join, ids.c_keep_alive, ids.c_player_info, ids.c_player_info_remove, ids.c_player_info_update], id),
                 Phase::Configuration => id == ids.cc_disconnect,
             });
             if matters {
@@ -420,6 +451,23 @@ impl Session {
                 None => true,
             });
         }
+        if id == ids.c_join {
+            return Ok(self.joined(body));
+        }
+        if id == ids.c_keep_alive {
+            self.last_ping = Some(body);
+            return Ok(true);
+        }
+        if id == ids.c_player_info || id == ids.c_player_info_remove || id == ids.c_player_info_update {
+            let change = crate::legacy::list_change(ids, self.who.protocol, id, &body);
+            self.listed.retain(|uuid| !change.removed.contains(uuid));
+            for uuid in change.added {
+                if !self.listed.contains(&uuid) {
+                    self.listed.push(uuid);
+                }
+            }
+            return Ok(true);
+        }
         if id == ids.c_start_configuration {
             self.reconfiguring = true;
         } else if id == ids.c_boss_event {
@@ -441,6 +489,49 @@ impl Session {
             }
         }
         Ok(true)
+    }
+
+    /// A server's join packet, for a game before 1.20.2. The first is passed
+    /// on; one from a server the player was moved to replaces the old
+    /// server's world with the new one's. True if it should go on as it is.
+    fn joined(&mut self, body: Vec<u8>) -> bool {
+        if !self.spawned {
+            self.spawned = true;
+            return true;
+        }
+        let ids = self.ids;
+        // What the game would keep from the old server.
+        for bar in std::mem::take(&mut self.bars) {
+            let mut body = bar.to_vec();
+            body.push(1);
+            self.client_out.queue(ids.c_boss_event, &body);
+        }
+        if !self.listed.is_empty() {
+            let (id, clear) = crate::legacy::list_clear(ids, &std::mem::take(&mut self.listed));
+            self.client_out.queue(id, &clear);
+        }
+        let (id, reset) = crate::legacy::title_reset(ids, self.who.protocol);
+        self.client_out.queue(id, &reset);
+        match crate::legacy::switch(self.who.protocol, &body) {
+            Some((join, respawn)) => {
+                self.client_out.queue(ids.c_join, &join);
+                self.client_out.queue(ids.c_respawn, &respawn);
+            }
+            None => {
+                debug!("{}: could not read {}'s join packet; passed on as it is", self.who.name, self.backend.as_ref().map_or("", |b| b.name.as_str()));
+                self.client_out.queue(ids.c_join, &body);
+            }
+        }
+        // The game said these once, to its first server; the new one needs to hear them.
+        if let Some(backend) = self.backend.as_mut() {
+            if let Some(settings) = &self.settings {
+                backend.outbound.queue(ids.s_client_information, settings);
+            }
+            if let Some(brand) = &self.brand {
+                backend.outbound.queue(ids.s_payload, brand);
+            }
+        }
+        false
     }
 
     // ---- moving between servers ----
@@ -480,9 +571,7 @@ impl Session {
 
     fn chat_component(&mut self, component: &[u8]) {
         if self.can_chat() {
-            let mut body = Vec::with_capacity(component.len() + 1);
-            body.extend_from_slice(component);
-            body.push(0); // in chat, not above the hotbar
+            let body = crate::legacy::chat(self.who.protocol, component);
             self.client_out.queue(self.ids.c_system_chat, &body);
         }
     }
@@ -530,7 +619,8 @@ impl Session {
                 // The old server sees the player leave.
                 self.backend = None;
                 self.broken = false;
-                if self.phase == Phase::Configuration {
+                if self.phase == Phase::Configuration || self.legacy {
+                    // An older game goes over at once: the new server's join packet moves it.
                     return self.install(new).await;
                 }
                 if !self.reconfiguring {
@@ -582,17 +672,24 @@ impl Session {
     async fn install(&mut self, mut new: Backend) -> Result<(), Gone> {
         info!("§f{}§r is on §b{}", self.who.name, new.name);
         self.player.set_server(&new.name);
-        self.phase = Phase::Configuration;
         self.tried.clear();
         self.limbo = None;
-        self.bars.clear();
         self.commands_watch = 64;
-        // The game says these once, when it first logs in; each server needs to hear them.
-        if let Some(settings) = &self.settings {
-            new.outbound.queue(self.ids.sc_client_information, settings);
-        }
-        if let Some(brand) = &self.brand {
-            new.outbound.queue(self.ids.sc_payload, brand);
+        self.last_ping = None;
+        if self.legacy {
+            // The old server's boss bars and player list are taken down when the
+            // new server's join packet comes, and its settings and brand go then.
+            self.phase = Phase::Play;
+        } else {
+            self.phase = Phase::Configuration;
+            self.bars.clear();
+            // The game says these once, when it first logs in; each server needs to hear them.
+            if let Some(settings) = &self.settings {
+                new.outbound.queue(self.ids.sc_client_information, settings);
+            }
+            if let Some(brand) = &self.brand {
+                new.outbound.queue(self.ids.sc_payload, brand);
+            }
         }
         let sent = new.outbound.flush().await;
         self.backend = Some(new);

@@ -30,6 +30,8 @@ pub struct PlayerData {
     pub slots: Vec<(u8, Vec<u8>)>,
     /// The bed the player comes back to after dying, if they have slept in one.
     pub bed: Option<(i32, i32, i32)>,
+    /// Whether that spot was set by `/spawnpoint` (so no bed need be there).
+    pub respawn_forced: bool,
     /// The seed of the world the player was in, so a place from another world is not used.
     pub world_seed: Option<i64>,
     /// The dimension: 0 the overworld, 1 the nether.
@@ -85,7 +87,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, world_seed: Some(42), dim: 0 })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, respawn_forced: false, world_seed: Some(42), dim: 0 })
     }
 
     /// The player as the game saves one.
@@ -121,7 +123,7 @@ impl PlayerData {
             items.push(("TitanWorldSeed".to_owned(), Tag::Long(seed)));
         }
         if let (Some((x, y, z)), Tag::Compound(items)) = (self.bed, &mut tag) {
-            items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String("minecraft:overworld".into()))])));
+            items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String("minecraft:overworld".into())), ("forced", Tag::Byte(i8::from(self.respawn_forced)))])));
         }
         tag
     }
@@ -147,7 +149,7 @@ impl PlayerData {
         if ![x, y, z].iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
+        Some(Self { position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, respawn_forced: matches!(tag.get("respawn").and_then(|r| r.get("forced")), Some(Tag::Byte(1))), bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
             Some(Tag::IntArray(p)) if p.len() == 3 => Some((p[0], p[1], p[2])),
             _ => None,
         }, world_seed: match tag.get("TitanWorldSeed") {
@@ -262,7 +264,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0 }
+        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0 }
     }
 
     #[test]

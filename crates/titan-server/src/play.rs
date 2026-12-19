@@ -332,6 +332,7 @@ where
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
     shared.throws.join_packets(&mut out);
+    shared.orbs.join_packets(&mut out);
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
     out.extend_from_slice(&shared.advancements.join_packet(slot.uuid()));
@@ -340,6 +341,11 @@ where
         encode_typed(&mut out, &bar)?;
     }
     shared.fight.join_packets(&mut out)?;
+    encode_typed(&mut out, &shared.border.join_packet(shared.world_ticks()))?;
+    for bar in shared.bossbars.join_packets(name) {
+        encode_typed(&mut out, &bar)?;
+    }
+    shared.scoreboard.join_packets(&mut out);
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
@@ -756,7 +762,8 @@ where
                                     let (x, y, z) = slot.position();
                                     let (xp, worn) = shared.fishing.use_rod(&shared, (slot.uuid(), slot.entity_id()), (x, y + 1.62, z), used.yaw, used.pitch, &slot.held_stack());
                                     if xp > 0 {
-                                        shared.players.award_xp(slot.uuid(), xp);
+                                        // The catch's experience falls by the player, as orbs.
+                                        shared.orbs.drop_xp(&shared, (x, y + 0.5, z + 0.5), xp);
                                     }
                                     if worn && slot.game_mode() == 0 {
                                         building::wear_held_tool(&shared, slot, |_| 1);
@@ -838,7 +845,8 @@ where
                                     let flat = (dx * dx + dz * dz).sqrt().max(0.01);
                                     if (dx * dx + dy * dy + dz * dz).sqrt() <= crate::mobs::ATTACK_REACH {
                                         let victim = shared.players.name_of_uuid(target).unwrap_or_default();
-                                        if !(shared.plugins.wants("on_attack") && shared.plugins.on_attack(&shared, slot.name(), &victim)) {
+                                        // Teammates with friendly fire off, or a plugin, may stop the blow.
+                                        if shared.scoreboard.may_hurt(slot.name(), &victim) && !(shared.plugins.wants("on_attack") && shared.plugins.on_attack(&shared, slot.name(), &victim)) {
                                             if slot.held_item().and_then(crate::drops::item_name).is_some_and(|n| n.ends_with("_axe")) {
                                                 shared.players.axe_blow(target);
                                             }
@@ -899,7 +907,7 @@ where
                             vitals.revive();
                             shared.plugins.on_respawn(&shared, name);
                             // Back to their bed if it is still there, or to the world's spawn: in the overworld.
-                            let bed = slot.bed().filter(|b| home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
+                            let bed = slot.bed().filter(|b| slot.spawn_forced() || home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
                             let to = bed.unwrap_or_else(|| home.world.spawn());
                             travel = Some((0, Some(to), 0));
                             hotbar.window.borrow_mut().take();
@@ -1088,7 +1096,11 @@ where
                         let text = clean_chat(&chat.message);
                         if !text.is_empty() && !shared.plugins.on_chat(&shared, name, &text) {
                             info!("§7<§f{name}§7>§r {}", text.replace('§', ""));
-                            shared.players.broadcast_everywhere(frame(&SystemChat::new(format!("<{name}> {text}"))));
+                            // A player on a team speaks under the team's colour, prefix and suffix.
+                            match shared.scoreboard.team_of(name) {
+                                Some((_, team)) => shared.players.broadcast_everywhere(frame(&SystemChat::styled(format!("<{}> {}", team.styled(name), text.replace('§', ""))))),
+                                None => shared.players.broadcast_everywhere(frame(&SystemChat::new(format!("<{name}> {text}")))),
+                            }
                         }
                     }
                     serverbound::CHAT_COMMAND => {
@@ -1193,6 +1205,14 @@ where
                 if burning != shown_burning {
                     shown_burning = burning;
                     slot.set_burning(burning);
+                }
+                // Beyond the world border, past its safe distance: harm each second.
+                if scorch && burn_beat {
+                    let (x, _, z) = slot.position();
+                    let harm_here = shared.border.harm_at((x, z), shared.world_ticks());
+                    if harm_here > 0.0 {
+                        harm.feel(harm_here, "outside_border");
+                    }
                 }
                 if let Some((amount, cause)) = slot.take_harm() {
                     // A pearl's flight is no fall.
@@ -1486,7 +1506,7 @@ where
                     }
                 }
                 if changed {
-                    send_health(w, slot, &vitals).await?;
+                    send_health(w, &shared, slot, &vitals).await?;
                 }
                 if let Some(total) = slot.take_xp_change() {
                     write_typed(w, &experience(total)).await?;
@@ -1542,6 +1562,15 @@ where
                 }
             }
         }
+        // A plugin sent them to another dimension (or a spot in this one).
+        if let Some((dim, to)) = slot.take_travel() {
+            if dim == shared.dim {
+                shared.players.teleport(name, to);
+                vitals.forget_fall();
+            } else if dim <= 2 && (dim == 0 || shared.other().is_some() || home.dimension(dim).dim == dim) {
+                travel = Some((dim, Some(to), 3));
+            }
+        }
         if let Some((dim, place, keep)) = travel.take() {
             let there = home.dimension(dim);
             let to = match place {
@@ -1564,7 +1593,7 @@ where
                 }
                 // Out of the end: to the bed slept in, or the world's spawn.
                 None if shared.dim == 2 => {
-                    let bed = slot.bed().filter(|b| home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
+                    let bed = slot.bed().filter(|b| slot.spawn_forced() || home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
                     bed.unwrap_or_else(|| home.world.spawn())
                 }
                 None => {
@@ -1669,6 +1698,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
     shared.throws.join_packets(&mut out);
+    shared.orbs.join_packets(&mut out);
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
     shared.shots.join_packets(&mut out);
@@ -1691,8 +1721,10 @@ fn experience(total: u32) -> titan_protocol::packets::play::SetExperience {
 }
 
 /// Tells the player how their health stands.
-async fn send_health<W: AsyncWrite + Unpin>(w: &mut W, slot: &PlayerSlot<'_>, vitals: &crate::vitals::Vitals) -> Result<(), ConnectionError> {
+async fn send_health<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate::vitals::Vitals) -> Result<(), ConnectionError> {
     slot.set_health(vitals.health());
+    // Objectives that count health follow it.
+    shared.scoreboard.count(&shared.players, slot.name(), "health", vitals.health().ceil() as i32, true);
     write_typed(w, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: vitals.food(), saturation: vitals.saturation() }).await?;
     Ok(())
 }
@@ -1768,7 +1800,7 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
         }
     }
     if changed {
-        send_health(w, slot, vitals).await?;
+        send_health(w, shared, slot, vitals).await?;
     }
     Ok(changed)
 }
@@ -1913,6 +1945,14 @@ async fn hurt<W: AsyncWrite + Unpin>(
     let amount = if matches!(cause, "starve" | "out_of_world" | "generic_kill") { amount } else { vitals.effects.resisted(amount) };
     let shielded = vitals.absorption() > 0.0;
     let died = vitals.hurt(amount);
+    // Scoreboards that count deaths, and kills of players by players.
+    if died {
+        shared.scoreboard.count(&shared.players, slot.name(), "deathCount", 1, false);
+        if let Some(killer) = hit_by.and_then(|(id, _)| shared.players.name_of(id)) {
+            shared.scoreboard.count(&shared.players, &killer, "playerKillCount", 1, false);
+            shared.scoreboard.count(&shared.players, &killer, "totalKillCount", 1, false);
+        }
+    }
     // Statistics: damage taken (in tenths), and a death, and (by a creature) what killed them.
     {
         use crate::statistics::{custom, kind};
@@ -1929,7 +1969,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
     if shielded {
         write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
     }
-    send_health(w, slot, vitals).await?;
+    send_health(w, shared, slot, vitals).await?;
     // Everyone, the player included, sees the hit (the player's camera tilts with it).
     let kind = crate::config_data::registry_entry_id("damage_type", cause).unwrap_or(0);
     shared.players.broadcast(frame(&titan_protocol::packets::play::DamageEvent { entity_id: slot.entity_id(), kind, attacker: hit_by.map(|h| h.0) }));
@@ -2223,6 +2263,17 @@ mod tests {
         add("TitleText", &|o| encode_typed(o, &titan_protocol::packets::play::SetTitleText { text: "§6Welcome".into() }).unwrap());
         add("SubtitleText", &|o| encode_typed(o, &titan_protocol::packets::play::SetSubtitleText { text: "to the server".into() }).unwrap());
         add("TitleTimes", &|o| encode_typed(o, &titan_protocol::packets::play::SetTitlesAnimation { fade_in: 10, stay: 70, fade_out: 20 }).unwrap());
+        add("BorderInit", &|o| encode_typed(o, &titan_protocol::packets::play::InitializeBorder { center: (10.0, -5.0), size: 100.0, target: 50.0, ticks: 200, warning_blocks: 5, warning_time: 15 }).unwrap());
+        add("BorderCenter", &|o| encode_typed(o, &titan_protocol::packets::play::SetBorderCenter { center: (1.0, 2.0) }).unwrap());
+        add("BorderLerp", &|o| encode_typed(o, &titan_protocol::packets::play::SetBorderLerpSize { from: 100.0, target: 50.0, ticks: 200 }).unwrap());
+        add("ClearTitles", &|o| encode_typed(o, &titan_protocol::packets::play::ClearTitles { reset: true }).unwrap());
+        add("BossStyle", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Style { color: 3, notches: 2 } }).unwrap());
+        add("Objective", &|o| encode_typed(o, &titan_protocol::packets::play::SetObjective { name: "kills".into(), method: 0, display: "§cKills".into(), hearts: false }).unwrap());
+        add("Score", &|o| encode_typed(o, &titan_protocol::packets::play::SetScore { owner: "Amy".into(), objective: "kills".into(), score: 7 }).unwrap());
+        add("ScoreGone", &|o| encode_typed(o, &titan_protocol::packets::play::ResetScore { owner: "Amy".into(), objective: Some("kills".into()) }).unwrap());
+        add("ShowObjective", &|o| encode_typed(o, &titan_protocol::packets::play::SetDisplayObjective { slot: 1, objective: "kills".into() }).unwrap());
+        add("Team", &|o| encode_typed(o, &titan_protocol::packets::play::SetPlayerTeam { name: "red".into(), method: 0, settings: Some(titan_protocol::packets::play::TeamSettings { display: "Red".into(), prefix: "[R] ".into(), suffix: String::new(), nametag: 2, collision: 0, color: Some(12), options: 2 }), players: vec!["Amy".into(), "Bob".into()] }).unwrap());
+        add("TeamJoin", &|o| encode_typed(o, &titan_protocol::packets::play::SetPlayerTeam { name: "red".into(), method: 3, settings: None, players: vec!["Cat".into()] }).unwrap());
         add("Cooldown", &|o| encode_typed(o, &titan_protocol::packets::play::Cooldown { group: "minecraft:ender_pearl".to_owned(), ticks: 20 }).unwrap());
         add("SystemChat", &|o| encode_typed(o, &SystemChat { text: "hello".into(), color: Some("yellow"), overlay: false }).unwrap());
         add("PlayDisconnect", &|o| encode_typed(o, &PlayDisconnect { reason: "§#ff8800§lBye\n§7see you §oagain".into() }).unwrap());

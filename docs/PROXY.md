@@ -10,10 +10,17 @@ on one of your servers. From there they can hop to another with
 The servers behind it don't have to be Titan. Paper, Folia, Purpur and
 Spigot work as well.
 
-It takes Minecraft 1.20.2 up to 26.4.1. The proxy doesn't translate between
+It takes Minecraft 1.8 up to 26.4.1. The proxy doesn't translate between
 versions, so a player's version has to be one the server they land on
-accepts. A Titan server accepts all of them. On Paper, that's what ViaVersion
-is for.
+accepts. A Titan server accepts 1.20.2 and newer. On Paper, ViaVersion (with
+ViaBackwards and ViaRewind for the oldest games) lets one server take all of
+them.
+
+Players on 1.20.2 and newer are moved between servers through the game's
+configuration screen. Older games have no such screen, so they are moved the
+way they always were behind a proxy: the new server's world replaces the old
+one, and the proxy takes away what the old server left on screen (its boss
+bars, its names in the player list and any title).
 
 ## Getting it
 
@@ -372,7 +379,7 @@ traffic.
 
 - It can't run Velocity or BungeeCord plugins.
 - It doesn't translate between Minecraft versions.
-- Minecraft older than 1.20.2 and Bedrock players can't join through it.
+- Minecraft older than 1.8 and Bedrock players can't join through it.
 
 ## When something goes wrong
 

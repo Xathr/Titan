@@ -55,55 +55,53 @@ panic = "abort"
 strip = true
 ```
 
+Add Titan's plugin library, which turns every server call into a plain Rust
+function and every event into a macro:
+
+```toml
+[dependencies]
+titan-plugin = { git = "https://github.com/Xathr/Titan" }
+```
+
 Then `src/lib.rs`:
 
 ```rust
-#[link(wasm_import_module = "titan")]
-unsafe extern "C" {
-    fn send_message(player: *const u8, player_len: usize, text: *const u8, len: usize);
-    fn register_command(name: *const u8, name_len: usize, help: *const u8, help_len: usize, op_only: i32);
-}
+use titan_plugin::*;
 
-fn tell(player: &str, text: &str) {
-    unsafe { send_message(player.as_ptr(), player.len(), text.as_ptr(), text.len()) }
-}
+on_load!(|| {
+    register_command("hello", "say hello", false);
+});
 
-fn text(ptr: *const u8, len: usize) -> &'static str {
-    unsafe { std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).unwrap_or("") }
-}
+on_join!(|player| {
+    tell(player, "§6Welcome to the server!");
+});
 
-// The server copies text (player names, messages) into memory the plugin hands it.
-#[unsafe(no_mangle)]
-pub extern "C" fn titan_alloc(len: usize) -> *mut u8 {
-    let mut buffer = Vec::<u8>::with_capacity(len.max(1));
-    let ptr = buffer.as_mut_ptr();
-    std::mem::forget(buffer);
-    ptr
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn titan_free(ptr: *mut u8, len: usize) {
-    unsafe { drop(Vec::from_raw_parts(ptr, 0, len.max(1))) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn on_load() {
-    let (name, help) = ("hello", "say hello");
-    unsafe { register_command(name.as_ptr(), name.len(), help.as_ptr(), help.len(), 0) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn on_join(player: *const u8, len: usize) {
-    tell(text(player, len), "§6Welcome to the server!");
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn on_command(player: *const u8, player_len: usize, line: *const u8, len: usize) {
-    if text(line, len).starts_with("hello") {
-        tell(text(player, player_len), "§aHello!");
+on_command!(|player, line| {
+    if line.starts_with("hello") {
+        tell(player, "§aHello!");
     }
-}
+});
+
+// Events that can be stopped return true to stop them.
+on_chat!(|player, message| {
+    let rude = message.contains("griefing");
+    if rude {
+        tell(player, "§cLet's keep it friendly!");
+    }
+    rude
+});
 ```
+
+Each event is written once, with the macro of the same name as the event in
+the tables below (`on_join!`, `on_block_break!`, `on_http!`...); only the
+events you write are exported, so the server never calls the plugin for
+nothing. The library's calls take and give plain Rust values:
+`position(player)` gives `Option<(f64, f64, f64)>`, `inventory(player)` a list
+of slots, `storage::get(key)` an `Option<String>`, `net::tcp_connect(host,
+port)` a `Result` with the handle, and so on; `on_damage!` hands the amount
+in points (an `f32`), not tenths. Run `cargo doc --open` in your plugin to
+read them all. The rest of this guide describes the calls underneath, which
+is what you need for other languages or to do without the library.
 
 Build it and install it:
 
@@ -114,9 +112,9 @@ cargo build --release --target wasm32-unknown-unknown
 The plugin is `target/wasm32-unknown-unknown/release/my_plugin.wasm`; copy
 it into the server's `plugins` folder.
 
-The example in [`plugin-example/`](../plugin-example) uses every call below:
-it greets players, adds `/hello`, `/sethome` and `/home` (homes are kept in
-its storage, so they last across restarts) and `/spawnpillar` (for
+The example in [`plugin-example/`](../plugin-example) is built with the
+library: it greets players, adds `/hello`, `/sethome` and `/home` (homes are
+kept in its storage, so they last across restarts) and `/spawnpillar` (for
 operators), stops chat messages containing a word, lets only operators use
 `/kill`, and keeps the bottom of the world from being broken.
 
@@ -221,6 +219,16 @@ happened by returning `1`; `0` lets it go ahead.
 | `random` | | number (`i64`) | A random number. |
 | `read_config` | out pointer, capacity | length, or -1 | The plugin's own settings file, `plugins/<name>.toml`, as text, for the plugin to read as it likes; -1 if there is none. |
 | `write_default_config` | text | | Writes the settings file, but only if there is none yet, so the server owner's changes are kept. Call it in `on_load`. |
+| `spawn_entity` | name, x, y, z (`f64`) | id, or -1 | Makes a creature by the game's name (`zombie`, `villager`); returns the entity id it will have (it appears once the event returns). |
+| `remove_entity` | id | | Takes a creature away at once (no drops). |
+| `nearby_entities` | x, y, z, reach (`f64`), out pointer, capacity | length | The creatures within `reach` blocks, one a line: `id kind x y z`. |
+| `get_inventory` | player, out pointer, capacity | length, or -1 | What a player carries, one slot a line: `slot item count`. Slots: 0 to 8 the hotbar, 9 to 35 the rest, 36 to 39 feet, legs, chest and head, 40 the other hand. |
+| `set_inventory_slot` | player, slot, item, count | | Puts items in a slot (numbered as above); an empty item name or a count of 0 empties it. |
+| `bossbar_set` | id, title, progress (`f32`), colour, style, players | | Shows (or changes) a bar of the plugin's own: `progress` 0 to 1; colour 0 pink, 1 blue, 2 red, 3 green, 4 yellow, 5 purple, 6 white; style 0 plain, 1 to 4 cut into 6, 10, 12 or 20; `players` the names who see it, split by commas or spaces. |
+| `bossbar_remove` | id | | Takes the plugin's bar away. |
+| `teleport_dimension` | player, dimension, x, y, z (`f64`) | 1, or 0 | Sends a player to `overworld`, `the_nether` or `the_end`, at a spot. |
+| `scoreboard_set` | objective, holder, score | 1, or 0 | Sets a score (0 if there is no such objective: make one with `run_command("scoreboard objectives add coins dummy")`). The holder is a player's name or any other. |
+| `scoreboard_get` | objective, holder | score | A score, or the smallest `i32` (-2147483648) if there is none. |
 
 Chat text, titles and messages may use `§` colour codes, for example `§a` for green and `§c` for red, and `§#rrggbb` for any colour.
 

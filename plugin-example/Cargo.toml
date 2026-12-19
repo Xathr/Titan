@@ -8,6 +8,9 @@ description = "An example Titan plugin: greets players, adds /hello and /spawnpi
 # This crate is built on its own, for WebAssembly, not as part of Titan's workspace.
 [workspace]
 
+[dependencies]
+titan-plugin = { path = "../plugin-sdk" }
+
 [lib]
 crate-type = ["cdylib"]
 

@@ -160,19 +160,21 @@ pub struct Trader {
     pub level: u8,
     pub xp: u32,
     pub offers: Vec<Offer>,
+    /// The players who cured it of being a zombie: they get its curing discount.
+    pub cured_by: Vec<uuid::Uuid>,
 }
 
 impl Trader {
     /// A villager that has just taken a job: the offers of the first level.
     pub fn new(profession: u8, roll: &mut dyn FnMut(usize) -> usize) -> Self {
-        let mut trader = Self { profession, level: 1, xp: 0, offers: Vec::new() };
+        let mut trader = Self { profession, level: 1, xp: 0, offers: Vec::new(), cured_by: Vec::new() };
         trader.add_offers(roll);
         trader
     }
 
     /// A wandering trader: two things it buys, five common wares and two rarer ones, for good.
     pub fn wandering(roll: &mut dyn FnMut(usize) -> usize) -> Self {
-        let mut trader = Self { profession: WANDERING, level: 1, xp: 0, offers: Vec::new() };
+        let mut trader = Self { profession: WANDERING, level: 1, xp: 0, offers: Vec::new(), cured_by: Vec::new() };
         for part in 1..=3 {
             trader.level = part;
             trader.add_offers(roll);
@@ -236,11 +238,24 @@ impl Trader {
                 format!("{}={}={}={}", o.trade.name, o.uses, o.extra, enchantments.join("/"))
             })
             .collect();
-        format!("{}:{}:{}:{}", PROFESSIONS[usize::from(self.profession)], self.level, self.xp, offers.join(","))
+        let cured: Vec<String> = self.cured_by.iter().map(uuid::Uuid::to_string).collect();
+        format!("{}:{}:{}:{}:{}", PROFESSIONS[usize::from(self.profession)], self.level, self.xp, offers.join(","), cured.join(","))
+    }
+
+    /// What it offers one player: those who cured it pay the game's curing price
+    /// (its reputation with them, 125, times each trade's discount, off the price).
+    pub fn for_player(&self, player: uuid::Uuid) -> Self {
+        let mut view = self.clone();
+        if self.cured_by.contains(&player) {
+            for o in &mut view.offers {
+                o.extra -= (125.0 * o.trade.discount).floor() as i32;
+            }
+        }
+        view
     }
 
     pub fn from_token(token: &str) -> Option<Self> {
-        let mut parts = token.splitn(4, ':');
+        let mut parts = token.splitn(5, ':');
         let name = parts.next()?;
         let profession = PROFESSIONS.iter().position(|p| *p == name)? as u8;
         let level = parts.next()?.parse::<u8>().ok()?.clamp(1, 5);
@@ -257,7 +272,9 @@ impl Trader {
             let result = crate::enchant::apply(&Stack::new(trade.gives.0, trade.gives.1), &enchantments);
             Some(Offer { trade, uses, result, extra })
         });
-        Some(Self { profession, level, xp, offers: offers.collect() })
+        let offers = offers.collect();
+        let cured_by = parts.next().unwrap_or("").split(',').filter_map(|u| u.parse().ok()).collect();
+        Some(Self { profession, level, xp, offers, cured_by })
     }
 
     /// The level bar: progress toward the next level is shown until the last.

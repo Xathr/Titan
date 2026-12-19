@@ -101,6 +101,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
         shared.vehicles.tick(shared);
         shared.splashes.tick(shared);
         shared.throws.tick(shared);
+        shared.orbs.tick(shared, ticks);
         shared.fishing.tick(shared);
         shared.eyes.tick(shared);
         shared.frames.tick(shared);

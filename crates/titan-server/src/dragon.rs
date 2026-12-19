@@ -403,9 +403,8 @@ fn finish(shared: &Shared, state: &mut State) {
     shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![d.id] }));
     shared.players.broadcast(frame(&BossEvent { id: BAR, change: BossChange::Remove }));
     let first = !state.killed;
-    for (uuid, _) in shared.players.targets() {
-        shared.players.award_xp(uuid, if first { 12_000 } else { 500 });
-    }
+    // Its experience falls as orbs where it died.
+    shared.orbs.drop_xp(shared, d.pos, if first { 12_000 } else { 500 });
     state.killed = true;
     let blocks = shared.world.blocks();
     if let Some(top) = podium_top(shared) {

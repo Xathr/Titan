@@ -471,6 +471,8 @@ pub struct World {
     entities_path: Option<std::path::PathBuf>,
     /// Light and biomes worked out for chunks creatures may appear in.
     looked: Mutex<Looked>,
+    /// Where new players appear, if `/setworldspawn` moved it.
+    spawn_moved: Mutex<Option<(f64, f64, f64)>>,
 }
 
 /// One 16-block-high slice of one kind of a chunk's light (the sky's, or the
@@ -548,6 +550,7 @@ impl World {
             entities: crate::blockentity::BlockEntities::default(),
             entities_path: None,
             looked: Mutex::default(),
+            spawn_moved: Mutex::default(),
         }
     }
 
@@ -613,7 +616,20 @@ impl World {
 
     /// Where new players appear.
     pub fn spawn(&self) -> (f64, f64, f64) {
+        if let Some(at) = *self.spawn_moved.lock().unwrap_or_else(|e| e.into_inner()) {
+            return at;
+        }
         self.generator.spawn_point()
+    }
+
+    /// Moves where new players appear (`/setworldspawn`), and writes it to `level.dat` when the world is saved to disk.
+    pub fn move_spawn(&self, at: (i32, i32, i32), dir: Option<&std::path::Path>) {
+        *self.spawn_moved.lock().unwrap_or_else(|e| e.into_inner()) = Some((f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5));
+        if let Some(dir) = dir {
+            if let Err(err) = crate::leveldat::write_spawn(dir, at) {
+                tracing::warn!("could not record the new spawn in level.dat: {err}");
+            }
+        }
     }
 
     /// The biome of every block of a chunk, by section: kept on disk with the
@@ -1106,6 +1122,11 @@ impl World {
         } else {
             2
         }
+    }
+
+    /// Something to look for structures with (worlds made by the game's generator only).
+    pub fn structure_finder(&self) -> Option<crate::terrain::Finder> {
+        self.generator.finder()
     }
 
     /// The structure whose piece holds the block at a spot, if one does.

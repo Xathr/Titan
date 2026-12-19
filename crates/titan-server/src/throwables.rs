@@ -210,10 +210,7 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
             shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2002, pos: (x, t.pos.1.floor() as i32, z), data: 0x38_5D_C6 }), x, z);
             let roll = rand_u32(t.id);
             let xp = 3 + roll % 5 + (roll / 5) % 5;
-            let near = shared.players.targets_all().into_iter().map(|(uuid, p)| (uuid, (p.0 - t.pos.0).powi(2) + (p.1 - t.pos.1).powi(2) + (p.2 - t.pos.2).powi(2))).filter(|(_, d)| *d < 64.0).min_by(|a, b| a.1.total_cmp(&b.1));
-            if let Some((uuid, _)) = near {
-                shared.players.award_xp(uuid, xp);
-            }
+            shared.orbs.drop_xp(shared, t.pos, xp);
         }
         Kind::Snowball => {}
     }

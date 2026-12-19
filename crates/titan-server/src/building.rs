@@ -211,16 +211,24 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                         shared.statistics.add(slot.uuid(), crate::statistics::kind::MINED, block, 1);
                     }
                     if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
-                        let points = match name.trim_start_matches("deepslate_") {
-                            "coal_ore" => 1,
-                            "lapis_ore" | "redstone_ore" | "nether_quartz_ore" | "nether_gold_ore" => 3,
-                            "diamond_ore" | "emerald_ore" => 5,
-                            // A spawner gives 15 to 43 points, as in the game.
-                            "spawner" => 15 + (std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos()) % 29),
-                            _ => 0,
+                        // Ores give experience as orbs, in the game's ranges (none with silk touch);
+                        // a spawner gives 15 to 43 points.
+                        let roll = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
+                        let (least, most) = match name.trim_start_matches("deepslate_") {
+                            "coal_ore" => (0, 2),
+                            "nether_gold_ore" => (0, 1),
+                            "lapis_ore" | "nether_quartz_ore" => (2, 5),
+                            "redstone_ore" => (1, 5),
+                            "diamond_ore" | "emerald_ore" => (3, 7),
+                            "sculk" => (1, 1),
+                            "sculk_catalyst" | "sculk_sensor" | "sculk_shrieker" | "calibrated_sculk_sensor" => (5, 5),
+                            "spawner" => (15, 43),
+                            _ => (0, 0),
                         };
+                        let silk = crate::enchant::level(&slot.held_stack(), "silk_touch") > 0 && name != "spawner";
+                        let points = if silk || most == 0 { 0 } else { least + roll % (most - least + 1) };
                         if points > 0 {
-                            shared.players.award_xp(slot.uuid(), points);
+                            shared.orbs.drop_xp(shared, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), points);
                         }
                     }
                 }
@@ -439,9 +447,12 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         // Survival uses the block up; the client has already taken one off its own count.
         let _ = slot.use_one(slot.selected_hotbar());
     }
-    // The last block of a wither or an iron golem brings it to life.
+    // The last block of a wither or an iron golem brings it to life; a dried ghast starts soaking.
     if let Some(pos) = placed {
         crate::golems::built(shared, pos);
+        if shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "dried_ghast") {
+            shared.mobs.dried_ghast_placed(pos, shared.world_ticks());
+        }
     }
     // As the game does: say what the clicked block and the one beside it really
     // are, whatever the client guessed.

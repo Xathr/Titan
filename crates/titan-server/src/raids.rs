@@ -57,11 +57,46 @@ struct Raid {
 }
 
 #[derive(Default)]
-pub struct Raids(Mutex<Option<Raid>>);
+pub struct Raids {
+    raid: Mutex<Option<Raid>>,
+    /// Where a raid under way is kept, so a restart does not end it.
+    file: Option<std::path::PathBuf>,
+}
+
+/// Set as a raid's start tick when it was read back from disk: it carries on from the next tick.
+const RESUMED: i64 = i64::MIN;
 
 impl Raids {
     fn raid(&self) -> std::sync::MutexGuard<'_, Option<Raid>> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner())
+        self.raid.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The raid kept in a world folder (`raid.txt`), if one was under way. The wave
+    /// that was on comes again: its raiders were not kept.
+    pub fn load(dir: Option<std::path::PathBuf>) -> Self {
+        let file = dir.map(|d| d.join("raid.txt"));
+        let raid = file.as_ref().and_then(|f| std::fs::read_to_string(f).ok()).and_then(|text| {
+            let n: Vec<f64> = text.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+            let [x, y, z, wave, waves, omen] = n[..] else { return None };
+            Some(Raid { center: (x, y, z), wave: (wave as u32).saturating_sub(1), waves: waves as u32, omen: omen as u8, raiders: Vec::new(), in_wave: 0, bar: Uuid::new_v4(), began: RESUMED, next: None, cleared: None, over: None, title: "Raid".to_owned() })
+        });
+        if raid.is_some() {
+            tracing::info!("A raid was under way: it carries on");
+        }
+        Self { raid: Mutex::new(raid), file }
+    }
+
+    /// Writes the raid under way, or forgets it once it is over.
+    fn keep(&self, raid: Option<&Raid>) {
+        let Some(file) = &self.file else { return };
+        match raid.filter(|r| r.over.is_none()) {
+            Some(r) => {
+                let _ = std::fs::write(file, format!("{} {} {} {} {} {}\n", r.center.0, r.center.1, r.center.2, r.wave, r.waves, r.omen));
+            }
+            None => {
+                let _ = std::fs::remove_file(file);
+            }
+        }
     }
 
     /// A raid omen ran out on a player who brought it into the village at `at`:
@@ -82,6 +117,7 @@ impl Raids {
         let now = shared.world_ticks();
         let r = Raid { center: at, wave: 0, waves, omen, raiders: Vec::new(), in_wave: 0, bar: Uuid::new_v4(), began: now, next: Some(now + BETWEEN), cleared: None, over: None, title: "Raid".to_owned() };
         shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Add { title: r.title.clone(), progress: 0.0, color: RED, notches: NOTCHED_10, flags: 0 } }));
+        self.keep(Some(&r));
         *raid = Some(r);
         true
     }
@@ -97,6 +133,12 @@ impl Raids {
     pub fn tick(&self, shared: &Shared, now: i64) {
         let mut guard = self.raid();
         let Some(r) = guard.as_mut() else { return };
+        // Read back from disk: it carries on, the bar shown again.
+        if r.began == RESUMED {
+            r.began = now;
+            r.next = Some(now + BETWEEN);
+            shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Add { title: r.title.clone(), progress: 0.0, color: RED, notches: NOTCHED_10, flags: 0 } }));
+        }
         let retitle = |r: &mut Raid, title: String| {
             if r.title != title {
                 shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Title(title.clone()) }));
@@ -107,6 +149,7 @@ impl Raids {
             if now >= end {
                 shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Remove }));
                 *guard = None;
+                self.keep(None);
             }
             return;
         }
@@ -114,6 +157,7 @@ impl Raids {
         if now - r.began > LONGEST {
             shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Remove }));
             *guard = None;
+            self.keep(None);
             return;
         }
         // Before a wave the bar fills up over fifteen seconds.
@@ -140,6 +184,7 @@ impl Raids {
             r.title = "Raid - Defeat".to_owned();
             shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Title(r.title.clone()) }));
             r.over = Some(now + CELEBRATION);
+            self.keep(None);
             return;
         }
         if !r.raiders.is_empty() {
@@ -165,6 +210,7 @@ impl Raids {
                 }
                 sound(shared, "event.raid.horn", r.center);
                 r.over = Some(now + CELEBRATION);
+                self.keep(None);
             }
             None => r.next = Some(now + BETWEEN),
             Some(t) if now >= t => {
@@ -194,6 +240,7 @@ impl Raids {
                 r.wave = wave;
                 r.in_wave = r.raiders.len().max(1);
                 r.next = None;
+                self.keep(Some(r));
                 shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Progress(1.0) }));
                 sound(shared, "event.raid.horn", spot);
             }
@@ -211,6 +258,32 @@ fn sound(shared: &Shared, name: &str, at: (f64, f64, f64)) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_raid_under_way_lasts_through_a_restart() {
+        let dir = std::env::temp_dir().join(format!("titan-raid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        shared.rules.set_difficulty("normal").unwrap();
+        let raids = Raids::load(Some(dir.clone()));
+        assert!(raids.start(&shared, (8.5, -60.0, 8.5), 1));
+        assert!(dir.join("raid.txt").exists());
+        // Read back: the same raid, from the wave before the one that was on, carrying on soon after.
+        if let Some(r) = raids.raid().as_mut() {
+            r.wave = 3;
+        }
+        raids.keep(raids.raid().as_ref());
+        let again = Raids::load(Some(dir.clone()));
+        {
+            let r = again.raid();
+            let r = r.as_ref().unwrap();
+            assert_eq!((r.center, r.wave, r.waves, r.began), ((8.5, -60.0, 8.5), 2, 5, RESUMED));
+        }
+        again.tick(&shared, 1000);
+        assert!(again.raid().as_ref().is_some_and(|r| r.began == 1000 && r.next == Some(1000 + BETWEEN)));
+        let _ = std::fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn a_raid_comes_in_waves_and_is_won_when_they_are_beaten() {

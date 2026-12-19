@@ -29,6 +29,10 @@ enum Typed {
 fn write_kind(out: &mut Vec<u8>, how: Typed, protocol: i32) {
     if protocol >= 778 {
         put_varint(out, if how == Typed::OneWord { 62 } else { 20 });
+    } else if protocol < 759 {
+        // Before 1.19 the kind is named.
+        out.write_string("brigadier:string");
+        put_varint(out, if how == Typed::OneWord { 0 } else { 2 });
     } else {
         put_varint(out, 5);
         put_varint(out, if how == Typed::OneWord { 0 } else { 2 });

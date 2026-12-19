@@ -2348,6 +2348,232 @@ impl Encode for PlayerDied {
     }
 }
 
+/// Clientbound, Play state (Set Objective): a scoreboard objective added (method 0), removed (1) or changed (2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetObjective {
+    pub name: String,
+    pub method: u8,
+    pub display: String,
+    /// Shown as hearts rather than a number.
+    pub hearts: bool,
+}
+
+impl Packet for SetObjective {
+    const ID: i32 = 0x6D;
+}
+
+impl Encode for SetObjective {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.name);
+        out.write_u8(self.method);
+        if self.method != 1 {
+            text::write_styled_nbt(out, &self.display);
+            out.write_varint(i32::from(self.hearts));
+            out.write_bool(false); // no number format
+        }
+    }
+}
+
+/// Clientbound, Play state (Set Score): one holder's score in an objective.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetScore {
+    pub owner: String,
+    pub objective: String,
+    pub score: i32,
+}
+
+impl Packet for SetScore {
+    const ID: i32 = 0x71;
+}
+
+impl Encode for SetScore {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.owner);
+        out.write_string(&self.objective);
+        out.write_varint(self.score);
+        out.write_bool(false); // no display name of its own
+        out.write_bool(false); // no number format
+    }
+}
+
+/// Clientbound, Play state (Reset Score): a holder's score taken away, in one objective or all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResetScore {
+    pub owner: String,
+    pub objective: Option<String>,
+}
+
+impl Packet for ResetScore {
+    const ID: i32 = 0x51;
+}
+
+impl Encode for ResetScore {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.owner);
+        out.write_bool(self.objective.is_some());
+        if let Some(o) = &self.objective {
+            out.write_string(o);
+        }
+    }
+}
+
+/// Clientbound, Play state (Set Display Objective): which objective a place shows
+/// (0 the player list, 1 the sidebar, 2 below names, 3 to 18 a team colour's sidebar); empty for none.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetDisplayObjective {
+    pub slot: i32,
+    pub objective: String,
+}
+
+impl Packet for SetDisplayObjective {
+    const ID: i32 = 0x65;
+}
+
+impl Encode for SetDisplayObjective {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.slot);
+        out.write_string(&self.objective);
+    }
+}
+
+/// A team's settings, as Set Player Team sends them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TeamSettings {
+    pub display: String,
+    pub prefix: String,
+    pub suffix: String,
+    /// 0 always, 1 never, 2 hidden from other teams, 3 hidden from its own.
+    pub nametag: i32,
+    /// 0 always, 1 never, 2 push other teams, 3 push its own.
+    pub collision: i32,
+    /// The colour, 0 to 15 (black to white), if any.
+    pub color: Option<i32>,
+    /// 1 friendly fire, 2 see invisible teammates.
+    pub options: u8,
+}
+
+/// Clientbound, Play state (Set Player Team): a team added (0, with its settings and members),
+/// removed (1), changed (2), or players joining (3) or leaving (4) it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetPlayerTeam {
+    pub name: String,
+    pub method: u8,
+    pub settings: Option<TeamSettings>,
+    pub players: Vec<String>,
+}
+
+impl Packet for SetPlayerTeam {
+    const ID: i32 = 0x70;
+}
+
+impl Encode for SetPlayerTeam {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.name);
+        out.write_u8(self.method);
+        if matches!(self.method, 0 | 2) {
+            let s = self.settings.clone().unwrap_or(TeamSettings { display: self.name.clone(), prefix: String::new(), suffix: String::new(), nametag: 0, collision: 0, color: None, options: 0 });
+            text::write_styled_nbt(out, &s.display);
+            text::write_styled_nbt(out, &s.prefix);
+            text::write_styled_nbt(out, &s.suffix);
+            out.write_varint(s.nametag);
+            out.write_varint(s.collision);
+            out.write_bool(s.color.is_some());
+            if let Some(c) = s.color {
+                out.write_varint(c);
+            }
+            out.write_u8(s.options);
+        }
+        if matches!(self.method, 0 | 3 | 4) {
+            out.write_varint(self.players.len() as i32);
+            for p in &self.players {
+                out.write_string(p);
+            }
+        }
+    }
+}
+
+/// Clientbound, Play state (Clear Titles): takes a title off the screen, and with `reset` forgets the times set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearTitles {
+    pub reset: bool,
+}
+
+impl Packet for ClearTitles {
+    const ID: i32 = 0x0F;
+}
+
+impl Encode for ClearTitles {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_bool(self.reset);
+    }
+}
+
+/// Clientbound, Play state (Initialize World Border): the whole border, for a player joining.
+/// Times are in ticks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InitializeBorder {
+    pub center: (f64, f64),
+    pub size: f64,
+    pub target: f64,
+    pub ticks: i64,
+    pub warning_blocks: i32,
+    pub warning_time: i32,
+}
+
+impl Packet for InitializeBorder {
+    const ID: i32 = 0x2D;
+}
+
+impl Encode for InitializeBorder {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f64(self.center.0);
+        out.write_f64(self.center.1);
+        out.write_f64(self.size);
+        out.write_f64(self.target);
+        out.write_varlong(self.ticks);
+        out.write_varint(29_999_984);
+        out.write_varint(self.warning_blocks);
+        out.write_varint(self.warning_time);
+    }
+}
+
+/// Clientbound, Play state (Set Border Center).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetBorderCenter {
+    pub center: (f64, f64),
+}
+
+impl Packet for SetBorderCenter {
+    const ID: i32 = 0x5B;
+}
+
+impl Encode for SetBorderCenter {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f64(self.center.0);
+        out.write_f64(self.center.1);
+    }
+}
+
+/// Clientbound, Play state (Set Border Lerp Size): the border grows or shrinks to `target` over `ticks`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetBorderLerpSize {
+    pub from: f64,
+    pub target: f64,
+    pub ticks: i64,
+}
+
+impl Packet for SetBorderLerpSize {
+    const ID: i32 = 0x5C;
+}
+
+impl Encode for SetBorderLerpSize {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f64(self.from);
+        out.write_f64(self.target);
+        out.write_varlong(self.ticks);
+    }
+}
+
 /// Clientbound, Play state (Set Title Text): the big line of a title. Shown at once, with the times last set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetTitleText {
@@ -3003,6 +3229,8 @@ pub enum BossChange {
     Remove,
     Progress(f32),
     Title(String),
+    /// The colour (0 pink, 1 blue, 2 red, 3 green, 4 yellow, 5 purple, 6 white) and the notches.
+    Style { color: i32, notches: i32 },
 }
 
 impl Packet for BossEvent {
@@ -3029,6 +3257,11 @@ impl Encode for BossEvent {
             BossChange::Title(title) => {
                 out.write_varint(3);
                 crate::text::write_component_nbt(out, title, None);
+            }
+            BossChange::Style { color, notches } => {
+                out.write_varint(4);
+                out.write_varint(*color);
+                out.write_varint(*notches);
             }
         }
     }

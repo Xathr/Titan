@@ -3,5 +3,12 @@
 version = 4
 
 [[package]]
+name = "titan-plugin"
+version = "0.80.0"
+
+[[package]]
 name = "titan-plugin-example"
 version = "0.1.0"
+dependencies = [
+ "titan-plugin",
+]

@@ -76,6 +76,23 @@ fn handshake(protocol: i32, host: &str, port: u16, intent: i32) -> Vec<u8> {
     out
 }
 
+/// The start of login as the player's version writes it: the name, then
+/// (from 1.19) no chat key, and (from 1.19.1) the UUID.
+pub fn login_start(protocol: i32, name: &str, uuid: uuid::Uuid) -> Vec<u8> {
+    let mut out = Vec::with_capacity(36);
+    out.write_string(name);
+    if (759..=760).contains(&protocol) {
+        out.write_bool(false);
+    }
+    if (760..crate::ids::CONFIGURATION).contains(&protocol) {
+        out.write_bool(true);
+    }
+    if protocol >= 760 {
+        out.write_uuid(uuid);
+    }
+    out
+}
+
 /// Connects a player to a server and logs them in there.
 pub async fn connect(proxy: Arc<Proxy>, who: Arc<Identity>, name: String) -> Result<Backend, ConnectError> {
     let config = proxy.config();
@@ -101,10 +118,7 @@ async fn log_in(proxy: &Proxy, who: &Identity, name: &str, address: &str) -> Res
     };
     let late = who.protocol >= 778;
     outbound.queue(0, &handshake(who.protocol, &host, port, 2));
-    let mut start = Vec::with_capacity(34);
-    start.write_string(&who.name);
-    start.write_uuid(who.uuid);
-    outbound.queue(login::S_START, &start);
+    outbound.queue(login::S_START, &login_start(who.protocol, &who.name, who.uuid));
     outbound.flush().await.map_err(unreachable)?;
 
     let mut threshold = -1;
@@ -166,7 +180,10 @@ async fn log_in(proxy: &Proxy, who: &Identity, name: &str, address: &str) -> Res
                     // with the proxy's address: better to say what is wrong.
                     return Err(unreachable("it did not ask who the player is: it is not set up for modern (Velocity) forwarding with this proxy's secret"));
                 }
-                outbound.send(login::S_ACKNOWLEDGED, &[]).await.map_err(unreachable)?;
+                // Before 1.20.2 the server goes straight on to play; nothing is acknowledged.
+                if !crate::ids::before_configuration(who.protocol) {
+                    outbound.send(login::S_ACKNOWLEDGED, &[]).await.map_err(unreachable)?;
+                }
                 // From 26.4 the last byte says what starts now.
                 if late && threshold >= 0 && body.last().is_some_and(|o| o & 2 != 0) {
                     inbound.compressed = true;

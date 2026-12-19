@@ -1,0 +1,12 @@
+[package]
+name = "titan-plugin"
+version = "0.80.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Safe Rust calls and events for writing Titan plugins in WebAssembly."
+repository = "https://github.com/Xathr/Titan"
+
+# Built on its own (into each plugin), not as part of Titan's workspace.
+[workspace]
+
+[dependencies]

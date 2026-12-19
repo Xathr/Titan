@@ -67,7 +67,10 @@ jobs:
           ref: ${{ env.TAG }}
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
+      # The builds know which release they are, to say when a newer one is out.
       - run: cargo build --release -p titan-server -p titan-proxy
+        env:
+          TITAN_RELEASE: ${{ env.TAG }}
       # One file to download for each system: the server, the proxy and how to use them.
       - name: Pack for Windows
         if: matrix.name == 'windows'

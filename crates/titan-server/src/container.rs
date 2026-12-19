@@ -287,7 +287,7 @@ pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, vi
     let job = crate::trades::PROFESSIONS[usize::from(trader.profession)];
     let title: String = if trader.profession == crate::trades::WANDERING { "Wandering Trader".to_owned() } else { job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect() };
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, &title);
-    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, trader)));
+    shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(slot.uuid()))));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
 }
 
@@ -333,7 +333,7 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     w.grid[0] = payments[0].to_raw();
     w.grid[1] = payments[1].to_raw();
     let mut menu = Menu::new(MenuKind::Station(crate::station::Station::Merchant, 3, index), w.grid.iter().map(|s| Stack::from_raw(s)).collect(), Stack::EMPTY, Stack::EMPTY, false, Default::default());
-    menu.offers = trader.offers.clone();
+    menu.offers = trader.for_player(slot.uuid()).offers;
     menu.refresh_result();
     let mut stacks: Vec<Vec<u8>> = menu.slots.iter().take(3).map(Stack::to_raw).collect();
     let at = player_stacks(slot);
@@ -764,10 +764,12 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     if let (Some(villager), false) = (villager, menu.trades_made.is_empty()) {
         crate::advancements::award(shared, slot.uuid(), "villager_trade", &crate::advancements::Event::default());
         if let Some(trader) = shared.mobs.record_trades(shared, villager, &menu.trades_made) {
-            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader)));
+            shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(slot.uuid()))));
         }
         let xp: u32 = menu.trades_made.iter().map(|_| 3 + (shared.next_entity_id().unsigned_abs() % 4)).sum();
-        shared.players.award_xp(slot.uuid(), xp);
+        // The villager gives the experience as orbs, by it.
+        let at = shared.mobs.position_of(villager).unwrap_or_else(|| slot.position());
+        shared.orbs.drop_xp(shared, (at.0, at.1 + 0.5, at.2), xp);
     }
     for (i, stack) in menu.slots.iter().enumerate() {
         if let Some(p) = player_slot(kind, i).filter(|_| *stack != before[i]) {
