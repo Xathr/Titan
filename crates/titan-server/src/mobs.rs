@@ -12,6 +12,7 @@ use titan_protocol::packets::play::{DamageEvent, DataEntry, SetEntityData, Entit
 use uuid::Uuid;
 
 use crate::players::frame;
+use crate::pathfind;
 use crate::physics;
 use crate::state::Shared;
 
@@ -1536,38 +1537,6 @@ fn top(shared: &Shared, x: i32, y: i32, z: i32) -> u8 {
         (0..blocks.states()).map(|s| height_of(blocks, s as u16)).collect()
     });
     tops.get(usize::from(state)).copied().unwrap_or(16)
-}
-
-/// Blocks low enough to stand in the cell they fill: slabs, carpets, snow, beds.
-const LOW: u8 = 9;
-
-/// The cell a creature's feet count as being in: a little above its feet, so
-/// standing on a path (just under the cell) or a slab (in it) both count as
-/// the cell above the ground.
-fn feet_cell(y: f64) -> i32 {
-    cell(y + 0.4)
-}
-
-/// Where a creature whose feet are in the cell `y` of a column stands: on
-/// something low in that cell, or on the block below. `None` if there is
-/// nothing to stand on there, or no room above it.
-fn surface(shared: &Shared, x: i32, y: i32, z: i32, doors: bool) -> Option<f64> {
-    let clear = |h: i32| top(shared, x, h, z) == 0 || (doors && wooden_door(shared, x, h, z));
-    let here = top(shared, x, y, z);
-    let floor = if here == 0 || (doors && wooden_door(shared, x, y, z)) {
-        let below = top(shared, x, y - 1, z);
-        // A fence or wall below is too tall to stand on; nothing below, nothing to stand on.
-        if !(LOW + 1..=16).contains(&below) {
-            return None;
-        }
-        f64::from(y - 1) + f64::from(below) / 16.0
-    } else if here <= LOW {
-        f64::from(y) + f64::from(here) / 16.0
-    } else {
-        return None;
-    };
-    // Room for its body: the next cell up, and the one above that when it stands raised.
-    (clear(y + 1) && (floor <= f64::from(y) + 0.05 || clear(y + 2))).then_some(floor)
 }
 
 /// Whether a block of this name can be walked through: small plants and thin snow.
@@ -3656,11 +3625,22 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 // Work out a way round what is in between, again every so often (from the
                 // ground or the water: in the air it keeps going as it was, as the game's
                 // MoveControl does through a jump).
-                let here = (cell(m.pos.0), feet_cell(m.pos.1), cell(m.pos.2));
                 if !(m.on_ground || afloat) {
                 } else if m.repath == 0 {
                     m.repath = if m.hunting { 20 } else { 60 };
-                    m.path = find_path_through(shared, here, (cell(tx), cell(tz)), m.kind == Kind::Villager, strider).unwrap_or_default();
+                    // The game's pathfinder, towards the ground at the target (or the height of its quarry).
+                    let walker = walker_of(shared, m);
+                    let ty = if m.hunting { m.high.floor() as i32 } else { ground_y(shared, cell(tx), cell(tz), cell(m.pos.1)) };
+                    match pathfind::find(shared, &walker, (cell(tx), ty, cell(tz)), 1) {
+                        Some((path, _)) => m.path = path,
+                        None => m.path.clear(),
+                    }
+                    if m.path.len() <= 1 && !m.hunting {
+                        // Nowhere to go from here: it waits and tries elsewhere.
+                        m.path.clear();
+                        m.target = None;
+                        m.wait = rng.range(20.0, 60.0) as u32;
+                    }
                 } else {
                     m.repath -= 1;
                 }
@@ -3669,14 +3649,17 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 // PathNavigation: within half its width, or 0.75 less that for small ones).
                 let width = m.kind.attr().width;
                 let near = if width > 0.75 { width / 2.0 } else { 0.75 - width / 2.0 };
-                while m.path.last().is_some_and(|w| (f64::from(w.0) + 0.5 - m.pos.0).abs() < near && (f64::from(w.2) + 0.5 - m.pos.2).abs() < near && (f64::from(w.1) - m.pos.1).abs() < 1.0) {
+                // Where the body stands over a cell of the path (a big one over the middle of its cells).
+                let centre = (width + 1.0).floor() * 0.5;
+                while m.path.last().is_some_and(|w| (f64::from(w.0) + centre - m.pos.0).abs() < near && (f64::from(w.2) + centre - m.pos.2).abs() < near && (f64::from(w.1) - m.pos.1).abs() < 1.0) {
                     m.path.pop();
                 }
-                // Head for the next point of the path, or straight for the target without one.
-                wanted = Some(match m.path.last() {
-                    Some(w) => (f64::from(w.0) + 0.5, f64::from(w.1), f64::from(w.2) + 0.5, speed),
-                    None => (tx, m.pos.1, tz, speed),
-                });
+                // Head for the next point of the path; a hunter with none goes straight for its quarry.
+                wanted = match m.path.last() {
+                    Some(w) => Some((f64::from(w.0) + centre, f64::from(w.1), f64::from(w.2) + centre, speed)),
+                    None if m.hunting => Some((tx, m.pos.1, tz, speed)),
+                    None => None,
+                };
             }
         }
     }
@@ -5058,12 +5041,139 @@ fn standable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z)
 }
 
-/// The cells to walk through from `from` to the column `to`, last first, going
-/// round walls and up and down single steps. `None` if there is no way within
-/// a short search.
-#[cfg(test)]
-fn find_path(shared: &Shared, from: (i32, i32, i32), to: (i32, i32)) -> Option<Vec<(i32, i32, i32)>> {
-    find_path_through(shared, from, to, false, false)
+/// What the pathfinder needs to know of a creature (see `pathfind`).
+fn walker_of(shared: &Shared, m: &Mob) -> pathfind::Walker {
+    let a = m.kind.attr();
+    // Willing to drop three blocks; one after a quarry more, the healthier it is
+    // and the harder the game (the game's `getMaxFallDistance`).
+    let max_fall = if m.hunting {
+        let spare = (m.health - m.kind.health() * 0.33) as i32 - (3 - i32::from(shared.rules.difficulty())) * 4;
+        3 + spare.max(0)
+    } else {
+        3
+    };
+    let opens_doors = match m.kind {
+        Kind::Villager | Kind::Piglin | Kind::PiglinBrute => true,
+        Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Vindicator => shared.rules.difficulty() == 3,
+        _ => false,
+    };
+    pathfind::Walker {
+        width: a.width,
+        height: a.height,
+        step: a.step,
+        malus: path_malus(m.kind),
+        opens_doors,
+        floats: floats(m.kind),
+        max_fall,
+        range: a.follow.max(8.0),
+        pos: m.pos,
+        on_ground: m.on_ground,
+        on_lava: m.kind == Kind::Strider,
+    }
+}
+
+/// Whether a creature keeps its head above water (the game's `FloatGoal`, or a
+/// brain that swims), and so may path across water.
+fn floats(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Bee | Kind::Chicken | Kind::Cow | Kind::Mooshroom | Kind::Horse | Kind::Donkey | Kind::Mule | Kind::SkeletonHorse | Kind::ZombieHorse | Kind::Llama | Kind::TraderLlama | Kind::Cat | Kind::Ocelot | Kind::Fox | Kind::HappyGhast | Kind::Panda | Kind::Parrot | Kind::Pig | Kind::PolarBear | Kind::Rabbit | Kind::Sheep | Kind::Wolf | Kind::Creeper | Kind::Enderman | Kind::Endermite | Kind::Ravager | Kind::Silverfish | Kind::Vex | Kind::Witch | Kind::Evoker | Kind::Illusioner | Kind::Pillager | Kind::Vindicator | Kind::Spider | Kind::CaveSpider | Kind::WanderingTrader | Kind::Villager | Kind::Goat | Kind::Camel | Kind::CamelHusk | Kind::Armadillo | Kind::Sniffer
+    )
+}
+
+/// What each path type costs a kind of creature, or -1 where it will not go:
+/// the game's defaults, with each creature's own changes (its `setPathfindingMalus`).
+fn path_malus(kind: Kind) -> [f32; 27] {
+    use pathfind::kind::*;
+    let mut m = pathfind::DEFAULT_MALUS;
+    let mut set = |t: u8, v: f32| m[usize::from(t)] = v;
+    let animal = matches!(
+        kind,
+        Kind::Pig | Kind::Cow | Kind::Mooshroom | Kind::Sheep | Kind::Chicken | Kind::Horse | Kind::Donkey | Kind::Mule | Kind::SkeletonHorse | Kind::ZombieHorse | Kind::Llama | Kind::TraderLlama | Kind::Rabbit | Kind::Wolf | Kind::Fox | Kind::Cat | Kind::Ocelot | Kind::Panda | Kind::PolarBear | Kind::Goat | Kind::Bee | Kind::Turtle | Kind::Frog | Kind::Axolotl | Kind::Armadillo | Kind::Camel | Kind::CamelHusk | Kind::Sniffer | Kind::Hoglin | Kind::Strider | Kind::Parrot | Kind::HappyGhast
+    );
+    // Animals, villagers and piglins keep out of fire and shy from what is next to it.
+    if animal || matches!(kind, Kind::Villager | Kind::WanderingTrader | Kind::Piglin | Kind::PiglinBrute | Kind::CopperGolem) {
+        set(FIRE, -1.0);
+        set(FIRE_IN_NEIGHBOR, 16.0);
+    }
+    match kind {
+        Kind::CopperGolem => set(DAMAGING_IN_NEIGHBOR, 16.0),
+        Kind::Chicken | Kind::Axolotl | Kind::Drowned => set(WATER, 0.0),
+        Kind::Bee => {
+            set(AVOID_IN_AIR, -1.0);
+            set(FENCE, -1.0);
+            set(WATER, -1.0);
+            set(WATER_BORDER, 16.0);
+        }
+        Kind::Fox => {
+            set(DAMAGING, 0.0);
+            set(DAMAGING_IN_NEIGHBOR, 0.0);
+        }
+        Kind::Frog => {
+            set(DROP_DOWN, -1.0);
+            set(WATER, 4.0);
+        }
+        Kind::Goat | Kind::Wolf => {
+            set(POWDER_SNOW, -1.0);
+            set(ON_TOP_OF_POWDER_SNOW, -1.0);
+        }
+        Kind::Parrot => {
+            set(AVOID_IN_AIR, -1.0);
+            set(FIRE_IN_NEIGHBOR, -1.0);
+        }
+        Kind::Sniffer => {
+            set(DAMAGE_CAUTIOUS, -1.0);
+            set(ON_TOP_OF_POWDER_SNOW, -1.0);
+            set(WATER, -1.0);
+        }
+        Kind::Turtle => {
+            set(DOOR_IRON_CLOSED, -1.0);
+            set(DOOR_OPEN, -1.0);
+            set(DOOR_WOOD_CLOSED, -1.0);
+            set(WATER, 0.0);
+        }
+        Kind::Blaze => {
+            set(FIRE, 0.0);
+            set(FIRE_IN_NEIGHBOR, 0.0);
+            set(LAVA, 8.0);
+            set(WATER, -1.0);
+        }
+        Kind::Enderman => set(WATER, -1.0),
+        Kind::Ravager => set(LEAVES, 0.0),
+        Kind::Strider => {
+            set(FIRE, 0.0);
+            set(FIRE_IN_NEIGHBOR, 0.0);
+            set(LAVA, 0.0);
+            set(WATER, -1.0);
+        }
+        Kind::Breeze => {
+            set(FIRE, -1.0);
+            set(ON_TOP_OF_DROP_DOWN, -1.0);
+        }
+        Kind::Creaking | Kind::Warden => {
+            set(DAMAGING, 8.0);
+            set(FIRE, 0.0);
+            set(FIRE_IN_NEIGHBOR, 0.0);
+            set(LAVA, 8.0);
+            set(POWDER_SNOW, 8.0);
+            if kind == Kind::Warden {
+                set(UNPASSABLE_RAIL, 0.0);
+            }
+        }
+        Kind::WitherSkeleton | Kind::ZombifiedPiglin => set(LAVA, 8.0),
+        Kind::Frostbite => {
+            set(POWDER_SNOW, 0.0);
+            set(ON_TOP_OF_POWDER_SNOW, 0.0);
+        }
+        _ => {}
+    }
+    m
+}
+
+/// The height a creature would stand at in a column near `around`: the first
+/// cell going down with room to stand and ground under it.
+fn ground_y(shared: &Shared, x: i32, z: i32, around: i32) -> i32 {
+    (around - 8..=around + 4).rev().find(|&y| top(shared, x, y, z) == 0 && top(shared, x, y + 1, z) == 0 && !matches!(top(shared, x, y - 1, z), 0 | 255)).unwrap_or(around)
 }
 
 /// The angle `from` turned towards `to` by at most `most` degrees (the game's `Mth.rotateTowards`).
@@ -5257,73 +5367,6 @@ fn set_door(shared: &Shared, pos: (i32, i32, i32), open: bool) {
         // The game's door sounds: 1006 opening, 1012 shutting.
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: if open { 1006 } else { 1012 }, pos: bottom, data: 0 }), bottom.0, bottom.2);
     }
-}
-
-/// As [`find_path`], and (for villagers) through wooden doors.
-fn find_path_through(shared: &Shared, from: (i32, i32, i32), to: (i32, i32), doors: bool, strider: bool) -> Option<Vec<(i32, i32, i32)>> {
-    use std::cmp::Reverse;
-    use std::collections::{BinaryHeap, HashMap};
-    const MOST: usize = 220;
-    let h = |n: (i32, i32, i32)| (n.0 - to.0).abs() + (n.2 - to.1).abs();
-    let mut open = BinaryHeap::new();
-    type Cell = (i32, i32, i32);
-    let mut came: HashMap<Cell, (Cell, i32)> = HashMap::new();
-    open.push((Reverse(h(from)), 0, from));
-    came.insert(from, (from, 0));
-    let mut looked = 0;
-    let room = |x: i32, y: i32, z: i32| top(shared, x, y, z) == 0 || (doors && wooden_door(shared, x, y, z));
-    // Where it would stand: lava is no way for most (the game's pathfinding will
-    // not set foot in it) and a floor for a strider.
-    let surface = |x: i32, y: i32, z: i32| {
-        if lava_at(shared, x, y, z) || lava_at(shared, x, y + 1, z) {
-            return None;
-        }
-        if lava_at(shared, x, y - 1, z) {
-            return (strider && top(shared, x, y + 1, z) == 0).then_some(f64::from(y));
-        }
-        surface(shared, x, y, z, doors)
-    };
-    // Where it stands at the start: if not on anything (in the air, in water), on its cell's floor.
-    let start_floor = surface(from.0, from.1, from.2).unwrap_or(f64::from(from.1));
-    let mut floors: HashMap<Cell, f64> = HashMap::new();
-    floors.insert(from, start_floor);
-    while let Some((_, cost, node)) = open.pop() {
-        if h(node) <= 1 {
-            // Walk back to the start.
-            // The target itself, at the height it is stood on there (up or down a block from here).
-            let end_y = [node.1, node.1 + 1, node.1 - 1].into_iter().find(|&y| surface(to.0, y, to.1).is_some()).unwrap_or(node.1);
-            let mut path = vec![(to.0, end_y, to.1)];
-            let mut at = node;
-            while at != from {
-                path.push(at);
-                at = came[&at].0;
-            }
-            return Some(path);
-        }
-        looked += 1;
-        if looked > MOST {
-            return None;
-        }
-        for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
-            let (x, z) = (node.0 + dx, node.2 + dz);
-            // Level, up a step or a block (with room overhead to jump), or down one.
-            let here = floors[&node];
-            let next = [node.1, node.1 + 1, node.1 - 1].into_iter().find_map(|y| {
-                let floor = surface(x, y, z)?;
-                let rise = floor - here;
-                let ok = rise <= 1.05 && (rise <= 0.6 || room(node.0, node.1 + 2, node.2)) && (y >= node.1 || room(x, node.1 + 1, z));
-                ok.then_some((y, floor))
-            });
-            let Some((y, floor)) = next else { continue };
-            floors.entry((x, y, z)).or_insert(floor);
-            let (n, c) = ((x, y, z), cost + 1);
-            if came.get(&n).is_none_or(|&(_, old)| c < old) {
-                came.insert(n, (node, c));
-                open.push((Reverse(c + h(n)), c, n));
-            }
-        }
-    }
-    None
 }
 
 /// Whether nothing solid is overhead for a good way up.
@@ -7048,7 +7091,7 @@ mod tests {
         for _ in 0..60 {
             step(&shared, &mut m, &mut rng);
         }
-        assert!((m.pos.1 + 60.0).abs() < 0.01, "on the lava, not in it: {:?}", m.pos);
+        assert!((m.pos.1 - (-61.0 + 57.0 / 64.0)).abs() < 0.01, "on the lava at its top, not in it: {:?}", m.pos);
         assert!(m.pos.0 > 1.5, "it walked: {:?}", m.pos);
         let mut p = make(&shared, Kind::Phantom, (0.5, -30.0, 0.5), None, &mut rng);
         p.high = -60.0;
@@ -8023,6 +8066,41 @@ mod tests {
     }
 
     #[test]
+    fn paths_keep_clear_of_cactus_and_fire_and_big_drops_as_in_the_game() {
+        let shared = flat();
+        let blocks = shared.world.blocks();
+        let put = |pos, spec: &str| shared.world.set_block(pos, blocks.parse_state(spec).unwrap(), |_| {}).unwrap();
+        let walk = |from: (f64, f64, f64), to: (i32, i32, i32)| pathfind::find(&shared, &pathfind::Walker { on_ground: true, ..walker_of(&shared, &pig(from)) }, to, 0).unwrap();
+        // A cactus in the way: the pig goes round, not past its sides (8 a cell more there).
+        put((3, -60, 0), "cactus");
+        let (path, reached) = walk((0.5, -60.0, 0.5), (6, -60, 0));
+        assert!(reached && path.iter().all(|c| (c.0 - 3).abs() > 1 || c.2.abs() > 1), "{path:?}");
+        // A row of fire across the way: an animal never steps into it.
+        for z in -6..=6 {
+            put((10, -60, z), "fire");
+        }
+        let (path, _) = walk((8.5, -60.0, 0.5), (12, -60, 0));
+        assert!(path.iter().all(|c| c.0 != 10), "{path:?}");
+        // A ledge five blocks high: it will not path down off it; three it will.
+        for x in 20..=24 {
+            for z in -2..=2 {
+                for y in -61..=-57 {
+                    put((x, y, z), "stone");
+                }
+            }
+        }
+        let (path, reached) = walk((22.5, -56.0, 0.5), (27, -60, 0));
+        assert!(!reached, "five down is too far: {path:?}");
+        for x in 30..=32 {
+            for y in -61..=-59 {
+                put((x, y, 0), "stone");
+            }
+        }
+        let (path, reached) = walk((31.5, -58.0, 0.5), (34, -60, 0));
+        assert!(reached, "three down is fine: {path:?}");
+    }
+
+    #[test]
     fn a_path_goes_round_a_wall_and_gives_up_when_boxed_in() {
         let shared = flat();
         // A wall two high across the way, with a gap at the far end.
@@ -8031,15 +8109,18 @@ mod tests {
                 shared.world.set_block((2, y, z), 1, |_| {}).unwrap();
             }
         }
-        let path = find_path(&shared, (0, -60, 0), (4, 0)).expect("a way round");
+        let walker = |pos: (f64, f64, f64)| walker_of(&shared, &pig(pos));
+        let (path, reached) = pathfind::find(&shared, &pathfind::Walker { on_ground: true, ..walker((0.5, -60.0, 0.5)) }, (4, -60, 0), 0).expect("a way round");
+        assert!(reached, "{path:?}");
         assert!(path.iter().all(|c| c.0 != 2 || c.2 > 1 || c.2 < -3), "it does not walk through the wall: {path:?}");
-        assert!(path.len() > 6 && path[0] == (4, -60, 0));
-        // Boxed in on all sides: no way.
+        assert!(path.len() > 6 && path[0] == (4, -60, 0) && *path.last().unwrap() == (0, -60, 0), "{path:?}");
+        // Boxed in on all sides: it gets no nearer than where it is.
         for (x, z) in [(11, 10), (9, 10), (10, 11), (10, 9)] {
             for y in [-60, -59] {
                 shared.world.set_block((x, y, z), 1, |_| {}).unwrap();
             }
         }
-        assert!(find_path(&shared, (10, -60, 10), (14, 10)).is_none());
+        let (path, reached) = pathfind::find(&shared, &pathfind::Walker { on_ground: true, ..walker((10.5, -60.0, 10.5)) }, (14, -60, 10), 0).unwrap();
+        assert!(!reached && path == [(10, -60, 10)], "{path:?}");
     }
 }

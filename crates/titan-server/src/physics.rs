@@ -146,7 +146,8 @@ impl World<'_> {
                 for y in lo(area.min[1])..=hi(area.max[1]) {
                     let boxes: &[[u8; 6]] = match self.state(x, y, z) {
                         None => &[[0, 0, 0, 64, 64, 64]],
-                        Some(s) if self.on_lava && blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava) => &[[0, 0, 0, 64, 64, 64]],
+                        // A strider stands on lava, at its top (eight ninths of a block for a source).
+                        Some(s) if self.on_lava && blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava) => &[[0, 0, 0, 64, 57, 64]],
                         Some(s) => {
                             let name = blocks.name_of(s);
                             // An open door or gate is a way through.
@@ -169,6 +170,11 @@ impl World<'_> {
             }
         }
         out
+    }
+
+    /// Whether anything solid overlaps the box.
+    pub fn collides(&self, area: &Aabb) -> bool {
+        self.colliders(area).iter().any(|b| overlaps(b, area))
     }
 
     fn name(&self, x: i32, y: i32, z: i32) -> &'static str {
