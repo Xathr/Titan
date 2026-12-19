@@ -11,3 +11,4 @@ titan.toml
 /lang.toml
 /plugin-sdk/target
 /plugin-sdk/Cargo.lock
+/release
