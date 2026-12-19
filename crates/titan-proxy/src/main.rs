@@ -27,11 +27,12 @@ use crate::config::{Config, Forwarding};
 use crate::state::{Control, Proxy};
 
 fn main() {
+    log::banner();
     let path = PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "titan-proxy.toml".to_owned()));
     let config = match Config::load(&path) {
         Ok(config) => config,
         Err(e) => {
-            info!("{e}");
+            error!("{e}");
             std::process::exit(1);
         }
     };
@@ -40,7 +41,7 @@ fn main() {
         match config::load_secret(&path.with_file_name(&config.forwarding_secret_file)) {
             Ok(secret) => secret,
             Err(e) => {
-                info!("{e}");
+                error!("{e}");
                 std::process::exit(1);
             }
         }
@@ -73,11 +74,11 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
     let listener = match TcpListener::bind(&config.bind).await {
         Ok(listener) => listener,
         Err(e) => {
-            info!("Could not listen on {}: {e}", config.bind);
+            error!("Could not listen on {}: {e}", config.bind);
             return 1;
         }
     };
-    info!("Titan Proxy {} for Minecraft {} to {}", env!("CARGO_PKG_VERSION"), ids::version_name(ids::OLDEST), ids::version_name(ids::NEWEST));
+    info!("Ready on {} - up to {} players, {} server{} behind it", config.bind, config.max_players, config.servers.len(), if config.servers.len() == 1 { "" } else { "s" });
     for (name, address) in &config.servers {
         let how = match config.forwarding_for(name) {
             Forwarding::Modern => "modern forwarding",
@@ -85,12 +86,17 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
             Forwarding::Bungeeguard => "BungeeGuard forwarding",
             Forwarding::None => "no forwarding",
         };
-        info!("  {name} at {address} ({how})");
+        info!("Server §b{name}§r at {address}§7 ({how})");
     }
     if !config.online_mode {
-        info!("online_mode is off: accounts are NOT checked. Anyone can join under any name.");
+        warn!("online_mode is off: accounts are NOT checked. Anyone can join under any name.");
     }
-    info!("Listening on {}. Type \"help\" for commands.", config.bind);
+    info!("Players are put on §b{}§r; accounts are {}", config.try_order.join("§r, or failing that §b"), if config.online_mode { "checked with Mojang" } else { "not checked" });
+    match config.compression_threshold {
+        t if t >= 0 => info!("Compression on above {t} bytes{}", if config.compress_local { "" } else { " (not for players on the local network)" }),
+        _ => info!("Compression off"),
+    }
+    info!("Done ({:.3}s)! For help, type \"help\"; \"stop\" or Ctrl+C stops.", log::uptime());
 
     let (lines_tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
     std::thread::Builder::new()
@@ -129,7 +135,7 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
             _ = tokio::signal::ctrl_c() => break,
         }
     }
-    info!("Stopping.");
+    info!("Stopping the proxy");
     for player in proxy.everyone() {
         player.ask(Control::Kick("§eThe proxy is shutting down.".to_owned()));
     }

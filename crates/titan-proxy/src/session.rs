@@ -80,7 +80,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
     let (tx, control) = unbounded_channel();
     let player = Arc::new(Player::new(who.clone(), tx));
     proxy.join(player.clone());
-    info!("{} joined from {} (Minecraft {})", who.name, who.addr.ip(), crate::ids::version_name(who.protocol));
+    info!("§a+ §f{}§r joined from {}§7 (Minecraft {}, {} online)", who.name, who.addr.ip(), crate::ids::version_name(who.protocol), proxy.online());
     let mut session = Session {
         proxy: proxy.clone(),
         player: player.clone(),
@@ -106,7 +106,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
         connecting.abort();
     }
     proxy.leave(&player);
-    info!("{} left", session.who.name);
+    info!("§c- §f{}§r left§7 ({} online)", session.who.name, proxy.online());
 }
 
 async fn fill(backend: &mut Option<Backend>) -> std::io::Result<()> {
@@ -504,7 +504,7 @@ impl Session {
                 self.flush_client().await
             }
             Err(error) => {
-                info!("{} could not be put on {name}: {}", self.who.name, error.plain());
+                info!("§c! §f{}§r could not be put on §b{name}§r: {}", self.who.name, error.plain());
                 if self.backend.is_some() {
                     match &error {
                         ConnectError::Refused(json) => {
@@ -536,7 +536,7 @@ impl Session {
     /// Puts the player on a server they have been logged in to. Their game is
     /// in the configuration phase, which is where the server expects it.
     async fn install(&mut self, mut new: Backend) -> Result<(), Gone> {
-        info!("{} is on {}", self.who.name, new.name);
+        info!("§f{}§r is on §b{}", self.who.name, new.name);
         self.player.set_server(&new.name);
         self.phase = Phase::Configuration;
         self.tried.clear();
@@ -567,7 +567,7 @@ impl Session {
         drop(old);
         self.player.set_server("");
         self.limbo = Some(Instant::now());
-        info!("{} {} {name}", self.who.name, if reason.is_some() { "was turned out of" } else { "lost the connection to" });
+        info!("§c! §f{}§r {} §b{name}", self.who.name, if reason.is_some() { "was turned out of" } else { "lost the connection to" });
         if self.pending.is_some() {
             // Already on the way somewhere else.
             return Ok(());

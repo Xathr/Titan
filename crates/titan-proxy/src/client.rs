@@ -234,11 +234,11 @@ impl Connection {
         let profile = match answer {
             AuthOutcome::Ok(profile) => profile,
             AuthOutcome::InvalidSession => {
-                crate::info!("{name} ({}) could not be verified by Mojang", self.peer.ip());
+                crate::info!("§c! §f{name}§r ({}) could not be verified by Mojang", self.peer.ip());
                 return self.refuse("Failed to verify username! Try restarting your game and the launcher.").await.map(|_| None);
             }
             AuthOutcome::Error(e) => {
-                crate::info!("Could not check {name}'s account: {e}");
+                crate::warn!("Could not check {name}'s account: {e}");
                 return self.refuse("Could not reach the authentication servers. Please try again.").await.map(|_| None);
             }
         };

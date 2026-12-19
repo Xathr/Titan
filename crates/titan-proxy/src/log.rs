@@ -1,9 +1,19 @@
-//! Console lines with the time in front.
+//! The console: the logo at start-up, and lines laid out as Titan's are, with
+//! how long the proxy has been up, a level, and the message. `§` colour codes
+//! in a message become terminal colours.
 
+use std::io::IsTerminal;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 static DEBUG: AtomicBool = AtomicBool::new(false);
+static STARTED: OnceLock<(Instant, bool)> = OnceLock::new();
+
+/// When the proxy started, and whether the console shows colours.
+fn console() -> (Instant, bool) {
+    *STARTED.get_or_init(|| (Instant::now(), std::io::stdout().is_terminal() && std::env::var_os("NO_COLOR").is_none()))
+}
 
 pub fn set_debug(on: bool) {
     DEBUG.store(on, Ordering::Relaxed);
@@ -13,74 +23,96 @@ pub fn debug_on() -> bool {
     DEBUG.load(Ordering::Relaxed)
 }
 
-/// Prints a line: `[19:24:05] text`.
-pub fn line(text: &str) {
+/// Seconds since the proxy started.
+pub fn uptime() -> f64 {
+    console().0.elapsed().as_secs_f64()
+}
+
+#[derive(Clone, Copy)]
+pub enum Level {
+    Error,
+    Warn,
+    Info,
+    Debug,
+}
+
+/// The logo printed once at start-up.
+pub fn banner() {
+    let (on, off) = if console().1 { ("\x1b[36;1m", "\x1b[0m") } else { ("", "") };
+    println!("{on}  _____ _ _              {off}");
+    println!("{on} |_   _(_) |_ __ _ _ _    {off}  Minecraft {} to {} proxy", crate::ids::version_name(crate::ids::OLDEST), crate::ids::version_name(crate::ids::NEWEST));
+    println!("{on}   | | | |  _/ _` | ' \\   {off}  version {}", env!("CARGO_PKG_VERSION"));
+    println!("{on}   |_| |_|\\__\\__,_|_||_|  {off}");
+    println!();
+}
+
+/// Turns the `§` colour codes in a message into terminal colours, or drops
+/// them when the terminal has none.
+fn paint(text: &str, colour: bool) -> String {
+    use titan_protocol::text::colour_runs;
+    if !colour {
+        return colour_runs(text).into_iter().map(|(t, _)| t).collect();
+    }
+    let mut out = String::with_capacity(text.len() + 16);
+    for (piece, name) in colour_runs(text) {
+        let code = match name {
+            Some("black") => "30",
+            Some("dark_blue") => "34",
+            Some("dark_green") => "32",
+            Some("dark_aqua") => "36",
+            Some("dark_red") => "31",
+            Some("dark_purple") => "35",
+            Some("gold") => "33",
+            Some("gray") => "37",
+            Some("dark_gray") => "90",
+            Some("blue") => "94",
+            Some("green") => "92",
+            Some("aqua") => "96",
+            Some("red") => "91",
+            Some("light_purple") => "95",
+            Some("yellow") => "93",
+            Some("white") => "97",
+            _ => "0",
+        };
+        out.push_str(&format!("\x1b[{code}m{piece}"));
+    }
+    out.push_str("\x1b[0m");
+    out
+}
+
+/// Prints a line: `00:01:05  INFO text`.
+pub fn line(level: Level, text: &str) {
     use std::io::Write;
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    static OFFSET: OnceLock<i64> = OnceLock::new();
-    let rest = (secs + *OFFSET.get_or_init(|| utc_offset(secs))).rem_euclid(86_400);
+    let (started, colour) = console();
+    let seconds = started.elapsed().as_secs();
+    let time = format!("{:02}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60);
+    let (label, shade) = match level {
+        Level::Error => ("ERROR", "31;1"),
+        Level::Warn => (" WARN", "33;1"),
+        Level::Info => (" INFO", "32"),
+        Level::Debug => ("DEBUG", "36"),
+    };
+    let message = paint(text, colour);
     let mut out = std::io::stdout().lock();
-    let _ = writeln!(out, "[{:02}:{:02}:{:02}] {text}", rest / 3600, rest / 60 % 60, rest % 60);
+    let _ = if colour { writeln!(out, "\x1b[90m{time}\x1b[0m \x1b[{shade}m{label}\x1b[0m {message}") } else { writeln!(out, "{time} {label} {message}") };
 }
 
 #[macro_export]
 macro_rules! info {
-    ($($arg:tt)*) => { $crate::log::line(&format!($($arg)*)) };
+    ($($arg:tt)*) => { $crate::log::line($crate::log::Level::Info, &format!($($arg)*)) };
+}
+
+#[macro_export]
+macro_rules! warn {
+    ($($arg:tt)*) => { $crate::log::line($crate::log::Level::Warn, &format!($($arg)*)) };
+}
+
+#[macro_export]
+macro_rules! error {
+    ($($arg:tt)*) => { $crate::log::line($crate::log::Level::Error, &format!($($arg)*)) };
 }
 
 #[macro_export]
 macro_rules! debug {
-    ($($arg:tt)*) => { if $crate::log::debug_on() { $crate::log::line(&format!($($arg)*)) } };
-}
-
-/// How far local time is ahead of UTC at `secs` past 1970, in seconds.
-fn utc_offset(secs: i64) -> i64 {
-    #[cfg(windows)]
-    {
-        let _ = secs;
-        #[repr(C)]
-        struct Info {
-            bias: i32,
-            standard_name: [u16; 32],
-            standard_date: [u16; 8],
-            standard_bias: i32,
-            daylight_name: [u16; 32],
-            daylight_date: [u16; 8],
-            daylight_bias: i32,
-        }
-        #[link(name = "kernel32")]
-        unsafe extern "system" {
-            fn GetTimeZoneInformation(info: *mut Info) -> u32;
-        }
-        let mut info = Info { bias: 0, standard_name: [0; 32], standard_date: [0; 8], standard_bias: 0, daylight_name: [0; 32], daylight_date: [0; 8], daylight_bias: 0 };
-        // SAFETY: `info` is a correctly laid out TIME_ZONE_INFORMATION that lives through the call.
-        let kind = unsafe { GetTimeZoneInformation(&mut info) };
-        let bias = match kind {
-            1 => info.bias + info.standard_bias,
-            2 => info.bias + info.daylight_bias,
-            _ => info.bias,
-        };
-        -i64::from(bias) * 60
-    }
-    #[cfg(unix)]
-    {
-        #[repr(C)]
-        struct Tm {
-            fields: [i32; 9],
-            gmtoff: std::ffi::c_long,
-            zone: *const std::ffi::c_char,
-        }
-        unsafe extern "C" {
-            fn localtime_r(time: *const i64, out: *mut Tm) -> *mut Tm;
-        }
-        let mut tm = Tm { fields: [0; 9], gmtoff: 0, zone: std::ptr::null() };
-        // SAFETY: both pointers are to live values of the right layout; localtime_r is thread-safe.
-        let done = unsafe { localtime_r(&secs, &mut tm) };
-        if done.is_null() { 0 } else { tm.gmtoff as i64 }
-    }
-    #[cfg(not(any(windows, unix)))]
-    {
-        let _ = secs;
-        0
-    }
+    ($($arg:tt)*) => { if $crate::log::debug_on() { $crate::log::line($crate::log::Level::Debug, &format!($($arg)*)) } };
 }
