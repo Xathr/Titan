@@ -32,11 +32,19 @@ use titan_protocol::{
 };
 use tokio::net::TcpStream;
 use tokio::net::tcp::OwnedWriteHalf;
+
+/// The writing half, which compresses once the server has asked for it.
+type Writer = titan_protocol::FrameWriter<OwnedWriteHalf>;
 use tokio::time::{MissedTickBehavior, interval};
 
 // Clientbound packet IDs the bot reacts to (see `reports/packets.json`).
 const LOGIN_DISCONNECT: i32 = 0x00;
 const LOGIN_SUCCESS: i32 = 0x02;
+const LOGIN_COMPRESSION: i32 = 0x03;
+const CONFIG_DISCONNECT: i32 = 0x02;
+/// A proxy moving the player to another server sends this, and expects the answer below.
+const PLAY_START_CONFIGURATION: i32 = 0x79;
+const CONFIGURATION_ACKNOWLEDGED: i32 = 0x10;
 const CONFIG_FINISH: i32 = 0x03;
 const CONFIG_KNOWN_PACKS: i32 = 0x0F;
 // Taken from the protocol crate so they follow the game version.
@@ -176,24 +184,27 @@ async fn wait_for_all(bots: &[tokio::task::JoinHandle<()>]) {
 
 type Error = Box<dyn std::error::Error + Send + Sync>;
 
-async fn send<P: Packet + titan_protocol::Encode>(w: &mut OwnedWriteHalf, p: &P) -> Result<(), Error> {
+async fn send<P: Packet + titan_protocol::Encode>(w: &mut Writer, p: &P) -> Result<(), Error> {
     let mut out = Vec::new();
     encode_typed(&mut out, p)?;
     tokio::io::AsyncWriteExt::write_all(w, &out).await?;
+    tokio::io::AsyncWriteExt::flush(w).await?;
     Ok(())
 }
 
-async fn send_raw(w: &mut OwnedWriteHalf, id: i32, body: &[u8]) -> Result<(), Error> {
+async fn send_raw(w: &mut Writer, id: i32, body: &[u8]) -> Result<(), Error> {
     let mut out = Vec::new();
     titan_protocol::encode_frame(&mut out, id, body)?;
     tokio::io::AsyncWriteExt::write_all(w, &out).await?;
+    tokio::io::AsyncWriteExt::flush(w).await?;
     Ok(())
 }
 
 async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Result<(), Error> {
     let stream = TcpStream::connect((o.host.as_str(), o.port)).await?;
     stream.set_nodelay(true)?;
-    let (read, mut w) = stream.into_split();
+    let (read, w) = stream.into_split();
+    let mut w = Writer::new(w);
     let mut r = FrameReader::new(read);
 
     // Handshake and login.
@@ -208,10 +219,19 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
     )
     .await?;
     send(&mut w, &LoginStart { name: o.name.clone(), uuid: uuid::Uuid::nil() }).await?;
+    // A server (or a proxy) that compresses says so before letting the player in;
+    // it starts once login has been acknowledged.
+    let mut threshold = None;
     loop {
         let packet = r.next_packet().await?;
         match packet.id {
-            LOGIN_SUCCESS => break,
+            LOGIN_SUCCESS => {
+                if packet.body.last().is_none_or(|options| options & 2 == 0) {
+                    threshold = None;
+                }
+                break;
+            }
+            LOGIN_COMPRESSION => threshold = Some(Reader::new(&packet.body).read_varint()?),
             LOGIN_DISCONNECT => {
                 let reason = Reader::new(&packet.body).read_string(262_144)?;
                 return Err(format!("login refused: {reason}").into());
@@ -220,6 +240,10 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
         }
     }
     send(&mut w, &LoginAcknowledged).await?;
+    if let Some(threshold) = threshold {
+        w.enable(threshold);
+        r.enable_compression(threshold);
+    }
     send(
         &mut w,
         &ClientInformation {
@@ -236,96 +260,119 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
     )
     .await?;
 
-    // Configuration: accept the server's data packs, then finish.
-    loop {
-        let packet = r.next_packet().await?;
-        match packet.id {
-            CONFIG_KNOWN_PACKS => {
-                let request: KnownPacksRequest = packet.decode()?;
-                send(&mut w, &KnownPacksResponse { packs: request.packs }).await?;
+    let mut worlds = 0;
+    // A proxy moving the player to another server sends them back to configuration from play.
+    'configuration: loop {
+        // Configuration: accept the server's data packs, then finish.
+        loop {
+            let packet = r.next_packet().await?;
+            match packet.id {
+                CONFIG_KNOWN_PACKS => {
+                    let request: KnownPacksRequest = packet.decode()?;
+                    send(&mut w, &KnownPacksResponse { packs: request.packs }).await?;
+                }
+                CONFIG_FINISH => break,
+                CONFIG_DISCONNECT => {
+                    println!("{} was disconnected while joining", o.name);
+                    return Ok(());
+                }
+                _ => {}
             }
-            CONFIG_FINISH => break,
-            _ => {}
         }
-    }
-    send(&mut w, &FinishConfigurationAck).await?;
-    if o.count == 1 {
-        println!("{} connected to {}:{} (Minecraft {GAME_VERSION})", o.name, o.host, o.port);
-    }
+        send(&mut w, &FinishConfigurationAck).await?;
+        if o.count == 1 && worlds == 0 {
+            println!("{} connected to {}:{} (Minecraft {GAME_VERSION})", o.name, o.host, o.port);
+        }
 
-    // Play: answer keep-alives and walk in a circle at 20 steps per second.
-    let mut ticker = interval(Duration::from_millis(50));
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
-    let (centre_x, centre_z, y) = (0.5, 0.5, -60.0);
-    let (mut angle, mut steps) = (0.0f64, 0u32);
-    let mut chatted = o.chat.is_none();
-    let mut in_world = false;
+        // Play: answer keep-alives and walk in a circle at 20 steps per second.
+        let mut ticker = interval(Duration::from_millis(50));
+        ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let (centre_x, centre_z, y) = (0.5, 0.5, -60.0);
+        let (mut angle, mut steps) = (0.0f64, 0u32);
+        let mut chatted = o.chat.is_none();
+        let mut in_world = false;
 
-    loop {
-        tokio::select! {
-            packet = r.next_packet() => {
-                let packet = packet?;
-                match packet.id {
-                    PLAY_LOGIN => {
-                        in_world = true;
-                        let _ = joined.send(());
-                        // The first field of the join packet is our entity ID.
-                        let entity = Reader::new(&packet.body).read_i32()?;
-                        if o.sneak {
-                            send_raw(&mut w, serverbound::PLAYER_INPUT, &[PlayerInput::SHIFT]).await?;
+        loop {
+            tokio::select! {
+                packet = r.next_packet() => {
+                    let packet = packet?;
+                    match packet.id {
+                        PLAY_START_CONFIGURATION => {
+                            send_raw(&mut w, CONFIGURATION_ACKNOWLEDGED, &[]).await?;
+                            continue 'configuration;
                         }
-                        if o.sprint {
-                            let mut command = Vec::new();
-                            command.write_varint(entity);
-                            command.write_varint(1); // start sprinting
-                            command.write_varint(0);
-                            send_raw(&mut w, serverbound::PLAYER_COMMAND, &command).await?;
+                        PLAY_LOGIN => {
+                            worlds += 1;
+                            if o.count == 1 {
+                                println!("{} entered world {worlds}", o.name);
+                            }
+                            in_world = true;
+                            let _ = joined.send(());
+                            // The first field of the join packet is our entity ID.
+                            let entity = Reader::new(&packet.body).read_i32()?;
+                            if o.sneak {
+                                send_raw(&mut w, serverbound::PLAYER_INPUT, &[PlayerInput::SHIFT]).await?;
+                            }
+                            if o.sprint {
+                                let mut command = Vec::new();
+                                command.write_varint(entity);
+                                command.write_varint(1); // start sprinting
+                                command.write_varint(0);
+                                send_raw(&mut w, serverbound::PLAYER_COMMAND, &command).await?;
+                            }
                         }
+                        PLAY_KEEP_ALIVE => {
+                            let id = Reader::new(&packet.body).read_i64()?;
+                            send(&mut w, &KeepAliveResponse { id }).await?;
+                        }
+                        PLAY_DISCONNECT => {
+                            println!("kicked from the server");
+                            return Ok(());
+                        }
+                        _ => {}
                     }
-                    PLAY_KEEP_ALIVE => {
-                        let id = Reader::new(&packet.body).read_i64()?;
-                        send(&mut w, &KeepAliveResponse { id }).await?;
+                }
+                _ = ticker.tick(), if in_world => {
+                    steps += 1;
+                    if o.swing && steps % 20 == 0 {
+                        send_raw(&mut w, serverbound::PUNCH, &[]).await?;
                     }
-                    PLAY_DISCONNECT => {
-                        println!("kicked from the server");
-                        return Ok(());
+                    if o.idle {
+                        continue;
                     }
-                    _ => {}
-                }
-            }
-            _ = ticker.tick(), if in_world => {
-                steps += 1;
-                if o.swing && steps % 20 == 0 {
-                    send_raw(&mut w, serverbound::PUNCH, &[]).await?;
-                }
-                if o.idle {
-                    continue;
-                }
-                angle += 0.05;
-                let (x, z) = (centre_x + o.radius * angle.cos(), centre_z + o.radius * angle.sin());
-                // Face the direction of travel; yaw 0 looks along +Z, 90 along -X.
-                let (dx, dz) = (-angle.sin(), angle.cos());
-                let yaw = (-dx.atan2(dz)).to_degrees() as f32;
-                let mut body = Vec::new();
-                body.write_f64(x);
-                body.write_f64(y);
-                body.write_f64(z);
-                body.write_f32(yaw);
-                body.write_f32(0.0);
-                body.write_u8(1); // on ground
-                send_raw(&mut w, serverbound::MOVE_PLAYER_POS_ROT, &body).await?;
+                    angle += 0.05;
+                    let (x, z) = (centre_x + o.radius * angle.cos(), centre_z + o.radius * angle.sin());
+                    // Face the direction of travel; yaw 0 looks along +Z, 90 along -X.
+                    let (dx, dz) = (-angle.sin(), angle.cos());
+                    let yaw = (-dx.atan2(dz)).to_degrees() as f32;
+                    let mut body = Vec::new();
+                    body.write_f64(x);
+                    body.write_f64(y);
+                    body.write_f64(z);
+                    body.write_f32(yaw);
+                    body.write_f32(0.0);
+                    body.write_u8(1); // on ground
+                    send_raw(&mut w, serverbound::MOVE_PLAYER_POS_ROT, &body).await?;
 
-                if !chatted && steps == 60 {
-                    chatted = true;
-                    let mut chat = Vec::new();
-                    chat.write_string(o.chat.as_deref().unwrap_or_default());
-                    chat.write_i64(0); // timestamp
-                    chat.write_i64(0); // salt
-                    chat.write_bool(false); // unsigned
-                    chat.write_varint(0); // last seen messages
-                    chat.write_bytes(&[0, 0, 0]);
-                    chat.write_u8(0);
-                    send_raw(&mut w, serverbound::CHAT, &chat).await?;
+                    if !chatted && steps == 60 && o.chat.as_deref().is_some_and(|c| c.starts_with('/')) {
+                        // A command: what was typed, without the slash.
+                        chatted = true;
+                        let mut command = Vec::new();
+                        command.write_string(o.chat.as_deref().unwrap_or_default().trim_start_matches('/'));
+                        send_raw(&mut w, serverbound::CHAT_COMMAND, &command).await?;
+                    }
+                    if !chatted && steps == 60 {
+                        chatted = true;
+                        let mut chat = Vec::new();
+                        chat.write_string(o.chat.as_deref().unwrap_or_default());
+                        chat.write_i64(0); // timestamp
+                        chat.write_i64(0); // salt
+                        chat.write_bool(false); // unsigned
+                        chat.write_varint(0); // last seen messages
+                        chat.write_bytes(&[0, 0, 0]);
+                        chat.write_u8(0);
+                        send_raw(&mut w, serverbound::CHAT, &chat).await?;
+                    }
                 }
             }
         }
