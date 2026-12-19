@@ -20,8 +20,9 @@ workflow"), for example to rebuild the downloads.
 To update a server: `git pull origin main` and `cargo build --release`, or
 download the build from the latest workflow run.
 
-There are no version tags. The version in `Cargo.toml` is what `/version`
-reports; what changed is listed in [CHANGELOG.md](CHANGELOG.md), newest first.
+The version in `Cargo.toml` is what `/version` reports; what changed is
+listed in [CHANGELOG.md](CHANGELOG.md), newest first. Version tags are only
+made when a version is published (below).
 
 ## Publishing a version
 
