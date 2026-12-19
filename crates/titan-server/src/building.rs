@@ -447,9 +447,12 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         // Survival uses the block up; the client has already taken one off its own count.
         let _ = slot.use_one(slot.selected_hotbar());
     }
-    // The last block of a wither or an iron golem brings it to life.
+    // The last block of a wither or an iron golem brings it to life; a dried ghast starts soaking.
     if let Some(pos) = placed {
         crate::golems::built(shared, pos);
+        if shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "dried_ghast") {
+            shared.mobs.dried_ghast_placed(pos, shared.world_ticks());
+        }
     }
     // As the game does: say what the clicked block and the one beside it really
     // are, whatever the client guessed.

@@ -205,6 +205,58 @@ pub fn entity_name_of(id: i32) -> Option<&'static str> {
 /// A villager a zombie killed, to rise as a zombie villager: its id, where, its job and trades, its look.
 type Infected = (i32, (f64, f64, f64), Option<Box<crate::trades::Trader>>, i32);
 
+/// Ticks a dried ghast in water takes for each of its four steps (twenty minutes in all, as in the game).
+const DRIED_GHAST_STEP: i64 = 6000;
+
+/// Once a second: each dried ghast in water due another step soaks up some
+/// (its looks change, with a sound), and after the last a ghastling comes out
+/// of it, to grow into a happy ghast in twenty minutes.
+fn soak_dried_ghasts(shared: &Shared, dried: &mut std::collections::HashMap<(i32, i32, i32), i64>, list: &mut Vec<Mob>, now: i64, rng: &mut Rng) {
+    let blocks = shared.world.blocks();
+    // Read back from disk: each starts its step again from now.
+    for t in dried.values_mut().filter(|t| **t == 0) {
+        *t = now + DRIED_GHAST_STEP;
+    }
+    let due: Vec<(i32, i32, i32)> = dried.iter().filter(|(_, t)| **t <= now).map(|(p, _)| *p).collect();
+    for pos in due {
+        let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { continue };
+        if blocks.name_of(state) != "dried_ghast" {
+            dried.remove(&pos);
+            continue;
+        }
+        dried.insert(pos, now + DRIED_GHAST_STEP);
+        // Out of water it waits.
+        if blocks.property(state, "waterlogged") != Some("true") {
+            continue;
+        }
+        let hydration: u8 = blocks.property(state, "hydration").and_then(|h| h.parse().ok()).unwrap_or(0);
+        let at = (f64::from(pos.0) + 0.5, f64::from(pos.1), f64::from(pos.2) + 0.5);
+        let sound = |name: &str| {
+            if let Some(sound) = crate::sounds::id(name) {
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: sound_source::BLOCKS, pos: at, volume: 1.0, pitch: 1.0 }), pos.0, pos.2);
+            }
+        };
+        if hydration < 3 {
+            let _ = shared.edit_block(pos, blocks.changed(state, &[("hydration", &(hydration + 1).to_string())]));
+            sound("block.dried_ghast.transition");
+        } else {
+            // The ghastling: a baby happy ghast, where the block was (now water).
+            dried.remove(&pos);
+            let _ = shared.edit_block(pos, blocks.fluid_state(crate::fluid::Fluid::Water, 0));
+            sound("entity.ghastling.spawn");
+            let mut ghast = make(shared, Kind::HappyGhast, at, Some((pos.0 >> 4, pos.2 >> 4)), rng);
+            ghast.baby = GROW_TICKS;
+            shared.players.broadcast(frame(&SetEntityData { entity_id: ghast.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+            list.push(ghast);
+        }
+    }
+}
+
+/// Everyone riding a creature, the one who steers first.
+fn riders_of(m: &Mob) -> Vec<i32> {
+    m.rider.iter().chain(m.passengers.iter()).map(|r| r.1).collect()
+}
+
 /// A zombie villager just cured: where, its job and trades, its look, and who cured it.
 type CuredVillager = ((f64, f64, f64), Option<Box<crate::trades::Trader>>, i32, Option<Uuid>);
 
@@ -981,6 +1033,7 @@ impl Kind {
             Kind::Donkey => matches!(food, "golden_apple" | "golden_carrot"),
             Kind::Llama | Kind::TraderLlama => matches!(food, "hay_block"),
             Kind::Sniffer => matches!(food, "torchflower_seeds"),
+            Kind::HappyGhast => matches!(food, "snowball"),
             Kind::Goat => matches!(food, "wheat"),
             Kind::Panda => matches!(food, "bamboo"),
             Kind::Ocelot => matches!(food, "cod" | "salmon"),
@@ -1126,6 +1179,8 @@ struct Mob {
     /// Ticks a villager stays in hiding after hearing a bell; ticks before it may call up a golem again.
     hide: u16,
     gossip: u16,
+    /// Riders after the first (a happy ghast carries four; the first steers).
+    passengers: Vec<(Uuid, i32)>,
     /// The day (by the world's ticks) a villager last restocked at its workstation, and how often it did that day.
     restocks: (i64, u8),
     /// Ticks of weakness left (a splash potion's); ticks left before a zombie villager is cured, and who cured it.
@@ -1201,6 +1256,8 @@ struct State {
     earned: Vec<Earned>,
     /// The creature each player last fought (hit, or was hit by): what their wolves go for.
     foes: std::collections::HashMap<Uuid, i32>,
+    /// Dried ghasts placed, and the tick each next takes in water.
+    dried: std::collections::HashMap<(i32, i32, i32), i64>,
     /// Beds villagers have taken (their head halves).
     beds: std::collections::HashSet<(i32, i32, i32)>,
     /// The wandering trader: ticks until the next may come, and the chance in a hundred that it does.
@@ -1300,6 +1357,12 @@ impl State {
         for ((x, y, z), kind) in spawners {
             let _ = writeln!(out, "W {x} {y} {z} {}", kind.name());
         }
+        // Dried ghasts soaking (their next step is counted again from the start).
+        let mut dried: Vec<_> = self.dried.keys().collect();
+        dried.sort_unstable();
+        for (x, y, z) in dried {
+            let _ = writeln!(out, "G {x} {y} {z}");
+        }
         // How long each player has gone without sleep (for phantoms).
         let mut awake: Vec<_> = self.awake.iter().filter(|(_, t)| **t > 0).collect();
         awake.sort_unstable();
@@ -1338,6 +1401,11 @@ impl State {
                         self.spawners.insert((x, y, z), (kind, delay));
                     }
                 }
+                Some(&"G") => {
+                    if let (Some(x), Some(y), Some(z)) = (int(1), int(2), int(3)) {
+                        self.dried.insert((x, y, z), 0);
+                    }
+                }
                 Some(&"A") => {
                     if let (Some(uuid), Some(ticks)) = (parts.get(1).and_then(|u| Uuid::parse_str(u).ok()), parts.get(2).and_then(|t| t.parse::<u32>().ok())) {
                         self.awake.insert(uuid, ticks);
@@ -1363,7 +1431,7 @@ pub struct Mobs {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() }) }
     }
 }
 
@@ -1536,7 +1604,7 @@ impl Mobs {
     /// tamed may throw them off). Returns `Some(used_the_item)` if this was riding.
     pub fn ride(&self, shared: &Shared, rider: (Uuid, i32), entity_id: i32, held: Option<&str>) -> Option<bool> {
         let mut state = self.state();
-        if state.list.iter().any(|m| m.rider.is_some_and(|r| r.0 == rider.0)) {
+        if state.list.iter().any(|m| m.rider.is_some_and(|r| r.0 == rider.0) || m.passengers.iter().any(|p| p.0 == rider.0)) {
             return None;
         }
         let State { list, rng, .. } = &mut *state;
@@ -1558,6 +1626,12 @@ impl Mobs {
                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id, volume: 0.5, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
             }
             return Some(true);
+        }
+        // A harnessed happy ghast takes three more riders behind the one who steers.
+        if m.kind == Kind::HappyGhast && m.saddled && m.rider.is_some() && m.passengers.len() < 3 && held.is_none_or(|h| !h.ends_with("_harness")) {
+            m.passengers.push(rider);
+            shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: entity_id, passengers: riders_of(m) }));
+            return Some(false);
         }
         // A horse can be got on to tame it; the others only with a saddle on.
         if m.rider.is_some() || (!m.saddled && !horse) {
@@ -1585,13 +1659,18 @@ impl Mobs {
     /// The player gets off what they ride. Returns where they should stand.
     pub fn dismount(&self, shared: &Shared, rider: Uuid) -> Option<(f64, f64, f64)> {
         let mut state = self.state();
-        let m = state.list.iter_mut().find(|m| m.rider.is_some_and(|r| r.0 == rider))?;
-        m.rider = None;
+        let m = state.list.iter_mut().find(|m| m.rider.is_some_and(|r| r.0 == rider) || m.passengers.iter().any(|p| p.0 == rider))?;
+        if m.passengers.iter().any(|p| p.0 == rider) {
+            m.passengers.retain(|p| p.0 != rider);
+        } else {
+            // The one who steered gets off: the next rider takes the reins.
+            m.rider = (!m.passengers.is_empty()).then(|| m.passengers.remove(0));
+        }
         // A creature someone saddled or tamed is theirs: kept, like a village's, where it was left.
         if m.saddled || m.tamed {
             m.home = Some((cell(m.pos.0) >> 4, cell(m.pos.2) >> 4));
         }
-        shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: Vec::new() }));
+        shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: riders_of(m) }));
         Some((m.pos.0, m.pos.1 + 0.2, m.pos.2))
     }
 
@@ -1740,7 +1819,7 @@ impl Mobs {
 
     /// Where the creature a player rides is, if they ride one.
     pub fn ridden_by(&self, rider: Uuid) -> Option<(f64, f64, f64)> {
-        self.state().list.iter().find(|m| m.rider.is_some_and(|r| r.0 == rider)).map(|m| m.pos)
+        self.state().list.iter().find(|m| m.rider.is_some_and(|r| r.0 == rider) || m.passengers.iter().any(|p| p.0 == rider)).map(|m| m.pos)
     }
 
     /// The rider of a creature moved it (their game steers horses, camels,
@@ -1873,6 +1952,11 @@ impl Mobs {
         self.state().list.iter().find(|m| m.id == entity_id && m.dead == 0).map(|m| m.pos)
     }
 
+    /// A dried ghast was placed: in water it soaks up and, in time, a ghastling comes out.
+    pub fn dried_ghast_placed(&self, pos: (i32, i32, i32), now: i64) {
+        self.state().dried.insert(pos, now + DRIED_GHAST_STEP);
+    }
+
     pub fn summon(&self, shared: &Shared, name: &str, at: (f64, f64, f64)) {
         let Some(kind) = Kind::of_structure(name) else { return };
         let mut state = self.state();
@@ -1981,8 +2065,8 @@ impl Mobs {
                 // A bee carrying nectar.
                 titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, BEE_NECTAR)] })?;
             }
-            if let Some(r) = m.rider {
-                titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: vec![r.1] })?;
+            if m.rider.is_some() {
+                titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: riders_of(m) })?;
             }
         }
         // Creatures that ride other creatures, once both have been shown.
@@ -2177,6 +2261,7 @@ impl Mobs {
         if m.health <= 0.0 {
             m.dead = 1;
             m.target = None;
+            m.passengers.clear();
             if m.rider.take().is_some() {
                 shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: Vec::new() }));
             }
@@ -2323,7 +2408,10 @@ impl Mobs {
         if ticks % PEOPLE_EVERY == 0 {
             people_structures(shared, &players, &mut state);
         }
-        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, .. } = &mut *state;
+        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, dried, .. } = &mut *state;
+        if ticks % 20 == 0 && !dried.is_empty() {
+            soak_dried_ghasts(shared, dried, list, ticks, rng);
+        }
         if shared.rules.on(crate::gamerules::rule::SPAWNERS) && shared.rules.difficulty() > 0 {
             run_spawners(shared, &players, list, rng, spawners);
             // Trial spawners found among the spawners (from before they were told apart).
@@ -2368,7 +2456,7 @@ impl Mobs {
                 }
                 continue;
             }
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             let m = Mob { look, ..m };
@@ -5604,7 +5692,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     // One zombie in twenty, of any of their kinds, is a baby.
@@ -6185,12 +6273,12 @@ mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() };
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900 }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900 }]);
@@ -7177,6 +7265,36 @@ mod tests {
     }
 
     #[test]
+    fn a_happy_ghast_carries_four_and_a_dried_ghast_in_water_hatches() {
+        let shared = flat_with_a_player();
+        let mut rng = Rng(5);
+        let g = make(&shared, Kind::HappyGhast, (0.5, -55.0, 0.5), None, &mut rng);
+        let id = g.id;
+        shared.mobs.state().list.push(Mob { baby: 0, ..g });
+        let who = |n: u128| (Uuid::from_u128(n), 100 + n as i32);
+        assert_eq!(shared.mobs.ride(&shared, who(1), id, Some("red_harness")), Some(true));
+        for n in 1..=4 {
+            assert_eq!(shared.mobs.ride(&shared, who(n), id, None), Some(false), "rider {n}");
+        }
+        assert_eq!(shared.mobs.ride(&shared, who(5), id, None), None, "four at most");
+        assert!(shared.mobs.ridden_by(Uuid::from_u128(4)).is_some());
+        // The one steering gets off: the next takes over.
+        shared.mobs.dismount(&shared, Uuid::from_u128(1));
+        assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.rider == Some(who(2)) && m.passengers.len() == 2));
+        // A dried ghast in water: four steps, then a ghastling.
+        let blocks = shared.world.blocks();
+        shared.edit_block((10, -60, 10), blocks.parse_state("dried_ghast[waterlogged=true]").unwrap()).unwrap();
+        shared.mobs.dried_ghast_placed((10, -60, 10), 0);
+        let mut list = Vec::new();
+        let mut dried = shared.mobs.state().dried.clone();
+        for step in 1..=4 {
+            soak_dried_ghasts(&shared, &mut dried, &mut list, step * DRIED_GHAST_STEP, &mut rng);
+        }
+        assert!(list.iter().any(|m| m.kind == Kind::HappyGhast && m.baby > 0), "a ghastling");
+        assert!(blocks.fluid_of(shared.world.block_at(10, -60, 10).unwrap()).is_some(), "the block is water now");
+    }
+
+    #[test]
     fn the_newer_creatures_are_known_by_the_games_names_and_numbers() {
         let all = [(Kind::PiglinBrute, "piglin_brute", 105), (Kind::Endermite, "endermite", 43), (Kind::Zoglin, "zoglin", 155), (Kind::SnowGolem, "snow_golem", 126), (Kind::Tadpole, "tadpole", 136), (Kind::Sniffer, "sniffer", 124), (Kind::HappyGhast, "happy_ghast", 60), (Kind::CopperGolem, "copper_golem", 28), (Kind::CamelHusk, "camel_husk", 20), (Kind::WanderingTrader, "wandering_trader", 147), (Kind::TraderLlama, "trader_llama", 140), (Kind::Giant, "giant", 61)];
         for (kind, name, id) in all {
@@ -7351,7 +7469,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 }
     }
 
     #[test]
