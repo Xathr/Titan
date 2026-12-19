@@ -1,9 +1,9 @@
 //! What every connection shares: the settings and who is online.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, RwLock};
 use std::time::{Duration, Instant};
 
@@ -12,6 +12,7 @@ use titan_protocol::packets::login::Property;
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
+use crate::access::Access;
 use crate::config::Config;
 
 /// Something asked of a player's connection from outside it.
@@ -65,6 +66,29 @@ impl Player {
     pub fn ask(&self, what: Control) -> bool {
         self.control.send(what).is_ok()
     }
+}
+
+/// The picture for the server list, if `server-icon.png` is in `dir` and is a
+/// PNG of a sensible size: as the text the game expects.
+fn read_icon(dir: &Path) -> Option<Arc<str>> {
+    let bytes = std::fs::read(dir.join("server-icon.png")).ok()?;
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() > 64 * 1024 {
+        crate::warn!("server-icon.png is not a PNG of 64 KB or less, so it is not shown");
+        return None;
+    }
+    Some(format!("data:image/png;base64,{}", base64(&bytes)).into())
+}
+
+fn base64(bytes: &[u8]) -> String {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
+    for chunk in bytes.chunks(3) {
+        let n = u32::from(chunk[0]) << 16 | u32::from(*chunk.get(1).unwrap_or(&0)) << 8 | u32::from(*chunk.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            out.push(if i <= chunk.len() { ALPHABET[(n >> (18 - 6 * i) & 63) as usize] as char } else { '=' });
+        }
+    }
+    out
 }
 
 /// Counts connections by address, to turn floods away.
@@ -127,6 +151,15 @@ pub struct Proxy {
     /// Where the settings are read from.
     pub path: PathBuf,
     pub limiter: Limiter,
+    /// Who is banned and who is on the whitelist.
+    pub access: RwLock<Access>,
+    /// Whether only whitelisted players, or only admins, may join just now.
+    pub whitelist: AtomicBool,
+    pub maintenance: AtomicBool,
+    /// Servers that did not answer when last asked whether they are up.
+    down: RwLock<HashSet<String>>,
+    /// The picture for the server list, ready to send.
+    icon: RwLock<Option<Arc<str>>>,
     /// The key pair for the login encryption of versions before 26.4, made when first needed.
     pub keys: ServerKeys,
     pub agent: ureq::Agent,
@@ -140,7 +173,12 @@ pub struct Proxy {
 impl Proxy {
     pub fn new(config: Config, path: PathBuf) -> Self {
         let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).max_idle_connections(2).build();
-        Self { config: RwLock::new(Arc::new(config)), path, limiter: Limiter::default(), keys: ServerKeys::deferred(), agent, players: Mutex::new(HashMap::new()), connections: AtomicUsize::new(0), status_cache: Mutex::new(HashMap::new()) }
+        // Without a settings file (as in tests) the lists start empty and stay in memory.
+        let dir = path.parent().map(Path::to_owned).unwrap_or_default();
+        let access = if path.as_os_str().is_empty() { Access::default() } else { Access::load(&dir).unwrap_or_default() };
+        let (whitelist, maintenance) = (AtomicBool::new(config.whitelist), AtomicBool::new(config.maintenance));
+        let icon = RwLock::new(if path.as_os_str().is_empty() { None } else { read_icon(&dir) });
+        Self { config: RwLock::new(Arc::new(config)), path, limiter: Limiter::default(), access: RwLock::new(access), whitelist, maintenance, down: RwLock::new(HashSet::new()), icon, keys: ServerKeys::deferred(), agent, players: Mutex::new(HashMap::new()), connections: AtomicUsize::new(0), status_cache: Mutex::new(HashMap::new()) }
     }
 
     /// The settings as they are now.
@@ -161,6 +199,17 @@ impl Proxy {
             needs_restart.push("worker_threads");
         }
         crate::log::set_debug(new.debug);
+        // The lists and the picture are read again too. The two switches follow the file
+        // only if the file's own setting changed: otherwise what the console set stands.
+        let dir = self.path.parent().map(Path::to_owned).unwrap_or_default();
+        *self.access.write().unwrap_or_else(|e| e.into_inner()) = Access::load(&dir)?;
+        *self.icon.write().unwrap_or_else(|e| e.into_inner()) = read_icon(&dir);
+        if new.whitelist != old.whitelist {
+            self.whitelist.store(new.whitelist, Ordering::Relaxed);
+        }
+        if new.maintenance != old.maintenance {
+            self.maintenance.store(new.maintenance, Ordering::Relaxed);
+        }
         *self.config.write().unwrap_or_else(|e| e.into_inner()) = Arc::new(new);
         self.status_cache.lock().unwrap_or_else(|e| e.into_inner()).clear();
         Ok(needs_restart)
@@ -174,6 +223,74 @@ impl Proxy {
         }
         let config = self.config();
         self.limiter.enter(ip, config.max_connections_per_ip, config.new_connections_per_ip).then(|| Slot { proxy: self.clone(), ip: Some(ip) })
+    }
+
+    /// Why a player may not join, if they may not: banned, not on the whitelist,
+    /// or the network is closed for maintenance. Admins get past the last two.
+    pub fn refusal(&self, name: &str, uuid: Uuid, ip: IpAddr) -> Option<String> {
+        let access = self.access.read().unwrap_or_else(|e| e.into_inner());
+        if let Some(reason) = access.ban_of(name, uuid, ip) {
+            return Some(if reason.is_empty() { "You are banned from this network.".to_owned() } else { format!("You are banned from this network: {reason}") });
+        }
+        if self.config().is_admin(name, uuid) {
+            return None;
+        }
+        if self.maintenance.load(Ordering::Relaxed) {
+            return Some("The network is down for maintenance. Please come back later.".to_owned());
+        }
+        if self.whitelist.load(Ordering::Relaxed) && !access.is_whitelisted(name, uuid) {
+            return Some("You are not on this network's whitelist.".to_owned());
+        }
+        None
+    }
+
+    pub fn icon(&self) -> Option<Arc<str>> {
+        self.icon.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn is_down(&self, server: &str) -> bool {
+        self.down.read().unwrap_or_else(|e| e.into_inner()).contains(server)
+    }
+
+    /// Notes whether a server answered. True if that is news.
+    pub fn set_down(&self, server: &str, down: bool) -> bool {
+        let mut list = self.down.write().unwrap_or_else(|e| e.into_inner());
+        if down { list.insert(server.to_owned()) } else { list.remove(server) }
+    }
+
+    /// The server to put a player on for a name that is a server or a group:
+    /// of those not in `skip`, one that is up before one that is down, and the
+    /// one with the fewest players before the fuller.
+    pub fn pick(&self, config: &Config, place: &String, skip: &[String], may_be_down: bool) -> Option<String> {
+        let mut on: HashMap<String, usize> = HashMap::new();
+        let members = config.members(place);
+        if members.len() > 1 {
+            for player in self.players().values() {
+                *on.entry(player.server()).or_default() += 1;
+            }
+        }
+        members
+            .iter()
+            .filter(|name| config.servers.contains_key(*name) && !skip.contains(name) && (may_be_down || !self.is_down(name)))
+            .min_by_key(|name| (self.is_down(name), on.get(*name).copied().unwrap_or(0)))
+            .cloned()
+    }
+
+    /// Where to put a player who connected by `host`: the first of the places to
+    /// try that has a server up, or failing that the first with any server left.
+    pub fn route(&self, host: &str, skip: &[String]) -> Option<String> {
+        let config = self.config();
+        let places = config.servers_for(host);
+        places.iter().find_map(|place| self.pick(&config, place, skip, false)).or_else(|| places.iter().find_map(|place| self.pick(&config, place, skip, true)))
+    }
+
+    /// Sends players who typed `host` to `place` from now on (for tests).
+    #[cfg(test)]
+    pub fn reroute(&self, host: &str, place: &str) -> bool {
+        let mut config = (*self.config()).clone();
+        config.forced_hosts.insert(host.to_owned(), vec![place.to_owned()]);
+        *self.config.write().unwrap() = Arc::new(config);
+        true
     }
 
     fn players(&self) -> MutexGuard<'_, HashMap<Uuid, Arc<Player>>> {
@@ -226,6 +343,15 @@ impl Proxy {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn base64_is_the_standard_kind() {
+        assert_eq!(base64(b""), "");
+        assert_eq!(base64(b"f"), "Zg==");
+        assert_eq!(base64(b"fo"), "Zm8=");
+        assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+        assert_eq!(base64(&[0xfb, 0xff]), "+/8=");
+    }
 
     #[test]
     fn an_address_is_limited_in_how_many_connections_it_opens_and_how_fast() {

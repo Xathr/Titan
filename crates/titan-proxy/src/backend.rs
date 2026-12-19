@@ -179,10 +179,10 @@ async fn log_in(proxy: &Proxy, who: &Identity, name: &str, address: &str) -> Res
     }
 }
 
-/// Asks the first server to try for its server list entry, on behalf of a
-/// client on `protocol`. Kept for a few seconds, so a flood of pings does
+/// Asks the server players would land on for its server list entry, on behalf of a
+/// client on `protocol` who typed `host`. Kept for a few seconds, so a flood of pings does
 /// not reach the server.
-pub async fn status(proxy: &Proxy, protocol: i32) -> Option<String> {
+pub async fn status(proxy: &Proxy, protocol: i32, host: &str) -> Option<String> {
     const KEEP: Duration = Duration::from_secs(3);
     if let Some((when, json)) = proxy.status_cache.lock().unwrap_or_else(|e| e.into_inner()).get(&protocol) {
         if when.elapsed() < KEEP {
@@ -190,7 +190,17 @@ pub async fn status(proxy: &Proxy, protocol: i32) -> Option<String> {
         }
     }
     let config = proxy.config();
-    let address = config.servers.get(config.try_order.first()?)?;
+    let address = config.servers.get(&proxy.route(host, &[])?)?;
+    let json = ping(proxy, address, protocol).await?;
+    let mut cache = proxy.status_cache.lock().unwrap_or_else(|e| e.into_inner());
+    cache.retain(|_, (when, _)| when.elapsed() < KEEP);
+    cache.insert(protocol, (Instant::now(), json.clone()));
+    Some(json)
+}
+
+/// Asks a server for its server list entry. `None` if it does not answer
+/// within a few seconds: it is down, or not a Minecraft server.
+pub async fn ping(proxy: &Proxy, address: &str, protocol: i32) -> Option<String> {
     let fetch = async {
         let (mut inbound, mut outbound) = open(proxy, address).await.ok()?;
         let (host, port) = split_address(address);
@@ -203,11 +213,36 @@ pub async fn status(proxy: &Proxy, protocol: i32) -> Option<String> {
         }
         Reader::new(&body).read_string(262_144).ok()
     };
-    let json = tokio::time::timeout(Duration::from_secs(3), fetch).await.ok().flatten()?;
-    let mut cache = proxy.status_cache.lock().unwrap_or_else(|e| e.into_inner());
-    cache.retain(|_, (when, _)| when.elapsed() < KEEP);
-    cache.insert(protocol, (Instant::now(), json.clone()));
-    Some(json)
+    tokio::time::timeout(Duration::from_secs(3), fetch).await.ok().flatten()
+}
+
+/// Asks every server whether it is up, now and then, for as long as the proxy
+/// runs. What it finds decides where players are put and is shown by `/server`.
+pub async fn watch_servers(proxy: std::sync::Arc<Proxy>) {
+    loop {
+        let config = proxy.config();
+        let every = config.health_check_seconds;
+        if every > 0 {
+            // All at once: one slow server does not hold up word of the others.
+            let asked: Vec<_> = config.servers.iter().map(|(name, address)| {
+                let (proxy, name, address) = (proxy.clone(), name.clone(), address.clone());
+                tokio::spawn(async move {
+                    let up = ping(&proxy, &address, crate::ids::NEWEST).await.is_some();
+                    (name, up)
+                })
+            }).collect();
+            for task in asked {
+                let Ok((name, up)) = task.await else { continue };
+                if proxy.set_down(&name, !up) {
+                    match up {
+                        true => crate::info!("Server §b{name}§r is §aup"),
+                        false => crate::warn!("Server §b{name}§r is not answering"),
+                    }
+                }
+            }
+        }
+        tokio::time::sleep(Duration::from_secs(every.clamp(1, 3600))).await;
+    }
 }
 
 #[cfg(test)]

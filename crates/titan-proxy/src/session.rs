@@ -446,7 +446,7 @@ impl Session {
 
     /// The next server to try for this player, leaving out those that have failed.
     fn candidate(&self) -> Option<String> {
-        self.proxy.config().servers_for(&self.who.host).iter().find(|name| !self.tried.contains(name)).cloned()
+        self.proxy.route(&self.who.host, &self.tried)
     }
 
     /// Starts connecting to a server, apart from everything else that is going on.
@@ -492,16 +492,19 @@ impl Session {
     /// kept for admins refuse; the console and plugins may send anyone anywhere.
     fn move_to(&mut self, wanted: &str, chosen: bool) {
         let config = self.proxy.config();
-        let found = config.servers.keys().find(|name| name.eq_ignore_ascii_case(wanted)).cloned();
-        let Some(name) = found.filter(|name| !chosen || config.may_choose(name, self.is_admin())) else {
+        // A server, or a group of them: then whichever is up and has the fewest players.
+        let Some(place) = config.place_named(wanted).filter(|place| !chosen || config.may_choose(place, self.is_admin())) else {
             return self.chat(&format!("§cThere is no server called {wanted}."));
         };
         if self.pending.is_some() || self.next.is_some() {
             return self.chat("§cYou are already being moved to a server.");
         }
-        if self.backend.as_ref().is_some_and(|b| b.name == name) {
-            return self.chat(&format!("§cYou are already on {name}."));
+        if let Some(current) = self.backend.as_ref().map(|b| &b.name).filter(|current| config.members(place).contains(current)) {
+            return self.chat(&format!("§cYou are already on {current}."));
         }
+        let Some(name) = self.proxy.pick(&config, place, &[], true) else {
+            return self.chat(&format!("§cThere is no server called {wanted}."));
+        };
         self.chat(&format!("§7Connecting you to {name}..."));
         self.begin(name);
     }
@@ -665,9 +668,19 @@ impl Session {
                 None => {
                     let current = self.backend.as_ref().map_or("", |b| b.name.as_str()).to_owned();
                     let admin = self.is_admin();
-                    let list: Vec<String> = config.servers.keys().filter(|name| config.may_choose(name, admin)).map(|name| format!("{}{name} §7({})", if *name == current { "§a" } else { "§f" }, self.proxy.names_on(name).len())).collect();
+                    let shown = |name: &String| {
+                        let colour = if *name == current { "§a" } else { "§f" };
+                        match self.proxy.is_down(name) {
+                            true => format!("{colour}{name} §c(offline)"),
+                            false => format!("{colour}{name} §7({})", self.proxy.names_on(name).len()),
+                        }
+                    };
+                    let list: Vec<String> = config.servers.keys().filter(|name| config.may_choose(name, admin)).map(shown).collect();
                     let list = list.join("§7, ");
                     self.chat(&format!("§eYou are on §a{current}§e. Servers: {list}"));
+                    if !config.groups.is_empty() {
+                        self.chat(&format!("§eGroups: §f{}", config.groups.keys().cloned().collect::<Vec<_>>().join("§7, §f")));
+                    }
                     self.chat("§7Use /server <name> to move.");
                 }
             },
@@ -705,7 +718,7 @@ impl Session {
                 info!("§d[Proxy] §f{message}§7 (from {})", self.who.name);
             }
             ("send", [who, server]) => {
-                let Some(server) = config.servers.keys().find(|name| name.eq_ignore_ascii_case(server)) else {
+                let Some(server) = config.place_named(server) else {
                     return self.chat(&format!("§cThere is no server called {server}."));
                 };
                 let targets = if who.eq_ignore_ascii_case("all") { proxy.everyone() } else { proxy.find(who).into_iter().collect() };

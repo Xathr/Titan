@@ -93,7 +93,7 @@ impl Connection {
         let host = host.split('\0').next().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
         match intent {
             1 => {
-                self.status(proxy, protocol).await?;
+                self.status(proxy, protocol, &host).await?;
                 Ok(None)
             }
             2 | 3 => self.login(proxy, protocol, host).await,
@@ -102,16 +102,17 @@ impl Connection {
     }
 
     /// Answers the game's server list.
-    async fn status(&mut self, proxy: &Arc<Proxy>, protocol: i32) -> io::Result<()> {
+    async fn status(&mut self, proxy: &Arc<Proxy>, protocol: i32, host: &str) -> io::Result<()> {
         loop {
             let (id, body) = self.inbound.next_packet().await?;
             match id {
                 0 => {
-                    let json = match proxy.config().ping_passthrough {
-                        true => crate::backend::status(proxy, protocol).await,
+                    let closed = proxy.maintenance.load(std::sync::atomic::Ordering::Relaxed);
+                    let json = match proxy.config().ping_passthrough && !closed {
+                        true => crate::backend::status(proxy, protocol, host).await,
                         false => None,
                     };
-                    let json = json.unwrap_or_else(|| own_status(proxy, protocol));
+                    let json = json.unwrap_or_else(|| own_status(proxy, protocol, host));
                     let mut out = Vec::with_capacity(json.len() + 3);
                     out.write_string(&json);
                     self.outbound.send(0, &out).await?;
@@ -155,6 +156,13 @@ impl Connection {
         } else {
             (Uuid::from_u128(offline_uuid(&name)), name, Vec::new())
         };
+
+        // Banned, not on the whitelist, or closed for maintenance: told now, before any
+        // server hears of them.
+        if let Some(reason) = proxy.refusal(&name, uuid, self.peer.ip()) {
+            crate::info!("§c! §f{name}§r ({}) was turned away: {reason}", self.peer.ip());
+            return self.refuse(&reason).await;
+        }
 
         // Compression: versions before 26.4 switch it on as soon as they are told the
         // threshold; from 26.4 it starts once login has been acknowledged.
@@ -332,16 +340,33 @@ fn parse_proxy_header(buf: &[u8]) -> io::Result<Option<(usize, Option<SocketAddr
 }
 
 /// The proxy's own entry for the game's server list.
-fn own_status(proxy: &Proxy, protocol: i32) -> String {
+fn own_status(proxy: &Proxy, protocol: i32, host: &str) -> String {
+    let config = proxy.config();
+    let maintenance = proxy.maintenance.load(std::sync::atomic::Ordering::Relaxed);
     // A client is told its own version is spoken if it is one of those taken,
-    // so the entry does not show as out of date.
-    let shown = if ids::supported(protocol) { protocol } else { ids::NEWEST };
-    serde_json::json!({
-        "version": { "name": format!("Titan Proxy {}-{}", ids::version_name(ids::OLDEST), ids::version_name(ids::NEWEST)), "protocol": shown },
-        "players": { "max": proxy.config().max_players, "online": proxy.online() },
-        "description": { "text": proxy.config().motd },
-    })
-    .to_string()
+    // so the entry does not show as out of date. During maintenance it is told
+    // a version nobody has, which makes the game show the word in red where
+    // the player count would be.
+    let version = match maintenance {
+        true => serde_json::json!({ "name": "Maintenance", "protocol": -1 }),
+        false => serde_json::json!({
+            "name": format!("Titan Proxy {}-{}", ids::version_name(ids::OLDEST), ids::version_name(ids::NEWEST)),
+            "protocol": if ids::supported(protocol) { protocol } else { ids::NEWEST },
+        }),
+    };
+    let motd = if maintenance { &config.maintenance_motd } else { config.host_motd.get(host).unwrap_or(&config.motd) };
+    let mut players = serde_json::json!({ "max": config.max_players, "online": proxy.online() });
+    if config.show_players_in_list {
+        // Shown when the mouse is over the player count: a dozen names is what fits.
+        let mut everyone = proxy.everyone();
+        everyone.sort_by(|a, b| a.identity.name.cmp(&b.identity.name));
+        players["sample"] = everyone.iter().take(12).map(|p| serde_json::json!({ "name": p.identity.name, "id": p.identity.uuid.to_string() })).collect();
+    }
+    let mut status = serde_json::json!({ "version": version, "players": players, "description": { "text": motd } });
+    if let Some(icon) = proxy.icon() {
+        status["favicon"] = serde_json::Value::String(icon.to_string());
+    }
+    status.to_string()
 }
 
 #[cfg(test)]

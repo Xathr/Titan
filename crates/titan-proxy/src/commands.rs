@@ -65,7 +65,7 @@ pub fn with_proxy_commands(body: &[u8], config: &Config, admin: bool) -> Option<
     let mut top = Vec::new();
     let mut next = count;
     if config.command_on("server") {
-        let names = config.servers.keys().filter(|name| !name.contains(' ') && config.may_choose(name, admin));
+        let names = config.servers.keys().chain(config.groups.keys()).filter(|name| !name.contains(' ') && config.may_choose(name, admin));
         let first = next + 1;
         let last = first + names.clone().count() as i32;
         top.push(next);
@@ -99,7 +99,7 @@ pub fn with_proxy_commands(body: &[u8], config: &Config, admin: bool) -> Option<
         added.push(1);
         put_varint(&mut added, next + 1);
         added.write_string("send");
-        let names = config.servers.keys().filter(|name| !name.contains(' '));
+        let names = config.servers.keys().chain(config.groups.keys()).filter(|name| !name.contains(' '));
         let first = next + 2;
         let last = first + names.clone().count() as i32;
         argument(&mut added, "player", ONE_WORD, false, first..last);

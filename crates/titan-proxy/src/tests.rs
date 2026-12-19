@@ -959,3 +959,182 @@ async fn commands_and_plugin_requests_that_are_switched_off_are_not_the_proxys()
     game.send(id, &body).await;
     assert_eq!(game.recv().await.0, ids.c_system_chat, "already on the first server, and told so");
 }
+
+/// The server list entry the proxy gives a game that typed `host`.
+async fn server_list(addr: SocketAddr, host: &str) -> serde_json::Value {
+    let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
+    game.send(0, &handshake(779, host, 1)).await;
+    game.send(0, &[]).await;
+    let (_, body) = game.recv().await;
+    serde_json::from_str(&Reader::new(&body).read_string(262_144).unwrap()).unwrap()
+}
+
+/// What a game is told when it is turned away at login.
+async fn turned_away(addr: SocketAddr, name: &str) -> String {
+    let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
+    game.send(0, &handshake(779, "h", 2)).await;
+    let mut start = string(name);
+    start.write_uuid(uuid::Uuid::nil());
+    game.send(login::S_START, &start).await;
+    let (id, body) = game.recv().await;
+    assert_eq!(id, login::C_DISCONNECT, "{name} should have been turned away");
+    String::from_utf8_lossy(&body).into_owned()
+}
+
+#[tokio::test]
+async fn bans_the_whitelist_and_maintenance_are_checked_once_for_every_server() {
+    let lobby = Server::start(kind("lobby")).await;
+    let (addr, proxy) = proxy_with(&[("lobby", &lobby)], |config| config.admins = vec!["Boss".to_owned()]).await;
+
+    // A ban takes the player off at once and keeps them off, with the reason shown.
+    let (mut griefer, ids) = join(addr, "Griefer").await;
+    assert!(crate::command(&proxy, "ban griefer broke the spawn"));
+    let last = griefer.recv_until(ids.c_disconnect).await;
+    assert!(String::from_utf8_lossy(&last.last().unwrap().1).contains("broke the spawn"));
+    assert!(turned_away(addr, "Griefer").await.contains("banned from this network: broke the spawn"));
+    crate::command(&proxy, "pardon Griefer");
+    let (_back, _) = join(addr, "Griefer").await;
+
+    // The whitelist lets in those on it, and admins.
+    crate::command(&proxy, "whitelist add Friend");
+    crate::command(&proxy, "whitelist on");
+    assert!(turned_away(addr, "Stranger").await.contains("whitelist"));
+    let (_friend, _) = join(addr, "friend").await;
+    let (mut boss, _) = join(addr, "Boss").await;
+    crate::command(&proxy, "whitelist off");
+
+    // Maintenance: only admins get in, the server list says so, and "kick" clears the rest out.
+    let (mut player, _) = join(addr, "Player").await;
+    let before = server_list(addr, "h").await;
+    assert_eq!(before["players"]["online"], 4);
+    let names: Vec<&str> = before["players"]["sample"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["Boss", "Griefer", "Player", "friend"], "who is online, for the mouse over the count");
+    crate::command(&proxy, "maintenance on kick");
+    let last = player.recv_until(ids.c_disconnect).await;
+    assert!(String::from_utf8_lossy(&last.last().unwrap().1).contains("maintenance"));
+    assert!(turned_away(addr, "Latecomer").await.contains("maintenance"));
+    let during = server_list(addr, "h").await;
+    assert_eq!((during["version"]["name"].as_str(), during["version"]["protocol"].as_i64()), (Some("Maintenance"), Some(-1)));
+    assert!(during["description"]["text"].as_str().unwrap().contains("maintenance"));
+    // The admin was left alone and can still play.
+    boss.send(PLAIN, b"still on").await;
+    assert_eq!(lobby.got(false, PLAIN).await, b"still on");
+    crate::command(&proxy, "maintenance off");
+    let (_again, _) = join(addr, "Latecomer").await;
+    assert_eq!(lobby.logins().iter().filter(|l| l.name == "Stranger").count(), 0, "those turned away never reached a server");
+}
+
+#[tokio::test]
+async fn a_group_spreads_players_over_its_servers_and_skips_one_that_is_down() {
+    let one = Server::start(kind("one")).await;
+    let two = Server::start(kind("two")).await;
+    let other = Server::start(kind("other")).await;
+    let (addr, proxy) = proxy_with(&[("one", &one), ("two", &two), ("other", &other)], |config| {
+        config.groups.insert("lobbies".to_owned(), vec!["one".to_owned(), "two".to_owned()]);
+        config.try_order = vec!["lobbies".to_owned()];
+        config.health_check_seconds = 1;
+    })
+    .await;
+    // Each player goes to whichever lobby has fewer on it.
+    let mut games = Vec::new();
+    for name in ["A", "B", "C", "D"] {
+        games.push(join(addr, name).await);
+    }
+    assert_eq!((proxy.names_on("one").len(), proxy.names_on("two").len()), (2, 2));
+
+    // /server takes a group's name too; from another server it picks the emptier lobby.
+    drop(games.pop());
+    for _ in 0..200 {
+        if proxy.online() == 3 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let (mut mover, ids) = join_on(addr, "Mover", "other.example.com", &proxy).await;
+    let (id, body) = command(ids, "server LOBBIES");
+    mover.send(id, &body).await;
+    mover.recv_until(ids.c_start_configuration).await;
+    mover.send(ids.s_configuration_acknowledged, &[]).await;
+    into_play(&mut mover, ids, false).await;
+    assert_eq!(mover.recv().await, (PLAIN, b"world of two".to_vec()), "the lobby with one player, not the one with two");
+    // Already in the group: said so, not moved between its servers.
+    mover.send(id, &body).await;
+    assert!(String::from_utf8_lossy(&mover.recv().await.1).contains("already on two"));
+
+    // A lobby stops answering: the proxy notices, and puts nobody else there.
+    proxy.set_down("one", true);
+    assert!(proxy.is_down("one"));
+    let (_next, _) = join(addr, "E").await;
+    assert_eq!((proxy.names_on("one").len(), proxy.names_on("two").len()), (2, 3), "the newcomer goes to the lobby that is up, though it is the fuller");
+    // (It was only marked down here; the check finds it answering and clears the mark.)
+    tokio::spawn(crate::backend::watch_servers(proxy.clone()));
+    for _ in 0..400 {
+        if !proxy.is_down("one") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(!proxy.is_down("one"), "the check clears the mark of a server that answers");
+
+    // One that really is gone is found out.
+    let gone = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let gone_addr = gone.local_addr().unwrap().to_string();
+    drop(gone);
+    let lobby = Server::start(kind("lobby")).await;
+    let (addr, proxy) = proxy_with(&[("lobby", &lobby)], |config| {
+        config.servers.insert("gone".to_owned(), gone_addr);
+        config.try_order.insert(0, "gone".to_owned());
+        config.health_check_seconds = 1;
+    })
+    .await;
+    tokio::spawn(crate::backend::watch_servers(proxy.clone()));
+    for _ in 0..400 {
+        if proxy.is_down("gone") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(proxy.is_down("gone") && !proxy.is_down("lobby"));
+    let (mut game, ids) = join(addr, "Quick").await;
+    let (id, body) = command(ids, "server");
+    game.send(id, &body).await;
+    assert!(String::from_utf8_lossy(&game.recv().await.1).contains("(offline)"), "and /server shows it");
+}
+
+/// Joins by a given address, for proxies that send addresses to different servers.
+async fn join_on(addr: SocketAddr, name: &str, host: &str, proxy: &Arc<Proxy>) -> (Conn, &'static Ids) {
+    assert!(proxy.config().forced_hosts.contains_key(host) || proxy.reroute(host, "other"));
+    let (mut conn, ids) = join_as(addr, 779, name, host).await;
+    into_play(&mut conn, ids, true).await;
+    assert_eq!(conn.recv().await.0, PLAIN);
+    (conn, ids)
+}
+
+#[tokio::test]
+async fn the_server_list_has_a_picture_and_a_message_for_each_address() {
+    let lobby = Server::start(kind("lobby")).await;
+    let dir = std::env::temp_dir().join(format!("titan-proxy-icon-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("titan-proxy.toml");
+    std::fs::write(dir.join("secret"), SECRET).unwrap();
+    std::fs::write(dir.join("server-icon.png"), b"\x89PNG\r\n\x1a\nnot really a picture").unwrap();
+    std::fs::write(&path, format!("online_mode = false\nmotd = \"Everything\"\nlog_to_file = false\nforwarding_secret_file = \"secret\"\ntry = [\"lobby\"]\n[servers]\nlobby = \"{}\"\n[host_motd]\n\"survival.example.com\" = \"Survival\"\n", lobby.addr)).unwrap();
+    let proxy = Arc::new(Proxy::new(Config::load(&path).unwrap(), path.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = proxy.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, peer) = listener.accept().await.unwrap();
+            crate::connection(stream, peer, serving.clone());
+        }
+    });
+    let plain = server_list(addr, "play.example.com").await;
+    assert_eq!(plain["description"]["text"], "Everything");
+    assert_eq!(plain["favicon"], "data:image/png;base64,iVBORw0KGgpub3QgcmVhbGx5IGEgcGljdHVyZQ==");
+    assert_eq!(plain["players"]["sample"].as_array().map(Vec::len), Some(0));
+    assert_eq!(server_list(addr, "Survival.Example.com").await["description"]["text"], "Survival");
+    // The lists were made beside the settings, with their notes.
+    assert!(dir.join("banned.txt").exists() && dir.join("whitelist.txt").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

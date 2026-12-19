@@ -139,6 +139,21 @@ admin's name, and the proxy warns about that when it starts.
 at all. The console, an admin's `/send` and plugins on a server can still
 put anyone there.
 
+### Groups of servers
+
+Several servers that do the same job can share a name:
+
+```toml
+try = ["lobbies"]
+
+[groups]
+lobbies = ["lobby1", "lobby2", "lobby3"]
+```
+
+A player sent to a group is put on whichever of its servers is up and has
+the fewest players. A group's name works wherever a server's does: in `try`,
+`[forced_hosts]`, `/server`, `/send` and the console.
+
 ### Switching things off
 
 `disabled_commands` turns off any of the proxy's commands in game: `server`,
@@ -162,6 +177,11 @@ particular servers, for one proxy behind several domain names.
 | `send <player\|all> <server>` | Move players |
 | `kick <player> [reason]` | Disconnect a player |
 | `alert <message>` | Say something to everyone |
+| `ban <player> [reason]` | Keep a player, UUID or address off every server |
+| `unban <player>`, `banlist` | Lift a ban; show them all |
+| `whitelist on\|off\|list` | Let in only the players on the whitelist |
+| `whitelist add\|remove <player>` | Change who is on it |
+| `maintenance on [kick]\|off` | Close the network to everyone but admins |
 | `reload` | Read `titan-proxy.toml` again without disconnecting anyone |
 | `stats` | How much has passed through |
 | `stop` | Stop the proxy |
@@ -169,6 +189,48 @@ particular servers, for one proxy behind several domain names.
 `reload` takes in new and changed servers, the `try` list, admins, limits and
 the rest while players stay on. If the file has a mistake, nothing changes and
 the mistake is named. Only `bind` and `worker_threads` need a restart.
+
+## Bans, the whitelist and maintenance
+
+These are checked once, at the proxy, so they cover every server behind it
+and nobody who is turned away reaches one.
+
+- **`banned.txt`** lists who may not join: a name, a UUID or an address on
+  each line, with the reason after it if you like. `ban` and `unban` in the
+  console change the file; a banned player who is online is disconnected at
+  once.
+- **`whitelist.txt`** lists who may join while the whitelist is on
+  (`whitelist = true`, or `whitelist on` in the console). Admins always may.
+- **Maintenance** (`maintenance on`) lets only admins join and shows
+  `maintenance_motd` in the server list, with "Maintenance" in place of the
+  player count. Players already on stay on, unless you type
+  `maintenance on kick`.
+
+Both files sit beside `titan-proxy.toml`, are made on first start, and are
+read again by `reload`.
+
+## Which servers are up
+
+Every `health_check_seconds` (10 unless changed) the proxy asks each server
+whether it is up. One that does not answer is passed over at once when
+players join or are moved, instead of being waited for, and shows as offline
+in `/server` and `list`. The console says when a server stops answering and
+when it is back.
+
+## The server list
+
+- **Picture:** put a 64x64 PNG called `server-icon.png` beside the settings.
+- **Who is online:** holding the mouse over the player count shows up to a
+  dozen names (`show_players_in_list = false` hides them).
+- **A message for each address:** `[host_motd]` gives players who typed a
+  particular address their own message.
+
+## The log
+
+What the console shows is also kept in `logs/latest.log`, with the date and
+time on each line. When the proxy starts, the last run's log is packed into
+`logs/<date>-<n>.log.gz`; the newest 30 are kept. `log_to_file = false`
+turns it off.
 
 ## Floods of connections
 

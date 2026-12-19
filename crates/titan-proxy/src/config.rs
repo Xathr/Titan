@@ -39,6 +39,12 @@ pub struct Config {
     pub restricted_servers: Vec<String>,
     pub disabled_commands: Vec<String>,
     pub disabled_plugin_requests: Vec<String>,
+    pub whitelist: bool,
+    pub maintenance: bool,
+    pub maintenance_motd: String,
+    pub show_players_in_list: bool,
+    pub health_check_seconds: u64,
+    pub log_to_file: bool,
     pub proxy_protocol: bool,
     pub ping_passthrough: bool,
     pub fallback_on_kick: bool,
@@ -56,6 +62,10 @@ pub struct Config {
     pub forced_hosts: BTreeMap<String, Vec<String>>,
     /// Servers that are told who a player is in another way than `forwarding`.
     pub server_forwarding: BTreeMap<String, Forwarding>,
+    /// A name for several servers that do the same job: players are spread over them.
+    pub groups: BTreeMap<String, Vec<String>>,
+    /// The server list's message for players who typed a given address.
+    pub host_motd: BTreeMap<String, String>,
     /// The shared secret for forwarding, read from `forwarding_secret_file`.
     #[serde(skip)]
     pub secret: Vec<u8>,
@@ -81,6 +91,12 @@ impl Default for Config {
             restricted_servers: Vec::new(),
             disabled_commands: Vec::new(),
             disabled_plugin_requests: Vec::new(),
+            whitelist: false,
+            maintenance: false,
+            maintenance_motd: "§cDown for maintenance. Back soon!".to_owned(),
+            show_players_in_list: true,
+            health_check_seconds: 10,
+            log_to_file: true,
             proxy_protocol: false,
             ping_passthrough: false,
             fallback_on_kick: true,
@@ -93,6 +109,8 @@ impl Default for Config {
             servers: BTreeMap::from([("lobby".to_owned(), "127.0.0.1:25566".to_owned())]),
             forced_hosts: BTreeMap::new(),
             server_forwarding: BTreeMap::new(),
+            groups: BTreeMap::new(),
+            host_motd: BTreeMap::new(),
             secret: Vec::new(),
         }
     }
@@ -118,6 +136,19 @@ max_players = 100
 
 # Ask the first server in `try` for the server list entry instead of using the two lines above.
 ping_passthrough = false
+# Show who is online when the mouse is over the player count in the server list.
+show_players_in_list = true
+# A picture for the server list: put a 64x64 PNG called server-icon.png beside this file.
+
+# Only players listed in whitelist.txt (and admins) may join. Players in banned.txt can
+# never join. Both files are beside this one and cover every server behind the proxy;
+# "ban", "unban" and "whitelist" in the console change them.
+whitelist = false
+
+# Start with the network closed to everyone but admins, with this message in the server
+# list. "maintenance on" and "maintenance off" in the console switch it while running.
+maintenance = false
+maintenance_motd = "§cDown for maintenance. Back soon!"
 
 # Check each player's account with Mojang. Leave on unless every player is offline-mode.
 # The servers behind the proxy must have their own online mode OFF: the proxy does the checking.
@@ -191,9 +222,15 @@ proxy_protocol = false
 # enough for thousands of players; more threads cost a little more CPU, not less.
 worker_threads = 0
 connect_timeout_seconds = 5
+# How often each server is asked whether it is up, in seconds (0 = never). A server
+# that is down is passed over at once instead of being waited for.
+health_check_seconds = 10
+# Keep what the console shows in logs/latest.log as well (older logs are packed away).
+log_to_file = true
 debug = false
 
 # Where a player goes on joining: the first server in the list that lets them in.
+# A name here (and in /server, /send and [forced_hosts]) can also be a group from [groups].
 try = ["lobby"]
 
 # The servers behind the proxy: a name for each and its address.
@@ -208,6 +245,15 @@ lobby = "127.0.0.1:25566"
 # Servers that need another kind of forwarding than the one set above.
 [server_forwarding]
 # oldspigot = "legacy"
+
+# Several servers that do the same job under one name. A player sent to the group is put
+# on whichever of them is up and has the fewest players.
+[groups]
+# lobbies = ["lobby1", "lobby2"]
+
+# A different message in the server list for players who typed a given address.
+[host_motd]
+# "survival.example.com" = "§aSurvival"
 "#;
 
 impl Config {
@@ -231,15 +277,27 @@ impl Config {
             return Err("no servers are listed under [servers]".to_owned());
         }
         let known = |name: &String, place: &str| if self.servers.contains_key(name) { Ok(()) } else { Err(format!("{place} names the server \"{name}\", which is not under [servers]")) };
+        let place = |name: &String, where_: &str| if self.is_place(name) { Ok(()) } else { Err(format!("{where_} names \"{name}\", which is neither under [servers] nor under [groups]")) };
+        for (group, members) in &self.groups {
+            if self.servers.contains_key(group) {
+                return Err(format!("\"{group}\" is both a server and a group: give one of them another name"));
+            }
+            if members.is_empty() {
+                return Err(format!("the group \"{group}\" has no servers in it"));
+            }
+            for name in members {
+                known(name, &format!("the group \"{group}\""))?;
+            }
+        }
         if self.try_order.is_empty() {
             return Err("`try` lists no servers".to_owned());
         }
         for name in &self.try_order {
-            known(name, "`try`")?;
+            place(name, "`try`")?;
         }
         for (host, names) in &self.forced_hosts {
             for name in names {
-                known(name, &format!("[forced_hosts] \"{host}\""))?;
+                place(name, &format!("[forced_hosts] \"{host}\""))?;
             }
         }
         for name in self.server_forwarding.keys() {
@@ -272,6 +330,21 @@ impl Config {
     /// Whether any server needs the shared secret.
     pub fn needs_secret(&self) -> bool {
         self.servers.keys().any(|s| matches!(self.forwarding_for(s), Forwarding::Modern | Forwarding::Bungeeguard))
+    }
+
+    /// Whether a name is a server or a group of them.
+    pub fn is_place(&self, name: &str) -> bool {
+        self.servers.contains_key(name) || self.groups.contains_key(name)
+    }
+
+    /// A server's or group's name as it is written in the settings, whatever the case it was typed in.
+    pub fn place_named(&self, typed: &str) -> Option<&String> {
+        self.servers.keys().chain(self.groups.keys()).find(|name| name.eq_ignore_ascii_case(typed))
+    }
+
+    /// The servers a name stands for: itself, or the members of the group it names.
+    pub fn members<'a>(&'a self, place: &'a String) -> &'a [String] {
+        self.groups.get(place).map_or(std::slice::from_ref(place), Vec::as_slice)
     }
 
     /// Whether one of the proxy's in-game commands is switched on.
@@ -356,6 +429,20 @@ mod tests {
         assert_eq!(config.servers_for("other"), ["a"]);
         assert_eq!((config.forwarding_for("a"), config.forwarding_for("b")), (Forwarding::Modern, Forwarding::Legacy));
         assert!(config.needs_secret());
+    }
+
+    #[test]
+    fn groups_stand_for_their_servers() {
+        let config: Config = toml::from_str("try = [\"lobbies\", \"b\"]\n[servers]\nl1 = \"h:1\"\nl2 = \"h:2\"\nb = \"h:3\"\n[groups]\nlobbies = [\"l1\", \"l2\"]").unwrap();
+        config.check().unwrap();
+        assert_eq!(config.members(&"lobbies".to_owned()), ["l1", "l2"]);
+        assert_eq!(config.members(&"b".to_owned()), ["b"]);
+        assert_eq!(config.place_named("LOBBIES").map(String::as_str), Some("lobbies"));
+        assert!(config.is_place("lobbies") && config.is_place("b") && !config.is_place("c"));
+        let err = |text: &str| toml::from_str::<Config>(text).unwrap().check().unwrap_err();
+        assert!(err("[groups]\nlobby = [\"lobby\"]").contains("both a server and a group"));
+        assert!(err("[groups]\nall = [\"nowhere\"]").contains("\"nowhere\""));
+        assert!(err("[groups]\nnone = []").contains("no servers"));
     }
 
     #[test]
