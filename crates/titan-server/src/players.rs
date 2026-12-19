@@ -348,6 +348,9 @@ pub struct Players {
     dim: Option<u8>,
 }
 
+/// A player with what is in their hands: who, where, and the names of the items in the main hand and the other.
+pub type Holding = (Uuid, (f64, f64, f64), [Option<&'static str>; 2]);
+
 impl Players {
     #[cfg(test)]
     pub fn new(max: usize) -> Self {
@@ -558,8 +561,19 @@ impl Players {
         self.members().values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3).map(|m| ((m.motion.x, m.motion.y + 1.62, m.motion.z), (m.motion.yaw, m.motion.pitch))).collect()
     }
 
-    /// What each player (not the onlookers) holds in their hands: who, where, and the items' names.
-    pub fn holding(&self) -> Vec<(Uuid, (f64, f64, f64), [Option<&'static str>; 2])> {
+    /// The players wearing something of a kind (gold, which piglins respect; a
+    /// carved pumpkin, which hides a stare from an enderman).
+    pub fn wearing(&self, what: fn(&str) -> bool) -> std::collections::HashSet<Uuid> {
+        self.members().iter().filter(|(_, m)| (5..=8u8).filter_map(|s| m.slots.get(&s)).filter_map(|raw| crate::container::item_of(raw)).filter_map(crate::drops::item_name).any(what)).map(|(id, _)| *id).collect()
+    }
+
+    /// Each player's eyes with who they are, for creatures that mind being looked at.
+    pub fn gazes(&self) -> Vec<(Uuid, Gaze)> {
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, ((m.motion.x, m.motion.y + 1.62, m.motion.z), (m.motion.yaw, m.motion.pitch)))).collect()
+    }
+
+    /// What each player (not the onlookers) holds in their hands.
+    pub fn holding(&self) -> Vec<Holding> {
         let name = |m: &Member, slot: u8| m.slots.get(&slot).and_then(|raw| crate::container::item_of(raw)).and_then(crate::drops::item_name);
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), [name(m, 36 + m.selected), name(m, 45)])).collect()
     }
