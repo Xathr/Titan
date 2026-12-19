@@ -965,9 +965,18 @@ impl Packet for ContainerSetContent {
 /// anything after a count of 0 would be read as the next stack and throw the
 /// whole packet out of line, which makes the game drop the connection.
 pub fn put_stack(out: &mut Vec<u8>, stack: &[u8]) {
-    match stack.first() {
-        None | Some(0) => out.push(0),
-        Some(_) => out.extend_from_slice(stack),
+    let mut r = Reader::new(stack);
+    match (r.read_varint(), r.read_varint()) {
+        // Nothing, none, or air.
+        (Err(_), _) | (Ok(..=0), _) | (_, Err(_)) | (_, Ok(0)) => out.push(0),
+        (Ok(_), Ok(_)) => {
+            out.extend_from_slice(stack);
+            // A count and an item with nothing after: the game still reads the two
+            // counts of data components (added, removed), so they are put in.
+            if r.is_empty() {
+                out.extend_from_slice(&[0, 0]);
+            }
+        }
     }
 }
 
@@ -2866,8 +2875,8 @@ mod slot_tests {
     #[test]
     fn blank_and_emptied_stacks_go_out_as_an_empty_slot() {
         let mut out = Vec::new();
-        ContainerSetContent { window: 1, state_id: 2, stacks: vec![vec![], vec![0, 5, 0, 0], vec![3, 5, 0, 0]], carried: vec![] }.encode(&mut out);
-        assert_eq!(out, [1, 2, 3, 0, 0, 3, 5, 0, 0, 0]);
+        ContainerSetContent { window: 1, state_id: 2, stacks: vec![vec![], vec![0, 5, 0, 0], vec![3, 5, 0, 0], vec![2, 0], vec![4, 7]], carried: vec![] }.encode(&mut out);
+        assert_eq!(out, [1, 2, 5, 0, 0, 3, 5, 0, 0, 0, 4, 7, 0, 0, 0], "blank, none, a stack, air, and one missing its component counts");
     }
 
     #[test]

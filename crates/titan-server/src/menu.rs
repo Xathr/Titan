@@ -56,13 +56,19 @@ impl Stack {
     }
 
     pub fn to_raw(&self) -> Vec<u8> {
-        if self.is_empty() {
+        // Nothing, or a count of air (a count put on an empty slot), is an empty slot.
+        if self.is_empty() || self.item == 0 {
             return vec![0];
         }
         let mut out = Vec::with_capacity(4 + self.data.len());
         write_varint(&mut out, self.count as u32);
         write_varint(&mut out, self.item as u32);
-        out.extend_from_slice(&self.data);
+        if self.data.is_empty() {
+            // No data components: the two counts (added, removed) are still written.
+            out.extend_from_slice(&[0, 0]);
+        } else {
+            out.extend_from_slice(&self.data);
+        }
         out
     }
 

@@ -1457,10 +1457,8 @@ fn cell_flags(shared: &Shared, x: i32, y: i32, z: i32) -> u8 {
                     PASS
                 } else if blocks.fluid_of(state).is_some() {
                     0
-                } else if walk_through(blocks.name_of(state)) {
-                    PASS
-                } else if blocks.property(state, "open") == Some("true") && (blocks.name_of(state).ends_with("_door") || blocks.name_of(state).ends_with("fence_gate")) {
-                    // An open door or gate is a way through.
+                } else if height_of(blocks, state) == 0 {
+                    // Nothing to bump into: plants, torches, rails, redstone, signs, open doors.
                     PASS
                 } else {
                     FIRM
@@ -1469,6 +1467,63 @@ fn cell_flags(shared: &Shared, x: i32, y: i32, z: i32) -> u8 {
             .collect()
     });
     flags.get(usize::from(state)).copied().unwrap_or(0)
+}
+
+/// How high what can be bumped into in a block state reaches, in sixteenths of
+/// a block: 0 for nothing (air, plants, torches, rails), 8 for a slab, 15 for
+/// a path, 16 for a full block, 24 for a fence or wall. From the game's own
+/// collision shapes (`data/collision.bin`, a byte for each state). An open
+/// door or gate is a way through.
+fn height_of(blocks: &crate::world::WorldBlocks, state: u16) -> u8 {
+    static HEIGHTS: &[u8] = include_bytes!("../data/collision.bin");
+    if blocks.property(state, "open") == Some("true") && (blocks.name_of(state).ends_with("_door") || blocks.name_of(state).ends_with("fence_gate")) {
+        return 0;
+    }
+    HEIGHTS.get(usize::from(state)).copied().unwrap_or(16)
+}
+
+/// The top of what can be bumped into in a cell, in sixteenths; 255 where
+/// the chunk is not in memory (nothing goes there).
+fn top(shared: &Shared, x: i32, y: i32, z: i32) -> u8 {
+    let Some(state) = shared.world.block_at_resident(x, y, z) else { return 255 };
+    static TOPS: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let tops = TOPS.get_or_init(|| {
+        let blocks = shared.world.blocks();
+        (0..blocks.states()).map(|s| height_of(blocks, s as u16)).collect()
+    });
+    tops.get(usize::from(state)).copied().unwrap_or(16)
+}
+
+/// Blocks low enough to stand in the cell they fill: slabs, carpets, snow, beds.
+const LOW: u8 = 9;
+
+/// The cell a creature's feet count as being in: a little above its feet, so
+/// standing on a path (just under the cell) or a slab (in it) both count as
+/// the cell above the ground.
+fn feet_cell(y: f64) -> i32 {
+    cell(y + 0.4)
+}
+
+/// Where a creature whose feet are in the cell `y` of a column stands: on
+/// something low in that cell, or on the block below. `None` if there is
+/// nothing to stand on there, or no room above it.
+fn surface(shared: &Shared, x: i32, y: i32, z: i32, doors: bool) -> Option<f64> {
+    let clear = |h: i32| top(shared, x, h, z) == 0 || (doors && wooden_door(shared, x, h, z));
+    let here = top(shared, x, y, z);
+    let floor = if here == 0 || (doors && wooden_door(shared, x, y, z)) {
+        let below = top(shared, x, y - 1, z);
+        // A fence or wall below is too tall to stand on; nothing below, nothing to stand on.
+        if !(LOW + 1..=16).contains(&below) {
+            return None;
+        }
+        f64::from(y - 1) + f64::from(below) / 16.0
+    } else if here <= LOW {
+        f64::from(y) + f64::from(here) / 16.0
+    } else {
+        return None;
+    };
+    // Room for its body: the next cell up, and the one above that when it stands raised.
+    (clear(y + 1) && (floor <= f64::from(y) + 0.05 || clear(y + 2))).then_some(floor)
 }
 
 /// Whether a block of this name can be walked through: small plants and thin snow.
@@ -3561,7 +3616,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 }
             } else if m.on_ground {
                 // Work out a way round what is in between, again every so often.
-                let here = (cell(m.pos.0), cell(m.pos.1 + 0.01), cell(m.pos.2));
+                let here = (cell(m.pos.0), feet_cell(m.pos.1), cell(m.pos.2));
                 if m.repath == 0 {
                     m.repath = if m.hunting { 20 } else { 60 };
                     m.path = find_path_through(shared, here, (cell(tx), cell(tz)), m.kind == Kind::Villager).unwrap_or_default();
@@ -3608,21 +3663,53 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     // Sideways: its own steps plus whatever a hit gave it.
     let (mx, mz) = (walk.0 + m.vel.0, walk.1 + m.vel.2);
     if mx != 0.0 || mz != 0.0 {
-        let (nx, nz) = (m.pos.0 + mx, m.pos.2 + mz);
-        let (cx, cz) = (cell(nx), cell(nz));
-        let y = cell(m.pos.1 + 0.01);
-        let fits = |h: i32| passable(shared, cx, h, cz) && passable(shared, cx, h + 1, cz);
         let walking = walk != (0.0, 0.0);
         let flying = m.kind.flies();
-        // It does not walk off a drop of more than one block, but it can be knocked off one.
-        let floor_ahead = firm(cx, y - 1, cz) || firm(cx, y - 2, cz);
-        if fits(y) && (!walking || floor_ahead || !m.on_ground || flying) {
-            m.pos.0 = nx;
-            m.pos.2 = nz;
-        } else if m.on_ground && fits(y + 1) && firm(cx, y, cz) && passable(shared, cell(m.pos.0), y + 2, cell(m.pos.2)) {
-            // A step up of one block.
-            m.pos = (nx, f64::from(y + 1), nz);
-        } else {
+        let y = feet_cell(m.pos.1);
+        // Tries a move to (nx, nz): onto what is there (up a step or a block, or
+        // down one), or into the open where it will fall, but not off a big drop.
+        let go = |m: &mut Mob, nx: f64, nz: f64| -> bool {
+            let (cx, cz) = (cell(nx), cell(nz));
+            if cx == cell(m.pos.0) && cz == cell(m.pos.2) {
+                m.pos.0 = nx;
+                m.pos.2 = nz;
+                return true;
+            }
+            let open = |h: i32| top(shared, cx, h, cz) == 0;
+            if flying {
+                if open(cell(m.pos.1)) && open(cell(m.pos.1) + 1) {
+                    m.pos.0 = nx;
+                    m.pos.2 = nz;
+                    return true;
+                }
+                return false;
+            }
+            for dy in [0, 1, -1] {
+                let Some(floor) = surface(shared, cx, y + dy, cz, false).or_else(|| (strider && lava_at(shared, cx, y + dy - 1, cz) && open(y + dy) && open(y + dy + 1)).then(|| f64::from(y + dy))) else { continue };
+                let rise = floor - m.pos.1;
+                // Up to 0.6 is a step; up to a block a jump, from the ground with room overhead.
+                if rise > 1.05 || (rise > 0.6 && !(m.on_ground && passable(shared, cell(m.pos.0), cell(m.pos.1) + 2, cell(m.pos.2)))) || (rise > 0.01 && !m.on_ground) {
+                    continue;
+                }
+                m.pos = (nx, m.pos.1.max(floor), nz);
+                return true;
+            }
+            // Open air: it falls, which it does not walk into if the ground is more than two blocks down.
+            if open(y) && open(y + 1) {
+                let ground_near = (1..=3).any(|d| top(shared, cx, y - d, cz) != 0 || (strider && lava_at(shared, cx, y - d, cz)));
+                if !walking || !m.on_ground || ground_near {
+                    m.pos.0 = nx;
+                    m.pos.2 = nz;
+                    return true;
+                }
+            }
+            false
+        };
+        let (nx, nz) = (m.pos.0 + mx, m.pos.2 + mz);
+        // Straight on, or else sliding along whatever is in the way, as bodies do.
+        let moved = go(m, nx, nz) || (mx != 0.0 && go(m, nx, m.pos.2) && { m.vel.2 = 0.0; true }) || (mz != 0.0 && go(m, m.pos.0, nz) && { m.vel.0 = 0.0; true });
+        if !moved {
+            let (cx, cz) = (cell(nx), cell(nz));
             m.vel.0 = 0.0;
             m.vel.2 = 0.0;
             // A villager opens a wooden door in its way (and shuts it behind it, below).
@@ -3641,7 +3728,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 m.fall = 0.0;
             } else if walking {
                 m.repath = 0; // look for another way
-                if !m.hunting && m.path.is_empty() {
+                m.path.clear();
+                if !m.hunting {
                     m.target = None;
                     m.wait = rng.range(10.0, 40.0) as u32;
                 }
@@ -3674,14 +3762,34 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
             m.vel.1 *= 0.6;
         }
         let ny = m.pos.1 + m.vel.1;
-        if m.vel.1 <= 0.0 && firm(cx, cell(ny), cz) {
-            m.fall += (m.pos.1 - f64::from(cell(ny) + 1)).max(0.0) as f32;
+        // What it would land on: the top of something in the cell it falls into, or of
+        // something taller than a block (a fence) below that, between here and there.
+        let landing = if m.vel.1 <= 0.0 {
+            [cell(ny), cell(ny) - 1]
+                .into_iter()
+                .filter_map(|c| {
+                    // Unloaded ground counts as solid, so nothing falls out of the world.
+                    let t = top(shared, cx, c, cz);
+                    let t = if t == 255 { 16 } else { t };
+                    match t {
+                        0 if strider && lava_at(shared, cx, c, cz) => Some(f64::from(c + 1)), // a strider stands on lava
+                        0 => None,
+                        t => Some(f64::from(c) + f64::from(t) / 16.0),
+                    }
+                })
+                .filter(|&s| s >= ny - 1e-9 && s <= m.pos.1 + 1e-6)
+                .fold(None, |best: Option<f64>, s| Some(best.map_or(s, |b| b.max(s))))
+        } else {
+            None
+        };
+        if let Some(floor) = landing {
+            m.fall += (m.pos.1 - floor).max(0.0) as f32;
             // Landing hurts by a point for every block fallen past three.
             if m.fall > 3.0 && !m.kind.falls_softly() && !matches!(block_here(shared, cx, cell(ny), cz), "slime_block" | "hay_block" | "honey_block") {
                 m.harm = (m.fall - 3.0).ceil();
             }
             m.fall = 0.0;
-            m.pos.1 = f64::from(cell(ny) + 1);
+            m.pos.1 = floor;
             m.vel.1 = 0.0;
             m.on_ground = true;
         } else if m.vel.1 > 0.0 && !passable(shared, cx, cell(ny + 1.0), cz) {
@@ -4950,7 +5058,11 @@ fn find_path_through(shared: &Shared, from: (i32, i32, i32), to: (i32, i32), doo
     open.push((Reverse(h(from)), 0, from));
     came.insert(from, (from, 0));
     let mut looked = 0;
-    let room = |x: i32, y: i32, z: i32| passable(shared, x, y, z) || (doors && wooden_door(shared, x, y, z));
+    let room = |x: i32, y: i32, z: i32| top(shared, x, y, z) == 0 || (doors && wooden_door(shared, x, y, z));
+    // Where it stands at the start: if not on anything (in the air, in water), on its cell's floor.
+    let start_floor = surface(shared, from.0, from.1, from.2, doors).unwrap_or(f64::from(from.1));
+    let mut floors: HashMap<Cell, f64> = HashMap::new();
+    floors.insert(from, start_floor);
     while let Some((_, cost, node)) = open.pop() {
         if h(node) <= 1 {
             // Walk back to the start.
@@ -4968,9 +5080,16 @@ fn find_path_through(shared: &Shared, from: (i32, i32, i32), to: (i32, i32), doo
         }
         for (dx, dz) in [(1, 0), (-1, 0), (0, 1), (0, -1)] {
             let (x, z) = (node.0 + dx, node.2 + dz);
-            // Level, one step up (with headroom to climb), or one step down.
-            let next = [node.1, node.1 + 1, node.1 - 1].into_iter().find(|&y| room(x, y, z) && room(x, y + 1, z) && firm(shared, x, y - 1, z) && (y <= node.1 || passable(shared, node.0, node.1 + 2, node.2)) && (y >= node.1 || room(x, node.1 + 1, z)));
-            let Some(y) = next else { continue };
+            // Level, up a step or a block (with room overhead to jump), or down one.
+            let here = floors[&node];
+            let next = [node.1, node.1 + 1, node.1 - 1].into_iter().find_map(|y| {
+                let floor = surface(shared, x, y, z, doors)?;
+                let rise = floor - here;
+                let ok = rise <= 1.05 && (rise <= 0.6 || room(node.0, node.1 + 2, node.2)) && (y >= node.1 || room(x, node.1 + 1, z));
+                ok.then_some((y, floor))
+            });
+            let Some((y, floor)) = next else { continue };
+            floors.entry((x, y, z)).or_insert(floor);
             let (n, c) = ((x, y, z), cost + 1);
             if came.get(&n).is_none_or(|&(_, old)| c < old) {
                 came.insert(n, (node, c));
@@ -7533,6 +7652,70 @@ mod tests {
         assert!(top > -59.6, "it left the ground");
         assert!(m.pos.0 > 1.0 && m.pos.0 < 2.5, "knocked back about a block: {}", m.pos.0);
         assert_eq!((m.pos.1, m.on_ground, m.vel.0), (-60.0, true, 0.0));
+    }
+
+    #[test]
+    fn what_creatures_bump_into_is_the_games_collision() {
+        let shared = flat();
+        let blocks = shared.world.blocks();
+        let height = |spec: &str| height_of(blocks, blocks.parse_state(spec).unwrap());
+        assert_eq!((height("stone"), height("oak_slab"), height("oak_slab[type=top]"), height("oak_fence"), height("cobblestone_wall")), (16, 8, 16, 24, 24));
+        assert_eq!((height("dirt_path"), height("farmland"), height("white_carpet"), height("chest"), height("soul_sand")), (15, 15, 1, 14, 14));
+        for nothing in ["torch", "rail", "redstone_wire", "wheat", "sugar_cane", "short_grass", "oak_sign", "oak_door[open=true]", "oak_fence_gate[open=true]"] {
+            assert_eq!(height(nothing), 0, "{nothing}");
+        }
+        assert_eq!(height("oak_door"), 16);
+    }
+
+    /// Walks a creature towards a spot for a while; where it ended up.
+    fn walk_to(shared: &Shared, from: (f64, f64, f64), to: (f64, f64), ticks: usize) -> Mob {
+        let mut rng = Rng(7);
+        let mut m = pig(from);
+        m.on_ground = true;
+        m.target = Some(to);
+        m.hunting = true; // keeps going for the target
+        for _ in 0..ticks {
+            step(shared, &mut m, &mut rng);
+            if ((m.pos.0 - to.0).powi(2) + (m.pos.2 - to.1).powi(2)).sqrt() < 0.5 {
+                break;
+            }
+        }
+        m
+    }
+
+    #[test]
+    fn creatures_walk_over_torches_rails_and_crops_and_onto_slabs_and_paths() {
+        let shared = flat();
+        let blocks = shared.world.blocks();
+        let put = |pos, spec: &str| shared.world.set_block(pos, blocks.parse_state(spec).unwrap(), |_| {}).unwrap();
+        // Things underfoot that are no obstacle.
+        put((2, -60, 0), "torch");
+        put((3, -60, 0), "rail");
+        put((4, -60, 0), "wheat");
+        // A slab, then a full block from the slab, then down onto a path.
+        put((6, -60, 0), "oak_slab");
+        put((7, -60, 0), "stone");
+        put((8, -61, 0), "dirt_path");
+        let m = walk_to(&shared, (0.5, -60.0, 0.5), (9.5, 0.5), 400);
+        assert!((m.pos.0 - 9.5).abs() < 0.6, "it got past them all: {:?}", m.pos);
+        // A fence is too tall to step or jump onto: it goes round.
+        let shared = flat();
+        let blocks = shared.world.blocks();
+        for z in -1..=1 {
+            shared.world.set_block((3, -60, z), blocks.parse_state("oak_fence").unwrap(), |_| {}).unwrap();
+        }
+        let m = walk_to(&shared, (0.5, -60.0, 0.5), (6.5, 0.5), 400);
+        assert!((m.pos.0 - 6.5).abs() < 0.6 && m.pos.1 < -59.5, "round the fence, not over it: {:?}", m.pos);
+    }
+
+    #[test]
+    fn a_creature_slides_along_a_wall_instead_of_stopping_at_a_corner() {
+        let shared = flat();
+        // A wall along x = 2, from z = -1 up to z = 0, and the creature off-centre heading past its end.
+        shared.world.set_block((2, -60, 0), 1, |_| {}).unwrap();
+        shared.world.set_block((2, -59, 0), 1, |_| {}).unwrap();
+        let m = walk_to(&shared, (1.2, -60.0, 0.9), (4.5, 1.5), 200);
+        assert!((m.pos.0 - 4.5).abs() < 0.6 && (m.pos.2 - 1.5).abs() < 0.6, "it got round the corner: {:?}", m.pos);
     }
 
     #[test]
