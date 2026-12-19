@@ -4,6 +4,7 @@
 titan.toml
 *.log
 /plugin-example/target
+/plugin-homes-and-warps/target
 /plugins
 /ops.txt
 /banned.txt

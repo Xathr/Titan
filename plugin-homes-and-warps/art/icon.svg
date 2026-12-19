@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <radialGradient id="bg" cx=".5" cy=".4" r=".8"><stop offset="0" stop-color="#232a36"/><stop offset="1" stop-color="#0b0d11"/></radialGradient>
+    <linearGradient id="roof" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ff8a3d"/><stop offset="1" stop-color="#d84e08"/></linearGradient>
+    <linearGradient id="wall" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#ffe6c2"/><stop offset="1" stop-color="#f0c890"/></linearGradient>
+    <linearGradient id="side" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e3b679"/><stop offset="1" stop-color="#c9985a"/></linearGradient>
+    <linearGradient id="ring" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#2f9fc4"/><stop offset=".45" stop-color="#c9f5ff"/><stop offset=".7" stop-color="#6fd6f0"/><stop offset="1" stop-color="#2f9fc4"/></linearGradient>
+    <radialGradient id="glow" cx=".5" cy=".5" r=".5"><stop offset="0" stop-color="#9fe6f7" stop-opacity=".9"/><stop offset="1" stop-color="#2f9fc4" stop-opacity="0"/></radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="96" fill="url(#bg)"/>
+  <g fill="#fff" opacity=".7"><rect x="70" y="80" width="10" height="10"/><rect x="430" y="96" width="8" height="8"/><rect x="420" y="420" width="10" height="10"/><rect x="88" y="404" width="8" height="8"/></g>
+  <!-- the warp: a glowing ring behind the house -->
+  <circle cx="300" cy="230" r="150" fill="url(#glow)" opacity=".35"/>
+  <g transform="rotate(-20 300 230)" fill="none">
+    <ellipse cx="300" cy="230" rx="170" ry="58" stroke="#1f6f89" stroke-width="6"/>
+    <path d="M130,230 A170,58 0 0 1 470,230" stroke="url(#ring)" stroke-width="20"/>
+  </g>
+  <!-- the house, a block with a roof -->
+  <g transform="translate(-8 30)">
+    <polygon points="250,250 360,195 360,330 250,385" fill="url(#side)"/>
+    <polygon points="120,195 250,250 250,385 120,330" fill="url(#wall)"/>
+    <!-- a four-sided roof over the block's top (corners 120,195 250,250 360,195 230,140), overhanging a little -->
+    <polygon points="104,198 250,262 240,78" fill="url(#roof)"/>
+    <polygon points="250,262 376,196 240,78" fill="#b8400a"/>
+    <polygon points="104,198 250,262 250,272 104,208" fill="#8f2f06"/>
+    <polygon points="250,262 376,196 376,206 250,272" fill="#6e2404"/>
+    <!-- the door -->
+    <polygon points="160,268 204,286 204,372 160,354" fill="#7a3a12"/>
+    <polygon points="164,276 200,291 200,312 164,297" fill="#9fe6f7" opacity=".9"/>
+    <!-- a window -->
+    <polygon points="285,270 330,248 330,282 285,304" fill="#9fe6f7"/>
+    <polygon points="285,270 330,248 330,256 285,278" fill="#ffffff" opacity=".6"/>
+  </g>
+  <g transform="rotate(-20 300 230)" fill="none">
+    <path d="M130,230 A170,58 0 0 0 470,230" stroke="#0b0d11" stroke-opacity=".45" stroke-width="26"/>
+    <path d="M130,230 A170,58 0 0 0 470,230" stroke="url(#ring)" stroke-width="20"/>
+    <path d="M134,236 A166,52 0 0 0 466,236" stroke="#ffffff" stroke-opacity=".55" stroke-width="3"/>
+  </g>
+  <!-- small blocks on the ring: the warps -->
+  <g transform="translate(140 318)"><polygon points="0,-18 16,-9 0,0 -16,-9" fill="#fff"/><polygon points="-16,-9 0,0 0,18 -16,9" fill="#9fe6f7"/><polygon points="0,0 16,-9 16,9 0,18" fill="#4fb9d6"/></g>
+  <g transform="translate(452 168)"><polygon points="0,-15 13,-7.5 0,0 -13,-7.5" fill="#fff"/><polygon points="-13,-7.5 0,0 0,15 -13,7.5" fill="#9fe6f7"/><polygon points="0,0 13,-7.5 13,7.5 0,15" fill="#4fb9d6"/></g>
+</svg>
