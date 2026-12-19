@@ -270,6 +270,8 @@ struct Member {
     harm: Option<(f32, &'static str)>,
     /// Whether the blow waiting is from an axe (see `axe_blow`).
     axe: bool,
+    /// A move to another dimension a plugin asked for, for the player's connection to make.
+    travel: Option<(u8, (f64, f64, f64))>,
     /// Who dealt it (an entity id) and which way it pushes, for a creature's hit.
     hit_by: Option<(i32, (f64, f64))>,
     /// Experience points earned in all, and whether the client has yet to be told.
@@ -322,8 +324,20 @@ impl Member {
     }
 }
 
+/// The slot in window numbering of a player-inventory number (0 to 8 the hotbar, 9 to 35
+/// the rest, 36 to 39 feet, legs, chest and head, 40 the other hand).
+pub fn window_key(index: i32) -> Option<u8> {
+    match index {
+        0..=8 => Some(36 + index as u8),
+        9..=35 => Some(index as u8),
+        36..=39 => Some(44 - index as u8),
+        40 => Some(45),
+        _ => None,
+    }
+}
+
 /// The player-inventory number (as Set Player Inventory counts) of a slot in window numbering.
-fn inventory_index(key: u8) -> Option<i32> {
+pub fn inventory_index(key: u8) -> Option<i32> {
     match key {
         36..=44 => Some(i32::from(key) - 36),
         9..=35 => Some(i32::from(key)),
@@ -767,6 +781,11 @@ impl Players {
         }
     }
 
+    /// Sends a player to a dimension (0 overworld, 1 nether, 2 end) and a spot; their connection makes the move.
+    pub fn send_to_dimension(&self, uuid: Uuid, dim: u8, at: (f64, f64, f64)) -> bool {
+        self.members().get_mut(&uuid).map(|m| m.travel = Some((dim, at))).is_some()
+    }
+
     /// The next blow this player takes is from an axe, which knocks a raised shield aside.
     pub fn axe_blow(&self, uuid: Uuid) {
         if let Some(m) = self.members().get_mut(&uuid) {
@@ -1010,6 +1029,7 @@ impl Players {
                 damage: 0.0,
                 harm: None,
                 axe: false,
+                travel: None,
                 hit_by: None,
                 xp,
                 xp_changed: false,
@@ -1257,6 +1277,11 @@ impl PlayerSlot<'_> {
     }
 
     /// Harm of a named kind dealt since the last call.
+    /// A move to another dimension asked for (and forgets it).
+    pub fn take_travel(&self) -> Option<(u8, (f64, f64, f64))> {
+        self.players.members().get_mut(&self.uuid).and_then(|m| m.travel.take())
+    }
+
     /// Whether the blow just taken was from an axe (and forgets it).
     pub fn take_axe(&self) -> bool {
         self.players.members().get_mut(&self.uuid).is_some_and(|m| std::mem::take(&mut m.axe))

@@ -1556,6 +1556,15 @@ where
                 }
             }
         }
+        // A plugin sent them to another dimension (or a spot in this one).
+        if let Some((dim, to)) = slot.take_travel() {
+            if dim == shared.dim {
+                shared.players.teleport(name, to);
+                vitals.forget_fall();
+            } else if dim <= 2 && (dim == 0 || shared.other().is_some() || home.dimension(dim).dim == dim) {
+                travel = Some((dim, Some(to), 3));
+            }
+        }
         if let Some((dim, place, keep)) = travel.take() {
             let there = home.dimension(dim);
             let to = match place {

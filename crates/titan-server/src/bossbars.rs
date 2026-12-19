@@ -84,6 +84,49 @@ impl BossBars {
         self.bars.lock().unwrap_or_else(|e| e.into_inner()).keys().cloned().collect()
     }
 
+    /// Sets a bar (made if new) and tells players what changed: it comes to those now
+    /// shown it, goes from those no longer, and changes for the rest.
+    pub fn put(&self, players: &crate::players::Players, id: &str, change: impl FnOnce(&mut Bar)) {
+        let mut bars = self.bars.lock().unwrap_or_else(|e| e.into_inner());
+        let before = bars.get(id).cloned();
+        let mut bar = before.clone().unwrap_or(Bar { uuid: Uuid::new_v4(), name: id.to_owned(), color: 6, style: 0, value: 0, max: 100, visible: true, players: Vec::new() });
+        change(&mut bar);
+        let saw: Vec<String> = before.iter().filter(|b| b.visible).flat_map(|b| b.players.clone()).collect();
+        let sees: Vec<String> = if bar.visible { bar.players.clone() } else { Vec::new() };
+        let send = |name: &str, change: BossChange| {
+            if let Some((entity, _)) = players.entity_of(name) {
+                players.send_to(entity, crate::players::frame(&BossEvent { id: bar.uuid, change }));
+            }
+        };
+        for name in saw.iter().filter(|n| !sees.contains(n)) {
+            send(name, BossChange::Remove);
+        }
+        for name in &sees {
+            if saw.contains(name) {
+                send(name, BossChange::Title(bar.name.clone()));
+                send(name, BossChange::Progress(bar.progress()));
+                send(name, BossChange::Style { color: bar.color, notches: bar.style });
+            } else {
+                send(name, bar.add_packet().change);
+            }
+        }
+        bars.insert(id.to_owned(), bar);
+        self.save(&bars);
+    }
+
+    /// Takes a bar away from everyone.
+    pub fn take_away(&self, players: &crate::players::Players, id: &str) {
+        let mut bars = self.bars.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(bar) = bars.remove(id) {
+            for name in &bar.players {
+                if let Some((entity, _)) = players.entity_of(name) {
+                    players.send_to(entity, crate::players::frame(&BossEvent { id: bar.uuid, change: BossChange::Remove }));
+                }
+            }
+            self.save(&bars);
+        }
+    }
+
     /// The bars a player arriving sees.
     pub fn join_packets(&self, player: &str) -> Vec<BossEvent> {
         self.bars.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|b| b.shown_to(player)).map(Bar::add_packet).collect()

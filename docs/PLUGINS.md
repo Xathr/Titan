@@ -221,6 +221,14 @@ happened by returning `1`; `0` lets it go ahead.
 | `random` | | number (`i64`) | A random number. |
 | `read_config` | out pointer, capacity | length, or -1 | The plugin's own settings file, `plugins/<name>.toml`, as text, for the plugin to read as it likes; -1 if there is none. |
 | `write_default_config` | text | | Writes the settings file, but only if there is none yet, so the server owner's changes are kept. Call it in `on_load`. |
+| `spawn_entity` | name, x, y, z (`f64`) | id, or -1 | Makes a creature by the game's name (`zombie`, `villager`); returns the entity id it will have (it appears once the event returns). |
+| `remove_entity` | id | | Takes a creature away at once (no drops). |
+| `nearby_entities` | x, y, z, reach (`f64`), out pointer, capacity | length | The creatures within `reach` blocks, one a line: `id kind x y z`. |
+| `get_inventory` | player, out pointer, capacity | length, or -1 | What a player carries, one slot a line: `slot item count`. Slots: 0 to 8 the hotbar, 9 to 35 the rest, 36 to 39 feet, legs, chest and head, 40 the other hand. |
+| `set_inventory_slot` | player, slot, item, count | | Puts items in a slot (numbered as above); an empty item name or a count of 0 empties it. |
+| `bossbar_set` | id, title, progress (`f32`), colour, style, players | | Shows (or changes) a bar of the plugin's own: `progress` 0 to 1; colour 0 pink, 1 blue, 2 red, 3 green, 4 yellow, 5 purple, 6 white; style 0 plain, 1 to 4 cut into 6, 10, 12 or 20; `players` the names who see it, split by commas or spaces. |
+| `bossbar_remove` | id | | Takes the plugin's bar away. |
+| `teleport_dimension` | player, dimension, x, y, z (`f64`) | 1, or 0 | Sends a player to `overworld`, `the_nether` or `the_end`, at a spot. |
 
 Chat text, titles and messages may use `§` colour codes, for example `§a` for green and `§c` for red, and `§#rrggbb` for any colour.
 

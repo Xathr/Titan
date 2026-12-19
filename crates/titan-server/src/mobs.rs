@@ -1957,6 +1957,41 @@ impl Mobs {
         self.state().dried.insert(pos, now + DRIED_GHAST_STEP);
     }
 
+    /// Makes a creature with a given entity id (one a plugin was promised). False if there is no such creature.
+    pub fn summon_as(&self, shared: &Shared, name: &str, at: (f64, f64, f64), id: i32) -> bool {
+        let Some(kind) = Kind::of_structure(name) else { return false };
+        let mut state = self.state();
+        let State { list, rng, .. } = &mut *state;
+        let m = make(shared, kind, at, None, rng);
+        // Shown under the promised id instead of the one it was made with.
+        shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![m.id] }));
+        let m = Mob { id, ..m };
+        shared.players.broadcast(frame(&SpawnMob { entity_id: id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
+        show_variety(shared, &m);
+        if !m.gear.is_empty() {
+            shared.players.broadcast(frame(&gear_packet(&m)));
+        }
+        list.push(m);
+        true
+    }
+
+    /// Takes a creature away at once (no drops, no death).
+    pub fn despawn(&self, shared: &Shared, entity_id: i32) -> bool {
+        let mut state = self.state();
+        let before = state.list.len();
+        state.list.retain(|m| m.id != entity_id);
+        let gone = state.list.len() != before;
+        if gone {
+            shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![entity_id] }));
+        }
+        gone
+    }
+
+    /// The living creatures within `reach` of a spot: their id, kind's name and where they are.
+    pub fn nearby(&self, at: (f64, f64, f64), reach: f64) -> Vec<(i32, &'static str, (f64, f64, f64))> {
+        self.state().list.iter().filter(|m| m.dead == 0 && (m.pos.0 - at.0).powi(2) + (m.pos.1 - at.1).powi(2) + (m.pos.2 - at.2).powi(2) <= reach * reach).map(|m| (m.id, m.kind.name(), m.pos)).collect()
+    }
+
     pub fn summon(&self, shared: &Shared, name: &str, at: (f64, f64, f64)) {
         let Some(kind) = Kind::of_structure(name) else { return };
         let mut state = self.state();

@@ -45,6 +45,16 @@ pub enum Action {
     Title { player: String, title: String, subtitle: String, times: (i32, i32, i32) },
     /// Particles at a spot, for everyone near.
     Particle { name: String, pos: (f64, f64, f64), count: i32 },
+    /// A creature made under an id already handed to the plugin, and one taken away.
+    Spawn { name: String, pos: (f64, f64, f64), id: i32 },
+    Despawn { id: i32 },
+    /// One of a player's inventory slots set (by player-inventory number), or emptied with no item.
+    SetSlot { player: String, index: i32, item: String, count: i32 },
+    /// A boss bar of the plugin's: its title, how full (0 to 1), colour, style and who sees it; or taken away.
+    BossBar { id: String, title: String, progress: f32, color: i32, style: i32, players: Vec<String> },
+    BossBarGone { id: String },
+    /// A player sent to a dimension (0, 1 or 2) and a spot.
+    Travel { player: String, dim: u8, to: (f64, f64, f64) },
 }
 
 /// A plugin's timer waiting to go off.
@@ -291,6 +301,7 @@ fn linker(engine: &Engine) -> Linker<Host> {
         }
     });
     add_player_calls(&mut linker);
+    add_world_calls(&mut linker);
     add_effect_calls(&mut linker);
     add_network_calls(&mut linker);
     linker
@@ -347,6 +358,71 @@ fn add_player_calls(linker: &mut Linker<Host>) {
         if let (false, Some(text)) = (path.exists(), read_text(&c, p, l)) {
             let _ = std::fs::write(path, text);
         }
+    });
+}
+
+/// Creatures, inventories, boss bars and travel between dimensions.
+fn add_world_calls(linker: &mut Linker<Host>) {
+    // A creature by the game's name; returns the id it will have (it is made once the plugin returns), or -1.
+    let _ = linker.func_wrap("titan", "spawn_entity", |mut c: Caller<'_, Host>, np: i32, nl: i32, x: f64, y: f64, z: f64| -> i32 {
+        let Some(name) = read_text(&c, np, nl).map(|n| n.trim_start_matches("minecraft:").to_owned()) else { return -1 };
+        let Some(shared) = c.data().shared.upgrade() else { return -1 };
+        if crate::mobs::entity_type_of(&name).is_none() {
+            return -1;
+        }
+        let id = shared.next_entity_id();
+        c.data_mut().actions.push(Action::Spawn { name, pos: (x, y, z), id });
+        id
+    });
+    let _ = linker.func_wrap("titan", "remove_entity", |mut c: Caller<'_, Host>, id: i32| {
+        c.data_mut().actions.push(Action::Despawn { id });
+    });
+    // The creatures within `reach` of a spot, one a line: `id kind x y z`.
+    let _ = linker.func_wrap("titan", "nearby_entities", |mut c: Caller<'_, Host>, x: f64, y: f64, z: f64, reach: f64, out: i32, capacity: i32| -> i32 {
+        let Some(shared) = c.data().shared.upgrade() else { return 0 };
+        let text: String = shared.mobs.nearby((x, y, z), reach.clamp(0.0, 256.0)).iter().map(|(id, kind, p)| format!("{id} {kind} {:.2} {:.2} {:.2}\n", p.0, p.1, p.2)).collect();
+        give_back(&mut c, out, capacity, text.as_bytes())
+    });
+    // What a player carries, one slot a line: `number item count` (0 to 8 the hotbar, 9 to 35 the rest, 36 to 39 feet to head, 40 the other hand).
+    let _ = linker.func_wrap("titan", "get_inventory", |mut c: Caller<'_, Host>, np: i32, nl: i32, out: i32, capacity: i32| -> i32 {
+        let Some(name) = read_text(&c, np, nl) else { return -1 };
+        let Some(shared) = c.data().shared.upgrade() else { return -1 };
+        let Some((uuid, _)) = shared.players.uuid_of(&name) else { return -1 };
+        let mut text = String::new();
+        for index in 0..=40 {
+            let Some(raw) = crate::players::window_key(index).and_then(|key| shared.players.slot_of(uuid, key)) else { continue };
+            if let Some(item) = crate::container::item_of(&raw).and_then(crate::drops::item_name) {
+                text.push_str(&format!("{index} {item} {}\n", crate::drops::count_of(&raw)));
+            }
+        }
+        give_back(&mut c, out, capacity, text.as_bytes())
+    });
+    let _ = linker.func_wrap("titan", "set_inventory_slot", |mut c: Caller<'_, Host>, np: i32, nl: i32, index: i32, ip: i32, il: i32, count: i32| {
+        if let (Some(player), Some(item)) = (read_text(&c, np, nl), read_text(&c, ip, il)) {
+            c.data_mut().actions.push(Action::SetSlot { player, index, item, count });
+        }
+    });
+    let _ = linker.func_wrap("titan", "bossbar_set", |mut c: Caller<'_, Host>, ip: i32, il: i32, tp: i32, tl: i32, progress: f32, color: i32, style: i32, pp: i32, pl: i32| {
+        if let (Some(id), Some(title), Some(players)) = (read_text(&c, ip, il), read_text(&c, tp, tl), read_text(&c, pp, pl)) {
+            let players = players.split([',', '\n', ' ']).filter(|n| !n.is_empty()).map(str::to_owned).collect();
+            c.data_mut().actions.push(Action::BossBar { id, title, progress, color, style, players });
+        }
+    });
+    let _ = linker.func_wrap("titan", "bossbar_remove", |mut c: Caller<'_, Host>, ip: i32, il: i32| {
+        if let Some(id) = read_text(&c, ip, il) {
+            c.data_mut().actions.push(Action::BossBarGone { id });
+        }
+    });
+    let _ = linker.func_wrap("titan", "teleport_dimension", |mut c: Caller<'_, Host>, np: i32, nl: i32, dp: i32, dl: i32, x: f64, y: f64, z: f64| -> i32 {
+        let (Some(player), Some(dim)) = (read_text(&c, np, nl), read_text(&c, dp, dl)) else { return 0 };
+        let dim = match dim.trim_start_matches("minecraft:") {
+            "overworld" => 0,
+            "the_nether" | "nether" => 1,
+            "the_end" | "end" => 2,
+            _ => return 0,
+        };
+        c.data_mut().actions.push(Action::Travel { player, dim, to: (x, y, z) });
+        1
     });
 }
 
@@ -912,6 +988,49 @@ fn apply(shared: &Shared, plugin: &str, action: Action) {
                 warn!("plugin {plugin} asked for particles that do not exist ({name})");
             }
         }
+        Action::Spawn { name, pos, id } => {
+            shared.mobs.summon_as(shared, &name, pos, id);
+        }
+        Action::Despawn { id } => {
+            shared.mobs.despawn(shared, id);
+        }
+        Action::SetSlot { player, index, item, count } => {
+            let Some((uuid, _)) = shared.players.uuid_of(&player) else { return };
+            let Some(key) = crate::players::window_key(index) else {
+                warn!("plugin {plugin} asked for inventory slot {index}, which does not exist (0 to 40)");
+                return;
+            };
+            let name = item.trim_start_matches("minecraft:");
+            let stack = if name.is_empty() || count <= 0 {
+                vec![0]
+            } else {
+                match crate::drops::item_named(name) {
+                    Some(id) => crate::drops::stack_of(id, count.clamp(1, 99) as u32),
+                    None => {
+                        warn!("plugin {plugin} asked for {item}, which is not an item");
+                        return;
+                    }
+                }
+            };
+            shared.players.set_slot(uuid, key, stack);
+        }
+        Action::BossBar { id, title, progress, color, style, players } => {
+            shared.bossbars.put(&shared.players, &format!("{plugin}:{id}"), |bar| {
+                bar.name = title;
+                bar.max = 1000;
+                bar.value = (progress.clamp(0.0, 1.0) * 1000.0).round() as i32;
+                bar.color = color.clamp(0, 6);
+                bar.style = style.clamp(0, 4);
+                bar.players = players;
+                bar.visible = true;
+            });
+        }
+        Action::BossBarGone { id } => shared.bossbars.take_away(&shared.players, &format!("{plugin}:{id}")),
+        Action::Travel { player, dim, to } => {
+            if let Some((uuid, _)) = shared.players.uuid_of(&player) {
+                shared.players.send_to_dimension(uuid, dim, to);
+            }
+        }
         Action::Register { .. } | Action::Schedule { .. } | Action::Cancel { .. } => {}
     }
 }
@@ -1104,6 +1223,67 @@ mod tests {
         }
         assert!(logged, "the plugin heard the answer");
         plugins.net.close_all();
+    }
+
+    /// Makes a pig, reads Amy's inventory, puts a bar up for her and sends her to the nether.
+    const WORLDLY: &str = r#"
+        (module
+          (import "titan" "spawn_entity" (func $spawn (param i32 i32 f64 f64 f64) (result i32)))
+          (import "titan" "get_inventory" (func $inv (param i32 i32 i32 i32) (result i32)))
+          (import "titan" "set_inventory_slot" (func $set (param i32 i32 i32 i32 i32 i32)))
+          (import "titan" "bossbar_set" (func $bar (param i32 i32 i32 i32 f32 i32 i32 i32 i32)))
+          (import "titan" "teleport_dimension" (func $travel (param i32 i32 i32 i32 f64 f64 f64) (result i32)))
+          (import "titan" "log" (func $log (param i32 i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "pig")
+          (data (i32.const 8) "Amy")
+          (data (i32.const 16) "diamond")
+          (data (i32.const 32) "hud")
+          (data (i32.const 40) "Score")
+          (data (i32.const 48) "the_nether")
+          (func (export "make_pig") (result i32)
+            (call $spawn (i32.const 0) (i32.const 3) (f64.const 5.5) (f64.const -60) (f64.const 5.5)))
+          (func (export "show_inventory") (result i32)
+            (local $n i32)
+            (call $set (i32.const 8) (i32.const 3) (i32.const 4) (i32.const 16) (i32.const 7) (i32.const 3))
+            (local.set $n (call $inv (i32.const 8) (i32.const 3) (i32.const 512) (i32.const 256)))
+            (call $log (i32.const 512) (local.get $n))
+            (local.get $n))
+          (func (export "show_bar")
+            (call $bar (i32.const 32) (i32.const 3) (i32.const 40) (i32.const 5) (f32.const 0.5) (i32.const 3) (i32.const 0) (i32.const 8) (i32.const 3)))
+          (func (export "go") (result i32)
+            (call $travel (i32.const 8) (i32.const 3) (i32.const 48) (i32.const 10) (f64.const 1) (f64.const 70) (f64.const 2))))
+    "#;
+
+    #[test]
+    fn plugins_make_creatures_read_inventories_show_bars_and_send_players_on() {
+        let shared = std::sync::Arc::new(crate::state::Shared::new(crate::config::Config { world_dir: PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, plugins: false, spawn_monsters: false, spawn_animals: false, ..Default::default() }, Default::default()).unwrap());
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(1), "Amy", 99).unwrap();
+        let _ = slot.announce();
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let mut plugin = Plugin::from_bytes(&engine, &linker(&engine), "game", &wat::parse_str(WORLDLY).unwrap()).unwrap();
+        plugin.store.data_mut().shared = std::sync::Arc::downgrade(&shared);
+        let mut run = |export: &str| {
+            let out = plugin.call(export, &[], &[], &[]);
+            for action in plugin.store.data_mut().actions.drain(..).collect::<Vec<_>>() {
+                apply(&shared, "game", action);
+            }
+            out
+        };
+        let pig = run("make_pig").unwrap();
+        assert!(pig > 0 && shared.mobs.nearby((5.5, -60.0, 5.5), 1.0).iter().any(|m| m.0 == pig && m.1 == "pig"));
+        // The slot is set once the call is over, so the second look sees it.
+        run("show_inventory");
+        assert!(run("show_inventory").unwrap() > 0);
+        assert_eq!(slot.inventory().map(|inv| crate::drops::count_of(&inv[40])), Some(3), "three diamonds in hotbar slot 4");
+        run("show_bar");
+        let bar = shared.bossbars.get("game:hud").unwrap();
+        assert_eq!((bar.name.as_str(), bar.value, bar.color, bar.players.clone()), ("Score", 500, 3, vec!["Amy".to_owned()]));
+        assert_eq!(run("go"), Some(1));
+        assert_eq!(slot.take_travel(), Some((1, (1.0, 70.0, 2.0))));
+        std::mem::forget(slot);
     }
 
     #[test]
