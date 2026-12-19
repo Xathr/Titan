@@ -44,9 +44,7 @@ fn argument(out: &mut Vec<u8>, name: &str, how: i32, runs: bool, children: std::
 /// write it (root first), in which case it is passed on as it came: the
 /// commands still work, they just are not suggested.
 pub fn with_proxy_commands(body: &[u8], config: &Config, admin: bool) -> Option<Vec<u8>> {
-    if !config.server_command && !config.hub_command && !admin {
-        return None;
-    }
+
     let (count, mut at) = varint_whole(body).ok()?;
     // The first node must be the root, and the packet must end by saying so.
     if body.get(at)? & 0b11 != 0 || *body.last()? != 0 || count < 1 {
@@ -66,7 +64,7 @@ pub fn with_proxy_commands(body: &[u8], config: &Config, admin: bool) -> Option<
     let mut added = Vec::new();
     let mut top = Vec::new();
     let mut next = count;
-    if config.server_command {
+    if config.command_on("server") {
         let names = config.servers.keys().filter(|name| !name.contains(' ') && config.may_choose(name, admin));
         let first = next + 1;
         let last = first + names.clone().count() as i32;
@@ -75,43 +73,41 @@ pub fn with_proxy_commands(body: &[u8], config: &Config, admin: bool) -> Option<
         names.for_each(|name| literal(&mut added, name, 0..0));
         next = last;
     }
-    if config.hub_command {
-        for name in ["hub", "lobby"] {
+    for name in ["hub", "lobby", "glist"] {
+        if config.command_on(name) && (admin || name != "glist") {
             top.push(next);
             literal(&mut added, name, 0..0);
             next += 1;
         }
     }
-    if admin {
-        // /glist
-        top.push(next);
-        literal(&mut added, "glist", 0..0);
-        // /find <player>
-        top.push(next + 1);
-        added.push(LITERAL);
-        added.extend_from_slice(&[1]);
-        put_varint(&mut added, next + 2);
-        added.write_string("find");
-        argument(&mut added, "player", ONE_WORD, true, 0..0);
-        // /alert <message>
-        top.push(next + 3);
-        added.push(LITERAL);
-        added.extend_from_slice(&[1]);
-        put_varint(&mut added, next + 4);
-        added.write_string("alert");
-        argument(&mut added, "message", REST_OF_LINE, true, 0..0);
+    // A word that must be followed by one thing typed freely: /find <player>, /alert <message>.
+    for (name, what, how) in [("find", "player", ONE_WORD), ("alert", "message", REST_OF_LINE)] {
+        if admin && config.command_on(name) {
+            top.push(next);
+            added.push(LITERAL);
+            added.push(1);
+            put_varint(&mut added, next + 1);
+            added.write_string(name);
+            argument(&mut added, what, how, true, 0..0);
+            next += 2;
+        }
+    }
+    if admin && config.command_on("send") {
         // /send <player|all> <server>
-        top.push(next + 5);
+        top.push(next);
         added.push(LITERAL);
-        added.extend_from_slice(&[1]);
-        put_varint(&mut added, next + 6);
+        added.push(1);
+        put_varint(&mut added, next + 1);
         added.write_string("send");
         let names = config.servers.keys().filter(|name| !name.contains(' '));
-        let first = next + 7;
+        let first = next + 2;
         let last = first + names.clone().count() as i32;
         argument(&mut added, "player", ONE_WORD, false, first..last);
         names.for_each(|name| literal(&mut added, name, 0..0));
         next = last;
+    }
+    if top.is_empty() {
+        return None;
     }
 
     let mut out = Vec::with_capacity(body.len() + added.len() + 16);
@@ -166,6 +162,14 @@ mod tests {
         assert_eq!(tree[..6], [4, 0, 3, 1, 2, 3]);
         config.hub_command = false;
         assert_eq!(with_proxy_commands(&small_tree(), &config, false), None);
+
+        // Commands switched off one by one are left out too.
+        config.hub_command = true;
+        config.disabled_commands = vec!["hub".to_owned()];
+        let tree = with_proxy_commands(&small_tree(), &config, false).unwrap();
+        assert_eq!(tree[..5], [3, 0, 2, 1, 2], "only /lobby is added");
+        config.hub_command = false;
+        config.disabled_commands.clear();
 
         // Admins get their own commands as well: four of them, nine nodes with two servers.
         let tree = with_proxy_commands(&small_tree(), &config, true).unwrap();

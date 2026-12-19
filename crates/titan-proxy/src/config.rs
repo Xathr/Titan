@@ -37,6 +37,8 @@ pub struct Config {
     pub new_connections_per_ip: u32,
     pub admins: Vec<String>,
     pub restricted_servers: Vec<String>,
+    pub disabled_commands: Vec<String>,
+    pub disabled_plugin_requests: Vec<String>,
     pub proxy_protocol: bool,
     pub ping_passthrough: bool,
     pub fallback_on_kick: bool,
@@ -77,6 +79,8 @@ impl Default for Config {
             new_connections_per_ip: 30,
             admins: Vec::new(),
             restricted_servers: Vec::new(),
+            disabled_commands: Vec::new(),
+            disabled_plugin_requests: Vec::new(),
             proxy_protocol: false,
             ping_passthrough: false,
             fallback_on_kick: true,
@@ -93,6 +97,14 @@ impl Default for Config {
         }
     }
 }
+
+/// The proxy's own commands in game.
+pub const COMMANDS: [&str; 7] = ["server", "hub", "lobby", "glist", "find", "send", "alert"];
+/// What plugins on a server may ask of the proxy.
+pub const PLUGIN_REQUESTS: [&str; 16] = [
+    "Connect", "ConnectOther", "IP", "IPOther", "PlayerCount", "PlayerList", "GetServers", "GetServer", "GetPlayerServer", "UUID", "UUIDOther", "ServerIP", "Message", "KickPlayer", "Forward",
+    "ForwardToPlayer",
+];
 
 /// The file written on first start.
 pub const TEMPLATE: &str = r#"# Titan Proxy settings. Restart the proxy after changing them.
@@ -149,6 +161,20 @@ admins = []
 # Servers only admins may move to with /server (a staff server, say). Plugins on a server
 # and the console can still send anyone there.
 restricted_servers = []
+
+# Commands of the proxy's own to switch off in game, any of:
+#   "server", "hub", "lobby", "glist", "find", "send", "alert"
+# A command that is off is no longer the proxy's: it goes to the server the player is on,
+# so a plugin there can have a /hub or /lobby of its own. The console is not affected.
+disabled_commands = []
+
+# Things plugins on a server may ask of the proxy (over the BungeeCord plugin channel) to
+# switch off, by the name plugins use, for example:
+#   "Connect", "ConnectOther", "KickPlayer", "Message", "Forward", "ForwardToPlayer",
+#   "IP", "IPOther", "UUID", "UUIDOther", "PlayerCount", "PlayerList", "GetServers",
+#   "GetServer", "GetPlayerServer", "ServerIP"
+# or "*" for all of them. A request that is off is ignored.
+disabled_plugin_requests = []
 
 # Protection against floods of connections, counted for each address. Connections from
 # this machine itself are never limited.
@@ -222,6 +248,16 @@ impl Config {
         for name in &self.restricted_servers {
             known(name, "`restricted_servers`")?;
         }
+        for name in &self.disabled_commands {
+            if !COMMANDS.iter().any(|c| c.eq_ignore_ascii_case(name.trim_start_matches('/'))) {
+                return Err(format!("`disabled_commands` names \"{name}\", which is not one of the proxy's commands ({})", COMMANDS.join(", ")));
+            }
+        }
+        for name in &self.disabled_plugin_requests {
+            if name != "*" && !PLUGIN_REQUESTS.iter().any(|r| r.eq_ignore_ascii_case(name)) {
+                return Err(format!("`disabled_plugin_requests` names \"{name}\", which is not a request the proxy answers ({}, or \"*\")", PLUGIN_REQUESTS.join(", ")));
+            }
+        }
         if !(1..=9).contains(&self.compression_level) {
             return Err("compression_level must be from 1 to 9".to_owned());
         }
@@ -236,6 +272,21 @@ impl Config {
     /// Whether any server needs the shared secret.
     pub fn needs_secret(&self) -> bool {
         self.servers.keys().any(|s| matches!(self.forwarding_for(s), Forwarding::Modern | Forwarding::Bungeeguard))
+    }
+
+    /// Whether one of the proxy's in-game commands is switched on.
+    pub fn command_on(&self, command: &str) -> bool {
+        let allowed = match command {
+            "server" => self.server_command,
+            "hub" | "lobby" => self.hub_command,
+            _ => true,
+        };
+        allowed && !self.disabled_commands.iter().any(|c| c.trim_start_matches('/').eq_ignore_ascii_case(command))
+    }
+
+    /// Whether plugins on a server may ask this of the proxy.
+    pub fn plugin_request_on(&self, request: &str) -> bool {
+        !self.disabled_plugin_requests.iter().any(|r| r == "*" || r.eq_ignore_ascii_case(request))
     }
 
     /// Whether a player may use the proxy's admin commands.
@@ -305,6 +356,21 @@ mod tests {
         assert_eq!(config.servers_for("other"), ["a"]);
         assert_eq!((config.forwarding_for("a"), config.forwarding_for("b")), (Forwarding::Modern, Forwarding::Legacy));
         assert!(config.needs_secret());
+    }
+
+    #[test]
+    fn commands_and_plugin_requests_can_be_switched_off() {
+        let config: Config = toml::from_str("disabled_commands = [\"/Hub\", \"send\"]\ndisabled_plugin_requests = [\"kickplayer\"]").unwrap();
+        config.check().unwrap();
+        assert!(!config.command_on("hub") && !config.command_on("send"));
+        assert!(config.command_on("lobby") && config.command_on("server") && config.command_on("alert"));
+        assert!(!config.plugin_request_on("KickPlayer") && config.plugin_request_on("Connect"));
+        let all: Config = toml::from_str("disabled_plugin_requests = [\"*\"]\nhub_command = false").unwrap();
+        assert!(PLUGIN_REQUESTS.iter().all(|r| !all.plugin_request_on(r)));
+        assert!(!all.command_on("hub") && !all.command_on("lobby"), "the older switch still works");
+        let err = |text: &str| toml::from_str::<Config>(text).unwrap().check().unwrap_err();
+        assert!(err("disabled_commands = [\"fly\"]").contains("\"fly\""));
+        assert!(err("disabled_plugin_requests = [\"Teleport\"]").contains("\"Teleport\""));
     }
 
     #[test]

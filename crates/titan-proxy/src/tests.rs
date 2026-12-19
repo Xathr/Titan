@@ -931,3 +931,31 @@ async fn the_settings_can_be_read_again_while_players_are_on() {
     assert_eq!(proxy.reload().unwrap(), ["bind"]);
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[tokio::test]
+async fn commands_and_plugin_requests_that_are_switched_off_are_not_the_proxys() {
+    let lobby = Server::start(kind("lobby")).await;
+    let games = Server::start(kind("games")).await;
+    let (addr, _) = proxy_with(&[("lobby", &lobby), ("games", &games)], |config| {
+        config.disabled_commands = vec!["hub".to_owned()];
+        config.disabled_plugin_requests = vec!["Connect".to_owned()];
+    })
+    .await;
+    let (mut game, ids) = join(addr, "Plain").await;
+    // /hub is off: it goes to the server, where a plugin may have its own.
+    let (id, body) = command(ids, "hub");
+    game.send(id, &body).await;
+    assert_eq!(lobby.got(false, ids.s_chat_command).await, string("hub"));
+    // A plugin's request to move the player is ignored, and still not shown to the game.
+    let mut connect = string("bungeecord:main");
+    crate::text::write_utf(&mut connect, "Connect");
+    crate::text::write_utf(&mut connect, "games");
+    lobby.send(ids.c_payload, &connect);
+    lobby.send(PLAIN, b"still here");
+    assert_eq!(game.recv().await, (PLAIN, b"still here".to_vec()));
+    assert!(games.logins().is_empty());
+    // What is not switched off still works.
+    let (id, body) = command(ids, "lobby");
+    game.send(id, &body).await;
+    assert_eq!(game.recv().await.0, ids.c_system_chat, "already on the first server, and told so");
+}

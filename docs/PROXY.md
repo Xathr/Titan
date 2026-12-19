@@ -139,6 +139,18 @@ admin's name, and the proxy warns about that when it starts.
 at all. The console, an admin's `/send` and plugins on a server can still
 put anyone there.
 
+### Switching things off
+
+`disabled_commands` turns off any of the proxy's commands in game: `server`,
+`hub`, `lobby`, `glist`, `find`, `send`, `alert`. A command that is off is no
+longer the proxy's, so it goes to the server the player is on; that is how a
+plugin there can have its own `/hub`. It also disappears from Tab's
+suggestions. The console is not affected.
+
+`disabled_plugin_requests` turns off things plugins may ask of the proxy, by
+the name plugins use (`"Connect"`, `"KickPlayer"`, `"Message"`, `"Forward"`
+and so on, or `"*"` for all). A request that is off is ignored.
+
 `[forced_hosts]` sends players who typed a particular address straight to
 particular servers, for one proxy behind several domain names.
 

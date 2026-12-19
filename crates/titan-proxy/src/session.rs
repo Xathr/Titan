@@ -657,7 +657,7 @@ impl Session {
         let mut words = line.split_ascii_whitespace();
         let config = self.proxy.config();
         match words.next().map(str::to_ascii_lowercase).as_deref() {
-            Some("server") if config.server_command => match words.next() {
+            Some("server") if config.command_on("server") => match words.next() {
                 Some(wanted) => {
                     let wanted = wanted.to_owned();
                     self.move_to(&wanted, true);
@@ -671,11 +671,11 @@ impl Session {
                     self.chat("§7Use /server <name> to move.");
                 }
             },
-            Some("hub" | "lobby") if config.hub_command => {
+            Some(home @ ("hub" | "lobby")) if config.command_on(home) => {
                 let first = config.servers_for(&self.who.host).first().cloned().unwrap_or_default();
                 self.move_to(&first, false);
             }
-            Some(admin @ ("glist" | "find" | "alert" | "send")) if self.is_admin() => self.admin_command(admin, words.collect()),
+            Some(admin @ ("glist" | "find" | "alert" | "send")) if config.command_on(admin) && self.is_admin() => self.admin_command(admin, words.collect()),
             _ => return Ok(false),
         }
         Ok(true)
@@ -729,6 +729,10 @@ impl Session {
     async fn plugin_request(&mut self, channel: &str, mut data: &[u8]) -> Result<(), Gone> {
         let Some(sub) = text::read_utf(&mut data) else { return Ok(()) };
         let proxy = self.proxy.clone();
+        if !proxy.config().plugin_request_on(&sub) {
+            debug!("{}: the plugin request {sub} from {} is switched off", self.who.name, self.backend.as_ref().map_or("", |b| b.name.as_str()));
+            return Ok(());
+        }
         let mut reply = Vec::new();
         text::write_utf(&mut reply, &sub);
         let mut answer = false;
