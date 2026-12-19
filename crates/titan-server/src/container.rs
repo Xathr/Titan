@@ -767,7 +767,9 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader)));
         }
         let xp: u32 = menu.trades_made.iter().map(|_| 3 + (shared.next_entity_id().unsigned_abs() % 4)).sum();
-        shared.players.award_xp(slot.uuid(), xp);
+        // The villager gives the experience as orbs, by it.
+        let at = shared.mobs.position_of(villager).unwrap_or_else(|| slot.position());
+        shared.orbs.drop_xp(shared, (at.0, at.1 + 0.5, at.2), xp);
     }
     for (i, stack) in menu.slots.iter().enumerate() {
         if let Some(p) = player_slot(kind, i).filter(|_| *stack != before[i]) {

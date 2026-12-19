@@ -35,6 +35,7 @@ mod login;
 mod loot;
 mod nature;
 mod nbt;
+mod orbs;
 mod menu;
 mod mining;
 mod net;

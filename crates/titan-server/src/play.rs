@@ -332,6 +332,7 @@ where
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
     shared.throws.join_packets(&mut out);
+    shared.orbs.join_packets(&mut out);
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
     out.extend_from_slice(&shared.advancements.join_packet(slot.uuid()));
@@ -760,7 +761,8 @@ where
                                     let (x, y, z) = slot.position();
                                     let (xp, worn) = shared.fishing.use_rod(&shared, (slot.uuid(), slot.entity_id()), (x, y + 1.62, z), used.yaw, used.pitch, &slot.held_stack());
                                     if xp > 0 {
-                                        shared.players.award_xp(slot.uuid(), xp);
+                                        // The catch's experience falls by the player, as orbs.
+                                        shared.orbs.drop_xp(&shared, (x, y + 0.5, z + 0.5), xp);
                                     }
                                     if worn && slot.game_mode() == 0 {
                                         building::wear_held_tool(&shared, slot, |_| 1);
@@ -1681,6 +1683,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
     shared.throws.join_packets(&mut out);
+    shared.orbs.join_packets(&mut out);
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
     shared.shots.join_packets(&mut out);

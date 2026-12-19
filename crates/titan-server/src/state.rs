@@ -90,6 +90,8 @@ pub struct Shared {
     pub splashes: crate::effects::Splashes,
     /// Snowballs, eggs, ender pearls and bottles o' enchanting in flight.
     pub throws: crate::throwables::Throwables,
+    /// Experience orbs lying about.
+    pub orbs: crate::orbs::Orbs,
     pub fishing: crate::fishing::Fishing,
     pub eyes: crate::portal::Eyes,
     pub frames: crate::frames::Frames,
@@ -205,6 +207,7 @@ impl Shared {
             brewing: Default::default(),
             splashes: Default::default(),
             throws: Default::default(),
+            orbs: Default::default(),
             fishing: Default::default(),
             eyes: Default::default(),
             vehicles: {
@@ -315,6 +318,7 @@ impl Shared {
             brewing: Default::default(),
             splashes: Default::default(),
             throws: Default::default(),
+            orbs: Default::default(),
             fishing: Default::default(),
             eyes: Default::default(),
             vehicles: {

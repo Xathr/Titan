@@ -697,6 +697,11 @@ impl Players {
         taken
     }
 
+    /// The players who can take experience orbs (in this dimension, not onlookers): who, their entity, where.
+    pub fn collectors(&self) -> Vec<(Uuid, i32, (f64, f64, f64))> {
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, m.entity_id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+    }
+
     /// The players creeping about: creatures notice them from less far off.
     pub fn sneaking(&self) -> std::collections::HashSet<Uuid> {
         self.members().iter().filter(|(_, m)| m.look.sneaking).map(|(id, _)| *id).collect()

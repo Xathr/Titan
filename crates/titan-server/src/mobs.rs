@@ -1810,6 +1810,11 @@ impl Mobs {
         }
     }
 
+    /// Where a creature is, if it is alive.
+    pub fn position_of(&self, entity_id: i32) -> Option<(f64, f64, f64)> {
+        self.state().list.iter().find(|m| m.id == entity_id && m.dead == 0).map(|m| m.pos)
+    }
+
     pub fn summon(&self, shared: &Shared, name: &str, at: (f64, f64, f64)) {
         let Some(kind) = Kind::of_structure(name) else { return };
         let mut state = self.state();
@@ -2051,6 +2056,7 @@ impl Mobs {
         // Where a patrol's captain fell, which leaves its banner.
         let mut captain: Option<(f64, f64, f64)> = None;
         let mut killed: Option<&'static str> = None;
+        let mut died_at = (0.0, 0.0, 0.0);
         let mut carried: Option<((f64, f64, f64), Vec<u8>)> = None;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
@@ -2107,6 +2113,7 @@ impl Mobs {
             }
             reward = m.kind.experience();
             killed = Some(m.kind.name());
+            died_at = m.pos;
             // What a copper golem carried falls where it died.
             carried = m.carry.take().map(|c| (m.pos, c));
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
@@ -2191,8 +2198,9 @@ impl Mobs {
             }
         }
         drop(state);
-        if let (true, Some(by)) = (reward > 0, by) {
-            shared.players.award_xp(by.0, reward);
+        // Killed by a player: its experience falls as orbs (babies give none).
+        if let (true, Some(_)) = (reward > 0, by) {
+            shared.orbs.drop_xp(shared, (died_at.0, died_at.1 + 0.5, died_at.2), reward);
         }
         // Plugins hear who killed what.
         if let (Some(creature), Some(by)) = (killed, by) {
