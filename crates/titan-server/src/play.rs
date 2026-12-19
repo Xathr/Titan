@@ -396,6 +396,8 @@ where
     // and then only by as much as it is harder (`LivingEntity.hurtServer`).
     let mut last_hit: Option<(Instant, f32)> = None;
     let mut scorch = false;
+    // A raid omen on the player: when it runs out, where the raid comes, and how strong.
+    let mut raid_omen: Option<(Instant, (f64, f64, f64), u8)> = None;
     // When the player may next throw an ender pearl (a second after the last).
     let mut pearl_ready = Instant::now();
     // How long the player has been in powder snow (in ticks, as the game counts it), and where they last stood.
@@ -1268,15 +1270,29 @@ where
                 // trial omen (fifteen minutes), and the spawners near a player with that turn ominous.
                 if let (Some(bad), Some(trial)) = (crate::effects::effect_id("bad_omen"), crate::effects::effect_id("trial_omen")) {
                     let in_village = || shared.world.structure_at((slot.position().0.floor() as i32, slot.position().1.floor() as i32, slot.position().2.floor() as i32)).is_some_and(|s| s.contains("village"));
-                    if vitals.effects.has(bad) && shared.dim == 0 && in_village() && shared.raids.start(&shared, slot.position()) {
-                        // Bad omen brought into a village: a raid.
-                        let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }];
+                    let raid = crate::effects::effect_id("raid_omen");
+                    if let (true, Some(raid)) = (vitals.effects.has(bad) && shared.dim == 0 && in_village(), raid) {
+                        // Bad omen brought into a village turns to the raid omen: in thirty seconds a raid begins here.
+                        let level = vitals.effects.amplifier(bad).unwrap_or(0);
+                        let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }, crate::effects::Effect { id: raid, amplifier: level, ticks: 600 }];
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
+                        raid_omen = Some((now + std::time::Duration::from_millis(29_500), slot.position(), level + 1));
                     } else if vitals.effects.has(bad) && shared.mobs.omen_near(&shared, slot.position()) {
                         let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }, crate::effects::Effect { id: trial, amplifier: 0, ticks: 18_000 }];
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
                     } else if vitals.effects.has(trial) {
                         shared.mobs.omen_near(&shared, slot.position());
+                    }
+                    // The raid omen ran out (and was not drunk away with milk): the raid.
+                    if let Some((when, at, level)) = raid_omen.filter(|(when, ..)| now >= *when) {
+                        let _ = when;
+                        raid_omen = None;
+                        if raid.is_some_and(|r| vitals.effects.has(r)) && shared.dim == 0 && !vitals.is_dead() {
+                            shared.raids.start(&shared, at, level);
+                            if let Some(raid) = raid {
+                                take_effects(w, &shared, slot, &mut vitals, vec![crate::effects::Effect { id: raid, amplifier: 0, ticks: 0 }], 0).await?;
+                            }
+                        }
                     }
                 }
                 // Under water a player runs out of breath (respiration and water breathing help),
@@ -2098,6 +2114,8 @@ mod tests {
         add("SyncPlayerPosition", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: false, teleport_id: 3, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
         add("PearlTeleport", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: true, teleport_id: 4, x: 1.0, y: 70.0, z: 2.0, yaw: 0.0, pitch: 0.0 }).unwrap());
         add("OminousBanner", &|o| encode_typed(o, &titan_protocol::packets::play::SetEquipment { entity_id: 7, entries: vec![(5, crate::mobs::ominous_banner())] }).unwrap());
+        add("RaidBar", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Add { title: "Raid".into(), progress: 0.5, color: 2, notches: 2, flags: 0 } }).unwrap());
+        add("RaidTitle", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Title("Raid - Raiders Remaining: 2".into()) }).unwrap());
         add("Cooldown", &|o| encode_typed(o, &titan_protocol::packets::play::Cooldown { group: "minecraft:ender_pearl".to_owned(), ticks: 20 }).unwrap());
         add("SystemChat", &|o| encode_typed(o, &SystemChat { text: "hello".into(), color: Some("yellow"), overlay: false }).unwrap());
         add("PlayDisconnect", &|o| encode_typed(o, &PlayDisconnect { reason: "§#ff8800§lBye\n§7see you §oagain".into() }).unwrap());

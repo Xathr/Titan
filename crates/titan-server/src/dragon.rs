@@ -350,7 +350,7 @@ fn phase_number(phase: Phase) -> i32 {
 }
 
 fn bar_add(health: f32) -> BossEvent {
-    BossEvent { id: BAR, change: BossChange::Add { title: "Ender Dragon".to_owned(), progress: health / MAX_HEALTH, color: 5, flags: 2 | 4 } }
+    BossEvent { id: BAR, change: BossChange::Add { title: "Ender Dragon".to_owned(), progress: health / MAX_HEALTH, color: 5, notches: 0, flags: 2 | 4 } }
 }
 
 fn crystal_spawn(c: &Crystal) -> SpawnObject {

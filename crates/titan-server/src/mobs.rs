@@ -5168,7 +5168,7 @@ fn equipment(kind: Kind, difficulty: u8, rng: &mut Rng) -> Vec<(u8, &'static str
 /// A boss's bar, shown to everyone in its dimension.
 fn boss_bar(m: &Mob) -> titan_protocol::packets::play::BossEvent {
     use titan_protocol::packets::play::{BossChange, BossEvent};
-    BossEvent { id: m.uuid, change: BossChange::Add { title: "Wither".to_owned(), progress: (m.health / m.kind.health()).clamp(0.0, 1.0), color: 5, flags: 1 } }
+    BossEvent { id: m.uuid, change: BossChange::Add { title: "Wither".to_owned(), progress: (m.health / m.kind.health()).clamp(0.0, 1.0), color: 5, notches: 0, flags: 1 } }
 }
 
 /// How a tamed creature shows it: a horse's tamed flag, or a wolf's or cat's

@@ -2945,9 +2945,11 @@ pub struct BossEvent {
 pub enum BossChange {
     /// Shows the bar: its title, how full, its colour (5 purple), and its flags
     /// (1 darkens the sky, 2 plays boss music, 4 makes fog).
-    Add { title: String, progress: f32, color: i32, flags: u8 },
+    /// `notches` is how the bar is divided: 0 not at all, then 6, 10, 12 or 20 parts.
+    Add { title: String, progress: f32, color: i32, notches: i32, flags: u8 },
     Remove,
     Progress(f32),
+    Title(String),
 }
 
 impl Packet for BossEvent {
@@ -2958,18 +2960,22 @@ impl Encode for BossEvent {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_uuid(self.id);
         match &self.change {
-            BossChange::Add { title, progress, color, flags } => {
+            BossChange::Add { title, progress, color, notches, flags } => {
                 out.write_varint(0);
                 crate::text::write_component_nbt(out, title, None);
                 out.write_f32(*progress);
                 out.write_varint(*color);
-                out.write_varint(0);
+                out.write_varint(*notches);
                 out.write_u8(*flags);
             }
             BossChange::Remove => out.write_varint(1),
             BossChange::Progress(progress) => {
                 out.write_varint(2);
                 out.write_f32(*progress);
+            }
+            BossChange::Title(title) => {
+                out.write_varint(3);
+                crate::text::write_component_nbt(out, title, None);
             }
         }
     }

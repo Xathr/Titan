@@ -22,23 +22,38 @@ const WAVES: [(&str, [u32; 8]); 5] = [
     ("ravager", [0, 0, 0, 1, 0, 1, 0, 2]),
 ];
 
-/// Ticks between waves, how far out a wave comes from, and how far round the village counts.
+/// Ticks between waves (the bar fills meanwhile), how far out a wave comes
+/// from, how far round the village counts, how long a raid may last at most,
+/// and how long the bar shows the outcome.
 const BETWEEN: i64 = 300;
 const OUT: f64 = 32.0;
 const REACH: f64 = 64.0;
+const LONGEST: i64 = 48_000;
+const CELEBRATION: i64 = 600;
+/// The raid bar is red and cut into ten.
+const RED: i32 = 2;
+const NOTCHED_10: i32 = 2;
 
 struct Raid {
     center: (f64, f64, f64),
-    /// The wave on now (one up), and how many there will be.
+    /// The wave on now (one up), and how many there will be (one more for a strong omen).
     wave: u32,
     waves: u32,
+    /// How strong the omen that brought it was (1 to 5): above 1 there is a bonus wave,
+    /// and the heroes' reward is stronger.
+    omen: u8,
     raiders: Vec<i32>,
     in_wave: usize,
     bar: Uuid,
-    /// The tick the next wave comes, if one is waiting.
+    /// The tick it began, the tick the next wave comes if one is waiting, and the
+    /// tick the last raider fell (victory comes two seconds after).
+    began: i64,
     next: Option<i64>,
+    cleared: Option<i64>,
     /// The tick the raid's bar goes, once it is won or lost.
     over: Option<i64>,
+    /// What the bar says now, so it is only sent when it changes.
+    title: String,
 }
 
 #[derive(Default)]
@@ -49,19 +64,24 @@ impl Raids {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// A player with the bad omen came into a village at `at`. Returns whether a raid began.
-    pub fn start(&self, shared: &Shared, at: (f64, f64, f64)) -> bool {
+    /// A raid omen ran out on a player who brought it into the village at `at`:
+    /// a raid begins there (or, with one on, grows no stronger). `omen` is the
+    /// omen's level (its amplifier plus one). Returns whether a raid began.
+    pub fn start(&self, shared: &Shared, at: (f64, f64, f64), omen: u8) -> bool {
         let mut raid = self.raid();
         if raid.is_some() || shared.rules.difficulty() == 0 {
             return false;
         }
-        let waves = match shared.rules.difficulty() {
+        let groups = match shared.rules.difficulty() {
             1 => 3,
             2 => 5,
             _ => 7,
         };
-        let r = Raid { center: at, wave: 0, waves, raiders: Vec::new(), in_wave: 0, bar: Uuid::new_v4(), next: Some(shared.world_ticks() + 20), over: None };
-        shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Add { title: "Raid".to_owned(), progress: 0.0, color: 2, flags: 0 } }));
+        let omen = omen.clamp(1, 5);
+        let waves = groups + u32::from(omen > 1);
+        let now = shared.world_ticks();
+        let r = Raid { center: at, wave: 0, waves, omen, raiders: Vec::new(), in_wave: 0, bar: Uuid::new_v4(), began: now, next: Some(now + BETWEEN), cleared: None, over: None, title: "Raid".to_owned() };
+        shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Add { title: r.title.clone(), progress: 0.0, color: RED, notches: NOTCHED_10, flags: 0 } }));
         *raid = Some(r);
         true
     }
@@ -71,12 +91,18 @@ impl Raids {
         let raid = self.raid();
         let r = raid.as_ref()?;
         let progress = if r.in_wave == 0 { 0.0 } else { r.raiders.len() as f32 / r.in_wave as f32 };
-        Some(BossEvent { id: r.bar, change: BossChange::Add { title: "Raid".to_owned(), progress, color: 2, flags: 0 } })
+        Some(BossEvent { id: r.bar, change: BossChange::Add { title: r.title.clone(), progress, color: RED, notches: NOTCHED_10, flags: 0 } })
     }
 
     pub fn tick(&self, shared: &Shared, now: i64) {
         let mut guard = self.raid();
         let Some(r) = guard.as_mut() else { return };
+        let retitle = |r: &mut Raid, title: String| {
+            if r.title != title {
+                shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Title(title.clone()) }));
+                r.title = title;
+            }
+        };
         if let Some(end) = r.over {
             if now >= end {
                 shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Remove }));
@@ -84,7 +110,20 @@ impl Raids {
             }
             return;
         }
-        if now % 20 != 0 && r.next.is_none_or(|t| now < t) {
+        // A raid nobody finishes in two days and a half is called off.
+        if now - r.began > LONGEST {
+            shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Remove }));
+            *guard = None;
+            return;
+        }
+        // Before a wave the bar fills up over fifteen seconds.
+        if let Some(t) = r.next.filter(|_| r.raiders.is_empty()) {
+            if now % 5 == 0 {
+                let progress = (1.0 - (t - now) as f32 / BETWEEN as f32).clamp(0.0, 1.0);
+                shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Progress(progress) }));
+            }
+        }
+        if now % 20 != 0 && r.next.is_none_or(|t| now < t) && r.cleared.is_none_or(|t| now < t + 40) {
             return;
         }
         // The raiders still standing; a smaller bar for each that falls.
@@ -93,12 +132,14 @@ impl Raids {
         if r.raiders.len() != before && r.in_wave > 0 {
             shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Progress(r.raiders.len() as f32 / r.in_wave as f32) }));
         }
+        // With two or fewer left, the bar says how many.
+        let left = r.raiders.len();
+        retitle(r, if (1..=2).contains(&left) { format!("Raid - Raiders Remaining: {left}") } else { "Raid".to_owned() });
         // No villager left: lost.
         if r.wave > 0 && !shared.mobs.villagers_near(r.center, REACH) {
-            shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Remove }));
-            r.bar = Uuid::new_v4();
-            shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Add { title: "Raid - Defeat".to_owned(), progress: 0.0, color: 2, flags: 0 } }));
-            r.over = Some(now + 100);
+            r.title = "Raid - Defeat".to_owned();
+            shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Title(r.title.clone()) }));
+            r.over = Some(now + CELEBRATION);
             return;
         }
         if !r.raiders.is_empty() {
@@ -106,20 +147,24 @@ impl Raids {
         }
         match r.next {
             None if r.wave >= r.waves => {
-                // Every wave beaten: the players about are heroes of the village.
-                shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Remove }));
-                r.bar = Uuid::new_v4();
-                shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Add { title: "Raid - Victory".to_owned(), progress: 1.0, color: 2, flags: 0 } }));
+                // Every wave beaten, and two seconds on: the players about are heroes of the village.
+                let cleared = *r.cleared.get_or_insert(now);
+                if now < cleared + 40 {
+                    return;
+                }
+                r.title = "Raid - Victory".to_owned();
+                shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Title(r.title.clone()) }));
+                shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Progress(0.0) }));
                 if let Some(hero) = crate::effects::effect_id("hero_of_the_village") {
                     for (uuid, p) in shared.players.targets_all() {
                         if (p.0 - r.center.0).powi(2) + (p.2 - r.center.2).powi(2) < REACH * REACH {
-                            shared.players.give_effect(uuid, crate::effects::Effect { id: hero, amplifier: 0, ticks: 48_000 });
+                            shared.players.give_effect(uuid, crate::effects::Effect { id: hero, amplifier: r.omen - 1, ticks: 48_000 });
                             crate::advancements::award(shared, uuid, "hero_of_the_village", &crate::advancements::Event::default());
                         }
                     }
                 }
                 sound(shared, "event.raid.horn", r.center);
-                r.over = Some(now + 100);
+                r.over = Some(now + CELEBRATION);
             }
             None => r.next = Some(now + BETWEEN),
             Some(t) if now >= t => {
@@ -136,6 +181,7 @@ impl Raids {
                     r.next = Some(now + 40);
                     return;
                 };
+                // The bonus wave is the last of the table's (a seventh-wave muster), as the game makes it.
                 let index = (wave as usize).min(7);
                 for (name, counts) in WAVES {
                     for _ in 0..counts[index] {
@@ -172,11 +218,12 @@ mod tests {
         let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
         shared.rules.set_difficulty("easy").unwrap();
         shared.mobs.summon(&shared, "villager", (0.5, -60.0, 0.5));
-        assert!(shared.raids.start(&shared, (0.5, -60.0, 0.5)));
-        assert!(!shared.raids.start(&shared, (0.5, -60.0, 0.5)), "one at a time");
+        assert!(shared.raids.start(&shared, (0.5, -60.0, 0.5), 2));
+        assert!(!shared.raids.start(&shared, (0.5, -60.0, 0.5), 1), "one at a time");
         let mut now = 0;
-        for wave in 1..=3 {
-            for _ in 0..400 {
+        // Three waves on easy, and a fourth for an omen of level two.
+        for wave in 1..=4 {
+            for _ in 0..800 {
                 now += 1;
                 shared.raids.tick(&shared, now);
                 if shared.raids.raid().as_ref().is_some_and(|r| r.wave == wave && !r.raiders.is_empty()) {
@@ -189,10 +236,10 @@ mod tests {
                 shared.mobs.kill_for_tests(id);
             }
         }
-        for _ in 0..40 {
+        for _ in 0..80 {
             now += 1;
             shared.raids.tick(&shared, now);
         }
-        assert!(shared.raids.raid().as_ref().is_some_and(|r| r.over.is_some() && r.wave == 3), "won");
+        assert!(shared.raids.raid().as_ref().is_some_and(|r| r.over.is_some() && r.wave == 4 && r.title == "Raid - Victory"), "won");
     }
 }
