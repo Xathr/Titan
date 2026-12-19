@@ -56,9 +56,9 @@ If you'd rather not build it, published versions are on the
 [Releases page](https://github.com/xathr/titan/releases): one download for
 Windows and one for Linux, each with the server and the proxy ready to run.
 
-Then add `localhost` as a server in Minecraft 26.4.1 (26.4 works too). There are more detailed
-instructions for Linux, macOS, Windows and systemd in
-[docs/INSTALL.md](docs/INSTALL.md).
+Then add `localhost` as a server in Minecraft 26.4.1 (26.4 works too). [docs/INSTALL.md](docs/INSTALL.md) goes through the whole setup: the
+settings, operators, letting friends in from outside, and running it as a
+service.
 
 ## Config
 
@@ -82,8 +82,9 @@ allowed_versions = ["*"]    # or e.g. ["1.21.*", "26.1-26.3"]
 ```
 
 It also writes a `lang.toml` with every message players see, so you can
-reword or translate them. If you delete a line, that message goes back to
-English. New settings from later versions get added to your `titan.toml`
+reword or translate them, with colours if you like (`&c` for red,
+`&#ff8800` for any hex colour, `\n` for a new line). If you delete a line,
+that message goes back to English. New settings from later versions get added to your `titan.toml`
 without touching the values you've already set.
 
 Set `RUST_LOG=debug` if you want more logging.
@@ -111,12 +112,16 @@ and there's a working example in [`plugin-example/`](plugin-example).
 
 ## A proxy for several servers
 
-`titan-proxy` is a separate program that puts one address in front of many
-servers and lets players move between them with `/server`. The servers can
-be Titan, Paper, Folia, Purpur or others. It checks accounts once, tells
-each server who the player really is, and passes packets through without
-decoding them, so it stays small too (about 5 MB idle).
-[docs/PROXY.md](docs/PROXY.md) has the setup.
+`titan-proxy` is a second program in this repo. It sits in front of
+several servers so players join one address and move between them with
+`/server`. The servers behind it can be Titan, Paper, Folia, Purpur or
+Spigot. It checks accounts once, tells each server who the player really
+is, and moves a player on to another server if the one they're on goes
+down. It's small too: about 6 MB with nobody on.
+
+It has server groups with balancing, admin commands, maintenance mode,
+messages you can reword and colour, and a console. Setup for the proxy and
+for each kind of server behind it is in [docs/PROXY.md](docs/PROXY.md).
 
 ```bash
 cargo build --release -p titan-proxy

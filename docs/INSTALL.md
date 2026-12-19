@@ -1,160 +1,280 @@
-# Installing Titan
+# Setting up a Titan server
 
-Titan is built from source with Rust. The result is a single self-contained
-binary named `titan` (about 1.6 MB), with no runtime dependencies.
+This covers a normal Titan server on its own. If you want several servers
+behind one address, set each one up as below and then read
+[PROXY.md](PROXY.md).
 
-**Requirements:** Rust 1.85 or newer, and a Minecraft: Java Edition **26.4**
-client (protocol 777).
+## What you need
 
-## 1. Install Rust
+- A computer running Windows, Linux or macOS. A Raspberry Pi is enough.
+- Minecraft: Java Edition 26.4.1 to play on it. 26.4 works too, and older
+  versions back to 1.16 can join unless you turn that off.
+- Either a download from the
+  [Releases page](https://github.com/xathr/titan/releases), or Rust if you
+  want to build it yourself.
 
-All platforms use [rustup](https://rustup.rs):
+## Getting the server
 
-**Linux and macOS**
+### Download
 
-```bash
-curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
+Take the file for your system from the Releases page and unpack it. Inside
+are `titan` (the server) and `titan-proxy`. On Windows they end in `.exe`.
 
-Restart your terminal afterwards, then check it worked:
+### Or build it
 
-```bash
-rustc --version
-```
+Install Rust from <https://rustup.rs>. On Windows the installer also asks
+for the Visual Studio C++ Build Tools; say yes. On Debian or Ubuntu you need
+`sudo apt install build-essential git` first, on Fedora
+`sudo dnf install gcc git`, and on macOS `xcode-select --install`.
 
-On Linux you also need a C linker. Debian/Ubuntu:
-
-```bash
-sudo apt install build-essential git
-```
-
-Fedora:
-
-```bash
-sudo dnf install gcc git
-```
-
-macOS: run `xcode-select --install` if you have not already.
-
-**Windows**
-
-1. Download and run `rustup-init.exe` from <https://rustup.rs>.
-2. When asked, install the *Visual Studio C++ Build Tools* it points you to.
-3. Install [Git for Windows](https://git-scm.com/download/win).
-4. Open a new PowerShell window and run `rustc --version`.
-
-## 2. Build
+Then:
 
 ```bash
 git clone https://github.com/xathr/titan.git
+```
+```bash
 cd titan
+```
+```bash
 cargo build --release
 ```
 
-The binary is at `target/release/titan` (`target\release\titan.exe` on
-Windows). The first build takes a minute or two; later builds are quick.
+The server ends up at `target/release/titan` (`target\release\titan.exe` on
+Windows). The first build takes a couple of minutes.
 
-## 3. Run
+## First start
 
-Pick a folder for the server's files and run the binary from there. Titan
-creates `titan.toml` in the current directory on first start.
+Make a folder for the server and run it from inside that folder. Everything
+it creates goes there.
+
+Linux and macOS:
 
 ```bash
-mkdir ~/titan-server && cd ~/titan-server
+mkdir ~/titan-server
+```
+```bash
+cd ~/titan-server
+```
+```bash
 ~/titan/target/release/titan
 ```
 
-You should see a `listening` log line. Stop the server with `Ctrl+C`.
+Windows (PowerShell), with your own path to the exe:
 
-## 4. Connect
+```bash
+mkdir $HOME\titan-server
+```
+```bash
+cd $HOME\titan-server
+```
+```bash
+& C:\path\to\titan.exe
+```
 
-In Minecraft 26.4, choose **Multiplayer → Add Server** and enter:
+It prints its logo, a few lines about the world, and then
+`Done (0.8s)! For help, type "help"`. The window it runs in is the console:
+you type commands into it. `stop` or Ctrl+C saves and shuts down.
 
-* `localhost` if the client runs on the same machine,
-* the machine's LAN IP for other computers on your network,
-* your public IP or domain for the internet (see below).
+After the first start the folder has:
 
-The server should appear with your MOTD and `0/20` players. Join it and you
-will spawn in a creative flat world. You can walk, fly and chat (try `/help`
-and `/list`). Other players show up in the tab list; seeing them in the world
-and building are not implemented yet.
+| File or folder | What it is |
+|---|---|
+| `titan.toml` | The settings. Every one has a note above it. |
+| `lang.toml` | Every message players see, so you can reword or translate them. |
+| `ops.txt`, `banned.txt`, `whitelist.txt` | One player name per line. |
+| `world/` | The saved world and player data. |
+| `logs/` | `latest.log`, and older logs packed away. |
+| `plugins/` | Drop `.wasm` plugins here. |
 
-## Letting other people connect
+## Joining
 
-1. **Firewall:** allow inbound TCP on the server port (25565 by default).
-   * Ubuntu: `sudo ufw allow 25565/tcp`
-   * Fedora/RHEL: `sudo firewall-cmd --add-port=25565/tcp --permanent && sudo firewall-cmd --reload`
-   * Windows: add an inbound rule for TCP 25565 in Windows Defender Firewall.
-2. **Router:** forward TCP 25565 to the machine running Titan.
-3. **Cloud hosts:** open the port in the provider's security group as well.
+In Minecraft go to Multiplayer, Add Server, and use:
 
-Titan runs in *offline mode*: it does not verify accounts with Mojang, so
-anyone can claim any name. Do not expose it to people you do not trust.
+- `localhost` if the game is on the same computer,
+- the computer's local address (something like `192.168.1.20`) from another
+  computer in the house,
+- your public address or domain name from outside.
 
-## Run as a service (Linux, systemd)
+A new world is generated the same way the real game does it, so a seed gives
+you the land you'd expect. You start in survival.
+
+To make yourself an operator, type this in the console:
+
+```
+op YourName
+```
+
+## Settings you'll probably touch
+
+Open `titan.toml` in any text editor, change what you want, and restart the
+server (or type `reload` for the ones that don't need a restart). If you
+delete a line it goes back to its default. When a newer Titan adds settings
+they're added to your file without touching what you've set.
+
+| Setting | Default | What it does |
+|---|---|---|
+| `port` | `25565` | The port players connect to. |
+| `motd` | `A Titan Minecraft Server` | The text in the server list. |
+| `max_players` | `20` | How many can be on at once. |
+| `view_distance` | `8` | Chunks sent around each player, 2 to 32. Lower is lighter. |
+| `online_mode` | `true` | Check accounts with Mojang. See below. |
+| `whitelist` | `false` | Only names in `whitelist.txt` may join. |
+| `default_gamemode` | `survival` | What new players start in. |
+| `difficulty` | `normal` | `peaceful`, `easy`, `normal` or `hard`. |
+| `pvp` | `true` | Whether players can hurt each other. |
+| `spawn_animals`, `spawn_monsters` | `true` | Turn mobs off entirely. |
+| `monsters_per_player` | see file | How many monsters are kept near each player. |
+| `multiversion` | `true` | Let other Minecraft versions join. |
+| `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. |
+| `autosave_seconds` | `30` | How often changes are written to disk. |
+
+The file has more than this, each with its own explanation.
+
+### Colours in the server list and in messages
+
+`motd` and everything in `lang.toml` can use colour codes:
+
+| Code | Result |
+|---|---|
+| `&0` to `&9`, `&a` to `&f` | The game's sixteen colours. `&a` is green, `&c` red, `&e` yellow, `&7` grey. |
+| `&#ff8800` | Any colour, by its hex number. |
+| `&l` `&o` `&n` `&m` `&k` | Bold, italic, underlined, struck through, scrambled. |
+| `&r` | Back to plain. |
+| `\n` | A new line. |
+
+For example, a two-line server list entry with the player count:
+
+```toml
+motd = "&#ff8800&lMy Server\n&7{online}/{max} playing"
+```
+
+And a coloured, two-line kick screen in `lang.toml`:
+
+```toml
+kick_spam = "&c&lKicked\n&7You were sending messages too quickly."
+```
+
+The words in curly brackets in `lang.toml` (`{name}`, `{max}` and so on) are
+filled in by the server; keep them in your text. A reason you type with
+`kick` can use the same codes.
+
+To use your own picture in the server list, put a 64 by 64 PNG called
+`server-icon.png` in the server's folder.
+
+## Accounts: online mode
+
+With `online_mode = true`, which is the default, every player is checked
+with Mojang when they join. Only real accounts get in, they keep their own
+skin, and the connection is encrypted. The server needs to be able to reach
+`sessionserver.mojang.com`.
+
+With `online_mode = false` anyone can join under any name. That's fine for
+a few friends on a home network or for testing. Don't open a server like
+that to the internet: anybody could join as you and use your operator
+rights.
+
+## Running the server day to day
+
+Type commands into the console without a slash, or in game with one if
+you're an operator. `help` lists them all. The ones you'll use most:
+
+| Command | What it does |
+|---|---|
+| `list` | Who's online. |
+| `op <name>`, `deop <name>` | Give or take operator rights. |
+| `kick <name> [reason]` | Disconnect someone. |
+| `ban <name>`, `pardon <name>`, `banlist` | Keep someone out, or let them back. |
+| `whitelist on`, `off`, `add <name>`, `remove <name>` | Control who may join. |
+| `gamemode <mode> [name]` | Change a game mode. |
+| `tp`, `give`, `time`, `weather`, `difficulty`, `gamerule` | As in the game. |
+| `tps`, `memory` | How the server is doing. |
+| `save-all` | Save now. |
+| `reload` | Read the settings and lists again. |
+| `stop` | Save and shut down. |
+
+Players who aren't operators can only use the commands listed in
+`public_commands` in `titan.toml`.
+
+## Letting people in from outside your network
+
+1. Allow TCP port 25565 through the computer's firewall.
+   - Ubuntu: `sudo ufw allow 25565/tcp`
+   - Fedora: `sudo firewall-cmd --add-port=25565/tcp --permanent` then
+     `sudo firewall-cmd --reload`
+   - Windows: add an inbound rule for TCP 25565 in Windows Defender Firewall.
+2. On your router, forward TCP 25565 to that computer.
+3. On a rented server, open the port in the provider's control panel too.
+
+Keep `online_mode` on once you do this.
+
+## Players on other Minecraft versions
+
+With `multiversion = true`, players on 1.16 up to 26.3 can join a 26.4.1
+server. Titan translates what they send and receive. Blocks and items their
+version doesn't have show up as the closest thing it does have.
+
+`allowed_versions` narrows it down. Each entry is `"*"` for everything, one
+version (`"26.2"`), a family (`"1.21.*"`) or a range (`"1.21.5-26.3"`).
+
+## Keeping it running (Linux)
+
+To have the server start with the machine and restart if it falls over,
+there's a systemd unit in `contrib/`:
 
 ```bash
 sudo useradd --system --create-home --home-dir /var/lib/titan titan
+```
+```bash
 sudo install -m 755 target/release/titan /usr/local/bin/titan
+```
+```bash
 sudo cp contrib/titan.service /etc/systemd/system/titan.service
+```
+```bash
 sudo systemctl daemon-reload
+```
+```bash
 sudo systemctl enable --now titan
 ```
 
-View logs and status:
+The server's files are then in `/var/lib/titan`. `journalctl -u titan -f`
+shows the console, and `sudo systemctl restart titan` restarts it after you
+change a setting.
 
-```bash
-journalctl -u titan -f
-systemctl status titan
-```
+## The world and backups
 
-Edit `/var/lib/titan/titan.toml` and run `sudo systemctl restart titan` to
-apply configuration changes.
+The world is saved in the `world` folder every 30 seconds while something
+is changing, and again when the server stops. Only chunks players have
+changed are stored in full, so the folder stays small.
 
-## Online mode (real accounts)
-
-By default Titan runs in offline mode: anyone can join with any name, which is
-fine for friends on a home network. If the server is open to the internet, use
-online mode so that only real Minecraft accounts can join, with their own skins:
-
-1. Build as usual: online mode is included in a normal `cargo build --release`.
-   (For a build without it, about 2 MB smaller, add `--no-default-features`.)
-
-2. Online mode is the default (`online_mode = true` in `titan.toml`). To let anyone join
-   with any name, for example on a LAN or for testing with the bot, set it to `false`.
-
-3. Restart. Players are checked with Mojang when they join, and the connection
-   is encrypted. The server needs to be able to reach `sessionserver.mojang.com`.
-
-A normal build (without the feature) refuses to start if `online_mode = true`,
-and tells you what to rebuild with.
-
-## Your world and backups
-
-Titan saves the world in a `world` folder next to `titan.toml`: automatically
-every 30 seconds while changes are being made, and when the server stops with
-Ctrl+C (or `systemctl stop titan`). Only chunks that players have edited are
-stored, so the folder stays small.
-
-To back up the world, stop the server and copy the `world` folder. To start
-over, stop the server and delete it. See [WORLD.md](WORLD.md) for details.
+To back up, stop the server and copy the `world` folder. To start over,
+stop the server and delete it. [WORLD.md](WORLD.md) has the details of
+what's in there.
 
 ## Updating
 
+If you downloaded it, download the newer release and replace the two
+programs. If you built it:
+
 ```bash
-cd titan
-git pull
+git pull origin main
+```
+```bash
 cargo build --release
 ```
 
-Restart the server afterwards.
+Then restart the server. Your world and settings are kept.
 
-## Troubleshooting
+## When something goes wrong
 
-| Symptom | Likely cause |
+| What you see | What to do |
 |---|---|
-| `could not bind listen socket: Address already in use` | Another program uses the port. Change `port` in `titan.toml`. |
-| `Permission denied` binding the port | Ports below 1024 need elevated rights. Use a port above 1024. |
-| Client shows "Incompatible client" or an old version | The client must be exactly Minecraft 26.4. |
-| Others cannot connect but you can | Firewall or port forwarding, see above. |
+| `could not bind listen socket: Address already in use` | Something else is using the port, often another copy of the server. Close it, or change `port`. |
+| `Permission denied` when it starts | Ports below 1024 need admin rights. Use a higher port. |
+| "Failed to verify username" when joining | `online_mode` is on and the server can't confirm your account. Restart the game and launcher. If you're testing offline, set `online_mode = false`. |
+| "This server only takes players through its proxy" | `forwarding_secret` is set. Join through the proxy, or clear it to use the server on its own. |
+| You can join but friends can't | The firewall or the router's port forwarding. See above. |
 | `error: package ... requires rustc 1.85` | Run `rustup update`. |
+| The console says it "can't keep up" | Lower `view_distance` or `monsters_per_player`. |
+
+If the server crashes, the last lines of `logs/latest.log` say why.
