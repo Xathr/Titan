@@ -108,6 +108,8 @@ pub struct Config {
     pub generated_cache_mb: u64,
     /// Load the WebAssembly plugins in the `plugins` folder.
     pub plugins: bool,
+    /// The plugins that may use the network (TCP, UDP and HTTP), by name; `*` for all.
+    pub plugin_network: Vec<String>,
 }
 
 /// What players who are not operators may use, unless `titan.toml` says otherwise.
@@ -151,6 +153,7 @@ impl Default for Config {
             slow_tick_warning_ms: 2000,
             generated_cache_mb: 256,
             plugins: true,
+            plugin_network: Vec::new(),
         }
     }
 }
@@ -331,6 +334,13 @@ generated_cache_mb = {generated_cache_mb}
 # How to write one: docs/PLUGINS.md in Titan's source.
 plugins = {plugins}
 
+# The plugins allowed to use the network: to connect out, listen for
+# connections, send and receive over UDP and make web requests. By name (the
+# file name without .wasm), for example ["discord-bridge"]; ["*"] for all.
+# Others are refused. Only allow plugins you trust: a plugin with the network
+# can send what it sees anywhere.
+plugin_network = {plugin_network}
+
 # --- World -------------------------------------------------
 
 # Folder the world is saved in. Leave it as "" to never save
@@ -394,6 +404,7 @@ seed = {seed}
             slow_tick = self.slow_tick_warning_ms,
             generated_cache_mb = self.generated_cache_mb,
             plugins = self.plugins,
+            plugin_network = toml::Value::Array(self.plugin_network.iter().cloned().map(toml::Value::String).collect()),
         )
     }
 

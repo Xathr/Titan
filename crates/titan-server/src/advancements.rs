@@ -250,6 +250,8 @@ pub struct Advancements {
     players: Mutex<HashMap<Uuid, Progress>>,
     /// Players whose progress changed since it was last saved.
     dirty: Mutex<std::collections::HashSet<Uuid>>,
+    /// Advancements just completed (by whom), for plugins to hear of.
+    completed: Mutex<Vec<(Uuid, String)>>,
 }
 
 /// Whether an item (by name) is in an item tag of the game's.
@@ -442,8 +444,12 @@ impl Advancements {
                     }
                 }
                 if met.len() != done.len() {
+                    let finished = !self::done(a, &done) && self::done(a, &met);
                     progress.insert(a.id.clone(), met);
                     changed.push(a);
+                    if finished {
+                        self.completed.lock().unwrap_or_else(|e| e.into_inner()).push((player, a.id.clone()));
+                    }
                 }
             }
             changed
@@ -471,6 +477,15 @@ pub fn award(shared: &crate::state::Shared, player: Uuid, trigger: &str, e: &Eve
         && let Some(id) = shared.players.entity_id_of(player)
     {
         shared.players.send_to(id, frame.into());
+    }
+    // Plugins hear of what was completed (recipes, which every player unlocks, are left out).
+    let done: Vec<(Uuid, String)> = std::mem::take(&mut *shared.advancements.completed.lock().unwrap_or_else(|e| e.into_inner()));
+    if shared.plugins.wants("on_advancement") {
+        for (who, id) in done {
+            if let Some(name) = shared.players.name_of_uuid(who).filter(|_| !id.starts_with("recipes/")) {
+                shared.plugins.on_advancement(shared, &name, &id);
+            }
+        }
     }
 }
 

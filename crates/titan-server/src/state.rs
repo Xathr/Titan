@@ -184,6 +184,7 @@ impl Shared {
         players.set_default_game_mode(config.default_game_mode().unwrap_or(1));
         players.set_world_seed(world.seed() as i64);
         let config_plugins = config.plugins;
+        let plugin_network = config.plugin_network.clone();
         let mobs = crate::mobs::Mobs::default();
         if !config.world_dir.as_os_str().is_empty() {
             players.set_data_dir(config.world_dir.join("playerdata"));
@@ -271,7 +272,7 @@ impl Shared {
             arrows: std::sync::Mutex::default(),
             stats: Arc::new(crate::stats::Stats::new()),
             next_entity_id: Arc::new(AtomicI32::new(1)),
-            plugins: Arc::new(if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins")) } else { crate::plugins::Plugins::none() }),
+            plugins: Arc::new(if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins"), &plugin_network) } else { crate::plugins::Plugins::none() }),
             stop_requested: Arc::default(),
             save_requested: Arc::default(),
         })

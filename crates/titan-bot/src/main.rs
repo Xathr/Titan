@@ -8,6 +8,8 @@
 //! ```text
 //! titan-bot [--host 127.0.0.1] [--port 25565] [--name Bot] [--radius 6]
 //!           [--chat "hello"] [--count 1] [--idle] [--seconds N]
+//!
+//! `--chat "/sethome;/home"` sends several commands, two seconds apart.
 //!           [--sneak] [--sprint] [--swing] [--skin 7F] [--left]
 //! ```
 //!
@@ -44,6 +46,10 @@ const LOGIN_COMPRESSION: i32 = 0x03;
 const CONFIG_DISCONNECT: i32 = 0x02;
 /// A proxy moving the player to another server sends this, and expects the answer below.
 const PLAY_START_CONFIGURATION: i32 = 0x79;
+/// A line of chat from the server, and the server moving us.
+const PLAY_SYSTEM_CHAT: i32 = 125;
+const PLAY_PLAYER_POSITION: i32 = 74;
+const ACCEPT_TELEPORTATION: i32 = 0;
 const CONFIGURATION_ACKNOWLEDGED: i32 = 0x10;
 const CONFIG_FINISH: i32 = 0x03;
 const CONFIG_KNOWN_PACKS: i32 = 0x0F;
@@ -325,6 +331,22 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                             let id = Reader::new(&packet.body).read_i64()?;
                             send(&mut w, &KeepAliveResponse { id }).await?;
                         }
+                        PLAY_SYSTEM_CHAT if o.count == 1 => {
+                            // The words in the text component, colour codes and all, without the tag bytes.
+                            let words: String = String::from_utf8_lossy(&packet.body).chars().filter(|c| !c.is_control() && *c != '\u{fffd}').collect();
+                            println!("{} got: {}", o.name, words.trim());
+                        }
+                        PLAY_PLAYER_POSITION => {
+                            let mut r = Reader::new(&packet.body);
+                            let id = r.read_varint()?;
+                            let (x, y, z) = (r.read_f64()?, r.read_f64()?, r.read_f64()?);
+                            if o.count == 1 {
+                                println!("{} was moved to {x:.1} {y:.1} {z:.1}", o.name);
+                            }
+                            let mut body = Vec::new();
+                            body.write_varint(id);
+                            send_raw(&mut w, ACCEPT_TELEPORTATION, &body).await?;
+                        }
                         PLAY_DISCONNECT => {
                             println!("kicked from the server");
                             return Ok(());
@@ -337,7 +359,23 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                     if o.swing && steps % 20 == 0 {
                         send_raw(&mut w, serverbound::PUNCH, &[]).await?;
                     }
+                    // Commands, one every two seconds (several may be given, split by `;`).
+                    if let Some(line) = o.chat.as_deref().filter(|c| c.starts_with('/') && c.contains(';')) {
+                        chatted = true;
+                        let index = steps.checked_sub(60).filter(|s| s % 40 == 0).map(|s| (s / 40) as usize);
+                        if let Some(command) = index.and_then(|i| line.split(';').nth(i)) {
+                            let mut body = Vec::new();
+                            body.write_string(command.trim().trim_start_matches('/'));
+                            send_raw(&mut w, serverbound::CHAT_COMMAND, &body).await?;
+                        }
+                    }
                     if o.idle {
+                        if !chatted && steps == 60 && o.chat.as_deref().is_some_and(|c| c.starts_with('/')) {
+                            chatted = true;
+                            let mut body = Vec::new();
+                            body.write_string(o.chat.as_deref().unwrap_or_default().trim_start_matches('/'));
+                            send_raw(&mut w, serverbound::CHAT_COMMAND, &body).await?;
+                        }
                         continue;
                     }
                     angle += 0.05;

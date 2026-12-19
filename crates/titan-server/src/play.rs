@@ -677,9 +677,19 @@ where
                         }
                         building::handle_action(&shared, slot, &action);
                     }
-                    serverbound::USE_ITEM => {
+                    serverbound::USE_ITEM => 'use_item: {
                         let used: UseItem = packet.decode()?;
                         let held_name = slot.held_item().and_then(crate::drops::item_name);
+                        // A plugin may stop it: the player's game is told what they really hold.
+                        let in_hand = if used.off_hand { slot.inventory().and_then(|inv| crate::container::item_of(&inv[45])).and_then(crate::drops::item_name) } else { held_name };
+                        if let Some(item) = in_hand.filter(|_| shared.plugins.wants("on_item_use")) {
+                            if shared.plugins.on_item_use(&shared, slot.name(), item) {
+                                let (key, shown) = if used.off_hand { (45, 40) } else { (36 + usize::from(slot.selected_hotbar()), i32::from(slot.selected_hotbar())) };
+                                let stack = slot.inventory().map_or_else(|| vec![0], |inv| inv[key].clone());
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: shown, stack }).await?;
+                                break 'use_item;
+                            }
+                        }
                         // A shield is raised: from the hand it is in (the other hand only when the main hand has no use of its own).
                         let in_hand = |key: usize| slot.inventory().and_then(|inv| crate::container::item_of(&inv[key])).and_then(crate::drops::item_name);
                         let key = if used.off_hand { 45 } else { 36 + usize::from(slot.selected_hotbar()) };
@@ -827,10 +837,13 @@ where
                                     let (dx, dy, dz) = (at.0 - me.0, at.1 - me.1, at.2 - me.2);
                                     let flat = (dx * dx + dz * dz).sqrt().max(0.01);
                                     if (dx * dx + dy * dy + dz * dz).sqrt() <= crate::mobs::ATTACK_REACH {
-                                        if slot.held_item().and_then(crate::drops::item_name).is_some_and(|n| n.ends_with("_axe")) {
-                                            shared.players.axe_blow(target);
+                                        let victim = shared.players.name_of_uuid(target).unwrap_or_default();
+                                        if !(shared.plugins.wants("on_attack") && shared.plugins.on_attack(&shared, slot.name(), &victim)) {
+                                            if slot.held_item().and_then(crate::drops::item_name).is_some_and(|n| n.ends_with("_axe")) {
+                                                shared.players.axe_blow(target);
+                                            }
+                                            shared.players.hit_player(target, damage, slot.entity_id(), (dx / flat, dz / flat));
                                         }
-                                        shared.players.hit_player(target, damage, slot.entity_id(), (dx / flat, dz / flat));
                                         landed = true;
                                     }
                                 }
@@ -1473,7 +1486,7 @@ where
                     }
                 }
                 if changed {
-                    send_health(w, &vitals).await?;
+                    send_health(w, slot, &vitals).await?;
                 }
                 if let Some(total) = slot.take_xp_change() {
                     write_typed(w, &experience(total)).await?;
@@ -1584,6 +1597,9 @@ where
             if changed {
                 let dimension = shared.dimension_name().trim_start_matches("minecraft:");
                 crate::advancements::award(&shared, slot.uuid(), "changed_dimension", &crate::advancements::Event { dimension: Some(dimension), ..Default::default() });
+                if shared.plugins.wants("on_world_change") {
+                    shared.plugins.on_world_change(&shared, slot.name(), dimension);
+                }
             }
             // The client threw its chunks away: send them all again.
             if let Some((_, task)) = ahead.take() {
@@ -1675,7 +1691,8 @@ fn experience(total: u32) -> titan_protocol::packets::play::SetExperience {
 }
 
 /// Tells the player how their health stands.
-async fn send_health<W: AsyncWrite + Unpin>(w: &mut W, vitals: &crate::vitals::Vitals) -> Result<(), ConnectionError> {
+async fn send_health<W: AsyncWrite + Unpin>(w: &mut W, slot: &PlayerSlot<'_>, vitals: &crate::vitals::Vitals) -> Result<(), ConnectionError> {
+    slot.set_health(vitals.health());
     write_typed(w, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: vitals.food(), saturation: vitals.saturation() }).await?;
     Ok(())
 }
@@ -1751,7 +1768,7 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
         }
     }
     if changed {
-        send_health(w, vitals).await?;
+        send_health(w, slot, vitals).await?;
     }
     Ok(changed)
 }
@@ -1888,6 +1905,10 @@ async fn hurt<W: AsyncWrite + Unpin>(
     cause: &str,
     hit_by: Option<(i32, (f64, f64))>,
 ) -> Result<(), ConnectionError> {
+    // A plugin may spare them.
+    if amount > 0.0 && shared.plugins.wants("on_damage") && shared.plugins.on_damage(shared, slot.name(), cause, amount) {
+        return Ok(());
+    }
     // Resistance softens most harm (not starving or falling out of the world).
     let amount = if matches!(cause, "starve" | "out_of_world" | "generic_kill") { amount } else { vitals.effects.resisted(amount) };
     let shielded = vitals.absorption() > 0.0;
@@ -1908,7 +1929,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
     if shielded {
         write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
     }
-    send_health(w, vitals).await?;
+    send_health(w, slot, vitals).await?;
     // Everyone, the player included, sees the hit (the player's camera tilts with it).
     let kind = crate::config_data::registry_entry_id("damage_type", cause).unwrap_or(0);
     shared.players.broadcast(frame(&titan_protocol::packets::play::DamageEvent { entity_id: slot.entity_id(), kind, attacker: hit_by.map(|h| h.0) }));
@@ -2199,6 +2220,9 @@ mod tests {
         add("OminousBanner", &|o| encode_typed(o, &titan_protocol::packets::play::SetEquipment { entity_id: 7, entries: vec![(5, crate::mobs::ominous_banner())] }).unwrap());
         add("RaidBar", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Add { title: "Raid".into(), progress: 0.5, color: 2, notches: 2, flags: 0 } }).unwrap());
         add("RaidTitle", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Title("Raid - Raiders Remaining: 2".into()) }).unwrap());
+        add("TitleText", &|o| encode_typed(o, &titan_protocol::packets::play::SetTitleText { text: "§6Welcome".into() }).unwrap());
+        add("SubtitleText", &|o| encode_typed(o, &titan_protocol::packets::play::SetSubtitleText { text: "to the server".into() }).unwrap());
+        add("TitleTimes", &|o| encode_typed(o, &titan_protocol::packets::play::SetTitlesAnimation { fade_in: 10, stay: 70, fade_out: 20 }).unwrap());
         add("Cooldown", &|o| encode_typed(o, &titan_protocol::packets::play::Cooldown { group: "minecraft:ender_pearl".to_owned(), ticks: 20 }).unwrap());
         add("SystemChat", &|o| encode_typed(o, &SystemChat { text: "hello".into(), color: Some("yellow"), overlay: false }).unwrap());
         add("PlayDisconnect", &|o| encode_typed(o, &PlayDisconnect { reason: "§#ff8800§lBye\n§7see you §oagain".into() }).unwrap());

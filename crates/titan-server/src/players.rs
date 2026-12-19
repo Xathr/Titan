@@ -295,6 +295,19 @@ struct Member {
     /// to them by a block (a slice of cake) for their connection to take.
     food: i32,
     fed: (i32, f32),
+    /// Their health, as their connection last told them.
+    health: f32,
+}
+
+/// What a plugin may know of a player.
+pub struct PluginView {
+    pub uuid: Uuid,
+    pub dim: u8,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub game_mode: i32,
+    pub health: f32,
+    pub food: i32,
 }
 
 impl Member {
@@ -580,6 +593,18 @@ impl Players {
     pub fn holding(&self) -> Vec<Holding> {
         let name = |m: &Member, slot: u8| m.slots.get(&slot).and_then(|raw| crate::container::item_of(raw)).and_then(crate::drops::item_name);
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), [name(m, 36 + m.selected), name(m, 45)])).collect()
+    }
+
+    /// The name of the player with this id, if they are online.
+    pub fn name_of_uuid(&self, uuid: Uuid) -> Option<String> {
+        self.members().get(&uuid).map(|m| m.name.clone())
+    }
+
+    /// A player, by name, as plugins see them.
+    pub fn plugin_view(&self, name: &str) -> Option<PluginView> {
+        let members = self.members();
+        let (uuid, m) = members.iter().find(|(_, m)| m.announced && m.name.eq_ignore_ascii_case(name))?;
+        Some(PluginView { uuid: *uuid, dim: m.dim, yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, health: m.health, food: m.food })
     }
 
     /// The players creeping about: creatures notice them from less far off.
@@ -900,6 +925,7 @@ impl Players {
                 ignite: 0,
                 food: 20,
                 fed: (0, 0.0),
+                health: 20.0,
             },
         );
         drop(members);
@@ -989,6 +1015,13 @@ impl PlayerSlot<'_> {
 
     /// Effects given to this player from elsewhere since the last look.
     /// How full the player is, 0 to 20.
+    /// The connection says how healthy the player is now (for plugins asking).
+    pub fn set_health(&self, health: f32) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.health = health;
+        }
+    }
+
     pub fn food(&self) -> i32 {
         self.players.members().get(&self.uuid).map_or(20, |m| m.food)
     }

@@ -137,6 +137,17 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     match action.action {
         // Q drops one item, Ctrl+Q the whole stack: it lands in front of the player.
         BlockAction::Other(n @ (4 | 5)) if mode != 3 => {
+            // A plugin may stop it: the player's game is told the stack is still in hand.
+            if shared.plugins.wants("on_drop") {
+                let held = slot.held_stack();
+                if let Some(item) = crate::drops::item_name(held.item).filter(|_| !held.is_empty()) {
+                    let count = if n == 4 { 1 } else { held.count };
+                    if shared.plugins.on_drop(shared, slot.name(), item, count) {
+                        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: held.to_raw() }));
+                        return;
+                    }
+                }
+            }
             if let Some(stack) = slot.take_held(n == 4) {
                 let (yaw, pitch) = slot.rotation();
                 shared.drops.throw(&shared.players, shared.next_entity_id(), slot.position(), yaw, pitch, stack);
