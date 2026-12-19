@@ -46,6 +46,7 @@ pub struct Config {
     pub maintenance_motd: String,
     pub show_players_in_list: bool,
     pub health_check_seconds: u64,
+    pub usage_report_seconds: u64,
     pub log_to_file: bool,
     pub proxy_protocol: bool,
     pub ping_passthrough: bool,
@@ -99,6 +100,7 @@ impl Default for Config {
             maintenance_motd: "§cDown for maintenance.\n§7Back soon!".to_owned(),
             show_players_in_list: true,
             health_check_seconds: 10,
+            usage_report_seconds: 60,
             log_to_file: true,
             proxy_protocol: false,
             ping_passthrough: false,
@@ -296,6 +298,9 @@ connect_timeout_seconds = 5
 # How often each server is asked whether it is up, in seconds (0 = never). A server
 # that is down is passed over at once instead of being waited for.
 health_check_seconds = 10
+# How often the console says how much CPU and RAM the proxy is using, in seconds
+# (0 = never). "stats" in the console shows it at any time.
+usage_report_seconds = 60
 # Keep what the console shows in logs/latest.log as well (older logs are packed away).
 log_to_file = true
 debug = false

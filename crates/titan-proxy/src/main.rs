@@ -14,6 +14,7 @@ mod log;
 mod session;
 mod state;
 mod text;
+mod usage;
 #[cfg(test)]
 mod tests;
 mod wire;
@@ -97,6 +98,7 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
         warn!("Maintenance is on: only admins may join. \"maintenance off\" opens the network again.");
     }
     tokio::spawn(backend::watch_servers(proxy.clone()));
+    tokio::spawn(report_usage(proxy.clone()));
     info!("Done ({:.3}s)! For help, type \"help\"; \"stop\" or Ctrl+C stops.", log::uptime());
 
     let (lines_tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -148,6 +150,30 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     0
+}
+
+/// What the proxy is using, in words: for the console now and then, and for `stats`.
+fn usage_line(proxy: &Proxy, cpu: Option<f64>) -> String {
+    let cpu = cpu.map_or_else(|| "unknown".to_owned(), |percent| format!("{percent:.1}%"));
+    let memory = usage::memory().map_or_else(|| "unknown".to_owned(), usage::megabytes);
+    let online = proxy.online();
+    format!("Using §b{cpu}§r of a CPU core and §b{memory}§r of RAM§7 ({online} player{} online)", if online == 1 { "" } else { "s" })
+}
+
+/// Says in the console, every so often, how much processor and memory the
+/// proxy is using. The processor share is the average since the last line.
+async fn report_usage(proxy: Arc<Proxy>) {
+    let mut last = (std::time::Instant::now(), usage::cpu_seconds());
+    loop {
+        let every = proxy.config().usage_report_seconds;
+        tokio::time::sleep(Duration::from_secs(every.clamp(1, 3600))).await;
+        let now = (std::time::Instant::now(), usage::cpu_seconds());
+        if every > 0 {
+            let cpu = last.1.zip(now.1).map(|(before, after)| usage::percent(before, after, now.0.duration_since(last.0).as_secs_f64()));
+            info!("{}", usage_line(&proxy, cpu));
+        }
+        last = now;
+    }
 }
 
 /// Serves a new connection, in a task of its own.
@@ -248,12 +274,14 @@ fn command(proxy: &Proxy, line: &str) -> bool {
         },
         "stats" => {
             use wire::counted::{BYTES_IN, BYTES_OUT, READS, WRITES};
+            // The processor share since the proxy started, as an average.
+            info!("{}", usage_line(proxy, usage::cpu_seconds().map(|used| usage::percent(0.0, used, log::uptime()))));
             let mb = |bytes: u64| format!("{:.1} MB", bytes as f64 / 1_048_576.0);
             info!("{} reads ({}), {} writes ({}) since the proxy started", READS.load(Relaxed), mb(BYTES_IN.load(Relaxed)), WRITES.load(Relaxed), mb(BYTES_OUT.load(Relaxed)));
         }
         "help" | "?" => {
             info!("reload                    read titan-proxy.toml again, without disconnecting anyone");
-            info!("stats                     how much has passed through");
+            info!("stats                     CPU and RAM in use, and how much has passed through");
             info!("list                      who is online, by server");
             info!("send <player|all> <server>  move players to a server");
             info!("kick <player> [reason]    disconnect a player");

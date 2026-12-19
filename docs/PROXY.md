@@ -305,12 +305,18 @@ Type these into the proxy's window:
 | `alert <message>` | Say something to everyone. |
 | `maintenance on [kick]`, `maintenance off` | Close or open the network. |
 | `reload` | Read `titan-proxy.toml` again. |
-| `stats` | How much data has passed through. |
+| `stats` | CPU and RAM in use, and how much data has passed through. |
 | `stop` | Shut down. |
 
 `reload` applies new and changed servers, messages, admins and the rest
 while players stay connected. If the file has a mistake nothing changes and
 it tells you what's wrong. Only `bind` and `worker_threads` need a restart.
+
+Once a minute the console says how much CPU and RAM the proxy is using and
+how many players are on, for example
+`Using 3.0% of a CPU core and 6.1 MB of RAM (30 players online)`. The CPU
+figure is the average over that minute. `usage_report_seconds` changes how
+often, and 0 turns it off.
 
 Everything the console shows is also written to `logs/latest.log` with the
 date and time. Older logs are packed away and the newest thirty are kept.
