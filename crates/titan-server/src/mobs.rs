@@ -1994,6 +1994,8 @@ impl Mobs {
         // Slimes to make from one that split: kind, where, size, how many.
         let mut splits: Vec<Split> = Vec::new();
         let mut reward = 0;
+        // Where a patrol's captain fell, which leaves its banner.
+        let mut captain: Option<(f64, f64, f64)> = None;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
         // Out of reach, or still flinching from the last hit.
@@ -2060,6 +2062,7 @@ impl Mobs {
                     // A patrol's captain leaves the bottle that brings a raid.
                     if m.kind == Kind::Pillager && m.gear.iter().any(|g| g.1 == CAPTAIN_BANNER) {
                         drops.push((m.pos, "ominous_bottle", 1));
+                        captain = Some(m.pos);
                     }
                     // A sheep's wool goes by its colour.
                     if m.kind == Kind::Sheep && !m.sheared {
@@ -2136,6 +2139,9 @@ impl Mobs {
             if let Some(item) = crate::drops::item_named(name) {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), pos, crate::drops::stack_of(item, count));
             }
+        }
+        if let Some(pos) = captain {
+            shared.drops.spawn(&shared.players, shared.next_entity_id(), pos, ominous_banner());
         }
         true
     }
@@ -4032,8 +4038,46 @@ fn send_patrol(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>
     }
 }
 
-/// What a patrol's captain wears on its head.
+/// What a patrol's captain wears on its head (shown and dropped as the ominous banner).
 const CAPTAIN_BANNER: &str = "white_banner";
+
+/// The illagers' ominous banner (`Raid.getOminousBannerInstance`): a white
+/// banner with its eight layers, named and marked uncommon. As the stack is
+/// sent in packets.
+pub fn ominous_banner() -> Vec<u8> {
+    use titan_protocol::WriteExt;
+    // The data component types' numbers, and the dye colours' (white 0 to black 15).
+    const ITEM_NAME: i32 = 9;
+    const RARITY: i32 = 12;
+    const BANNER_PATTERNS: i32 = 75;
+    const LAYERS: [(&str, i32); 8] = [("rhombus", 9), ("stripe_bottom", 8), ("stripe_center", 7), ("border", 8), ("stripe_middle", 15), ("half_horizontal", 8), ("circle", 8), ("border", 15)];
+    let Some(item) = crate::drops::item_named("white_banner") else { return vec![0] };
+    let mut out = Vec::new();
+    out.write_varint(1);
+    out.write_varint(item);
+    out.write_varint(3);
+    out.write_varint(0);
+    out.write_varint(BANNER_PATTERNS);
+    out.write_varint(LAYERS.len() as i32);
+    for (pattern, colour) in LAYERS {
+        // A pattern from the registry is written as its number plus one (none means one written out in full).
+        out.write_varint(listed("banner_pattern", pattern) + 1);
+        out.write_varint(colour);
+    }
+    // Its name, `{translate: "block.minecraft.ominous_banner"}`, and its rarity, uncommon.
+    out.write_varint(ITEM_NAME);
+    out.push(10);
+    let key = "block.minecraft.ominous_banner";
+    out.push(8);
+    out.extend_from_slice(&9u16.to_be_bytes());
+    out.extend_from_slice(b"translate");
+    out.extend_from_slice(&(key.len() as u16).to_be_bytes());
+    out.extend_from_slice(key.as_bytes());
+    out.push(0);
+    out.write_varint(RARITY);
+    out.write_varint(1);
+    out
+}
 
 fn spawn_phantoms(shared: &Shared, list: &mut Vec<Mob>, rng: &mut Rng, awake: &std::collections::HashMap<Uuid, u32>) {
     for (uuid, p) in shared.players.targets() {
@@ -5151,7 +5195,7 @@ fn weapon_bonus(gear: &[(u8, &str)]) -> f32 {
 
 /// The packet showing what a creature holds and wears.
 fn gear_packet(m: &Mob) -> titan_protocol::packets::play::SetEquipment {
-    let entries = m.gear.iter().filter_map(|&(slot, name)| Some((slot, crate::drops::stack_of(crate::drops::item_named(name)?, 1)))).collect();
+    let entries = m.gear.iter().filter_map(|&(slot, name)| Some((slot, if name == CAPTAIN_BANNER { ominous_banner() } else { crate::drops::stack_of(crate::drops::item_named(name)?, 1) }))).collect();
     titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries }
 }
 

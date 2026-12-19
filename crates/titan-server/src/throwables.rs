@@ -84,7 +84,7 @@ pub struct Throwables {
 
 impl Throwables {
     /// A player throws one of `stack` from `eyes`.
-    pub fn throw(&self, shared: &Shared, kind: Kind, thrower: (Uuid, i32), eyes: (f64, f64, f64), yaw: f32, pitch: f32, stack: Vec<u8>) {
+    pub fn throw(&self, shared: &Shared, kind: Kind, thrower: (Uuid, i32), eyes: (f64, f64, f64), (yaw, pitch): (f32, f32), stack: Vec<u8>) {
         let id = shared.next_entity_id();
         let vel = launch(kind, yaw, pitch);
         let pos = (eyes.0, eyes.1 - 0.1, eyes.2);
@@ -260,7 +260,7 @@ mod tests {
         slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((0.5, -60.0, 0.5)), rotation: None, on_ground: true });
         let pearl = crate::drops::stack_of(crate::drops::item_named("ender_pearl").unwrap(), 1);
         // Thrown level, due south (+z): it flies about 20 blocks before coming down on the flat ground.
-        shared.throws.throw(&shared, Kind::Pearl, (slot.uuid(), slot.entity_id()), (0.5, -58.38, 0.5), 0.0, 0.0, pearl);
+        shared.throws.throw(&shared, Kind::Pearl, (slot.uuid(), slot.entity_id()), (0.5, -58.38, 0.5), (0.0, 0.0), pearl);
         for _ in 0..200 {
             shared.throws.tick(&shared);
         }

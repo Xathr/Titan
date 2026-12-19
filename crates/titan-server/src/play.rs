@@ -739,7 +739,7 @@ where
                                     let hand = 36 + usize::from(slot.selected_hotbar());
                                     if let Some(stack) = slot.inventory().map(|inv| inv[hand].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
                                         let (x, y, z) = slot.position();
-                                        shared.throws.throw(&shared, kind, (slot.uuid(), slot.entity_id()), (x, y + 1.62, z), used.yaw, used.pitch, stack);
+                                        shared.throws.throw(&shared, kind, (slot.uuid(), slot.entity_id()), (x, y + 1.62, z), (used.yaw, used.pitch), stack);
                                         if kind == crate::throwables::Kind::Pearl {
                                             pearl_ready = Instant::now() + std::time::Duration::from_secs(1);
                                             write_typed(w, &titan_protocol::packets::play::Cooldown { group: "minecraft:ender_pearl".to_owned(), ticks: 20 }).await?;
@@ -2097,6 +2097,7 @@ mod tests {
         add("SwingAnimation", &|o| encode_typed(o, &SwingAnimation { entity_id: 5, off_hand: false }).unwrap());
         add("SyncPlayerPosition", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: false, teleport_id: 3, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
         add("PearlTeleport", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: true, teleport_id: 4, x: 1.0, y: 70.0, z: 2.0, yaw: 0.0, pitch: 0.0 }).unwrap());
+        add("OminousBanner", &|o| encode_typed(o, &titan_protocol::packets::play::SetEquipment { entity_id: 7, entries: vec![(5, crate::mobs::ominous_banner())] }).unwrap());
         add("Cooldown", &|o| encode_typed(o, &titan_protocol::packets::play::Cooldown { group: "minecraft:ender_pearl".to_owned(), ticks: 20 }).unwrap());
         add("SystemChat", &|o| encode_typed(o, &SystemChat { text: "hello".into(), color: Some("yellow"), overlay: false }).unwrap());
         add("PlayDisconnect", &|o| encode_typed(o, &PlayDisconnect { reason: "§#ff8800§lBye\n§7see you §oagain".into() }).unwrap());
