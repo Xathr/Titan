@@ -412,6 +412,12 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
+    // A bell rings when struck, and the villages hear it.
+    if !click.off_hand && clicked == "bell" && within_reach(slot.position(), click.pos) {
+        shared.mobs.ring_bell(shared, click.pos, i32::from(click.face));
+        acknowledge(shared, slot, click.sequence);
+        return;
+    }
     let used = !click.off_hand && !slot.is_sneaking() && (interact(shared, slot, hotbar, click) || crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_key(shared, slot, click));
     let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, click)).flatten();
     if used {

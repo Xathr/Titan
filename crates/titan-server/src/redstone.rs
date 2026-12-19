@@ -572,7 +572,8 @@ fn update(v: &View<'_>, p: Pos) {
             if powered != v.is(p, "powered", "true") {
                 v.set(p, &[("powered", if powered { "true" } else { "false" })]);
                 if powered {
-                    sound(shared, "block.bell.use", p, 2.0, 1.0);
+                    let face = match v.prop(p, "facing") { Some("south") => 3, Some("west") => 4, Some("east") => 5, _ => 2 };
+                    shared.mobs.ring_bell(shared, p, face);
                 }
             }
         }

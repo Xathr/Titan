@@ -488,6 +488,14 @@ fn set_occupied(shared: &Shared, parts: &[Pos], occupied: bool) {
     }
 }
 
+/// The bed at `head` (its head half) is slept in now (by a villager).
+pub fn take_bed(shared: &Shared, head: Pos) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(head.0, head.1, head.2) else { return };
+    let step = match blocks.property(state, "facing").unwrap_or("north") { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
+    set_occupied(shared, &[head, (head.0 - step.0, head.1, head.2 - step.1)], true);
+}
+
 /// The bed at `head` (its head half) is no longer slept in.
 pub fn leave_bed(shared: &Shared, head: Pos) {
     let blocks = shared.world.blocks();
