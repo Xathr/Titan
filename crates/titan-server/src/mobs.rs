@@ -5117,9 +5117,10 @@ mod tests {
         let mut riding = Vec::new();
         titan_protocol::encode_typed(&mut riding, &titan_protocol::packets::play::SetPassengers { vehicle: spider, passengers: vec![skeleton] }).unwrap();
         assert!(seen.windows(riding.len()).any(|w| w == riding));
-        let slot = shared.players.reserve(Uuid::from_u128(1), "Far", 99).unwrap();
+        // A player (in creative, so left alone) near enough that nothing wanders off for good.
+        let slot = shared.players.reserve(Uuid::from_u128(1), "Near", 99).unwrap();
         let _ = slot.announce();
-        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((60.0, -60.0, 60.0)), rotation: None, on_ground: true });
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((12.0, -60.0, 12.0)), rotation: None, on_ground: true });
         for t in 1..=100 {
             shared.mobs.tick(&shared, t);
             let state = shared.mobs.state();
