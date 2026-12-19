@@ -38,8 +38,12 @@ pub struct Message {
 }
 
 /// How many undelivered frames a connection may fall behind before it is
-/// disconnected rather than allowed to hold memory.
-const BACKLOG: usize = 256;
+/// disconnected rather than allowed to hold memory. A world full of creatures
+/// makes a couple of thousand small frames a second, and a connection is busy
+/// for a second or so at a time when a player's chunks are sent afresh (after
+/// dying, or coming through a portal), so this is several seconds' worth. The
+/// queue is one for the whole server, about half a megabyte at this size.
+const BACKLOG: usize = 8192;
 
 /// Encodes `packet` once for sharing.
 pub fn frame<P: Packet + Encode>(packet: &P) -> Frame {
