@@ -43,6 +43,7 @@ mod net;
 mod online;
 mod play;
 mod plugin_net;
+mod physics;
 mod plugins;
 mod updates;
 mod placement;

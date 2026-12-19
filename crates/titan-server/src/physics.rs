@@ -1,0 +1,459 @@
+//! How bodies move through the world, as the game moves them.
+//!
+//! This follows the game's own code: `Entity.move` and `Entity.collide` (a box
+//! slid against the collision boxes of the blocks round it, up first, then the
+//! longer of the two ways across, and stepped up onto what is low enough),
+//! and `LivingEntity.travel` (pushed by what it wants to do, slowed by the
+//! ground under it and by the air, pulled down by gravity, and in water and
+//! lava held back and buoyed). The collision boxes of every block state are
+//! the game's own, in `data/collision_boxes.bin`.
+
+use crate::state::Shared;
+
+/// A box, in blocks: its low corner and its high one.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Aabb {
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+}
+
+impl Aabb {
+    /// The box of a body `width` wide and `height` high standing at `pos`.
+    pub fn of(pos: (f64, f64, f64), width: f64, height: f64) -> Self {
+        let r = width / 2.0;
+        Aabb { min: [pos.0 - r, pos.1, pos.2 - r], max: [pos.0 + r, pos.1 + height, pos.2 + r] }
+    }
+
+    fn moved(&self, d: [f64; 3]) -> Self {
+        Aabb { min: [self.min[0] + d[0], self.min[1] + d[1], self.min[2] + d[2]], max: [self.max[0] + d[0], self.max[1] + d[1], self.max[2] + d[2]] }
+    }
+
+    /// Grown towards `d` (the room a move sweeps through).
+    fn swept(&self, d: [f64; 3]) -> Self {
+        let mut out = *self;
+        for (a, &v) in d.iter().enumerate() {
+            if v < 0.0 {
+                out.min[a] += v;
+            } else {
+                out.max[a] += v;
+            }
+        }
+        out
+    }
+}
+
+/// The collision boxes of every block state, in 64ths of a block within the
+/// block, from the game: a table of the distinct shapes and each state's one.
+struct Shapes {
+    shapes: Vec<Vec<[u8; 6]>>,
+    index: Vec<u16>,
+}
+
+fn shapes() -> &'static Shapes {
+    static SHAPES: std::sync::OnceLock<Shapes> = std::sync::OnceLock::new();
+    SHAPES.get_or_init(|| {
+        let bytes: &[u8] = include_bytes!("../data/collision_boxes.bin");
+        let count = usize::from(u16::from_be_bytes([bytes[0], bytes[1]]));
+        let mut at = 2;
+        let mut shapes = Vec::with_capacity(count);
+        for _ in 0..count {
+            let n = usize::from(bytes[at]);
+            at += 1;
+            shapes.push((0..n).map(|i| bytes[at + i * 6..at + i * 6 + 6].try_into().expect("six bytes")).collect());
+            at += n * 6;
+        }
+        let index = bytes[at..].chunks_exact(2).map(|c| u16::from_be_bytes([c[0], c[1]])).collect();
+        Shapes { shapes, index }
+    })
+}
+
+/// The collision boxes of a block state, in 64ths of a block.
+pub fn boxes_of(state: u16) -> &'static [[u8; 6]] {
+    let s = shapes();
+    s.index.get(usize::from(state)).and_then(|&i| s.shapes.get(usize::from(i))).map_or(&[[0, 0, 0, 64, 64, 64]], Vec::as_slice)
+}
+
+/// How high the collision boxes of a state reach, in sixteenths (0 for none).
+pub fn top_of(state: u16) -> u8 {
+    boxes_of(state).iter().map(|b| b[4]).max().map_or(0, |top| (u16::from(top) * 16 / 64).max(1) as u8)
+}
+
+/// The blocks that are slippery, slow or sticky (the game's friction, speed and jump factors).
+fn friction_of(name: &str) -> f64 {
+    match name {
+        "ice" | "packed_ice" | "frosted_ice" | "brittle_ice" => 0.98,
+        "blue_ice" => 0.989,
+        "slime_block" => 0.8,
+        _ => 0.6,
+    }
+}
+
+fn speed_factor_of(name: &str) -> f64 {
+    if matches!(name, "soul_sand" | "honey_block") { 0.4 } else { 1.0 }
+}
+
+fn jump_factor_of(name: &str) -> f64 {
+    if name == "honey_block" { 0.5 } else { 1.0 }
+}
+
+/// What a body is made of, for moving it.
+#[derive(Clone, Copy, Debug)]
+pub struct Build {
+    pub width: f64,
+    pub height: f64,
+    /// How high it steps up without jumping (0.6 for most).
+    pub step: f64,
+    pub jump: f64,
+    pub gravity: f64,
+    /// Whether it walks on lava (a strider) and through which doors it fits (none).
+    pub on_lava: bool,
+}
+
+/// A moving body: where it is and how it is moving, and what it bumped into last.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Body {
+    pub pos: (f64, f64, f64),
+    pub vel: (f64, f64, f64),
+    pub on_ground: bool,
+    pub horizontal_collision: bool,
+    /// How far it has fallen since it last stood on something.
+    pub fall: f64,
+    /// Ticks before it may jump again.
+    pub jump_delay: u8,
+}
+
+/// The world as moving bodies feel it.
+pub struct World<'a> {
+    pub shared: &'a Shared,
+    /// A strider stands on lava.
+    pub on_lava: bool,
+}
+
+impl World<'_> {
+    fn state(&self, x: i32, y: i32, z: i32) -> Option<u16> {
+        self.shared.world.block_at_resident(x, y, z)
+    }
+
+    /// The collision boxes of the blocks round `area`, in blocks. Where the chunk
+    /// is not in memory there is a full block, so nothing falls out of the world.
+    fn colliders(&self, area: &Aabb) -> Vec<Aabb> {
+        let mut out = Vec::new();
+        let lo = |v: f64| (v - 1e-7).floor() as i32 - 1;
+        let hi = |v: f64| (v + 1e-7).floor() as i32 + 1;
+        let blocks = self.shared.world.blocks();
+        for x in lo(area.min[0])..=hi(area.max[0]) {
+            for z in lo(area.min[2])..=hi(area.max[2]) {
+                for y in lo(area.min[1])..=hi(area.max[1]) {
+                    let boxes: &[[u8; 6]] = match self.state(x, y, z) {
+                        None => &[[0, 0, 0, 64, 64, 64]],
+                        Some(s) if self.on_lava && blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava) => &[[0, 0, 0, 64, 64, 64]],
+                        Some(s) => {
+                            let name = blocks.name_of(s);
+                            // An open door or gate is a way through.
+                            if blocks.property(s, "open") == Some("true") && (name.ends_with("_door") || name.ends_with("fence_gate")) {
+                                continue;
+                            }
+                            boxes_of(s)
+                        }
+                    };
+                    for b in boxes {
+                        let block = Aabb {
+                            min: [f64::from(x) + f64::from(b[0]) / 64.0, f64::from(y) + f64::from(b[1]) / 64.0, f64::from(z) + f64::from(b[2]) / 64.0],
+                            max: [f64::from(x) + f64::from(b[3]) / 64.0, f64::from(y) + f64::from(b[4]) / 64.0, f64::from(z) + f64::from(b[5]) / 64.0],
+                        };
+                        if overlaps(&block, area) {
+                            out.push(block);
+                        }
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    fn name(&self, x: i32, y: i32, z: i32) -> &'static str {
+        self.state(x, y, z).map_or("air", |s| self.shared.world.blocks().name_of(s))
+    }
+
+    /// How deep the water (or lava) is at a body's feet: how far its top is above them.
+    pub fn fluid_depth(&self, area: &Aabb, lava: bool) -> f64 {
+        let blocks = self.shared.world.blocks();
+        let mut deepest: f64 = 0.0;
+        for x in area.min[0].floor() as i32..=(area.max[0] - 1e-7).floor() as i32 {
+            for z in area.min[2].floor() as i32..=(area.max[2] - 1e-7).floor() as i32 {
+                for y in area.min[1].floor() as i32..=(area.max[1] - 1e-7).floor() as i32 {
+                    let Some((fluid, level)) = self.state(x, y, z).and_then(|s| blocks.fluid_of(s)) else { continue };
+                    if (fluid == crate::fluid::Fluid::Lava) != lava {
+                        continue;
+                    }
+                    // A source is eight ninths of a block high, flowing water less, falling water full.
+                    let above = self.state(x, y + 1, z).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == fluid);
+                    let height = if above { 1.0 } else if level == 0 || level >= 8 { 8.0 / 9.0 } else { f64::from(8 - level) / 9.0 };
+                    let top = f64::from(y) + height;
+                    if top > area.min[1] {
+                        deepest = deepest.max(top - area.min[1]);
+                    }
+                }
+            }
+        }
+        deepest
+    }
+}
+
+fn overlaps(a: &Aabb, b: &Aabb) -> bool {
+    (0..3).all(|i| a.min[i] < b.max[i] && a.max[i] > b.min[i])
+}
+
+/// How far `area` can go along `axis` towards `d` before it meets one of `boxes`
+/// (the game's `Shapes.collide`).
+fn collide_axis(axis: usize, area: &Aabb, boxes: &[Aabb], mut d: f64) -> f64 {
+    const EPS: f64 = 1e-7;
+    let others = [(axis + 1) % 3, (axis + 2) % 3];
+    for b in boxes {
+        if others.iter().any(|&o| b.max[o] <= area.min[o] + EPS || b.min[o] >= area.max[o] - EPS) {
+            continue;
+        }
+        if d > 0.0 && b.min[axis] >= area.max[axis] - EPS {
+            d = d.min(b.min[axis] - area.max[axis]);
+        } else if d < 0.0 && b.max[axis] <= area.min[axis] + EPS {
+            d = d.max(b.max[axis] - area.min[axis]);
+        }
+    }
+    if d.abs() < EPS { 0.0 } else { d }
+}
+
+/// A move slid against `boxes`: up or down first, then the longer way across, then the other.
+fn collide_with(movement: [f64; 3], area: &Aabb, boxes: &[Aabb]) -> [f64; 3] {
+    if boxes.is_empty() {
+        return movement;
+    }
+    let order = if movement[0].abs() < movement[2].abs() { [1, 2, 0] } else { [1, 0, 2] };
+    let mut done = [0.0; 3];
+    for axis in order {
+        if movement[axis] == 0.0 {
+            continue;
+        }
+        done[axis] = collide_axis(axis, &area.moved(done), boxes, movement[axis]);
+    }
+    done
+}
+
+/// How far a body really goes when it tries to go `movement` (the game's
+/// `Entity.collide`): slid against what is in the way, and on the ground (or
+/// landing) stepped up onto anything no higher than its step.
+fn collide(world: &World<'_>, area: &Aabb, movement: [f64; 3], on_ground: bool, step: f64) -> [f64; 3] {
+    let boxes = world.colliders(&area.swept(movement).swept([0.0, step, 0.0]));
+    let done = if movement == [0.0; 3] { movement } else { collide_with(movement, area, &boxes) };
+    let blocked_across = movement[0] != done[0] || movement[2] != done[2];
+    let landed = movement[1] != done[1] && movement[1] < 0.0;
+    if step > 0.0 && (landed || on_ground) && blocked_across {
+        let grounded = if landed { area.moved([0.0, done[1], 0.0]) } else { *area };
+        let mut reach = grounded.swept([movement[0], step, movement[2]]);
+        if !landed {
+            reach = reach.swept([0.0, -1e-5, 0.0]);
+        }
+        let colliders = world.colliders(&reach);
+        // The heights it could step up to: the tops and bottoms of what is round it, low enough.
+        let mut heights: Vec<f64> = colliders.iter().flat_map(|b| [b.min[1], b.max[1]]).map(|y| y - grounded.min[1]).filter(|&h| h >= 0.0 && h <= step && h != done[1]).collect();
+        heights.sort_by(f64::total_cmp);
+        heights.dedup();
+        for h in heights {
+            let up = collide_with([movement[0], h, movement[2]], &grounded, &colliders);
+            if up[0] * up[0] + up[2] * up[2] > done[0] * done[0] + done[2] * done[2] {
+                let below = area.min[1] - grounded.min[1];
+                return [up[0], up[1] - below, up[2]];
+            }
+        }
+    }
+    done
+}
+
+/// What a body wants to do this tick: walk ahead at a speed (the game's `zza`,
+/// turned by its yaw), and whether it jumps.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Intent {
+    /// The game's `setSpeed`: its movement speed attribute times how hurried it is.
+    pub speed: f64,
+    pub yaw: f32,
+    pub jump: bool,
+    /// Climbing a wall it is up against (a spider).
+    pub climbs: bool,
+}
+
+/// Moves a body by what it has in hand, as the game's `Entity.move` does: collides,
+/// stands it on what it lands on, stops it against what it hits, and slows it in
+/// soul sand and honey. Returns how far it fell onto the ground, if it landed.
+pub fn move_body(world: &World<'_>, body: &mut Body, build: &Build) -> Option<f64> {
+    let area = Aabb::of(body.pos, build.width, build.height);
+    let want = [body.vel.0, body.vel.1, body.vel.2];
+    let done = collide(world, &area, want, body.on_ground, build.step);
+    body.pos = (body.pos.0 + done[0], body.pos.1 + done[1], body.pos.2 + done[2]);
+    let (x_hit, z_hit) = ((want[0] - done[0]).abs() > 1e-5, (want[2] - done[2]).abs() > 1e-5);
+    body.horizontal_collision = x_hit || z_hit;
+    let mut landed = None;
+    if want[1] != 0.0 {
+        let hit = want[1] != done[1];
+        let was = body.on_ground;
+        body.on_ground = hit && want[1] < 0.0;
+        if body.on_ground {
+            if !was {
+                landed = Some(body.fall);
+            }
+            body.fall = 0.0;
+        } else if done[1] < 0.0 {
+            body.fall -= done[1];
+        }
+    }
+    // Hitting something stops that way (nothing here bounces but on slime).
+    if x_hit {
+        body.vel.0 = 0.0;
+    }
+    if z_hit {
+        body.vel.2 = 0.0;
+    }
+    if want[1] != done[1] {
+        let below = (body.pos.0.floor() as i32, (body.pos.1 - 0.5).floor() as i32, body.pos.2.floor() as i32);
+        body.vel.1 = if want[1] < 0.0 && world.name(below.0, below.1, below.2) == "slime_block" && -want[1] > build.gravity { -body.vel.1 } else { 0.0 };
+    }
+    let here = world.name(body.pos.0.floor() as i32, body.pos.1.floor() as i32, body.pos.2.floor() as i32);
+    let factor = if here == "water" || speed_factor_of(here) != 1.0 { speed_factor_of(here) } else { speed_factor_of(world.name(body.pos.0.floor() as i32, (body.pos.1 - 0.5).floor() as i32, body.pos.2.floor() as i32)) };
+    body.vel.0 *= factor;
+    body.vel.2 *= factor;
+    landed
+}
+
+/// Adds `speed` towards where it faces (the game's `moveRelative`), with `forward` its `zza`.
+fn push(body: &mut Body, speed: f64, forward: f64, yaw: f32) {
+    let length = forward * forward;
+    if length < 1e-7 {
+        return;
+    }
+    let ahead = if length > 1.0 { 1.0 } else { forward } * speed;
+    let (sin, cos) = (f64::from(yaw.to_radians().sin()), f64::from(yaw.to_radians().cos()));
+    body.vel.0 += -ahead * sin;
+    body.vel.2 += ahead * cos;
+}
+
+/// One tick of a walking body (the game's `LivingEntity.aiStep` and `travel`):
+/// tiny movement dropped, a jump if it wants one (or a kick up in water), then
+/// moved through air, water or lava. Returns how far it fell if it landed.
+pub fn tick(world: &World<'_>, body: &mut Body, build: &Build, intent: Intent) -> Option<f64> {
+    for v in [&mut body.vel.0, &mut body.vel.2, &mut body.vel.1] {
+        if v.abs() < 0.003 {
+            *v = 0.0;
+        }
+    }
+    let area = Aabb::of(body.pos, build.width, build.height);
+    let water = world.fluid_depth(&area, false);
+    let lava = if build.on_lava { 0.0 } else { world.fluid_depth(&area, true) };
+    let (in_water, in_lava) = (water > 0.0, lava > 0.0);
+    // The depth past which it swims up instead of jumping (the game's `getFluidJumpThreshold`).
+    let threshold = if build.height * 0.85 < 0.4 { 0.0 } else { 0.4 };
+    if intent.jump {
+        if (in_water && water > threshold) || (in_lava && lava > threshold) {
+            body.vel.1 += 0.04;
+        } else if body.on_ground && body.jump_delay == 0 {
+            let here = world.name(body.pos.0.floor() as i32, body.pos.1.floor() as i32, body.pos.2.floor() as i32);
+            let below = world.name(body.pos.0.floor() as i32, (body.pos.1 - 0.5).floor() as i32, body.pos.2.floor() as i32);
+            let factor = if jump_factor_of(here) == 1.0 { jump_factor_of(below) } else { jump_factor_of(here) };
+            body.vel.1 = body.vel.1.max(build.jump * factor);
+            body.jump_delay = 10;
+        }
+    } else {
+        body.jump_delay = 0;
+    }
+    body.jump_delay = body.jump_delay.saturating_sub(1);
+    let old_y = body.pos.1;
+    let falling = body.vel.1 <= 0.0;
+    let landed;
+    if in_water || in_lava {
+        let drag = if in_water { 0.8 } else { 0.5 };
+        push(body, 0.02, intent.speed, intent.yaw);
+        landed = move_body(world, body, build);
+        if in_water {
+            body.vel = (body.vel.0 * drag, body.vel.1 * 0.8, body.vel.2 * drag);
+        } else {
+            body.vel = (body.vel.0 * drag, body.vel.1 * if lava > threshold { 0.5 } else { 0.8 }, body.vel.2 * drag);
+        }
+        // Sinking a little, or not at all once barely moving (the game's `getFluidFallingAdjustedMovement`).
+        let g = build.gravity;
+        if g != 0.0 && (in_water || lava <= threshold) {
+            body.vel.1 = if falling && (body.vel.1 - 0.005).abs() >= 0.003 && (body.vel.1 - g / 16.0).abs() < 0.003 { -0.003 } else { body.vel.1 - g / 16.0 };
+        }
+        if in_lava && g != 0.0 {
+            body.vel.1 -= g / 4.0;
+        }
+        // Climbing out over the edge.
+        if intent.jump && body.horizontal_collision {
+            let lifted = Aabb::of((body.pos.0 + body.vel.0, body.pos.1 + body.vel.1 + 0.6 - body.pos.1 + old_y, body.pos.2 + body.vel.2), build.width, build.height);
+            if world.colliders(&lifted).iter().all(|b| !overlaps(b, &lifted)) {
+                body.vel.1 = 0.3;
+            }
+        }
+        body.fall = 0.0;
+    } else {
+        let below = world.name(body.pos.0.floor() as i32, (body.pos.1 - 0.5).floor() as i32, body.pos.2.floor() as i32);
+        let block_friction = if body.on_ground { friction_of(below) } else { 1.0 };
+        let speed = if body.on_ground {
+            if block_friction > 0.6 { intent.speed * (0.216 / block_friction.powi(3)) } else { intent.speed }
+        } else {
+            0.02
+        };
+        push(body, speed, intent.speed, intent.yaw);
+        if intent.climbs && body.horizontal_collision {
+            body.vel.0 = body.vel.0.clamp(-0.15, 0.15);
+            body.vel.2 = body.vel.2.clamp(-0.15, 0.15);
+            body.vel.1 = body.vel.1.max(-0.15);
+        }
+        landed = move_body(world, body, build);
+        if intent.climbs && body.horizontal_collision {
+            body.vel.1 = 0.2;
+            body.fall = 0.0;
+        }
+        let friction = block_friction * 0.91;
+        body.vel = (body.vel.0 * friction, (body.vel.1 - build.gravity) * 0.98, body.vel.2 * friction);
+    }
+    landed
+}
+
+/// A blow's push (the game's `LivingEntity.knockback`): `power` away along
+/// (dx, dz), less what it resists, and up off the ground.
+pub fn knockback(body: &mut Body, power: f64, dx: f64, dz: f64, resist: f64) {
+    let power = power * (1.0 - resist);
+    if power <= 0.0 {
+        return;
+    }
+    let length = (dx * dx + dz * dz).sqrt();
+    let (ux, uz) = if length < 1e-5 { (0.0, 0.0) } else { (dx / length * power, dz / length * power) };
+    body.vel.0 = body.vel.0 / 2.0 + ux;
+    body.vel.2 = body.vel.2 / 2.0 + uz;
+    if body.on_ground {
+        body.vel.1 = (body.vel.1 / 2.0 + power).min(0.4);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_games_collision_boxes_are_read() {
+        // Stone: a whole block. A bottom slab: half. A fence post: narrow and a block and a half.
+        assert_eq!(boxes_of(1), &[[0, 0, 0, 64, 64, 64]]);
+        assert_eq!(top_of(1), 16);
+        assert!(boxes_of(0).is_empty(), "air");
+    }
+
+    #[test]
+    fn a_box_slides_against_a_block_up_first_then_across() {
+        let area = Aabb::of((0.5, 1.0, 0.5), 0.6, 1.8);
+        let block = Aabb { min: [1.0, 1.0, 0.0], max: [2.0, 2.0, 1.0] };
+        // Walking into the block: stopped at its face, the other way not.
+        let done = collide_with([0.5, 0.0, 0.2], &area, &[block]);
+        assert!((done[0] - 0.2).abs() < 1e-9 && (done[2] - 0.2).abs() < 1e-9, "{done:?}");
+        // Falling onto a floor.
+        let floor = Aabb { min: [0.0, 0.0, 0.0], max: [1.0, 1.0, 1.0] };
+        let area = Aabb::of((0.5, 1.3, 0.5), 0.6, 1.8);
+        assert!((collide_with([0.0, -0.5, 0.0], &area, &[floor])[1] + 0.3).abs() < 1e-9);
+    }
+}

@@ -12,6 +12,7 @@ use titan_protocol::packets::play::{DamageEvent, DataEntry, SetEntityData, Entit
 use uuid::Uuid;
 
 use crate::players::frame;
+use crate::physics;
 use crate::state::Shared;
 
 /// Animals farther than this from every player are removed.
@@ -299,17 +300,29 @@ struct Attr {
     eye: f64,
     /// Fire and lava do it no harm.
     fireproof: bool,
+    /// How high it steps without jumping, how hard it jumps, and its gravity.
+    step: f64,
+    jump: f64,
+    gravity: f64,
 }
 
 fn attrs() -> &'static [Attr] {
     static TABLE: std::sync::OnceLock<Vec<Attr>> = std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
-        let mut table = vec![Attr { health: 20.0, speed: 0.25, follow: 16.0, width: 0.6, height: 1.8, eye: 1.6, ..Default::default() }; 128];
+        let mut table = vec![Attr { health: 20.0, speed: 0.25, follow: 16.0, width: 0.6, height: 1.8, eye: 1.6, step: 0.6, jump: 0.42, gravity: 0.08, ..Default::default() }; 128];
         for line in include_str!("../data/mob_attributes.txt").lines().filter(|l| !l.starts_with('#')) {
             let p: Vec<&str> = line.split_whitespace().collect();
             let Some(kind) = p.first().and_then(|name| Kind::of_structure(name)) else { continue };
             let num = |i: usize| p.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
-            table[kind as usize] = Attr { health: num(1) as f32, speed: num(3), follow: num(4), resist: num(5), width: num(8), height: num(9), eye: num(10), fireproof: num(11) > 0.0 };
+            table[kind as usize] = Attr { health: num(1) as f32, speed: num(3), follow: num(4), resist: num(5), width: num(8), height: num(9), eye: num(10), fireproof: num(11) > 0.0, step: 0.6, jump: 0.42, gravity: 0.08 };
+        }
+        // How each steps, jumps and falls (the game's step height, jump strength and gravity).
+        for line in include_str!("../data/mob_physics.txt").lines().filter(|l| !l.starts_with('#')) {
+            let p: Vec<&str> = line.split_whitespace().collect();
+            let Some(kind) = p.first().and_then(|name| Kind::of_structure(name)) else { continue };
+            let num = |i: usize, or: f64| p.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(or);
+            let a = &mut table[kind as usize];
+            (a.step, a.jump, a.gravity) = (num(1, 0.6), num(2, 0.42), num(3, 0.08));
         }
         table
     })
@@ -329,7 +342,9 @@ enum Gait {
 /// tick, which settles at 2.16 times the speed squared: a zombie's 0.23 is
 /// 0.114 blocks a tick, a spider's 0.3 is 0.19. What it is doing scales the
 /// speed first, by the factor the game's own goals for that creature use.
-fn pace(m: &Mob, gait: Gait) -> f64 {
+/// The speed the game's MoveControl gives a creature (`setSpeed`): its movement
+/// speed, times how hurried it is (the factor its goals use).
+fn gait_speed(m: &Mob, gait: Gait) -> f64 {
     let factor = match (gait, m.kind) {
         (Gait::Stroll, Kind::Creeper | Kind::Spider | Kind::CaveSpider | Kind::Cat | Kind::Ocelot) => 0.8,
         (Gait::Stroll, Kind::Villager) => 0.5,
@@ -363,8 +378,7 @@ fn pace(m: &Mob, gait: Gait) -> f64 {
         _ => m.kind.attr().speed,
     };
     // A baby monster is half as fast again.
-    let speed = speed * factor * if m.baby == ALWAYS_A_BABY { 1.5 } else { 1.0 };
-    (2.1586 * speed * speed).clamp(0.015, 0.45)
+    speed * factor * if m.baby == ALWAYS_A_BABY { 1.5 } else { 1.0 }
 }
 
 /// How a monster fights.
@@ -1110,6 +1124,11 @@ struct View {
     sent_vel: (f64, f64, f64),
     last: (f64, f64, f64),
     started: bool,
+    /// It walked into something last tick, for how many ticks running, and
+    /// the ticks before it may jump again.
+    bumped: bool,
+    stuck: u8,
+    jump_delay: u8,
 }
 
 struct Mob {
@@ -1498,15 +1517,13 @@ fn cell_flags(shared: &Shared, x: i32, y: i32, z: i32) -> u8 {
 
 /// How high what can be bumped into in a block state reaches, in sixteenths of
 /// a block: 0 for nothing (air, plants, torches, rails), 8 for a slab, 15 for
-/// a path, 16 for a full block, 24 for a fence or wall. From the game's own
-/// collision shapes (`data/collision.bin`, a byte for each state). An open
-/// door or gate is a way through.
+/// a path, 16 for a full block, 24 for a fence or wall: the top of the game's
+/// own collision boxes. An open door or gate is a way through.
 fn height_of(blocks: &crate::world::WorldBlocks, state: u16) -> u8 {
-    static HEIGHTS: &[u8] = include_bytes!("../data/collision.bin");
     if blocks.property(state, "open") == Some("true") && (blocks.name_of(state).ends_with("_door") || blocks.name_of(state).ends_with("fence_gate")) {
         return 0;
     }
-    HEIGHTS.get(usize::from(state)).copied().unwrap_or(16)
+    physics::top_of(state)
 }
 
 /// The top of what can be bumped into in a cell, in sixteenths; 255 where
@@ -2361,13 +2378,16 @@ impl Mobs {
             let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
             shared.players.broadcast(frame(&EntitySound { sound, source, entity_id, volume: 1.0, pitch: 1.0 }));
         }
-        // Knocked back and a little up, as the game does.
-        let reach = (dx * dx + dz * dz).sqrt().max(0.01);
-        let push = 0.4 + 0.5 * f64::from(std::mem::take(&mut m.knockback));
-        m.vel.0 = m.vel.0 / 2.0 + dx / reach * push;
-        m.vel.2 = m.vel.2 / 2.0 + dz / reach * push;
-        if m.on_ground {
-            m.vel.1 = 0.36;
+        // Knocked back and a little up, as the game does: 0.4 for the blow, and half a
+        // block more for each level of knockback on the weapon.
+        let level = f64::from(std::mem::take(&mut m.knockback));
+        let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
+        physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
+        if level > 0.0 {
+            physics::knockback(&mut body, level * 0.5, dx, dz, m.kind.attr().resist);
+        }
+        m.vel = body.vel;
+        if m.vel.1 > 0.0 {
             m.on_ground = false;
         }
         if m.kind.boss() {
@@ -3411,9 +3431,12 @@ impl Mobs {
             let far = (dx * dx + dz * dz).sqrt();
             // Harm from where it stands (fire, a fall) does not throw it; a blow does, less the more it resists.
             if far > 0.02 {
-                let push = 1.0 - m.kind.attr().resist;
-                m.vel = (dx / far * 0.5 * push, 0.4 * push, dz / far * 0.5 * push);
-                m.on_ground = push <= 0.0 && m.on_ground;
+                let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
+                physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
+                m.vel = body.vel;
+                if m.vel.1 > 0.0 {
+                    m.on_ground = false;
+                }
             }
             shared.players.broadcast_near(frame(&HurtAnimation { entity_id: id, yaw: (-dx).atan2(dz).to_degrees() as f32 }), cell(m.pos.0), cell(m.pos.2));
             let base = m.kind.ambient().split(".ambient").next().unwrap_or_default();
@@ -3608,8 +3631,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let before = m.pos;
     // Floating in water or lava: it swims where it is going, and can climb out.
     let afloat = !strider && shared.world.block_at_resident(cell(m.pos.0), cell(m.pos.1 + 0.2), cell(m.pos.2)).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some());
-    // Where it wants to walk this tick.
-    let mut walk = (0.0, 0.0);
+    // Where it wants to walk this tick: a point, and at what speed.
+    let mut wanted: Option<(f64, f64, f64, f64)> = None;
     match m.target {
         None => {
             if m.wait > 0 {
@@ -3629,135 +3652,51 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                     m.target = None;
                     m.wait = rng.range(30.0, 160.0) as u32;
                 }
-            } else if m.on_ground || afloat {
-                // Work out a way round what is in between, again every so often.
+            } else {
+                // Work out a way round what is in between, again every so often (from the
+                // ground or the water: in the air it keeps going as it was, as the game's
+                // MoveControl does through a jump).
                 let here = (cell(m.pos.0), feet_cell(m.pos.1), cell(m.pos.2));
-                if m.repath == 0 {
+                if !(m.on_ground || afloat) {
+                } else if m.repath == 0 {
                     m.repath = if m.hunting { 20 } else { 60 };
-                    m.path = find_path_through(shared, here, (cell(tx), cell(tz)), m.kind == Kind::Villager).unwrap_or_default();
+                    m.path = find_path_through(shared, here, (cell(tx), cell(tz)), m.kind == Kind::Villager, strider).unwrap_or_default();
                 } else {
                     m.repath -= 1;
                 }
-                let pace = pace(m, if m.panic > 0 { Gait::Panic } else if m.hunting { Gait::Chase } else { Gait::Stroll });
-                while m.path.last().is_some_and(|w| ((f64::from(w.0) + 0.5 - m.pos.0).powi(2) + (f64::from(w.2) + 0.5 - m.pos.2).powi(2)).sqrt() < pace.max(0.35)) {
+                let speed = gait_speed(m, if m.panic > 0 { Gait::Panic } else if m.hunting { Gait::Chase } else { Gait::Stroll });
+                // A point of the path is reached once the body is about over it (the game's
+                // PathNavigation: within half its width, or 0.75 less that for small ones).
+                let width = m.kind.attr().width;
+                let near = if width > 0.75 { width / 2.0 } else { 0.75 - width / 2.0 };
+                while m.path.last().is_some_and(|w| (f64::from(w.0) + 0.5 - m.pos.0).abs() < near && (f64::from(w.2) + 0.5 - m.pos.2).abs() < near && (f64::from(w.1) - m.pos.1).abs() < 1.0) {
                     m.path.pop();
                 }
-                // Head for the next cell of the path, or straight for the target without one.
-                let (gx, gz) = m.path.last().map_or((tx, tz), |w| (f64::from(w.0) + 0.5, f64::from(w.2) + 0.5));
-                let (hx, hz) = (gx - m.pos.0, gz - m.pos.2);
-                let far = (hx * hx + hz * hz).sqrt().max(0.001);
-                // Swimming is slower than walking.
-                let speed = pace.min(dist) * if afloat { 0.6 } else { 1.0 };
-                walk = (hx / far * speed, hz / far * speed);
-                // The game's MoveControl turns it towards where it walks, by up to 90 degrees a tick.
-                m.yaw = turn_towards(m.yaw, (-hx).atan2(hz).to_degrees() as f32, 90.0);
+                // Head for the next point of the path, or straight for the target without one.
+                wanted = Some(match m.path.last() {
+                    Some(w) => (f64::from(w.0) + 0.5, f64::from(w.1), f64::from(w.2) + 0.5, speed),
+                    None => (tx, m.pos.1, tz, speed),
+                });
             }
         }
     }
-    // Slimes go by hops: still on the ground, then a jump that carries them on.
-    if m.kind.hops() && walk != (0.0, 0.0) {
-        if m.on_ground {
-            if m.burst == 0 {
-                m.vel.1 = 0.42;
-                m.on_ground = false;
-                m.burst = 10 + (rng.next() % 20) as u8;
-                let jump = match m.kind {
-                    Kind::MagmaCube => "entity.magma_cube.jump",
-                    Kind::Breeze => "entity.breeze.jump",
-                    _ => "entity.slime.jump",
-                };
-                if let Some(sound) = crate::sounds::id(jump) {
-                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 0.6, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
-                }
-            } else {
-                m.burst -= 1;
-                walk = (0.0, 0.0);
-            }
-        } else {
-            walk = (walk.0 * 1.5, walk.1 * 1.5);
-        }
-    }
-    // Sideways: its own steps plus whatever a hit gave it.
-    let (mx, mz) = (walk.0 + m.vel.0, walk.1 + m.vel.2);
-    if mx != 0.0 || mz != 0.0 {
-        let walking = walk != (0.0, 0.0);
-        let flying = m.kind.flies();
-        let y = feet_cell(m.pos.1);
-        // Tries a move to (nx, nz): onto what is there (up a step or a block, or
-        // down one), or into the open where it will fall, but not off a big drop.
-        let go = |m: &mut Mob, nx: f64, nz: f64| -> bool {
-            let (cx, cz) = (cell(nx), cell(nz));
-            if cx == cell(m.pos.0) && cz == cell(m.pos.2) {
+    let attr = m.kind.attr();
+    if m.kind.flies() {
+        // Ghasts, blazes and the like drift towards where they are going over the ground.
+        if let Some((gx, _, gz, speed)) = wanted {
+            let (hx, hz) = (gx - m.pos.0, gz - m.pos.2);
+            let far = hx.hypot(hz).max(0.001);
+            let step = (2.1586 * speed * speed).clamp(0.015, 0.45).min(far);
+            let (nx, nz) = (m.pos.0 + hx / far * step + m.vel.0, m.pos.2 + hz / far * step + m.vel.2);
+            if passable(shared, cell(nx), cell(m.pos.1), cell(nz)) && passable(shared, cell(nx), cell(m.pos.1) + 1, cell(nz)) {
                 m.pos.0 = nx;
                 m.pos.2 = nz;
-                return true;
+            } else {
+                m.repath = 0;
             }
-            let open = |h: i32| top(shared, cx, h, cz) == 0;
-            if flying {
-                if open(cell(m.pos.1)) && open(cell(m.pos.1) + 1) {
-                    m.pos.0 = nx;
-                    m.pos.2 = nz;
-                    return true;
-                }
-                return false;
-            }
-            for dy in [0, 1, -1] {
-                let Some(floor) = surface(shared, cx, y + dy, cz, false).or_else(|| (strider && lava_at(shared, cx, y + dy - 1, cz) && open(y + dy) && open(y + dy + 1)).then(|| f64::from(y + dy))) else { continue };
-                let rise = floor - m.pos.1;
-                // Up to 0.6 is a step; up to a block a jump, from the ground with room overhead.
-                // Afloat it climbs out onto a bank up to a block and a half above its feet.
-                let climbs = afloat && rise <= 1.6;
-                if !climbs && (rise > 1.05 || (rise > 0.6 && !(m.on_ground && passable(shared, cell(m.pos.0), cell(m.pos.1) + 2, cell(m.pos.2)))) || (rise > 0.01 && !m.on_ground)) {
-                    continue;
-                }
-                m.pos = (nx, m.pos.1.max(floor), nz);
-                return true;
-            }
-            // Open air: it falls, which it does not walk into if the ground is more than two blocks down.
-            if open(y) && open(y + 1) {
-                let ground_near = (1..=3).any(|d| top(shared, cx, y - d, cz) != 0 || (strider && lava_at(shared, cx, y - d, cz)));
-                if !walking || !m.on_ground || ground_near {
-                    m.pos.0 = nx;
-                    m.pos.2 = nz;
-                    return true;
-                }
-            }
-            false
-        };
-        let (nx, nz) = (m.pos.0 + mx, m.pos.2 + mz);
-        // Straight on, or else sliding along whatever is in the way, as bodies do.
-        let moved = go(m, nx, nz) || (mx != 0.0 && go(m, nx, m.pos.2) && { m.vel.2 = 0.0; true }) || (mz != 0.0 && go(m, m.pos.0, nz) && { m.vel.0 = 0.0; true });
-        if !moved {
-            let (cx, cz) = (cell(nx), cell(nz));
-            m.vel.0 = 0.0;
-            m.vel.2 = 0.0;
-            // A villager opens a wooden door in its way (and shuts it behind it, below).
-            if walking && m.kind == Kind::Villager && (wooden_door(shared, cx, y, cz) || wooden_door(shared, cx, y + 1, cz)) {
-                set_door(shared, (cx, y, cz), true);
-                m.door = Some((cx, y, cz));
-            }
-            // On hard a zombie after its prey beats down a wooden door in its way.
-            if walking && m.hunting && shared.rules.difficulty() == 3 && matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Frostbite) {
-                batter_door(shared, m, (cx, y, cz));
-            }
-            // A spider goes up what is in its way.
-            if walking && m.hunting && matches!(m.kind, Kind::Spider | Kind::CaveSpider) && passable(shared, cell(m.pos.0), y + 2, cell(m.pos.2)) {
-                m.vel.1 = 0.28;
-                m.on_ground = false;
-                m.fall = 0.0;
-            } else if walking {
-                m.repath = 0; // look for another way
-                m.path.clear();
-                if !m.hunting {
-                    m.target = None;
-                    m.wait = rng.range(10.0, 40.0) as u32;
-                }
-            }
+            m.yaw = turn_towards(m.yaw, (hz.atan2(hx).to_degrees() - 90.0) as f32, 90.0);
         }
-    }
-    // Up and down: gravity, landing, and floating in water.
-    let (cx, cz) = (cell(m.pos.0), cell(m.pos.2));
-    let in_fluid = shared.world.block_at_resident(cx, cell(m.pos.1 + 0.2), cz).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some());
+        let (cx, cz) = (cell(m.pos.0), cell(m.pos.2));
     if m.kind.flies() {
         // Ghasts and blazes hover a few blocks over the ground, rising slowly when lower.
         let y = cell(m.pos.1);
@@ -3770,79 +3709,103 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         }
         // It walks its path as if on the ground, wherever it floats.
         m.on_ground = true;
-    } else if in_fluid {
-        // Floating as the game's land creatures do: feet half a block under the top of
-        // the water, risen to gently and held there, not bobbing in and out of it.
-        let fluid = |y: i32| shared.world.block_at_resident(cx, y, cz).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some());
-        let mut top = cell(m.pos.1 + 0.2);
-        while fluid(top + 1) && top < cell(m.pos.1) + 64 {
-            top += 1;
+    }
+        m.vel = (m.vel.0 * 0.6, 0.0, m.vel.2 * 0.6);
+        m.dirty = m.pos != before;
+        return;
+    }
+    // The game's MoveControl: turned towards the next point by up to 90 degrees a
+    // tick and walking at its speed; jumping when that point is up more than a
+    // step close by, or when it stands in something low it cannot step out of.
+    let mut intent = physics::Intent { speed: 0.0, yaw: m.yaw, jump: false, climbs: matches!(m.kind, Kind::Spider | Kind::CaveSpider) };
+    if let Some((gx, gy, gz, speed)) = wanted {
+        let (xd, yd, zd) = (gx - m.pos.0, gy - m.pos.1, gz - m.pos.2);
+        if xd * xd + yd * yd + zd * zd >= 2.5e-7 {
+            m.yaw = turn_towards(m.yaw, (zd.atan2(xd).to_degrees() - 90.0) as f32, 90.0);
+            intent.speed = speed;
+            let feet = shared.world.block_at_resident(cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
+            let inside = feet.is_some_and(|s| {
+                let name = shared.world.blocks().name_of(s);
+                let top = f64::from(physics::top_of(s)) / 16.0;
+                top > 0.0 && m.pos.1 < f64::from(cell(m.pos.1)) + top && !name.ends_with("_door") && !name.ends_with("_fence")
+            });
+            if (yd > attr.step && xd * xd + zd * zd < attr.width.max(1.0)) || inside {
+                intent.jump = true;
+            }
         }
-        let float_at = f64::from(top) + 0.4;
-        let rise = (float_at - m.pos.1).clamp(-0.03, 0.04);
-        if rise < 0.0 || passable(shared, cx, cell(m.pos.1 + 1.8 + rise), cz) {
-            m.pos.1 += rise;
+    }
+    intent.yaw = m.yaw;
+    // Slimes go by hops: still on the ground between them, carried on through the air.
+    if m.kind.hops() && intent.speed > 0.0 && m.on_ground {
+        {
+            if m.burst == 0 {
+                intent.jump = true;
+                m.burst = 10 + (rng.next() % 20) as u8;
+                let jump = match m.kind {
+                    Kind::MagmaCube => "entity.magma_cube.jump",
+                    Kind::Breeze => "entity.breeze.jump",
+                    _ => "entity.slime.jump",
+                };
+                if let Some(sound) = crate::sounds::id(jump) {
+                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 0.6, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                }
+            } else {
+                m.burst -= 1;
+                intent.speed = 0.0;
+            }
         }
-        m.vel.1 = 0.0;
-        m.on_ground = false;
+    }
+    let world = physics::World { shared, on_lava: strider };
+    let build = physics::Build { width: attr.width, height: attr.height, step: attr.step, jump: attr.jump, gravity: attr.gravity, on_lava: strider };
+    // In water (or lava) deep enough it keeps its head up (the game's FloatGoal).
+    if !strider {
+        let area = physics::Aabb::of(m.pos, attr.width, attr.height);
+        let threshold = if attr.height * 0.85 < 0.4 { 0.0 } else { 0.4 };
+        if (world.fluid_depth(&area, false) > threshold || world.fluid_depth(&area, true) > 0.0) && rng.unit() < 0.8 {
+            intent.jump = true;
+        }
+    }
+    let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, horizontal_collision: m.view.bumped, fall: f64::from(m.fall), jump_delay: m.view.jump_delay };
+    let landed = physics::tick(&world, &mut body, &build, intent);
+    (m.pos, m.vel, m.on_ground, m.fall) = (body.pos, body.vel, body.on_ground, body.fall as f32);
+    (m.view.bumped, m.view.jump_delay) = (body.horizontal_collision, body.jump_delay);
+    if let Some(fall) = landed {
+        // Landing hurts by a point for every block fallen past three.
+        let (cx, cz) = (cell(m.pos.0), cell(m.pos.2));
+        if fall > 3.0 && !m.kind.falls_softly() && !matches!(block_here(shared, cx, cell(m.pos.1 - 0.5), cz), "slime_block" | "hay_block" | "honey_block") {
+            m.harm = (fall - 3.0).ceil() as f32;
+        }
+    }
+    // Walking into something.
+    if body.horizontal_collision && intent.speed > 0.0 && !intent.climbs {
+        // What is in the way: in the cell it stands in (a door's panel) or the next one ahead.
+        let y = cell(m.pos.1);
+        let ahead = (m.pos.0 - f64::from(m.yaw.to_radians().sin()) * 0.6, m.pos.2 + f64::from(m.yaw.to_radians().cos()) * 0.6);
+        let door_here = wooden_door(shared, cell(m.pos.0), y, cell(m.pos.2)) || wooden_door(shared, cell(m.pos.0), y + 1, cell(m.pos.2));
+        let (cx, cz) = if door_here { (cell(m.pos.0), cell(m.pos.2)) } else { (cell(ahead.0), cell(ahead.1)) };
+        // A villager opens a wooden door in its way (and shuts it behind it, above).
+        if m.kind == Kind::Villager && (wooden_door(shared, cx, y, cz) || wooden_door(shared, cx, y + 1, cz)) {
+            set_door(shared, (cx, y, cz), true);
+            m.door = Some((cx, y, cz));
+        }
+        // On hard a zombie after its prey beats down a wooden door in its way.
+        if m.hunting && shared.rules.difficulty() == 3 && matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Frostbite) {
+            batter_door(shared, m, (cx, y, cz));
+        }
+        // Stuck against it: look for another way, and an idle wanderer gives up.
+        if m.view.stuck >= 20 {
+            m.view.stuck = 0;
+            m.repath = 0;
+            m.path.clear();
+            if !m.hunting {
+                m.target = None;
+                m.wait = rng.range(10.0, 40.0) as u32;
+            }
+        } else {
+            m.view.stuck += 1;
+        }
     } else {
-        m.vel.1 = (m.vel.1 - 0.08) * 0.98;
-        // A chicken flaps its way down.
-        if m.kind == Kind::Chicken && m.vel.1 < 0.0 {
-            m.vel.1 *= 0.6;
-        }
-        let ny = m.pos.1 + m.vel.1;
-        // What it would land on: the top of something in the cell it falls into, or of
-        // something taller than a block (a fence) below that, between here and there.
-        let landing = if m.vel.1 <= 0.0 {
-            [cell(ny), cell(ny) - 1]
-                .into_iter()
-                .filter_map(|c| {
-                    // Unloaded ground counts as solid, so nothing falls out of the world.
-                    let t = top(shared, cx, c, cz);
-                    let t = if t == 255 { 16 } else { t };
-                    match t {
-                        0 if strider && lava_at(shared, cx, c, cz) => Some(f64::from(c + 1)), // a strider stands on lava
-                        0 => None,
-                        t => Some(f64::from(c) + f64::from(t) / 16.0),
-                    }
-                })
-                .filter(|&s| s >= ny - 1e-9 && s <= m.pos.1 + 1e-6)
-                .fold(None, |best: Option<f64>, s| Some(best.map_or(s, |b| b.max(s))))
-        } else {
-            None
-        };
-        if let Some(floor) = landing {
-            m.fall += (m.pos.1 - floor).max(0.0) as f32;
-            // Landing hurts by a point for every block fallen past three.
-            if m.fall > 3.0 && !m.kind.falls_softly() && !matches!(block_here(shared, cx, cell(ny), cz), "slime_block" | "hay_block" | "honey_block") {
-                m.harm = (m.fall - 3.0).ceil();
-            }
-            m.fall = 0.0;
-            m.pos.1 = floor;
-            m.vel.1 = 0.0;
-            m.on_ground = true;
-        } else if m.vel.1 > 0.0 && !passable(shared, cx, cell(ny + 1.0), cz) {
-            m.vel.1 = 0.0; // bumped its head
-        } else {
-            if m.vel.1 < 0.0 {
-                m.fall += (-m.vel.1) as f32;
-            }
-            m.pos.1 = ny;
-            m.on_ground = false;
-        }
-    }
-    if in_fluid {
-        m.fall = 0.0;
-    }
-    // A push fades quickly.
-    m.vel.0 *= 0.6;
-    m.vel.2 *= 0.6;
-    if m.vel.0.abs() < 0.003 {
-        m.vel.0 = 0.0;
-    }
-    if m.vel.2.abs() < 0.003 {
-        m.vel.2 = 0.0;
+        m.view.stuck = 0;
     }
     m.dirty = m.pos != before;
 }
@@ -5100,7 +5063,7 @@ fn standable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
 /// a short search.
 #[cfg(test)]
 fn find_path(shared: &Shared, from: (i32, i32, i32), to: (i32, i32)) -> Option<Vec<(i32, i32, i32)>> {
-    find_path_through(shared, from, to, false)
+    find_path_through(shared, from, to, false, false)
 }
 
 /// The angle `from` turned towards `to` by at most `most` degrees (the game's `Mth.rotateTowards`).
@@ -5297,7 +5260,7 @@ fn set_door(shared: &Shared, pos: (i32, i32, i32), open: bool) {
 }
 
 /// As [`find_path`], and (for villagers) through wooden doors.
-fn find_path_through(shared: &Shared, from: (i32, i32, i32), to: (i32, i32), doors: bool) -> Option<Vec<(i32, i32, i32)>> {
+fn find_path_through(shared: &Shared, from: (i32, i32, i32), to: (i32, i32), doors: bool, strider: bool) -> Option<Vec<(i32, i32, i32)>> {
     use std::cmp::Reverse;
     use std::collections::{BinaryHeap, HashMap};
     const MOST: usize = 220;
@@ -5309,14 +5272,27 @@ fn find_path_through(shared: &Shared, from: (i32, i32, i32), to: (i32, i32), doo
     came.insert(from, (from, 0));
     let mut looked = 0;
     let room = |x: i32, y: i32, z: i32| top(shared, x, y, z) == 0 || (doors && wooden_door(shared, x, y, z));
+    // Where it would stand: lava is no way for most (the game's pathfinding will
+    // not set foot in it) and a floor for a strider.
+    let surface = |x: i32, y: i32, z: i32| {
+        if lava_at(shared, x, y, z) || lava_at(shared, x, y + 1, z) {
+            return None;
+        }
+        if lava_at(shared, x, y - 1, z) {
+            return (strider && top(shared, x, y + 1, z) == 0).then_some(f64::from(y));
+        }
+        surface(shared, x, y, z, doors)
+    };
     // Where it stands at the start: if not on anything (in the air, in water), on its cell's floor.
-    let start_floor = surface(shared, from.0, from.1, from.2, doors).unwrap_or(f64::from(from.1));
+    let start_floor = surface(from.0, from.1, from.2).unwrap_or(f64::from(from.1));
     let mut floors: HashMap<Cell, f64> = HashMap::new();
     floors.insert(from, start_floor);
     while let Some((_, cost, node)) = open.pop() {
         if h(node) <= 1 {
             // Walk back to the start.
-            let mut path = vec![(to.0, node.1, to.1)];
+            // The target itself, at the height it is stood on there (up or down a block from here).
+            let end_y = [node.1, node.1 + 1, node.1 - 1].into_iter().find(|&y| surface(to.0, y, to.1).is_some()).unwrap_or(node.1);
+            let mut path = vec![(to.0, end_y, to.1)];
             let mut at = node;
             while at != from {
                 path.push(at);
@@ -5333,7 +5309,7 @@ fn find_path_through(shared: &Shared, from: (i32, i32, i32), to: (i32, i32), doo
             // Level, up a step or a block (with room overhead to jump), or down one.
             let here = floors[&node];
             let next = [node.1, node.1 + 1, node.1 - 1].into_iter().find_map(|y| {
-                let floor = surface(shared, x, y, z, doors)?;
+                let floor = surface(x, y, z)?;
                 let rise = floor - here;
                 let ok = rise <= 1.05 && (rise <= 0.6 || room(node.0, node.1 + 2, node.2)) && (y >= node.1 || room(x, node.1 + 1, z));
                 ok.then_some((y, floor))
@@ -7333,15 +7309,34 @@ mod tests {
         let mut of = |kind: Kind| make(&shared, kind, (0.5, -60.0, 0.5), Some((0, 0)), &mut rng);
         let near = |a: f64, b: f64| (a - b).abs() < 0.004;
         let (mut zombie, spider, mut cow, mut enderman) = (of(Kind::Zombie), of(Kind::Spider), of(Kind::Cow), of(Kind::Enderman));
+        // Walking on ordinary ground a creature settles at its speed squared over what
+        // the ground leaves of its pace each tick (1 - 0.6 x 0.91), as in the game.
+        let settled = |m: &mut Mob, gait: Gait| {
+            let speed = gait_speed(m, gait);
+            let world = physics::World { shared: &shared, on_lava: false };
+            let a = m.kind.attr();
+            let build = physics::Build { width: a.width, height: a.height, step: a.step, jump: a.jump, gravity: a.gravity, on_lava: false };
+            let mut body = physics::Body { pos: (0.5, -60.0, 0.5), on_ground: true, ..Default::default() };
+            let mut last = body.pos.0;
+            let mut pace = 0.0;
+            for _ in 0..60 {
+                physics::tick(&world, &mut body, &build, physics::Intent { speed, yaw: -90.0, jump: false, climbs: false });
+                pace = body.pos.0 - last;
+                last = body.pos.0;
+            }
+            assert!(near(pace, speed * speed / (1.0 - 0.546)), "{:?} {pace} {}", m.kind, speed * speed / (1.0 - 0.546));
+            pace
+        };
         zombie.baby = 0;
-        assert!(near(pace(&zombie, Gait::Chase), 0.114), "{}", pace(&zombie, Gait::Chase));
+        assert!(near(settled(&mut zombie, Gait::Chase), 0.1165));
         zombie.baby = ALWAYS_A_BABY;
-        assert!(near(pace(&zombie, Gait::Chase), 0.257));
-        assert!(near(pace(&spider, Gait::Chase), 0.194) && near(pace(&spider, Gait::Stroll), 0.124));
+        assert!(settled(&mut zombie, Gait::Chase) > 0.25, "a baby zombie is half as fast again");
+        let mut spider = spider;
+        settled(&mut spider, Gait::Chase);
         cow.baby = 0;
-        assert!(near(pace(&cow, Gait::Stroll), 0.086) && near(pace(&cow, Gait::Panic), 0.345));
+        assert!(settled(&mut cow, Gait::Stroll) < settled(&mut cow, Gait::Panic));
         enderman.baby = 0;
-        assert!(near(pace(&enderman, Gait::Chase), 0.437));
+        settled(&mut enderman, Gait::Chase);
         // Every kind has the game's figures, and a wide creature reaches further.
         for kind in ALL_KINDS {
             let a = kind.attr();
@@ -7891,8 +7886,13 @@ mod tests {
             step(&shared, &mut m, &mut rng);
         }
         assert_eq!((m.pos.1, m.on_ground), (-60.0, true), "it fell and landed on the grass");
-        // A hit from the west throws it east and up; it comes down and slides to a stop.
-        m.vel = (0.4, 0.36, 0.0);
+        // A hit from the west throws it east and up (the game's knockback of 0.4); it
+        // comes down and slides to a stop.
+        let mut body = physics::Body { vel: m.vel, on_ground: true, ..Default::default() };
+        physics::knockback(&mut body, 0.4, 1.0, 0.0, 0.0);
+        // Standing, it was already being pulled down a little (0.0784), as in the game.
+        assert!((body.vel.0 - 0.4).abs() < 1e-9 && (body.vel.1 - 0.3608).abs() < 1e-9, "{:?}", body.vel);
+        m.vel = body.vel;
         m.on_ground = false;
         let mut top = m.pos.1;
         for _ in 0..40 {
@@ -7900,7 +7900,7 @@ mod tests {
             top = top.max(m.pos.1);
         }
         assert!(top > -59.6, "it left the ground");
-        assert!(m.pos.0 > 1.0 && m.pos.0 < 2.5, "knocked back about a block: {}", m.pos.0);
+        assert!(m.pos.0 > 2.5 && m.pos.0 < 4.0, "knocked back about three blocks, as in the game: {}", m.pos.0);
         assert_eq!((m.pos.1, m.on_ground, m.vel.0), (-60.0, true, 0.0));
     }
 
@@ -7985,9 +7985,11 @@ mod tests {
             step(&shared, &mut m, &mut rng);
             heights.push(m.pos.1);
         }
+        // It keeps its head up, bobbing a few hundredths as the game's creatures do.
         let settled = &heights[60..];
-        assert!(settled.iter().all(|h| (h - settled[0]).abs() < 1e-9), "it holds still at the top, not bobbing: {settled:?}");
-        assert!((settled[0] - (-61.0 + 0.4)).abs() < 0.05, "with its feet a little under the top: {}", settled[0]);
+        let (low, high) = settled.iter().fold((f64::MAX, f64::MIN), |(l, h), &y| (l.min(y), h.max(y)));
+        assert!(high - low < 0.08, "barely bobbing: {settled:?}");
+        assert!(low > -61.0 && high < -60.2, "at the top of the water: {settled:?}");
         let m = walk_to(&shared, (2.5, -60.6, 0.5), (8.5, 0.5), 400);
         assert!((m.pos.0 - 8.5).abs() < 0.6 && (m.pos.1 - (-60.0)).abs() < 0.01, "out on the ground beyond: {:?}", m.pos);
     }
