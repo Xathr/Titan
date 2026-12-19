@@ -1,3 +1,5 @@
+<p align="center"><img src="logo/titan-proxy.svg" alt="Titan Proxy logo" width="140"></p>
+
 # Titan Proxy
 
 Titan Proxy lets you run several Minecraft servers behind one address.

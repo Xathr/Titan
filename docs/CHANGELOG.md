@@ -1,6 +1,7 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **A logo for Titan Proxy.** The same block and ring as Titan's with the colours swapped (a blue block in an orange ring) and three small blocks on the ring for the servers behind it. It is in `docs/logo/titan-proxy.svg` and `.png`.
 - **Twelve more creatures, patrols and the wandering trader.** Piglin brutes (in bastions, with their golden axes), endermites, zoglins, snow golems, copper golems, tadpoles, sniffers, happy ghasts, camel husks, giants, the wandering trader and its llamas are all in, with the game's health, drops and sounds, and can be summoned or made with spawn eggs.
   - **Wandering trader.** Once a day one may arrive near a player with two llamas (one chance in four at first, likelier each day none comes), stay two days and vanish. It sells the game's own wares: two things it buys, five common ones and two rarer ones. The `spawn_wandering_traders` game rule turns it off.
   - **Pillager patrols.** Every ten minutes or so by day a patrol may set out a little way from a player who is not near a village: a few pillagers, more on harder difficulties, led by a captain with a banner on its head who drops an ominous bottle. The `spawn_patrols` rule turns them off. (The banner is plain white for now, not the patterned one.)

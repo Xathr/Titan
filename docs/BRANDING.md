@@ -28,3 +28,9 @@ scales to any size; a 64 by 64 copy is the default icon in the server list.
 Ready-made copies: [`logo/titan.png`](logo/titan.png) (512 by 512) and
 [`logo/social.png`](logo/social.png) (1280 by 640, for the picture GitHub shows
 when the repository is shared: repository Settings, "Social preview").
+
+Titan Proxy has its own, [`logo/titan-proxy.svg`](logo/titan-proxy.svg) (and
+[`logo/titan-proxy.png`](logo/titan-proxy.png), 512 by 512). It is the same
+block and ring with the colours the other way round, an ice-blue block inside
+an orange ring, and three small orange blocks on the ring for the servers
+behind the proxy.
