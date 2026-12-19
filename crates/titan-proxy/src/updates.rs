@@ -1,12 +1,14 @@
 //! Saying in the console when a newer release is out.
 //!
-//! Builds made by the release workflow know their release's name (it sets
-//! `TITAN_RELEASE` while building); others, built from the source, skip the
+//! A build of exactly a release (a download, or one built from the source at
+//! a release's tag) knows its name; others, newer than the last release, skip the
 //! check. The question goes to GitHub's public API with a plain user agent
 //! and nothing about the proxy, on a thread of its own.
 
-/// The release this build is, if it was built for one.
-pub const RELEASE: Option<&str> = option_env!("TITAN_RELEASE");
+/// The release this build is, if it is exactly one (see `build_version.rs`).
+pub const RELEASE: Option<&str> = option_env!("TITAN_RELEASE_TAG");
+/// The version shown: the release, or the newest one with `+dev` and the commit.
+pub const VERSION: &str = env!("TITAN_VERSION");
 
 const LATEST: &str = "https://api.github.com/repos/Xathr/Titan/releases/latest";
 const PAGE: &str = "https://github.com/Xathr/Titan/releases/latest";

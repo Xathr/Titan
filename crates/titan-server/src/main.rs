@@ -123,7 +123,7 @@ fn main() -> ExitCode {
             .init();
     }
     logging::log_panics();
-    tracing::debug!("Titan {} on {} {}, started in {}", env!("CARGO_PKG_VERSION"), std::env::consts::OS, std::env::consts::ARCH, std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default());
+    tracing::debug!("Titan {} on {} {}, started in {}", updates::VERSION, std::env::consts::OS, std::env::consts::ARCH, std::env::current_dir().map(|d| d.display().to_string()).unwrap_or_default());
 
     let config = match Config::load_or_create(&PathBuf::from(CONFIG_PATH)) {
         Ok(config) => config,
@@ -163,7 +163,7 @@ fn banner(colour: bool) {
     let (on, off) = if colour { ("\x1b[36;1m", "\x1b[0m") } else { ("", "") };
     println!("{on}  _____ _ _              {off}");
     println!("{on} |_   _(_) |_ __ _ _ _    {off}  Minecraft {} server", titan_protocol::GAME_VERSION);
-    println!("{on}   | | | |  _/ _` | ' \\   {off}  version {}", updates::RELEASE.unwrap_or(env!("CARGO_PKG_VERSION")));
+    println!("{on}   | | | |  _/ _` | ' \\   {off}  version {}", updates::VERSION);
     println!("{on}   |_| |_|\\__\\__,_|_||_|  {off}");
     println!();
 }
