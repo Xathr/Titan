@@ -55,7 +55,7 @@ fn split_address(address: &str) -> (&str, u16) {
 }
 
 async fn open(proxy: &Proxy, address: &str) -> Result<(Inbound, Outbound), ConnectError> {
-    let wait = Duration::from_secs(proxy.config.connect_timeout_seconds.max(1));
+    let wait = Duration::from_secs(proxy.config().connect_timeout_seconds.max(1));
     let target = if address.contains(':') { address.to_owned() } else { format!("{address}:25565") };
     let stream = match tokio::time::timeout(wait, TcpStream::connect(&target)).await {
         Ok(Ok(stream)) => stream,
@@ -64,7 +64,7 @@ async fn open(proxy: &Proxy, address: &str) -> Result<(Inbound, Outbound), Conne
     };
     let _ = stream.set_nodelay(true);
     let (read, write) = stream.into_split();
-    Ok((Inbound::new(read), Outbound::new(write, proxy.config.compression_level)))
+    Ok((Inbound::new(read), Outbound::new(write, proxy.config().compression_level)))
 }
 
 fn handshake(protocol: i32, host: &str, port: u16, intent: i32) -> Vec<u8> {
@@ -78,10 +78,11 @@ fn handshake(protocol: i32, host: &str, port: u16, intent: i32) -> Vec<u8> {
 
 /// Connects a player to a server and logs them in there.
 pub async fn connect(proxy: Arc<Proxy>, who: Arc<Identity>, name: String) -> Result<Backend, ConnectError> {
-    let Some(address) = proxy.config.servers.get(&name) else {
+    let config = proxy.config();
+    let Some(address) = config.servers.get(&name) else {
         return Err(ConnectError::Unreachable("there is no such server".to_owned()));
     };
-    let wait = Duration::from_secs(proxy.config.connect_timeout_seconds.max(1) + 10);
+    let wait = Duration::from_secs(proxy.config().connect_timeout_seconds.max(1) + 10);
     match tokio::time::timeout(wait, log_in(&proxy, &who, &name, address)).await {
         Ok(done) => done,
         Err(_) => Err(unreachable("it took too long to log in")),
@@ -91,11 +92,11 @@ pub async fn connect(proxy: Arc<Proxy>, who: Arc<Identity>, name: String) -> Res
 async fn log_in(proxy: &Proxy, who: &Identity, name: &str, address: &str) -> Result<Backend, ConnectError> {
     let (mut inbound, mut outbound) = open(proxy, address).await?;
     let (host, port) = split_address(address);
-    let mode = proxy.config.forwarding_for(name);
+    let mode = proxy.config().forwarding_for(name);
     let forwarded = Forwarded { address: who.addr.ip().to_string(), uuid: who.uuid, name: who.name.clone(), properties: who.properties.clone() };
     let host = match mode {
         Forwarding::Legacy => forwarding::legacy_host(host, &forwarded, None),
-        Forwarding::Bungeeguard => forwarding::legacy_host(host, &forwarded, Some(&String::from_utf8_lossy(&proxy.secret))),
+        Forwarding::Bungeeguard => forwarding::legacy_host(host, &forwarded, Some(&String::from_utf8_lossy(&proxy.config().secret))),
         Forwarding::Modern | Forwarding::None => host.to_owned(),
     };
     let late = who.protocol >= 778;
@@ -134,7 +135,7 @@ async fn log_in(proxy: &Proxy, who: &Identity, name: &str, address: &str) -> Res
                 if channel == forwarding::CHANNEL && mode == Forwarding::Modern {
                     let requested = r.read_bytes(r.remaining()).unwrap_or_default();
                     answer.write_bool(true);
-                    answer.extend_from_slice(&forwarding::answer(&proxy.secret, requested, &forwarded));
+                    answer.extend_from_slice(&forwarding::answer(&proxy.config().secret, requested, &forwarded));
                     asked = true;
                 } else {
                     answer.write_bool(false);
@@ -188,7 +189,8 @@ pub async fn status(proxy: &Proxy, protocol: i32) -> Option<String> {
             return Some(json.clone());
         }
     }
-    let address = proxy.config.servers.get(proxy.config.try_order.first()?)?;
+    let config = proxy.config();
+    let address = config.servers.get(config.try_order.first()?)?;
     let fetch = async {
         let (mut inbound, mut outbound) = open(proxy, address).await.ok()?;
         let (host, port) = split_address(address);

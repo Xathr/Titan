@@ -33,6 +33,10 @@ pub struct Config {
     pub compression_threshold: i32,
     pub compression_level: u32,
     pub compress_local: bool,
+    pub max_connections_per_ip: u32,
+    pub new_connections_per_ip: u32,
+    pub admins: Vec<String>,
+    pub restricted_servers: Vec<String>,
     pub proxy_protocol: bool,
     pub ping_passthrough: bool,
     pub fallback_on_kick: bool,
@@ -50,6 +54,9 @@ pub struct Config {
     pub forced_hosts: BTreeMap<String, Vec<String>>,
     /// Servers that are told who a player is in another way than `forwarding`.
     pub server_forwarding: BTreeMap<String, Forwarding>,
+    /// The shared secret for forwarding, read from `forwarding_secret_file`.
+    #[serde(skip)]
+    pub secret: Vec<u8>,
 }
 
 impl Default for Config {
@@ -66,6 +73,10 @@ impl Default for Config {
             compression_threshold: 256,
             compression_level: 4,
             compress_local: false,
+            max_connections_per_ip: 10,
+            new_connections_per_ip: 30,
+            admins: Vec::new(),
+            restricted_servers: Vec::new(),
             proxy_protocol: false,
             ping_passthrough: false,
             fallback_on_kick: true,
@@ -78,6 +89,7 @@ impl Default for Config {
             servers: BTreeMap::from([("lobby".to_owned(), "127.0.0.1:25566".to_owned())]),
             forced_hosts: BTreeMap::new(),
             server_forwarding: BTreeMap::new(),
+            secret: Vec::new(),
         }
     }
 }
@@ -130,6 +142,21 @@ fallback_on_kick = true
 server_command = true
 hub_command = true
 
+# Players who may use the proxy's admin commands in game: /send <player|all> <server>,
+# /alert <message>, /glist and /find <player>. By name or UUID. Only safe with online_mode
+# on: without it anyone can join under an admin's name.
+admins = []
+# Servers only admins may move to with /server (a staff server, say). Plugins on a server
+# and the console can still send anyone there.
+restricted_servers = []
+
+# Protection against floods of connections, counted for each address. Connections from
+# this machine itself are never limited.
+# How many connections one address may have open at once (0 = no limit).
+max_connections_per_ip = 10
+# How many new connections one address may make in 10 seconds, pings included (0 = no limit).
+new_connections_per_ip = 30
+
 # Set to true if the proxy itself sits behind HAProxy or a similar front that sends the
 # PROXY protocol header (v1 or v2). Leave off otherwise, or nobody can connect.
 proxy_protocol = false
@@ -165,8 +192,11 @@ impl Config {
             crate::info!("Wrote {} with the default settings.", path.display());
         }
         let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-        let config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        let mut config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         config.check()?;
+        if config.needs_secret() {
+            config.secret = load_secret(&path.with_file_name(&config.forwarding_secret_file))?;
+        }
         Ok(config)
     }
 
@@ -189,6 +219,9 @@ impl Config {
         for name in self.server_forwarding.keys() {
             known(name, "[server_forwarding]")?;
         }
+        for name in &self.restricted_servers {
+            known(name, "`restricted_servers`")?;
+        }
         if !(1..=9).contains(&self.compression_level) {
             return Err("compression_level must be from 1 to 9".to_owned());
         }
@@ -205,6 +238,16 @@ impl Config {
         self.servers.keys().any(|s| matches!(self.forwarding_for(s), Forwarding::Modern | Forwarding::Bungeeguard))
     }
 
+    /// Whether a player may use the proxy's admin commands.
+    pub fn is_admin(&self, name: &str, uuid: uuid::Uuid) -> bool {
+        self.admins.iter().any(|a| a.eq_ignore_ascii_case(name) || uuid::Uuid::parse_str(a).is_ok_and(|u| u == uuid))
+    }
+
+    /// Whether a player may move themselves to a server.
+    pub fn may_choose(&self, server: &str, admin: bool) -> bool {
+        admin || !self.restricted_servers.iter().any(|s| s == server)
+    }
+
     /// The servers to try for a player who connected by `host`.
     pub fn servers_for(&self, host: &str) -> &[String] {
         self.forced_hosts.get(host).filter(|l| !l.is_empty()).unwrap_or(&self.try_order)
@@ -212,7 +255,7 @@ impl Config {
 }
 
 /// Reads the shared secret, making one if the file is not there.
-pub fn load_secret(path: &Path) -> Result<Vec<u8>, String> {
+fn load_secret(path: &Path) -> Result<Vec<u8>, String> {
     if let Ok(text) = std::fs::read_to_string(path) {
         let secret = text.trim();
         if !secret.is_empty() {
@@ -241,6 +284,8 @@ mod tests {
         assert_eq!(config.try_order, default.try_order);
         assert_eq!(config.servers, default.servers);
         assert_eq!((config.compression_threshold, config.compression_level, config.online_mode), (256, 4, true));
+        assert_eq!((config.max_connections_per_ip, config.new_connections_per_ip), (default.max_connections_per_ip, default.new_connections_per_ip));
+        assert!(config.admins.is_empty() && config.restricted_servers.is_empty());
     }
 
     #[test]
@@ -260,5 +305,16 @@ mod tests {
         assert_eq!(config.servers_for("other"), ["a"]);
         assert_eq!((config.forwarding_for("a"), config.forwarding_for("b")), (Forwarding::Modern, Forwarding::Legacy));
         assert!(config.needs_secret());
+    }
+
+    #[test]
+    fn admins_are_known_by_name_or_uuid() {
+        let config: Config = toml::from_str("admins = [\"Notch\", \"069a79f4-44e9-4726-a5be-fca90e38aaf5\"]\nrestricted_servers = [\"lobby\"]").unwrap();
+        config.check().unwrap();
+        let someone = uuid::Uuid::from_u128(5);
+        assert!(config.is_admin("notch", someone));
+        assert!(config.is_admin("Renamed", uuid::Uuid::from_u128(0x069a79f444e94726a5befca90e38aaf5)));
+        assert!(!config.is_admin("Steve", someone));
+        assert!(config.may_choose("lobby", true) && !config.may_choose("lobby", false) && config.may_choose("other", false));
     }
 }

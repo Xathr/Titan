@@ -255,7 +255,8 @@ async fn proxy_with(servers: &[(&str, &Server)], change: impl FnOnce(&mut Config
         ..Config::default()
     };
     change(&mut config);
-    let proxy = Arc::new(Proxy::new(config, SECRET.to_vec()));
+    config.secret = SECRET.to_vec();
+    let proxy = Arc::new(Proxy::new(config, std::path::PathBuf::new()));
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
     let serving = proxy.clone();
@@ -832,4 +833,101 @@ async fn the_proxys_commands_are_added_to_what_the_game_completes() {
         let tail = String::from_utf8_lossy(&got[got.len() - 40..]).into_owned();
         assert!(tail.contains("server") && tail.contains("lobby") && tail.contains("hub"), "{tail:?}");
     }
+}
+
+#[tokio::test]
+async fn admins_have_their_own_commands_and_their_own_servers() {
+    let lobby = Server::start(kind("lobby")).await;
+    let staff = Server::start(kind("staff")).await;
+    let (addr, _) = proxy_with(&[("lobby", &lobby), ("staff", &staff)], |config| {
+        config.admins = vec!["Boss".to_owned()];
+        config.restricted_servers = vec!["staff".to_owned()];
+    })
+    .await;
+    let (mut player, ids) = join(addr, "Player").await;
+    let (mut boss, _) = join(addr, "Boss").await;
+
+    // Someone who is not an admin cannot go to the staff server, and their admin
+    // commands are not the proxy's: they go on to the server like any other.
+    let (id, body) = command(ids, "server staff");
+    player.send(id, &body).await;
+    let (id, said) = player.recv().await;
+    assert_eq!(id, ids.c_system_chat);
+    assert!(String::from_utf8_lossy(&said).contains("no server called staff"), "it is not even admitted to exist");
+    let (id, body) = command(ids, "send Boss staff");
+    player.send(id, &body).await;
+    for _ in 0..300 {
+        if lobby.seen.lock().unwrap().packets.iter().any(|(_, _, b)| b == &string("send Boss staff")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert!(lobby.seen.lock().unwrap().packets.iter().any(|(_, _, b)| b == &string("send Boss staff")));
+
+    // The admin's list of commands has the admin ones and the staff server in it.
+    lobby.send(ids.c_commands, &[1, 0, 0, 0]);
+    let (id, got) = boss.recv().await;
+    assert_eq!(id, ids.c_commands);
+    let text = String::from_utf8_lossy(&got).into_owned();
+    assert!(["glist", "find", "alert", "send", "staff"].iter().all(|word| text.contains(word)), "{text:?}");
+
+    // /find, /alert and /send work for the admin.
+    let (id, body) = command(ids, "find player");
+    boss.send(id, &body).await;
+    assert!(String::from_utf8_lossy(&boss.recv().await.1).contains("lobby"));
+    let (id, body) = command(ids, "alert back in five minutes");
+    boss.send(id, &body).await;
+    assert!(String::from_utf8_lossy(&player.recv().await.1).contains("back in five minutes"), "everyone is told");
+    boss.recv().await;
+    let (id, body) = command(ids, "send Player staff");
+    boss.send(id, &body).await;
+    player.recv_until(ids.c_start_configuration).await;
+    player.send(ids.s_configuration_acknowledged, &[]).await;
+    into_play(&mut player, ids, false).await;
+    assert_eq!(player.recv().await, (PLAIN, b"world of staff".to_vec()), "an admin may send anyone anywhere");
+}
+
+#[tokio::test]
+async fn the_settings_can_be_read_again_while_players_are_on() {
+    let lobby = Server::start(kind("lobby")).await;
+    let fresh = Server::start(kind("fresh")).await;
+    let dir = std::env::temp_dir().join(format!("titan-proxy-reload-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("titan-proxy.toml");
+    let settings = |servers: &str| format!("online_mode = false\nforwarding_secret_file = \"secret\"\ntry = [\"lobby\"]\n[servers]\n{servers}");
+    std::fs::write(dir.join("secret"), SECRET).unwrap();
+    std::fs::write(&path, settings(&format!("lobby = \"{}\"\n", lobby.addr))).unwrap();
+
+    let proxy = Arc::new(Proxy::new(Config::load(&path).unwrap(), path.clone()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = proxy.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, peer) = listener.accept().await.unwrap();
+            crate::connection(stream, peer, serving.clone());
+        }
+    });
+    let (mut game, ids) = join(addr, "Stayer").await;
+    let (id, body) = command(ids, "server fresh");
+    game.send(id, &body).await;
+    assert!(String::from_utf8_lossy(&game.recv().await.1).contains("no server called fresh"));
+
+    // A server is added to the file and the settings are read again: the player is
+    // still on, and can go to it.
+    std::fs::write(&path, settings(&format!("lobby = \"{}\"\nfresh = \"{}\"\n", lobby.addr, fresh.addr))).unwrap();
+    assert_eq!(proxy.reload().unwrap(), Vec::<&str>::new());
+    game.send(id, &body).await;
+    game.recv_until(ids.c_start_configuration).await;
+    game.send(ids.s_configuration_acknowledged, &[]).await;
+    into_play(&mut game, ids, false).await;
+    assert_eq!(game.recv().await, (PLAIN, b"world of fresh".to_vec()));
+
+    // A mistake in the file changes nothing, and is said; what needs a restart is named.
+    std::fs::write(&path, "try = [\"nowhere\"]\n").unwrap();
+    assert!(proxy.reload().unwrap_err().contains("nowhere"));
+    assert_eq!(proxy.config().servers.len(), 2, "the settings in use are kept");
+    std::fs::write(&path, format!("bind = \"0.0.0.0:1\"\n{}", settings(&format!("lobby = \"{}\"\n", lobby.addr)))).unwrap();
+    assert_eq!(proxy.reload().unwrap(), ["bind"]);
+    let _ = std::fs::remove_dir_all(dir);
 }

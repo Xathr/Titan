@@ -22,7 +22,7 @@ use tokio::net::TcpStream;
 use uuid::Uuid;
 
 use crate::ids::{self, login};
-use crate::state::{Identity, Proxy};
+use crate::state::{Identity, Proxy, Slot};
 use crate::wire::{Inbound, Outbound};
 
 /// How long a player has to get through the handshake and login.
@@ -35,6 +35,8 @@ pub struct Client {
     pub inbound: Inbound,
     pub outbound: Outbound,
     pub identity: Identity,
+    /// The connection's place in its address's allowance, held for as long as it lasts.
+    pub slot: Slot,
 }
 
 fn bad(what: &'static str) -> io::Error {
@@ -46,9 +48,12 @@ fn bad(what: &'static str) -> io::Error {
 pub async fn accept(stream: TcpStream, peer: SocketAddr, proxy: &Arc<Proxy>) -> io::Result<Option<Client>> {
     let _ = stream.set_nodelay(true);
     let (read, write) = stream.into_split();
-    let mut conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, proxy.config.compression_level), peer };
+    let mut conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, proxy.config().compression_level), peer, slot: None };
     match tokio::time::timeout(LOGIN_TIME, conn.greet(proxy)).await {
-        Ok(Ok(Some(identity))) => Ok(Some(Client { inbound: conn.inbound, outbound: conn.outbound, identity })),
+        Ok(Ok(Some(identity))) => match conn.slot.take() {
+            Some(slot) => Ok(Some(Client { inbound: conn.inbound, outbound: conn.outbound, identity, slot })),
+            None => Ok(None),
+        },
         Ok(Ok(None)) => Ok(None),
         Ok(Err(e)) => Err(e),
         Err(_) => Err(io::ErrorKind::TimedOut.into()),
@@ -59,14 +64,21 @@ struct Connection {
     inbound: Inbound,
     outbound: Outbound,
     peer: SocketAddr,
+    slot: Option<Slot>,
 }
 
 impl Connection {
     async fn greet(&mut self, proxy: &Arc<Proxy>) -> io::Result<Option<Identity>> {
-        if proxy.config.proxy_protocol {
+        if proxy.config().proxy_protocol {
             if let Some(real) = self.proxy_header().await? {
                 self.peer = real;
             }
+        }
+        // Counted once the real address is known. An address with too many connections
+        // is dropped without a word: an answer is what a flood wants.
+        self.slot = proxy.admit(self.peer.ip());
+        if self.slot.is_none() {
+            return Err(io::Error::other("too many connections from this address"));
         }
         let (id, body) = self.inbound.next_packet().await?;
         if id != 0 {
@@ -95,7 +107,7 @@ impl Connection {
             let (id, body) = self.inbound.next_packet().await?;
             match id {
                 0 => {
-                    let json = match proxy.config.ping_passthrough {
+                    let json = match proxy.config().ping_passthrough {
                         true => crate::backend::status(proxy, protocol).await,
                         false => None,
                     };
@@ -135,7 +147,7 @@ impl Connection {
             return self.refuse("Invalid characters in username").await;
         }
 
-        let (uuid, name, properties) = if proxy.config.online_mode {
+        let (uuid, name, properties) = if proxy.config().online_mode {
             match self.verify(proxy, protocol, &name).await? {
                 Some(profile) => profile,
                 None => return Ok(None),
@@ -146,7 +158,7 @@ impl Connection {
 
         // Compression: versions before 26.4 switch it on as soon as they are told the
         // threshold; from 26.4 it starts once login has been acknowledged.
-        let threshold = if is_local(self.peer.ip()) && !proxy.config.compress_local { -1 } else { proxy.config.compression_threshold };
+        let threshold = if is_local(self.peer.ip()) && !proxy.config().compress_local { -1 } else { proxy.config().compression_threshold };
         let late = protocol >= 778;
         if threshold >= 0 {
             let mut out = Vec::new();
@@ -176,7 +188,7 @@ impl Connection {
     /// Encrypts the connection and checks the account with Mojang. `None` if
     /// the player was turned away.
     async fn verify(&mut self, proxy: &Arc<Proxy>, protocol: i32, name: &str) -> io::Result<Option<(Uuid, String, Vec<Property>)>> {
-        let ip = proxy.config.prevent_proxy_connections.then(|| self.peer.ip().to_string());
+        let ip = proxy.config().prevent_proxy_connections.then(|| self.peer.ip().to_string());
         let (digest, pending) = if protocol >= 778 {
             // 26.4: both sides swap keys and derive the stream keys from them.
             let exchange = Exchange::new(protocol, true);
@@ -215,7 +227,7 @@ impl Connection {
             (server_hash("", &secret, &der), None)
         };
 
-        let url = check_url(&proxy.config.session_server, name, &digest, ip.as_deref());
+        let url = check_url(&proxy.config().session_server, name, &digest, ip.as_deref());
         let agent = proxy.agent.clone();
         let answer = tokio::task::spawn_blocking(move || match agent.get(&url).call() {
             Ok(reply) => {
@@ -326,8 +338,8 @@ fn own_status(proxy: &Proxy, protocol: i32) -> String {
     let shown = if ids::supported(protocol) { protocol } else { ids::NEWEST };
     serde_json::json!({
         "version": { "name": format!("Titan Proxy {}-{}", ids::version_name(ids::OLDEST), ids::version_name(ids::NEWEST)), "protocol": shown },
-        "players": { "max": proxy.config.max_players, "online": proxy.online() },
-        "description": { "text": proxy.config.motd },
+        "players": { "max": proxy.config().max_players, "online": proxy.online() },
+        "description": { "text": proxy.config().motd },
     })
     .to_string()
 }

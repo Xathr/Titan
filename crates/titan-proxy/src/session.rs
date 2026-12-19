@@ -84,6 +84,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
     let player = Arc::new(Player::new(who.clone(), tx));
     proxy.join(player.clone());
     info!("§a+ §f{}§r joined from {}§7 (Minecraft {}, {} online)", who.name, who.addr.ip(), crate::ids::version_name(who.protocol), proxy.online());
+    let _slot = client.slot;
     let mut session = Session {
         proxy: proxy.clone(),
         player: player.clone(),
@@ -409,7 +410,8 @@ impl Session {
         if id == ids.c_commands {
             // The proxy's own commands go into the list, so the game completes them too.
             self.commands_watch = 0;
-            return Ok(match crate::commands::with_proxy_commands(&body, &self.proxy.config) {
+            let config = self.proxy.config();
+            return Ok(match crate::commands::with_proxy_commands(&body, &config, self.is_admin()) {
                 Some(tree) => {
                     self.client_out.queue(id, &tree);
                     false
@@ -444,7 +446,7 @@ impl Session {
 
     /// The next server to try for this player, leaving out those that have failed.
     fn candidate(&self) -> Option<String> {
-        self.proxy.config.servers_for(&self.who.host).iter().find(|name| !self.tried.contains(name)).cloned()
+        self.proxy.config().servers_for(&self.who.host).iter().find(|name| !self.tried.contains(name)).cloned()
     }
 
     /// Starts connecting to a server, apart from everything else that is going on.
@@ -481,9 +483,17 @@ impl Session {
         let _ = self.client_out.flush().await;
     }
 
+    fn is_admin(&self) -> bool {
+        self.proxy.config().is_admin(&self.who.name, self.who.uuid)
+    }
+
     /// Asks for a move to a server, by name as a person would type it.
-    fn move_to(&mut self, wanted: &str) {
-        let Some(name) = self.proxy.config.servers.keys().find(|name| name.eq_ignore_ascii_case(wanted)).cloned() else {
+    /// `chosen` is for a move the player asked for themselves, which servers
+    /// kept for admins refuse; the console and plugins may send anyone anywhere.
+    fn move_to(&mut self, wanted: &str, chosen: bool) {
+        let config = self.proxy.config();
+        let found = config.servers.keys().find(|name| name.eq_ignore_ascii_case(wanted)).cloned();
+        let Some(name) = found.filter(|name| !chosen || config.may_choose(name, self.is_admin())) else {
             return self.chat(&format!("§cThere is no server called {wanted}."));
         };
         if self.pending.is_some() || self.next.is_some() {
@@ -594,7 +604,7 @@ impl Session {
         if !self.tried.contains(&name) {
             self.tried.push(name.clone());
         }
-        let may_move = reason.is_none() || self.proxy.config.fallback_on_kick;
+        let may_move = reason.is_none() || self.proxy.config().fallback_on_kick;
         match self.candidate().filter(|_| may_move) {
             Some(other) => {
                 match &reason {
@@ -621,7 +631,7 @@ impl Session {
     /// Something asked from outside: the console, or a plugin on some server.
     async fn asked(&mut self, what: Control) -> Result<(), Gone> {
         match what {
-            Control::Connect(name) => self.move_to(&name),
+            Control::Connect(name) => self.move_to(&name, false),
             Control::Chat(message) => self.chat(&message),
             Control::Kick(message) => {
                 let reason = text::component(self.who.protocol, &message);
@@ -645,16 +655,17 @@ impl Session {
     /// A command the player typed. True if it was one of the proxy's own.
     async fn command(&mut self, line: &str) -> Result<bool, Gone> {
         let mut words = line.split_ascii_whitespace();
-        let config = &self.proxy.config;
+        let config = self.proxy.config();
         match words.next().map(str::to_ascii_lowercase).as_deref() {
             Some("server") if config.server_command => match words.next() {
                 Some(wanted) => {
                     let wanted = wanted.to_owned();
-                    self.move_to(&wanted);
+                    self.move_to(&wanted, true);
                 }
                 None => {
                     let current = self.backend.as_ref().map_or("", |b| b.name.as_str()).to_owned();
-                    let list: Vec<String> = config.servers.keys().map(|name| format!("{}{name} §7({})", if *name == current { "§a" } else { "§f" }, self.proxy.names_on(name).len())).collect();
+                    let admin = self.is_admin();
+                    let list: Vec<String> = config.servers.keys().filter(|name| config.may_choose(name, admin)).map(|name| format!("{}{name} §7({})", if *name == current { "§a" } else { "§f" }, self.proxy.names_on(name).len())).collect();
                     let list = list.join("§7, ");
                     self.chat(&format!("§eYou are on §a{current}§e. Servers: {list}"));
                     self.chat("§7Use /server <name> to move.");
@@ -662,11 +673,55 @@ impl Session {
             },
             Some("hub" | "lobby") if config.hub_command => {
                 let first = config.servers_for(&self.who.host).first().cloned().unwrap_or_default();
-                self.move_to(&first);
+                self.move_to(&first, false);
             }
+            Some(admin @ ("glist" | "find" | "alert" | "send")) if self.is_admin() => self.admin_command(admin, words.collect()),
             _ => return Ok(false),
         }
         Ok(true)
+    }
+
+    /// One of the commands only admins may use.
+    fn admin_command(&mut self, command: &str, words: Vec<&str>) {
+        let proxy = self.proxy.clone();
+        let config = proxy.config();
+        match (command, words.as_slice()) {
+            ("glist", _) => {
+                self.chat(&format!("§e{} players on the proxy", proxy.online()));
+                for name in config.servers.keys() {
+                    let names = proxy.names_on(name);
+                    self.chat(&format!("§b{name} §7({})§f: {}", names.len(), names.join(", ")));
+                }
+            }
+            ("find", [who]) => match proxy.find(who) {
+                Some(player) => self.chat(&format!("§f{}§e is on §b{}", player.identity.name, player.server())),
+                None => self.chat(&format!("§cNobody called {who} is online.")),
+            },
+            ("alert", [_, ..]) => {
+                let message = words.join(" ");
+                for player in proxy.everyone() {
+                    player.ask(Control::Chat(format!("§d[Proxy] §f{message}")));
+                }
+                info!("§d[Proxy] §f{message}§7 (from {})", self.who.name);
+            }
+            ("send", [who, server]) => {
+                let Some(server) = config.servers.keys().find(|name| name.eq_ignore_ascii_case(server)) else {
+                    return self.chat(&format!("§cThere is no server called {server}."));
+                };
+                let targets = if who.eq_ignore_ascii_case("all") { proxy.everyone() } else { proxy.find(who).into_iter().collect() };
+                if targets.is_empty() {
+                    return self.chat(&format!("§cNobody called {who} is online."));
+                }
+                for player in &targets {
+                    player.ask(Control::Connect(server.clone()));
+                }
+                self.chat(&format!("§eSending {} to §b{server}", if targets.len() == 1 { targets[0].identity.name.clone() } else { format!("{} players", targets.len()) }));
+                info!("{} sent {} to §b{server}", self.who.name, if targets.len() == 1 { targets[0].identity.name.clone() } else { format!("{} players", targets.len()) });
+            }
+            ("find", _) => self.chat("§cUsage: /find <player>"),
+            ("alert", _) => self.chat("§cUsage: /alert <message>"),
+            _ => self.chat("§cUsage: /send <player|all> <server>"),
+        }
     }
 
     /// A message on the BungeeCord plugin channel from the server: the way
@@ -680,7 +735,7 @@ impl Session {
         match sub.as_str() {
             "Connect" => {
                 if let Some(server) = text::read_utf(&mut data) {
-                    self.move_to(&server);
+                    self.move_to(&server, false);
                 }
             }
             "ConnectOther" => {
@@ -716,7 +771,7 @@ impl Session {
                 }
             }
             "GetServers" => {
-                text::write_utf(&mut reply, &proxy.config.servers.keys().cloned().collect::<Vec<_>>().join(", "));
+                text::write_utf(&mut reply, &proxy.config().servers.keys().cloned().collect::<Vec<_>>().join(", "));
                 answer = true;
             }
             "GetServer" => {
@@ -742,7 +797,8 @@ impl Session {
                 }
             }
             "ServerIP" => {
-                if let Some((server, address)) = text::read_utf(&mut data).and_then(|s| proxy.config.servers.get_key_value(&s)) {
+                let config = proxy.config();
+                if let Some((server, address)) = text::read_utf(&mut data).and_then(|s| config.servers.get_key_value(&s)) {
                     let (host, port) = address.rsplit_once(':').unwrap_or((address, "25565"));
                     text::write_utf(&mut reply, server);
                     text::write_utf(&mut reply, host);

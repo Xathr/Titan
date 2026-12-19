@@ -121,6 +121,24 @@ BungeeCord plugin channel (`Connect`, `ConnectOther`, `GetServer`,
 `KickPlayer`, `Forward`, `ForwardToPlayer` and a few more), which is what
 lobby and server-selector plugins use.
 
+### Admins
+
+Players listed under `admins` in the settings (by name or UUID) get four more
+commands in game:
+
+- `/glist` shows who is on each server.
+- `/find <player>` says which server someone is on.
+- `/send <player|all> <server>` moves players.
+- `/alert <message>` says something to everyone on every server.
+
+Only list admins with `online_mode` on. Without it anyone can join under an
+admin's name, and the proxy warns about that when it starts.
+
+`restricted_servers` names servers that only admins may move to with
+`/server` (a staff server, for instance). Other players are not shown them
+at all. The console, an admin's `/send` and plugins on a server can still
+put anyone there.
+
 `[forced_hosts]` sends players who typed a particular address straight to
 particular servers, for one proxy behind several domain names.
 
@@ -132,8 +150,23 @@ particular servers, for one proxy behind several domain names.
 | `send <player\|all> <server>` | Move players |
 | `kick <player> [reason]` | Disconnect a player |
 | `alert <message>` | Say something to everyone |
+| `reload` | Read `titan-proxy.toml` again without disconnecting anyone |
 | `stats` | How much has passed through |
 | `stop` | Stop the proxy |
+
+`reload` takes in new and changed servers, the `try` list, admins, limits and
+the rest while players stay on. If the file has a mistake, nothing changes and
+the mistake is named. Only `bind` and `worker_threads` need a restart.
+
+## Floods of connections
+
+Each address is limited in how many connections it may hold at once
+(`max_connections_per_ip`, 10 unless changed) and how many it may open in ten
+seconds, pings included (`new_connections_per_ip`, 30). Past either, further
+connections from that address are dropped without an answer until it is back
+under. Connections from the machine itself are not limited. Set either to 0 to
+turn it off, or raise them if many of your players share one address (a school
+or a café, say).
 
 ## How light is it?
 

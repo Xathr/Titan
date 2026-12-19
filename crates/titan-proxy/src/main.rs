@@ -38,17 +38,6 @@ fn main() {
         }
     };
     log::set_debug(config.debug);
-    let secret = if config.needs_secret() {
-        match config::load_secret(&path.with_file_name(&config.forwarding_secret_file)) {
-            Ok(secret) => secret,
-            Err(e) => {
-                error!("{e}");
-                std::process::exit(1);
-            }
-        }
-    } else {
-        Vec::new()
-    };
     let threads = match config.worker_threads {
         // Passing packets on is light work, and every extra thread is more waking up
         // and going back to sleep: two carry thousands of players.
@@ -63,7 +52,7 @@ fn main() {
         .enable_all()
         .build()
         .expect("the runtime starts");
-    let proxy = Arc::new(Proxy::new(config, secret));
+    let proxy = Arc::new(Proxy::new(config, path));
     let code = runtime.block_on(serve(proxy));
     // Do not wait for a console read that will never come back.
     runtime.shutdown_background();
@@ -71,7 +60,7 @@ fn main() {
 }
 
 async fn serve(proxy: Arc<Proxy>) -> i32 {
-    let config = &proxy.config;
+    let config = proxy.config();
     let listener = match TcpListener::bind(&config.bind).await {
         Ok(listener) => listener,
         Err(e) => {
@@ -91,6 +80,9 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
     }
     if !config.online_mode {
         warn!("online_mode is off: accounts are NOT checked. Anyone can join under any name.");
+        if !config.admins.is_empty() {
+            warn!("There are admins but online_mode is off: anyone can join under an admin's name.");
+        }
     }
     info!("Players are put on §b{}§r; accounts are {}", config.try_order.join("§r, or failing that §b"), if config.online_mode { "checked with Mojang" } else { "not checked" });
     match config.compression_threshold {
@@ -171,13 +163,13 @@ fn command(proxy: &Proxy, line: &str) -> bool {
         "stop" | "end" | "shutdown" => return false,
         "list" | "glist" => {
             info!("{} online ({} connections)", proxy.online(), proxy.connections.load(std::sync::atomic::Ordering::Relaxed));
-            for name in proxy.config.servers.keys() {
+            for name in proxy.config().servers.keys() {
                 let names = proxy.names_on(name);
                 info!("  {name} ({}): {}", names.len(), names.join(", "));
             }
         }
         "send" => match (words.next(), words.next()) {
-            (Some(who), Some(server)) if proxy.config.servers.contains_key(server) => {
+            (Some(who), Some(server)) if proxy.config().servers.contains_key(server) => {
                 let targets = if who.eq_ignore_ascii_case("all") { proxy.everyone() } else { proxy.find(who).into_iter().collect() };
                 if targets.is_empty() {
                     info!("Nobody called {who} is online.");
@@ -206,6 +198,20 @@ fn command(proxy: &Proxy, line: &str) -> bool {
             }
             info!("[Proxy] {message}");
         }
+        "reload" => match proxy.reload() {
+            Ok(needs_restart) => {
+                let config = proxy.config();
+                info!("Settings read again: {} server{}, players are put on §b{}", config.servers.len(), if config.servers.len() == 1 { "" } else { "s" }, config.try_order.join("§r, or failing that §b"));
+                for setting in needs_restart {
+                    warn!("{setting} was changed, which only takes effect when the proxy is restarted");
+                }
+                if !config.online_mode && !config.admins.is_empty() {
+                    warn!("There are admins but online_mode is off: anyone can join under an admin's name.");
+                }
+            }
+            // The settings in use stay as they were.
+            Err(e) => error!("Not reloaded: {e}"),
+        },
         "stats" => {
             use std::sync::atomic::Ordering::Relaxed;
             use wire::counted::{BYTES_IN, BYTES_OUT, READS, WRITES};
@@ -213,6 +219,7 @@ fn command(proxy: &Proxy, line: &str) -> bool {
             info!("{} reads ({}), {} writes ({}) since the proxy started", READS.load(Relaxed), mb(BYTES_IN.load(Relaxed)), WRITES.load(Relaxed), mb(BYTES_OUT.load(Relaxed)));
         }
         "help" | "?" => {
+            info!("reload                    read titan-proxy.toml again, without disconnecting anyone");
             info!("stats                     how much has passed through");
             info!("list                      who is online, by server");
             info!("send <player|all> <server>  move players to a server");
