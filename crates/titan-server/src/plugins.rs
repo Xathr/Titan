@@ -1096,6 +1096,27 @@ mod tests {
         assert_eq!(plugin.call("on_missing", &[], &[], &[]), None);
     }
 
+    /// The example plugin, built with the Rust plugin library, if it has been built
+    /// (`cargo build --release --target wasm32-unknown-unknown` in `plugin-example`).
+    #[test]
+    fn the_example_plugin_built_with_the_library_works() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/../../plugin-example/target/wasm32-unknown-unknown/release/titan_plugin_example.wasm");
+        let Ok(bytes) = std::fs::read(path) else { return };
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let mut plugin = Plugin::from_bytes(&engine, &linker(&engine), "example", &bytes).unwrap();
+        plugin.call("on_load", &[], &[], &[]);
+        let loaded: Vec<_> = plugin.store.data_mut().actions.drain(..).collect();
+        assert!(loaded.contains(&Action::Register { name: "hello".into(), help: "say hello, and see who is online".into(), op_only: false }), "{loaded:?}");
+        plugin.call("on_join", &["Amy"], &[], &[]);
+        assert_eq!(plugin.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Message { player: "Amy".into(), text: "§6Welcome, Amy! §7Type /hello to try the example plugin.".into() }]);
+        assert_eq!(plugin.call("on_chat", &["Amy", "no GRIEFING"], &[], &[]), Some(1));
+        assert_eq!(plugin.call("on_chat", &["Amy", "hi"], &[], &[]), Some(0));
+        assert_eq!(plugin.call("on_block_break", &["Amy"], &[1, -61, 2], &[]), Some(1));
+        assert_eq!(plugin.call("on_block_break", &["Amy"], &[1, 70, 2], &[]), Some(0));
+    }
+
     /// Keeps a value, reads it back into memory and logs what it read.
     const KEEPER: &str = r#"
         (module

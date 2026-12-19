@@ -9,3 +9,5 @@ titan.toml
 /banned.txt
 /whitelist.txt
 /lang.toml
+/plugin-sdk/target
+/plugin-sdk/Cargo.lock

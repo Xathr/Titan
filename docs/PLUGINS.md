@@ -55,55 +55,53 @@ panic = "abort"
 strip = true
 ```
 
+Add Titan's plugin library, which turns every server call into a plain Rust
+function and every event into a macro:
+
+```toml
+[dependencies]
+titan-plugin = { git = "https://github.com/Xathr/Titan" }
+```
+
 Then `src/lib.rs`:
 
 ```rust
-#[link(wasm_import_module = "titan")]
-unsafe extern "C" {
-    fn send_message(player: *const u8, player_len: usize, text: *const u8, len: usize);
-    fn register_command(name: *const u8, name_len: usize, help: *const u8, help_len: usize, op_only: i32);
-}
+use titan_plugin::*;
 
-fn tell(player: &str, text: &str) {
-    unsafe { send_message(player.as_ptr(), player.len(), text.as_ptr(), text.len()) }
-}
+on_load!(|| {
+    register_command("hello", "say hello", false);
+});
 
-fn text(ptr: *const u8, len: usize) -> &'static str {
-    unsafe { std::str::from_utf8(std::slice::from_raw_parts(ptr, len)).unwrap_or("") }
-}
+on_join!(|player| {
+    tell(player, "§6Welcome to the server!");
+});
 
-// The server copies text (player names, messages) into memory the plugin hands it.
-#[unsafe(no_mangle)]
-pub extern "C" fn titan_alloc(len: usize) -> *mut u8 {
-    let mut buffer = Vec::<u8>::with_capacity(len.max(1));
-    let ptr = buffer.as_mut_ptr();
-    std::mem::forget(buffer);
-    ptr
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn titan_free(ptr: *mut u8, len: usize) {
-    unsafe { drop(Vec::from_raw_parts(ptr, 0, len.max(1))) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn on_load() {
-    let (name, help) = ("hello", "say hello");
-    unsafe { register_command(name.as_ptr(), name.len(), help.as_ptr(), help.len(), 0) }
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn on_join(player: *const u8, len: usize) {
-    tell(text(player, len), "§6Welcome to the server!");
-}
-
-#[unsafe(no_mangle)]
-pub extern "C" fn on_command(player: *const u8, player_len: usize, line: *const u8, len: usize) {
-    if text(line, len).starts_with("hello") {
-        tell(text(player, player_len), "§aHello!");
+on_command!(|player, line| {
+    if line.starts_with("hello") {
+        tell(player, "§aHello!");
     }
-}
+});
+
+// Events that can be stopped return true to stop them.
+on_chat!(|player, message| {
+    let rude = message.contains("griefing");
+    if rude {
+        tell(player, "§cLet's keep it friendly!");
+    }
+    rude
+});
 ```
+
+Each event is written once, with the macro of the same name as the event in
+the tables below (`on_join!`, `on_block_break!`, `on_http!`...); only the
+events you write are exported, so the server never calls the plugin for
+nothing. The library's calls take and give plain Rust values:
+`position(player)` gives `Option<(f64, f64, f64)>`, `inventory(player)` a list
+of slots, `storage::get(key)` an `Option<String>`, `net::tcp_connect(host,
+port)` a `Result` with the handle, and so on; `on_damage!` hands the amount
+in points (an `f32`), not tenths. Run `cargo doc --open` in your plugin to
+read them all. The rest of this guide describes the calls underneath, which
+is what you need for other languages or to do without the library.
 
 Build it and install it:
 
@@ -114,9 +112,9 @@ cargo build --release --target wasm32-unknown-unknown
 The plugin is `target/wasm32-unknown-unknown/release/my_plugin.wasm`; copy
 it into the server's `plugins` folder.
 
-The example in [`plugin-example/`](../plugin-example) uses every call below:
-it greets players, adds `/hello`, `/sethome` and `/home` (homes are kept in
-its storage, so they last across restarts) and `/spawnpillar` (for
+The example in [`plugin-example/`](../plugin-example) is built with the
+library: it greets players, adds `/hello`, `/sethome` and `/home` (homes are
+kept in its storage, so they last across restarts) and `/spawnpillar` (for
 operators), stops chat messages containing a word, lets only operators use
 `/kill`, and keeps the bottom of the world from being broken.
 
