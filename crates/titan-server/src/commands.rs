@@ -1066,7 +1066,7 @@ fn format_duration(d: std::time::Duration) -> String {
 /// `/version`: what the server is, what it speaks and how it is set up.
 fn version(ctx: &Context<'_>) -> Vec<String> {
     let mut lines = vec![
-        format!("# Titan {}", env!("CARGO_PKG_VERSION")),
+        format!("# Titan {}", crate::updates::VERSION),
         format!("§7Minecraft:§r §f{}§r §8(protocol {})", titan_protocol::GAME_VERSION, titan_protocol::PROTOCOL_VERSION),
     ];
     if let Some(server) = ctx.server {

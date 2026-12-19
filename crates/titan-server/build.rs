@@ -4,6 +4,8 @@
 
 use std::path::Path;
 
+include!("build_version.rs");
+
 fn hash_tree(path: &Path, h: &mut u64) {
     let mut entries: Vec<_> = match std::fs::read_dir(path) {
         Ok(dir) => dir.flatten().map(|e| e.path()).collect(),
@@ -31,4 +33,6 @@ fn main() {
         hash_tree(Path::new(input), &mut h);
     }
     println!("cargo:rustc-env=TITAN_GENERATOR_ID={h:016x}");
+    println!("cargo:rerun-if-changed=build_version.rs");
+    release_version();
 }
