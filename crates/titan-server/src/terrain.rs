@@ -146,6 +146,16 @@ pub struct Generator {
 
 /// The game's own generator, with what is needed to turn its blocks and
 /// biomes into this server's block states and biome IDs.
+/// Looks for structures in a world made by the game's generator (see [`Generator::finder`]).
+pub struct Finder(std::sync::Arc<Vanilla>);
+
+impl Finder {
+    /// The nearest structure of a kind, within about 6400 blocks: its middle, as x and z.
+    pub fn nearest(&self, name: &str, x: i32, z: i32) -> Option<(i32, i32)> {
+        self.0.overworld.nearest_structure(name, x, z, 6400)
+    }
+}
+
 struct Vanilla {
     /// The overworld's land, or the nether's (the same generator, set for it).
     overworld: Box<titan_worldgen::overworld::Overworld>,
@@ -389,6 +399,11 @@ impl Generator {
     /// The structure whose piece holds the block at a spot, if one does.
     pub fn structure_at(&self, pos: (i32, i32, i32)) -> Option<String> {
         self.vanilla()?.overworld.structure_at(pos.0, pos.1, pos.2)
+    }
+
+    /// Something to look for structures with, away from the generator's owner (it may take a while).
+    pub fn finder(&self) -> Option<Finder> {
+        self.vanilla().map(Finder)
     }
 
     /// The names of the structures whose boxes touch a chunk.

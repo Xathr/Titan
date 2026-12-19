@@ -137,6 +137,9 @@ pub struct Shared {
     pub decaying: std::sync::Mutex<Vec<crate::leaves::Decaying>>,
     /// The WebAssembly plugins loaded from the `plugins` folder.
     pub plugins: Arc<crate::plugins::Plugins>,
+    /// The world border, and the boss bars made with `/bossbar` (the same in every dimension).
+    pub border: Arc<crate::world_border::Border>,
+    pub bossbars: Arc<crate::bossbars::BossBars>,
     /// Set by `/stop`: the server saves and stops.
     pub stop_requested: Arc<tokio::sync::Notify>,
     /// Set by `/save-all`: the world and players are saved now.
@@ -185,6 +188,7 @@ impl Shared {
         players.set_world_seed(world.seed() as i64);
         let config_plugins = config.plugins;
         let plugin_network = config.plugin_network.clone();
+        let world_folder = (!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone());
         let mobs = crate::mobs::Mobs::default();
         if !config.world_dir.as_os_str().is_empty() {
             players.set_data_dir(config.world_dir.join("playerdata"));
@@ -272,6 +276,8 @@ impl Shared {
             arrows: std::sync::Mutex::default(),
             stats: Arc::new(crate::stats::Stats::new()),
             next_entity_id: Arc::new(AtomicI32::new(1)),
+            border: Arc::new(crate::world_border::Border::load(world_folder.clone())),
+            bossbars: Arc::new(crate::bossbars::BossBars::load(world_folder.clone())),
             plugins: Arc::new(if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins"), &plugin_network) } else { crate::plugins::Plugins::none() }),
             stop_requested: Arc::default(),
             save_requested: Arc::default(),
@@ -368,6 +374,8 @@ impl Shared {
             stats: self.stats.clone(),
             next_entity_id: self.next_entity_id.clone(),
             plugins: self.plugins.clone(),
+            border: self.border.clone(),
+            bossbars: self.bossbars.clone(),
             stop_requested: self.stop_requested.clone(),
             save_requested: self.save_requested.clone(),
         })

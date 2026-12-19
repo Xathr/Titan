@@ -674,6 +674,12 @@ impl Overworld {
         Some((cx * 16 + 8, cz * 16 + 8))
     }
 
+    /// The nearest structure of a kind to a block (see [`Structures::nearest`]), as the middle of the chunk it starts in.
+    pub fn nearest_structure(&self, name: &str, x: i32, z: i32, most_blocks: i32) -> Option<(i32, i32)> {
+        let (cx, cz) = self.structures.nearest(name, x >> 4, z >> 4, most_blocks / 16, self)?;
+        Some((cx * 16 + 8, cz * 16 + 8))
+    }
+
     /// The structures that start in a chunk.
     pub fn structures_starting_in(&self, cx: i32, cz: i32) -> crate::structure::Starts {
         self.structures.starting_in(cx, cz, self)

@@ -1,4 +1,7 @@
 mod access;
+mod admin;
+mod bossbars;
+mod world_border;
 mod arrows;
 mod anvil;
 mod blockdef;

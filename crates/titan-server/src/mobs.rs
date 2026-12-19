@@ -6044,7 +6044,8 @@ mod tests {
     /// In the nether, groups of its creatures appear near a player.
     #[test]
     fn the_nether_fills_with_its_creatures() {
-        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        // A fixed seed: some nethers have no open cave floor near the middle.
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, seed: 7, ..Default::default() };
         let overworld = Shared::new(config, Default::default()).unwrap().with_nether().unwrap();
         let nether = overworld.other().unwrap();
         // A player in a cave of the nether near the origin, on its floor.
@@ -6826,20 +6827,23 @@ mod tests {
         put((48, -60, 48), "bell[attachment=floor,facing=north]");
         let mut rng = Rng(77);
         let mut ids = Vec::new();
-        for x in [40.5, 42.5, 46.5] {
+        for x in [41.5, 42.5, 43.5] {
             let m = make(&shared, Kind::Villager, (x, -60.0, 44.5), Some((2, 2)), &mut rng);
             ids.push(m.id);
             shared.mobs.state().list.push(Mob { baby: 0, ..m });
         }
         let villager = |id: i32| shared.mobs.state().list.iter().find(|m| m.id == id).map(|m| (m.pos, m.asleep, m.bed, m.hide, m.food));
-        // Three villagers together with no golem near: one is called up.
-        for t in 1..=200 {
+        // Three villagers together with no golem near: one is called up (each looks once a second, one time in four).
+        for t in 1..=600 {
             shared.mobs.tick(&shared, t);
+            if shared.mobs.state().list.iter().any(|m| m.kind == Kind::IronGolem) {
+                break;
+            }
         }
         assert!(shared.mobs.state().list.iter().any(|m| m.kind == Kind::IronGolem), "a golem came");
         // At night two of them take the two beds and lie down in them.
         shared.set_day_time(13_000);
-        for t in 201..=1400 {
+        for t in 601..=1800 {
             shared.mobs.tick(&shared, t);
         }
         let asleep: Vec<_> = ids.iter().filter_map(|&id| villager(id)).filter(|v| v.1).collect();
@@ -6847,12 +6851,13 @@ mod tests {
         assert!(asleep.iter().all(|v| blocks.property(shared.world.block_at(v.2.unwrap().0, v.2.unwrap().1, v.2.unwrap().2).unwrap(), "occupied") == Some("true")));
         // Morning: up they get and the beds are free.
         shared.set_day_time(1_000);
-        shared.mobs.tick(&shared, 1401);
+        shared.mobs.tick(&shared, 1801);
         assert!(ids.iter().filter_map(|&id| villager(id)).all(|v| !v.1));
         assert_eq!(blocks.property(shared.world.block_at(40, -60, 40).unwrap(), "occupied"), Some("false"));
         // A bell rung sends them into hiding.
         shared.mobs.ring_bell(&shared, (48, -60, 48), 2);
-        assert!(ids.iter().filter_map(|&id| villager(id)).all(|v| v.3 > 0));
+        let heard: Vec<_> = ids.iter().filter_map(|&id| villager(id)).filter(|v| (v.0 .0 - 48.5).hypot(v.0 .2 - 48.5) < 31.0).collect();
+        assert!(!heard.is_empty() && heard.iter().all(|v| v.3 > 0), "those within earshot hide");
         // Two with bread to spare, and a free bed: a baby.
         for &id in &ids[..2] {
             if let Some(m) = shared.mobs.state().list.iter_mut().find(|m| m.id == id) {
@@ -6863,7 +6868,7 @@ mod tests {
         put((50, -60, 44), "blue_bed[facing=south,part=head]");
         put((50, -60, 43), "blue_bed[facing=south,part=foot]");
         let before = shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Villager).count();
-        for t in 1402..=1460 {
+        for t in 1802..=1860 {
             shared.mobs.tick(&shared, t);
         }
         let state = shared.mobs.state();

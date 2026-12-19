@@ -340,6 +340,10 @@ where
         encode_typed(&mut out, &bar)?;
     }
     shared.fight.join_packets(&mut out)?;
+    encode_typed(&mut out, &shared.border.join_packet(shared.world_ticks()))?;
+    for bar in shared.bossbars.join_packets(name) {
+        encode_typed(&mut out, &bar)?;
+    }
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
@@ -899,7 +903,7 @@ where
                             vitals.revive();
                             shared.plugins.on_respawn(&shared, name);
                             // Back to their bed if it is still there, or to the world's spawn: in the overworld.
-                            let bed = slot.bed().filter(|b| home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
+                            let bed = slot.bed().filter(|b| slot.spawn_forced() || home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
                             let to = bed.unwrap_or_else(|| home.world.spawn());
                             travel = Some((0, Some(to), 0));
                             hotbar.window.borrow_mut().take();
@@ -1193,6 +1197,14 @@ where
                 if burning != shown_burning {
                     shown_burning = burning;
                     slot.set_burning(burning);
+                }
+                // Beyond the world border, past its safe distance: harm each second.
+                if scorch && burn_beat {
+                    let (x, _, z) = slot.position();
+                    let harm_here = shared.border.harm_at((x, z), shared.world_ticks());
+                    if harm_here > 0.0 {
+                        harm.feel(harm_here, "outside_border");
+                    }
                 }
                 if let Some((amount, cause)) = slot.take_harm() {
                     // A pearl's flight is no fall.
@@ -1564,7 +1576,7 @@ where
                 }
                 // Out of the end: to the bed slept in, or the world's spawn.
                 None if shared.dim == 2 => {
-                    let bed = slot.bed().filter(|b| home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
+                    let bed = slot.bed().filter(|b| slot.spawn_forced() || home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
                     bed.unwrap_or_else(|| home.world.spawn())
                 }
                 None => {
@@ -2223,6 +2235,11 @@ mod tests {
         add("TitleText", &|o| encode_typed(o, &titan_protocol::packets::play::SetTitleText { text: "§6Welcome".into() }).unwrap());
         add("SubtitleText", &|o| encode_typed(o, &titan_protocol::packets::play::SetSubtitleText { text: "to the server".into() }).unwrap());
         add("TitleTimes", &|o| encode_typed(o, &titan_protocol::packets::play::SetTitlesAnimation { fade_in: 10, stay: 70, fade_out: 20 }).unwrap());
+        add("BorderInit", &|o| encode_typed(o, &titan_protocol::packets::play::InitializeBorder { center: (10.0, -5.0), size: 100.0, target: 50.0, ticks: 200, warning_blocks: 5, warning_time: 15 }).unwrap());
+        add("BorderCenter", &|o| encode_typed(o, &titan_protocol::packets::play::SetBorderCenter { center: (1.0, 2.0) }).unwrap());
+        add("BorderLerp", &|o| encode_typed(o, &titan_protocol::packets::play::SetBorderLerpSize { from: 100.0, target: 50.0, ticks: 200 }).unwrap());
+        add("ClearTitles", &|o| encode_typed(o, &titan_protocol::packets::play::ClearTitles { reset: true }).unwrap());
+        add("BossStyle", &|o| encode_typed(o, &titan_protocol::packets::play::BossEvent { id: uuid::Uuid::from_u128(9), change: titan_protocol::packets::play::BossChange::Style { color: 3, notches: 2 } }).unwrap());
         add("Cooldown", &|o| encode_typed(o, &titan_protocol::packets::play::Cooldown { group: "minecraft:ender_pearl".to_owned(), ticks: 20 }).unwrap());
         add("SystemChat", &|o| encode_typed(o, &SystemChat { text: "hello".into(), color: Some("yellow"), overlay: false }).unwrap());
         add("PlayDisconnect", &|o| encode_typed(o, &PlayDisconnect { reason: "§#ff8800§lBye\n§7see you §oagain".into() }).unwrap());

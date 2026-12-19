@@ -279,6 +279,8 @@ struct Member {
     slots_changed: Vec<u8>,
     /// Where the player comes back to after dying, once they have slept.
     bed: Option<(f64, f64, f64)>,
+    /// Whether that spot was set by `/spawnpoint` (no bed needed there).
+    spawn_forced: bool,
     /// The block being dug and when the player started.
     dig: Option<((i32, i32, i32), std::time::Instant)>,
     /// The dimension they are in: 0 the overworld, 1 the nether.
@@ -320,6 +322,17 @@ impl Member {
     }
 }
 
+/// The player-inventory number (as Set Player Inventory counts) of a slot in window numbering.
+fn inventory_index(key: u8) -> Option<i32> {
+    match key {
+        36..=44 => Some(i32::from(key) - 36),
+        9..=35 => Some(i32::from(key)),
+        5..=8 => Some(44 - i32::from(key)),
+        45 => Some(40),
+        _ => None,
+    }
+}
+
 /// Where players first appear.
 /// Where players appear in a superflat world (the default for tests).
 #[cfg(test)]
@@ -345,7 +358,7 @@ struct Everyone {
     max: usize,
     /// Game mode of a player with no saved data.
     default_mode: std::sync::atomic::AtomicI32,
-    spawn: (f64, f64, f64),
+    spawn: Mutex<(f64, f64, f64)>,
     /// Where each player's data is kept, if the world is saved.
     data_dir: Mutex<Option<std::path::PathBuf>>,
     /// The seed of the world, which saved players are checked against.
@@ -399,7 +412,7 @@ impl Players {
     }
 
     pub fn with_spawn(max: usize, spawn: (f64, f64, f64)) -> Self {
-        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), spawn, data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
+        Self { inner: Arc::new(Everyone { members: Mutex::default(), tx: broadcast::channel(BACKLOG).0, wake: Notify::new(), max, default_mode: std::sync::atomic::AtomicI32::new(1), spawn: Mutex::new(spawn), data_dir: Mutex::new(None), world_seed: std::sync::OnceLock::new() }), dim: Some(0) }
     }
 
     /// Notes the seed of the world, which saved players are checked against.
@@ -428,7 +441,7 @@ impl Players {
             .members()
             .iter()
             .filter(|(_, m)| m.announced)
-            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), world_seed: self.world_seed(), dim: m.dim }))
+            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: m.spawn_forced, world_seed: self.world_seed(), dim: m.dim }))
             .collect();
         let mut written = 0;
         for (id, data) in &all {
@@ -605,6 +618,83 @@ impl Players {
         let members = self.members();
         let (uuid, m) = members.iter().find(|(_, m)| m.announced && m.name.eq_ignore_ascii_case(name))?;
         Some(PluginView { uuid: *uuid, dim: m.dim, yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, health: m.health, food: m.food })
+    }
+
+    /// Where players with nowhere saved appear.
+    pub fn spawn(&self) -> (f64, f64, f64) {
+        *self.inner.spawn.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Moves where players with nowhere saved appear (`/setworldspawn`).
+    pub fn set_spawn(&self, at: (f64, f64, f64)) {
+        *self.inner.spawn.lock().unwrap_or_else(|e| e.into_inner()) = at;
+    }
+
+    /// Where a player comes back to after dying, set by `/spawnpoint`.
+    pub fn set_spawn_point(&self, uuid: Uuid, at: (f64, f64, f64)) -> bool {
+        let mut members = self.members();
+        let Some(m) = members.get_mut(&uuid) else { return false };
+        m.bed = Some(at);
+        m.spawn_forced = true;
+        true
+    }
+
+    /// What is in one of a player's inventory slots (window numbering: 36 to 44 the hotbar, 45 the other hand, 5 to 8 armour).
+    pub fn slot_of(&self, uuid: Uuid, key: u8) -> Option<Vec<u8>> {
+        self.members().get(&uuid).and_then(|m| m.slots.get(&key).cloned())
+    }
+
+    /// The window number of the slot a player holds.
+    pub fn held_key(&self, uuid: Uuid) -> Option<u8> {
+        self.members().get(&uuid).map(|m| 36 + m.selected)
+    }
+
+    /// Puts a stack in one of a player's slots (an empty one, `[0]`, clears it), and tells them and those who see them.
+    pub fn set_slot(&self, uuid: Uuid, key: u8, stack: Vec<u8>) {
+        let mut members = self.members();
+        let Some(m) = members.get_mut(&uuid) else { return };
+        if stack.first().is_none_or(|c| *c == 0) {
+            m.slots.remove(&key);
+        } else {
+            m.slots.insert(key, stack.clone());
+        }
+        let (entity, dim) = (m.entity_id, m.dim);
+        let seen = key == 36 + m.selected || matches!(key, 5..=8 | 45);
+        let equipment = m.equipment().unwrap_or_else(|| SetEquipment { entity_id: entity, entries: vec![(0, vec![0])] });
+        drop(members);
+        if let Some(index) = inventory_index(key) {
+            let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: index, stack }), except: None, only: Some(entity), near: None, dim: Some(dim) });
+        }
+        if seen {
+            let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, dim: Some(dim) });
+        }
+    }
+
+    /// Takes items out of a player's inventory: every item, or only those of `item`,
+    /// up to `most` of them. Returns how many were (or, with `most` 0, would be) taken.
+    pub fn clear_items(&self, uuid: Uuid, item: Option<i32>, most: Option<u32>) -> u32 {
+        let found: Vec<(u8, Vec<u8>)> = self.members().get(&uuid).map(|m| m.slots.iter().filter(|(k, _)| inventory_index(**k).is_some()).map(|(k, v)| (*k, v.clone())).collect()).unwrap_or_default();
+        let mut taken = 0u32;
+        for (key, stack) in found {
+            let Some(kind) = crate::container::item_of(&stack) else { continue };
+            if item.is_some_and(|i| i != kind) {
+                continue;
+            }
+            let count = crate::drops::count_of(&stack);
+            if most == Some(0) {
+                taken += count;
+                continue;
+            }
+            let room = most.map_or(u32::MAX, |m| m.saturating_sub(taken));
+            if room == 0 {
+                break;
+            }
+            let take = count.min(room);
+            taken += take;
+            let left = if take == count { vec![0] } else { crate::drops::with_count(&stack, count - take).unwrap_or_else(|| vec![0]) };
+            self.set_slot(uuid, key, left);
+        }
+        taken
     }
 
     /// The players creeping about: creatures notice them from less far off.
@@ -867,15 +957,17 @@ impl Players {
             return Err(JoinError::Full(self.inner.max));
         }
         let saved = self.data_dir().and_then(|dir| crate::playerdata::PlayerData::load(&dir, uuid));
-        let mut motion = Motion::at(self.inner.spawn.0, self.inner.spawn.1, self.inner.spawn.2);
+        let spawn = self.spawn();
+        let mut motion = Motion::at(spawn.0, spawn.1, spawn.2);
         let (mut game_mode, mut slots, mut xp) = (self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
         let mut bed = None;
+        let mut spawn_forced = false;
         let mut saved_dim = 0;
         // A place saved in another world (one made again with another seed) would put them anywhere, even underground.
         let saved = saved.map(|mut data| {
             if data.world_seed.is_some_and(|seed| Some(seed) != self.world_seed()) {
                 tracing::info!("§7{name}'s saved place is from another world; they start at the spawn");
-                data.position = self.inner.spawn;
+                data.position = spawn;
                 data.bed = None;
                 data.dim = 0;
             }
@@ -891,6 +983,7 @@ impl Players {
             slots = data.slots.into_iter().collect();
             xp = data.xp;
             bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));
+            spawn_forced = data.respawn_forced;
             saved_dim = data.dim;
         }
         members.insert(
@@ -917,6 +1010,7 @@ impl Players {
                 xp_changed: false,
                 slots_changed: Vec::new(),
                 bed,
+                spawn_forced,
                 dig: None,
                 dim: saved_dim,
                 asleep_since: None,
@@ -1113,11 +1207,17 @@ impl PlayerSlot<'_> {
     pub fn set_bed(&self, bed: Option<(f64, f64, f64)>) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.bed = bed;
+            m.spawn_forced = false;
         }
     }
 
     pub fn bed(&self) -> Option<(f64, f64, f64)> {
         self.players.members().get(&self.uuid).and_then(|m| m.bed)
+    }
+
+    /// Whether the spot they come back to was set by `/spawnpoint`, so no bed need be there.
+    pub fn spawn_forced(&self) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.spawn_forced)
     }
 
     /// Spends levels (at an anvil).
@@ -1442,7 +1542,7 @@ impl PlayerSlot<'_> {
         self.players
             .members()
             .get(&self.uuid)
-            .map_or(self.players.inner.spawn, |m| (m.motion.x, m.motion.y, m.motion.z))
+            .map_or_else(|| self.players.spawn(), |m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
     /// The whole stack in the hand the player is holding.
@@ -1590,7 +1690,7 @@ impl Drop for PlayerSlot<'_> {
         let announced = gone.as_ref().is_some_and(|m| m.announced);
         if let (Some(m), Some(dir)) = (&gone, self.players.data_dir()) {
             if m.announced {
-                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), world_seed: self.players.world_seed(), dim: m.dim };
+                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: m.spawn_forced, world_seed: self.players.world_seed(), dim: m.dim };
                 if let Err(e) = data.save(&dir, self.uuid) {
                     warn!("could not save the data of {}: {e}", self.name);
                 }
@@ -1740,7 +1840,7 @@ mod tests {
         assert_eq!(inventory[40], vec![0]);
         assert_eq!(players.save_all(), 0, "nobody is announced now");
         let stranger = players.reserve(id(6), "Bo", 3).unwrap();
-        assert_eq!(stranger.position(), players.inner.spawn);
+        assert_eq!(stranger.position(), players.spawn());
         assert!(stranger.inventory().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }

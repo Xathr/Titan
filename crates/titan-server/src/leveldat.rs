@@ -91,6 +91,21 @@ pub fn write_missing(dir: &Path, seed: u64, spawn: (i32, i32, i32)) -> io::Resul
     write_new(&dir.join(SETTINGS), &settings_tag(seed as i64))
 }
 
+/// Records a new spawn point in `level.dat`, keeping everything else in it.
+pub fn write_spawn(dir: &Path, spawn: (i32, i32, i32)) -> io::Result<()> {
+    let path = dir.join("level.dat");
+    let bytes = std::fs::read(&path)?;
+    let mut tag = nbt::read_root(&nbt::ungzip(&bytes).map_err(|e| io::Error::other(e.0))?).map_err(|e| io::Error::other(e.0))?;
+    let Tag::Compound(root) = &mut tag else { return Err(io::Error::other("level.dat is not a compound")) };
+    let Some((_, Tag::Compound(data))) = root.iter_mut().find(|(k, _)| k == "Data") else { return Err(io::Error::other("level.dat has no Data")) };
+    let place = compound([("dimension", Tag::String("minecraft:overworld".into())), ("pitch", Tag::Float(0.0)), ("pos", Tag::IntArray(vec![spawn.0, spawn.1, spawn.2])), ("yaw", Tag::Float(0.0))]);
+    data.retain(|(k, _)| !matches!(k.as_str(), "spawn" | "SpawnX" | "SpawnY" | "SpawnZ"));
+    data.push(("spawn".to_owned(), place));
+    let temp = path.with_extension("dat_new");
+    std::fs::write(&temp, nbt::gzip(&nbt::write_root(&tag)))?;
+    std::fs::rename(temp, path)
+}
+
 /// The spawn point recorded in `level.dat` (as the game writes it now, or
 /// the older `SpawnX`, `SpawnY`, `SpawnZ`), if there is one.
 pub fn read_spawn(dir: &Path) -> Option<(i32, i32, i32)> {

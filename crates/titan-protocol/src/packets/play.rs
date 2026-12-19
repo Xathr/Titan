@@ -2348,6 +2348,88 @@ impl Encode for PlayerDied {
     }
 }
 
+/// Clientbound, Play state (Clear Titles): takes a title off the screen, and with `reset` forgets the times set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ClearTitles {
+    pub reset: bool,
+}
+
+impl Packet for ClearTitles {
+    const ID: i32 = 0x0F;
+}
+
+impl Encode for ClearTitles {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_bool(self.reset);
+    }
+}
+
+/// Clientbound, Play state (Initialize World Border): the whole border, for a player joining.
+/// Times are in ticks.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InitializeBorder {
+    pub center: (f64, f64),
+    pub size: f64,
+    pub target: f64,
+    pub ticks: i64,
+    pub warning_blocks: i32,
+    pub warning_time: i32,
+}
+
+impl Packet for InitializeBorder {
+    const ID: i32 = 0x2D;
+}
+
+impl Encode for InitializeBorder {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f64(self.center.0);
+        out.write_f64(self.center.1);
+        out.write_f64(self.size);
+        out.write_f64(self.target);
+        out.write_varlong(self.ticks);
+        out.write_varint(29_999_984);
+        out.write_varint(self.warning_blocks);
+        out.write_varint(self.warning_time);
+    }
+}
+
+/// Clientbound, Play state (Set Border Center).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetBorderCenter {
+    pub center: (f64, f64),
+}
+
+impl Packet for SetBorderCenter {
+    const ID: i32 = 0x5B;
+}
+
+impl Encode for SetBorderCenter {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f64(self.center.0);
+        out.write_f64(self.center.1);
+    }
+}
+
+/// Clientbound, Play state (Set Border Lerp Size): the border grows or shrinks to `target` over `ticks`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct SetBorderLerpSize {
+    pub from: f64,
+    pub target: f64,
+    pub ticks: i64,
+}
+
+impl Packet for SetBorderLerpSize {
+    const ID: i32 = 0x5C;
+}
+
+impl Encode for SetBorderLerpSize {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f64(self.from);
+        out.write_f64(self.target);
+        out.write_varlong(self.ticks);
+    }
+}
+
 /// Clientbound, Play state (Set Title Text): the big line of a title. Shown at once, with the times last set.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetTitleText {
@@ -3003,6 +3085,8 @@ pub enum BossChange {
     Remove,
     Progress(f32),
     Title(String),
+    /// The colour (0 pink, 1 blue, 2 red, 3 green, 4 yellow, 5 purple, 6 white) and the notches.
+    Style { color: i32, notches: i32 },
 }
 
 impl Packet for BossEvent {
@@ -3029,6 +3113,11 @@ impl Encode for BossEvent {
             BossChange::Title(title) => {
                 out.write_varint(3);
                 crate::text::write_component_nbt(out, title, None);
+            }
+            BossChange::Style { color, notches } => {
+                out.write_varint(4);
+                out.write_varint(*color);
+                out.write_varint(*notches);
             }
         }
     }

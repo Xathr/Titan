@@ -690,6 +690,45 @@ impl Structures {
             .collect()
     }
 
+    /// The nearest structure by a name (`village` finds any village,
+    /// `village_desert` only those, `stronghold` the nearest stronghold), as the
+    /// chunk it starts in: looked for in rings of its grid outward, no further
+    /// than `most_chunks` away.
+    pub fn nearest(&self, name: &str, chunk_x: i32, chunk_z: i32, most_chunks: i32, land: &dyn Land) -> Option<(i32, i32)> {
+        let matches = |structure: &str| structure == name || structure.strip_prefix(name).is_some_and(|rest| rest.starts_with('_'));
+        if name == "stronghold" {
+            return self.nearest_ring_place(chunk_x, chunk_z, land);
+        }
+        let far = |p: (i32, i32)| i64::from(p.0 - chunk_x).pow(2) + i64::from(p.1 - chunk_z).pow(2);
+        let mut best: Option<(i32, i32)> = None;
+        for set in self.sets.iter().filter(|s| s.entries.iter().any(|(d, _)| matches(&self.definitions[*d].name))) {
+            let (cell_x, cell_z) = (chunk_x.div_euclid(set.spacing), chunk_z.div_euclid(set.spacing));
+            let rings = most_chunks / set.spacing.max(1) + 1;
+            for ring in 0..=rings {
+                // Anything in a further ring is at least this far: stop once one this near is found.
+                let nearest_possible = i64::from((ring - 1).max(0) * set.spacing).pow(2);
+                if best.is_some_and(|b| far(b) <= nearest_possible) {
+                    break;
+                }
+                for dx in -ring..=ring {
+                    for dz in -ring..=ring {
+                        if dx.abs() != ring && dz.abs() != ring {
+                            continue;
+                        }
+                        let (x, z) = set.chunk_of_cell(self.seed, cell_x + dx, cell_z + dz);
+                        if !set.kept(self.seed, x, z) || best.is_some_and(|b| far(b) <= far((x, z))) {
+                            continue;
+                        }
+                        if self.starting_in(x, z, land).iter().any(|s| matches(&s.name)) {
+                            best = Some((x, z));
+                        }
+                    }
+                }
+            }
+        }
+        best.filter(|b| far(*b) <= i64::from(most_chunks).pow(2) * 2)
+    }
+
     /// The structures that start in a chunk.
     pub fn starting_in(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Starts {
         if let Some(known) = self.starts.lock().unwrap_or_else(|e| e.into_inner()).get(&(chunk_x, chunk_z)) {

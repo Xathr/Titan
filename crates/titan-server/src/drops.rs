@@ -95,6 +95,20 @@ pub fn one_less(stack: &[u8]) -> Option<Option<Vec<u8>>> {
     Some(Some(out))
 }
 
+/// The stack with another count (above 0), the same item and data.
+pub fn with_count(stack: &[u8], count: u32) -> Option<Vec<u8>> {
+    let (_, tail) = split(stack)?;
+    let mut out = Vec::new();
+    let mut v = count;
+    while v >= 0x80 {
+        out.push((v & 0x7F) as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+    out.extend_from_slice(tail);
+    Some(out)
+}
+
 /// One item of the stack's kind, with the same data.
 pub fn with_count_one(stack: &[u8]) -> Option<Vec<u8>> {
     let (count, tail) = split(stack)?;
