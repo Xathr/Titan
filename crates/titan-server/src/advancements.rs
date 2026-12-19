@@ -21,6 +21,9 @@ struct Criterion {
     biomes: Vec<String>,
     structures: Vec<String>,
     dimensions: Vec<String>,
+    /// Varieties of a creature it asks for (which cat, which wolf); any when empty.
+    #[serde(default)]
+    variants: Vec<String>,
     /// False when it has conditions the server doesn't check: then it is never met.
     exact: bool,
 }
@@ -232,6 +235,8 @@ pub struct Event<'a> {
     pub biome: Option<&'a str>,
     pub structure: Option<&'a str>,
     pub dimension: Option<&'a str>,
+    /// The variety of the creature (a cat's `tabby`).
+    pub variant: Option<&'a str>,
     /// What the player carries (for `inventory_changed`).
     pub inventory: &'a [&'a str],
 }
@@ -281,7 +286,7 @@ impl Criterion {
             return !self.items.is_empty() && self.items.iter().all(|group| group.is_empty() || e.inventory.iter().any(|have| group.iter().any(|w| matches(w, have))));
         }
         let item_ok = self.items.iter().all(|group| any(group, e.item));
-        item_ok && any(&self.entities, e.entity) && any(&self.biomes, e.biome) && any(&self.structures, e.structure) && any(&self.dimensions, e.dimension)
+        item_ok && any(&self.entities, e.entity) && any(&self.biomes, e.biome) && any(&self.structures, e.structure) && any(&self.dimensions, e.dimension) && any(&self.variants, e.variant)
     }
 }
 
@@ -510,13 +515,15 @@ mod tests {
         let kill = |name| Event { entity: Some(name), ..Default::default() };
         assert!(adv.trigger(p, "player_killed_entity", &kill("zombie")).is_some(), "monster hunter");
         assert!(adv.trigger(p, "player_killed_entity", &kill("zombie")).is_none(), "nothing more for a second");
-        // A cat of one variant shouldn't count for every variant of the catalogue.
-        adv.trigger(p, "tame_animal", &kill("cat"));
+        // A cat counts for its own variety in the catalogue, and for no other.
+        adv.trigger(p, "tame_animal", &Event { entity: Some("cat"), variant: Some("tabby"), ..Default::default() });
         adv.with_player(p, |progress| {
-            let catalogue = progress.get("husbandry/complete_catalogue");
-            assert!(catalogue.is_none_or(BTreeMap::is_empty));
+            let catalogue = &progress["husbandry/complete_catalogue"];
+            assert_eq!(catalogue.keys().collect::<Vec<_>>(), ["minecraft:tabby"]);
             assert!(progress.get("husbandry/tame_an_animal").is_some());
         });
+        adv.trigger(p, "tame_animal", &Event { entity: Some("wolf"), variant: Some("rusty"), ..Default::default() });
+        adv.with_player(p, |progress| assert_eq!(progress["husbandry/whole_pack"].len(), 1));
         // Breeding a frog does count for that one.
         adv.trigger(p, "bred_animals", &kill("frog"));
         adv.with_player(p, |progress| assert!(progress["husbandry/bred_all_animals"].contains_key("minecraft:frog")));

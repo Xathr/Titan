@@ -971,13 +971,16 @@ struct State {
     hearts: std::collections::HashMap<(i32, i32, i32), Option<i32>>,
     /// Who fed each animal in love, for the advancement breeding earns.
     lovers: std::collections::HashMap<i32, Uuid>,
-    /// Advancements earned while the creatures were locked: who, the trigger, and the creature.
-    earned: Vec<(Uuid, &'static str, &'static str)>,
+    /// Advancements earned while the creatures were locked: who, the trigger, the creature and its variety.
+    earned: Vec<Earned>,
     /// The creature each player last fought (hit, or was hit by): what their wolves go for.
     foes: std::collections::HashMap<Uuid, i32>,
 }
 
 /// A structure creature put away while nobody is near.
+/// An advancement a creature earned a player: who, the trigger, the creature, and its variety if it has them.
+pub type Earned = (Uuid, &'static str, &'static str, Option<String>);
+
 #[derive(Clone, Debug, PartialEq)]
 struct Kept {
     kind: Kind,
@@ -1332,8 +1335,8 @@ impl Mobs {
     /// A player right-clicked a wolf or cat holding `held`: a bone (a wolf) or
     /// raw cod or salmon (a cat) tames a wild one one time in three; their own
     /// sits or stands up. Returns `Some(used_the_item)` if it was one of these.
-    /// Advancements creatures earned players since last asked: who, the trigger, the creature.
-    pub fn take_earned(&self) -> Vec<(Uuid, &'static str, &'static str)> {
+    /// Advancements creatures earned players since last asked: who, the trigger, the creature and its variety.
+    pub fn take_earned(&self) -> Vec<Earned> {
         std::mem::take(&mut self.state().earned)
     }
 
@@ -1367,7 +1370,7 @@ impl Mobs {
             if m.kind == Kind::Wolf {
                 m.health = 40.0;
             }
-            earned.push((player, "tame_animal", m.kind.name()));
+            earned.push((player, "tame_animal", m.kind.name(), variety_name(m)));
             shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 7 }), cell(m.pos.0), cell(m.pos.2));
             shared.players.broadcast_near(frame(&tame_data(m)), cell(m.pos.0), cell(m.pos.2));
         } else {
@@ -1397,15 +1400,30 @@ impl Mobs {
         let State { list, rng, .. } = &mut *state;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && m.kind == Kind::Sheep && m.baby == 0 && !m.sheared) else { return false };
         m.sheared = true;
-        shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Byte(SHEEP_WOOL, 0x10)] }), cell(m.pos.0), cell(m.pos.2));
+        let wool = format!("{}_wool", COLOURS[(m.look & 15) as usize]);
+        shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: variety_data(m) }), cell(m.pos.0), cell(m.pos.2));
         if let Some(sound) = crate::sounds::id("entity.sheep.shear") {
             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::PLAYERS, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
         }
         let count = 1 + (rng.next() % 3) as u32;
         let at = (m.pos.0, m.pos.1 + 1.0, m.pos.2);
         drop(state);
-        if let Some(wool) = crate::drops::item_named("white_wool") {
+        if let Some(wool) = crate::drops::item_named(&wool) {
             shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(wool, count));
+        }
+        true
+    }
+
+    /// A player used a dye on a sheep: its wool takes the colour. Returns
+    /// whether it did (a sheep already that colour takes none).
+    pub fn dye(&self, shared: &Shared, entity_id: i32, dye: &str) -> bool {
+        let Some(colour) = dye.strip_suffix("_dye").and_then(|name| COLOURS.iter().position(|c| *c == name)) else { return false };
+        let mut state = self.state();
+        let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && m.kind == Kind::Sheep && !m.sheared && m.look != colour as i32) else { return false };
+        m.look = colour as i32;
+        shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: variety_data(m) }), cell(m.pos.0), cell(m.pos.2));
+        if let Some(sound) = crate::sounds::id("item.dye.use") {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::PLAYERS, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
         }
         true
     }
@@ -1581,10 +1599,14 @@ impl Mobs {
             if m.tamed {
                 titan_protocol::encode_typed(out, &tame_data(m))?;
             }
-            if m.sheared {
-                // A shorn sheep, or a bee carrying nectar.
-                let entry = if m.kind == Kind::Bee { DataEntry::Byte(BEE_FLAGS, BEE_NECTAR) } else { DataEntry::Byte(SHEEP_WOOL, 0x10) };
-                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![entry] })?;
+            // Its variety: a sheep's colour (and whether it is shorn), a cat's coat and so on.
+            let variety = variety_data(m);
+            if !variety.is_empty() {
+                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: variety })?;
+            }
+            if m.sheared && m.kind == Kind::Bee {
+                // A bee carrying nectar.
+                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, BEE_NECTAR)] })?;
             }
             if let Some(r) = m.rider {
                 titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: vec![r.1] })?;
@@ -1772,9 +1794,10 @@ impl Mobs {
                     for (item, count) in crate::mob_drops::roll(m.kind.name(), looting, by.is_some(), size, &mut || rng.unit()) {
                         drops.push((m.pos, item, count));
                     }
-                    // A sheep's wool goes by its colour, which the table asks of it: ours are white.
+                    // A sheep's wool goes by its colour.
                     if m.kind == Kind::Sheep && !m.sheared {
-                        drops.push((m.pos, "white_wool", 1));
+                        const WOOL: [&str; 16] = ["white_wool", "orange_wool", "magenta_wool", "light_blue_wool", "yellow_wool", "lime_wool", "pink_wool", "gray_wool", "light_gray_wool", "cyan_wool", "purple_wool", "blue_wool", "brown_wool", "green_wool", "red_wool", "black_wool"];
+                        drops.push((m.pos, WOOL[(m.look & 15) as usize], 1));
                     }
                 } else {
                     for (item, least, most) in m.kind.drops() {
@@ -1894,7 +1917,8 @@ impl Mobs {
         if ticks % 200 == 0 {
             lovers.retain(|id, _| list.iter().any(|m| m.id == *id && m.love > 0 && m.dead == 0));
         }
-        let mut born: Vec<(Kind, (f64, f64, f64))> = Vec::new();
+        // Two fed animals of a kind that meet have a baby, which takes after one of them.
+        let mut born: Vec<(Kind, (f64, f64, f64), i32)> = Vec::new();
         for i in 0..list.len() {
             if list[i].love == 0 || list[i].dead > 0 {
                 continue;
@@ -1908,15 +1932,17 @@ impl Mobs {
                 }
                 let (a, b) = (lovers.remove(&list[i].id), lovers.remove(&list[j].id));
                 for who in [a, b].into_iter().flatten().collect::<std::collections::BTreeSet<_>>() {
-                    earned.push((who, "bred_animals", kind.name()));
+                    earned.push((who, "bred_animals", kind.name(), None));
                 }
-                born.push((kind, at));
+                born.push((kind, at, list[if rng.next() % 2 == 0 { i } else { j }].look));
             }
         }
-        for (kind, at) in born {
+        for (kind, at, look) in born {
             let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+            let m = Mob { look, ..m };
+            show_variety(shared, &m);
             list.push(m);
         }
         // Where every creature is, for those that fight other creatures, and where each player is.
@@ -2028,7 +2054,7 @@ impl Mobs {
                     }
                     m.sheared = false;
                     shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 10 }), cell(m.pos.0), cell(m.pos.2));
-                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(SHEEP_WOOL, 0)] }), cell(m.pos.0), cell(m.pos.2));
+                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: variety_data(m) }), cell(m.pos.0), cell(m.pos.2));
                 }
             }
             // An enderman now and then picks up a block near it (the game's `enderman_holdable`
@@ -3630,6 +3656,8 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                         let m = make(shared, k.kind, k.pos, Some((cx, cz)), &mut state.rng);
                         let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, tamed: k.tamed, owner: k.owner, ..m };
                         show_villager(shared, &m);
+                        // The variety it had, not the one it was just made with.
+                        show_variety(shared, &m);
                         if m.saddled {
                             shared.players.broadcast(frame(&saddle_packet(&m)));
                         }
@@ -3806,6 +3834,8 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
     let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
+    m.look = variety_for(shared, kind, at, rng);
+    show_variety(shared, &m);
     m.gear = equipment(kind, shared.rules.difficulty(), rng);
     if !m.gear.is_empty() {
         shared.players.broadcast(frame(&gear_packet(&m)));
@@ -3816,6 +3846,170 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
         set_size(shared, &mut m, size);
     }
     m
+}
+
+/// The sixteen dye colours in the game's order, which is how a sheep's wool is numbered.
+const COLOURS: [&str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
+
+/// Which of a list in the game's synced data a name is (a cat's `tabby`, a cow's `cold`).
+fn listed(list: &str, name: &str) -> i32 {
+    crate::config_data::registry_entry_id(list, name).unwrap_or(0)
+}
+
+/// Whether a biome is one of a family the game groups (its biome tags).
+fn biome_is(biome: &str, family: &str) -> bool {
+    const SNOWY: [&str; 11] = ["snowy_plains", "ice_spikes", "frozen_ocean", "snowy_taiga", "frozen_river", "snowy_beach", "frozen_peaks", "jagged_peaks", "snowy_slopes", "grove", "ice_caves"];
+    match family {
+        "jungle" => matches!(biome, "bamboo_jungle" | "jungle" | "sparse_jungle"),
+        "savanna" => matches!(biome, "savanna" | "savanna_plateau" | "windswept_savanna"),
+        "badlands" => matches!(biome, "badlands" | "eroded_badlands" | "wooded_badlands"),
+        "nether" => matches!(biome, "nether_wastes" | "soul_sand_valley" | "crimson_forest" | "warped_forest" | "basalt_deltas"),
+        "end" => biome.starts_with("the_end") || biome.starts_with("end_") || biome == "small_end_islands",
+        // Where rabbits are white and foxes are snow foxes.
+        "snowy" => SNOWY.contains(&biome),
+        // Where frogs are the cold kind.
+        "cold for frogs" => SNOWY.contains(&biome) || matches!(biome, "deep_frozen_ocean" | "deep_dark") || biome_is(biome, "end"),
+        // Where cows, pigs and chickens are the cold kind.
+        "cold" => {
+            biome_is(biome, "cold for frogs")
+                || matches!(biome, "cold_ocean" | "deep_cold_ocean" | "old_growth_pine_taiga" | "old_growth_spruce_taiga" | "taiga" | "windswept_forest" | "windswept_gravelly_hills" | "windswept_hills" | "stony_peaks" | "dappled_forest")
+        }
+        "warm for frogs" => matches!(biome, "desert" | "warm_ocean" | "mangrove_swamp") || ["jungle", "savanna", "nether", "badlands"].iter().any(|f| biome_is(biome, f)),
+        "warm" => biome_is(biome, "warm for frogs") || matches!(biome, "deep_lukewarm_ocean" | "lukewarm_ocean"),
+        _ => false,
+    }
+}
+
+/// The variety a new creature is, as the game picks it: by the biome it
+/// appears in for most, by chance for the rest. (How the number is read
+/// depends on the creature; see [`variety_data`].)
+fn variety_for(shared: &Shared, kind: Kind, at: (f64, f64, f64), rng: &mut Rng) -> i32 {
+    let biome = || shared.world.biome_at(cell(at.0), cell(at.1), cell(at.2));
+    let by_warmth = |list: &str, cold: &str, warm: &str| {
+        let biome = biome();
+        listed(list, if biome_is(&biome, cold) { "cold" } else if biome_is(&biome, warm) { "warm" } else { "temperate" })
+    };
+    match kind {
+        // Mostly white; one in 610 is pink.
+        Kind::Sheep => match rng.next() % 100 {
+            0..5 => 15,
+            5..10 => 7,
+            10..15 => 8,
+            15..18 => 12,
+            _ if rng.next() % 500 == 0 => 6,
+            _ => 0,
+        },
+        Kind::Cow => by_warmth("cow_variant", "cold", "warm"),
+        Kind::Pig => by_warmth("pig_variant", "cold", "warm"),
+        Kind::Chicken => by_warmth("chicken_variant", "cold", "warm"),
+        Kind::Frog => by_warmth("frog_variant", "cold for frogs", "warm for frogs"),
+        Kind::Wolf => {
+            let biome = biome();
+            let name = match biome.as_str() {
+                "snowy_taiga" => "ashen",
+                "old_growth_pine_taiga" => "black",
+                "old_growth_spruce_taiga" => "chestnut",
+                "grove" => "snowy",
+                "forest" => "woods",
+                b if biome_is(b, "jungle") => "rusty",
+                b if biome_is(b, "savanna") => "spotted",
+                b if biome_is(b, "badlands") => "striped",
+                _ => "pale",
+            };
+            listed("wolf_variant", name)
+        }
+        // Any but the all-black one, which belongs to witch huts and full moons.
+        Kind::Cat => {
+            const CATS: [&str; 10] = ["black", "british_shorthair", "calico", "jellie", "persian", "ragdoll", "red", "siamese", "tabby", "white"];
+            listed("cat_variant", CATS[(rng.next() % 10) as usize])
+        }
+        // A coat (seven) and its markings (five), packed as the game packs them.
+        Kind::Horse => (rng.next() % 7) as i32 | ((rng.next() % 5) as i32) << 8,
+        Kind::Llama => (rng.next() % 4) as i32,
+        Kind::Parrot => (rng.next() % 5) as i32,
+        // Four common colours; blue is one in 1200.
+        Kind::Axolotl => if rng.next() % 1200 == 0 { 4 } else { (rng.next() % 4) as i32 },
+        Kind::Fox => i32::from(biome_is(&biome(), "snowy")),
+        // 0 brown, 1 white, 2 black, 3 black and white, 4 gold, 5 salt and pepper.
+        Kind::Rabbit => {
+            let (biome, roll) = (biome(), rng.next() % 100);
+            if biome_is(&biome, "snowy") {
+                if roll < 80 { 1 } else { 3 }
+            } else if biome == "desert" {
+                4
+            } else if roll < 50 {
+                0
+            } else if roll < 90 {
+                5
+            } else {
+                2
+            }
+        }
+        // Small or large, one of six patterns, and two colours.
+        Kind::TropicalFish => (rng.next() % 2) as i32 | ((rng.next() % 6) as i32) << 8 | ((rng.next() % 16) as i32) << 16 | ((rng.next() % 16) as i32) << 24,
+        // Two genes, each as the game deals them: mostly ordinary.
+        Kind::Panda => {
+            let mut gene = || match rng.next() % 16 {
+                0 => 1,
+                1 => 2,
+                2 => 3,
+                4 => 6,
+                5..9 => 5,
+                9..11 => 4,
+                _ => 0,
+            };
+            gene() | gene() << 8
+        }
+        Kind::Mooshroom => 0,
+        // A villager's is set from its biome where it is made.
+        _ => 2,
+    }
+}
+
+/// What tells a player's game which variety a creature is, if it has varieties.
+fn variety_data(m: &Mob) -> Vec<DataEntry> {
+    // The numbers of the game's data types for each list of varieties.
+    const CAT: i32 = 21;
+    const COW: i32 = 23;
+    const WOLF: i32 = 25;
+    const FROG: i32 = 27;
+    const PIG: i32 = 28;
+    const CHICKEN: i32 = 30;
+    match m.kind {
+        Kind::Sheep => vec![DataEntry::Byte(SHEEP_WOOL, (m.look as u8 & 15) | if m.sheared { 0x10 } else { 0 })],
+        Kind::Cat => vec![DataEntry::Listed(20, CAT, m.look)],
+        Kind::Wolf => vec![DataEntry::Listed(23, WOLF, m.look)],
+        Kind::Frog => vec![DataEntry::Listed(18, FROG, m.look)],
+        Kind::Cow => vec![DataEntry::Listed(18, COW, m.look)],
+        Kind::Pig => vec![DataEntry::Listed(19, PIG, m.look)],
+        Kind::Chicken => vec![DataEntry::Listed(18, CHICKEN, m.look)],
+        Kind::Horse => vec![DataEntry::Int(19, m.look)],
+        Kind::Llama => vec![DataEntry::Int(21, m.look)],
+        Kind::Parrot => vec![DataEntry::Int(20, m.look)],
+        Kind::Axolotl | Kind::Fox | Kind::Rabbit | Kind::Mooshroom => vec![DataEntry::Int(18, m.look)],
+        Kind::TropicalFish => vec![DataEntry::Int(17, m.look)],
+        Kind::Panda => vec![DataEntry::Byte(21, m.look as u8), DataEntry::Byte(22, (m.look >> 8) as u8)],
+        _ => Vec::new(),
+    }
+}
+
+/// The name of a creature's variety, for what asks by name (advancements).
+fn variety_name(m: &Mob) -> Option<String> {
+    let list = match m.kind {
+        Kind::Cat => "cat_variant",
+        Kind::Wolf => "wolf_variant",
+        Kind::Frog => "frog_variant",
+        _ => return None,
+    };
+    crate::config_data::registry_entry_name(list, m.look)
+}
+
+/// Tells everyone near which variety a creature is.
+fn show_variety(shared: &Shared, m: &Mob) {
+    let entries = variety_data(m);
+    if !entries.is_empty() {
+        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries }));
+    }
 }
 
 /// What a new creature holds and wears: archers their bows, illagers and
@@ -4829,6 +5023,56 @@ mod tests {
             natural_spawns(&shared, &players, false, tick, &mut quiet, &mut rng);
         }
         assert!(quiet.iter().all(|m: &Mob| m.kind.category() != Category::Monster));
+    }
+
+    #[test]
+    fn creatures_come_in_their_varieties() {
+        let shared = flat();
+        let mut rng = Rng(11);
+        // Sheep: mostly white, some of the other natural colours, told to the game with the colour in the low bits.
+        let sheep: Vec<Mob> = (0..400).map(|_| make(&shared, Kind::Sheep, (0.5, -60.0, 0.5), None, &mut rng)).collect();
+        let white = sheep.iter().filter(|m| m.look == 0).count();
+        assert!((280..380).contains(&white), "{white} of 400 white");
+        assert!(sheep.iter().all(|m| matches!(m.look, 0 | 6 | 7 | 8 | 12 | 15)));
+        let black = sheep.iter().find(|m| m.look == 15).expect("a black sheep in 400");
+        assert_eq!(variety_data(black), vec![DataEntry::Byte(SHEEP_WOOL, 15)]);
+        // Cats are one of the ten ordinary coats, by the game's own numbering of them.
+        let cat = make(&shared, Kind::Cat, (0.5, -60.0, 0.5), None, &mut rng);
+        let name = variety_name(&cat).unwrap();
+        assert!(name != "all_black" && crate::config_data::registry_entry_id("cat_variant", &name) == Some(cat.look), "{name}");
+        assert_eq!(variety_data(&cat), vec![DataEntry::Listed(20, 21, cat.look)]);
+        // A flat world is plains: temperate cows, pale wolves, brown-ish rabbits, red foxes.
+        let cow = make(&shared, Kind::Cow, (0.5, -60.0, 0.5), None, &mut rng);
+        assert_eq!(crate::config_data::registry_entry_name("cow_variant", cow.look).as_deref(), Some("temperate"));
+        assert_eq!(variety_name(&make(&shared, Kind::Wolf, (0.5, -60.0, 0.5), None, &mut rng)).as_deref(), Some("pale"));
+        assert_eq!(make(&shared, Kind::Fox, (0.5, -60.0, 0.5), None, &mut rng).look, 0);
+        // By biome, as the game's lists have it.
+        assert!(biome_is("snowy_taiga", "cold") && biome_is("taiga", "cold") && !biome_is("taiga", "cold for frogs"));
+        assert!(biome_is("savanna_plateau", "warm") && biome_is("lukewarm_ocean", "warm") && !biome_is("lukewarm_ocean", "warm for frogs"));
+        assert!(!biome_is("plains", "cold") && !biome_is("plains", "warm") && biome_is("grove", "snowy"));
+        // Creatures without varieties say nothing more about themselves.
+        assert!(variety_data(&make(&shared, Kind::Zombie, (0.5, -60.0, 0.5), None, &mut rng)).is_empty());
+    }
+
+    #[test]
+    fn a_sheep_is_dyed_and_gives_wool_of_its_colour() {
+        let shared = flat();
+        shared.mobs.summon(&shared, "sheep", (0.5, -60.0, 0.5));
+        let id = shared.mobs.state().list[0].id;
+        assert!(shared.mobs.dye(&shared, id, "red_dye"));
+        assert!(!shared.mobs.dye(&shared, id, "red_dye"), "already red");
+        assert!(!shared.mobs.dye(&shared, id, "bone_meal"));
+        assert_eq!(shared.mobs.state().list[0].look, 14);
+        assert!(shared.mobs.shear(&shared, id));
+        let shown = variety_data(&shared.mobs.state().list[0]);
+        assert_eq!(shown, vec![DataEntry::Byte(SHEEP_WOOL, 14 | 0x10)], "shorn, and still red underneath");
+        let red = crate::drops::item_named("red_wool").unwrap();
+        let mut fell = false;
+        shared.drops.take_into(&shared.players, (0, -59, 0), |stack| {
+            fell |= crate::container::item_of(stack) == Some(red);
+            false
+        });
+        assert!(fell, "red wool fell");
     }
 
     fn flat() -> Shared {

@@ -491,6 +491,11 @@ fn advancements(dir: &Path) -> Result<String> {
                     collect(v, "minecraft:entity_type", &mut entities);
                 }
             }
+            // The variety asked of a creature (which cat, which wolf).
+            let mut variants = Vec::new();
+            for key in ["minecraft:cat/variant", "minecraft:wolf/variant", "minecraft:frog/variant"] {
+                collect(cond, key, &mut variants);
+            }
             let (mut biomes, mut structures, mut dimensions) = (Vec::new(), Vec::new(), Vec::new());
             collect(&cond["player"], "biomes", &mut biomes);
             collect(&cond["player"], "structures", &mut structures);
@@ -501,7 +506,7 @@ fn advancements(dir: &Path) -> Result<String> {
             let exact = understood(cond, "");
             criteria.insert(
                 cname.clone(),
-                serde_json::json!({ "trigger": c["trigger"].as_str().unwrap_or("").trim_start_matches("minecraft:"), "items": items, "entities": entities, "biomes": biomes, "structures": structures, "dimensions": dimensions, "exact": exact }),
+                serde_json::json!({ "trigger": c["trigger"].as_str().unwrap_or("").trim_start_matches("minecraft:"), "items": items, "entities": entities, "biomes": biomes, "structures": structures, "dimensions": dimensions, "variants": variants, "exact": exact }),
             );
         }
         let text = |v: &Value| v["translate"].as_str().unwrap_or("").to_owned();
@@ -529,7 +534,7 @@ fn understood(v: &Value, key: &str) -> bool {
         Value::Object(m) => m.iter().all(|(k, x)| understood(x, k)),
         Value::Array(a) => a.iter().all(|x| understood(x, key)),
         Value::Null => true,
-        _ => matches!(key, "type" | "entity" | "minecraft:entity_type" | "items" | "biomes" | "structures" | "to"),
+        _ => matches!(key, "type" | "entity" | "minecraft:entity_type" | "items" | "biomes" | "structures" | "to" | "minecraft:cat/variant" | "minecraft:wolf/variant" | "minecraft:frog/variant"),
     }
 }
 

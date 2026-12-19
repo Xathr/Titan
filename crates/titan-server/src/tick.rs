@@ -114,8 +114,8 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
             crate::farming::pass_night(shared);
         }
         shared.drops.tick(shared);
-        for (who, trigger, creature) in shared.mobs.take_earned() {
-            crate::advancements::award(shared, who, trigger, &crate::advancements::Event { entity: Some(creature), ..Default::default() });
+        for (who, trigger, creature, variety) in shared.mobs.take_earned() {
+            crate::advancements::award(shared, who, trigger, &crate::advancements::Event { entity: Some(creature), variant: variety.as_deref(), ..Default::default() });
         }
         if let Some((cx, cz)) = shared.mobs.tick(shared, ticks) {
             // Load that chunk in the background so creatures can appear there next time.

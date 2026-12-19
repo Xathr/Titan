@@ -861,6 +861,12 @@ where
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                 write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
                             }
+                        } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name).is_some_and(|item| item.ends_with("_dye") && shared.mobs.dye(&shared, entity, item)) {
+                            // The dye is used up.
+                            if slot.game_mode() == 0 {
+                                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                            }
                         } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("shears") && shared.mobs.shear(&shared, entity) {
                             // Shorn: the shears wear.
                             if slot.game_mode() == 0 {
@@ -1892,6 +1898,7 @@ mod tests {
         add("SpawnerEntity", &|o| encode_typed(o, &BlockEntityData { pos: (1, 70, 2), kind: crate::blockentity::SPAWNER_TYPE, nbt: crate::blockentity::spawner_nbt("zombie") }).unwrap());
         add("Sleeping", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::Pose(2), DataEntry::SleepingAt(Some((1, 64, -3)))] }).unwrap());
         add("Awake", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::Pose(0), DataEntry::SleepingAt(None)] }).unwrap());
+        add("Variety", &|o| encode_typed(o, &SetEntityData { entity_id: 9, entries: vec![DataEntry::Listed(20, 21, 9), DataEntry::Listed(23, 25, 4), DataEntry::Listed(18, 27, 2), DataEntry::Listed(18, 23, 0), DataEntry::Listed(19, 28, 1), DataEntry::Listed(18, 30, 2), DataEntry::Byte(18, 14 | 0x10)] }).unwrap());
         add("ChangeDifficulty", &|o| encode_typed(o, &ChangeDifficulty { difficulty: 3, locked: false }).unwrap());
         add("Effect", &|o| o.extend_from_slice(&crate::effects::show(5, &crate::effects::Effect { id: 1, amplifier: 2, ticks: 600 })));
         add("EffectGone", &|o| o.extend_from_slice(&crate::effects::hide(5, 1)));

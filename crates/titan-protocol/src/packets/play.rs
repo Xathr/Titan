@@ -1363,6 +1363,9 @@ pub enum DataEntry {
     Byte(u8, u8),
     /// A block state that may be missing (what an enderman carries).
     OptionalBlock(u8, Option<u16>),
+    /// One of a list the game keeps (a cat's or a wolf's variety): the place, the
+    /// number of the kind of list in the game's data types, and which of the list.
+    Listed(u8, i32, i32),
 }
 
 impl DataEntry {
@@ -1506,6 +1509,11 @@ impl Encode for SetEntityData {
                     out.write_u8(index);
                     out.write_varint(DataEntry::BYTE);
                     out.write_u8(v);
+                }
+                DataEntry::Listed(index, kind, which) => {
+                    out.write_u8(index);
+                    out.write_varint(kind);
+                    out.write_varint(which);
                 }
                 DataEntry::OptionalBlock(index, v) => {
                     out.write_u8(index);
