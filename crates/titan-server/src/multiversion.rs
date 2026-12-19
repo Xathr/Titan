@@ -69,6 +69,7 @@ fn translator_config(shared: &Shared, peer: SocketAddr) -> titan_multiversion::c
     let mut cfg = titan_multiversion::config::Config::default();
     cfg.auth.online_mode = shared.config.online_mode;
     cfg.auth.session_server = shared.config.session_server.clone();
+    cfg.auth.proxy_secret = shared.config.forwarding_secret.clone();
     cfg.versions.allow = shared.config.allowed_versions.clone();
     cfg.limits.compression_threshold = crate::connection::threshold_for(&shared.config, peer.ip());
     cfg
@@ -158,7 +159,8 @@ pub async fn serve(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
                     let trusted: Trusted = Arc::new(Mutex::new(profile));
                     let (ours, theirs) = tokio::io::duplex(256 * 1024);
                     let (read, write) = tokio::io::split(theirs);
-                    tokio::spawn(crate::connection::handle_stream(read, write, peer, shared.clone(), Some(trusted)));
+                    // Behind a proxy, the player's own address is the one the proxy vouched for.
+                    tokio::spawn(crate::connection::handle_stream(read, write, conn.peer, shared.clone(), Some(trusted)));
                     inner = Some(tokio::io::split(ours));
                     if !announced && conn.profile.is_some() {
                         announced = true;

@@ -59,6 +59,8 @@ pub enum Phase {
     LoginAwaitKey,
     /// 26.4 clients: told to switch encryption on, waiting for them to say they have.
     LoginAwaitOptions,
+    /// Behind a proxy: asked it who the player is, waiting for its signed answer.
+    LoginAwaitForward,
     /// hasJoined in flight.
     LoginAuth,
     /// Connecting + logging into the backend.
@@ -203,7 +205,7 @@ impl Connection {
         let mut w = Writer::new();
         w.string(json);
         let pkt = Packet::new(ids::LOGIN_C_DISCONNECT, w.into_inner());
-        if matches!(self.phase, Phase::LoginStart | Phase::LoginAwaitKey | Phase::LoginAwaitOptions | Phase::LoginAuth | Phase::BackendConnecting | Phase::BackendLogin) {
+        if matches!(self.phase, Phase::LoginStart | Phase::LoginAwaitKey | Phase::LoginAwaitOptions | Phase::LoginAwaitForward | Phase::LoginAuth | Phase::BackendConnecting | Phase::BackendLogin) {
             self.client_pkt(&pkt, out);
         } else if matches!(self.phase, Phase::Configuration | Phase::Play) {
             // Past login the reason goes out as the server's own disconnect packet,
@@ -260,6 +262,7 @@ impl Connection {
             Phase::LoginStart => self.handle_login_start(id, &payload, shared, out),
             Phase::LoginAwaitKey => self.handle_login_key(id, &payload, shared, out),
             Phase::LoginAwaitOptions => self.handle_options_applied(id, shared, out),
+            Phase::LoginAwaitForward => self.handle_forwarded(id, &payload, shared, out),
             Phase::LoginAuth | Phase::BackendConnecting | Phase::BackendLogin => {
                 // Clients send nothing here (cookie responses aside); ignore.
                 Ok(())
@@ -457,6 +460,18 @@ impl Connection {
         let uuid = start.uuid.unwrap_or_else(|| offline_uuid(&name));
         self.username = name.clone();
         self.client_uuid = uuid;
+        if !shared.config.auth.proxy_secret.is_empty() {
+            // Behind a proxy: it has checked the player. Ask it who they are, the way Velocity
+            // and Titan Proxy answer (a login plugin request; the byte is the newest layout known).
+            let mut w = Writer::new();
+            w.varint(0);
+            w.string(ids::VELOCITY_CHANNEL);
+            w.u8(4);
+            let pkt = Packet::new(ids::LOGIN_C_CUSTOM_QUERY, w.into_inner());
+            self.client_pkt(&pkt, out);
+            self.phase = Phase::LoginAwaitForward;
+            return Ok(());
+        }
         let online = shared.config.auth.online_mode;
         debug_log(out, || format!("{} login start as {name} ({} mode)", self.peer, if online { "online" } else { "offline" }));
         if shared.config.auth.online_mode {
@@ -477,6 +492,28 @@ impl Connection {
             self.after_auth(shared, out);
             Ok(())
         }
+    }
+
+    /// The proxy's answer to "who is this player": taken only if it is signed with the secret.
+    fn handle_forwarded(&mut self, id: i32, payload: &[u8], shared: &Shared, out: &mut Vec<Action>) -> Result<(), String> {
+        const REFUSED: &str = "This server only takes players through its proxy.";
+        if id != ids::LOGIN_S_CUSTOM_QUERY_ANSWER {
+            return Err(REFUSED.into());
+        }
+        let mut r = Reader::new(payload);
+        let understood = r.varint().is_ok() && r.bool().unwrap_or(false);
+        let data = r.remaining();
+        let Some((address, profile)) = understood.then(|| read_forwarded(&shared.config.auth.proxy_secret, data)).flatten() else {
+            return Err(REFUSED.into());
+        };
+        if let Ok(ip) = address.parse::<std::net::IpAddr>() {
+            self.peer = SocketAddr::new(ip, 0);
+        }
+        self.username = profile.name.clone();
+        self.client_uuid = profile.id;
+        self.profile = Some(profile);
+        self.after_auth(shared, out);
+        Ok(())
     }
 
     fn handle_login_key(&mut self, id: i32, payload: &[u8], shared: &Shared, out: &mut Vec<Action>) -> Result<(), String> {
@@ -815,6 +852,34 @@ pub fn velocity_answer(message_id: i32, ip: &str, profile: &Profile, secret: &st
     Packet::new(ids::LOGIN_S_CUSTOM_QUERY_ANSWER, w.into_inner())
 }
 
+/// Reads a proxy's signed answer: the player's address and profile, if the signature is right.
+pub fn read_forwarded(secret: &str, data: &[u8]) -> Option<(String, Profile)> {
+    if data.len() < 33 {
+        return None;
+    }
+    let (signature, body) = data.split_at(32);
+    let expected = crypto::hmac_sha256(secret.as_bytes(), body);
+    if signature.iter().zip(&expected).fold(0u8, |acc, (a, b)| acc | (a ^ b)) != 0 {
+        return None;
+    }
+    let mut r = Reader::new(body);
+    if !matches!(r.varint().ok()?, 1 | 4) {
+        return None;
+    }
+    let address = r.string().ok()?.to_string();
+    let id = r.uuid().ok()?;
+    let name = r.string_max(16).ok()?.to_string();
+    let properties = r
+        .list(|r| {
+            let name = r.string()?.to_string();
+            let value = r.string()?.to_string();
+            let signature = r.option(|r| r.string().map(str::to_string))?;
+            Ok(Property { name, value, signature })
+        })
+        .ok()?;
+    Some((address, Profile { id, name, properties }))
+}
+
 impl Connection {
 
     fn translate_clientbound(&mut self, pkt: Packet) -> Result<Vec<Packet>, String> {
@@ -928,3 +993,23 @@ fn debug_log(out: &mut Vec<Action>, msg: impl FnOnce() -> String) {
     }
 }
 
+
+#[cfg(test)]
+mod forwarding_tests {
+    use super::*;
+
+    #[test]
+    fn a_proxys_signed_answer_is_read_and_a_forged_one_is_not() {
+        let profile = Profile { id: 7, name: "Steve".into(), properties: vec![Property { name: "textures".into(), value: "abc".into(), signature: Some("sig".into()) }] };
+        let answer = velocity_answer(0, "203.0.113.7", &profile, "secret");
+        // The packet is the message id, "understood", then the signed details.
+        let data = &answer.payload[2..];
+        let (address, read) = read_forwarded("secret", data).expect("signed with the right secret");
+        assert_eq!((address.as_str(), read.id, read.name.as_str()), ("203.0.113.7", 7, "Steve"));
+        assert_eq!(read.properties[0].signature.as_deref(), Some("sig"));
+        assert!(read_forwarded("other", data).is_none());
+        let mut forged = data.to_vec();
+        *forged.last_mut().unwrap() ^= 1;
+        assert!(read_forwarded("secret", &forged).is_none());
+    }
+}

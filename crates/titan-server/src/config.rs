@@ -59,6 +59,9 @@ pub struct Config {
     /// Check every player's account with Mojang and encrypt connections.
     /// Included in a normal build.
     pub online_mode: bool,
+    /// Set when the server is behind a proxy (Titan Proxy or Velocity): the
+    /// secret both share. Players are then only taken through the proxy.
+    pub forwarding_secret: String,
     /// Only players listed in `whitelist.txt` may join.
     pub whitelist: bool,
     /// Whether players can hurt each other.
@@ -127,6 +130,7 @@ impl Default for Config {
             compression_threshold: 256,
             compress_local: false,
             online_mode: true,
+            forwarding_secret: String::new(),
             whitelist: false,
             pvp: true,
             default_gamemode: "creative".to_owned(),
@@ -232,6 +236,12 @@ compress_local = {compress_local}
 #         join, and they keep their own skin and identity. Connections are
 #         encrypted. A normal build includes this.
 online_mode = {online}
+
+# Only when this server is behind a proxy (Titan Proxy or Velocity, using
+# "modern" forwarding): the same secret as in the proxy's forwarding.secret
+# file. The proxy then checks accounts, whatever online_mode says, and players
+# can ONLY join through the proxy. Leave empty for a server on its own.
+forwarding_secret = {forwarding_secret}
 
 # true = only names listed in whitelist.txt may join (one per line).
 # Names in banned.txt can never join. Restart after editing either file.
@@ -354,6 +364,7 @@ seed = {seed}
             compression = self.compression_threshold,
             compress_local = self.compress_local,
             online = self.online_mode,
+            forwarding_secret = toml::Value::String(self.forwarding_secret.clone()),
             whitelist = self.whitelist,
             pvp = self.pvp,
             default_gamemode = self.default_gamemode,

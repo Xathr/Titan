@@ -54,6 +54,11 @@ pub struct Auth {
     pub session_server: String,
     /// Reject players that connect through a proxy Mojang reports for their IP.
     pub prevent_proxy_connections: bool,
+    /// When set, players come through a proxy that has already checked them: each login must
+    /// carry the player's details signed with this secret (modern forwarding), and nobody
+    /// gets in without. Online mode is then the proxy's business.
+    #[serde(skip)]
+    pub proxy_secret: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -138,6 +143,7 @@ impl Default for Auth {
             online_mode: true,
             session_server: "https://sessionserver.mojang.com".into(),
             prevent_proxy_connections: false,
+            proxy_secret: String::new(),
         }
     }
 }

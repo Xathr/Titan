@@ -2659,6 +2659,58 @@ mod tests {
         (keys.authentication_digest(), answer)
     }
 
+    /// Logs in to a server that sits behind a proxy, answering its question
+    /// about who the player is with `answer` (the data of a login plugin answer).
+    async fn forwarded_login(answer: Option<Vec<u8>>) -> titan_protocol::RawPacket {
+        let config = Config { forwarding_secret: "s3cret".to_owned(), ..test_config() };
+        let server = Server::bind_with_timing(config, PlayTiming::default()).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        tokio::spawn(server.run(std::future::pending()));
+        let mut s = TcpStream::connect(addr).await.unwrap();
+        send(&mut s, &Handshake { protocol_version: PROTOCOL_VERSION, server_address: "localhost".into(), server_port: addr.port(), intent: Intent::Login }).await;
+        send(&mut s, &titan_protocol::packets::login::LoginStart { name: "Typed".into(), uuid: uuid::Uuid::nil() }).await;
+        let ask = read_packet(&mut s).await.unwrap();
+        assert_eq!(ask.id, 4, "a login plugin request");
+        let mut r = titan_protocol::Reader::new(&ask.body);
+        let message = r.read_varint().unwrap();
+        assert_eq!(r.read_string(64).unwrap(), "velocity:player_info");
+        let mut body = Vec::new();
+        titan_protocol::WriteExt::write_varint(&mut body, message);
+        body.push(u8::from(answer.is_some()));
+        body.extend_from_slice(&answer.unwrap_or_default());
+        write_packet(&mut s, 2, &body).await.unwrap();
+        // A player from outside the local network is compressed: that is said first.
+        let mut next = read_packet(&mut s).await.unwrap();
+        if next.id == 3 {
+            next = read_packet(&mut s).await.unwrap();
+        }
+        next
+    }
+
+    #[tokio::test]
+    async fn behind_a_proxy_players_are_who_the_proxy_says() {
+        use titan_protocol::forwarding::{Forwarded, answer};
+        let player = Forwarded {
+            address: "203.0.113.7".to_owned(),
+            uuid: uuid::Uuid::from_u128(0x069a79f444e94726a5befca90e38aaf5),
+            name: "Notch".to_owned(),
+            properties: vec![titan_protocol::packets::login::Property { name: "textures".into(), value: "abc".into(), signature: Some("sig".into()) }],
+        };
+        // Signed with the shared secret: let in as the player the proxy vouches for.
+        let success = forwarded_login(Some(answer(b"s3cret", &[4], &player))).await;
+        assert_eq!(success.id, 2, "login success");
+        let mut r = titan_protocol::Reader::new(&success.body);
+        assert_eq!(r.read_uuid().unwrap(), player.uuid);
+        assert_eq!(r.read_string(16).unwrap(), "Notch", "not the name typed at login");
+        assert_eq!(r.read_varint().unwrap(), 1, "with the skin the proxy passed on");
+        // Signed with another secret, or not answered at all: turned away.
+        for wrong in [Some(answer(b"guess", &[4], &player)), None] {
+            let refused = forwarded_login(wrong).await;
+            assert_eq!(refused.id, 0, "a login disconnect");
+            assert!(String::from_utf8_lossy(&refused.body).contains("through its proxy"));
+        }
+    }
+
     #[cfg(feature = "online")]
     async fn start_online(session_server: String) -> SocketAddr {
         let config = Config { online_mode: true, session_server, ..test_config() };

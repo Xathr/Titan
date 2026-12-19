@@ -7,6 +7,7 @@
 pub mod compress;
 pub mod crypto;
 pub mod error;
+pub mod forwarding;
 pub mod frame;
 pub mod frame_reader;
 pub mod packet;

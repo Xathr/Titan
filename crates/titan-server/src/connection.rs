@@ -170,6 +170,23 @@ where
     // The translator's own link to the server is in memory: never compressed.
     let internal = trusted.is_some();
     let handed_over = trusted.as_ref().map(|t| t.lock().unwrap_or_else(|e| e.into_inner()).take());
+    // Behind a proxy, the proxy has checked the player and says who they are.
+    let mut peer = peer;
+    let handed_over = match handed_over {
+        None if !shared.config.forwarding_secret.is_empty() => match forwarded(r, w, shared.config.forwarding_secret.as_bytes()).await? {
+            Some(player) => {
+                if let Ok(ip) = player.address.parse() {
+                    peer = SocketAddr::new(ip, peer.port());
+                }
+                Some(Some(crate::login::Verified { uuid: player.uuid, name: player.name, properties: player.properties }))
+            }
+            None => {
+                write_typed(w, &LoginDisconnect::plain("This server only takes players through its proxy.")).await?;
+                return finish(r, w).await;
+            }
+        },
+        other => other,
+    };
     let (uuid, name, properties) = match handed_over {
         Some(profile) => {
             let p = profile.unwrap_or(crate::login::Verified { uuid: start.uuid, name: start.name.clone(), properties: Vec::new() });
@@ -233,6 +250,34 @@ where
 
 /// The compression threshold for a player at `ip`: off for players on this
 /// machine or the local network unless `compress_local` asks for it.
+/// Asks the proxy in front of this server who the player is (modern
+/// forwarding). `None` unless the answer is signed with the shared secret.
+async fn forwarded<R, W>(r: &mut FrameReader<R>, w: &mut FrameWriter<W>, secret: &[u8]) -> Result<Option<titan_protocol::forwarding::Forwarded>, ConnectionError>
+where
+    R: AsyncRead + Unpin,
+    W: AsyncWrite + Unpin,
+{
+    use titan_protocol::WriteExt;
+    use titan_protocol::forwarding::{CHANNEL, VERSION_LAZY_SESSION, verify};
+    // A login plugin request (0x04): a message number, the channel, and the newest layout understood.
+    let mut ask = Vec::with_capacity(CHANNEL.len() + 3);
+    ask.write_varint(0);
+    ask.write_string(CHANNEL);
+    ask.push(VERSION_LAZY_SESSION);
+    titan_protocol::write_packet(w, 0x04, &ask).await?;
+    w.flush().await.map_err(ProtocolError::from)?;
+    let answer = recv(r).await?;
+    // The answer (0x02): the message number, whether it was understood, and the details.
+    if answer.id != 0x02 {
+        return Ok(None);
+    }
+    let mut body = titan_protocol::Reader::new(&answer.body);
+    if body.read_varint().is_err() || !body.read_bool().unwrap_or(false) {
+        return Ok(None);
+    }
+    Ok(body.read_bytes(body.remaining()).ok().and_then(|data| verify(secret, data)))
+}
+
 pub(crate) fn threshold_for(config: &crate::config::Config, ip: std::net::IpAddr) -> i32 {
     let local = match ip {
         std::net::IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
