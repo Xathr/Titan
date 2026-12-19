@@ -112,7 +112,12 @@ pub struct Config {
     pub plugin_network: Vec<String>,
     /// Say in the console when a newer Titan release is out.
     pub update_check: bool,
+    /// Where the game's "Report Bug" button (pause menu, disconnect screen) leads; "" for none.
+    pub bug_report_link: String,
 }
+
+/// Titan's own issue page, where bugs and crashes are reported.
+pub const ISSUES: &str = "https://github.com/Xathr/Titan/issues";
 
 /// What players who are not operators may use, unless `titan.toml` says otherwise.
 pub const PUBLIC_COMMANDS: [&str; 13] = ["help", "list", "me", "msg", "tell", "w", "r", "ping", "version", "plugins", "tps", "mspt", "uptime"];
@@ -156,6 +161,7 @@ impl Default for Config {
             generated_cache_mb: 256,
             plugins: true,
             update_check: true,
+            bug_report_link: ISSUES.to_owned(),
             plugin_network: Vec::new(),
         }
     }
@@ -348,6 +354,11 @@ plugin_network = {plugin_network}
 # so in the console. Nothing about the server is sent.
 update_check = {update_check}
 
+# Where the game's "Report Bug" button leads: shown in the pause menu (Esc) and
+# on the screen a player sees when the server disconnects or crashes (games
+# from 1.21). "" = no button.
+bug_report_link = {bug_report_link}
+
 # --- World -------------------------------------------------
 
 # Folder the world is saved in. Leave it as "" to never save
@@ -413,6 +424,7 @@ seed = {seed}
             plugins = self.plugins,
             plugin_network = toml::Value::Array(self.plugin_network.iter().cloned().map(toml::Value::String).collect()),
             update_check = self.update_check,
+            bug_report_link = toml::Value::String(self.bug_report_link.clone()),
         )
     }
 
