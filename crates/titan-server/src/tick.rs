@@ -88,6 +88,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
         crate::redstone::tick(shared, ticks);
         shared.vehicles.tick(shared);
         shared.splashes.tick(shared);
+        shared.throws.tick(shared);
         shared.fishing.tick(shared);
         shared.eyes.tick(shared);
         shared.frames.tick(shared);

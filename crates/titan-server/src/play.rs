@@ -294,6 +294,7 @@ where
             z: start_z,
             yaw: start_yaw,
             pitch: start_pitch,
+            keep_look: false,
         },
     )?;
     if let Some(stacks) = slot.inventory() {
@@ -330,6 +331,7 @@ where
     }
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
+    shared.throws.join_packets(&mut out);
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
     out.extend_from_slice(&shared.advancements.join_packet(slot.uuid()));
@@ -394,6 +396,8 @@ where
     // and then only by as much as it is harder (`LivingEntity.hurtServer`).
     let mut last_hit: Option<(Instant, f32)> = None;
     let mut scorch = false;
+    // When the player may next throw an ender pearl (a second after the last).
+    let mut pearl_ready = Instant::now();
     // How long the player has been in powder snow (in ticks, as the game counts it), and where they last stood.
     let mut frozen: i32 = 0;
     let mut stood: Option<(f64, f64, f64)> = None;
@@ -727,6 +731,23 @@ where
                                     }
                                     if worn && slot.game_mode() == 0 {
                                         building::wear_held_tool(&shared, slot, |_| 1);
+                                    }
+                                }
+                                // Snowballs, eggs, ender pearls and bottles o' enchanting are thrown (a pearl a second at most).
+                                Some(name) if !used.off_hand && crate::throwables::Kind::of_item(name).is_some() && !(name == "ender_pearl" && Instant::now() < pearl_ready) => {
+                                    let kind = crate::throwables::Kind::of_item(name).unwrap_or(crate::throwables::Kind::Snowball);
+                                    let hand = 36 + usize::from(slot.selected_hotbar());
+                                    if let Some(stack) = slot.inventory().map(|inv| inv[hand].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
+                                        let (x, y, z) = slot.position();
+                                        shared.throws.throw(&shared, kind, (slot.uuid(), slot.entity_id()), (x, y + 1.62, z), used.yaw, used.pitch, stack);
+                                        if kind == crate::throwables::Kind::Pearl {
+                                            pearl_ready = Instant::now() + std::time::Duration::from_secs(1);
+                                            write_typed(w, &titan_protocol::packets::play::Cooldown { group: "minecraft:ender_pearl".to_owned(), ticks: 20 }).await?;
+                                        }
+                                        if slot.game_mode() == 0 {
+                                            let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                            write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                                        }
                                     }
                                 }
                                 // Splash and lingering potions are thrown.
@@ -1138,6 +1159,13 @@ where
                     shown_burning = burning;
                     slot.set_burning(burning);
                 }
+                if let Some((amount, cause)) = slot.take_harm() {
+                    // A pearl's flight is no fall.
+                    if cause == "ender_pearl" {
+                        vitals.forget_fall();
+                    }
+                    harm.feel(amount, cause);
+                }
                 let (dealt, hit_by) = slot.take_damage();
                 // A creature's blow, or `/kill` (which nothing stops).
                 match hit_by {
@@ -1534,7 +1562,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     encode_typed(&mut out, &PlayerAbilities::for_game_mode(slot.game_mode()))?;
     let spawn = home.world.spawn();
     encode_typed(&mut out, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".to_owned(), x: spawn.0.floor() as i32, y: spawn.1 as i32, z: spawn.2.floor() as i32, yaw: 0.0, pitch: 0.0 })?;
-    encode_typed(&mut out, &SyncPlayerPosition { teleport_id: 2, x: to.0, y: to.1, z: to.2, yaw: 0.0, pitch: 0.0 })?;
+    encode_typed(&mut out, &SyncPlayerPosition { teleport_id: 2, x: to.0, y: to.1, z: to.2, yaw: 0.0, pitch: 0.0, keep_look: false })?;
     encode_typed(&mut out, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: vitals.food(), saturation: vitals.saturation() })?;
     if let Some(stacks) = slot.inventory() {
         encode_typed(&mut out, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks, carried: vec![0] })?;
@@ -1555,6 +1583,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     }
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
+    shared.throws.join_packets(&mut out);
     shared.vehicles.join_packets(&mut out)?;
     shared.frames.join_packets(&mut out)?;
     shared.shots.join_packets(&mut out);
@@ -2066,7 +2095,9 @@ mod tests {
         add("SetDefaultSpawnPosition", &|o| encode_typed(o, &SetDefaultSpawnPosition { dimension: "minecraft:overworld".into(), x: 1, y: 70, z: 2, yaw: 0.0, pitch: 0.0 }).unwrap());
         add("SetTime", &|o| encode_typed(o, &SetTime { game_time: 100, clock: 0, clock_ticks: 6000, rate: 1.0 }).unwrap());
         add("SwingAnimation", &|o| encode_typed(o, &SwingAnimation { entity_id: 5, off_hand: false }).unwrap());
-        add("SyncPlayerPosition", &|o| encode_typed(o, &SyncPlayerPosition { teleport_id: 3, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
+        add("SyncPlayerPosition", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: false, teleport_id: 3, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());
+        add("PearlTeleport", &|o| encode_typed(o, &SyncPlayerPosition { keep_look: true, teleport_id: 4, x: 1.0, y: 70.0, z: 2.0, yaw: 0.0, pitch: 0.0 }).unwrap());
+        add("Cooldown", &|o| encode_typed(o, &titan_protocol::packets::play::Cooldown { group: "minecraft:ender_pearl".to_owned(), ticks: 20 }).unwrap());
         add("SystemChat", &|o| encode_typed(o, &SystemChat { text: "hello".into(), color: Some("yellow"), overlay: false }).unwrap());
         add("PlayDisconnect", &|o| encode_typed(o, &PlayDisconnect { reason: "§#ff8800§lBye\n§7see you §oagain".into() }).unwrap());
         add("SpawnPlayer", &|o| encode_typed(o, &SpawnPlayer { entity_id: 5, uuid, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0, pitch: 0.0 }).unwrap());

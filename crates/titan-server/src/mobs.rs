@@ -1745,6 +1745,17 @@ impl Mobs {
     }
 
     /// A creature built from blocks (the wither, an iron golem) comes to life at `at`.
+    /// Makes a baby of a kind (a chick from an egg) that grows up in time.
+    pub fn summon_baby(&self, shared: &Shared, name: &str, at: (f64, f64, f64)) {
+        let Some(kind) = Kind::of_structure(name) else { return };
+        let mut state = self.state();
+        let State { list, rng, .. } = &mut *state;
+        let mut m = make(shared, kind, at, None, rng);
+        m.baby = GROW_TICKS;
+        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+        list.push(m);
+    }
+
     pub fn summon(&self, shared: &Shared, name: &str, at: (f64, f64, f64)) {
         let Some(kind) = Kind::of_structure(name) else { return };
         let mut state = self.state();

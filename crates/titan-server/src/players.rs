@@ -266,6 +266,8 @@ struct Member {
     selected: u8,
     /// Damage dealt by creatures, waiting for the player's connection.
     damage: f32,
+    /// Harm of a named kind waiting for the connection (see `harm_player`).
+    harm: Option<(f32, &'static str)>,
     /// Who dealt it (an entity id) and which way it pushes, for a creature's hit.
     hit_by: Option<(i32, (f64, f64))>,
     /// Experience points earned in all, and whether the client has yet to be told.
@@ -643,6 +645,21 @@ impl Players {
         }
     }
 
+    /// Harm of a kind for a player, dealt by their connection when it next looks
+    /// (an ender pearl's landing, and the like).
+    pub fn harm_player(&self, uuid: Uuid, amount: f32, cause: &'static str) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            if m.harm.is_none_or(|(a, _)| amount > a) {
+                m.harm = Some((amount, cause));
+            }
+        }
+    }
+
+    /// The name of the player with an entity id.
+    pub fn name_of(&self, entity_id: i32) -> Option<String> {
+        self.members().values().find(|m| m.entity_id == entity_id).map(|m| m.name.clone())
+    }
+
     pub fn hurt_player(&self, uuid: Uuid, amount: f32) {
         if let Some(m) = self.members().get_mut(&uuid) {
             m.damage += amount;
@@ -696,7 +713,7 @@ impl Players {
             (member.entity_id, member.name.clone())
         };
         let teleport_id = NEXT_TELEPORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        self.send_to(entity_id, frame(&SyncPlayerPosition { teleport_id, x, y, z, yaw: 0.0, pitch: 0.0 }));
+        self.send_to(entity_id, frame(&SyncPlayerPosition { teleport_id, x, y, z, yaw: 0.0, pitch: 0.0, keep_look: true }));
         Some(real)
     }
 
@@ -859,6 +876,7 @@ impl Players {
                 slots,
                 selected: 0,
                 damage: 0.0,
+                harm: None,
                 hit_by: None,
                 xp,
                 xp_changed: false,
@@ -1088,6 +1106,11 @@ impl PlayerSlot<'_> {
         let members = self.players.members();
         let Some(m) = members.get(&self.uuid) else { return Vec::new() };
         (5..=8u8).filter_map(|s| m.slots.get(&s)).filter_map(|raw| crate::container::item_of(raw)).filter_map(crate::drops::item_name).collect()
+    }
+
+    /// Harm of a named kind dealt since the last call.
+    pub fn take_harm(&self) -> Option<(f32, &'static str)> {
+        self.players.members().get_mut(&self.uuid).and_then(|m| m.harm.take())
     }
 
     /// Damage others have dealt since the last call.

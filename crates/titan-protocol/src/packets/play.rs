@@ -210,6 +210,8 @@ pub struct SyncPlayerPosition {
     pub z: f64,
     pub yaw: f32,
     pub pitch: f32,
+    /// Keeps the way the player looks (the yaw and pitch above are then added to it).
+    pub keep_look: bool,
 }
 
 impl Packet for SyncPlayerPosition {
@@ -227,7 +229,27 @@ impl Encode for SyncPlayerPosition {
         out.write_f64(0.0);
         out.write_f32(self.yaw);
         out.write_f32(self.pitch);
-        out.write_i32(0); // all values absolute
+        // Absolute, but for the look when it is kept (the yaw and pitch flags).
+        out.write_i32(if self.keep_look { 0x18 } else { 0 });
+    }
+}
+
+/// Clientbound, Play state (Cooldown): items of a group cannot be used for so many ticks.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cooldown {
+    /// The group, usually the item's name (`minecraft:ender_pearl`).
+    pub group: String,
+    pub ticks: i32,
+}
+
+impl Packet for Cooldown {
+    const ID: i32 = 0x17;
+}
+
+impl Encode for Cooldown {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_string(&self.group);
+        out.write_varint(self.ticks);
     }
 }
 

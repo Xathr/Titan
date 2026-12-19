@@ -74,6 +74,7 @@ mod storage;
 mod stats;
 mod status;
 mod terrain;
+mod throwables;
 mod tick;
 mod vitals;
 mod wear;
