@@ -1126,6 +1126,8 @@ struct Mob {
     /// Ticks a villager stays in hiding after hearing a bell; ticks before it may call up a golem again.
     hide: u16,
     gossip: u16,
+    /// The day (by the world's ticks) a villager last restocked at its workstation, and how often it did that day.
+    restocks: (i64, u8),
     /// Ticks of weakness left (a splash potion's); ticks left before a zombie villager is cured, and who cured it.
     weak: u32,
     curing: u32,
@@ -2321,15 +2323,6 @@ impl Mobs {
         if ticks % PEOPLE_EVERY == 0 {
             people_structures(shared, &players, &mut state);
         }
-        // Villagers restock their offers twice a day.
-        if ticks % 12_000 == 0 {
-            for t in state.list.iter_mut().filter_map(|m| m.trader.as_mut()) {
-                t.restock();
-            }
-            for t in state.away.values_mut().flatten().filter_map(|k| k.trader.as_mut()) {
-                t.restock();
-            }
-        }
         let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, .. } = &mut *state;
         if shared.rules.on(crate::gamerules::rule::SPAWNERS) && shared.rules.difficulty() > 0 {
             run_spawners(shared, &players, list, rng, spawners);
@@ -2375,7 +2368,7 @@ impl Mobs {
                 }
                 continue;
             }
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             let m = Mob { look, ..m };
@@ -4065,8 +4058,30 @@ fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks:
     }
     match time {
         2_000..9_000 => {
+            // A farmer sees to the crops near it first.
+            let farmer = m.trader.as_ref().is_some_and(|t| crate::trades::PROFESSIONS.get(usize::from(t.profession)) == Some(&"farmer"));
+            if farmer && tend_crops(shared, m, ticks, rng) {
+                return true;
+            }
             if let Some(work) = m.work {
                 head_to(m, work, 2.0, ticks, rng);
+                // At its workstation it works, and restocks what has run out: twice a day at most.
+                if gap(m.pos, work) < 2.5 * 2.5 && (ticks + i64::from(m.id)).rem_euclid(100) == 0 {
+                    let day = shared.world_ticks().div_euclid(24_000);
+                    if m.restocks.0 != day {
+                        m.restocks = (day, 0);
+                    }
+                    let job = m.trader.as_ref().and_then(|t| crate::trades::PROFESSIONS.get(usize::from(t.profession))).copied().unwrap_or("none");
+                    if let Some(t) = m.trader.as_mut() {
+                        if m.restocks.1 < 2 && t.offers.iter().any(|o| o.uses > 0) {
+                            t.restock();
+                            m.restocks.1 += 1;
+                        }
+                    }
+                    if let Some(sound) = crate::sounds::id(&format!("entity.villager.work_{job}")) {
+                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), work.0, work.2);
+                    }
+                }
                 return true;
             }
         }
@@ -4082,11 +4097,67 @@ fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks:
     false
 }
 
+/// Whether a crop is ripe: wheat, carrots and potatoes at age 7, beetroots at 3.
+fn ripe(shared: &Shared, name: &str, state: u16) -> bool {
+    let age = shared.world.blocks().property(state, "age");
+    match name {
+        "wheat" | "carrots" | "potatoes" => age == Some("7"),
+        "beetroots" => age == Some("3"),
+        _ => false,
+    }
+}
+
+/// A farmer harvests the ripe crops near it and plants them again at once,
+/// keeping the food (carrots, potatoes and beetroots as they are, wheat as
+/// bread: four points for three). Returns whether it is busy at it.
+fn tend_crops(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) -> bool {
+    let here = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
+    if m.chest.is_none() && (ticks + i64::from(m.id)).rem_euclid(40) == 0 {
+        m.chest = nearest_block(shared, here, 8, |name, s, _| ripe(shared, name, s));
+    }
+    let Some(crop) = m.chest else { return false };
+    if gap(m.pos, crop) > 2.0 * 2.0 {
+        head_to(m, crop, 1.2, ticks, rng);
+        return true;
+    }
+    m.chest = None;
+    let Some(state) = shared.world.block_at_resident(crop.0, crop.1, crop.2) else { return true };
+    let blocks = shared.world.blocks();
+    let name = blocks.name_of(state);
+    if !ripe(shared, name, state) {
+        return true;
+    }
+    // Picked, with the crumbs of it, and sown again.
+    shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: crop, data: i32::from(state) }), crop.0, crop.2);
+    shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id: m.id, action: 0 }), crop.0, crop.2);
+    let _ = shared.edit_block(crop, blocks.changed(state, &[("age", "0")]));
+    let gained = match name {
+        "carrots" | "potatoes" => 1 + (rng.next() % 4) as u8,
+        "beetroots" => 1,
+        // Three wheat to a loaf of four points.
+        _ => 1 + u8::from(rng.next() % 3 == 0),
+    };
+    m.food = m.food.saturating_add(gained).min(60);
+    m.yaw = (-(f64::from(crop.0) + 0.5 - m.pos.0)).atan2(f64::from(crop.2) + 0.5 - m.pos.2).to_degrees() as f32;
+    true
+}
+
 /// Once a second: villagers with food to spare and a free bed near have a
 /// baby, and villagers gathered three together with no iron golem about call
 /// one up (as the game's villagers do when they gossip or are frightened).
 fn villages(shared: &Shared, list: &mut Vec<Mob>, beds: &mut std::collections::HashSet<(i32, i32, i32)>, rng: &mut Rng) {
     let blocks = shared.world.blocks();
+    // Those with food to spare (a farmer, mostly) share it with villagers close by who are short.
+    let mut gifts: Vec<(usize, usize, u8)> = Vec::new();
+    for (i, giver) in list.iter().enumerate().filter(|(_, m)| m.kind == Kind::Villager && m.dead == 0 && m.food > 24) {
+        if let Some((j, taker)) = list.iter().enumerate().find(|(j, m)| *j != i && m.kind == Kind::Villager && m.dead == 0 && m.food < 12 && (m.pos.0 - giver.pos.0).powi(2) + (m.pos.2 - giver.pos.2).powi(2) < 16.0) {
+            gifts.push((i, j, (giver.food - 24).min(12 - taker.food)));
+        }
+    }
+    for (i, j, amount) in gifts {
+        list[i].food -= amount;
+        list[j].food += amount;
+    }
     // Breeding: two grown villagers within eight blocks, each with twelve food points, rested.
     let willing: Vec<usize> = (0..list.len()).filter(|&i| {
         let m = &list[i];
@@ -5533,7 +5604,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     // One zombie in twenty, of any of their kinds, is a baby.
@@ -7071,6 +7142,41 @@ mod tests {
     }
 
     #[test]
+    fn a_farmer_harvests_and_sows_again_and_villagers_restock_at_work() {
+        let shared = flat_with_a_player();
+        shared.set_day_time(3000);
+        let blocks = shared.world.blocks();
+        let put = |p: (i32, i32, i32), name: &str| shared.edit_block(p, blocks.parse_state(name).unwrap()).unwrap();
+        // A row of farmland with ripe wheat and carrots, and a composter to work at.
+        for x in 30..34 {
+            put((x, -61, 30), "farmland");
+        }
+        put((30, -60, 30), "wheat[age=7]");
+        put((31, -60, 30), "carrots[age=7]");
+        put((32, -60, 30), "carrots[age=3]");
+        put((36, -60, 33), "composter");
+        let farmer = crate::trades::PROFESSIONS.iter().position(|p| *p == "farmer").unwrap() as u8;
+        let mut trader = crate::trades::Trader::new(farmer, &mut |n| n - 1);
+        for o in &mut trader.offers {
+            o.uses = o.trade.max_uses;
+        }
+        let mut rng = Rng(3);
+        let v = make(&shared, Kind::Villager, (33.5, -60.0, 32.5), Some((2, 2)), &mut rng);
+        let id = v.id;
+        shared.mobs.state().list.push(Mob { trader: Some(Box::new(trader)), baby: 0, work: Some((36, -60, 33)), ..v });
+        for t in 1..=900 {
+            shared.mobs.tick(&shared, t);
+        }
+        let age = |x: i32| blocks.property(shared.world.block_at(x, -60, 30).unwrap(), "age");
+        assert_eq!((age(30), age(31), age(32)), (Some("0"), Some("0"), Some("3")), "the ripe ones picked and sown again, the green one left");
+        let state = shared.mobs.state();
+        let m = state.list.iter().find(|m| m.id == id).unwrap();
+        assert!(m.food >= 2, "it kept the food: {}", m.food);
+        assert!(m.trader.as_ref().unwrap().offers.iter().all(|o| o.uses == 0), "restocked at its composter");
+        assert_eq!(m.restocks.1, 1);
+    }
+
+    #[test]
     fn the_newer_creatures_are_known_by_the_games_names_and_numbers() {
         let all = [(Kind::PiglinBrute, "piglin_brute", 105), (Kind::Endermite, "endermite", 43), (Kind::Zoglin, "zoglin", 155), (Kind::SnowGolem, "snow_golem", 126), (Kind::Tadpole, "tadpole", 136), (Kind::Sniffer, "sniffer", 124), (Kind::HappyGhast, "happy_ghast", 60), (Kind::CopperGolem, "copper_golem", 28), (Kind::CamelHusk, "camel_husk", 20), (Kind::WanderingTrader, "wandering_trader", 147), (Kind::TraderLlama, "trader_llama", 140), (Kind::Giant, "giant", 61)];
         for (kind, name, id) in all {
@@ -7245,7 +7351,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 }
     }
 
     #[test]
