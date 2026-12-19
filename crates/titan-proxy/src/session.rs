@@ -412,7 +412,7 @@ impl Session {
             // The proxy's own commands go into the list, so the game completes them too.
             self.commands_watch = 0;
             let config = self.proxy.config();
-            return Ok(match crate::commands::with_proxy_commands(&body, &config, self.is_admin()) {
+            return Ok(match crate::commands::with_proxy_commands(&body, &config, self.is_admin(), self.who.protocol) {
                 Some(tree) => {
                     self.client_out.queue(id, &tree);
                     false
