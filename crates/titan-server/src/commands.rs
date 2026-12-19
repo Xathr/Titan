@@ -196,6 +196,44 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                     Spec::word_then("warning", vec![Spec::word_then("distance", vec![Spec::arg("blocks", ArgType::Integer, vec![])]), Spec::word_then("time", vec![Spec::arg("seconds", ArgType::Integer, vec![])])]),
                 ],
             ),
+            "scoreboard" => Spec::word_then(
+                name,
+                vec![
+                    Spec::word_then(
+                        "objectives",
+                        vec![
+                            simple("list"),
+                            Spec::word_then("add", vec![Spec::arg_then("name", ArgType::Word, crate::scoreboard::CRITERIA.iter().map(|c| Spec::word(c, vec![Spec::arg("display name", ArgType::Text, vec![])])).collect())]),
+                            Spec::word_then("remove", vec![Spec::arg("name", ArgType::Word, vec![])]),
+                            Spec::word_then("setdisplay", ["list", "sidebar", "below_name"].into_iter().map(|slot| Spec::word(slot, vec![Spec::arg("objective", ArgType::Word, vec![])])).collect()),
+                            Spec::word_then("modify", vec![Spec::arg_then("name", ArgType::Word, vec![Spec::word_then("displayname", vec![Spec::arg("text", ArgType::Text, vec![])]), Spec::word_then("rendertype", vec![simple("integer"), simple("hearts")])])]),
+                        ],
+                    ),
+                    Spec::word_then(
+                        "players",
+                        vec![
+                            Spec::word("list", vec![Spec::arg("holder", ArgType::Word, vec![])]),
+                            Spec::word_then("get", vec![Spec::arg_then("holder", ArgType::Word, vec![Spec::arg("objective", ArgType::Word, vec![])])]),
+                            Spec::word_then("set", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg_then("objective", ArgType::Word, vec![Spec::arg("score", ArgType::Integer, vec![])])])]),
+                            Spec::word_then("add", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg_then("objective", ArgType::Word, vec![Spec::arg("amount", ArgType::Integer, vec![])])])]),
+                            Spec::word_then("remove", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg_then("objective", ArgType::Word, vec![Spec::arg("amount", ArgType::Integer, vec![])])])]),
+                            Spec::word_then("reset", vec![Spec::arg_then("holders", ArgType::Word, vec![Spec::arg("objective", ArgType::Word, vec![])])]),
+                        ],
+                    ),
+                ],
+            ),
+            "team" => Spec::word_then(
+                name,
+                vec![
+                    Spec::word("list", vec![Spec::arg("team", ArgType::Word, vec![])]),
+                    Spec::word_then("add", vec![Spec::arg_then("team", ArgType::Word, vec![Spec::arg("display name", ArgType::Text, vec![])])]),
+                    Spec::word_then("remove", vec![Spec::arg("team", ArgType::Word, vec![])]),
+                    Spec::word_then("empty", vec![Spec::arg("team", ArgType::Word, vec![])]),
+                    Spec::word_then("join", vec![Spec::arg_then("team", ArgType::Word, vec![Spec::arg("members", ArgType::Text, vec![])])]),
+                    Spec::word_then("leave", vec![Spec::arg("members", ArgType::Text, vec![])]),
+                    Spec::word_then("modify", vec![Spec::arg_then("team", ArgType::Word, ["displayName", "color", "prefix", "suffix", "friendlyFire", "seeFriendlyInvisibles", "nametagVisibility", "collisionRule"].into_iter().map(|o| Spec::word_then(o, vec![Spec::arg("value", ArgType::Text, vec![])])).collect())]),
+                ],
+            ),
             "bossbar" => Spec::word_then(
                 name,
                 vec![
@@ -212,10 +250,10 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 70] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar"];
+pub const NAMES: [&str; 72] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
-const HELP: [(&str, &str, &str, &str); 50] = [
+const HELP: [(&str, &str, &str, &str); 52] = [
     ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
@@ -240,6 +278,8 @@ const HELP: [(&str, &str, &str, &str); 50] = [
     ("World", "/locate <structure>", "the nearest village, stronghold, monument...", ""),
     ("World", "/worldborder <get|set|add|center|damage|warning> ...", "the edge of the world, e.g. /worldborder set 2000", ""),
     ("World", "/bossbar <add|remove|list|get|set> ...", "bars across the top of the screen", ""),
+    ("World", "/scoreboard <objectives|players> ...", "scores, shown in the sidebar, the player list or below names", ""),
+    ("World", "/team <list|add|remove|empty|join|leave|modify> ...", "teams: colours, prefixes, friendly fire, name tags", ""),
     ("World", "/time <set|add|query> [value]", "day, noon, night, midnight or a number of ticks", "/day, /noon, /night, /midnight"),
     ("World", "/weather <clear|rain|thunder>", "change the weather", "/sun, /rain, /thunder"),
     ("World", "/setblock <x y z> <block>", "change one block, e.g. oak_stairs[facing=east]", ""),
@@ -489,7 +529,7 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "speed" => speed(command, ctx),
         "tp" | "teleport" => teleport(command, ctx),
         "say" | "me" => say(command, ctx),
-        "summon" | "clear" | "enchant" | "title" | "tellraw" | "spawnpoint" | "setworldspawn" | "locate" | "worldborder" | "bossbar" => {
+        "summon" | "clear" | "enchant" | "title" | "tellraw" | "spawnpoint" | "setworldspawn" | "locate" | "worldborder" | "bossbar" | "scoreboard" | "team" => {
             let words: Vec<&str> = command.split_whitespace().collect();
             let done = match name.as_str() {
                 "summon" => crate::admin::summon(&words, ctx),
@@ -501,6 +541,8 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 "setworldspawn" => crate::admin::setworldspawn(&words, ctx),
                 "locate" => crate::admin::locate(&words, ctx),
                 "worldborder" => crate::admin::worldborder(&words, ctx),
+                "scoreboard" => crate::scoreboard::command(command, ctx),
+                "team" => crate::scoreboard::team_command(command, ctx),
                 _ => crate::admin::bossbar(command, ctx),
             };
             match done {

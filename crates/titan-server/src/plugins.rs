@@ -413,6 +413,16 @@ fn add_world_calls(linker: &mut Linker<Host>) {
             c.data_mut().actions.push(Action::BossBarGone { id });
         }
     });
+    // Scores: set one (the objective must exist; make it with `scoreboard objectives add` through run_command), or read one.
+    let _ = linker.func_wrap("titan", "scoreboard_set", |c: Caller<'_, Host>, op: i32, ol: i32, hp: i32, hl: i32, score: i32| -> i32 {
+        let (Some(objective), Some(holder)) = (read_text(&c, op, ol), read_text(&c, hp, hl)) else { return 0 };
+        let Some(shared) = c.data().shared.upgrade() else { return 0 };
+        shared.scoreboard.update(&shared.players, &holder, &objective, |_| score).is_ok().into()
+    });
+    let _ = linker.func_wrap("titan", "scoreboard_get", |c: Caller<'_, Host>, op: i32, ol: i32, hp: i32, hl: i32| -> i32 {
+        let (Some(objective), Some(holder)) = (read_text(&c, op, ol), read_text(&c, hp, hl)) else { return i32::MIN };
+        c.data().shared.upgrade().and_then(|s| s.scoreboard.get(&holder, &objective)).unwrap_or(i32::MIN)
+    });
     let _ = linker.func_wrap("titan", "teleport_dimension", |mut c: Caller<'_, Host>, np: i32, nl: i32, dp: i32, dl: i32, x: f64, y: f64, z: f64| -> i32 {
         let (Some(player), Some(dim)) = (read_text(&c, np, nl), read_text(&c, dp, dl)) else { return 0 };
         let dim = match dim.trim_start_matches("minecraft:") {

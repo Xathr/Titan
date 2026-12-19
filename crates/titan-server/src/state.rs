@@ -142,6 +142,8 @@ pub struct Shared {
     /// The world border, and the boss bars made with `/bossbar` (the same in every dimension).
     pub border: Arc<crate::world_border::Border>,
     pub bossbars: Arc<crate::bossbars::BossBars>,
+    /// Scoreboard objectives, scores and teams (the same in every dimension).
+    pub scoreboard: Arc<crate::scoreboard::Scoreboard>,
     /// Set by `/stop`: the server saves and stops.
     pub stop_requested: Arc<tokio::sync::Notify>,
     /// Set by `/save-all`: the world and players are saved now.
@@ -281,6 +283,7 @@ impl Shared {
             next_entity_id: Arc::new(AtomicI32::new(1)),
             border: Arc::new(crate::world_border::Border::load(world_folder.clone())),
             bossbars: Arc::new(crate::bossbars::BossBars::load(world_folder.clone())),
+            scoreboard: Arc::new(crate::scoreboard::Scoreboard::load(world_folder.clone())),
             plugins: Arc::new(if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins"), &plugin_network) } else { crate::plugins::Plugins::none() }),
             stop_requested: Arc::default(),
             save_requested: Arc::default(),
@@ -380,6 +383,7 @@ impl Shared {
             plugins: self.plugins.clone(),
             border: self.border.clone(),
             bossbars: self.bossbars.clone(),
+            scoreboard: self.scoreboard.clone(),
             stop_requested: self.stop_requested.clone(),
             save_requested: self.save_requested.clone(),
         })

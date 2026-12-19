@@ -2391,7 +2391,12 @@ impl Mobs {
         if let (true, Some(_)) = (reward > 0, by) {
             shared.orbs.drop_xp(shared, (died_at.0, died_at.1 + 0.5, died_at.2), reward);
         }
-        // Plugins hear who killed what.
+        // Scoreboards that count kills; and plugins hear who killed what.
+        if let (Some(_), Some(by)) = (killed, by) {
+            if let Some(name) = shared.players.name_of_uuid(by.0) {
+                shared.scoreboard.count(&shared.players, &name, "totalKillCount", 1, false);
+            }
+        }
         if let (Some(creature), Some(by)) = (killed, by) {
             if shared.plugins.wants("on_kill") {
                 if let Some(name) = shared.players.name_of_uuid(by.0) {

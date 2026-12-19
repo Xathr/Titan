@@ -58,6 +58,7 @@ mod fishing;
 mod frames;
 mod shots;
 mod golems;
+mod scoreboard;
 mod sculk;
 mod maps;
 mod raids;

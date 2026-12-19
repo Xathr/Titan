@@ -229,6 +229,8 @@ happened by returning `1`; `0` lets it go ahead.
 | `bossbar_set` | id, title, progress (`f32`), colour, style, players | | Shows (or changes) a bar of the plugin's own: `progress` 0 to 1; colour 0 pink, 1 blue, 2 red, 3 green, 4 yellow, 5 purple, 6 white; style 0 plain, 1 to 4 cut into 6, 10, 12 or 20; `players` the names who see it, split by commas or spaces. |
 | `bossbar_remove` | id | | Takes the plugin's bar away. |
 | `teleport_dimension` | player, dimension, x, y, z (`f64`) | 1, or 0 | Sends a player to `overworld`, `the_nether` or `the_end`, at a spot. |
+| `scoreboard_set` | objective, holder, score | 1, or 0 | Sets a score (0 if there is no such objective: make one with `run_command("scoreboard objectives add coins dummy")`). The holder is a player's name or any other. |
+| `scoreboard_get` | objective, holder | score | A score, or the smallest `i32` (-2147483648) if there is none. |
 
 Chat text, titles and messages may use `§` colour codes, for example `§a` for green and `§c` for red, and `§#rrggbb` for any colour.
 
