@@ -2050,6 +2050,7 @@ impl Mobs {
         let mut reward = 0;
         // Where a patrol's captain fell, which leaves its banner.
         let mut captain: Option<(f64, f64, f64)> = None;
+        let mut killed: Option<&'static str> = None;
         let mut carried: Option<((f64, f64, f64), Vec<u8>)> = None;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
@@ -2105,6 +2106,7 @@ impl Mobs {
                 shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: Vec::new() }));
             }
             reward = m.kind.experience();
+            killed = Some(m.kind.name());
             // What a copper golem carried falls where it died.
             carried = m.carry.take().map(|c| (m.pos, c));
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
@@ -2191,6 +2193,14 @@ impl Mobs {
         drop(state);
         if let (true, Some(by)) = (reward > 0, by) {
             shared.players.award_xp(by.0, reward);
+        }
+        // Plugins hear who killed what.
+        if let (Some(creature), Some(by)) = (killed, by) {
+            if shared.plugins.wants("on_kill") {
+                if let Some(name) = shared.players.name_of_uuid(by.0) {
+                    shared.plugins.on_kill(shared, &name, creature);
+                }
+            }
         }
         for (pos, name, count) in drops {
             if let Some(item) = crate::drops::item_named(name) {

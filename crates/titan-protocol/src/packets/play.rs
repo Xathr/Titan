@@ -2348,6 +2348,58 @@ impl Encode for PlayerDied {
     }
 }
 
+/// Clientbound, Play state (Set Title Text): the big line of a title. Shown at once, with the times last set.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetTitleText {
+    pub text: String,
+}
+
+impl Packet for SetTitleText {
+    const ID: i32 = 0x75;
+}
+
+impl Encode for SetTitleText {
+    fn encode(&self, out: &mut Vec<u8>) {
+        text::write_styled_nbt(out, &self.text);
+    }
+}
+
+/// Clientbound, Play state (Set Subtitle Text): the smaller line under a title, shown with the next title.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetSubtitleText {
+    pub text: String,
+}
+
+impl Packet for SetSubtitleText {
+    const ID: i32 = 0x73;
+}
+
+impl Encode for SetSubtitleText {
+    fn encode(&self, out: &mut Vec<u8>) {
+        text::write_styled_nbt(out, &self.text);
+    }
+}
+
+/// Clientbound, Play state (Set Titles Animation): ticks a title takes to fade in, stays, and takes to fade out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetTitlesAnimation {
+    pub fade_in: i32,
+    pub stay: i32,
+    pub fade_out: i32,
+}
+
+impl Packet for SetTitlesAnimation {
+    const ID: i32 = 0x76;
+}
+
+impl Encode for SetTitlesAnimation {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i32(self.fade_in);
+        out.write_i32(self.stay);
+        out.write_i32(self.fade_out);
+    }
+}
+
 /// Serverbound, Play state, ID 0x0C (Client Command).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ClientCommand {
@@ -2859,6 +2911,7 @@ impl Encode for BlockEvent {
 
 /// Sound categories, as the client's volume sliders have them.
 pub mod sound_source {
+    pub const MASTER: i32 = 0;
     pub const BLOCKS: i32 = 4;
     pub const HOSTILE: i32 = 5;
     pub const NEUTRAL: i32 = 6;

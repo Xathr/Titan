@@ -29,7 +29,18 @@ pub async fn run(shared: Arc<Shared>) {
             for dim in shared.dimensions() {
                 dim.world.trim_caches();
             }
-            shared.players.wait_for_players().await;
+            if shared.plugins.networked() {
+                // Plugins with the network still hear from it while nobody is online.
+                let mut idle = interval(std::time::Duration::from_millis(50));
+                loop {
+                    tokio::select! {
+                        () = shared.players.wait_for_players() => break,
+                        _ = idle.tick() => shared.plugins.deliver_network(&shared),
+                    }
+                }
+            } else {
+                shared.players.wait_for_players().await;
+            }
             ticker.reset();
             last_tick = None;
         }
@@ -50,6 +61,7 @@ pub async fn run(shared: Arc<Shared>) {
         for dim in shared.dimensions() {
             tick_dimension(&dim, ticks);
         }
+        shared.plugins.deliver_network(&shared);
         shared.players.sync_entities();
         if ticks % CLOCK_SYNC_TICKS == 0 {
             shared.players.broadcast_everywhere(shared.time_frame());

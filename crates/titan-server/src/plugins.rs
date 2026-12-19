@@ -39,6 +39,12 @@ pub enum Action {
     /// Call the plugin's `on_timer(id)` after `delay` ticks, then every `period` ticks if that is above 0.
     Schedule { id: i32, delay: i32, period: i32 },
     Cancel { id: i32 },
+    /// A sound for one player, where they stand.
+    Sound { player: String, sound: String, volume: f32, pitch: f32 },
+    /// A title (and subtitle) across a player's screen, with its fade in, stay and fade out in ticks.
+    Title { player: String, title: String, subtitle: String, times: (i32, i32, i32) },
+    /// Particles at a spot, for everyone near.
+    Particle { name: String, pos: (f64, f64, f64), count: i32 },
 }
 
 /// A plugin's timer waiting to go off.
@@ -61,7 +67,15 @@ struct Host {
     storage: BTreeMap<String, String>,
     storage_file: Option<PathBuf>,
     storage_changed: bool,
+    /// The plugin's name, and the network if the server's owner lets it use it.
+    name: String,
+    net: Option<std::sync::Arc<crate::plugin_net::Net>>,
+    /// Whether it has been told off once already for reaching for a network it may not use.
+    warned_net: bool,
 }
+
+/// Returned by the network calls to a plugin not allowed to use the network.
+const NOT_ALLOWED: i32 = -2;
 
 /// The file a plugin's storage is kept in: one `key<TAB>value` a line, with
 /// tabs, line breaks and backslashes written as `\t`, `\n` and `\\`.
@@ -134,6 +148,31 @@ pub struct Plugins {
     timers: Mutex<Vec<Timer>>,
     now: std::sync::atomic::AtomicI64,
     shared: OnceLock<Weak<Shared>>,
+    /// The network for plugins, and the plugins allowed to use it (`*` for all).
+    net: std::sync::Arc<crate::plugin_net::Net>,
+    network: Vec<String>,
+}
+
+/// Reads bytes a plugin points at in its memory (up to what one send may carry).
+fn read_bytes(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Option<Vec<u8>> {
+    let memory = caller.get_export("memory").and_then(Extern::into_memory)?;
+    let (ptr, len) = (u32::try_from(ptr).ok()?, u32::try_from(len).ok()?);
+    if len as usize > crate::plugin_net::MOST_AT_ONCE {
+        return None;
+    }
+    let mut bytes = vec![0; len as usize];
+    memory.read(caller, ptr as usize, &mut bytes).ok()?;
+    Some(bytes)
+}
+
+/// The network, if this plugin may use it; otherwise it is told once in the console how to allow it.
+fn network(caller: &mut Caller<'_, Host>) -> Option<std::sync::Arc<crate::plugin_net::Net>> {
+    let host = caller.data_mut();
+    if host.net.is_none() && !host.warned_net {
+        host.warned_net = true;
+        warn!("plugin {} tried to use the network, which it is not allowed to; to allow it, add \"{}\" to plugin_network in titan.toml", host.name, host.name);
+    }
+    host.net.clone()
 }
 
 /// Reads text a plugin points at in its memory.
@@ -251,15 +290,141 @@ fn linker(engine: &Engine) -> Linker<Host> {
             host.storage_changed |= host.storage.remove(&key).is_some();
         }
     });
+    add_player_calls(&mut linker);
+    add_effect_calls(&mut linker);
+    add_network_calls(&mut linker);
     linker
 }
 
+/// What a plugin may ask about a player: where they are, which way they
+/// look, their game mode, health and food, and who they are.
+fn add_player_calls(linker: &mut Linker<Host>) {
+    let view = |c: &Caller<'_, Host>, np: i32, nl: i32| -> Option<crate::players::PluginView> {
+        let name = read_text(c, np, nl)?;
+        c.data().shared.upgrade()?.players.plugin_view(&name)
+    };
+    let _ = linker.func_wrap("titan", "get_player_dimension", move |mut c: Caller<'_, Host>, np: i32, nl: i32, out: i32, capacity: i32| -> i32 {
+        let Some(v) = view(&c, np, nl) else { return -1 };
+        let name = crate::playerdata::dimension_name(v.dim).trim_start_matches("minecraft:");
+        give_back(&mut c, out, capacity, name.as_bytes())
+    });
+    let _ = linker.func_wrap("titan", "get_player_uuid", move |mut c: Caller<'_, Host>, np: i32, nl: i32, out: i32, capacity: i32| -> i32 {
+        let Some(v) = view(&c, np, nl) else { return -1 };
+        give_back(&mut c, out, capacity, v.uuid.to_string().as_bytes())
+    });
+    // Two little-endian f32s at `out`: the yaw and the pitch.
+    let _ = linker.func_wrap("titan", "get_player_rotation", move |mut c: Caller<'_, Host>, np: i32, nl: i32, out: i32| -> i32 {
+        let Some(v) = view(&c, np, nl) else { return 0 };
+        let bytes: Vec<u8> = [v.yaw, v.pitch].iter().flat_map(|n| n.to_le_bytes()).collect();
+        give_back(&mut c, out, 8, &bytes);
+        1
+    });
+    let _ = linker.func_wrap("titan", "get_game_mode", move |c: Caller<'_, Host>, np: i32, nl: i32| -> i32 { view(&c, np, nl).map_or(-1, |v| v.game_mode) });
+    let _ = linker.func_wrap("titan", "get_player_health", move |c: Caller<'_, Host>, np: i32, nl: i32| -> f32 { view(&c, np, nl).map_or(-1.0, |v| v.health) });
+    let _ = linker.func_wrap("titan", "get_player_food", move |c: Caller<'_, Host>, np: i32, nl: i32| -> i32 { view(&c, np, nl).map_or(-1, |v| v.food) });
+    let _ = linker.func_wrap("titan", "now_millis", |_: Caller<'_, Host>| -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) });
+    let _ = linker.func_wrap("titan", "random", |_: Caller<'_, Host>| -> i64 {
+        static STATE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let seed = STATE.fetch_add(0x9E37_79B9_7F4A_7C15, std::sync::atomic::Ordering::Relaxed) ^ std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        let mut x = seed;
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        (x ^ (x >> 31)) as i64
+    });
+    // The plugin's own settings file, `plugins/<name>.toml`, as text (for the plugin to read as it likes).
+    let _ = linker.func_wrap("titan", "read_config", |mut c: Caller<'_, Host>, out: i32, capacity: i32| -> i32 {
+        let Some(path) = c.data().storage_file.as_ref().map(|f| f.with_extension("toml")) else { return -1 };
+        match std::fs::read_to_string(path) {
+            Ok(text) => give_back(&mut c, out, capacity, text.as_bytes()),
+            Err(_) => -1,
+        }
+    });
+    // Writes the settings file, but only if there is none yet (so the owner's changes are kept).
+    let _ = linker.func_wrap("titan", "write_default_config", |c: Caller<'_, Host>, p: i32, l: i32| {
+        let Some(path) = c.data().storage_file.as_ref().map(|f| f.with_extension("toml")) else { return };
+        if let (false, Some(text)) = (path.exists(), read_text(&c, p, l)) {
+            let _ = std::fs::write(path, text);
+        }
+    });
+}
+
+/// Sounds, titles and particles.
+fn add_effect_calls(linker: &mut Linker<Host>) {
+    let _ = linker.func_wrap("titan", "play_sound", |mut c: Caller<'_, Host>, np: i32, nl: i32, sp: i32, sl: i32, volume: f32, pitch: f32| {
+        if let Some((player, sound)) = read_text(&c, np, nl).zip(read_text(&c, sp, sl)) {
+            c.data_mut().actions.push(Action::Sound { player, sound, volume, pitch });
+        }
+    });
+    let _ = linker.func_wrap("titan", "show_title", |mut c: Caller<'_, Host>, np: i32, nl: i32, tp: i32, tl: i32, sp: i32, sl: i32, fade_in: i32, stay: i32, fade_out: i32| {
+        if let (Some(player), Some(title), Some(subtitle)) = (read_text(&c, np, nl), read_text(&c, tp, tl), read_text(&c, sp, sl)) {
+            c.data_mut().actions.push(Action::Title { player, title, subtitle, times: (fade_in.max(0), stay.max(0), fade_out.max(0)) });
+        }
+    });
+    let _ = linker.func_wrap("titan", "spawn_particle", |mut c: Caller<'_, Host>, np: i32, nl: i32, x: f64, y: f64, z: f64, count: i32| {
+        if let Some(name) = read_text(&c, np, nl) {
+            c.data_mut().actions.push(Action::Particle { name, pos: (x, y, z), count: count.clamp(1, 1000) });
+        }
+    });
+}
+
+/// TCP, UDP and HTTP, for plugins the owner allows (`plugin_network`).
+/// Each returns `NOT_ALLOWED` (-2) to any other plugin.
+fn add_network_calls(linker: &mut Linker<Host>) {
+    let port = |p: i32| u16::try_from(p).ok();
+    let _ = linker.func_wrap("titan", "tcp_connect", move |mut c: Caller<'_, Host>, hp: i32, hl: i32, p: i32| -> i32 {
+        let Some(net) = network(&mut c) else { return NOT_ALLOWED };
+        let (Some(host), Some(p)) = (read_text(&c, hp, hl), port(p)) else { return -1 };
+        net.connect(&c.data().name, &host, p)
+    });
+    let _ = linker.func_wrap("titan", "tcp_listen", move |mut c: Caller<'_, Host>, p: i32| -> i32 {
+        let Some(net) = network(&mut c) else { return NOT_ALLOWED };
+        let Some(p) = port(p) else { return -1 };
+        let name = c.data().name.clone();
+        net.listen(&name, p).unwrap_or_else(|err| {
+            warn!("plugin {name} could not listen on port {p}: {err}");
+            -1
+        })
+    });
+    let _ = linker.func_wrap("titan", "udp_bind", move |mut c: Caller<'_, Host>, p: i32| -> i32 {
+        let Some(net) = network(&mut c) else { return NOT_ALLOWED };
+        let Some(p) = port(p) else { return -1 };
+        let name = c.data().name.clone();
+        net.bind_udp(&name, p).unwrap_or_else(|err| {
+            warn!("plugin {name} could not use UDP port {p}: {err}");
+            -1
+        })
+    });
+    let _ = linker.func_wrap("titan", "socket_send", |mut c: Caller<'_, Host>, handle: i32, dp: i32, dl: i32| -> i32 {
+        let Some(net) = network(&mut c) else { return NOT_ALLOWED };
+        let Some(bytes) = read_bytes(&c, dp, dl) else { return 0 };
+        net.send(&c.data().name, handle, bytes).into()
+    });
+    let _ = linker.func_wrap("titan", "udp_send", |mut c: Caller<'_, Host>, handle: i32, ap: i32, al: i32, dp: i32, dl: i32| -> i32 {
+        let Some(net) = network(&mut c) else { return NOT_ALLOWED };
+        let (Some(to), Some(bytes)) = (read_text(&c, ap, al), read_bytes(&c, dp, dl)) else { return 0 };
+        net.send_to(&c.data().name, handle, &to, &bytes).into()
+    });
+    let _ = linker.func_wrap("titan", "socket_close", |mut c: Caller<'_, Host>, handle: i32| {
+        if let Some(net) = network(&mut c) {
+            net.close(&c.data().name, handle);
+        }
+    });
+    let _ = linker.func_wrap("titan", "http_request", |mut c: Caller<'_, Host>, mp: i32, ml: i32, up: i32, ul: i32, hp: i32, hl: i32, bp: i32, bl: i32| -> i32 {
+        let Some(net) = network(&mut c) else { return NOT_ALLOWED };
+        let (Some(method), Some(url), Some(headers), Some(body)) = (read_text(&c, mp, ml), read_text(&c, up, ul), read_text(&c, hp, hl), read_bytes(&c, bp, bl)) else { return -1 };
+        net.http(&c.data().name, &method, &url, &headers, body)
+    });
+}
+
 impl Plugin {
-    fn load(engine: &Engine, linker: &Linker<Host>, path: &Path) -> Result<Self, String> {
+    fn load(engine: &Engine, linker: &Linker<Host>, path: &Path, net: Option<std::sync::Arc<crate::plugin_net::Net>>) -> Result<Self, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("could not read it: {e}"))?;
         let mut plugin = Self::from_bytes(engine, linker, &plugin_name(path), &bytes)?;
         let file = path.with_extension("data");
         let host = plugin.store.data_mut();
+        host.net = net;
         host.storage = read_storage(&file);
         host.storage_file = Some(file);
         Ok(plugin)
@@ -283,7 +448,7 @@ impl Plugin {
 
     fn from_bytes(engine: &Engine, linker: &Linker<Host>, name: &str, bytes: &[u8]) -> Result<Self, String> {
         let module = Module::new(engine, bytes).map_err(|e| format!("it is not a WebAssembly module: {e}"))?;
-        let mut store = Store::new(engine, Host::default());
+        let mut store = Store::new(engine, Host { name: name.to_owned(), ..Host::default() });
         let _ = store.set_fuel(FUEL_PER_CALL);
         let instance = linker.instantiate(&mut store, &module).and_then(|pre| pre.start(&mut store)).map_err(|e| format!("it could not start: {e}"))?;
         let memory = instance.get_memory(&store, "memory");
@@ -291,17 +456,24 @@ impl Plugin {
     }
 
     /// Copies text into the plugin's memory (through its `titan_alloc`) and gives where it is.
-    fn put_text(&mut self, text: &str) -> Option<(i32, i32)> {
+    fn put_text(&mut self, text: &[u8]) -> Option<(i32, i32)> {
         let alloc = self.instance.get_typed_func::<i32, i32>(&self.store, "titan_alloc").ok()?;
         let len = text.len() as i32;
         let ptr = alloc.call(&mut self.store, len).ok()?;
-        self.memory?.write(&mut self.store, ptr as usize, text.as_bytes()).ok()?;
+        self.memory?.write(&mut self.store, ptr as usize, text).ok()?;
         Some((ptr, len))
     }
 
     /// Calls an exported function, if the plugin has it, with text and number arguments.
     /// Returns what it returned (0 when it returns nothing), or `None` if it is missing or failed.
+    #[cfg(test)]
     fn call(&mut self, export: &str, texts: &[&str], numbers: &[i32], online: &[String]) -> Option<i32> {
+        let raw: Vec<&[u8]> = texts.iter().map(|t| t.as_bytes()).collect();
+        self.call_raw(export, &raw, numbers, online)
+    }
+
+    /// As [`call`](Self::call), with the "text" arguments as any bytes (what came over the network).
+    fn call_raw(&mut self, export: &str, texts: &[&[u8]], numbers: &[i32], online: &[String]) -> Option<i32> {
         let func = self.instance.get_func(&self.store, export)?;
         self.store.data_mut().online = online.to_vec();
         let _ = self.store.set_fuel(FUEL_PER_CALL);
@@ -348,14 +520,15 @@ thread_local! {
 impl Plugins {
     /// No plugins.
     pub fn none() -> Self {
-        Self { engine: Engine::new(&Config::default()), dir: None, loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), shared: OnceLock::new() }
+        Self { engine: Engine::new(&Config::default()), dir: None, loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), shared: OnceLock::new(), net: crate::plugin_net::Net::new(), network: Vec::new() }
     }
 
     /// Loads every `.wasm` file in `dir` (making the folder if it is not there).
-    pub fn load(dir: &Path) -> Self {
+    /// The plugins named in `network` (or all, with `*`) may use the network.
+    pub fn load(dir: &Path, network: &[String]) -> Self {
         let mut config = Config::default();
         config.consume_fuel(true);
-        let plugins = Self { engine: Engine::new(&config), dir: Some(dir.to_owned()), loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), shared: OnceLock::new() };
+        let plugins = Self { engine: Engine::new(&config), dir: Some(dir.to_owned()), loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), shared: OnceLock::new(), net: crate::plugin_net::Net::new(), network: network.to_vec() };
         plugins.reload_files();
         plugins
     }
@@ -369,8 +542,12 @@ impl Plugins {
         files.sort();
         let linker = linker(&self.engine);
         let mut loaded = Vec::new();
+        // Whatever the plugins had open is closed: they start again from nothing.
+        self.net.close_all();
         for path in files {
-            match Plugin::load(&self.engine, &linker, &path) {
+            let name = plugin_name(&path);
+            let allowed = self.network.iter().any(|n| n == "*" || n.eq_ignore_ascii_case(&name));
+            match Plugin::load(&self.engine, &linker, &path, allowed.then(|| self.net.clone())) {
                 Ok(plugin) => loaded.push(plugin),
                 Err(err) => warn!("could not load plugin {}: {err}", path.display()),
             }
@@ -417,6 +594,11 @@ impl Plugins {
         self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|p| p.name.clone()).collect()
     }
 
+    /// Whether any plugin may use the network (so the server keeps listening for it while empty).
+    pub fn networked(&self) -> bool {
+        !self.network.is_empty() && !self.loaded.lock().unwrap_or_else(|e| e.into_inner()).is_empty()
+    }
+
     /// The commands the plugins added.
     pub fn commands(&self) -> Vec<PluginCommand> {
         self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect()
@@ -429,6 +611,11 @@ impl Plugins {
 
     /// Like [`each`](Self::each), for one plugin only when `only` names it.
     fn each_in(&self, shared: &Shared, only: Option<&str>, export: &str, texts: &[&str], numbers: &[i32]) -> bool {
+        let raw: Vec<&[u8]> = texts.iter().map(|t| t.as_bytes()).collect();
+        self.each_raw(shared, only, export, &raw, numbers)
+    }
+
+    fn each_raw(&self, shared: &Shared, only: Option<&str>, export: &str, texts: &[&[u8]], numbers: &[i32]) -> bool {
         if DEPTH.get() >= 4 || !self.wants(export) {
             return false;
         }
@@ -444,7 +631,7 @@ impl Plugins {
             let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
             for plugin in loaded.iter_mut().filter(|p| only.is_none_or(|name| p.name == name)) {
                 plugin.store.data_mut().shared = weak.clone();
-                cancelled |= plugin.call(export, texts, numbers, &online).is_some_and(|r| r != 0);
+                cancelled |= plugin.call_raw(export, texts, numbers, &online).is_some_and(|r| r != 0);
                 actions.extend(self.take_actions(plugin, now));
             }
         }
@@ -504,6 +691,62 @@ impl Plugins {
 
     pub fn on_server_stop(&self, shared: &Shared) {
         self.each(shared, "on_server_stop", &[], &[]);
+        self.net.close_all();
+    }
+
+    /// True if a plugin stopped a player being hurt: `amount` is in points (half hearts), `cause` the game's damage type.
+    pub fn on_damage(&self, shared: &Shared, player: &str, cause: &str, amount: f32) -> bool {
+        self.each(shared, "on_damage", &[player, cause], &[(amount * 10.0).round() as i32])
+    }
+
+    /// True if a plugin stopped one player hitting another.
+    pub fn on_attack(&self, shared: &Shared, attacker: &str, victim: &str) -> bool {
+        self.each(shared, "on_attack", &[attacker, victim], &[])
+    }
+
+    /// A player killed a creature (by the game's name for it, for example `zombie`).
+    pub fn on_kill(&self, shared: &Shared, player: &str, creature: &str) {
+        self.each(shared, "on_kill", &[player, creature], &[]);
+    }
+
+    /// True if a plugin stopped a player using the item in their hand (right-clicking with it in the air).
+    pub fn on_item_use(&self, shared: &Shared, player: &str, item: &str) -> bool {
+        self.each(shared, "on_item_use", &[player, item], &[])
+    }
+
+    /// True if a plugin stopped a player dropping items (Q).
+    pub fn on_drop(&self, shared: &Shared, player: &str, item: &str, count: i32) -> bool {
+        self.each(shared, "on_drop", &[player, item], &[count])
+    }
+
+    /// A player went to another dimension (`overworld`, `the_nether`, `the_end`).
+    pub fn on_world_change(&self, shared: &Shared, player: &str, dimension: &str) {
+        self.each(shared, "on_world_change", &[player, dimension], &[]);
+    }
+
+    /// A player completed an advancement (for example `story/mine_stone`).
+    pub fn on_advancement(&self, shared: &Shared, player: &str, advancement: &str) {
+        self.each(shared, "on_advancement", &[player, advancement], &[]);
+    }
+
+    /// Hands the plugins what the network brought since the last call: once a
+    /// tick, and every twentieth of a second while the server is empty (so a
+    /// plugin listening for connections hears them with nobody online).
+    pub fn deliver_network(&self, shared: &Shared) {
+        use crate::plugin_net::NetEvent;
+        // A fair share a tick, so a busy connection cannot slow the game.
+        for event in self.net.take_events(512) {
+            let plugin = event.plugin().to_owned();
+            let only = Some(plugin.as_str());
+            match &event {
+                NetEvent::Open { handle, .. } => self.each_raw(shared, only, "on_socket_open", &[], &[*handle]),
+                NetEvent::Data { handle, bytes, .. } => self.each_raw(shared, only, "on_socket_data", &[bytes], &[*handle]),
+                NetEvent::Close { handle, reason, .. } => self.each_raw(shared, only, "on_socket_close", &[reason.as_bytes()], &[*handle]),
+                NetEvent::Accept { listener, handle, peer, .. } => self.each_raw(shared, only, "on_socket_accept", &[peer.as_bytes()], &[*listener, *handle]),
+                NetEvent::Datagram { handle, peer, bytes, .. } => self.each_raw(shared, only, "on_udp", &[peer.as_bytes(), bytes], &[*handle]),
+                NetEvent::Http { id, status, body, .. } => self.each_raw(shared, only, "on_http", &[body], &[*id, *status]),
+            };
+        }
     }
 
     /// What a plugin asked for in its last call: commands and timers are noted
@@ -573,7 +816,7 @@ impl Plugins {
             let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
             let plugin = loaded.iter_mut().find(|p| p.name == command.plugin)?;
             plugin.store.data_mut().shared = self.shared.get().cloned().unwrap_or_default();
-            plugin.call("on_command", &[player, line], &[], &online);
+            plugin.call_raw("on_command", &[player.as_bytes(), line.as_bytes()], &[], &online);
             actions.extend(self.take_actions(plugin, self.now.load(std::sync::atomic::Ordering::Relaxed)));
         }
         if DEPTH.get() < 4 {
@@ -639,6 +882,34 @@ fn apply(shared: &Shared, plugin: &str, action: Action) {
         Action::Hotbar { player, text } => {
             if let Some((entity_id, _)) = shared.players.entity_of(&player) {
                 shared.players.send_to(entity_id, crate::players::frame(&SystemChat { text, color: None, overlay: true }));
+            }
+        }
+        Action::Sound { player, sound, volume, pitch } => {
+            let sound_id = crate::sounds::id(sound.trim_start_matches("minecraft:"));
+            match (sound_id, shared.players.entity_of(&player), shared.players.position_of(&player)) {
+                (Some(sound), Some((entity_id, _)), Some((_, pos))) => {
+                    let packet = titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::MASTER, pos, volume: volume.clamp(0.0, 10.0), pitch: pitch.clamp(0.5, 2.0) };
+                    shared.players.send_to(entity_id, crate::players::frame(&packet));
+                }
+                (None, ..) => warn!("plugin {plugin} asked for a sound that does not exist ({sound})"),
+                _ => {}
+            }
+        }
+        Action::Title { player, title, subtitle, times } => {
+            use titan_protocol::packets::play::{SetSubtitleText, SetTitleText, SetTitlesAnimation};
+            if let Some((entity_id, _)) = shared.players.entity_of(&player) {
+                shared.players.send_to(entity_id, crate::players::frame(&SetTitlesAnimation { fade_in: times.0, stay: times.1, fade_out: times.2 }));
+                if !subtitle.is_empty() {
+                    shared.players.send_to(entity_id, crate::players::frame(&SetSubtitleText { text: subtitle }));
+                }
+                shared.players.send_to(entity_id, crate::players::frame(&SetTitleText { text: title }));
+            }
+        }
+        Action::Particle { name, pos, count } => {
+            if crate::particles::id(&name).is_some() {
+                crate::particles::show(shared, &name, pos, (0.3, 0.3, 0.3), 0.0, count);
+            } else {
+                warn!("plugin {plugin} asked for particles that do not exist ({name})");
             }
         }
         Action::Register { .. } | Action::Schedule { .. } | Action::Cancel { .. } => {}
@@ -720,12 +991,12 @@ mod tests {
         config.consume_fuel(true);
         let engine = Engine::new(&config);
         let linker = linker(&engine);
-        let mut plugin = Plugin::load(&engine, &linker, &path).unwrap();
+        let mut plugin = Plugin::load(&engine, &linker, &path, None).unwrap();
         plugin.call("on_load", &[], &[], &[]);
         plugin.call("on_second", &[], &[], &[]);
         assert_eq!(plugin.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Log("10 64 -3".into())]);
         // Saved to disk, and there when the plugin is loaded again.
-        let again = Plugin::load(&engine, &linker, &path).unwrap();
+        let again = Plugin::load(&engine, &linker, &path, None).unwrap();
         assert_eq!(again.store.data().storage.get("home").map(String::as_str), Some("10 64 -3"));
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -754,6 +1025,85 @@ mod tests {
         plugin.call("on_second", &[], &[], &[]);
         plugins.take_actions(&mut plugin, 120);
         assert_eq!(timers(&plugins), vec![(8, 105, 0)], "cancelled");
+    }
+
+    /// Connects where it is told, and keeps what comes back (and logs it).
+    const NETWORKED: &str = r#"
+        (module
+          (import "titan" "tcp_connect" (func $connect (param i32 i32 i32) (result i32)))
+          (import "titan" "socket_send" (func $send (param i32 i32 i32) (result i32)))
+          (import "titan" "log" (func $log (param i32 i32)))
+          (import "titan" "get_player_food" (func $food (param i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "127.0.0.1")
+          (data (i32.const 16) "ping")
+          (global $next (mut i32) (i32.const 1024))
+          (func (export "titan_alloc") (param $len i32) (result i32)
+            (local $at i32)
+            (local.set $at (global.get $next))
+            (global.set $next (i32.add (global.get $next) (local.get $len)))
+            (local.get $at))
+          (func (export "try_net") (param $port i32) (result i32)
+            (call $connect (i32.const 0) (i32.const 9) (local.get $port)))
+          (func (export "on_socket_open") (param $h i32)
+            (drop (call $send (local.get $h) (i32.const 16) (i32.const 4))))
+          (func (export "on_socket_data") (param $p i32) (param $l i32) (param $h i32)
+            (call $log (local.get $p) (local.get $l)))
+          (func (export "food_of_nobody") (result i32)
+            (call $food (i32.const 16) (i32.const 4))))
+    "#;
+
+    #[test]
+    fn the_network_is_only_for_plugins_allowed_it_and_its_events_arrive() {
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        let linker = linker(&engine);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = i32::from(server.local_addr().unwrap().port());
+        // Not allowed: refused, and the owner is told how to allow it.
+        let mut refused = Plugin::from_bytes(&engine, &linker, "nosy", &wat::parse_str(NETWORKED).unwrap()).unwrap();
+        assert_eq!(refused.call("try_net", &[], &[port], &[]), Some(NOT_ALLOWED));
+        assert!(refused.store.data().warned_net);
+        assert_eq!(refused.call("food_of_nobody", &[], &[], &[]), Some(-1), "nobody is online with that name");
+        // Allowed: it connects, sends when the connection is made, and hears the answer.
+        let plugins = Plugins::none();
+        let mut allowed = Plugin::from_bytes(&engine, &linker, "bridge", &wat::parse_str(NETWORKED).unwrap()).unwrap();
+        allowed.store.data_mut().net = Some(plugins.net.clone());
+        let handle = allowed.call("try_net", &[], &[port], &[]).unwrap();
+        assert!(handle > 0);
+        let (mut peer, _) = server.accept().unwrap();
+        *plugins.exported.lock().unwrap() = allowed.exports().into_iter().collect();
+        plugins.loaded.lock().unwrap().push(allowed);
+        let shared = crate::state::Shared::new(crate::config::Config { world_dir: PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, plugins: false, ..Default::default() }, Default::default()).unwrap();
+        let mut got = [0u8; 4];
+        // The open comes on a tick; the plugin's "ping" follows.
+        for _ in 0..100 {
+            plugins.deliver_network(&shared);
+            peer.set_read_timeout(Some(std::time::Duration::from_millis(20))).unwrap();
+            if std::io::Read::read_exact(&mut peer, &mut got).is_ok() {
+                break;
+            }
+        }
+        assert_eq!(&got, b"ping");
+        std::io::Write::write_all(&mut peer, b"pong").unwrap();
+        let mut logged = false;
+        for _ in 0..100 {
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            let events = plugins.net.take_events(10);
+            for e in &events {
+                if let crate::plugin_net::NetEvent::Data { bytes, .. } = e {
+                    let mut loaded = plugins.loaded.lock().unwrap();
+                    loaded[0].call_raw("on_socket_data", &[bytes], &[handle], &[]);
+                    logged = loaded[0].store.data_mut().actions.drain(..).any(|a| a == Action::Log("pong".into()));
+                }
+            }
+            if logged {
+                break;
+            }
+        }
+        assert!(logged, "the plugin heard the answer");
+        plugins.net.close_all();
     }
 
     #[test]

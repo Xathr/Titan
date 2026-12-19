@@ -163,6 +163,19 @@ happened by returning `1`; `0` lets it go ahead.
 | `on_second` | | | Once a second while players are online. |
 | `on_server_stop` | | | The server is stopping (players are still online). |
 | `on_timer` | id | | A timer set with `schedule` has gone off. |
+| `on_damage` | player, cause, amount | 1 to spare them | A player is about to be hurt. `cause` is the game's damage type (`fall`, `lava`, `mob_attack`, `cactus`, `ender_pearl`...); `amount` is in tenths of a point (35 is 3.5, a heart and three quarters), after armour. |
+| `on_attack` | attacker, victim | 1 to stop it | One player hits another. |
+| `on_kill` | player, creature | | A player killed a creature, by the game's name for it (`zombie`, `cow`). |
+| `on_item_use` | player, item | 1 to stop it | A player right-clicks with an item, not at a block (eating, throwing, drawing a bow). |
+| `on_drop` | player, item, count | 1 to stop it | A player drops items with Q (`count` is 1) or Ctrl+Q (the stack). |
+| `on_world_change` | player, dimension | | A player went to `overworld`, `the_nether` or `the_end`. |
+| `on_advancement` | player, advancement | | A player completed an advancement, for example `story/mine_stone`. |
+| `on_socket_open` | handle | | A connection made with `tcp_connect` is ready. (Network events: see below.) |
+| `on_socket_data` | data, handle | | Bytes came in on a connection. `data` is any bytes, not always text. |
+| `on_socket_close` | reason, handle | | A connection is closed: the other side went, or it could not be made (`reason` says why; empty when it simply ended). |
+| `on_socket_accept` | peer, listener, handle | | Someone connected to a port the plugin listens on. `peer` is their address, `handle` the new connection. |
+| `on_udp` | peer, data, handle | | A datagram came to a UDP socket. |
+| `on_http` | body, id, status | | A web request finished. `status` is the HTTP status, or 0 if it could not be made (then `body` says why). |
 | `titan_alloc` | len | pointer | Needed by any plugin with events that take text. |
 | `titan_free` | pointer, len | | Optional: called when the server is done with text it handed over. |
 
@@ -195,7 +208,76 @@ happened by returning `1`; `0` lets it go ahead.
 | `cancel_timer` | id | | Stops a timer. |
 | `online_players` | out pointer, capacity | length | Writes the names of the players online, one per line, into the plugin's memory if they fit in `capacity` bytes, and returns how many bytes they need (call again with more room if that is more than you gave). |
 
-Chat text may use `§` colour codes, for example `§a` for green and `§c` for red.
+| `get_player_dimension` | player, out pointer, capacity | length, or -1 | Writes `overworld`, `the_nether` or `the_end`. |
+| `get_player_uuid` | player, out pointer, capacity | length, or -1 | Writes the player's UUID, for example `069a79f4-44e9-4726-a5be-fca90e38aaf5`. |
+| `get_player_rotation` | player, out pointer | 1 if online | Writes the yaw and pitch as two little-endian `f32`s (8 bytes). |
+| `get_game_mode` | player | mode, or -1 | 0 survival, 1 creative, 2 adventure, 3 spectator. |
+| `get_player_health` | player | health (`f32`), or -1 | In points: 20 is full (ten hearts). |
+| `get_player_food` | player | food, or -1 | 0 to 20. |
+| `play_sound` | player, sound, volume (`f32`), pitch (`f32`) | | Plays a sound to one player where they stand, for example `entity.experience_orb.pickup`, 1.0, 1.0. |
+| `show_title` | player, title, subtitle, fade in, stay, fade out | | Shows a big title (and a smaller line under it; may be empty) on a player's screen. The times are in ticks, for example 10, 70, 20. |
+| `spawn_particle` | name, x, y, z (`f64`), count | | Shows particles at a spot to the players near it, for example `heart`. |
+| `now_millis` | | milliseconds (`i64`) | The real time, in milliseconds since 1970. |
+| `random` | | number (`i64`) | A random number. |
+| `read_config` | out pointer, capacity | length, or -1 | The plugin's own settings file, `plugins/<name>.toml`, as text, for the plugin to read as it likes; -1 if there is none. |
+| `write_default_config` | text | | Writes the settings file, but only if there is none yet, so the server owner's changes are kept. Call it in `on_load`. |
+
+Chat text, titles and messages may use `§` colour codes, for example `§a` for green and `§c` for red, and `§#rrggbb` for any colour.
+
+### The network
+
+A plugin may connect to other programs, listen for connections, use UDP and
+make web requests: to talk to a Discord bot, a website, a database proxy or
+another server. Because a plugin with the network can send anything it sees
+anywhere, **it is off unless the server's owner allows it**, by name, in
+`titan.toml`:
+
+```toml
+plugin_network = ["discord-bridge"]   # or ["*"] for every plugin
+```
+
+Every network call returns -2 to a plugin that is not allowed, and the console
+says once how to allow it.
+
+None of it waits: a call returns at once with a handle (a number above 0) or
+-1 if it failed, and what happens later arrives as events on the next tick
+(`on_socket_open`, `on_socket_data`, `on_socket_close`, `on_socket_accept`,
+`on_udp`, `on_http`, above). A slow or silent peer never holds the server up.
+
+| Import | Arguments | Returns | What it does |
+|---|---|---|---|
+| `tcp_connect` | host, port | handle, or -1 | Starts a connection to `host:port` (a name or an address). Sends made before it is open wait for it; `on_socket_open` says when it is, `on_socket_close` if it could not be made. |
+| `tcp_listen` | port | handle, or -1 | Listens for connections on a port (on every address). Each arrives with `on_socket_accept`. |
+| `socket_send` | handle, data | 1, or 0 | Sends bytes on a connection (at most 64 KB at once). 0 if it is closed, not this plugin's, or too far behind. |
+| `socket_close` | handle | | Closes a connection, listener or UDP socket. |
+| `udp_bind` | port | handle, or -1 | A UDP socket on a port (0 for any free one). Datagrams arrive with `on_udp`. |
+| `udp_send` | handle, address, data | 1, or 0 | Sends a datagram to `host:port`. |
+| `http_request` | method, url, headers, body | id, or -1 | Makes a web request (`http://` or `https://`). `headers` is `Name: value` lines (may be empty). The answer comes with `on_http` (the body cut at 1 MB). |
+
+Each plugin may have 32 handles open at once (connections, listeners, UDP
+sockets and requests waiting for an answer). Everything a plugin has open is
+closed when plugins are reloaded or the server stops.
+
+A web request from Rust, for example to post to a Discord webhook:
+
+```rust
+#[link(wasm_import_module = "titan")]
+unsafe extern "C" {
+    fn http_request(method: *const u8, method_len: usize, url: *const u8, url_len: usize,
+                    headers: *const u8, headers_len: usize, body: *const u8, body_len: usize) -> i32;
+}
+
+fn post(url: &str, json: &str) -> i32 {
+    let (method, headers) = ("POST", "Content-Type: application/json");
+    unsafe { http_request(method.as_ptr(), method.len(), url.as_ptr(), url.len(),
+                          headers.as_ptr(), headers.len(), json.as_ptr(), json.len()) }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn on_http(body: *const u8, len: usize, id: i32, status: i32) {
+    // status 204 is Discord's "done"; anything else, `body` says what went wrong.
+}
+```
 
 ## Other languages
 
