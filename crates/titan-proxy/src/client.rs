@@ -157,9 +157,8 @@ impl Connection {
             (Uuid::from_u128(offline_uuid(&name)), name, Vec::new())
         };
 
-        // Banned, not on the whitelist, or closed for maintenance: told now, before any
-        // server hears of them.
-        if let Some(reason) = proxy.refusal(&name, uuid, self.peer.ip()) {
+        // Closed for maintenance: told now, before any server hears of them.
+        if let Some(reason) = proxy.refusal(&name, uuid) {
             crate::info!("§c! §f{name}§r ({}) was turned away: {reason}", self.peer.ip());
             return self.refuse(&reason).await;
         }

@@ -177,10 +177,6 @@ particular servers, for one proxy behind several domain names.
 | `send <player\|all> <server>` | Move players |
 | `kick <player> [reason]` | Disconnect a player |
 | `alert <message>` | Say something to everyone |
-| `ban <player> [reason]` | Keep a player, UUID or address off every server |
-| `unban <player>`, `banlist` | Lift a ban; show them all |
-| `whitelist on\|off\|list` | Let in only the players on the whitelist |
-| `whitelist add\|remove <player>` | Change who is on it |
 | `maintenance on [kick]\|off` | Close the network to everyone but admins |
 | `reload` | Read `titan-proxy.toml` again without disconnecting anyone |
 | `stats` | How much has passed through |
@@ -190,24 +186,17 @@ particular servers, for one proxy behind several domain names.
 the rest while players stay on. If the file has a mistake, nothing changes and
 the mistake is named. Only `bind` and `worker_threads` need a restart.
 
-## Bans, the whitelist and maintenance
+## Maintenance
 
-These are checked once, at the proxy, so they cover every server behind it
-and nobody who is turned away reaches one.
+`maintenance on` in the console lets only admins join and shows
+`maintenance_motd` in the server list, with "Maintenance" in place of the
+player count. Players already on stay on, unless you type
+`maintenance on kick`. `maintenance off` opens the network again. To start
+closed, set `maintenance = true`.
 
-- **`banned.txt`** lists who may not join: a name, a UUID or an address on
-  each line, with the reason after it if you like. `ban` and `unban` in the
-  console change the file; a banned player who is online is disconnected at
-  once.
-- **`whitelist.txt`** lists who may join while the whitelist is on
-  (`whitelist = true`, or `whitelist on` in the console). Admins always may.
-- **Maintenance** (`maintenance on`) lets only admins join and shows
-  `maintenance_motd` in the server list, with "Maintenance" in place of the
-  player count. Players already on stay on, unless you type
-  `maintenance on kick`.
-
-Both files sit beside `titan-proxy.toml`, are made on first start, and are
-read again by `reload`.
+Bans and whitelists are not the proxy's business: each server keeps its own,
+as it would without a proxy. Because the proxy passes on every player's real
+UUID and address, a server's bans work just the same behind it.
 
 ## Which servers are up
 

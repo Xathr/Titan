@@ -5,7 +5,6 @@
 //! servers without disconnecting. The servers can be Titan, Paper, Folia,
 //! Purpur or anything else that speaks the game's protocol.
 
-mod access;
 mod backend;
 mod client;
 mod commands;
@@ -93,9 +92,6 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
     match config.compression_threshold {
         t if t >= 0 => info!("Compression on above {t} bytes{}", if config.compress_local { "" } else { " (not for players on the local network)" }),
         _ => info!("Compression off"),
-    }
-    if proxy.whitelist.load(Relaxed) {
-        info!("The whitelist is §aon§r: only players in whitelist.txt and admins may join");
     }
     if proxy.maintenance.load(Relaxed) {
         warn!("Maintenance is on: only admins may join. \"maintenance off\" opens the network again.");
@@ -214,63 +210,6 @@ fn command(proxy: &Proxy, line: &str) -> bool {
             }
             info!("[Proxy] {message}");
         }
-        "ban" => match words.next() {
-            Some(who) => {
-                let reason = words.collect::<Vec<_>>().join(" ");
-                match proxy.access.write().unwrap_or_else(|e| e.into_inner()).ban(who, &reason) {
-                    Ok(_) => info!("Banned {who} from the network{}", if reason.is_empty() { String::new() } else { format!(": {reason}") }),
-                    Err(e) => error!("{e}"),
-                }
-                // Whoever it is goes now: by name, or everyone from that address.
-                let shown = if reason.is_empty() { "You are banned from this network.".to_owned() } else { format!("You are banned from this network: {reason}") };
-                for player in proxy.everyone() {
-                    let id = &player.identity;
-                    if id.name.eq_ignore_ascii_case(who) || id.uuid.to_string().eq_ignore_ascii_case(who) || id.addr.ip().to_string() == who {
-                        player.ask(Control::Kick(shown.clone()));
-                    }
-                }
-            }
-            None => info!("Usage: ban <player, UUID or address> [reason]"),
-        },
-        "unban" | "pardon" => match words.next() {
-            Some(who) => match proxy.access.write().unwrap_or_else(|e| e.into_inner()).unban(who) {
-                Ok(true) => info!("{who} is no longer banned."),
-                Ok(false) => info!("{who} was not banned."),
-                Err(e) => error!("{e}"),
-            },
-            None => info!("Usage: unban <player, UUID or address>"),
-        },
-        "banlist" => {
-            let bans = proxy.access.read().unwrap_or_else(|e| e.into_inner()).bans();
-            info!("{} banned", bans.len());
-            for (who, reason) in bans {
-                info!("  {who}{}", if reason.is_empty() { String::new() } else { format!("§7: {reason}") });
-            }
-        }
-        "whitelist" => {
-            let change = |done: Result<bool, String>, yes: &str, no: &str| match done {
-                Ok(true) => info!("{yes}"),
-                Ok(false) => info!("{no}"),
-                Err(e) => error!("{e}"),
-            };
-            match (words.next(), words.next()) {
-                (Some("on"), _) => {
-                    proxy.whitelist.store(true, Relaxed);
-                    info!("The whitelist is §aon§r: only players in whitelist.txt and admins may join. Players already on stay on.");
-                }
-                (Some("off"), _) => {
-                    proxy.whitelist.store(false, Relaxed);
-                    info!("The whitelist is §coff§r.");
-                }
-                (Some("add"), Some(who)) => change(proxy.access.write().unwrap_or_else(|e| e.into_inner()).allow(who), &format!("{who} is on the whitelist."), &format!("{who} was on the whitelist already.")),
-                (Some("remove"), Some(who)) => change(proxy.access.write().unwrap_or_else(|e| e.into_inner()).disallow(who), &format!("{who} is off the whitelist."), &format!("{who} was not on the whitelist.")),
-                (Some("list"), _) => {
-                    let names = proxy.access.read().unwrap_or_else(|e| e.into_inner()).whitelisted();
-                    info!("The whitelist is {} and has {} on it: {}", if proxy.whitelist.load(Relaxed) { "on" } else { "off" }, names.len(), names.join(", "));
-                }
-                _ => info!("Usage: whitelist on|off|list, whitelist add|remove <player>"),
-            }
-        }
         "maintenance" => match (words.next(), words.next()) {
             (Some("on"), kick) => {
                 proxy.maintenance.store(true, Relaxed);
@@ -317,10 +256,6 @@ fn command(proxy: &Proxy, line: &str) -> bool {
             info!("list                      who is online, by server");
             info!("send <player|all> <server>  move players to a server");
             info!("kick <player> [reason]    disconnect a player");
-            info!("ban <player> [reason]     keep a player (or a UUID or an address) off every server");
-            info!("unban <player>            lift a ban; \"banlist\" shows them");
-            info!("whitelist on|off|list     let in only the players on the whitelist");
-            info!("whitelist add|remove <player>");
             info!("maintenance on [kick]|off close the network to everyone but admins");
             info!("alert <message>           say something to everyone");
             info!("stop                      stop the proxy");

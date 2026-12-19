@@ -39,7 +39,9 @@ pub struct Config {
     pub restricted_servers: Vec<String>,
     pub disabled_commands: Vec<String>,
     pub disabled_plugin_requests: Vec<String>,
-    pub whitelist: bool,
+    /// No longer a setting (each server keeps its own whitelist); still read so
+    /// that a settings file written by an earlier version starts.
+    pub(crate) whitelist: Option<bool>,
     pub maintenance: bool,
     pub maintenance_motd: String,
     pub show_players_in_list: bool,
@@ -91,7 +93,7 @@ impl Default for Config {
             restricted_servers: Vec::new(),
             disabled_commands: Vec::new(),
             disabled_plugin_requests: Vec::new(),
-            whitelist: false,
+            whitelist: None,
             maintenance: false,
             maintenance_motd: "§cDown for maintenance. Back soon!".to_owned(),
             show_players_in_list: true,
@@ -139,11 +141,6 @@ ping_passthrough = false
 # Show who is online when the mouse is over the player count in the server list.
 show_players_in_list = true
 # A picture for the server list: put a 64x64 PNG called server-icon.png beside this file.
-
-# Only players listed in whitelist.txt (and admins) may join. Players in banned.txt can
-# never join. Both files are beside this one and cover every server behind the proxy;
-# "ban", "unban" and "whitelist" in the console change them.
-whitelist = false
 
 # Start with the network closed to everyone but admins, with this message in the server
 # list. "maintenance on" and "maintenance off" in the console switch it while running.
@@ -266,6 +263,9 @@ impl Config {
         let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
         let mut config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         config.check()?;
+        if config.whitelist.take().is_some() {
+            crate::warn!("`whitelist` is no longer a proxy setting and is ignored: each server keeps its own whitelist and bans. The line can be removed from {}.", path.display());
+        }
         if config.needs_secret() {
             config.secret = load_secret(&path.with_file_name(&config.forwarding_secret_file))?;
         }
@@ -429,6 +429,13 @@ mod tests {
         assert_eq!(config.servers_for("other"), ["a"]);
         assert_eq!((config.forwarding_for("a"), config.forwarding_for("b")), (Forwarding::Modern, Forwarding::Legacy));
         assert!(config.needs_secret());
+    }
+
+    #[test]
+    fn a_settings_file_from_before_the_whitelist_was_dropped_still_starts() {
+        let config: Config = toml::from_str("whitelist = false\nmaintenance = true").unwrap();
+        config.check().unwrap();
+        assert!(config.maintenance);
     }
 
     #[test]

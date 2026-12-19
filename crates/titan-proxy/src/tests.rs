@@ -982,33 +982,19 @@ async fn turned_away(addr: SocketAddr, name: &str) -> String {
 }
 
 #[tokio::test]
-async fn bans_the_whitelist_and_maintenance_are_checked_once_for_every_server() {
+async fn maintenance_closes_the_network_to_everyone_but_admins() {
     let lobby = Server::start(kind("lobby")).await;
     let (addr, proxy) = proxy_with(&[("lobby", &lobby)], |config| config.admins = vec!["Boss".to_owned()]).await;
 
-    // A ban takes the player off at once and keeps them off, with the reason shown.
-    let (mut griefer, ids) = join(addr, "Griefer").await;
-    assert!(crate::command(&proxy, "ban griefer broke the spawn"));
-    let last = griefer.recv_until(ids.c_disconnect).await;
-    assert!(String::from_utf8_lossy(&last.last().unwrap().1).contains("broke the spawn"));
-    assert!(turned_away(addr, "Griefer").await.contains("banned from this network: broke the spawn"));
-    crate::command(&proxy, "pardon Griefer");
-    let (_back, _) = join(addr, "Griefer").await;
-
-    // The whitelist lets in those on it, and admins.
-    crate::command(&proxy, "whitelist add Friend");
-    crate::command(&proxy, "whitelist on");
-    assert!(turned_away(addr, "Stranger").await.contains("whitelist"));
-    let (_friend, _) = join(addr, "friend").await;
+    let (_someone, ids) = join(addr, "Someone").await;
     let (mut boss, _) = join(addr, "Boss").await;
-    crate::command(&proxy, "whitelist off");
 
     // Maintenance: only admins get in, the server list says so, and "kick" clears the rest out.
     let (mut player, _) = join(addr, "Player").await;
     let before = server_list(addr, "h").await;
-    assert_eq!(before["players"]["online"], 4);
+    assert_eq!(before["players"]["online"], 3);
     let names: Vec<&str> = before["players"]["sample"].as_array().unwrap().iter().map(|p| p["name"].as_str().unwrap()).collect();
-    assert_eq!(names, ["Boss", "Griefer", "Player", "friend"], "who is online, for the mouse over the count");
+    assert_eq!(names, ["Boss", "Player", "Someone"], "who is online, for the mouse over the count");
     crate::command(&proxy, "maintenance on kick");
     let last = player.recv_until(ids.c_disconnect).await;
     assert!(String::from_utf8_lossy(&last.last().unwrap().1).contains("maintenance"));
@@ -1021,7 +1007,7 @@ async fn bans_the_whitelist_and_maintenance_are_checked_once_for_every_server() 
     assert_eq!(lobby.got(false, PLAIN).await, b"still on");
     crate::command(&proxy, "maintenance off");
     let (_again, _) = join(addr, "Latecomer").await;
-    assert_eq!(lobby.logins().iter().filter(|l| l.name == "Stranger").count(), 0, "those turned away never reached a server");
+    assert_eq!(lobby.logins().iter().filter(|l| l.name == "Latecomer").count(), 1, "turned away, they never reached a server; let in, once");
 }
 
 #[tokio::test]
@@ -1134,7 +1120,5 @@ async fn the_server_list_has_a_picture_and_a_message_for_each_address() {
     assert_eq!(plain["favicon"], "data:image/png;base64,iVBORw0KGgpub3QgcmVhbGx5IGEgcGljdHVyZQ==");
     assert_eq!(plain["players"]["sample"].as_array().map(Vec::len), Some(0));
     assert_eq!(server_list(addr, "Survival.Example.com").await["description"]["text"], "Survival");
-    // The lists were made beside the settings, with their notes.
-    assert!(dir.join("banned.txt").exists() && dir.join("whitelist.txt").exists());
     let _ = std::fs::remove_dir_all(dir);
 }

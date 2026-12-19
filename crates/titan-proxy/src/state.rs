@@ -12,7 +12,6 @@ use titan_protocol::packets::login::Property;
 use tokio::sync::mpsc::UnboundedSender;
 use uuid::Uuid;
 
-use crate::access::Access;
 use crate::config::Config;
 
 /// Something asked of a player's connection from outside it.
@@ -151,10 +150,7 @@ pub struct Proxy {
     /// Where the settings are read from.
     pub path: PathBuf,
     pub limiter: Limiter,
-    /// Who is banned and who is on the whitelist.
-    pub access: RwLock<Access>,
-    /// Whether only whitelisted players, or only admins, may join just now.
-    pub whitelist: AtomicBool,
+    /// Whether only admins may join just now.
     pub maintenance: AtomicBool,
     /// Servers that did not answer when last asked whether they are up.
     down: RwLock<HashSet<String>>,
@@ -173,12 +169,10 @@ pub struct Proxy {
 impl Proxy {
     pub fn new(config: Config, path: PathBuf) -> Self {
         let agent = ureq::AgentBuilder::new().timeout(std::time::Duration::from_secs(10)).max_idle_connections(2).build();
-        // Without a settings file (as in tests) the lists start empty and stay in memory.
         let dir = path.parent().map(Path::to_owned).unwrap_or_default();
-        let access = if path.as_os_str().is_empty() { Access::default() } else { Access::load(&dir).unwrap_or_default() };
-        let (whitelist, maintenance) = (AtomicBool::new(config.whitelist), AtomicBool::new(config.maintenance));
+        let maintenance = AtomicBool::new(config.maintenance);
         let icon = RwLock::new(if path.as_os_str().is_empty() { None } else { read_icon(&dir) });
-        Self { config: RwLock::new(Arc::new(config)), path, limiter: Limiter::default(), access: RwLock::new(access), whitelist, maintenance, down: RwLock::new(HashSet::new()), icon, keys: ServerKeys::deferred(), agent, players: Mutex::new(HashMap::new()), connections: AtomicUsize::new(0), status_cache: Mutex::new(HashMap::new()) }
+        Self { config: RwLock::new(Arc::new(config)), path, limiter: Limiter::default(), maintenance, down: RwLock::new(HashSet::new()), icon, keys: ServerKeys::deferred(), agent, players: Mutex::new(HashMap::new()), connections: AtomicUsize::new(0), status_cache: Mutex::new(HashMap::new()) }
     }
 
     /// The settings as they are now.
@@ -199,14 +193,10 @@ impl Proxy {
             needs_restart.push("worker_threads");
         }
         crate::log::set_debug(new.debug);
-        // The lists and the picture are read again too. The two switches follow the file
-        // only if the file's own setting changed: otherwise what the console set stands.
+        // The picture is read again too. Maintenance follows the file only if the
+        // file's own setting changed: otherwise what the console set stands.
         let dir = self.path.parent().map(Path::to_owned).unwrap_or_default();
-        *self.access.write().unwrap_or_else(|e| e.into_inner()) = Access::load(&dir)?;
         *self.icon.write().unwrap_or_else(|e| e.into_inner()) = read_icon(&dir);
-        if new.whitelist != old.whitelist {
-            self.whitelist.store(new.whitelist, Ordering::Relaxed);
-        }
         if new.maintenance != old.maintenance {
             self.maintenance.store(new.maintenance, Ordering::Relaxed);
         }
@@ -225,23 +215,11 @@ impl Proxy {
         self.limiter.enter(ip, config.max_connections_per_ip, config.new_connections_per_ip).then(|| Slot { proxy: self.clone(), ip: Some(ip) })
     }
 
-    /// Why a player may not join, if they may not: banned, not on the whitelist,
-    /// or the network is closed for maintenance. Admins get past the last two.
-    pub fn refusal(&self, name: &str, uuid: Uuid, ip: IpAddr) -> Option<String> {
-        let access = self.access.read().unwrap_or_else(|e| e.into_inner());
-        if let Some(reason) = access.ban_of(name, uuid, ip) {
-            return Some(if reason.is_empty() { "You are banned from this network.".to_owned() } else { format!("You are banned from this network: {reason}") });
-        }
-        if self.config().is_admin(name, uuid) {
-            return None;
-        }
-        if self.maintenance.load(Ordering::Relaxed) {
-            return Some("The network is down for maintenance. Please come back later.".to_owned());
-        }
-        if self.whitelist.load(Ordering::Relaxed) && !access.is_whitelisted(name, uuid) {
-            return Some("You are not on this network's whitelist.".to_owned());
-        }
-        None
+    /// Why a player may not join, if they may not: the network is closed for
+    /// maintenance and they are not an admin. (Bans and whitelists are each
+    /// server's own business.)
+    pub fn refusal(&self, name: &str, uuid: Uuid) -> Option<String> {
+        (self.maintenance.load(Ordering::Relaxed) && !self.config().is_admin(name, uuid)).then(|| "The network is down for maintenance. Please come back later.".to_owned())
     }
 
     pub fn icon(&self) -> Option<Arc<str>> {
