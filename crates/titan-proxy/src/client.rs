@@ -1,0 +1,353 @@
+//! A player's side of the proxy: the handshake, the server list and login.
+//!
+//! The proxy is the server as far as the player's game can tell. It checks
+//! the account with Mojang itself, in whichever way the player's version
+//! does it, and only then looks for a server to put the player on.
+
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use titan_multiversion::auth::{AuthOutcome, check_url, outcome};
+use titan_multiversion::crypto::{random_bytes, server_hash};
+use titan_multiversion::key_exchange::Exchange;
+use titan_multiversion::proto::buf::offline_uuid;
+use titan_multiversion::proto::login as wire_login;
+use titan_protocol::crypto::ciphers;
+use titan_protocol::packets::login::Property;
+use titan_protocol::text::plain_json;
+use titan_protocol::{Reader, WriteExt};
+use tokio::net::TcpStream;
+use uuid::Uuid;
+
+use crate::ids::{self, login};
+use crate::state::{Identity, Proxy};
+use crate::wire::{Inbound, Outbound};
+
+/// How long a player has to get through the handshake and login.
+const LOGIN_TIME: Duration = Duration::from_secs(30);
+const OPTION_ENCRYPTION: u8 = 1;
+const OPTION_COMPRESSION: u8 = 2;
+
+/// A player who is through login and waiting in the configuration phase.
+pub struct Client {
+    pub inbound: Inbound,
+    pub outbound: Outbound,
+    pub identity: Identity,
+}
+
+fn bad(what: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, what)
+}
+
+/// Sees a new connection through to the end of login. `None` if it was only
+/// asking for the server list, or was turned away.
+pub async fn accept(stream: TcpStream, peer: SocketAddr, proxy: &Arc<Proxy>) -> io::Result<Option<Client>> {
+    let _ = stream.set_nodelay(true);
+    let (read, write) = stream.into_split();
+    let mut conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, proxy.config.compression_level), peer };
+    match tokio::time::timeout(LOGIN_TIME, conn.greet(proxy)).await {
+        Ok(Ok(Some(identity))) => Ok(Some(Client { inbound: conn.inbound, outbound: conn.outbound, identity })),
+        Ok(Ok(None)) => Ok(None),
+        Ok(Err(e)) => Err(e),
+        Err(_) => Err(io::ErrorKind::TimedOut.into()),
+    }
+}
+
+struct Connection {
+    inbound: Inbound,
+    outbound: Outbound,
+    peer: SocketAddr,
+}
+
+impl Connection {
+    async fn greet(&mut self, proxy: &Arc<Proxy>) -> io::Result<Option<Identity>> {
+        if proxy.config.proxy_protocol {
+            if let Some(real) = self.proxy_header().await? {
+                self.peer = real;
+            }
+        }
+        let (id, body) = self.inbound.next_packet().await?;
+        if id != 0 {
+            return Err(bad("not a handshake"));
+        }
+        let mut r = Reader::new(&body);
+        let protocol = r.read_varint().map_err(|_| bad("a bad handshake"))?;
+        let host = r.read_string(255).map_err(|_| bad("a bad handshake"))?;
+        let _port = r.read_u16().map_err(|_| bad("a bad handshake"))?;
+        let intent = r.read_varint().map_err(|_| bad("a bad handshake"))?;
+        // Mod loaders add their own notes after a NUL; a typed address may end in a dot.
+        let host = host.split('\0').next().unwrap_or("").trim_end_matches('.').to_ascii_lowercase();
+        match intent {
+            1 => {
+                self.status(proxy, protocol).await?;
+                Ok(None)
+            }
+            2 | 3 => self.login(proxy, protocol, host).await,
+            _ => Err(bad("an unknown handshake intent")),
+        }
+    }
+
+    /// Answers the game's server list.
+    async fn status(&mut self, proxy: &Arc<Proxy>, protocol: i32) -> io::Result<()> {
+        loop {
+            let (id, body) = self.inbound.next_packet().await?;
+            match id {
+                0 => {
+                    let json = match proxy.config.ping_passthrough {
+                        true => crate::backend::status(proxy, protocol).await,
+                        false => None,
+                    };
+                    let json = json.unwrap_or_else(|| own_status(proxy, protocol));
+                    let mut out = Vec::with_capacity(json.len() + 3);
+                    out.write_string(&json);
+                    self.outbound.send(0, &out).await?;
+                }
+                1 => {
+                    self.outbound.send(1, &body).await?;
+                    return Ok(());
+                }
+                _ => return Err(bad("an unexpected packet in the server list exchange")),
+            }
+        }
+    }
+
+    async fn refuse(&mut self, message: &str) -> io::Result<Option<Identity>> {
+        let mut out = Vec::new();
+        out.write_string(&plain_json(message));
+        self.outbound.send(login::C_DISCONNECT, &out).await?;
+        Ok(None)
+    }
+
+    async fn login(&mut self, proxy: &Arc<Proxy>, protocol: i32, host: String) -> io::Result<Option<Identity>> {
+        if !ids::supported(protocol) {
+            let message = format!("This server takes Minecraft {} to {}.", ids::version_name(ids::OLDEST), ids::version_name(ids::NEWEST));
+            return self.refuse(&message).await;
+        }
+        let (id, body) = self.inbound.next_packet().await?;
+        if id != login::S_START {
+            return Err(bad("expected the start of login"));
+        }
+        let start = wire_login::parse_login_start(protocol, &body).map_err(|_| bad("a bad login start"))?;
+        let name = start.name.to_owned();
+        if name.is_empty() || name.len() > 16 || !name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_') {
+            return self.refuse("Invalid characters in username").await;
+        }
+
+        let (uuid, name, properties) = if proxy.config.online_mode {
+            match self.verify(proxy, protocol, &name).await? {
+                Some(profile) => profile,
+                None => return Ok(None),
+            }
+        } else {
+            (Uuid::from_u128(offline_uuid(&name)), name, Vec::new())
+        };
+
+        // Compression: versions before 26.4 switch it on as soon as they are told the
+        // threshold; from 26.4 it starts once login has been acknowledged.
+        let threshold = if is_local(self.peer.ip()) && !proxy.config.compress_local { -1 } else { proxy.config.compression_threshold };
+        let late = protocol >= 778;
+        if threshold >= 0 {
+            let mut out = Vec::new();
+            out.write_varint(threshold);
+            self.outbound.send(login::C_COMPRESSION, &out).await?;
+            if !late {
+                self.outbound.threshold = threshold;
+                self.inbound.compressed = true;
+            }
+        }
+        let options = if threshold >= 0 { OPTION_COMPRESSION } else { 0 };
+        let props: Vec<(&str, &str, Option<&str>)> = properties.iter().map(|p| (p.name.as_str(), p.value.as_str(), p.signature.as_deref())).collect();
+        let session = u128::from_be_bytes(random_bytes(16).try_into().expect("16 bytes"));
+        self.outbound.send(login::C_SUCCESS, &wire_login::login_finished(protocol, uuid.as_u128(), &name, &props, session, options)).await?;
+
+        let (id, _) = self.inbound.next_packet().await?;
+        if id != login::S_ACKNOWLEDGED {
+            return Err(bad("expected login to be acknowledged"));
+        }
+        if threshold >= 0 && late {
+            self.outbound.threshold = threshold;
+            self.inbound.compressed = true;
+        }
+        Ok(Some(Identity { uuid, name, properties, addr: self.peer, protocol, host }))
+    }
+
+    /// Encrypts the connection and checks the account with Mojang. `None` if
+    /// the player was turned away.
+    async fn verify(&mut self, proxy: &Arc<Proxy>, protocol: i32, name: &str) -> io::Result<Option<(Uuid, String, Vec<Property>)>> {
+        let ip = proxy.config.prevent_proxy_connections.then(|| self.peer.ip().to_string());
+        let (digest, pending) = if protocol >= 778 {
+            // 26.4: both sides swap keys and derive the stream keys from them.
+            let exchange = Exchange::new(protocol, true);
+            self.outbound.send(login::C_ENCRYPTION, &wire_login::encryption_request_26_4(exchange.salt, exchange.public_key(), true)).await?;
+            let (id, body) = self.inbound.next_packet().await?;
+            if id != login::S_ENCRYPTION {
+                return Err(bad("expected the key exchange"));
+            }
+            let (key, signature) = wire_login::parse_key_exchange_response(&body).map_err(|_| bad("a bad key exchange"))?;
+            let Ok(done) = exchange.finish(key, signature, name) else {
+                return self.refuse("Encryption failed.").await.map(|_| None);
+            };
+            (done.digest, Some(done.keys))
+        } else {
+            // Older versions: the player picks the key and sends it under the proxy's public key.
+            let keys = proxy.clone();
+            let der = tokio::task::spawn_blocking(move || keys.keys.public_der().map(<[u8]>::to_vec)).await.map_err(io::Error::other)?.map_err(io::Error::other)?;
+            let token = random_bytes(4);
+            self.outbound.send(login::C_ENCRYPTION, &wire_login::encryption_request(protocol, &der, &token)).await?;
+            let (id, body) = self.inbound.next_packet().await?;
+            if id != login::S_ENCRYPTION {
+                return Err(bad("expected the encryption response"));
+            }
+            let (secret, answered) = wire_login::parse_encryption_response(protocol, &body).map_err(|_| bad("a bad encryption response"))?;
+            let secret = proxy.keys.decrypt(secret).map_err(|_| bad("an undecipherable secret"))?;
+            let answered = proxy.keys.decrypt(answered.unwrap_or_default()).map_err(|_| bad("an undecipherable token"))?;
+            let Ok(key) = <[u8; 16]>::try_from(secret.as_slice()) else {
+                return Err(bad("a secret of the wrong length"));
+            };
+            if answered != token {
+                return Err(bad("the wrong token"));
+            }
+            let (encrypt, decrypt) = ciphers(&key, &key, &key, &key);
+            self.outbound.enable_encryption(encrypt);
+            self.inbound.enable_encryption(decrypt);
+            (server_hash("", &secret, &der), None)
+        };
+
+        let url = check_url(&proxy.config.session_server, name, &digest, ip.as_deref());
+        let agent = proxy.agent.clone();
+        let answer = tokio::task::spawn_blocking(move || match agent.get(&url).call() {
+            Ok(reply) => {
+                let status = reply.status();
+                let mut body = Vec::new();
+                match io::Read::read_to_end(&mut io::Read::take(reply.into_reader(), 1 << 20), &mut body) {
+                    Ok(_) => outcome(status, &body),
+                    Err(e) => AuthOutcome::Error(e.to_string()),
+                }
+            }
+            Err(ureq::Error::Status(status, _)) => outcome(status, &[]),
+            Err(e) => AuthOutcome::Error(e.to_string()),
+        })
+        .await
+        .unwrap_or_else(|e| AuthOutcome::Error(e.to_string()));
+        let profile = match answer {
+            AuthOutcome::Ok(profile) => profile,
+            AuthOutcome::InvalidSession => {
+                crate::info!("{name} ({}) could not be verified by Mojang", self.peer.ip());
+                return self.refuse("Failed to verify username! Try restarting your game and the launcher.").await.map(|_| None);
+            }
+            AuthOutcome::Error(e) => {
+                crate::info!("Could not check {name}'s account: {e}");
+                return self.refuse("Could not reach the authentication servers. Please try again.").await.map(|_| None);
+            }
+        };
+
+        if let Some(keys) = pending {
+            self.outbound.send(login::C_APPLY_OPTIONS, &[OPTION_ENCRYPTION]).await?;
+            let (id, _) = self.inbound.next_packet().await?;
+            if id != login::S_OPTIONS_APPLIED {
+                return Err(bad("expected the options to be applied"));
+            }
+            let (encrypt, decrypt) = ciphers(&keys.outbound_key, &keys.outbound_iv, &keys.inbound_key, &keys.inbound_iv);
+            self.outbound.enable_encryption(encrypt);
+            self.inbound.enable_encryption(decrypt);
+        }
+        let properties = profile.properties.into_iter().map(|p| Property { name: p.name, value: p.value, signature: p.signature }).collect();
+        Ok(Some((Uuid::from_u128(profile.id), profile.name, properties)))
+    }
+
+    /// Reads the PROXY protocol header a front such as HAProxy puts before
+    /// everything else: the player's real address, or `None` if it gives none.
+    async fn proxy_header(&mut self) -> io::Result<Option<SocketAddr>> {
+        loop {
+            match parse_proxy_header(self.inbound.unread())? {
+                Some((used, addr)) => {
+                    self.inbound.skip(used);
+                    return Ok(addr);
+                }
+                None => self.inbound.fill().await?,
+            }
+        }
+    }
+}
+
+/// Whether an address is on this machine or the local network.
+fn is_local(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
+        IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local()) || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+/// A PROXY protocol header at the start of `buf`: how long it is and the
+/// address it gives. `Ok(None)` while more bytes are needed.
+fn parse_proxy_header(buf: &[u8]) -> io::Result<Option<(usize, Option<SocketAddr>)>> {
+    const V2: [u8; 12] = [0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A];
+    if buf.len() >= 12 && buf[..12] == V2 {
+        if buf.len() < 16 {
+            return Ok(None);
+        }
+        let len = usize::from(u16::from_be_bytes([buf[14], buf[15]]));
+        if buf.len() < 16 + len {
+            return Ok(None);
+        }
+        let data = &buf[16..16 + len];
+        let addr = match (buf[12] & 0x0F, buf[13] >> 4) {
+            // A real connection passed on, over IPv4 or IPv6.
+            (1, 1) if data.len() >= 12 => Some(SocketAddr::new(IpAddr::V4(Ipv4Addr::new(data[0], data[1], data[2], data[3])), u16::from_be_bytes([data[8], data[9]]))),
+            (1, 2) if data.len() >= 36 => {
+                let ip: [u8; 16] = data[..16].try_into().expect("16 bytes");
+                Some(SocketAddr::new(IpAddr::V6(Ipv6Addr::from(ip)), u16::from_be_bytes([data[32], data[33]])))
+            }
+            _ => None,
+        };
+        return Ok(Some((16 + len, addr)));
+    }
+    if buf.starts_with(b"PROXY ") || (buf.len() < 6 && b"PROXY ".starts_with(buf)) || (buf.len() < 12 && V2.starts_with(buf)) {
+        let Some(end) = buf.windows(2).position(|w| w == b"\r\n") else {
+            return if buf.len() > 107 { Err(bad("a PROXY header that is too long")) } else { Ok(None) };
+        };
+        let line = std::str::from_utf8(&buf[..end]).map_err(|_| bad("a bad PROXY header"))?;
+        let mut parts = line.split(' ').skip(2);
+        let addr = match (parts.next().and_then(|ip| ip.parse::<IpAddr>().ok()), parts.nth(1).and_then(|port| port.parse::<u16>().ok())) {
+            (Some(ip), Some(port)) => Some(SocketAddr::new(ip, port)),
+            _ => None,
+        };
+        return Ok(Some((end + 2, addr)));
+    }
+    Err(bad("the PROXY header is missing (proxy_protocol is on)"))
+}
+
+/// The proxy's own entry for the game's server list.
+fn own_status(proxy: &Proxy, protocol: i32) -> String {
+    // A client is told its own version is spoken if it is one of those taken,
+    // so the entry does not show as out of date.
+    let shown = if ids::supported(protocol) { protocol } else { ids::NEWEST };
+    serde_json::json!({
+        "version": { "name": format!("Titan Proxy {}-{}", ids::version_name(ids::OLDEST), ids::version_name(ids::NEWEST)), "protocol": shown },
+        "players": { "max": proxy.config.max_players, "online": proxy.online() },
+        "description": { "text": proxy.config.motd },
+    })
+    .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn proxy_headers_of_both_kinds_are_read() {
+        let v1 = b"PROXY TCP4 203.0.113.7 10.0.0.1 51234 25565\r\n\x10\x00";
+        assert_eq!(parse_proxy_header(v1).unwrap(), Some((v1.len() - 2, Some("203.0.113.7:51234".parse().unwrap()))));
+        assert_eq!(parse_proxy_header(b"PROXY UNKNOWN\r\n").unwrap(), Some((15, None)));
+        assert_eq!(parse_proxy_header(b"PROXY TCP4 203.0").unwrap(), None, "not all here yet");
+        assert_eq!(parse_proxy_header(b"PRO").unwrap(), None);
+        let mut v2 = vec![0x0D, 0x0A, 0x0D, 0x0A, 0x00, 0x0D, 0x0A, 0x51, 0x55, 0x49, 0x54, 0x0A, 0x21, 0x11, 0, 12];
+        v2.extend([203, 0, 113, 7, 10, 0, 0, 1, 0xC8, 0x22, 0x63, 0xDD]);
+        assert_eq!(parse_proxy_header(&v2).unwrap(), Some((28, Some("203.0.113.7:51234".parse().unwrap()))));
+        assert_eq!(parse_proxy_header(&v2[..20]).unwrap(), None);
+        // A game handshake where a header should be is refused.
+        assert!(parse_proxy_header(&[0x10, 0x00, 0x8B, 0x06, 0x09, b'l', b'o', b'c', b'a', b'l', b'h', b'o', b's', b't']).is_err());
+    }
+}

@@ -1,0 +1,228 @@
+//! Text sent to players, in the form their version reads.
+//!
+//! From 1.20.3 text components travel as NBT; 1.20.2 still takes JSON in a
+//! string. Login disconnects are JSON in every version.
+
+use serde_json::Value;
+use titan_protocol::WriteExt;
+use titan_protocol::text::{plain_json, write_styled_nbt};
+
+/// The first version whose text components are NBT.
+const NBT_SINCE: i32 = 765;
+
+/// Text with `§` colour codes as a component for a client on `protocol`.
+pub fn component(protocol: i32, text: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(text.len() + 24);
+    if protocol >= NBT_SINCE {
+        write_styled_nbt(&mut out, text);
+    } else {
+        // The old colour codes still work inside a JSON component's text.
+        out.write_string(&plain_json(text));
+    }
+    out
+}
+
+/// A JSON component (as a server's login disconnect carries) as a component
+/// for a client on `protocol`.
+pub fn component_from_json(protocol: i32, json: &str) -> Vec<u8> {
+    let mut out = Vec::with_capacity(json.len() + 8);
+    if protocol < NBT_SINCE {
+        out.write_string(json);
+        return out;
+    }
+    match serde_json::from_str::<Value>(json) {
+        Ok(value) => {
+            let value = normal(value);
+            out.push(tag_of(&value));
+            write_payload(&mut out, &value);
+        }
+        Err(_) => write_styled_nbt(&mut out, json),
+    }
+    out
+}
+
+/// A component in JSON may be a bare array, which stands for its first entry
+/// with the rest appended; NBT has no such short form.
+fn normal(value: Value) -> Value {
+    match value {
+        Value::Array(mut items) if !items.is_empty() => {
+            let first = items.remove(0);
+            let mut first = match normal(first) {
+                Value::Object(map) => map,
+                other => serde_json::Map::from_iter([("text".to_owned(), other)]),
+            };
+            if !items.is_empty() {
+                first.insert("extra".to_owned(), Value::Array(items));
+            }
+            Value::Object(first)
+        }
+        Value::Array(_) | Value::Null => Value::String(String::new()),
+        other => other,
+    }
+}
+
+fn tag_of(value: &Value) -> u8 {
+    match value {
+        Value::Bool(_) => 1,
+        Value::Number(n) if n.is_f64() => 6,
+        Value::Number(_) => 3,
+        Value::String(_) => 8,
+        Value::Array(_) => 9,
+        Value::Object(_) => 10,
+        Value::Null => 8,
+    }
+}
+
+fn write_nbt_string(out: &mut Vec<u8>, text: &str) {
+    // Modified UTF-8 differs from UTF-8 only for NUL and characters beyond the
+    // basic plane; those are replaced rather than sent wrongly.
+    let safe: String;
+    let text = if text.chars().any(|c| c == '\0' || c as u32 > 0xFFFF) {
+        safe = text.chars().map(|c| if c == '\0' || c as u32 > 0xFFFF { '?' } else { c }).collect();
+        &safe
+    } else {
+        text
+    };
+    let bytes = &text.as_bytes()[..text.len().min(65535)];
+    out.write_u16(bytes.len() as u16);
+    out.write_bytes(bytes);
+}
+
+fn write_payload(out: &mut Vec<u8>, value: &Value) {
+    match value {
+        Value::Bool(b) => out.push(u8::from(*b)),
+        Value::Number(n) if n.is_f64() => out.write_f64(n.as_f64().unwrap_or(0.0)),
+        Value::Number(n) => out.write_i32(n.as_i64().unwrap_or(0) as i32),
+        Value::String(s) => write_nbt_string(out, s),
+        Value::Null => write_nbt_string(out, ""),
+        Value::Array(items) => {
+            // A list holds one kind of tag: anything that is not a compound is wrapped in one.
+            let all_same = items.first().map(tag_of).filter(|t| items.iter().all(|i| tag_of(i) == *t));
+            match all_same {
+                Some(tag) => {
+                    out.push(tag);
+                    out.write_i32(items.len() as i32);
+                    items.iter().for_each(|i| write_payload(out, i));
+                }
+                None if items.is_empty() => {
+                    out.push(0);
+                    out.write_i32(0);
+                }
+                None => {
+                    out.push(10);
+                    out.write_i32(items.len() as i32);
+                    for item in items {
+                        match item {
+                            Value::Object(_) => write_payload(out, item),
+                            other => {
+                                out.push(tag_of(other));
+                                write_nbt_string(out, "text");
+                                write_payload(out, other);
+                                out.push(0);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Value::Object(map) => {
+            for (key, v) in map {
+                out.push(tag_of(v));
+                write_nbt_string(out, key);
+                write_payload(out, v);
+            }
+            out.push(0);
+        }
+    }
+}
+
+/// The readable text of a JSON component, for the console.
+pub fn plain_of_json(json: &str) -> String {
+    fn walk(value: &Value, out: &mut String) {
+        match value {
+            Value::String(s) => out.push_str(s),
+            Value::Array(items) => items.iter().for_each(|i| walk(i, out)),
+            Value::Object(map) => {
+                if let Some(Value::String(s)) = map.get("text") {
+                    out.push_str(s);
+                } else if let Some(Value::String(s)) = map.get("translate") {
+                    out.push_str(s);
+                }
+                if let Some(extra) = map.get("extra") {
+                    walk(extra, out);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = String::new();
+    match serde_json::from_str::<Value>(json) {
+        Ok(value) => walk(&value, &mut out),
+        Err(_) => out.push_str(json),
+    }
+    out
+}
+
+/// A string as Java's `DataOutput.writeUTF` writes it (plugin messages).
+pub fn write_utf(out: &mut Vec<u8>, text: &str) {
+    let bytes = &text.as_bytes()[..text.len().min(65535)];
+    out.write_u16(bytes.len() as u16);
+    out.write_bytes(bytes);
+}
+
+/// Reads a `writeUTF` string from the front of `data`, moving past it.
+pub fn read_utf(data: &mut &[u8]) -> Option<String> {
+    let len = usize::from(u16::from_be_bytes([*data.first()?, *data.get(1)?]));
+    let text = std::str::from_utf8(data.get(2..2 + len)?).ok()?.to_owned();
+    *data = &data[2 + len..];
+    Some(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_is_json_for_1_20_2_and_nbt_after() {
+        let old = component(764, "hi");
+        assert_eq!(&old[1..], br#"{"text":"hi"}"#);
+        let new = component(765, "hi");
+        assert_eq!(new[0], 10, "a compound");
+    }
+
+    #[test]
+    fn a_servers_json_reason_becomes_nbt() {
+        let nbt = component_from_json(779, r#"{"translate":"multiplayer.disconnect.not_whitelisted","color":"red","bold":true}"#);
+        let mut expected = vec![10u8];
+        expected.extend([1, 0, 4]);
+        expected.extend(b"bold");
+        expected.push(1);
+        expected.extend([8, 0, 5]);
+        expected.extend(b"color");
+        expected.extend([0, 3]);
+        expected.extend(b"red");
+        expected.extend([8, 0, 9]);
+        expected.extend(b"translate");
+        expected.extend([0, 38]);
+        expected.extend(b"multiplayer.disconnect.not_whitelisted");
+        expected.push(0);
+        assert_eq!(nbt, expected);
+        // A bare string stays a string tag; mixed lists are made of compounds.
+        assert_eq!(component_from_json(779, "\"bye\""), [8, 0, 3, b'b', b'y', b'e']);
+        let mixed = component_from_json(779, r#"{"text":"a","extra":["b",{"text":"c"}]}"#);
+        assert!(mixed.windows(7).any(|w| w == [9, 0, 5, b'e', b'x', b't', b'r']));
+        assert_eq!(component_from_json(764, "\"bye\"")[1..], *b"\"bye\"");
+        assert_eq!(plain_of_json(r#"{"text":"You are ","extra":[{"text":"banned"}]}"#), "You are banned");
+    }
+
+    #[test]
+    fn java_strings_round_trip() {
+        let mut out = Vec::new();
+        write_utf(&mut out, "Connect");
+        write_utf(&mut out, "lobby");
+        let mut data = out.as_slice();
+        assert_eq!(read_utf(&mut data).as_deref(), Some("Connect"));
+        assert_eq!(read_utf(&mut data).as_deref(), Some("lobby"));
+        assert_eq!(read_utf(&mut data), None);
+    }
+}

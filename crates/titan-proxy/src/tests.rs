@@ -1,0 +1,814 @@
+//! The proxy end to end: a pretend game on one side, pretend servers on the
+//! other, and the real proxy between them.
+
+use std::collections::BTreeMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use titan_multiversion::proto::login as wire_login;
+use titan_protocol::forwarding::{self, Forwarded};
+use titan_protocol::{Reader, WriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+
+use crate::config::{Config, Forwarding};
+use crate::ids::{self, Ids, login};
+use crate::state::Proxy;
+use crate::wire::{Inbound, Outbound};
+
+const SECRET: &[u8] = b"s3cret";
+/// A packet of the play phase that means nothing to the proxy, in every version.
+const PLAIN: i32 = 2;
+/// A packet of the configuration phase that means nothing to the proxy.
+const DATA: i32 = 7;
+
+/// One end of a connection, for the pretend game and the pretend servers.
+struct Conn {
+    inbound: Inbound,
+    outbound: Outbound,
+}
+
+impl Conn {
+    fn new(stream: TcpStream) -> Self {
+        let (read, write) = stream.into_split();
+        Self { inbound: Inbound::new(read), outbound: Outbound::new(write, 4) }
+    }
+
+    async fn send(&mut self, id: i32, body: &[u8]) {
+        self.outbound.send(id, body).await.unwrap();
+    }
+
+    async fn try_recv(&mut self) -> Option<(i32, Vec<u8>)> {
+        tokio::time::timeout(Duration::from_secs(5), self.inbound.next_packet()).await.expect("a packet in time").ok()
+    }
+
+    async fn recv(&mut self) -> (i32, Vec<u8>) {
+        self.try_recv().await.expect("the connection stays open")
+    }
+
+    /// Reads until a packet with this number, returning those before it too.
+    async fn recv_until(&mut self, id: i32) -> Vec<(i32, Vec<u8>)> {
+        let mut seen = Vec::new();
+        loop {
+            let packet = self.recv().await;
+            let found = packet.0 == id;
+            seen.push(packet);
+            if found {
+                return seen;
+            }
+        }
+    }
+
+    fn compress(&mut self, threshold: i32) {
+        self.outbound.threshold = threshold;
+        self.inbound.compressed = true;
+    }
+}
+
+fn string(text: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.write_string(text);
+    out
+}
+
+/// What a pretend server saw of one login.
+#[derive(Debug, Clone)]
+struct Login {
+    protocol: i32,
+    host: String,
+    name: String,
+    forwarded: Option<Forwarded>,
+}
+
+#[derive(Default)]
+struct Seen {
+    logins: Vec<Login>,
+    /// Packets from the game: `(configuration phase?, number, body)`.
+    packets: Vec<(bool, i32, Vec<u8>)>,
+    /// Connections that have closed.
+    closed: usize,
+}
+
+/// The way to send a packet to the player a pretend server has in play.
+type ToPlayer = Mutex<Option<UnboundedSender<(i32, Vec<u8>)>>>;
+
+/// A pretend server: takes logins as a real one behind a proxy would, sends a
+/// little of its own in each phase, and records what reaches it.
+struct Server {
+    addr: SocketAddr,
+    seen: Arc<Mutex<Seen>>,
+    /// Sends a packet to the player most recently logged in.
+    to_player: Arc<ToPlayer>,
+}
+
+#[derive(Clone, Copy)]
+struct ServerKind {
+    name: &'static str,
+    /// The compression threshold it asks for; negative for none.
+    threshold: i32,
+    /// Whether it asks the proxy who the player is.
+    modern: bool,
+    /// Turn every player away at login, with this JSON reason.
+    refuse: Option<&'static str>,
+}
+
+fn kind(name: &'static str) -> ServerKind {
+    ServerKind { name, threshold: -1, modern: true, refuse: None }
+}
+
+impl Server {
+    async fn start(kind: ServerKind) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = Arc::new(Mutex::new(Seen::default()));
+        let to_player = Arc::new(Mutex::new(None));
+        let (seen2, to_player2) = (seen.clone(), to_player.clone());
+        tokio::spawn(async move {
+            loop {
+                let (stream, _) = listener.accept().await.unwrap();
+                let (seen, to_player) = (seen2.clone(), to_player2.clone());
+                tokio::spawn(async move {
+                    let _ = Self::serve(Conn::new(stream), kind, &seen, &to_player).await;
+                    seen.lock().unwrap().closed += 1;
+                });
+            }
+        });
+        Self { addr, seen, to_player }
+    }
+
+    async fn serve(mut conn: Conn, kind: ServerKind, seen: &Mutex<Seen>, to_player: &ToPlayer) -> Option<()> {
+        let (id, body) = conn.try_recv().await?;
+        assert_eq!(id, 0);
+        let mut r = Reader::new(&body);
+        let protocol = r.read_varint().unwrap();
+        let host = r.read_string(32767).unwrap();
+        r.read_u16().unwrap();
+        if r.read_varint().unwrap() == 1 {
+            // The server list.
+            conn.try_recv().await?;
+            conn.send(0, &string(&format!("{{\"description\":\"{}\"}}", kind.name))).await;
+            return None;
+        }
+        let ids = ids::for_protocol(protocol).unwrap();
+        let (id, body) = conn.try_recv().await?;
+        assert_eq!(id, login::S_START);
+        let name = Reader::new(&body).read_string(16).unwrap();
+        if let Some(reason) = kind.refuse {
+            conn.send(login::C_DISCONNECT, &string(reason)).await;
+            return None;
+        }
+        let mut forwarded = None;
+        if kind.modern {
+            let mut ask = Vec::new();
+            ask.write_varint(7);
+            ask.write_string(forwarding::CHANNEL);
+            ask.push(4);
+            conn.send(login::C_PLUGIN_REQUEST, &ask).await;
+            let (id, body) = conn.try_recv().await?;
+            assert_eq!(id, login::S_PLUGIN_RESPONSE);
+            let mut r = Reader::new(&body);
+            assert_eq!(r.read_varint().unwrap(), 7);
+            assert!(r.read_bool().unwrap());
+            forwarded = forwarding::verify(SECRET, r.read_bytes(r.remaining()).unwrap());
+            assert!(forwarded.is_some(), "the proxy signed the details with the shared secret");
+        }
+        let late = protocol >= 778;
+        if kind.threshold >= 0 {
+            let mut out = Vec::new();
+            out.write_varint(kind.threshold);
+            conn.send(login::C_COMPRESSION, &out).await;
+            if !late {
+                conn.compress(kind.threshold);
+            }
+        }
+        let options = if kind.threshold >= 0 { 2 } else { 0 };
+        conn.send(login::C_SUCCESS, &wire_login::login_finished(protocol, 1, &name, &[], 2, options)).await;
+        let (id, _) = conn.try_recv().await?;
+        assert_eq!(id, login::S_ACKNOWLEDGED);
+        if late && kind.threshold >= 0 {
+            conn.compress(kind.threshold);
+        }
+        seen.lock().unwrap().logins.push(Login { protocol, host, name, forwarded });
+
+        // Configuration: something of its own, then on to play.
+        conn.send(DATA, format!("configuring {}", kind.name).as_bytes()).await;
+        conn.send(ids.cc_finish, &[]).await;
+        loop {
+            let (id, body) = conn.try_recv().await?;
+            seen.lock().unwrap().packets.push((true, id, body));
+            if id == ids.sc_finish {
+                break;
+            }
+        }
+        let (tx, mut rx) = unbounded_channel();
+        *to_player.lock().unwrap() = Some(tx);
+        conn.send(PLAIN, format!("world of {}", kind.name).as_bytes()).await;
+        loop {
+            tokio::select! {
+                packet = conn.inbound.next_packet() => {
+                    let (id, body) = packet.ok()?;
+                    seen.lock().unwrap().packets.push((false, id, body));
+                }
+                Some((id, body)) = rx.recv() => conn.send(id, &body).await,
+            }
+        }
+    }
+
+    fn send(&self, id: i32, body: &[u8]) {
+        self.to_player.lock().unwrap().as_ref().expect("a player in play").send((id, body.to_vec())).unwrap();
+    }
+
+    fn logins(&self) -> Vec<Login> {
+        self.seen.lock().unwrap().logins.clone()
+    }
+
+    /// Waits until the server has had a packet with this number from the game.
+    async fn got(&self, configuration: bool, id: i32) -> Vec<u8> {
+        for _ in 0..500 {
+            if let Some((_, _, body)) = self.seen.lock().unwrap().packets.iter().rev().find(|(c, i, _)| *c == configuration && *i == id) {
+                return body.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the server never had packet {id}");
+    }
+
+    async fn closed(&self, connections: usize) {
+        for _ in 0..500 {
+            if self.seen.lock().unwrap().closed >= connections {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the server's connection stayed open");
+    }
+}
+
+/// Starts the proxy in front of these servers; players are tried on them in order.
+async fn proxy_with(servers: &[(&str, &Server)], change: impl FnOnce(&mut Config)) -> (SocketAddr, Arc<Proxy>) {
+    let mut config = Config {
+        online_mode: false,
+        servers: servers.iter().map(|(name, server)| ((*name).to_owned(), server.addr.to_string())).collect::<BTreeMap<_, _>>(),
+        try_order: servers.iter().map(|(name, _)| (*name).to_owned()).collect(),
+        connect_timeout_seconds: 2,
+        ..Config::default()
+    };
+    change(&mut config);
+    let proxy = Arc::new(Proxy::new(config, SECRET.to_vec()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let serving = proxy.clone();
+    tokio::spawn(async move {
+        loop {
+            let (stream, peer) = listener.accept().await.unwrap();
+            crate::connection(stream, peer, serving.clone());
+        }
+    });
+    (addr, proxy)
+}
+
+async fn proxy(servers: &[(&str, &Server)]) -> (SocketAddr, Arc<Proxy>) {
+    proxy_with(servers, |_| {}).await
+}
+
+fn handshake(protocol: i32, host: &str, intent: i32) -> Vec<u8> {
+    let mut out = Vec::new();
+    out.write_varint(protocol);
+    out.write_string(host);
+    out.write_u16(25565);
+    out.write_varint(intent);
+    out
+}
+
+/// A pretend game: logs in (without encryption) and stops in the configuration phase.
+async fn join_as(addr: SocketAddr, protocol: i32, name: &str, host: &str) -> (Conn, &'static Ids) {
+    let mut conn = Conn::new(TcpStream::connect(addr).await.unwrap());
+    conn.send(0, &handshake(protocol, host, 2)).await;
+    let mut start = string(name);
+    start.write_uuid(uuid::Uuid::nil());
+    conn.send(login::S_START, &start).await;
+    finish_login(&mut conn, protocol).await;
+    (conn, ids::for_protocol(protocol).unwrap())
+}
+
+/// The end of login, the same with or without encryption: compression, success, acknowledgement.
+async fn finish_login(conn: &mut Conn, protocol: i32) -> Vec<u8> {
+    let late = protocol >= 778;
+    let mut threshold = None;
+    loop {
+        let (id, body) = conn.recv().await;
+        match id {
+            login::C_COMPRESSION => {
+                threshold = Some(Reader::new(&body).read_varint().unwrap());
+                if !late {
+                    conn.compress(threshold.unwrap());
+                }
+            }
+            login::C_SUCCESS => {
+                conn.send(login::S_ACKNOWLEDGED, &[]).await;
+                if let (true, Some(threshold)) = (late, threshold) {
+                    assert_eq!(body.last(), Some(&2), "compression is among the options");
+                    conn.compress(threshold);
+                }
+                return body;
+            }
+            other => panic!("unexpected login packet {other}"),
+        }
+    }
+}
+
+/// Goes from configuration into the world, as a game does: says its settings
+/// and brand, and acknowledges the end of configuration.
+async fn into_play(conn: &mut Conn, ids: &Ids, first: bool) -> Vec<(i32, Vec<u8>)> {
+    if first {
+        conn.send(ids.sc_client_information, b"my settings").await;
+        let mut brand = string("minecraft:brand");
+        brand.extend_from_slice(&string("vanilla"));
+        conn.send(ids.sc_payload, &brand).await;
+    }
+    let seen = conn.recv_until(ids.cc_finish).await;
+    conn.send(ids.sc_finish, &[]).await;
+    seen
+}
+
+async fn join(addr: SocketAddr, name: &str) -> (Conn, &'static Ids) {
+    let (mut conn, ids) = join_as(addr, 779, name, "play.example.com").await;
+    into_play(&mut conn, ids, true).await;
+    assert_eq!(conn.recv().await.0, PLAIN, "the server's world");
+    (conn, ids)
+}
+
+fn command(ids: &Ids, line: &str) -> (i32, Vec<u8>) {
+    (ids.s_chat_command, string(line))
+}
+
+#[tokio::test]
+async fn a_player_is_put_on_the_first_server_with_their_identity_passed_on() {
+    let lobby = Server::start(kind("lobby")).await;
+    let (addr, proxy) = proxy(&[("lobby", &lobby)]).await;
+    let (mut game, ids) = join_as(addr, 779, "Steve", "Play.Example.com.").await;
+    let configuration = into_play(&mut game, ids, true).await;
+    assert_eq!(configuration[0], (DATA, b"configuring lobby".to_vec()), "the server's packets arrive as it sent them");
+    assert_eq!(game.recv().await, (PLAIN, b"world of lobby".to_vec()));
+
+    let login = &lobby.logins()[0];
+    assert_eq!((login.protocol, login.name.as_str()), (779, "Steve"));
+    let forwarded = login.forwarded.as_ref().unwrap();
+    assert_eq!(forwarded.address, "127.0.0.1", "the player's own address");
+    assert_eq!(forwarded.uuid.to_string(), "5627dd98-e6be-3c21-b8a8-e92344183641", "the offline UUID of Steve");
+    assert_eq!(lobby.got(true, ids.sc_client_information).await, b"my settings");
+
+    // Both ways in play, untouched.
+    game.send(PLAIN, b"a step").await;
+    assert_eq!(lobby.got(false, PLAIN).await, b"a step");
+    lobby.send(PLAIN, b"a block");
+    assert_eq!(game.recv().await, (PLAIN, b"a block".to_vec()));
+    assert_eq!(proxy.names_on("lobby"), ["Steve"]);
+
+    // The player leaves: the server sees them go and the proxy forgets them.
+    drop(game);
+    lobby.closed(1).await;
+    for _ in 0..200 {
+        if proxy.online() == 0 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the proxy still lists the player");
+}
+
+#[tokio::test]
+async fn the_server_command_moves_a_player_without_disconnecting_them() {
+    let lobby = Server::start(kind("lobby")).await;
+    let survival = Server::start(kind("survival")).await;
+    let (addr, proxy) = proxy(&[("lobby", &lobby), ("survival", &survival)]).await;
+    let (mut game, ids) = join(addr, "Alex").await;
+
+    // The lobby shows a boss bar: it would stay on screen for good after a move.
+    let mut bar = vec![9u8; 16];
+    bar.push(0);
+    bar.extend_from_slice(b"rest of the bar");
+    lobby.send(ids.c_boss_event, &bar);
+    assert_eq!(game.recv().await.0, ids.c_boss_event);
+
+    let (id, body) = command(ids, "server survival");
+    game.send(id, &body).await;
+    let before = game.recv_until(ids.c_start_configuration).await;
+    let mut removed = vec![9u8; 16];
+    removed.push(1);
+    assert!(before.contains(&(ids.c_boss_event, removed)), "the old server's boss bar is taken down: {before:?}");
+    assert!(before.iter().any(|(id, _)| *id == ids.c_system_chat), "and the player is told what is happening");
+    lobby.closed(1).await;
+
+    // Whatever the game still sends before it has gone back to configuration is for nobody.
+    game.send(PLAIN, b"a last step").await;
+    game.send(ids.s_configuration_acknowledged, &[]).await;
+    let configuration = into_play(&mut game, ids, false).await;
+    assert_eq!(configuration[0], (DATA, b"configuring survival".to_vec()));
+    assert_eq!(game.recv().await, (PLAIN, b"world of survival".to_vec()));
+    // The new server hears the settings and brand the game gave when it first joined.
+    assert_eq!(survival.got(true, ids.sc_client_information).await, b"my settings");
+    assert!(survival.got(true, ids.sc_payload).await.ends_with(b"vanilla"));
+    assert!(!survival.seen.lock().unwrap().packets.iter().any(|(_, _, body)| body == b"a last step"));
+    assert!(lobby.seen.lock().unwrap().packets.iter().all(|(_, id, body)| *id != ids.s_chat_command || body != &string("server survival")), "the command was the proxy's, not the server's");
+    assert_eq!((proxy.names_on("lobby").len(), proxy.names_on("survival")), (0, vec!["Alex".to_owned()]));
+
+    // Play goes on with the new server.
+    game.send(PLAIN, b"hello survival").await;
+    assert_eq!(survival.got(false, PLAIN).await, b"hello survival");
+
+    // Commands that are not the proxy's still reach the server; mistakes are answered.
+    let (id, body) = command(ids, "gamemode creative");
+    game.send(id, &body).await;
+    assert_eq!(survival.got(false, ids.s_chat_command).await, string("gamemode creative"));
+    for line in ["server nowhere", "server survival", "server"] {
+        let (id, body) = command(ids, line);
+        game.send(id, &body).await;
+        assert_eq!(game.recv().await.0, ids.c_system_chat, "{line}");
+    }
+}
+
+#[tokio::test]
+async fn a_player_turned_out_of_a_server_is_moved_to_the_next() {
+    let lobby = Server::start(kind("lobby")).await;
+    let other = Server::start(kind("other")).await;
+    let (addr, _) = proxy(&[("lobby", &lobby), ("other", &other)]).await;
+    let (mut game, ids) = join(addr, "Kicked").await;
+    lobby.send(ids.c_disconnect, b"\x08\x00\x06banned");
+    let before = game.recv_until(ids.c_start_configuration).await;
+    let mut reason = b"\x08\x00\x06banned".to_vec();
+    reason.push(0);
+    assert!(before.contains(&(ids.c_system_chat, reason)), "the reason is shown in chat as the server gave it: {before:?}");
+    game.send(ids.s_configuration_acknowledged, &[]).await;
+    into_play(&mut game, ids, false).await;
+    assert_eq!(game.recv().await, (PLAIN, b"world of other".to_vec()));
+
+    // With nowhere else to go, the player is disconnected with the server's own reason.
+    let only = Server::start(kind("only")).await;
+    let (addr, _) = proxy(&[("only", &only)]).await;
+    let (mut game, ids) = join(addr, "Kicked").await;
+    only.send(ids.c_disconnect, b"\x08\x00\x03bye");
+    let last = game.recv_until(ids.c_disconnect).await;
+    assert_eq!(last.last().unwrap().1, b"\x08\x00\x03bye");
+    assert!(game.try_recv().await.is_none(), "and the connection is closed");
+}
+
+#[tokio::test]
+async fn a_server_that_is_down_or_refuses_is_passed_over_when_joining() {
+    let down = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let down_addr = down.local_addr().unwrap();
+    drop(down);
+    let full = Server::start(ServerKind { refuse: Some("{\"text\":\"Server is full\"}"), ..kind("full") }).await;
+    let lobby = Server::start(kind("lobby")).await;
+    let (addr, _) = proxy_with(&[("full", &full), ("lobby", &lobby)], |config| {
+        config.servers.insert("down".to_owned(), down_addr.to_string());
+        config.try_order.insert(0, "down".to_owned());
+    })
+    .await;
+    let (mut game, ids) = join_as(addr, 779, "Patient", "h").await;
+    into_play(&mut game, ids, true).await;
+    assert_eq!(game.recv().await, (PLAIN, b"world of lobby".to_vec()));
+
+    // If every server fails, the last reason is what the player is shown.
+    let (addr, _) = proxy(&[("full", &full)]).await;
+    let (mut game, ids) = join_as(addr, 779, "Unlucky", "h").await;
+    let (id, body) = game.recv().await;
+    assert_eq!(id, ids.cc_disconnect, "still in configuration, so a configuration disconnect");
+    assert_eq!(body, [10, 8, 0, 4, b't', b'e', b'x', b't', 0, 14, b'S', b'e', b'r', b'v', b'e', b'r', b' ', b'i', b's', b' ', b'f', b'u', b'l', b'l', 0], "the server's JSON reason, as NBT");
+}
+
+#[tokio::test]
+async fn packets_survive_every_mix_of_compression() {
+    let big: Vec<u8> = (0..40_000u32).map(|i| (i * 7 % 251) as u8).collect();
+    for (server_threshold, compress_players) in [(-1, false), (-1, true), (64, false), (64, true), (1000, true)] {
+        let lobby = Server::start(ServerKind { threshold: server_threshold, ..kind("lobby") }).await;
+        let (addr, _) = proxy_with(&[("lobby", &lobby)], |config| {
+            config.compress_local = compress_players;
+            config.compression_threshold = 256;
+        })
+        .await;
+        let (mut game, ids) = join(addr, "Squeezed").await;
+        assert_eq!(game.inbound.compressed, compress_players);
+        let what = format!("server threshold {server_threshold}, players compressed: {compress_players}");
+        for size in [1, 100, 300, 2000, big.len()] {
+            lobby.send(PLAIN, &big[..size]);
+            assert_eq!(game.recv().await, (PLAIN, big[..size].to_vec()), "{what}, {size} bytes to the game");
+            game.send(PLAIN, &big[..size]).await;
+            let got = loop {
+                let got = lobby.got(false, PLAIN).await;
+                if got.len() == size {
+                    break got;
+                }
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            };
+            assert_eq!(got, &big[..size], "{what}, {size} bytes to the server");
+        }
+        // Packets the proxy reads are found whether or not they were compressed.
+        let mut reason = vec![8u8, 1, 44];
+        reason.extend(std::iter::repeat_n(b'x', 300));
+        lobby.send(ids.c_disconnect, &reason);
+        let last = game.recv_until(ids.c_disconnect).await;
+        assert_eq!(last.last().unwrap().1, reason, "{what}");
+    }
+}
+
+#[tokio::test]
+async fn the_oldest_version_is_spoken_in_its_own_numbers_and_text() {
+    let lobby = Server::start(kind("lobby")).await;
+    let other = Server::start(kind("other")).await;
+    let (addr, _) = proxy(&[("lobby", &lobby), ("other", &other)]).await;
+    let (mut game, ids) = join_as(addr, 764, "Oldie", "h").await;
+    assert_eq!((ids.cc_finish, ids.c_start_configuration, ids.s_chat_command_signed), (2, 101, -1));
+    into_play(&mut game, ids, true).await;
+    assert_eq!(game.recv().await.0, PLAIN);
+    assert_eq!(lobby.logins()[0].protocol, 764, "the server is spoken to in the player's version");
+
+    // 1.20.2 has only the signed kind of command, which also counts chat seen: the
+    // server must still be told the count when the proxy keeps the command.
+    let mut line = string("server other");
+    line.write_i64(1);
+    line.write_i64(2);
+    line.write_varint(0);
+    line.write_varint(5);
+    line.extend_from_slice(&[0, 0, 0]);
+    game.send(ids.s_chat_command, &line).await;
+    assert_eq!(lobby.got(false, ids.s_chat_ack).await, [5]);
+    let before = game.recv_until(ids.c_start_configuration).await;
+    let chat = before.iter().find(|(id, _)| *id == ids.c_system_chat).expect("a line of chat");
+    assert!(chat.1.starts_with(&string("{\"text\":\"§7Connecting you to other...\"}")), "JSON text for 1.20.2");
+    game.send(ids.s_configuration_acknowledged, &[]).await;
+    into_play(&mut game, ids, false).await;
+    assert_eq!(game.recv().await, (PLAIN, b"world of other".to_vec()));
+}
+
+#[tokio::test]
+async fn versions_the_proxy_does_not_take_are_told_so() {
+    let lobby = Server::start(kind("lobby")).await;
+    let (addr, _) = proxy(&[("lobby", &lobby)]).await;
+    let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
+    game.send(0, &handshake(763, "h", 2)).await;
+    game.send(login::S_START, &string("TooOld")).await;
+    let (id, body) = game.recv().await;
+    assert_eq!(id, login::C_DISCONNECT);
+    assert!(String::from_utf8_lossy(&body).contains("1.20.2 to 26.4.1"));
+    assert!(lobby.logins().is_empty());
+}
+
+#[tokio::test]
+async fn plugins_on_a_server_can_ask_things_of_the_proxy() {
+    let lobby = Server::start(kind("lobby")).await;
+    let games = Server::start(kind("games")).await;
+    let (addr, _) = proxy(&[("lobby", &lobby), ("games", &games)]).await;
+    let (mut game, ids) = join(addr, "Plugged").await;
+    let message = |parts: &[&str]| {
+        let mut out = string("bungeecord:main");
+        parts.iter().for_each(|p| crate::text::write_utf(&mut out, p));
+        out
+    };
+
+    lobby.send(ids.c_payload, &message(&["GetServer"]));
+    assert_eq!(lobby.got(false, ids.s_payload).await, message(&["GetServer", "lobby"]));
+    lobby.send(ids.c_payload, &message(&["PlayerList", "lobby"]));
+    for _ in 0..200 {
+        if lobby.got(false, ids.s_payload).await == message(&["PlayerList", "lobby", "Plugged"]) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(lobby.got(false, ids.s_payload).await, message(&["PlayerList", "lobby", "Plugged"]));
+
+    // A game cannot speak to the server in the proxy's name.
+    game.send(ids.s_payload, &message(&["GetServer", "forged"])).await;
+    game.send(PLAIN, b"after").await;
+    lobby.got(false, PLAIN).await;
+    assert!(!lobby.seen.lock().unwrap().packets.iter().any(|(_, _, body)| body == &message(&["GetServer", "forged"])));
+
+    // Other plugin channels pass through.
+    let mut other = string("example:channel");
+    other.extend_from_slice(b"data");
+    lobby.send(ids.c_payload, &other);
+    assert_eq!(game.recv().await, (ids.c_payload, other));
+
+    // "Connect" is how a lobby plugin sends a player to a game.
+    lobby.send(ids.c_payload, &message(&["Connect", "games"]));
+    game.recv_until(ids.c_start_configuration).await;
+    game.send(ids.s_configuration_acknowledged, &[]).await;
+    into_play(&mut game, ids, false).await;
+    assert_eq!(game.recv().await, (PLAIN, b"world of games".to_vec()));
+}
+
+#[tokio::test]
+async fn older_servers_are_told_who_a_player_is_in_the_handshake() {
+    let spigot = Server::start(ServerKind { modern: false, ..kind("spigot") }).await;
+    let (addr, _) = proxy_with(&[("spigot", &spigot)], |config| {
+        config.server_forwarding.insert("spigot".to_owned(), Forwarding::Legacy);
+    })
+    .await;
+    join(addr, "Legacy").await;
+    let host = spigot.logins()[0].host.clone();
+    let parts: Vec<&str> = host.split('\0').collect();
+    assert_eq!(parts.len(), 4, "host, address, UUID, properties: {host:?}");
+    assert_eq!((parts[1], parts[2].len(), parts[3]), ("127.0.0.1", 32, "[]"));
+
+    // A server set up for modern forwarding that does not ask is not trusted with the player.
+    let silent = Server::start(ServerKind { modern: false, ..kind("silent") }).await;
+    let (addr, _) = proxy(&[("silent", &silent)]).await;
+    let (mut game, ids) = join_as(addr, 779, "Careful", "h").await;
+    assert_eq!(game.recv().await.0, ids.cc_disconnect);
+    assert!(silent.logins().is_empty());
+}
+
+#[tokio::test]
+async fn players_who_typed_a_given_address_go_to_its_servers() {
+    let lobby = Server::start(kind("lobby")).await;
+    let creative = Server::start(kind("creative")).await;
+    let (addr, _) = proxy_with(&[("lobby", &lobby), ("creative", &creative)], |config| {
+        config.forced_hosts.insert("creative.example.com".to_owned(), vec!["creative".to_owned()]);
+    })
+    .await;
+    let (mut game, ids) = join_as(addr, 779, "Builder", "Creative.Example.com\0FML3\0").await;
+    into_play(&mut game, ids, true).await;
+    assert_eq!(game.recv().await, (PLAIN, b"world of creative".to_vec()));
+    // /hub takes them to the first server for the address they came by, which is where they are.
+    let (id, body) = command(ids, "hub");
+    game.send(id, &body).await;
+    assert_eq!(game.recv().await.0, ids.c_system_chat);
+}
+
+#[tokio::test]
+async fn the_server_list_shows_the_proxy_or_a_server() {
+    let lobby = Server::start(kind("lobby")).await;
+    for passthrough in [false, true] {
+        let (addr, _) = proxy_with(&[("lobby", &lobby)], |config| {
+            config.ping_passthrough = passthrough;
+            config.motd = "Hello".to_owned();
+        })
+        .await;
+        let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
+        game.send(0, &handshake(770, "h", 1)).await;
+        game.send(0, &[]).await;
+        let (_, body) = game.recv().await;
+        let json = Reader::new(&body).read_string(32767).unwrap();
+        if passthrough {
+            assert_eq!(json, "{\"description\":\"lobby\"}");
+        } else {
+            let value: serde_json::Value = serde_json::from_str(&json).unwrap();
+            assert_eq!(value["description"]["text"], "Hello");
+            assert_eq!(value["version"]["protocol"], 770, "a version that is taken is shown as current");
+            assert_eq!(value["players"]["online"], 0);
+        }
+        game.send(1, &7i64.to_be_bytes()).await;
+        assert_eq!(game.recv().await, (1, 7i64.to_be_bytes().to_vec()));
+    }
+}
+
+/// A pretend session server: says yes with this profile, or no.
+async fn session_server(reply: Option<&'static str>) -> (String, Arc<Mutex<Vec<String>>>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let log = seen.clone();
+    tokio::spawn(async move {
+        loop {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut buf = vec![0u8; 4096];
+            let n = socket.read(&mut buf).await.unwrap_or(0);
+            log.lock().unwrap().push(String::from_utf8_lossy(&buf[..n]).lines().next().unwrap_or("").to_owned());
+            let response = match reply {
+                Some(body) => format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()),
+                None => "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n".to_owned(),
+            };
+            let _ = socket.write_all(response.as_bytes()).await;
+        }
+    });
+    (url, seen)
+}
+
+const NOTCH: &str = r#"{"id":"069a79f444e94726a5befca90e38aaf5","name":"Notch","properties":[{"name":"textures","value":"VEVYVFVSRVM=","signature":"c2ln"}]}"#;
+
+/// The game's side of an encrypted login, in the way its version does it.
+/// Returns what Mojang would be asked about, with the connection encrypted.
+async fn encrypted_login(conn: &mut Conn, protocol: i32, name: &str) -> String {
+    use titan_protocol::crypto::ciphers;
+    conn.send(0, &handshake(protocol, "h", 2)).await;
+    let mut start = string(name);
+    start.write_uuid(uuid::Uuid::nil());
+    conn.send(login::S_START, &start).await;
+    let (id, body) = conn.recv().await;
+    assert_eq!(id, login::C_ENCRYPTION);
+    let mut r = Reader::new(&body);
+    if protocol >= 778 {
+        use titan_protocol::session::{Common, Exchange, decode_public_key, encode_public_key, stream_ivs};
+        let salt = r.read_i64().unwrap();
+        assert_eq!(r.read_string(20).unwrap(), "server");
+        let len = r.read_varint().unwrap() as usize;
+        let server_key = decode_public_key(r.read_bytes(len).unwrap()).unwrap();
+        let exchange = Exchange::new([0x42; 32], name, false, Common { protocol, salt, authentication_requested: true });
+        let keys = exchange.derive(&server_key, "server");
+        let key = encode_public_key(&exchange.public_key());
+        let mut answer = Vec::new();
+        answer.write_varint(key.len() as i32);
+        answer.extend_from_slice(&key);
+        answer.extend_from_slice(&keys.integrity_digest());
+        conn.send(login::S_ENCRYPTION, &answer).await;
+        let (id, body) = conn.recv().await;
+        if id != login::C_APPLY_OPTIONS {
+            panic!("turned away: {}", String::from_utf8_lossy(&body));
+        }
+        assert_eq!(body, [1]);
+        conn.send(login::S_OPTIONS_APPLIED, &[]).await;
+        let (to_client, to_server) = stream_ivs(&keys.integrity_digest());
+        let (encrypt, decrypt) = ciphers(&keys.b_to_a, &to_server, &keys.a_to_b, &to_client);
+        conn.outbound.enable_encryption(encrypt);
+        conn.inbound.enable_encryption(decrypt);
+        keys.authentication_digest()
+    } else {
+        use rsa::pkcs8::DecodePublicKey;
+        assert_eq!(r.read_string(20).unwrap(), "", "no server id");
+        let len = r.read_varint().unwrap() as usize;
+        let der = r.read_bytes(len).unwrap().to_vec();
+        let len = r.read_varint().unwrap() as usize;
+        let token = r.read_bytes(len).unwrap().to_vec();
+        assert_eq!(r.read_bool().ok(), (protocol >= 766).then_some(true), "1.20.5 and later are told to authenticate");
+        let public = rsa::RsaPublicKey::from_public_key_der(&der).unwrap();
+        let secret = [0x24u8; 16];
+        let mut answer = Vec::new();
+        for part in [&secret[..], &token[..]] {
+            let sealed = public.encrypt(&mut rand_core::OsRng, rsa::Pkcs1v15Encrypt, part).unwrap();
+            answer.write_varint(sealed.len() as i32);
+            answer.extend_from_slice(&sealed);
+        }
+        conn.send(login::S_ENCRYPTION, &answer).await;
+        let (encrypt, decrypt) = ciphers(&secret, &secret, &secret, &secret);
+        conn.outbound.enable_encryption(encrypt);
+        conn.inbound.enable_encryption(decrypt);
+        titan_multiversion::crypto::server_hash("", &secret, &der)
+    }
+}
+
+#[tokio::test]
+async fn accounts_are_checked_and_connections_encrypted_in_each_versions_way() {
+    let lobby = Server::start(ServerKind { threshold: 128, ..kind("lobby") }).await;
+    let (url, asked) = session_server(Some(NOTCH)).await;
+    let (addr, _) = proxy_with(&[("lobby", &lobby)], |config| {
+        config.online_mode = true;
+        config.session_server = url;
+        config.compress_local = true;
+    })
+    .await;
+    // 1.20.3, 1.21 and 26.3 swap a key under the proxy's public key; 26.4 derives one.
+    for (n, protocol) in [765, 767, 777, 779].into_iter().enumerate() {
+        let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
+        let digest = encrypted_login(&mut game, protocol, "notch").await;
+        let success = finish_login(&mut game, protocol).await;
+        let mut r = Reader::new(&success);
+        assert_eq!(r.read_uuid().unwrap().to_string(), "069a79f4-44e9-4726-a5be-fca90e38aaf5", "protocol {protocol}");
+        assert_eq!(r.read_string(16).unwrap(), "Notch", "the name Mojang knows, not the one typed");
+        let line = asked.lock().unwrap()[n].clone();
+        assert!(line.contains(&format!("username=notch&serverId={digest} ")), "{line} should ask about {digest}");
+
+        let ids = ids::for_protocol(protocol).unwrap();
+        into_play(&mut game, ids, true).await;
+        assert_eq!(game.recv().await.0, PLAIN);
+        let big = vec![5u8; 5000];
+        lobby.send(PLAIN, &big);
+        assert_eq!(game.recv().await, (PLAIN, big), "through the cipher and compression, protocol {protocol}");
+        // The server is told the real account, skin included.
+        let forwarded = lobby.logins()[n].forwarded.clone().unwrap();
+        assert_eq!((forwarded.name.as_str(), forwarded.uuid.to_string().as_str()), ("Notch", "069a79f4-44e9-4726-a5be-fca90e38aaf5"));
+        assert_eq!(forwarded.properties[0].signature.as_deref(), Some("c2ln"));
+        drop(game);
+        lobby.closed(n + 1).await;
+    }
+}
+
+#[tokio::test]
+async fn players_mojang_does_not_vouch_for_are_turned_away() {
+    let lobby = Server::start(kind("lobby")).await;
+    let (url, _) = session_server(None).await;
+    let (addr, _) = proxy_with(&[("lobby", &lobby)], |config| {
+        config.online_mode = true;
+        config.session_server = url;
+    })
+    .await;
+    let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
+    encrypted_login(&mut game, 767, "Impostor").await;
+    let (id, body) = game.recv().await;
+    assert_eq!(id, login::C_DISCONNECT);
+    assert!(String::from_utf8_lossy(&body).contains("verify"));
+    assert!(lobby.logins().is_empty(), "no server ever hears of them");
+}
+
+#[tokio::test]
+async fn a_second_login_under_the_same_account_replaces_the_first() {
+    let lobby = Server::start(kind("lobby")).await;
+    let (addr, proxy) = proxy(&[("lobby", &lobby)]).await;
+    let (mut first, ids) = join(addr, "Twice").await;
+    let (_second, _) = join(addr, "Twice").await;
+    let last = first.recv_until(ids.c_disconnect).await;
+    assert_eq!(last.len(), 1);
+    assert!(first.try_recv().await.is_none());
+    assert_eq!(proxy.online(), 1);
+}

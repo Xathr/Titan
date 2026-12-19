@@ -1208,6 +1208,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "titan-proxy"
+version = "0.80.0"
+dependencies = [
+ "flate2",
+ "rand_core",
+ "rsa",
+ "serde",
+ "serde_json",
+ "titan-multiversion",
+ "titan-protocol",
+ "tokio",
+ "toml",
+ "ureq",
+ "uuid",
+]
+
+[[package]]
 name = "titan-server"
 version = "0.80.0"
 dependencies = [

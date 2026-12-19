@@ -1,0 +1,779 @@
+//! A player's time on the proxy: passing packets between their game and the
+//! server they are on, and moving them from one server to another.
+//!
+//! Each player is one task. It waits on both connections at once and hands
+//! whole frames from one to the other as they arrive, without decoding them.
+//! A handful of packets are read on the way (see `ids`): those that change
+//! the phase of the protocol, the ones a move between servers has to clean up
+//! after, and the commands and plugin messages meant for the proxy itself.
+//!
+//! Moving a player works the way the game allows from 1.20.2: the proxy logs
+//! in to the new server on the player's behalf, then tells their game to go
+//! back to the configuration phase. Once the game says it has, the new
+//! server configures it and sends it into its world as if it had just joined.
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use titan_protocol::{Reader, WriteExt};
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::task::JoinHandle;
+
+use crate::backend::{self, Backend, ConnectError};
+use crate::client::Client;
+use crate::ids::Ids;
+use crate::state::{Control, Identity, Player, Proxy};
+use crate::text;
+use crate::wire::{Inbound, Outbound, passes_as_is};
+use crate::{debug, info};
+
+/// How long a player may be between servers before they are let go.
+const LIMBO: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    Configuration,
+    Play,
+}
+
+/// The player's game has gone (or must go): the session is over.
+struct Gone;
+
+type Connecting = JoinHandle<Result<Backend, ConnectError>>;
+
+struct Session {
+    proxy: Arc<Proxy>,
+    player: Arc<Player>,
+    who: Arc<Identity>,
+    ids: &'static Ids,
+    client_in: Inbound,
+    client_out: Outbound,
+    control: UnboundedReceiver<Control>,
+    /// The server the player is on.
+    backend: Option<Backend>,
+    /// A server the player is logged in to and will be on as soon as their
+    /// game has gone back to the configuration phase.
+    next: Option<Backend>,
+    /// A server being connected to.
+    pending: Option<(String, Connecting)>,
+    /// The phase the player's game is in.
+    phase: Phase,
+    /// The game has been told to go back to configuration and has not yet said it has.
+    reconfiguring: bool,
+    /// Writing to the server failed; it is dealt with once the frames in hand are.
+    broken: bool,
+    /// Boss bars the current server is showing: they outlast a move unless removed.
+    bars: Vec<[u8; 16]>,
+    /// The game's settings and brand as it last sent them, for the next server.
+    settings: Option<Vec<u8>>,
+    brand: Option<Vec<u8>>,
+    /// Servers that failed since the player was last on one.
+    tried: Vec<String>,
+    /// Since when the player has been on no server.
+    limbo: Option<Instant>,
+}
+
+/// Serves a player who is through login until they leave.
+pub async fn run(client: Client, proxy: Arc<Proxy>) {
+    let Some(ids) = crate::ids::for_protocol(client.identity.protocol) else { return };
+    let who = Arc::new(client.identity);
+    let (tx, control) = unbounded_channel();
+    let player = Arc::new(Player::new(who.clone(), tx));
+    proxy.join(player.clone());
+    info!("{} joined from {} (Minecraft {})", who.name, who.addr.ip(), crate::ids::version_name(who.protocol));
+    let mut session = Session {
+        proxy: proxy.clone(),
+        player: player.clone(),
+        who,
+        ids,
+        client_in: client.inbound,
+        client_out: client.outbound,
+        control,
+        backend: None,
+        next: None,
+        pending: None,
+        phase: Phase::Configuration,
+        reconfiguring: false,
+        broken: false,
+        bars: Vec::new(),
+        settings: None,
+        brand: None,
+        tried: Vec::new(),
+        limbo: Some(Instant::now()),
+    };
+    session.serve().await;
+    if let Some((_, connecting)) = session.pending.take() {
+        connecting.abort();
+    }
+    proxy.leave(&player);
+    info!("{} left", session.who.name);
+}
+
+async fn fill(backend: &mut Option<Backend>) -> std::io::Result<()> {
+    backend.as_mut().expect("only polled while there is a server").inbound.fill().await
+}
+
+async fn joined(pending: &mut Option<(String, Connecting)>) -> Result<Backend, ConnectError> {
+    match (&mut pending.as_mut().expect("only polled while connecting").1).await {
+        Ok(done) => done,
+        Err(e) => Err(ConnectError::Unreachable(e.to_string())),
+    }
+}
+
+fn is_bungee_channel(channel: &str) -> bool {
+    channel == "bungeecord:main" || channel == "BungeeCord"
+}
+
+fn in_list(wanted: &[i32], id: i32) -> bool {
+    wanted.contains(&id)
+}
+
+impl Session {
+    async fn serve(&mut self) {
+        match self.candidate() {
+            Some(first) => self.begin(first),
+            None => return,
+        }
+        let mut clock = tokio::time::interval(Duration::from_secs(5));
+        loop {
+            let has_backend = self.backend.is_some();
+            let connecting = self.pending.is_some();
+            let outcome = tokio::select! {
+                read = self.client_in.fill() => match read {
+                    Ok(()) => self.client_data().await,
+                    Err(_) => Err(Gone),
+                },
+                read = fill(&mut self.backend), if has_backend => match read {
+                    Ok(()) => self.backend_data().await,
+                    Err(_) => self.backend_lost(None).await,
+                },
+                done = joined(&mut self.pending), if connecting => self.connected(done).await,
+                asked = self.control.recv() => match asked {
+                    Some(what) => self.asked(what).await,
+                    None => Err(Gone),
+                },
+                _ = clock.tick() => {
+                    if self.limbo.is_some_and(|since| since.elapsed() > LIMBO) {
+                        self.disconnect(&text::component(self.who.protocol, "§cNo server could take you. Please try again.")).await;
+                        Err(Gone)
+                    } else {
+                        Ok(())
+                    }
+                }
+            };
+            if outcome.is_err() {
+                return;
+            }
+        }
+    }
+
+    // ---- packets from the player's game ----
+
+    fn client_packet_matters(&self, id: i32) -> bool {
+        let ids = self.ids;
+        match self.phase {
+            Phase::Play => in_list(&[ids.s_configuration_acknowledged, ids.s_chat_command, ids.s_chat_command_signed, ids.s_client_information, ids.s_payload], id),
+            Phase::Configuration => in_list(&[ids.sc_finish, ids.sc_client_information, ids.sc_payload], id),
+        }
+    }
+
+    async fn client_data(&mut self) -> Result<(), Gone> {
+        // Frames that can go to the server as they are, as a stretch of the buffer.
+        let mut run: Option<(usize, usize)> = None;
+        loop {
+            let frame = match self.client_in.next_frame() {
+                Ok(Some(frame)) => frame,
+                Ok(None) => break,
+                Err(_) => return Err(Gone),
+            };
+            let peek = self.client_in.peek(frame).map_err(|_| Gone)?;
+            if peek.id.is_some_and(|id| self.client_packet_matters(id)) {
+                // Whatever came before it goes first, so the order is kept.
+                self.flush_to_backend(&mut run).await;
+                let (id, body) = self.client_in.packet(frame).map_err(|_| Gone)?;
+                if !self.client_packet(id, &body).await? {
+                    continue;
+                }
+            }
+            if self.next.is_some() || self.broken {
+                // Between servers: there is nobody to tell.
+                continue;
+            }
+            let Some(backend) = self.backend.as_mut() else { continue };
+            if passes_as_is(self.client_in.compressed, &backend.outbound, peek.size, true) {
+                // Frames made here earlier go out before the ones that follow them.
+                if backend.outbound.has_queued() || run.is_some_and(|(_, end)| end != frame.start) {
+                    self.flush_to_backend(&mut run).await;
+                }
+                run = Some((run.map_or(frame.start, |(start, _)| start), frame.end));
+            } else {
+                if run.is_some() {
+                    self.flush_to_backend(&mut run).await;
+                }
+                if let Some(backend) = self.backend.as_mut() {
+                    backend.outbound.queue_converted(&self.client_in.buf[frame.body..frame.end], self.client_in.compressed).map_err(|_| Gone)?;
+                }
+            }
+        }
+        self.flush_to_backend(&mut run).await;
+        self.client_in.release();
+        self.flush_client().await?;
+        if self.broken {
+            return self.backend_lost(None).await;
+        }
+        Ok(())
+    }
+
+    /// Writes the stretch of the player's frames in hand, and anything queued, to the server.
+    async fn flush_to_backend(&mut self, run: &mut Option<(usize, usize)>) {
+        let stretch = run.take();
+        let Some(backend) = self.backend.as_mut() else { return };
+        if self.broken {
+            return;
+        }
+        if let Some((start, end)) = stretch {
+            if backend.outbound.write_raw(&mut self.client_in.buf[start..end]).await.is_err() {
+                self.broken = true;
+                return;
+            }
+        }
+        if backend.outbound.flush().await.is_err() {
+            self.broken = true;
+        }
+    }
+
+    /// Deals with a packet from the game that the proxy reads. True if it
+    /// should go on to the server as well.
+    async fn client_packet(&mut self, id: i32, body: &[u8]) -> Result<bool, Gone> {
+        let ids = self.ids;
+        match self.phase {
+            Phase::Play => {
+                if id == ids.s_configuration_acknowledged {
+                    if !self.reconfiguring {
+                        return Ok(true);
+                    }
+                    self.reconfiguring = false;
+                    self.phase = Phase::Configuration;
+                    return match self.next.take() {
+                        // The proxy asked for it: the old server is gone and the new one takes over.
+                        Some(next) => self.install(next).await.map(|()| false),
+                        None => Ok(true),
+                    };
+                }
+                if self.next.is_some() {
+                    return Ok(false);
+                }
+                if id == ids.s_client_information {
+                    self.settings = Some(body.to_vec());
+                    return Ok(true);
+                }
+                if id == ids.s_payload {
+                    // A game must not be able to speak to servers in the proxy's name.
+                    return Ok(!Reader::new(body).read_string(32767).is_ok_and(|channel| is_bungee_channel(&channel)));
+                }
+                // A command.
+                let mut r = Reader::new(body);
+                let Ok(line) = r.read_string(32767) else { return Ok(true) };
+                if !self.command(&line).await? {
+                    return Ok(true);
+                }
+                // The signed kind of command also says how many chat messages the game
+                // has seen. The server still needs to hear that, or its count goes
+                // wrong and it turns the player's later chat away.
+                let signed = id == ids.s_chat_command_signed || self.who.protocol < 766;
+                if signed {
+                    let seen = (|| {
+                        r.read_i64().ok()?;
+                        r.read_i64().ok()?;
+                        for _ in 0..r.read_varint().ok()? {
+                            r.read_string(16).ok()?;
+                            r.read_bytes(256).ok()?;
+                        }
+                        r.read_varint().ok()
+                    })();
+                    if let (Some(seen @ 1..), Some(backend)) = (seen, self.backend.as_mut()) {
+                        let mut out = Vec::new();
+                        out.write_varint(seen);
+                        backend.outbound.queue(ids.s_chat_ack, &out);
+                    }
+                }
+                Ok(false)
+            }
+            Phase::Configuration => {
+                if id == ids.sc_finish {
+                    self.phase = Phase::Play;
+                } else if id == ids.sc_client_information {
+                    self.settings = Some(body.to_vec());
+                } else if let Ok(channel) = Reader::new(body).read_string(32767) {
+                    if is_bungee_channel(&channel) {
+                        return Ok(false);
+                    }
+                    if channel == "minecraft:brand" {
+                        self.brand = Some(body.to_vec());
+                    }
+                }
+                Ok(true)
+            }
+        }
+    }
+
+    // ---- packets from the server ----
+
+    async fn backend_data(&mut self) -> Result<(), Gone> {
+        let mut run: Option<(usize, usize)> = None;
+        loop {
+            let (phase, ids) = (self.phase, self.ids);
+            let Some(backend) = self.backend.as_mut() else { break };
+            let found = backend.inbound.next_frame().and_then(|frame| match frame {
+                Some(frame) => backend.inbound.peek(frame).map(|peek| Some((frame, peek))),
+                None => Ok(None),
+            });
+            let (frame, peek) = match found {
+                Ok(Some(found)) => found,
+                Ok(None) => break,
+                Err(e) => {
+                    debug!("{}: {} sent something unreadable: {e}", self.who.name, backend.name);
+                    self.flush_to_client(&mut run).await?;
+                    return self.backend_lost(None).await;
+                }
+            };
+            let matters = peek.id.is_some_and(|id| match phase {
+                Phase::Play => in_list(&[ids.c_start_configuration, ids.c_boss_event, ids.c_disconnect, ids.c_payload], id),
+                Phase::Configuration => id == ids.cc_disconnect,
+            });
+            if matters {
+                let Ok((id, body)) = backend.inbound.packet(frame) else {
+                    self.flush_to_client(&mut run).await?;
+                    return self.backend_lost(None).await;
+                };
+                self.flush_to_client(&mut run).await?;
+                if !self.backend_packet(id, body).await? {
+                    continue;
+                }
+            }
+            let Some(backend) = self.backend.as_mut() else { break };
+            if passes_as_is(backend.inbound.compressed, &self.client_out, peek.size, false) {
+                // Frames made here earlier go out before the ones that follow them.
+                if self.client_out.has_queued() || run.is_some_and(|(_, end)| end != frame.start) {
+                    self.flush_to_client(&mut run).await?;
+                }
+                run = Some((run.map_or(frame.start, |(start, _)| start), frame.end));
+            } else {
+                if run.is_some() {
+                    self.flush_to_client(&mut run).await?;
+                }
+                let Some(backend) = self.backend.as_mut() else { break };
+                if self.client_out.queue_converted(&backend.inbound.buf[frame.body..frame.end], backend.inbound.compressed).is_err() {
+                    return self.backend_lost(None).await;
+                }
+            }
+        }
+        self.flush_to_client(&mut run).await?;
+        if let Some(backend) = self.backend.as_mut() {
+            backend.inbound.release();
+            // Anything the proxy itself had to say to the server (an answer on the plugin channel).
+            if backend.outbound.flush().await.is_err() {
+                return self.backend_lost(None).await;
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes the stretch of the server's frames in hand, and anything queued, to the game.
+    async fn flush_to_client(&mut self, run: &mut Option<(usize, usize)>) -> Result<(), Gone> {
+        if let (Some((start, end)), Some(backend)) = (run.take(), self.backend.as_mut()) {
+            self.client_out.write_raw(&mut backend.inbound.buf[start..end]).await.map_err(|_| Gone)?;
+        }
+        self.flush_client().await
+    }
+
+    async fn flush_client(&mut self) -> Result<(), Gone> {
+        self.client_out.flush().await.map_err(|_| Gone)
+    }
+
+    /// Deals with a packet from the server that the proxy reads. True if it
+    /// should go on to the game as well.
+    async fn backend_packet(&mut self, id: i32, body: Vec<u8>) -> Result<bool, Gone> {
+        let ids = self.ids;
+        if self.phase == Phase::Configuration || id == ids.c_disconnect {
+            // Turned out. The reason is already in the form the game reads.
+            return self.backend_lost(Some(body)).await.map(|()| false);
+        }
+        if id == ids.c_start_configuration {
+            self.reconfiguring = true;
+        } else if id == ids.c_boss_event {
+            if let Some((bar, rest)) = body.split_first_chunk::<16>() {
+                match rest.first() {
+                    Some(0) if !self.bars.contains(bar) => self.bars.push(*bar),
+                    Some(1) => self.bars.retain(|b| b != bar),
+                    _ => {}
+                }
+            }
+        } else if id == ids.c_payload {
+            let mut r = Reader::new(&body);
+            if let Ok(channel) = r.read_string(32767) {
+                if is_bungee_channel(&channel) {
+                    let data = r.read_bytes(r.remaining()).unwrap_or_default();
+                    self.plugin_request(&channel, data).await?;
+                    return Ok(false);
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    // ---- moving between servers ----
+
+    /// The next server to try for this player, leaving out those that have failed.
+    fn candidate(&self) -> Option<String> {
+        self.proxy.config.servers_for(&self.who.host).iter().find(|name| !self.tried.contains(name)).cloned()
+    }
+
+    /// Starts connecting to a server, apart from everything else that is going on.
+    fn begin(&mut self, name: String) {
+        debug!("{}: connecting to {name}", self.who.name);
+        let connecting = tokio::spawn(backend::connect(self.proxy.clone(), self.who.clone(), name.clone()));
+        self.pending = Some((name, connecting));
+    }
+
+    /// Whether the game can be shown chat just now.
+    fn can_chat(&self) -> bool {
+        self.phase == Phase::Play && !self.reconfiguring
+    }
+
+    fn chat(&mut self, message: &str) {
+        let component = text::component(self.who.protocol, message);
+        self.chat_component(&component);
+    }
+
+    fn chat_component(&mut self, component: &[u8]) {
+        if self.can_chat() {
+            let mut body = Vec::with_capacity(component.len() + 1);
+            body.extend_from_slice(component);
+            body.push(0); // in chat, not above the hotbar
+            self.client_out.queue(self.ids.c_system_chat, &body);
+        }
+    }
+
+    /// Disconnects the game with a reason it will show.
+    async fn disconnect(&mut self, component: &[u8]) {
+        // Once the game has been told to reconfigure it reads configuration packets.
+        let id = if self.phase == Phase::Play && !self.reconfiguring { self.ids.c_disconnect } else { self.ids.cc_disconnect };
+        self.client_out.queue(id, component);
+        let _ = self.client_out.flush().await;
+    }
+
+    /// Asks for a move to a server, by name as a person would type it.
+    fn move_to(&mut self, wanted: &str) {
+        let Some(name) = self.proxy.config.servers.keys().find(|name| name.eq_ignore_ascii_case(wanted)).cloned() else {
+            return self.chat(&format!("§cThere is no server called {wanted}."));
+        };
+        if self.pending.is_some() || self.next.is_some() {
+            return self.chat("§cYou are already being moved to a server.");
+        }
+        if self.backend.as_ref().is_some_and(|b| b.name == name) {
+            return self.chat(&format!("§cYou are already on {name}."));
+        }
+        self.chat(&format!("§7Connecting you to {name}..."));
+        self.begin(name);
+    }
+
+    /// The connection to a server came to something.
+    async fn connected(&mut self, done: Result<Backend, ConnectError>) -> Result<(), Gone> {
+        let Some((name, _)) = self.pending.take() else { return Ok(()) };
+        match done {
+            Ok(new) => {
+                // The old server sees the player leave.
+                self.backend = None;
+                self.broken = false;
+                if self.phase == Phase::Configuration {
+                    return self.install(new).await;
+                }
+                if !self.reconfiguring {
+                    // The old server's boss bars would stay on screen for good.
+                    for bar in std::mem::take(&mut self.bars) {
+                        let mut body = bar.to_vec();
+                        body.push(1);
+                        self.client_out.queue(self.ids.c_boss_event, &body);
+                    }
+                    self.client_out.queue(self.ids.c_start_configuration, &[]);
+                    self.reconfiguring = true;
+                }
+                self.next = Some(new);
+                self.limbo = Some(Instant::now());
+                self.flush_client().await
+            }
+            Err(error) => {
+                info!("{} could not be put on {name}: {}", self.who.name, error.plain());
+                if self.backend.is_some() {
+                    match &error {
+                        ConnectError::Refused(json) => {
+                            self.chat(&format!("§cCould not connect you to {name}:"));
+                            let reason = text::component_from_json(self.who.protocol, json);
+                            self.chat_component(&reason);
+                        }
+                        ConnectError::Unreachable(_) => self.chat(&format!("§cCould not connect you to {name}. Try again in a moment.")),
+                    }
+                    return self.flush_client().await;
+                }
+                if !self.tried.contains(&name) {
+                    self.tried.push(name.clone());
+                }
+                if let Some(other) = self.candidate() {
+                    self.begin(other);
+                    return Ok(());
+                }
+                let reason = match &error {
+                    ConnectError::Refused(json) => text::component_from_json(self.who.protocol, json),
+                    ConnectError::Unreachable(_) => text::component(self.who.protocol, &format!("§cCould not connect you to {name}. Try again in a moment.")),
+                };
+                self.disconnect(&reason).await;
+                Err(Gone)
+            }
+        }
+    }
+
+    /// Puts the player on a server they have been logged in to. Their game is
+    /// in the configuration phase, which is where the server expects it.
+    async fn install(&mut self, mut new: Backend) -> Result<(), Gone> {
+        info!("{} is on {}", self.who.name, new.name);
+        self.player.set_server(&new.name);
+        self.phase = Phase::Configuration;
+        self.tried.clear();
+        self.limbo = None;
+        self.bars.clear();
+        // The game says these once, when it first logs in; each server needs to hear them.
+        if let Some(settings) = &self.settings {
+            new.outbound.queue(self.ids.sc_client_information, settings);
+        }
+        if let Some(brand) = &self.brand {
+            new.outbound.queue(self.ids.sc_payload, brand);
+        }
+        let sent = new.outbound.flush().await;
+        self.backend = Some(new);
+        if sent.is_err() {
+            return self.backend_lost(None).await;
+        }
+        // What the server has sent already is waiting in its buffer.
+        Box::pin(self.backend_data()).await
+    }
+
+    /// The server the player was on has gone, or has turned them out (with a
+    /// reason, as a component in the form their game reads).
+    async fn backend_lost(&mut self, reason: Option<Vec<u8>>) -> Result<(), Gone> {
+        self.broken = false;
+        let Some(old) = self.backend.take() else { return Ok(()) };
+        let name = old.name.clone();
+        drop(old);
+        self.player.set_server("");
+        self.limbo = Some(Instant::now());
+        info!("{} {} {name}", self.who.name, if reason.is_some() { "was turned out of" } else { "lost the connection to" });
+        if self.pending.is_some() {
+            // Already on the way somewhere else.
+            return Ok(());
+        }
+        if !self.tried.contains(&name) {
+            self.tried.push(name.clone());
+        }
+        let may_move = reason.is_none() || self.proxy.config.fallback_on_kick;
+        match self.candidate().filter(|_| may_move) {
+            Some(other) => {
+                match &reason {
+                    Some(reason) => {
+                        self.chat(&format!("§cYou were disconnected from {name}:"));
+                        self.chat_component(reason);
+                    }
+                    None => self.chat(&format!("§cThe connection to {name} was lost.")),
+                }
+                self.chat(&format!("§7Moving you to {other}..."));
+                self.begin(other);
+                self.flush_client().await
+            }
+            None => {
+                let reason = reason.unwrap_or_else(|| text::component(self.who.protocol, &format!("§cThe connection to {name} was lost.")));
+                self.disconnect(&reason).await;
+                Err(Gone)
+            }
+        }
+    }
+
+    // ---- things asked of the proxy ----
+
+    /// Something asked from outside: the console, or a plugin on some server.
+    async fn asked(&mut self, what: Control) -> Result<(), Gone> {
+        match what {
+            Control::Connect(name) => self.move_to(&name),
+            Control::Chat(message) => self.chat(&message),
+            Control::Kick(message) => {
+                let reason = text::component(self.who.protocol, &message);
+                self.disconnect(&reason).await;
+                return Err(Gone);
+            }
+            Control::ToServer(channel, data) => {
+                if let (true, Some(backend)) = (self.can_chat() && self.next.is_none(), self.backend.as_mut()) {
+                    let mut body = Vec::with_capacity(channel.len() + data.len() + 2);
+                    body.write_string(&channel);
+                    body.extend_from_slice(&data);
+                    if backend.outbound.send(self.ids.s_payload, &body).await.is_err() {
+                        return self.backend_lost(None).await;
+                    }
+                }
+            }
+        }
+        self.flush_client().await
+    }
+
+    /// A command the player typed. True if it was one of the proxy's own.
+    async fn command(&mut self, line: &str) -> Result<bool, Gone> {
+        let mut words = line.split_ascii_whitespace();
+        let config = &self.proxy.config;
+        match words.next().map(str::to_ascii_lowercase).as_deref() {
+            Some("server") if config.server_command => match words.next() {
+                Some(wanted) => {
+                    let wanted = wanted.to_owned();
+                    self.move_to(&wanted);
+                }
+                None => {
+                    let current = self.backend.as_ref().map_or("", |b| b.name.as_str()).to_owned();
+                    let list: Vec<String> = config.servers.keys().map(|name| format!("{}{name} §7({})", if *name == current { "§a" } else { "§f" }, self.proxy.names_on(name).len())).collect();
+                    let list = list.join("§7, ");
+                    self.chat(&format!("§eYou are on §a{current}§e. Servers: {list}"));
+                    self.chat("§7Use /server <name> to move.");
+                }
+            },
+            Some("hub" | "lobby") if config.hub_command => {
+                let first = config.servers_for(&self.who.host).first().cloned().unwrap_or_default();
+                self.move_to(&first);
+            }
+            _ => return Ok(false),
+        }
+        Ok(true)
+    }
+
+    /// A message on the BungeeCord plugin channel from the server: the way
+    /// plugins there ask things of a proxy.
+    async fn plugin_request(&mut self, channel: &str, mut data: &[u8]) -> Result<(), Gone> {
+        let Some(sub) = text::read_utf(&mut data) else { return Ok(()) };
+        let proxy = self.proxy.clone();
+        let mut reply = Vec::new();
+        text::write_utf(&mut reply, &sub);
+        let mut answer = false;
+        match sub.as_str() {
+            "Connect" => {
+                if let Some(server) = text::read_utf(&mut data) {
+                    self.move_to(&server);
+                }
+            }
+            "ConnectOther" => {
+                if let (Some(name), Some(server)) = (text::read_utf(&mut data), text::read_utf(&mut data)) {
+                    if let Some(player) = proxy.find(&name) {
+                        player.ask(Control::Connect(server));
+                    }
+                }
+            }
+            "IP" => {
+                text::write_utf(&mut reply, &self.who.addr.ip().to_string());
+                reply.write_i32(i32::from(self.who.addr.port()));
+                answer = true;
+            }
+            "IPOther" => {
+                if let Some(player) = text::read_utf(&mut data).and_then(|name| proxy.find(&name)) {
+                    text::write_utf(&mut reply, &player.identity.name);
+                    text::write_utf(&mut reply, &player.identity.addr.ip().to_string());
+                    reply.write_i32(i32::from(player.identity.addr.port()));
+                    answer = true;
+                }
+            }
+            "PlayerCount" | "PlayerList" => {
+                if let Some(server) = text::read_utf(&mut data) {
+                    let names = if server == "ALL" { proxy.everyone().iter().map(|p| p.identity.name.clone()).collect() } else { proxy.names_on(&server) };
+                    text::write_utf(&mut reply, &server);
+                    if sub == "PlayerCount" {
+                        reply.write_i32(names.len() as i32);
+                    } else {
+                        text::write_utf(&mut reply, &names.join(", "));
+                    }
+                    answer = true;
+                }
+            }
+            "GetServers" => {
+                text::write_utf(&mut reply, &proxy.config.servers.keys().cloned().collect::<Vec<_>>().join(", "));
+                answer = true;
+            }
+            "GetServer" => {
+                text::write_utf(&mut reply, self.backend.as_ref().map_or("", |b| b.name.as_str()));
+                answer = true;
+            }
+            "GetPlayerServer" => {
+                if let Some(player) = text::read_utf(&mut data).and_then(|name| proxy.find(&name)) {
+                    text::write_utf(&mut reply, &player.identity.name);
+                    text::write_utf(&mut reply, &player.server());
+                    answer = true;
+                }
+            }
+            "UUID" => {
+                text::write_utf(&mut reply, &self.who.uuid.simple().to_string());
+                answer = true;
+            }
+            "UUIDOther" => {
+                if let Some(player) = text::read_utf(&mut data).and_then(|name| proxy.find(&name)) {
+                    text::write_utf(&mut reply, &player.identity.name);
+                    text::write_utf(&mut reply, &player.identity.uuid.simple().to_string());
+                    answer = true;
+                }
+            }
+            "ServerIP" => {
+                if let Some((server, address)) = text::read_utf(&mut data).and_then(|s| proxy.config.servers.get_key_value(&s)) {
+                    let (host, port) = address.rsplit_once(':').unwrap_or((address, "25565"));
+                    text::write_utf(&mut reply, server);
+                    text::write_utf(&mut reply, host);
+                    reply.write_u16(port.parse().unwrap_or(25565));
+                    answer = true;
+                }
+            }
+            "Message" => {
+                if let (Some(name), Some(message)) = (text::read_utf(&mut data), text::read_utf(&mut data)) {
+                    let to = if name == "ALL" { proxy.everyone() } else { proxy.find(&name).into_iter().collect() };
+                    for player in to {
+                        player.ask(Control::Chat(message.clone()));
+                    }
+                }
+            }
+            "KickPlayer" => {
+                if let (Some(name), Some(reason)) = (text::read_utf(&mut data), text::read_utf(&mut data)) {
+                    if let Some(player) = proxy.find(&name) {
+                        player.ask(Control::Kick(reason));
+                    }
+                }
+            }
+            "Forward" => {
+                // To one player on each of the servers named ("ALL" and "ONLINE" are every
+                // server but this one): servers have no other way to reach one another.
+                if let Some(target) = text::read_utf(&mut data) {
+                    let own = self.backend.as_ref().map_or("", |b| b.name.as_str()).to_owned();
+                    let mut reached: Vec<String> = Vec::new();
+                    for player in proxy.everyone() {
+                        let server = player.server();
+                        let wanted = if target == "ALL" || target == "ONLINE" { server != own } else { server == target };
+                        if wanted && !server.is_empty() && !reached.contains(&server) && player.ask(Control::ToServer(channel.to_owned(), data.to_vec())) {
+                            reached.push(server);
+                        }
+                    }
+                }
+            }
+            "ForwardToPlayer" => {
+                if let Some(player) = text::read_utf(&mut data).and_then(|name| proxy.find(&name)) {
+                    player.ask(Control::ToServer(channel.to_owned(), data.to_vec()));
+                }
+            }
+            _ => {}
+        }
+        if let (true, Some(backend)) = (answer, self.backend.as_mut()) {
+            let mut body = Vec::with_capacity(channel.len() + reply.len() + 2);
+            body.write_string(channel);
+            body.extend_from_slice(&reply);
+            backend.outbound.queue(self.ids.s_payload, &body);
+        }
+        Ok(())
+    }
+}

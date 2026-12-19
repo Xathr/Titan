@@ -1,0 +1,263 @@
+//! Settings, read from `titan-proxy.toml` beside the program.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Deserialize;
+
+/// How a server behind the proxy is told who a player really is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Forwarding {
+    /// Signed with the shared secret. Titan, Paper and its forks (Folia, Purpur, ...).
+    Modern,
+    /// Packed into the handshake, unsigned. Spigot and other BungeeCord-style servers.
+    Legacy,
+    /// The legacy way, with the secret added as a BungeeGuard token.
+    Bungeeguard,
+    /// Nothing is passed on: the server sees the proxy's address and its own idea of the UUID.
+    None,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct Config {
+    pub bind: String,
+    pub motd: String,
+    pub max_players: u32,
+    pub online_mode: bool,
+    pub session_server: String,
+    pub prevent_proxy_connections: bool,
+    pub forwarding: Forwarding,
+    pub forwarding_secret_file: String,
+    pub compression_threshold: i32,
+    pub compression_level: u32,
+    pub compress_local: bool,
+    pub proxy_protocol: bool,
+    pub ping_passthrough: bool,
+    pub fallback_on_kick: bool,
+    pub server_command: bool,
+    pub hub_command: bool,
+    pub worker_threads: usize,
+    pub connect_timeout_seconds: u64,
+    pub debug: bool,
+    /// Servers a player is sent to when joining, first one that takes them.
+    #[serde(rename = "try")]
+    pub try_order: Vec<String>,
+    /// Name to address.
+    pub servers: BTreeMap<String, String>,
+    /// The address a player typed to the servers to try for it.
+    pub forced_hosts: BTreeMap<String, Vec<String>>,
+    /// Servers that are told who a player is in another way than `forwarding`.
+    pub server_forwarding: BTreeMap<String, Forwarding>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            bind: "0.0.0.0:25565".to_owned(),
+            motd: "§bA Titan Proxy server".to_owned(),
+            max_players: 100,
+            online_mode: true,
+            session_server: "https://sessionserver.mojang.com".to_owned(),
+            prevent_proxy_connections: false,
+            forwarding: Forwarding::Modern,
+            forwarding_secret_file: "forwarding.secret".to_owned(),
+            compression_threshold: 256,
+            compression_level: 4,
+            compress_local: false,
+            proxy_protocol: false,
+            ping_passthrough: false,
+            fallback_on_kick: true,
+            server_command: true,
+            hub_command: true,
+            worker_threads: 0,
+            connect_timeout_seconds: 5,
+            debug: false,
+            try_order: vec!["lobby".to_owned()],
+            servers: BTreeMap::from([("lobby".to_owned(), "127.0.0.1:25566".to_owned())]),
+            forced_hosts: BTreeMap::new(),
+            server_forwarding: BTreeMap::new(),
+        }
+    }
+}
+
+/// The file written on first start.
+pub const TEMPLATE: &str = r#"# Titan Proxy settings. Restart the proxy after changing them.
+
+# Where players connect.
+bind = "0.0.0.0:25565"
+
+# Shown in the game's server list. § colour codes work.
+motd = "§bA Titan Proxy server"
+max_players = 100
+
+# Ask the first server in `try` for the server list entry instead of using the two lines above.
+ping_passthrough = false
+
+# Check each player's account with Mojang. Leave on unless every player is offline-mode.
+# The servers behind the proxy must have their own online mode OFF: the proxy does the checking.
+online_mode = true
+session_server = "https://sessionserver.mojang.com"
+# Also make Mojang check that the player logged in from the address they connect from.
+prevent_proxy_connections = false
+
+# How the servers behind the proxy learn who a player is (their real UUID, skin and address):
+#   "modern"       signed with the secret in forwarding_secret_file. For Titan, Paper, Folia,
+#                  Purpur and other Paper forks. The safest; use it wherever you can.
+#   "legacy"       the BungeeCord way, unsigned. For Spigot and servers that only know that.
+#                  Such a server MUST NOT be reachable except from the proxy.
+#   "bungeeguard"  legacy, with the secret sent as a BungeeGuard token.
+#   "none"         nothing is passed on.
+forwarding = "modern"
+forwarding_secret_file = "forwarding.secret"
+
+# Packets this size or larger are compressed on the way to players (-1 turns it off).
+# Packets a server has already compressed are passed on as they are, at no cost, so it is
+# cheapest to leave compression ON in the servers behind the proxy.
+compression_threshold = 256
+# 1 (fastest) to 9 (smallest). Only used for packets a server sent uncompressed.
+compression_level = 4
+# Players on this machine or the local network are sent everything uncompressed:
+# bandwidth is free there, and it saves the proxy the work.
+compress_local = false
+
+# Players kicked from a server (or whose server stops) are moved to the next one in `try`
+# instead of being disconnected.
+fallback_on_kick = true
+
+# Let players move themselves with /server <name>, and go back to the first server with /hub or /lobby.
+server_command = true
+hub_command = true
+
+# Set to true if the proxy itself sits behind HAProxy or a similar front that sends the
+# PROXY protocol header (v1 or v2). Leave off otherwise, or nobody can connect.
+proxy_protocol = false
+
+# Threads handling connections. 0 picks by the machine (up to 4).
+worker_threads = 0
+connect_timeout_seconds = 5
+debug = false
+
+# Where a player goes on joining: the first server in the list that lets them in.
+try = ["lobby"]
+
+# The servers behind the proxy: a name for each and its address.
+[servers]
+lobby = "127.0.0.1:25566"
+# survival = "127.0.0.1:25567"
+
+# Send players who connect by a given address straight to given servers.
+[forced_hosts]
+# "survival.example.com" = ["survival"]
+
+# Servers that need another kind of forwarding than the one set above.
+[server_forwarding]
+# oldspigot = "legacy"
+"#;
+
+impl Config {
+    /// Reads the settings, writing the file with its notes if there is none.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        if !path.exists() {
+            std::fs::write(path, TEMPLATE).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+            crate::info!("Wrote {} with the default settings.", path.display());
+        }
+        let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        let config: Config = toml::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        config.check()?;
+        Ok(config)
+    }
+
+    fn check(&self) -> Result<(), String> {
+        if self.servers.is_empty() {
+            return Err("no servers are listed under [servers]".to_owned());
+        }
+        let known = |name: &String, place: &str| if self.servers.contains_key(name) { Ok(()) } else { Err(format!("{place} names the server \"{name}\", which is not under [servers]")) };
+        if self.try_order.is_empty() {
+            return Err("`try` lists no servers".to_owned());
+        }
+        for name in &self.try_order {
+            known(name, "`try`")?;
+        }
+        for (host, names) in &self.forced_hosts {
+            for name in names {
+                known(name, &format!("[forced_hosts] \"{host}\""))?;
+            }
+        }
+        for name in self.server_forwarding.keys() {
+            known(name, "[server_forwarding]")?;
+        }
+        if !(1..=9).contains(&self.compression_level) {
+            return Err("compression_level must be from 1 to 9".to_owned());
+        }
+        Ok(())
+    }
+
+    /// How a server is told who a player is.
+    pub fn forwarding_for(&self, server: &str) -> Forwarding {
+        self.server_forwarding.get(server).copied().unwrap_or(self.forwarding)
+    }
+
+    /// Whether any server needs the shared secret.
+    pub fn needs_secret(&self) -> bool {
+        self.servers.keys().any(|s| matches!(self.forwarding_for(s), Forwarding::Modern | Forwarding::Bungeeguard))
+    }
+
+    /// The servers to try for a player who connected by `host`.
+    pub fn servers_for(&self, host: &str) -> &[String] {
+        self.forced_hosts.get(host).filter(|l| !l.is_empty()).unwrap_or(&self.try_order)
+    }
+}
+
+/// Reads the shared secret, making one if the file is not there.
+pub fn load_secret(path: &Path) -> Result<Vec<u8>, String> {
+    if let Ok(text) = std::fs::read_to_string(path) {
+        let secret = text.trim();
+        if !secret.is_empty() {
+            return Ok(secret.as_bytes().to_vec());
+        }
+    }
+    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let secret: String = titan_multiversion::crypto::random_bytes(16).iter().map(|b| ALPHABET[usize::from(*b) % ALPHABET.len()] as char).collect();
+    std::fs::write(path, &secret).map_err(|e| format!("could not write {}: {e}", path.display()))?;
+    crate::info!("Made a forwarding secret in {}. Give the same secret to each server behind the proxy.", path.display());
+    Ok(secret.into_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_file_written_on_first_start_gives_the_defaults() {
+        let config: Config = toml::from_str(TEMPLATE).unwrap();
+        config.check().unwrap();
+        let default = Config::default();
+        assert_eq!(config.bind, default.bind);
+        assert_eq!(config.motd, default.motd);
+        assert_eq!(config.forwarding, Forwarding::Modern);
+        assert_eq!(config.try_order, default.try_order);
+        assert_eq!(config.servers, default.servers);
+        assert_eq!((config.compression_threshold, config.compression_level, config.online_mode), (256, 4, true));
+    }
+
+    #[test]
+    fn mistakes_are_named() {
+        let err = |text: &str| toml::from_str::<Config>(text).map_err(|e| e.to_string()).and_then(|c| c.check()).unwrap_err();
+        assert!(err("try = [\"hub\"]\n[servers]\nlobby = \"127.0.0.1:1\"").contains("\"hub\""));
+        assert!(err("forwarding = \"sideways\"").contains("sideways") || err("forwarding = \"sideways\"").contains("variant"));
+        assert!(err("compression_level = 0").contains("1 to 9"));
+        assert!(err("bnid = \"x\"").contains("bnid"));
+    }
+
+    #[test]
+    fn hosts_and_servers_can_have_their_own_rules() {
+        let config: Config = toml::from_str("try = [\"a\"]\nforwarding = \"modern\"\n[servers]\na = \"h:1\"\nb = \"h:2\"\n[forced_hosts]\n\"b.example.com\" = [\"b\", \"a\"]\n[server_forwarding]\nb = \"legacy\"").unwrap();
+        config.check().unwrap();
+        assert_eq!(config.servers_for("b.example.com"), ["b", "a"]);
+        assert_eq!(config.servers_for("other"), ["a"]);
+        assert_eq!((config.forwarding_for("a"), config.forwarding_for("b")), (Forwarding::Modern, Forwarding::Legacy));
+        assert!(config.needs_secret());
+    }
+}
