@@ -394,6 +394,9 @@ where
     // and then only by as much as it is harder (`LivingEntity.hurtServer`).
     let mut last_hit: Option<(Instant, f32)> = None;
     let mut scorch = false;
+    // How long the player has been in powder snow (in ticks, as the game counts it), and where they last stood.
+    let mut frozen: i32 = 0;
+    let mut stood: Option<(f64, f64, f64)> = None;
     // Ticks of gliding since the elytra last wore.
     let mut glide_ticks: u32 = 0;
     // Breath under water: 300 ticks, as the game counts it; what the client was last told.
@@ -403,6 +406,7 @@ where
     // Until when the player burns, and whether others see the flames.
     let mut burning_until: Option<Instant> = None;
     let mut shown_burning = false;
+    let mut burn_beat = false;
     let mut last_swing = Instant::now().checked_sub(MIN_SWING_GAP).unwrap_or_else(Instant::now);
     // Since when the player has stood in a portal, and whether they have
     // stepped out of the one they arrived by.
@@ -1093,6 +1097,11 @@ where
                     }
                 }
                 let mut changed = false;
+                // What hurts the player this time round, the worst of it.
+                let mut harm = Harm::default();
+                if crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
+                    surroundings(&shared, slot, &mut harm, &mut frozen, &mut stood);
+                }
                 // Standing in fire or lava burns, every other time round (twice a second).
                 scorch = !scorch;
                 if scorch && crate::vitals::Vitals::vulnerable(slot.game_mode()) {
@@ -1105,13 +1114,15 @@ where
                     let fire_hurts = shared.rules.on(crate::gamerules::rule::FIRE_DAMAGE) && !vitals.effects.has(crate::effects::id::FIRE_RESISTANCE);
                     if heat > 0.0 {
                         if fire_hurts {
-                            shared.players.hurt_player(slot.uuid(), heat);
+                            harm.feel(heat, if heat >= 4.0 { "lava" } else { "in_fire" });
                         }
                         let lasts = if heat >= 4.0 { 15 } else { 8 };
                         burning_until = Some(now + std::time::Duration::from_secs(lasts));
-                    } else if burning_until.is_some_and(|t| t > now) && !wet && fire_hurts {
-                        shared.players.hurt_player(slot.uuid(), 0.5);
+                    } else if burning_until.is_some_and(|t| t > now) && !wet && fire_hurts && burn_beat {
+                        // Burning on after stepping out: a point a second.
+                        harm.feel(1.0, "on_fire");
                     }
+                    burn_beat = !burn_beat;
                     // A blaze's fireball sets you alight.
                     let lit = slot.take_ignite();
                     if lit > 0 && fire_hurts && !wet {
@@ -1128,26 +1139,29 @@ where
                     slot.set_burning(burning);
                 }
                 let (dealt, hit_by) = slot.take_damage();
-                let recent = last_hit.filter(|(t, _)| t.elapsed() < std::time::Duration::from_millis(500)).map(|(_, amount)| amount);
-                let shielded = hit_by.is_some() && recent.is_some_and(|before| dealt <= before);
-                if dealt > 0.0 && !shielded && crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
-                    let (cause, dealt) = match hit_by {
-                        Some(_) => {
-                            let full = dealt;
-                            let dealt = dealt - recent.unwrap_or(0.0);
-                            // The half second runs from the first blow; a harder one only raises the bar.
-                            let since = match (recent, last_hit) {
-                                (Some(_), Some((t, _))) => t,
-                                _ => Instant::now(),
-                            };
-                            last_hit = Some((since, full));
-                            let (points, toughness) = slot.armour();
-                            let protection = slot.armour_enchantment("protection");
-                            ("mob_attack", crate::enchant::after_protection(crate::combat::after_armour(dealt, points, toughness), protection))
-                        }
-                        None => ("generic_kill", dealt),
-                    };
-                    hurt(w, &shared, slot, &mut vitals, dealt, cause, hit_by).await?;
+                // A creature's blow, or `/kill` (which nothing stops).
+                match hit_by {
+                    Some(_) => harm.feel(dealt, "mob_attack"),
+                    None if dealt > 0.0 => harm.feel(dealt, "generic_kill"),
+                    None => {}
+                }
+                if let Some((dealt, cause)) = harm.worst.filter(|_| crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead()) {
+                    // For half a second after being hurt only a harder hit lands, and only what it has
+                    // over the last one (the game's `invulnerableTime`); `/kill` goes through regardless.
+                    let recent = last_hit.filter(|(t, _)| t.elapsed() < std::time::Duration::from_millis(500)).map(|(_, amount)| amount);
+                    let bypasses = cause == "generic_kill";
+                    if bypasses || recent.is_none_or(|before| dealt > before) {
+                        let lands = if bypasses { dealt } else { dealt - recent.unwrap_or(0.0) };
+                        // The half second runs from the first blow; a harder one only raises the bar.
+                        let since = match (recent, last_hit) {
+                            (Some(_), Some((t, _))) if !bypasses => t,
+                            _ => Instant::now(),
+                        };
+                        last_hit = Some((since, dealt));
+                        let lands = shielded_by_armour(slot, cause, lands);
+                        let hit_by = if cause == "mob_attack" { hit_by } else { None };
+                        hurt(w, &shared, slot, &mut vitals, lands, cause, hit_by).await?;
+                    }
                 }
                 // Drinking takes as long as eating; then the potion works (milk clears everything).
                 if let Some((began, item, hotbar_slot)) = drinking {
@@ -1645,6 +1659,108 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
 }
 
 /// Hurts the player; if that kills them, shows the death screen.
+/// The worst of what hurts a player in one round: how much, and the game's name for the cause.
+#[derive(Default)]
+struct Harm {
+    worst: Option<(f32, &'static str)>,
+}
+
+impl Harm {
+    fn feel(&mut self, amount: f32, cause: &'static str) {
+        if amount > 0.0 && self.worst.is_none_or(|(a, _)| amount > a) {
+            self.worst = Some((amount, cause));
+        }
+    }
+}
+
+/// What armour and its enchantments take off a hurt of a kind. Fire, falls,
+/// drowning, starving, freezing and magic go through armour (the game's
+/// `bypasses_armor` damage types); protection lessens all but `/kill`, fire
+/// protection fire besides, feather falling falls and blast protection blasts.
+fn shielded_by_armour(slot: &PlayerSlot<'_>, cause: &str, amount: f32) -> f32 {
+    if matches!(cause, "generic_kill" | "out_of_world" | "starve") {
+        return amount;
+    }
+    let through = matches!(cause, "on_fire" | "freeze" | "fall" | "drown" | "magic" | "indirect_magic" | "wither" | "stalagmite" | "in_wall" | "cramming" | "fly_into_wall");
+    let amount = if through {
+        amount
+    } else {
+        let (points, toughness) = slot.armour();
+        crate::combat::after_armour(amount, points, toughness)
+    };
+    let fire = matches!(cause, "in_fire" | "on_fire" | "lava" | "hot_floor" | "campfire" | "fireball" | "unattributed_fireball");
+    let points = slot.armour_enchantment("protection")
+        + if fire { 2 * slot.armour_enchantment("fire_protection") } else { 0 }
+        + if matches!(cause, "fall" | "stalagmite") { 3 * slot.armour_enchantment("feather_falling") } else { 0 }
+        + if matches!(cause, "explosion" | "player_explosion") { 2 * slot.armour_enchantment("blast_protection") } else { 0 };
+    crate::enchant::after_protection(amount, points)
+}
+
+/// What the blocks round a player do to them each round (a quarter second):
+/// cactus pricks, a magma block burns feet (unless they sneak or have frost
+/// walker), a lit campfire burns, a berry bush scratches those who move through
+/// it, and powder snow freezes those who stay in it (unless they wear leather).
+fn surroundings(shared: &Shared, slot: &PlayerSlot<'_>, harm: &mut Harm, frozen: &mut i32, stood: &mut Option<(f64, f64, f64)>) {
+    let (x, y, z) = slot.position();
+    let blocks = shared.world.blocks();
+    let name_at = |bx: i32, by: i32, bz: i32| shared.world.block_at(bx, by, bz).map_or("", |s| blocks.name_of(s));
+    let state_at = |bx: i32, by: i32, bz: i32| shared.world.block_at(bx, by, bz);
+    let cell = |v: f64| v.floor() as i32;
+    let (fx, fy, fz) = (cell(x), cell(y), cell(z));
+    // Cactus: touching one anywhere along the body.
+    let edge = 0.3 + 0.001;
+    'cactus: for bx in cell(x - edge)..=cell(x + edge) {
+        for bz in cell(z - edge)..=cell(z + edge) {
+            for by in fy..=cell(y + 1.79) {
+                if name_at(bx, by, bz) == "cactus" {
+                    // The cactus fills its block but for a sixteenth all round.
+                    let near = |v: f64, b: i32| v + edge > f64::from(b) + 0.0625 - 0.001 && v - edge < f64::from(b) + 0.9375 + 0.001;
+                    if near(x, bx) && near(z, bz) {
+                        harm.feel(1.0, "cactus");
+                        break 'cactus;
+                    }
+                }
+            }
+        }
+    }
+    let worn = slot.worn();
+    // Underfoot.
+    let below = name_at(fx, cell(y - 0.01), fz);
+    if below == "magma_block" && (y - y.floor()) < 0.01 && !slot.is_sneaking() && slot.armour_enchantment("frost_walker") == 0 && shared.rules.on(crate::gamerules::rule::FIRE_DAMAGE) {
+        harm.feel(1.0, "hot_floor");
+    }
+    if let Some(state) = state_at(fx, fy, fz) {
+        let name = blocks.name_of(state);
+        if name.ends_with("campfire") && blocks.property(state, "lit") == Some("true") && shared.rules.on(crate::gamerules::rule::FIRE_DAMAGE) {
+            harm.feel(if name == "soul_campfire" { 2.0 } else { 1.0 }, "campfire");
+        }
+        // A grown berry bush scratches whoever pushes through it (not those standing still).
+        if name == "sweet_berry_bush" && blocks.property(state, "age") != Some("0") {
+            let moved = stood.is_some_and(|(px, _, pz)| (x - px).hypot(z - pz) > 0.015);
+            if moved {
+                harm.feel(1.0, "sweet_berry_bush");
+            }
+        }
+    }
+    *stood = Some((x, y, z));
+    // Powder snow: up to seven seconds to freeze; then a point every two seconds.
+    let in_snow = name_at(fx, fy, fz) == "powder_snow" || name_at(fx, cell(y + 1.62), fz) == "powder_snow";
+    let leather = worn.iter().any(|w| w.starts_with("leather_"));
+    let before = *frozen;
+    // Past seven seconds the count runs on to 180 and starts again from 140: a beat every two seconds.
+    *frozen = if in_snow && !leather { *frozen + 5 } else { (*frozen - 10).clamp(0, 140) };
+    if *frozen >= 180 {
+        *frozen = 140;
+        if shared.rules.on(crate::gamerules::rule::FREEZE_DAMAGE) {
+            harm.feel(1.0, "freeze");
+        }
+    }
+    // Others see the frost on them (their own game works it out for itself).
+    if (before == 0) != (*frozen == 0) || (before < 140) != (*frozen < 140) || (in_snow && *frozen < 140 && *frozen % 20 == 0) {
+        shared.players.broadcast_except(crate::players::frame(&titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Int(7, (*frozen).min(140))] }), slot.entity_id());
+    }
+}
+
 async fn hurt<W: AsyncWrite + Unpin>(
     w: &mut W,
     shared: &Shared,
@@ -1749,6 +1865,52 @@ mod tests {
 
     use super::*;
     use crate::net::testing::Dribble;
+
+    #[test]
+    fn cactus_magma_berries_and_powder_snow_hurt_as_in_the_game() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        let blocks = shared.world.blocks();
+        let put = |p: (i32, i32, i32), name: &str| shared.edit_block(p, blocks.parse_state(name).unwrap()).unwrap();
+        let slot = shared.players.reserve(uuid::Uuid::from_u128(1), "Feel", 99).unwrap();
+        let _ = slot.announce();
+        let go = |x: f64, y: f64, z: f64| slot.apply_move(&PlayerMove { position: Some((x, y, z)), rotation: None, on_ground: true });
+        let round = |frozen: &mut i32, stood: &mut Option<(f64, f64, f64)>| {
+            let mut harm = Harm::default();
+            surroundings(&shared, &slot, &mut harm, frozen, stood);
+            harm.worst
+        };
+        let (mut frozen, mut stood) = (0, None);
+        // Pressed against a cactus (its side is a sixteenth in from the block's).
+        put((5, -60, 5), "cactus");
+        go(4.7625, -60.0, 5.5);
+        assert_eq!(round(&mut frozen, &mut stood), Some((1.0, "cactus")));
+        go(4.5, -60.0, 5.5);
+        assert_eq!(round(&mut frozen, &mut stood), None, "a hair away it does not prick");
+        // Magma underfoot, unless sneaking.
+        put((10, -61, 10), "magma_block");
+        go(10.5, -60.0, 10.5);
+        assert_eq!(round(&mut frozen, &mut stood), Some((1.0, "hot_floor")));
+        slot.set_sneaking(true);
+        assert_eq!(round(&mut frozen, &mut stood), None);
+        slot.set_sneaking(false);
+        // A grown berry bush scratches only while moving through it.
+        put((20, -60, 20), "sweet_berry_bush[age=2]");
+        go(20.3, -60.0, 20.5);
+        round(&mut frozen, &mut stood);
+        assert_eq!(round(&mut frozen, &mut stood), None, "standing still");
+        go(20.6, -60.0, 20.5);
+        assert_eq!(round(&mut frozen, &mut stood), Some((1.0, "sweet_berry_bush")));
+        // Powder snow: seven seconds (28 rounds) to freeze, then a point every two seconds.
+        for y in [-60, -59] {
+            put((30, y, 30), "powder_snow");
+        }
+        go(30.5, -60.0, 30.5);
+        let hurts: Vec<usize> = (0..60).filter(|_| round(&mut frozen, &mut stood).is_some()).collect();
+        assert_eq!(hurts.first(), Some(&35), "{hurts:?}");
+        assert_eq!(hurts.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>(), vec![8; hurts.len() - 1]);
+        std::mem::forget(slot);
+    }
 
     fn secs(start: Instant, s: f64) -> Instant {
         start + Duration::from_secs_f64(s)

@@ -142,6 +142,7 @@ pub mod rule {
     pub const FALL_DAMAGE: usize = index("fall_damage");
     pub const DROWNING_DAMAGE: usize = index("drowning_damage");
     pub const FIRE_DAMAGE: usize = index("fire_damage");
+    pub const FREEZE_DAMAGE: usize = index("freeze_damage");
     pub const IMMEDIATE_RESPAWN: usize = index("immediate_respawn");
     pub const KEEP_INVENTORY: usize = index("keep_inventory");
     pub const LAVA_SOURCE_CONVERSION: usize = index("lava_source_conversion");

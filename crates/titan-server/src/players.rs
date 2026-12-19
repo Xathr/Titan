@@ -1083,6 +1083,13 @@ impl PlayerSlot<'_> {
         crate::combat::armour((5..=8u8).filter_map(|s| m.slots.get(&s)).filter_map(|raw| crate::container::item_of(raw)).filter_map(crate::drops::item_name))
     }
 
+    /// The names of what the player wears.
+    pub fn worn(&self) -> Vec<&'static str> {
+        let members = self.players.members();
+        let Some(m) = members.get(&self.uuid) else { return Vec::new() };
+        (5..=8u8).filter_map(|s| m.slots.get(&s)).filter_map(|raw| crate::container::item_of(raw)).filter_map(crate::drops::item_name).collect()
+    }
+
     /// Damage others have dealt since the last call.
     pub fn take_damage(&self) -> (f32, Option<Hit>) {
         self.players.members().get_mut(&self.uuid).map_or((0.0, None), |m| (std::mem::take(&mut m.damage), m.hit_by.take()))
