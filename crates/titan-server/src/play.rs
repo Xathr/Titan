@@ -379,6 +379,10 @@ where
     let mut drinking: Option<(Instant, i32, u8)> = None;
     // A bow being drawn: since when, in which hotbar slot.
     let mut drawing: Option<(Instant, u8)> = None;
+    // A shield held up: since when, and in which hand (45 the other hand, else the hotbar slot);
+    // and when one knocked aside by an axe can be raised again.
+    let mut blocking: Option<(Instant, u8)> = None;
+    let mut shield_ready = Instant::now();
     // Maps this player has been sent in full, and when a held map was last drawn.
     let mut maps_seen: std::collections::HashSet<i32> = std::collections::HashSet::new();
     let mut map_drawn = Instant::now();
@@ -661,6 +665,9 @@ where
                         }
                         if matches!(action.action, titan_protocol::packets::play::BlockAction::Other(titan_protocol::packets::play::RELEASE_USE_ITEM | titan_protocol::packets::play::CANCEL_USE_ITEM)) {
                             drawing = None;
+                            if blocking.take().is_some() {
+                                show_shield(&shared, slot, None);
+                            }
                             eating = None; // let go of the item
                             drinking = None;
                             brushing = None;
@@ -670,6 +677,13 @@ where
                     serverbound::USE_ITEM => {
                         let used: UseItem = packet.decode()?;
                         let held_name = slot.held_item().and_then(crate::drops::item_name);
+                        // A shield is raised: from the hand it is in (the other hand only when the main hand has no use of its own).
+                        let in_hand = |key: usize| slot.inventory().and_then(|inv| crate::container::item_of(&inv[key])).and_then(crate::drops::item_name);
+                        let key = if used.off_hand { 45 } else { 36 + usize::from(slot.selected_hotbar()) };
+                        if slot.game_mode() != 3 && in_hand(key) == Some("shield") && Instant::now() >= shield_ready {
+                            blocking = Some((Instant::now(), key as u8));
+                            show_shield(&shared, slot, Some(used.off_hand));
+                        }
                         if !used.off_hand && slot.game_mode() != 3 {
                             match held_name {
                                 // A bow is drawn, if there are arrows to shoot (creative needs none).
@@ -810,6 +824,9 @@ where
                                     let (dx, dy, dz) = (at.0 - me.0, at.1 - me.1, at.2 - me.2);
                                     let flat = (dx * dx + dz * dz).sqrt().max(0.01);
                                     if (dx * dx + dy * dy + dz * dz).sqrt() <= crate::mobs::ATTACK_REACH {
+                                        if slot.held_item().and_then(crate::drops::item_name).is_some_and(|n| n.ends_with("_axe")) {
+                                            shared.players.axe_blow(target);
+                                        }
                                         shared.players.hit_player(target, damage, slot.entity_id(), (dx / flat, dz / flat));
                                         landed = true;
                                     }
@@ -1169,6 +1186,39 @@ where
                     harm.feel(amount, cause);
                 }
                 let (dealt, hit_by) = slot.take_damage();
+                let axe = slot.take_axe();
+                // A shield raised for a quarter second takes a blow from in front entirely: it wears
+                // (if the blow was 3 or more), or an axe knocks it aside for five seconds.
+                let held_up = blocking.filter(|(since, key)| since.elapsed() >= std::time::Duration::from_millis(250) && slot.inventory().and_then(|inv| crate::container::item_of(&inv[usize::from(*key)])).and_then(crate::drops::item_name) == Some("shield"));
+                let (dealt, hit_by) = match (held_up, hit_by) {
+                    (Some((_, key)), Some((attacker, push))) if dealt > 0.0 && push != (0.0, 0.0) && faces(slot.rotation().0, push) => {
+                        if axe {
+                            blocking = None;
+                            shield_ready = Instant::now() + std::time::Duration::from_secs(5);
+                            show_shield(&shared, slot, None);
+                            write_typed(w, &titan_protocol::packets::play::Cooldown { group: "minecraft:shield".to_owned(), ticks: 100 }).await?;
+                            shared.players.broadcast(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 30 }));
+                        } else {
+                            shared.players.broadcast(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 29 }));
+                        }
+                        if dealt >= 3.0 && slot.game_mode() == 0 {
+                            if let Some((stack, broken)) = slot.wear_slot(key, 1 + dealt.floor() as u32) {
+                                let inv = if key == 45 { 40 } else { i32::from(key) - 36 };
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: inv, stack }).await?;
+                                if broken {
+                                    blocking = None;
+                                    show_shield(&shared, slot, None);
+                                    shared.players.broadcast(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: if key == 45 { 48 } else { 47 } }));
+                                }
+                            }
+                        }
+                        // The blow still pushes them back a little.
+                        let _ = attacker;
+                        write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity: (push.0 * 0.2, 0.0, push.1 * 0.2) }).await?;
+                        (0.0, None)
+                    }
+                    _ => (dealt, hit_by),
+                };
                 // A creature's blow, or `/kill` (which nothing stops).
                 match hit_by {
                     Some(_) => harm.feel(dealt, "mob_attack"),
@@ -1704,6 +1754,26 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
 }
 
 /// Hurts the player; if that kills them, shows the death screen.
+/// Whether a blow pushing a player along `push` (away from whoever dealt it)
+/// came from in front of them, as they face `yaw`: what a shield can block.
+fn faces(yaw: f32, push: (f64, f64)) -> bool {
+    let yaw = f64::from(yaw).to_radians();
+    let look = (-yaw.sin(), yaw.cos());
+    // The blow comes from against the push.
+    look.0 * -push.0 + look.1 * -push.1 > 0.0
+}
+
+/// Shows others that a player holds a shield up (in the other hand or not), or has put it down.
+fn show_shield(shared: &Shared, slot: &PlayerSlot<'_>, raised: Option<bool>) {
+    use titan_protocol::packets::play::{DataEntry, SetEntityData};
+    // The living entity's flags: 1 using an item, 2 with the other hand.
+    let flags = match raised {
+        Some(off_hand) => 1 | if off_hand { 2 } else { 0 },
+        None => 0,
+    };
+    shared.players.broadcast_except(frame(&SetEntityData { entity_id: slot.entity_id(), entries: vec![DataEntry::Byte(8, flags)] }), slot.entity_id());
+}
+
 /// The worst of what hurts a player in one round: how much, and the game's name for the cause.
 #[derive(Default)]
 struct Harm {
@@ -1910,6 +1980,16 @@ mod tests {
 
     use super::*;
     use crate::net::testing::Dribble;
+
+    #[test]
+    fn a_shield_takes_blows_from_in_front_only() {
+        // Facing south (+z): a blow from the south pushes north and is blocked; one from behind is not.
+        assert!(faces(0.0, (0.0, -1.0)));
+        assert!(!faces(0.0, (0.0, 1.0)));
+        // Facing east (yaw -90, +x): from the east yes, from the north (pushing south) no.
+        assert!(faces(-90.0, (-1.0, 0.0)));
+        assert!(!faces(-90.0, (0.0, 1.0)));
+    }
 
     #[test]
     fn cactus_magma_berries_and_powder_snow_hurt_as_in_the_game() {

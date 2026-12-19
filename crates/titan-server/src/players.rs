@@ -268,6 +268,8 @@ struct Member {
     damage: f32,
     /// Harm of a named kind waiting for the connection (see `harm_player`).
     harm: Option<(f32, &'static str)>,
+    /// Whether the blow waiting is from an axe (see `axe_blow`).
+    axe: bool,
     /// Who dealt it (an entity id) and which way it pushes, for a creature's hit.
     hit_by: Option<(i32, (f64, f64))>,
     /// Experience points earned in all, and whether the client has yet to be told.
@@ -645,6 +647,13 @@ impl Players {
         }
     }
 
+    /// The next blow this player takes is from an axe, which knocks a raised shield aside.
+    pub fn axe_blow(&self, uuid: Uuid) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.axe = true;
+        }
+    }
+
     /// Harm of a kind for a player, dealt by their connection when it next looks
     /// (an ender pearl's landing, and the like).
     pub fn harm_player(&self, uuid: Uuid, amount: f32, cause: &'static str) {
@@ -877,6 +886,7 @@ impl Players {
                 selected: 0,
                 damage: 0.0,
                 harm: None,
+                axe: false,
                 hit_by: None,
                 xp,
                 xp_changed: false,
@@ -1109,6 +1119,11 @@ impl PlayerSlot<'_> {
     }
 
     /// Harm of a named kind dealt since the last call.
+    /// Whether the blow just taken was from an axe (and forgets it).
+    pub fn take_axe(&self) -> bool {
+        self.players.members().get_mut(&self.uuid).is_some_and(|m| std::mem::take(&mut m.axe))
+    }
+
     pub fn take_harm(&self) -> Option<(f32, &'static str)> {
         self.players.members().get_mut(&self.uuid).and_then(|m| m.harm.take())
     }
@@ -1125,9 +1140,15 @@ impl PlayerSlot<'_> {
     /// Wears the tool in hand by `uses`; returns the stack to show in that slot
     /// (empty if it broke) and whether it broke, or `None` if nothing changed.
     pub fn wear_selected(&self, uses: u32) -> Option<(Vec<u8>, bool)> {
+        let key = 36 + self.selected_hotbar();
+        self.wear_slot(key, uses)
+    }
+
+    /// Wears what is in an inventory slot (36 to 44 the hotbar, 45 the other hand) by `uses`,
+    /// as [`wear_selected`](Self::wear_selected).
+    pub fn wear_slot(&self, key: u8, uses: u32) -> Option<(Vec<u8>, bool)> {
         let mut members = self.players.members();
         let m = members.get_mut(&self.uuid)?;
-        let key = 36 + m.selected;
         match crate::wear::wear(m.slots.get(&key)?, uses) {
             crate::wear::Wear::Same => None,
             crate::wear::Wear::Worn(stack) => {

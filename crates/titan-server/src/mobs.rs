@@ -2890,6 +2890,10 @@ impl Mobs {
                                     (Kind::MagmaCube, size) => f32::from(size) + 2.0,
                                     _ => damage + weapon_bonus(&m.gear),
                                 };
+                                // An axe knocks a raised shield aside.
+                                if m.gear.iter().any(|g| g.0 == 0 && g.1.ends_with("_axe")) {
+                                    shared.players.axe_blow(id);
+                                }
                                 shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
                                 // The player's wolves go for whatever hit them.
                                 foes.insert(id, m.id);
