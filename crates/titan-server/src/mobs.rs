@@ -39,6 +39,8 @@ const GHAST_CHARGING: u8 = 16;
 const SHULKER_PEEK: u8 = 17;
 /// The equipment slot a saddle goes in, and where a horse's flags are (tamed is 2).
 const SADDLE_SLOT: u8 = 7;
+/// The body's equipment slot (a happy ghast's harness).
+const BODY_SLOT: u8 = 6;
 const HORSE_FLAGS: u8 = 18;
 const HORSE_TAME: u8 = 2;
 /// Where the block an enderman carries is in its entity data.
@@ -636,7 +638,7 @@ impl Kind {
 
     /// Can carry a rider.
     fn rideable(self) -> bool {
-        matches!(self, Kind::Pig | Kind::Strider | Kind::Camel | Kind::CamelHusk) || self.tamed_by_riding()
+        matches!(self, Kind::Pig | Kind::Strider | Kind::Camel | Kind::CamelHusk | Kind::HappyGhast) || self.tamed_by_riding()
     }
 
     /// Horses and their kin: tamed by riding them until they take to it.
@@ -649,6 +651,7 @@ impl Kind {
             Kind::Pig => "entity.pig.saddle",
             Kind::Strider => "entity.strider.saddle",
             Kind::Camel | Kind::CamelHusk => "entity.camel.saddle",
+            Kind::HappyGhast => "entity.happy_ghast.equip",
             _ => "entity.horse.saddle",
         }
     }
@@ -1115,6 +1118,9 @@ struct Mob {
     /// Ticks a villager stays in hiding after hearing a bell; ticks before it may call up a golem again.
     hide: u16,
     gossip: u16,
+    /// What a copper golem carries between chests, and the chest it is making for.
+    carry: Option<Vec<u8>>,
+    chest: Option<(i32, i32, i32)>,
     /// Ticks a raider goes on glowing after a bell rang.
     glow: u16,
     /// The player it is after, and for how many ticks it has lost sight of them.
@@ -1488,7 +1494,15 @@ impl Mobs {
         let State { list, rng, .. } = &mut *state;
         let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && m.baby == 0 && m.kind.rideable())?;
         let horse = m.kind.tamed_by_riding();
-        if held == Some("saddle") && !m.saddled && (m.tamed || !horse) {
+        // A happy ghast takes a harness (of any colour) where others take a saddle.
+        let fits = if m.kind == Kind::HappyGhast { held.is_some_and(|h| h.ends_with("_harness")) } else { held == Some("saddle") };
+        if fits && m.kind == Kind::HappyGhast {
+            if let Some(name) = held.and_then(crate::drops::item_named).and_then(crate::drops::item_name) {
+                m.gear.retain(|g| g.0 != BODY_SLOT);
+                m.gear.push((BODY_SLOT, name));
+            }
+        }
+        if fits && !m.saddled && (m.tamed || !horse) {
             m.saddled = true;
             m.home = Some((cell(m.pos.0) >> 4, cell(m.pos.2) >> 4));
             shared.players.broadcast_near(frame(&saddle_packet(m)), cell(m.pos.0), cell(m.pos.2));
@@ -2036,6 +2050,7 @@ impl Mobs {
         let mut reward = 0;
         // Where a patrol's captain fell, which leaves its banner.
         let mut captain: Option<(f64, f64, f64)> = None;
+        let mut carried: Option<((f64, f64, f64), Vec<u8>)> = None;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
         // Out of reach, or still flinching from the last hit.
@@ -2090,6 +2105,8 @@ impl Mobs {
                 shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: Vec::new() }));
             }
             reward = m.kind.experience();
+            // What a copper golem carried falls where it died.
+            carried = m.carry.take().map(|c| (m.pos, c));
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
             // Babies drop nothing; the rest what the game's loot table for them says.
             let looting = std::mem::take(&mut m.looting);
@@ -2183,6 +2200,9 @@ impl Mobs {
         if let Some(pos) = captain {
             shared.drops.spawn(&shared.players, shared.next_entity_id(), pos, ominous_banner());
         }
+        if let Some((pos, stack)) = carried {
+            shared.drops.spawn(&shared.players, shared.next_entity_id(), pos, stack);
+        }
         true
     }
 
@@ -2270,7 +2290,7 @@ impl Mobs {
                 }
                 continue;
             }
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             let m = Mob { look, ..m };
@@ -2739,7 +2759,7 @@ impl Mobs {
                 }
                 continue;
             }
-            let busy = m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
+            let busy = (m.kind == Kind::CopperGolem && m.dead == 0 && copper_golem_mind(shared, m, ticks, rng)) || m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
             if !busy && !m.kind.hostile() && m.angry == 0 && m.rider.is_none() && m.mount.is_none() && !m.sitting && m.admire == 0 {
                 animal_mind(shared, m, &Around { bodies: &bodies, targets: &targets, sneaking: &sneaking, holding: &holding, in_love: &in_love, grown: &grown, small: &small }, &mut blows, ticks, rng);
             }
@@ -3632,6 +3652,121 @@ fn blink(shared: &Shared, m: &mut Mob, toward: Option<(f64, f64, f64)>, rng: &mu
         crate::particles::show(shared, "portal", (at.0, at.1 + 1.4, at.2), (0.3, 0.9, 0.3), 0.5, 32);
     }
     shared.players.broadcast_near(frame(&EntityPositionSync { entity_id: m.id, x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: true }), cell(m.pos.0), cell(m.pos.2));
+    true
+}
+
+/// A stack with its count changed.
+fn with_count(stack: &[u8], count: u32) -> Option<Vec<u8>> {
+    let one = crate::drops::with_count_one(stack)?;
+    let mut out = Vec::new();
+    let mut v = count;
+    while v >= 0x80 {
+        out.push((v & 0x7F) as u8 | 0x80);
+        v >>= 7;
+    }
+    out.push(v as u8);
+    out.extend_from_slice(&one[1..]);
+    Some(out)
+}
+
+/// The contents of a chest or barrel, made empty if it has none yet.
+fn chest_contents(shared: &Shared, pos: (i32, i32, i32)) -> Option<Vec<Vec<u8>>> {
+    let entities = shared.world.entities();
+    if entities.chest(pos).is_none() {
+        let name = shared.world.block_at_resident(pos.0, pos.1, pos.2).map(|s| shared.world.blocks().name_of(s))?;
+        if !(name.ends_with("chest") || name == "barrel") || name == "ender_chest" {
+            return None;
+        }
+        entities.create_box(pos, 27);
+    }
+    entities.chest(pos)
+}
+
+/// Puts what it can of `stack` into `slots`: onto stacks of the same item first, then into
+/// empty slots. Returns what is left over.
+fn deposit(slots: &mut [Vec<u8>], stack: Vec<u8>) -> Option<Vec<u8>> {
+    let mut left = stack;
+    let item = crate::container::item_of(&left);
+    for slot in slots.iter_mut().filter(|s| crate::container::item_of(s) == item && item.is_some()) {
+        let room = crate::drops::count_of(&left);
+        // As much as fits on this stack.
+        for n in (1..=room).rev() {
+            let part = with_count(&left, n)?;
+            if let Some(merged) = crate::drops::merged(slot, &part) {
+                *slot = merged;
+                if n == room {
+                    return None;
+                }
+                left = with_count(&left, room - n)?;
+                break;
+            }
+        }
+    }
+    if let Some(empty) = slots.iter_mut().find(|s| crate::container::item_of(s).is_none()) {
+        *empty = left;
+        return None;
+    }
+    Some(left)
+}
+
+/// A copper golem sorts: it takes up to sixteen of something from a copper
+/// chest near it and carries them to a chest or barrel that already holds
+/// that item (or, failing one, an empty one), then goes back for more.
+/// Returns whether it has somewhere to be.
+fn copper_golem_mind(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) -> bool {
+    m.searched = m.searched.saturating_sub(1);
+    let here = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
+    let holds = |slots: &[Vec<u8>], item: Option<i32>| slots.iter().any(|s| crate::container::item_of(s).is_some() && crate::container::item_of(s) == item);
+    if m.chest.is_none() && m.searched == 0 {
+        m.searched = 100;
+        m.chest = match &m.carry {
+            None => nearest_block(shared, here, 16, |name, _, pos| name.contains("copper_chest") && chest_contents(shared, pos).is_some_and(|c| c.iter().any(|s| crate::container::item_of(s).is_some()))),
+            Some(carried) => {
+                let item = crate::container::item_of(carried);
+                let store = |name: &str| (name == "chest" || name == "trapped_chest" || name == "barrel") && !name.contains("copper");
+                nearest_block(shared, here, 16, |name, _, pos| store(name) && chest_contents(shared, pos).is_some_and(|c| holds(&c, item) && c.iter().any(|s| crate::container::item_of(s).is_none() || crate::container::item_of(s) == item)))
+                    .or_else(|| nearest_block(shared, here, 16, |name, _, pos| store(name) && chest_contents(shared, pos).is_some_and(|c| c.iter().all(|s| crate::container::item_of(s).is_none()))))
+            }
+        };
+    }
+    let Some(chest) = m.chest else { return false };
+    if gap(m.pos, chest) > 2.5 * 2.5 {
+        head_to(m, chest, 2.0, ticks, rng);
+        return true;
+    }
+    // At the chest.
+    m.chest = None;
+    m.target = None;
+    let Some(mut slots) = chest_contents(shared, chest) else { return true };
+    let sound = |name: &str| {
+        if let Some(sound) = crate::sounds::id(name) {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), chest.0, chest.2);
+        }
+    };
+    match m.carry.take() {
+        None => {
+            let Some(i) = slots.iter().position(|s| crate::container::item_of(s).is_some()) else {
+                sound("entity.copper_golem.no_item_get");
+                return true;
+            };
+            let count = crate::drops::count_of(&slots[i]);
+            let take = count.min(16);
+            let taken = with_count(&slots[i], take);
+            slots[i] = if take == count { vec![0] } else { with_count(&slots[i], count - take).unwrap_or_else(|| vec![0]) };
+            shared.world.entities().set_chest(chest, slots);
+            m.carry = taken;
+            m.searched = 0;
+        }
+        Some(carried) => {
+            let left = deposit(&mut slots, carried);
+            shared.world.entities().set_chest(chest, slots);
+            sound(if left.is_some() { "entity.copper_golem.item_no_drop" } else { "entity.copper_golem.item_drop" });
+            m.carry = left;
+            m.searched = if m.carry.is_some() { 100 } else { 0 };
+        }
+    }
+    // What it holds, in its hands for all to see.
+    shared.players.broadcast_near(frame(&titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(0, m.carry.clone().unwrap_or_else(|| vec![0]))] }), chest.0, chest.2);
     true
 }
 
@@ -5271,7 +5406,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     // One zombie in twenty, of any of their kinds, is a baby.
@@ -5524,6 +5659,12 @@ fn tame_data(m: &Mob) -> SetEntityData {
 
 /// The saddle a creature wears, in the saddle slot.
 fn saddle_packet(m: &Mob) -> titan_protocol::packets::play::SetEquipment {
+    // A happy ghast wears its harness on its body.
+    if m.kind == Kind::HappyGhast {
+        let name = m.gear.iter().find(|g| g.0 == BODY_SLOT).map_or("white_harness", |g| g.1);
+        let harness = if m.saddled { crate::drops::item_named(name).map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1)) } else { vec![0] };
+        return titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(BODY_SLOT, harness)] };
+    }
     let saddle = if m.saddled { crate::drops::item_named("saddle").map_or_else(|| vec![0], |i| crate::drops::stack_of(i, 1)) } else { vec![0] };
     titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(SADDLE_SLOT, saddle)] }
 }
@@ -6721,6 +6862,46 @@ mod tests {
     }
 
     #[test]
+    fn a_copper_golem_sorts_and_a_happy_ghast_takes_a_harness() {
+        let shared = flat_with_a_player();
+        let blocks = shared.world.blocks();
+        let put = |p: (i32, i32, i32), name: &str| shared.edit_block(p, blocks.parse_state(name).unwrap()).unwrap();
+        // A copper chest with twenty bread, a chest that already holds bread, and an empty one nearer.
+        put((30, -60, 30), "copper_chest[facing=north]");
+        put((36, -60, 30), "chest[facing=north]");
+        put((33, -60, 33), "chest[facing=north]");
+        let bread = crate::drops::item_named("bread").unwrap();
+        let stone = crate::drops::item_named("stone").unwrap();
+        let entities = shared.world.entities();
+        entities.create_box((30, -60, 30), 27);
+        entities.create_box((36, -60, 30), 27);
+        entities.create_box((33, -60, 33), 27);
+        let mut copper = vec![vec![0]; 27];
+        copper[0] = crate::drops::stack_of(bread, 20);
+        entities.set_chest((30, -60, 30), copper);
+        let mut other = vec![vec![0]; 27];
+        other[5] = crate::drops::stack_of(bread, 10);
+        other[6] = crate::drops::stack_of(stone, 1);
+        entities.set_chest((36, -60, 30), other);
+        let mut rng = Rng(12);
+        let golem = make(&shared, Kind::CopperGolem, (31.5, -60.0, 31.5), Some((1, 1)), &mut rng);
+        shared.mobs.state().list.push(golem);
+        for t in 1..=1200 {
+            shared.mobs.tick(&shared, t);
+        }
+        let count = |pos: (i32, i32, i32)| entities.chest(pos).unwrap().iter().filter(|s| crate::container::item_of(s) == Some(bread)).map(|s| crate::drops::count_of(s)).sum::<u32>();
+        assert_eq!((count((30, -60, 30)), count((36, -60, 30)), count((33, -60, 33))), (0, 30, 0), "all the bread went where bread was");
+        // A harness on a grown happy ghast, and a player may get on.
+        let ghast = make(&shared, Kind::HappyGhast, (0.5, -55.0, 0.5), None, &mut rng);
+        let id = ghast.id;
+        shared.mobs.state().list.push(Mob { baby: 0, ..ghast });
+        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(1), 99), id, Some("saddle")), None, "not a saddle");
+        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(1), 99), id, Some("blue_harness")), Some(true));
+        assert_eq!(shared.mobs.ride(&shared, (Uuid::from_u128(1), 99), id, None), Some(false));
+        assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.gear.contains(&(BODY_SLOT, "blue_harness"))));
+    }
+
+    #[test]
     fn the_newer_creatures_are_known_by_the_games_names_and_numbers() {
         let all = [(Kind::PiglinBrute, "piglin_brute", 105), (Kind::Endermite, "endermite", 43), (Kind::Zoglin, "zoglin", 155), (Kind::SnowGolem, "snow_golem", 126), (Kind::Tadpole, "tadpole", 136), (Kind::Sniffer, "sniffer", 124), (Kind::HappyGhast, "happy_ghast", 60), (Kind::CopperGolem, "copper_golem", 28), (Kind::CamelHusk, "camel_husk", 20), (Kind::WanderingTrader, "wandering_trader", 147), (Kind::TraderLlama, "trader_llama", 140), (Kind::Giant, "giant", 61)];
         for (kind, name, id) in all {
@@ -6895,7 +7076,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 }
     }
 
     #[test]
