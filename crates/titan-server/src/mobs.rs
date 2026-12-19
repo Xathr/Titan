@@ -1086,7 +1086,34 @@ impl Kind {
     }
 }
 
+/// What the game's `ServerEntity` keeps for a creature to tell players how it
+/// moves, and where its head points (the game's `LookControl`).
+#[derive(Default)]
+struct View {
+    /// Which way its head points, and how far up or down it looks.
+    head: f32,
+    pitch: f32,
+    /// Ticks left looking at something; at a player (the nearest), or at a spot.
+    gaze: u16,
+    gaze_player: bool,
+    gaze_at: (f64, f64, f64),
+    /// Ticks since it was first sent, and since its exact position last was.
+    tick: u32,
+    teleport: u32,
+    /// The angles last sent, as the game packs them in a byte.
+    sent_yaw: u8,
+    sent_pitch: u8,
+    sent_head: u8,
+    /// Whether it was on the ground when last sent, its movement last sent,
+    /// and where it was a tick ago (its movement is the difference).
+    ground: bool,
+    sent_vel: (f64, f64, f64),
+    last: (f64, f64, f64),
+    started: bool,
+}
+
 struct Mob {
+    view: View,
     id: i32,
     uuid: Uuid,
     kind: Kind,
@@ -2551,7 +2578,7 @@ impl Mobs {
                 }
                 continue;
             }
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default() };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             let m = Mob { look, ..m };
@@ -3345,23 +3372,9 @@ impl Mobs {
             } else {
                 m.chatter -= 1;
             }
-            if m.dirty {
-                m.dirty = false;
-                // Small steps go as moves (which the client animates as walking); now and
-                // then, or after a big jump, the exact position is sent.
-                let delta = [(m.pos.0 - m.sent.0) * 4096.0, (m.pos.1 - m.sent.1) * 4096.0, (m.pos.2 - m.sent.2) * 4096.0].map(|d| d.round());
-                if delta.iter().all(|d| d.abs() < 30_000.0) && (ticks + i64::from(m.id)) % 100 != 0 {
-                    shared.players.broadcast_near(frame(&MoveEntityPosRot { entity_id: m.id, delta: delta.map(|d| d as i16), yaw: m.yaw, pitch: 0.0, on_ground: m.on_ground }), cell(m.pos.0), cell(m.pos.2));
-                    m.sent = (m.sent.0 + delta[0] / 4096.0, m.sent.1 + delta[1] / 4096.0, m.sent.2 + delta[2] / 4096.0);
-                } else {
-                    shared.players.broadcast_near(frame(&EntityPositionSync { entity_id: m.id, x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }), cell(m.pos.0), cell(m.pos.2));
-                    m.sent = m.pos;
-                }
-                if m.yaw != m.sent_yaw {
-                    m.sent_yaw = m.yaw;
-                    shared.players.broadcast_near(frame(&RotateHead { entity_id: m.id, yaw: m.yaw }), cell(m.pos.0), cell(m.pos.2));
-                }
-            }
+            m.dirty = false;
+            look_about(m, &players, rng);
+            sync(shared, m);
         }
         // A vex lives a short while.
         for (kind, at) in changed {
@@ -3636,7 +3649,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 // Swimming is slower than walking.
                 let speed = pace.min(dist) * if afloat { 0.6 } else { 1.0 };
                 walk = (hx / far * speed, hz / far * speed);
-                m.yaw = (-hx).atan2(hz).to_degrees() as f32;
+                // The game's MoveControl turns it towards where it walks, by up to 90 degrees a tick.
+                m.yaw = turn_towards(m.yaw, (-hx).atan2(hz).to_degrees() as f32, 90.0);
             }
         }
     }
@@ -5089,6 +5103,170 @@ fn find_path(shared: &Shared, from: (i32, i32, i32), to: (i32, i32)) -> Option<V
     find_path_through(shared, from, to, false)
 }
 
+/// The angle `from` turned towards `to` by at most `most` degrees (the game's `Mth.rotateTowards`).
+fn turn_towards(from: f32, to: f32, most: f32) -> f32 {
+    let gap = (to - from + 540.0).rem_euclid(360.0) - 180.0;
+    from + gap.clamp(-most, most)
+}
+
+/// Where a creature looks (the game's `LookControl`, with its look-at-player and
+/// look-around goals): now and then (a chance in fifty a tick) at the nearest player
+/// within eight blocks, for two to four seconds, following them; or, standing
+/// idle, somewhere about it for one to two. A hunter looks at what it hunts. The
+/// head turns by up to ten degrees a tick, up and down by up to forty; it keeps
+/// within 75 degrees of the way the body faces, turning back to it when it has
+/// nothing to look at.
+fn look_about(m: &mut Mob, players: &[(f64, f64, f64)], rng: &mut Rng) {
+    if m.dead > 0 || m.asleep {
+        return;
+    }
+    let eye = m.pos.1 + m.kind.attr().height * 0.85;
+    let d2 = |p: &(f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
+    let nearest = players.iter().filter(|p| d2(p) < 8.0 * 8.0).min_by(|a, b| d2(a).total_cmp(&d2(b))).copied();
+    let looking_at = if let (true, Some((tx, tz))) = (m.hunting, m.target) {
+        // At its quarry: the player standing there, or the spot.
+        let quarry = players.iter().find(|p| (p.0 - tx).powi(2) + (p.2 - tz).powi(2) < 2.0).map(|p| (p.0, p.1 + 1.62, p.2));
+        Some(quarry.unwrap_or((tx, m.high.max(m.pos.1) + 1.0, tz)))
+    } else if m.view.gaze > 0 {
+        m.view.gaze -= 1;
+        if m.view.gaze_player {
+            match nearest {
+                Some(p) => Some((p.0, p.1 + 1.62, p.2)),
+                None => {
+                    m.view.gaze = 0;
+                    None
+                }
+            }
+        } else {
+            Some(m.view.gaze_at)
+        }
+    } else {
+        if rng.unit() < 0.02 {
+            if let Some(p) = nearest {
+                m.view.gaze_player = true;
+                m.view.gaze = 40 + (rng.next() % 40) as u16;
+                Some((p.0, p.1 + 1.62, p.2))
+            } else if m.target.is_none() {
+                let angle = rng.range(0.0, std::f64::consts::TAU);
+                m.view.gaze_player = false;
+                m.view.gaze_at = (m.pos.0 + angle.cos(), eye, m.pos.2 + angle.sin());
+                m.view.gaze = 20 + (rng.next() % 20) as u16;
+                Some(m.view.gaze_at)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    match looking_at {
+        Some((x, y, z)) => {
+            let (dx, dy, dz) = (x - m.pos.0, y - eye, z - m.pos.2);
+            let yaw = (dz.atan2(dx).to_degrees() - 90.0) as f32;
+            let pitch = (-dy.atan2(dx.hypot(dz)).to_degrees()) as f32;
+            m.view.head = turn_towards(m.view.head, yaw, 10.0);
+            m.view.pitch = turn_towards(m.view.pitch, pitch, 40.0);
+        }
+        None => {
+            m.view.head = turn_towards(m.view.head, m.yaw, 10.0);
+            m.view.pitch = 0.0;
+        }
+    }
+    // Never further round than 75 degrees from the body.
+    let off = (m.view.head - m.yaw + 540.0).rem_euclid(360.0) - 180.0;
+    if off.abs() > 75.0 {
+        if m.path.is_empty() && m.target.is_none() {
+            // Standing still, the body turns after the head.
+            m.yaw = turn_towards(m.yaw, m.view.head, 10.0);
+        } else {
+            m.view.head = m.yaw + off.clamp(-75.0, 75.0);
+        }
+    }
+}
+
+/// Tells the players near how a creature moves, as the game's `ServerEntity`
+/// does: every third tick (every other for an allay), a small move with its
+/// angles when it has moved or turned (their games glide it there over those
+/// ticks), the exact place after twenty seconds or when it lands or leaves the
+/// ground, its movement when that changes, and where its head points.
+fn sync(shared: &Shared, m: &mut Mob) {
+    use titan_protocol::packets::play::{MoveEntityPos, MoveEntityRot, SetEntityMotion, pack_angle};
+    let (id, pos, yaw, on_ground) = (m.id, m.pos, m.yaw, m.on_ground);
+    let near = |packet: std::sync::Arc<[u8]>| shared.players.broadcast_near(packet, cell(pos.0), cell(pos.2));
+    let v = &mut m.view;
+    if !v.started {
+        // As the creature was first shown.
+        v.started = true;
+        v.head = yaw;
+        v.sent_yaw = pack_angle(yaw);
+        v.sent_head = pack_angle(yaw);
+        v.ground = on_ground;
+        v.last = pos;
+    }
+    let velocity = (pos.0 - v.last.0, pos.1 - v.last.1, pos.2 - v.last.2);
+    v.last = pos;
+    let interval = if m.kind == Kind::Allay { 2 } else { 3 };
+    if v.tick % interval == 0 {
+        let (y, x) = (pack_angle(yaw), pack_angle(v.pitch));
+        let turned = y != v.sent_yaw || x != v.sent_pitch;
+        if m.mount.is_some() {
+            // Riding: its seat moves it; only which way it faces is told.
+            if turned {
+                near(frame(&MoveEntityRot { entity_id: id, yaw, pitch: v.pitch, on_ground }));
+                (v.sent_yaw, v.sent_pitch) = (y, x);
+            }
+            m.sent = pos;
+        } else {
+            v.teleport += 1;
+            let sent = m.sent;
+            let moved = (pos.0 - sent.0).powi(2) + (pos.1 - sent.1).powi(2) + (pos.2 - sent.2).powi(2) >= 7.629_394_531_25e-6;
+            let send_position = moved || v.tick % 60 == 0;
+            let encode = |a: f64, b: f64| (a * 4096.0).round() as i64 - (b * 4096.0).round() as i64;
+            let delta = [encode(pos.0, sent.0), encode(pos.1, sent.1), encode(pos.2, sent.2)];
+            let fits = delta.iter().all(|d| (-32768..=32767).contains(d));
+            let exact = |v: &mut View, m_sent: &mut (f64, f64, f64)| {
+                near(frame(&EntityPositionSync { entity_id: id, x: pos.0, y: pos.1, z: pos.2, yaw, pitch: v.pitch, head_yaw: v.head, on_ground }));
+                *m_sent = pos;
+                (v.sent_yaw, v.sent_pitch, v.sent_head) = (y, x, pack_angle(v.head));
+            };
+            if v.teleport > 400 || v.ground != on_ground {
+                v.ground = on_ground;
+                v.teleport = 0;
+                exact(v, &mut m.sent);
+            } else if send_position {
+                if !fits {
+                    exact(v, &mut m.sent);
+                } else {
+                    let delta = delta.map(|d| d as i16);
+                    if turned {
+                        near(frame(&MoveEntityPosRot { entity_id: id, delta, yaw, pitch: v.pitch, on_ground }));
+                        (v.sent_yaw, v.sent_pitch) = (y, x);
+                    } else {
+                        near(frame(&MoveEntityPos { entity_id: id, delta, on_ground }));
+                    }
+                    m.sent = pos;
+                }
+            } else if turned {
+                near(frame(&MoveEntityRot { entity_id: id, yaw, pitch: v.pitch, on_ground }));
+                (v.sent_yaw, v.sent_pitch) = (y, x);
+            }
+            // Its movement (a bat's is not told).
+            let change = (velocity.0 - v.sent_vel.0).powi(2) + (velocity.1 - v.sent_vel.1).powi(2) + (velocity.2 - v.sent_vel.2).powi(2);
+            let still = velocity == (0.0, 0.0, 0.0);
+            if m.kind != Kind::Bat && (change > 1e-7 || (change > 0.0 && still)) {
+                v.sent_vel = velocity;
+                near(frame(&SetEntityMotion { entity_id: id, velocity }));
+            }
+        }
+        let head = pack_angle(v.head);
+        if head != v.sent_head {
+            v.sent_head = head;
+            near(frame(&RotateHead { entity_id: id, yaw: v.head }));
+        }
+    }
+    v.tick += 1;
+}
+
 /// Whether the block at a place is a wooden door (which a villager opens).
 fn wooden_door(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     shared.world.block_at_resident(x, y, z).is_some_and(|s| {
@@ -5923,7 +6101,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default() };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     // One zombie in twenty, of any of their kinds, is a baby.
@@ -7700,7 +7878,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default() }
     }
 
     #[test]
@@ -7724,6 +7902,14 @@ mod tests {
         assert!(top > -59.6, "it left the ground");
         assert!(m.pos.0 > 1.0 && m.pos.0 < 2.5, "knocked back about a block: {}", m.pos.0);
         assert_eq!((m.pos.1, m.on_ground, m.vel.0), (-60.0, true, 0.0));
+    }
+
+    #[test]
+    fn heads_and_bodies_turn_by_steps_the_short_way_round() {
+        assert_eq!(turn_towards(0.0, 30.0, 10.0), 10.0);
+        assert_eq!(turn_towards(350.0, 10.0, 90.0), 370.0, "across north, not back round");
+        assert_eq!(turn_towards(10.0, -170.0, 45.0), -35.0);
+        assert_eq!(turn_towards(5.0, 7.0, 10.0), 7.0);
     }
 
     #[test]
