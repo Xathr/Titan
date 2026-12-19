@@ -558,6 +558,11 @@ impl Players {
         self.members().values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3).map(|m| ((m.motion.x, m.motion.y + 1.62, m.motion.z), (m.motion.yaw, m.motion.pitch))).collect()
     }
 
+    /// The players creeping about: creatures notice them from less far off.
+    pub fn sneaking(&self) -> std::collections::HashSet<Uuid> {
+        self.members().iter().filter(|(_, m)| m.look.sneaking).map(|(id, _)| *id).collect()
+    }
+
     pub fn targets_all(&self) -> Vec<(Uuid, (f64, f64, f64))> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }

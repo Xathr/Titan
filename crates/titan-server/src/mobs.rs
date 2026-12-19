@@ -20,15 +20,9 @@ const DESPAWN_DISTANCE: f64 = 128.0;
 /// The chance a new chunk comes with a group of animals (the game's usual
 /// `creature_spawn_probability`).
 const CHUNK_ANIMALS: f64 = 0.1;
-/// Blocks per tick when strolling and when fleeing.
-const WALK: f64 = 0.05;
 /// A monster that is a baby stays one (animals grow up; a baby zombie never does).
 const ALWAYS_A_BABY: u32 = u32::MAX;
-const RUN: f64 = 0.12;
-/// How fast a zombie closes in, how far it notices a player, how close it must be to hit, and the damage.
-const CHASE: f64 = 0.1;
-const NOTICE: f64 = 24.0;
-const HIT_RANGE: f64 = 1.3;
+/// The harm of a blow from a creature with no figure of its own, and the ticks between blows.
 const HIT_DAMAGE: f32 = 3.0;
 const HIT_EVERY: u32 = 20;
 /// Where a creeper's swelling is in its entity data, how long its fuse is, and how strong it is.
@@ -225,6 +219,91 @@ enum Category {
 
 /// Every kind of creature (for looking them up by their entity type).
 const ALL_KINDS: [Kind; 90] = [Kind::PiglinBrute, Kind::Endermite, Kind::Zoglin, Kind::SnowGolem, Kind::Tadpole, Kind::Sniffer, Kind::HappyGhast, Kind::CopperGolem, Kind::CamelHusk, Kind::WanderingTrader, Kind::TraderLlama, Kind::Giant, Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken, Kind::Zombie, Kind::Spider, Kind::Creeper, Kind::Skeleton, Kind::Villager, Kind::IronGolem, Kind::Cat, Kind::Horse, Kind::Vindicator, Kind::Evoker, Kind::Pillager, Kind::Witch, Kind::Drowned, Kind::Guardian, Kind::ElderGuardian, Kind::Allay, Kind::CaveSpider, Kind::Silverfish, Kind::ZombifiedPiglin, Kind::Piglin, Kind::Hoglin, Kind::Ghast, Kind::MagmaCube, Kind::Blaze, Kind::WitherSkeleton, Kind::Enderman, Kind::Phantom, Kind::Strider, Kind::Shulker, Kind::ZombieVillager, Kind::Husk, Kind::Frostbite, Kind::Stray, Kind::Bogged, Kind::Parched, Kind::Slime, Kind::SulfurCube, Kind::ZombieNautilus, Kind::ZombieHorse, Kind::SkeletonHorse, Kind::Rabbit, Kind::Wolf, Kind::Fox, Kind::Donkey, Kind::Mule, Kind::Llama, Kind::Goat, Kind::PolarBear, Kind::Parrot, Kind::Panda, Kind::Ocelot, Kind::Frog, Kind::Turtle, Kind::Mooshroom, Kind::Camel, Kind::Armadillo, Kind::Axolotl, Kind::Squid, Kind::GlowSquid, Kind::Cod, Kind::Salmon, Kind::TropicalFish, Kind::Pufferfish, Kind::Dolphin, Kind::Nautilus, Kind::Bat, Kind::Breeze, Kind::Wither, Kind::Warden, Kind::Bee, Kind::Ravager, Kind::Vex, Kind::Illusioner, Kind::Creaking];
+
+/// What the game gives each kind of creature to start with (`data/mob_attributes.txt`,
+/// taken from the game's own tables).
+#[derive(Clone, Copy, Default)]
+struct Attr {
+    health: f32,
+    /// Its movement speed as the game counts it (see [`pace`]).
+    speed: f64,
+    /// How far off it notices what it hunts.
+    follow: f64,
+    /// How much of a blow's push it shrugs off, from none (0) to all (1).
+    resist: f64,
+    width: f64,
+    height: f64,
+    /// How high its eyes are.
+    eye: f64,
+    /// Fire and lava do it no harm.
+    fireproof: bool,
+}
+
+fn attrs() -> &'static [Attr] {
+    static TABLE: std::sync::OnceLock<Vec<Attr>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut table = vec![Attr { health: 20.0, speed: 0.25, follow: 16.0, width: 0.6, height: 1.8, eye: 1.6, ..Default::default() }; 128];
+        for line in include_str!("../data/mob_attributes.txt").lines().filter(|l| !l.starts_with('#')) {
+            let p: Vec<&str> = line.split_whitespace().collect();
+            let Some(kind) = p.first().and_then(|name| Kind::of_structure(name)) else { continue };
+            let num = |i: usize| p.get(i).and_then(|v| v.parse::<f64>().ok()).unwrap_or(0.0);
+            table[kind as usize] = Attr { health: num(1) as f32, speed: num(3), follow: num(4), resist: num(5), width: num(8), height: num(9), eye: num(10), fireproof: num(11) > 0.0 };
+        }
+        table
+    })
+}
+
+/// What a creature is about as it walks, which sets how fast it goes.
+#[derive(Clone, Copy, PartialEq)]
+enum Gait {
+    Stroll,
+    Chase,
+    Panic,
+}
+
+/// How far a creature walks in a tick. The game pushes a walking creature by
+/// its speed squared (its speed is both how hard it tries and how much of
+/// that reaches the ground), and the ground takes 45% of its pace away each
+/// tick, which settles at 2.16 times the speed squared: a zombie's 0.23 is
+/// 0.114 blocks a tick, a spider's 0.3 is 0.19. What it is doing scales the
+/// speed first, by the factor the game's own goals for that creature use.
+fn pace(m: &Mob, gait: Gait) -> f64 {
+    let factor = match (gait, m.kind) {
+        (Gait::Stroll, Kind::Creeper | Kind::Spider | Kind::CaveSpider | Kind::Cat | Kind::Ocelot) => 0.8,
+        (Gait::Stroll, Kind::Villager) => 0.5,
+        (Gait::Stroll, Kind::WanderingTrader) => 0.35,
+        (Gait::Stroll, Kind::IronGolem | Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Illusioner | Kind::Piglin | Kind::PiglinBrute | Kind::Rabbit) => 0.6,
+        (Gait::Stroll, Kind::Ravager | Kind::Hoglin | Kind::Zoglin) => 0.4,
+        (Gait::Stroll, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama | Kind::ZombieHorse | Kind::SkeletonHorse) => 0.7,
+        (Gait::Stroll, Kind::Camel | Kind::CamelHusk) => 2.0,
+        (Gait::Stroll, Kind::Turtle) => 0.5,
+        (Gait::Stroll, _) => 1.0,
+        (Gait::Chase, Kind::WitherSkeleton | Kind::Fox | Kind::Panda) => 1.2,
+        (Gait::Chase, Kind::PolarBear) => 1.25,
+        (Gait::Chase, Kind::Villager) => 0.5,
+        (Gait::Chase, _) => 1.0,
+        (Gait::Panic, Kind::Cow | Kind::Mooshroom | Kind::Goat | Kind::Panda | Kind::PolarBear | Kind::Fox | Kind::Armadillo | Kind::Sniffer) => 2.0,
+        (Gait::Panic, Kind::Rabbit) => 2.2,
+        (Gait::Panic, Kind::Chicken) => 1.4,
+        (Gait::Panic, Kind::Wolf | Kind::Cat) => 1.5,
+        (Gait::Panic, Kind::Strider) => 1.65,
+        (Gait::Panic, Kind::Camel | Kind::CamelHusk) => 4.0,
+        (Gait::Panic, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama | Kind::Turtle) => 1.2,
+        (Gait::Panic, Kind::Villager) => 0.7,
+        (Gait::Panic, Kind::WanderingTrader) => 0.5,
+        (Gait::Panic, _) => 1.25,
+    };
+    // Those whose speed is for swimming, flying or hopping go about on land at a plain walk.
+    let speed = match m.kind {
+        Kind::Frog | Kind::Axolotl | Kind::Slime | Kind::MagmaCube | Kind::SulfurCube | Kind::Breeze | Kind::Giant | Kind::Guardian | Kind::ElderGuardian | Kind::Wither | Kind::Allay | Kind::Ghast | Kind::HappyGhast | Kind::Blaze | Kind::Shulker => 0.2,
+        // An enderman after someone runs half as fast again.
+        Kind::Enderman if gait == Gait::Chase => 0.45,
+        _ => m.kind.attr().speed,
+    };
+    // A baby monster is half as fast again.
+    let speed = speed * factor * if m.baby == ALWAYS_A_BABY { 1.5 } else { 1.0 };
+    (2.1586 * speed * speed).clamp(0.015, 0.45)
+}
 
 /// How a monster fights.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -487,6 +566,20 @@ impl Kind {
             "giant" => Kind::Giant,
             _ => return None,
         })
+    }
+
+    fn attr(self) -> &'static Attr {
+        &attrs()[self as usize]
+    }
+
+    /// Takes no harm from falling: it flies, floats down or lands on its feet.
+    fn falls_softly(self) -> bool {
+        self.flies() || self.swims() || matches!(self, Kind::Chicken | Kind::Cat | Kind::Ocelot | Kind::IronGolem | Kind::SnowGolem | Kind::Bat | Kind::Bee | Kind::Parrot | Kind::Vex | Kind::Allay | Kind::Shulker | Kind::MagmaCube | Kind::Breeze | Kind::Warden | Kind::Creaking)
+    }
+
+    /// Goes for its prey without having to see it.
+    fn senses_unseen(self) -> bool {
+        matches!(self, Kind::Warden | Kind::Wither | Kind::Phantom | Kind::Vex | Kind::Slime | Kind::MagmaCube)
     }
 
     fn hostile(self) -> bool {
@@ -776,6 +869,11 @@ impl Kind {
     }
 
     fn health(self) -> f32 {
+        // The game's own figure, but for horses and llamas, which it gives a health of their own each.
+        let given = self.attr().health;
+        if given > 0.0 && given != 53.0 && self != Kind::Wither {
+            return given;
+        }
         match self {
             Kind::Pig | Kind::Cow => 10.0,
             Kind::Sheep => 8.0,
@@ -1005,6 +1103,14 @@ struct Mob {
     hive: Option<(i32, i32, i32)>,
     /// The creature this one rides, by its entity id (a skeleton on a spider, a baby zombie on a chicken).
     mount: Option<i32>,
+    /// The player it is after, and for how many ticks it has lost sight of them.
+    prey: Option<Uuid>,
+    unseen: u16,
+    /// Ticks it will go on burning.
+    burning: u16,
+    /// How far it has fallen since it last stood on something, and the harm landing did it.
+    fall: f32,
+    harm: f32,
     /// Ticks of a life with an end or a change coming: a tadpole growing, a piglin
     /// out of the nether, a wandering trader's visit, a sniffer between digs.
     timer: u32,
@@ -1639,7 +1745,7 @@ impl Mobs {
 
     /// Each living creature: its id, where its feet are and how tall it is.
     pub fn bodies(&self) -> Vec<(i32, (f64, f64, f64), f64)> {
-        self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, match m.kind { Kind::Ghast => 4.0, Kind::Wither => 3.5, Kind::Shulker => 1.0, _ => 1.8 })).collect()
+        self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, m.kind.attr().height * if m.baby > 0 { 0.5 } else { 1.0 })).collect()
     }
 
     /// A creature was struck by a fireball or bullet at `at`; `by` the player
@@ -1973,6 +2079,7 @@ impl Mobs {
     pub fn tick(&self, shared: &Shared, ticks: i64) -> Option<(i32, i32)> {
         let players = shared.players.positions();
         let targets = shared.players.targets();
+        let sneaking = shared.players.sneaking();
         let dark_sky = {
             let t = shared.day_time();
             (13_000..23_000).contains(&t)
@@ -2047,7 +2154,7 @@ impl Mobs {
                 }
                 continue;
             }
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, timer: 0, idle: 0 };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             let m = Mob { look, ..m };
@@ -2116,6 +2223,37 @@ impl Mobs {
                     m.dead = 1;
                     shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 3 }), cell(m.pos.0), cell(m.pos.2));
                     continue;
+                }
+            }
+            // Fire, lava, and the harm of a long fall.
+            if m.dead == 0 {
+                let (x, y, z) = (cell(m.pos.0), cell(m.pos.1 + 0.2), cell(m.pos.2));
+                if !m.kind.attr().fireproof {
+                    if lava_at(shared, x, y, z) {
+                        set_alight(shared, m, 300);
+                        if ticks % 10 == 0 {
+                            blows.push((m.id, 4.0, m.pos));
+                        }
+                    } else if matches!(block_here(shared, x, y, z), "fire" | "soul_fire") {
+                        set_alight(shared, m, 160);
+                        if ticks % 10 == 0 {
+                            blows.push((m.id, 1.0, m.pos));
+                        }
+                    } else if block_here(shared, x, y - 1, z) == "magma_block" && ticks % 10 == 0 && m.on_ground {
+                        blows.push((m.id, 1.0, m.pos));
+                    }
+                }
+                if m.burning > 0 {
+                    let doused = m.kind.attr().fireproof || water_at(shared, x, y, z) || (shared.dim == 0 && shared.weather() > 0 && ticks % 20 == 0 && open_sky(shared, x, y, z));
+                    m.burning = if doused { 0 } else { m.burning - 1 };
+                    if m.burning == 0 {
+                        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, 0)] }), x, z);
+                    } else if m.burning % 20 == 0 {
+                        blows.push((m.id, 1.0, m.pos));
+                    }
+                }
+                if m.harm > 0.0 {
+                    blows.push((m.id, std::mem::take(&mut m.harm), m.pos));
                 }
             }
             // Lives with an end or a change coming.
@@ -2375,12 +2513,11 @@ impl Mobs {
                 if m.cooldown > 0 {
                     m.cooldown -= 1;
                 }
-                // Sunlight burns zombies away.
-                if m.kind.undead_burns() && !dark_sky && ticks % 20 == 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
-                    gone.push(m.id);
-                    continue;
+                // Sunlight sets the undead alight, unless something on their head shades them.
+                if m.kind.undead_burns() && !dark_sky && ticks % 20 == i64::from(m.id.rem_euclid(20)) && shared.weather() == 0 && !m.gear.iter().any(|g| g.0 == 5) && !water_at(shared, cell(m.pos.0), cell(m.pos.1 + 0.3), cell(m.pos.2)) && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
+                    set_alight(shared, m, 160);
                 }
-                let prey = targets.iter().map(|(id, p)| (*id, *p, (p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2))).filter(|t| t.2 < NOTICE * NOTICE).min_by(|a, b| a.2.total_cmp(&b.2));
+                let prey = prey_of(shared, m, &targets, &sneaking, ticks, dark_sky, rng);
                 m.hunting = prey.is_some();
                 if let Some((id, p, d2)) = prey {
                     m.target = Some((p.0, p.2));
@@ -2512,7 +2649,7 @@ impl Mobs {
                                 }
                             }
                         }
-                        Style::Melee(_) if m.kind == Kind::Warden && d2 > HIT_RANGE * HIT_RANGE && d2 < 15.0 * 15.0 && m.cooldown == 0 => {
+                        Style::Melee(_) if m.kind == Kind::Warden && d2 > reach_of(m).powi(2) && d2 < 15.0 * 15.0 && m.cooldown == 0 => {
                             // Out of reach of its fists, the warden roars a sonic boom straight through everything.
                             m.cooldown = 40;
                             let far = d2.sqrt().max(0.01);
@@ -2528,7 +2665,7 @@ impl Mobs {
                             }
                         }
                         Style::Melee(damage) => {
-                            if d2 < HIT_RANGE * HIT_RANGE && (p.1 - m.pos.1).abs() < 1.6 && m.cooldown == 0 {
+                            if d2 < reach_of(m).powi(2) && p.1 - m.pos.1 < m.kind.attr().height + 0.83 && m.pos.1 - p.1 < 2.63 && m.cooldown == 0 {
                                 // A phantom climbs away again after a swoop.
                                 m.cooldown = if m.kind == Kind::Phantom { 100 } else { HIT_EVERY };
                                 let far = d2.sqrt().max(0.01);
@@ -2657,10 +2794,19 @@ impl Mobs {
             m.health -= damage;
             m.hurt = HURT_TICKS;
             let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
-            let far = (dx * dx + dz * dz).sqrt().max(0.01);
-            m.vel = (dx / far * 0.5, 0.4, dz / far * 0.5);
-            m.on_ground = false;
+            let far = (dx * dx + dz * dz).sqrt();
+            // Harm from where it stands (fire, a fall) does not throw it; a blow does, less the more it resists.
+            if far > 0.02 {
+                let push = 1.0 - m.kind.attr().resist;
+                m.vel = (dx / far * 0.5 * push, 0.4 * push, dz / far * 0.5 * push);
+                m.on_ground = push <= 0.0 && m.on_ground;
+            }
             shared.players.broadcast_near(frame(&HurtAnimation { entity_id: id, yaw: (-dx).atan2(dz).to_degrees() as f32 }), cell(m.pos.0), cell(m.pos.2));
+            let base = m.kind.ambient().split(".ambient").next().unwrap_or_default();
+            if let Some(sound) = crate::sounds::id(&format!("{base}{}", if m.health <= 0.0 { ".death" } else { ".hurt" })) {
+                let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
+                shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
             if m.health <= 0.0 {
                 m.dead = 1;
                 m.target = None;
@@ -2860,16 +3006,15 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 } else {
                     m.repath -= 1;
                 }
-                while m.path.last().is_some_and(|w| ((f64::from(w.0) + 0.5 - m.pos.0).powi(2) + (f64::from(w.2) + 0.5 - m.pos.2).powi(2)).sqrt() < 0.35) {
+                let pace = pace(m, if m.panic > 0 { Gait::Panic } else if m.hunting { Gait::Chase } else { Gait::Stroll });
+                while m.path.last().is_some_and(|w| ((f64::from(w.0) + 0.5 - m.pos.0).powi(2) + (f64::from(w.2) + 0.5 - m.pos.2).powi(2)).sqrt() < pace.max(0.35)) {
                     m.path.pop();
                 }
                 // Head for the next cell of the path, or straight for the target without one.
                 let (gx, gz) = m.path.last().map_or((tx, tz), |w| (f64::from(w.0) + 0.5, f64::from(w.2) + 0.5));
                 let (hx, hz) = (gx - m.pos.0, gz - m.pos.2);
                 let far = (hx * hx + hz * hz).sqrt().max(0.001);
-                // A baby monster is half as fast again.
-                let quick = if m.baby == ALWAYS_A_BABY { 1.5 } else { 1.0 };
-                let speed = (if m.panic > 0 { RUN } else if m.hunting { CHASE } else { WALK } * quick).min(dist);
+                let speed = pace.min(dist);
                 walk = (hx / far * speed, hz / far * speed);
                 m.yaw = (-hx).atan2(hz).to_degrees() as f32;
             }
@@ -2959,15 +3104,27 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         m.vel.1 = (m.vel.1 - 0.08) * 0.98;
         let ny = m.pos.1 + m.vel.1;
         if m.vel.1 <= 0.0 && firm(cx, cell(ny), cz) {
+            m.fall += (m.pos.1 - f64::from(cell(ny) + 1)).max(0.0) as f32;
+            // Landing hurts by a point for every block fallen past three.
+            if m.fall > 3.0 && !m.kind.falls_softly() && !matches!(block_here(shared, cx, cell(ny), cz), "slime_block" | "hay_block" | "honey_block") {
+                m.harm = (m.fall - 3.0).ceil();
+            }
+            m.fall = 0.0;
             m.pos.1 = f64::from(cell(ny) + 1);
             m.vel.1 = 0.0;
             m.on_ground = true;
         } else if m.vel.1 > 0.0 && !passable(shared, cx, cell(ny + 1.0), cz) {
             m.vel.1 = 0.0; // bumped its head
         } else {
+            if m.vel.1 < 0.0 {
+                m.fall += (-m.vel.1) as f32;
+            }
             m.pos.1 = ny;
             m.on_ground = false;
         }
+    }
+    if in_fluid {
+        m.fall = 0.0;
     }
     // A push fades quickly.
     m.vel.0 *= 0.6;
@@ -2979,6 +3136,96 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         m.vel.2 = 0.0;
     }
     m.dirty = m.pos != before;
+}
+
+/// Sets a creature on fire for so many ticks (or keeps it burning that long).
+fn set_alight(shared: &Shared, m: &mut Mob, ticks: u16) {
+    if m.kind.attr().fireproof {
+        return;
+    }
+    if m.burning == 0 {
+        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, 1)] }), cell(m.pos.0), cell(m.pos.2));
+    }
+    m.burning = m.burning.max(ticks);
+}
+
+/// How near (across the ground) a creature must be to land a blow: the game
+/// reaches from its body's edge, so the wide ones hit from further off.
+fn reach_of(m: &Mob) -> f64 {
+    m.kind.attr().width / 2.0 + 0.83 + 0.3
+}
+
+/// Whether one spot can be seen from another: nothing solid on the line between them.
+fn in_sight(shared: &Shared, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+    let d = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
+    let far = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
+    let steps = (far * 2.0).ceil().max(1.0) as i32;
+    let mut last = (i32::MIN, 0, 0);
+    for i in 1..steps {
+        let f = f64::from(i) / f64::from(steps);
+        let at = (cell(from.0 + d.0 * f), cell(from.1 + d.1 * f), cell(from.2 + d.2 * f));
+        if at == last {
+            continue;
+        }
+        last = at;
+        let flags = cell_flags(shared, at.0, at.1, at.2);
+        if flags & FIRM != 0 && flags & PASS == 0 && !see_through(shared, at) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Blocks that are in the way of feet but not of eyes.
+fn see_through(shared: &Shared, at: (i32, i32, i32)) -> bool {
+    let name = block_here(shared, at.0, at.1, at.2);
+    name.contains("glass") || name.contains("leaves") || name.ends_with("_fence") || name.ends_with("_bars") || name.ends_with("fence_gate") || name == "barrier" || name == "ice"
+}
+
+/// Whether it is dark where a creature stands (for spiders, which leave players be in the light).
+fn dark_here(shared: &Shared, m: &Mob, dark_sky: bool) -> bool {
+    let (x, y, z) = (cell(m.pos.0), cell(m.pos.1 + 0.5), cell(m.pos.2));
+    match shared.world.light_kept(x, y, z) {
+        Some((sky, block)) => block.max(if dark_sky { sky.saturating_sub(11) } else { sky }) < 12,
+        None => dark_sky || shared.dim != 0 || !open_sky(shared, x, y, z),
+    }
+}
+
+/// The player a monster is after, as the game chooses: it keeps the one it
+/// has while they are within its range and it has seen them in the last
+/// three seconds; without one it looks about every half second for the
+/// nearest player in range and in plain sight. Sneaking players are noticed
+/// from four fifths as far. Returns who, where, and how far across the ground.
+fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>, ticks: i64, dark_sky: bool, rng: &mut Rng) -> Option<(Uuid, (f64, f64, f64), f64)> {
+    let range = m.kind.attr().follow.max(8.0);
+    let eye = (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2);
+    let d3 = |p: &(f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
+    let seen = |p: &(f64, f64, f64)| m.kind.senses_unseen() || in_sight(shared, eye, (p.0, p.1 + 1.62, p.2));
+    let mine = (ticks + i64::from(m.id)).rem_euclid(10);
+    let spider = matches!(m.kind, Kind::Spider | Kind::CaveSpider) && m.angry == 0;
+    if let Some(id) = m.prey {
+        let kept = targets.iter().find(|t| t.0 == id).filter(|t| d3(&t.1) <= range * range);
+        match kept {
+            Some((_, p)) => {
+                if mine % 5 == 0 {
+                    m.unseen = if seen(p) { 0 } else { m.unseen + 5 };
+                }
+                // In the light a spider loses interest sooner or later.
+                let bored = spider && rng.next() % 100 == 0 && !dark_here(shared, m, dark_sky);
+                if m.unseen > 60 || bored {
+                    m.prey = None;
+                }
+            }
+            None => m.prey = None,
+        }
+    } else if mine == 0 && !(spider && !dark_here(shared, m, dark_sky)) {
+        let reach = |id: &Uuid| if sneaking.contains(id) { range * 0.8 } else { range };
+        m.prey = targets.iter().filter(|(id, p)| d3(p) <= reach(id).powi(2) && seen(p)).min_by(|a, b| d3(&a.1).total_cmp(&d3(&b.1))).map(|t| t.0);
+        m.unseen = 0;
+    }
+    let id = m.prey?;
+    let (_, p) = targets.iter().find(|t| t.0 == id)?;
+    Some((id, *p, (p.0 - m.pos.0).powi(2) + (p.2 - m.pos.2).powi(2)))
 }
 
 /// The blocks an enderman picks up (the game's `enderman_holdable` tag).
@@ -4216,7 +4463,7 @@ fn villager_data(m: &Mob) -> DataEntry {
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, timer: 0, idle: 0 };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     // One zombie in twenty, of any of their kinds, is a baby.
@@ -5428,6 +5675,76 @@ mod tests {
     }
 
     #[test]
+    fn creatures_go_at_the_games_speeds_and_have_its_sizes() {
+        let shared = flat_with_a_player();
+        let mut rng = Rng(4);
+        let mut of = |kind: Kind| make(&shared, kind, (0.5, -60.0, 0.5), Some((0, 0)), &mut rng);
+        let near = |a: f64, b: f64| (a - b).abs() < 0.004;
+        let (mut zombie, spider, mut cow, mut enderman) = (of(Kind::Zombie), of(Kind::Spider), of(Kind::Cow), of(Kind::Enderman));
+        zombie.baby = 0;
+        assert!(near(pace(&zombie, Gait::Chase), 0.114), "{}", pace(&zombie, Gait::Chase));
+        zombie.baby = ALWAYS_A_BABY;
+        assert!(near(pace(&zombie, Gait::Chase), 0.257));
+        assert!(near(pace(&spider, Gait::Chase), 0.194) && near(pace(&spider, Gait::Stroll), 0.124));
+        cow.baby = 0;
+        assert!(near(pace(&cow, Gait::Stroll), 0.086) && near(pace(&cow, Gait::Panic), 0.345));
+        enderman.baby = 0;
+        assert!(near(pace(&enderman, Gait::Chase), 0.437));
+        // Every kind has the game's figures, and a wide creature reaches further.
+        for kind in ALL_KINDS {
+            let a = kind.attr();
+            assert!(a.width > 0.0 && a.height > 0.0 && kind.health() > 0.0, "{}", kind.name());
+        }
+        assert_eq!((Kind::Pillager.health(), Kind::Witch.health(), Kind::Enderman.attr().follow, Kind::Zombie.attr().follow), (24.0, 26.0, 64.0, 35.0));
+        assert!(reach_of(&spider) > reach_of(&zombie) + 0.3);
+    }
+
+    #[test]
+    fn monsters_need_to_see_their_prey_and_burn_and_fall_as_in_the_game() {
+        let shared = flat_with_a_player();
+        shared.players.set_game_mode("Near", 0);
+        shared.set_day_time(18_000);
+        let wall = shared.world.blocks().parse_state("stone").unwrap();
+        // A wall between the player (at 12, 12) and one zombie; another stands in the open.
+        for x in 14..=22 {
+            for y in -60..=-57 {
+                shared.edit_block((x, y, 10), wall).unwrap();
+            }
+        }
+        let mut rng = Rng(8);
+        let hidden = make(&shared, Kind::Zombie, (18.5, -60.0, 8.5), Some((1, 0)), &mut rng);
+        let open = make(&shared, Kind::Zombie, (12.5, -60.0, 40.5), Some((0, 2)), &mut rng);
+        // A creature set down high in the air: it lands hurt by the blocks past three.
+        let dropped = make(&shared, Kind::Cow, (4.5, -50.0, 4.5), Some((0, 0)), &mut rng);
+        let (hidden, open) = {
+            let ids = (hidden.id, open.id);
+            shared.mobs.state().list.extend([Mob { baby: 0, gear: Vec::new(), ..hidden }, Mob { baby: 0, gear: Vec::new(), ..open }, Mob { baby: 0, ..dropped }]);
+            ids
+        };
+        for t in 1..=60 {
+            shared.mobs.tick(&shared, t);
+        }
+        {
+            let state = shared.mobs.state();
+            let of = |id: i32| state.list.iter().find(|m| m.id == id).unwrap();
+            assert!(of(open).prey.is_some() && of(open).hunting, "28 blocks off in the open, it has seen the player");
+            assert!(of(hidden).prey.is_none(), "behind its wall it has not");
+            let cow = state.list.iter().find(|m| m.kind == Kind::Cow).unwrap();
+            assert!(cow.on_ground && cow.health <= 10.0 - 6.0 && cow.health > 0.0, "{}", cow.health);
+        }
+        // Day comes: out in the open the zombies catch fire, and burn down.
+        shared.set_day_time(6000);
+        for t in 61..=100 {
+            shared.mobs.tick(&shared, t);
+        }
+        assert!(shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Zombie).all(|m| m.burning > 0 && m.health > 0.0));
+        for t in 101..=700 {
+            shared.mobs.tick(&shared, t);
+        }
+        assert!(!shared.mobs.state().list.iter().any(|m| m.kind == Kind::Zombie && m.dead == 0), "burnt away");
+    }
+
+    #[test]
     fn the_newer_creatures_are_known_by_the_games_names_and_numbers() {
         let all = [(Kind::PiglinBrute, "piglin_brute", 105), (Kind::Endermite, "endermite", 43), (Kind::Zoglin, "zoglin", 155), (Kind::SnowGolem, "snow_golem", 126), (Kind::Tadpole, "tadpole", 136), (Kind::Sniffer, "sniffer", 124), (Kind::HappyGhast, "happy_ghast", 60), (Kind::CopperGolem, "copper_golem", 28), (Kind::CamelHusk, "camel_husk", 20), (Kind::WanderingTrader, "wandering_trader", 147), (Kind::TraderLlama, "trader_llama", 140), (Kind::Giant, "giant", 61)];
         for (kind, name, id) in all {
@@ -5602,7 +5919,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, timer: 0, idle: 0 }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0 }
     }
 
     #[test]
