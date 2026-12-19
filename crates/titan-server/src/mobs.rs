@@ -1209,11 +1209,43 @@ struct Kept {
     saddled: bool,
     tamed: bool,
     owner: Option<Uuid>,
+    /// A villager's bed and workstation; what it wears and holds (a harness's colour
+    /// among them); what a copper golem carries; a baby's time left to grow.
+    bed: Option<(i32, i32, i32)>,
+    work: Option<(i32, i32, i32)>,
+    gear: Vec<(u8, &'static str)>,
+    carry: Option<Vec<u8>>,
+    baby: u32,
 }
 
 impl Kept {
     fn of(m: &Mob) -> Self {
-        Self { kind: m.kind, pos: m.pos, health: m.health, look: m.look, trader: m.trader.clone(), saddled: m.saddled, tamed: m.tamed, owner: m.owner }
+        Self { kind: m.kind, pos: m.pos, health: m.health, look: m.look, trader: m.trader.clone(), saddled: m.saddled, tamed: m.tamed, owner: m.owner, bed: m.bed, work: m.work, gear: m.gear.clone(), carry: m.carry.clone(), baby: m.baby }
+    }
+
+    /// The fields after the owner in `creatures.txt`: bed, workstation, gear, what is carried, baby time.
+    fn extra_text(&self) -> String {
+        let spot = |p: Option<(i32, i32, i32)>| p.map_or_else(|| "-".to_owned(), |(x, y, z)| format!("{x},{y},{z}"));
+        let gear = if self.gear.is_empty() { "-".to_owned() } else { self.gear.iter().map(|(slot, name)| format!("{slot}:{name}")).collect::<Vec<_>>().join("/") };
+        let carry = self.carry.as_ref().map_or_else(|| "-".to_owned(), |c| c.iter().map(|b| format!("{b:02x}")).collect());
+        format!("{} {} {gear} {carry} {}", spot(self.bed), spot(self.work), self.baby)
+    }
+
+    fn read_extra(&mut self, words: &[&str]) {
+        let spot = |w: Option<&&str>| -> Option<(i32, i32, i32)> {
+            let n: Vec<i32> = w?.split(',').filter_map(|v| v.parse().ok()).collect();
+            (n.len() == 3).then(|| (n[0], n[1], n[2]))
+        };
+        self.bed = spot(words.first());
+        self.work = spot(words.get(1));
+        self.gear = words.get(2).filter(|g| **g != "-").map(|g| {
+            g.split('/').filter_map(|part| {
+                let (slot, name) = part.split_once(':')?;
+                Some((slot.parse().ok()?, crate::drops::item_named(name).and_then(crate::drops::item_name)?))
+            }).collect()
+        }).unwrap_or_default();
+        self.carry = words.get(3).filter(|c| **c != "-" && c.len() % 2 == 0).and_then(|c| (0..c.len()).step_by(2).map(|i| u8::from_str_radix(&c[i..i + 2], 16).ok()).collect());
+        self.baby = words.get(4).and_then(|b| b.parse().ok()).unwrap_or(0);
     }
 }
 
@@ -1246,7 +1278,7 @@ impl State {
                 (true, true) => "st",
             };
             let owner = k.owner.map_or_else(|| "-".to_owned(), |o| o.to_string());
-            let _ = writeln!(out, "C {cx} {cz} {} {:.2} {:.2} {:.2} {:.1} {} {trader} {flags} {owner}", k.kind.name(), k.pos.0, k.pos.1, k.pos.2, k.health, k.look);
+            let _ = writeln!(out, "C {cx} {cz} {} {:.2} {:.2} {:.2} {:.1} {} {trader} {flags} {owner} {}", k.kind.name(), k.pos.0, k.pos.1, k.pos.2, k.health, k.look, k.extra_text());
         }
         // Trial spawners are kept with the others; they are told apart again by their block.
         let mut spawners: Vec<_> = self.spawners.iter().map(|(p, (k, _))| (*p, *k)).chain(self.trials.iter().map(|(p, t)| (*p, t.kind))).collect();
@@ -1281,7 +1313,9 @@ impl State {
                         let look = int(8).unwrap_or(2);
                         let trader = parts.get(9).and_then(|t| crate::trades::Trader::from_token(t)).map(Box::new);
                         let flags = parts.get(10).copied().unwrap_or("-");
-                        self.away.entry((cx, cz)).or_default().push(Kept { kind, pos: (x, y, z), health: health as f32, look, trader, saddled: flags.contains('s'), tamed: flags.contains('t'), owner: parts.get(11).and_then(|o| Uuid::parse_str(o).ok()) });
+                        let mut kept = Kept { kind, pos: (x, y, z), health: health as f32, look, trader, saddled: flags.contains('s'), tamed: flags.contains('t'), owner: parts.get(11).and_then(|o| Uuid::parse_str(o).ok()), bed: None, work: None, gear: Vec::new(), carry: None, baby: 0 };
+                        kept.read_extra(parts.get(12..).unwrap_or(&[]));
+                        self.away.entry((cx, cz)).or_default().push(kept);
                     }
                 }
                 Some(&"W") => {
@@ -5247,7 +5281,18 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 if let Some(kept) = state.away.remove(&(cx, cz)) {
                     for k in kept {
                         let m = make(shared, k.kind, k.pos, Some((cx, cz)), &mut state.rng);
-                        let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, tamed: k.tamed, owner: k.owner, ..m };
+                        let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, baby: k.baby, ..m };
+                        let mut m = m;
+                        if !k.gear.is_empty() {
+                            m.gear = k.gear;
+                            shared.players.broadcast(frame(&gear_packet(&m)));
+                        }
+                        if m.baby > 0 {
+                            shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+                        }
+                        if m.carry.is_some() {
+                            shared.players.broadcast(frame(&titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(0, m.carry.clone().unwrap_or_else(|| vec![0]))] }));
+                        }
                         show_villager(shared, &m);
                         // The variety it had, not the one it was just made with.
                         show_variety(shared, &m);
@@ -6007,13 +6052,13 @@ mod tests {
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
         let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() };
         state.settled.insert((3, -4));
-        state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)) }]);
+        state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900 }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
         let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
-        assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)) }]);
+        assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900 }]);
         assert_eq!(back.spawners[&(10, 20, 30)].0, Kind::CaveSpider);
     }
 

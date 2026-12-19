@@ -226,7 +226,7 @@ impl Shared {
             },
             shots: Default::default(),
             sculk: Default::default(),
-            raids: Default::default(),
+            raids: crate::raids::Raids::load(world_folder.clone()),
             vaults: {
                 let vaults = crate::archaeology::Vaults::default();
                 if !config.world_dir.as_os_str().is_empty() {
