@@ -3593,6 +3593,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let strider = m.kind == Kind::Strider;
     let firm = |x: i32, y: i32, z: i32| firm(shared, x, y, z) || (strider && lava_at(shared, x, y, z));
     let before = m.pos;
+    // Floating in water or lava: it swims where it is going, and can climb out.
+    let afloat = !strider && shared.world.block_at_resident(cell(m.pos.0), cell(m.pos.1 + 0.2), cell(m.pos.2)).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some());
     // Where it wants to walk this tick.
     let mut walk = (0.0, 0.0);
     match m.target {
@@ -3614,7 +3616,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                     m.target = None;
                     m.wait = rng.range(30.0, 160.0) as u32;
                 }
-            } else if m.on_ground {
+            } else if m.on_ground || afloat {
                 // Work out a way round what is in between, again every so often.
                 let here = (cell(m.pos.0), feet_cell(m.pos.1), cell(m.pos.2));
                 if m.repath == 0 {
@@ -3631,7 +3633,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 let (gx, gz) = m.path.last().map_or((tx, tz), |w| (f64::from(w.0) + 0.5, f64::from(w.2) + 0.5));
                 let (hx, hz) = (gx - m.pos.0, gz - m.pos.2);
                 let far = (hx * hx + hz * hz).sqrt().max(0.001);
-                let speed = pace.min(dist);
+                // Swimming is slower than walking.
+                let speed = pace.min(dist) * if afloat { 0.6 } else { 1.0 };
                 walk = (hx / far * speed, hz / far * speed);
                 m.yaw = (-hx).atan2(hz).to_degrees() as f32;
             }
@@ -3688,7 +3691,9 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 let Some(floor) = surface(shared, cx, y + dy, cz, false).or_else(|| (strider && lava_at(shared, cx, y + dy - 1, cz) && open(y + dy) && open(y + dy + 1)).then(|| f64::from(y + dy))) else { continue };
                 let rise = floor - m.pos.1;
                 // Up to 0.6 is a step; up to a block a jump, from the ground with room overhead.
-                if rise > 1.05 || (rise > 0.6 && !(m.on_ground && passable(shared, cell(m.pos.0), cell(m.pos.1) + 2, cell(m.pos.2)))) || (rise > 0.01 && !m.on_ground) {
+                // Afloat it climbs out onto a bank up to a block and a half above its feet.
+                let climbs = afloat && rise <= 1.6;
+                if !climbs && (rise > 1.05 || (rise > 0.6 && !(m.on_ground && passable(shared, cell(m.pos.0), cell(m.pos.1) + 2, cell(m.pos.2)))) || (rise > 0.01 && !m.on_ground)) {
                     continue;
                 }
                 m.pos = (nx, m.pos.1.max(floor), nz);
@@ -3752,8 +3757,19 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         // It walks its path as if on the ground, wherever it floats.
         m.on_ground = true;
     } else if in_fluid {
-        m.vel.1 = 0.04;
-        m.pos.1 += m.vel.1;
+        // Floating as the game's land creatures do: feet half a block under the top of
+        // the water, risen to gently and held there, not bobbing in and out of it.
+        let fluid = |y: i32| shared.world.block_at_resident(cx, y, cz).is_some_and(|s| shared.world.blocks().fluid_of(s).is_some());
+        let mut top = cell(m.pos.1 + 0.2);
+        while fluid(top + 1) && top < cell(m.pos.1) + 64 {
+            top += 1;
+        }
+        let float_at = f64::from(top) + 0.4;
+        let rise = (float_at - m.pos.1).clamp(-0.03, 0.04);
+        if rise < 0.0 || passable(shared, cx, cell(m.pos.1 + 1.8 + rise), cz) {
+            m.pos.1 += rise;
+        }
+        m.vel.1 = 0.0;
         m.on_ground = false;
     } else {
         m.vel.1 = (m.vel.1 - 0.08) * 0.98;
@@ -4658,6 +4674,9 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
         }
     }
     .or_else(|| m.target.map(|(tx, tz)| (tx, m.high, tz)));
+    if matches!(m.kind, Kind::Squid | Kind::GlowSquid) {
+        return squid_strokes(shared, m, rng, goal, before);
+    }
     let speed: f64 = match m.kind {
         Kind::Dolphin => 0.2,
         Kind::Squid | Kind::GlowSquid | Kind::Nautilus | Kind::ZombieNautilus => 0.06,
@@ -4683,6 +4702,59 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
         }
     }
     m.vel = (m.vel.0 * 0.6, 0.0, m.vel.2 * 0.6);
+    m.on_ground = false;
+    m.dirty = m.pos != before;
+}
+
+/// A squid swims in strokes: its tentacles go round once every 30 to 60 ticks
+/// (the game's `tentacleSpeed`), and in the stroke, from three eighths to half
+/// way round, it shoots off; between strokes it slows by a tenth a tick. Each
+/// time round the players near are told (entity event 19), which is what
+/// starts the tentacles moving again in their game.
+fn squid_strokes(shared: &Shared, m: &mut Mob, rng: &mut Rng, goal: Option<(f64, f64, f64)>, before: (f64, f64, f64)) {
+    let cycle = |rng: &mut Rng| (std::f64::consts::TAU / (0.2 / (rng.unit() + 1.0))).round() as u8;
+    if m.burst == 0 {
+        m.burst = cycle(rng);
+    }
+    m.timer += 1;
+    if m.timer >= u32::from(m.burst) {
+        m.timer = 0;
+        if rng.next() % 10 == 0 {
+            m.burst = cycle(rng);
+        }
+        shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 19 }), cell(m.pos.0), cell(m.pos.2));
+    }
+    let round = f64::from(m.timer) / f64::from(m.burst);
+    let send = |m: &Mob| shared.players.broadcast_near(frame(&titan_protocol::packets::play::SetEntityMotion { entity_id: m.id, velocity: m.vel }), cell(m.pos.0), cell(m.pos.2));
+    if (0.375..0.5).contains(&round) {
+        // The stroke: off towards where it is going, or somewhere at random.
+        let (dx, dy, dz) = match goal {
+            Some(g) => (g.0 - m.pos.0, g.1 - m.pos.1, g.2 - m.pos.2),
+            None => (rng.range(-1.0, 1.0), rng.range(-0.5, 0.5), rng.range(-1.0, 1.0)),
+        };
+        let length = (dx * dx + dy * dy + dz * dz).sqrt().max(0.001);
+        let first = m.vel.0.abs() + m.vel.2.abs() < 0.05;
+        m.vel = (dx / length * 0.2, dy / length * 0.2, dz / length * 0.2);
+        m.yaw = (-dx).atan2(dz).to_degrees() as f32;
+        if first {
+            send(m);
+        }
+    } else {
+        m.vel = (m.vel.0 * 0.9, m.vel.1 * 0.9, m.vel.2 * 0.9);
+        if m.timer == 0 {
+            send(m);
+        }
+    }
+    let next = (m.pos.0 + m.vel.0, m.pos.1 + m.vel.1, m.pos.2 + m.vel.2);
+    if water_at(shared, cell(next.0), cell(next.1 + 0.3), cell(next.2)) {
+        m.pos = next;
+    } else {
+        m.vel = (0.0, 0.0, 0.0);
+        m.target = None;
+    }
+    if goal.is_some_and(|g| (g.0 - m.pos.0).hypot(g.2 - m.pos.2) < 0.7) {
+        m.target = None;
+    }
     m.on_ground = false;
     m.dirty = m.pos != before;
 }
@@ -7706,6 +7778,32 @@ mod tests {
         }
         let m = walk_to(&shared, (0.5, -60.0, 0.5), (6.5, 0.5), 400);
         assert!((m.pos.0 - 6.5).abs() < 0.6 && m.pos.1 < -59.5, "round the fence, not over it: {:?}", m.pos);
+    }
+
+    #[test]
+    fn a_creature_in_water_floats_steadily_and_swims_out() {
+        let shared = flat();
+        let water = shared.world.blocks().parse_state("water").unwrap();
+        // A pool two deep from x = 0 to 5, the ground beyond it at its rim.
+        for x in 0..6 {
+            for z in -2..=2 {
+                for y in [-61, -62] {
+                    shared.world.set_block((x, y, z), water, |_| {}).unwrap();
+                }
+            }
+        }
+        let mut rng = Rng(3);
+        let mut m = pig((2.5, -61.5, 0.5));
+        let mut heights = Vec::new();
+        for _ in 0..80 {
+            step(&shared, &mut m, &mut rng);
+            heights.push(m.pos.1);
+        }
+        let settled = &heights[60..];
+        assert!(settled.iter().all(|h| (h - settled[0]).abs() < 1e-9), "it holds still at the top, not bobbing: {settled:?}");
+        assert!((settled[0] - (-61.0 + 0.4)).abs() < 0.05, "with its feet a little under the top: {}", settled[0]);
+        let m = walk_to(&shared, (2.5, -60.6, 0.5), (8.5, 0.5), 400);
+        assert!((m.pos.0 - 8.5).abs() < 0.6 && (m.pos.1 - (-60.0)).abs() < 0.01, "out on the ground beyond: {:?}", m.pos);
     }
 
     #[test]
