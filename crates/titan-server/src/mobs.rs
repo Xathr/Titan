@@ -3740,8 +3740,9 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     }
     let world = physics::World { shared, on_lava: strider };
     let build = physics::Build { width: attr.width, height: attr.height, step: attr.step, jump: attr.jump, gravity: attr.gravity, on_lava: strider };
-    // In water (or lava) deep enough it keeps its head up (the game's FloatGoal).
-    if !strider {
+    // In water (or lava) deep enough it keeps its head up (the game's FloatGoal);
+    // zombies, skeletons and golems sink and walk along the bottom.
+    if !strider && floats(m.kind) {
         let area = physics::Aabb::of(m.pos, attr.width, attr.height);
         let threshold = if attr.height * 0.85 < 0.4 { 0.0 } else { 0.4 };
         if (world.fluid_depth(&area, false) > threshold || world.fluid_depth(&area, true) > 0.0) && rng.unit() < 0.8 {
