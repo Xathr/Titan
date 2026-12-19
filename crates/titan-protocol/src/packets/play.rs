@@ -960,15 +960,26 @@ impl Packet for ContainerSetContent {
     const ID: i32 = 0x13;
 }
 
+/// Writes an item stack as the server holds it (already encoded). A stack that
+/// is blank, or says it holds none, goes out as the one byte of an empty slot:
+/// anything after a count of 0 would be read as the next stack and throw the
+/// whole packet out of line, which makes the game drop the connection.
+pub fn put_stack(out: &mut Vec<u8>, stack: &[u8]) {
+    match stack.first() {
+        None | Some(0) => out.push(0),
+        Some(_) => out.extend_from_slice(stack),
+    }
+}
+
 impl Encode for ContainerSetContent {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.window);
         out.write_varint(self.state_id);
         out.write_varint(self.stacks.len() as i32);
         for stack in &self.stacks {
-            out.extend_from_slice(stack);
+            put_stack(out, stack);
         }
-        out.extend_from_slice(&self.carried);
+        put_stack(out, &self.carried);
     }
 }
 
@@ -1476,7 +1487,7 @@ impl Encode for SetEquipment {
         out.write_varint(self.entity_id);
         for (i, (slot, stack)) in self.entries.iter().enumerate() {
             out.write_u8(if i + 1 < self.entries.len() { slot | 0x80 } else { *slot });
-            out.extend_from_slice(stack);
+            put_stack(out, stack);
         }
     }
 }
@@ -2288,7 +2299,7 @@ impl Packet for SetPlayerInventory {
 impl Encode for SetPlayerInventory {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.slot);
-        out.extend_from_slice(&self.stack);
+        put_stack(out, &self.stack);
     }
 }
 
@@ -2844,13 +2855,20 @@ impl Encode for ContainerSetSlot {
         out.write_varint(self.window);
         out.write_varint(self.state_id);
         out.write_i16(self.slot);
-        out.extend_from_slice(&self.stack);
+        put_stack(out, &self.stack);
     }
 }
 
 #[cfg(test)]
 mod slot_tests {
     use super::*;
+
+    #[test]
+    fn blank_and_emptied_stacks_go_out_as_an_empty_slot() {
+        let mut out = Vec::new();
+        ContainerSetContent { window: 1, state_id: 2, stacks: vec![vec![], vec![0, 5, 0, 0], vec![3, 5, 0, 0]], carried: vec![] }.encode(&mut out);
+        assert_eq!(out, [1, 2, 3, 0, 0, 3, 5, 0, 0, 0]);
+    }
 
     #[test]
     fn set_slot_matches_the_game() {
