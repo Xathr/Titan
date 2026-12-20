@@ -51,6 +51,7 @@ pub const KNOWN: &[VersionInfo] = &[
     VersionInfo { protocol: 485, name: "1.14.2" },
     VersionInfo { protocol: 480, name: "1.14.1" },
     VersionInfo { protocol: 477, name: "1.14" },
+    VersionInfo { protocol: 404, name: "1.13.2" },
 ];
 
 pub const BACKEND: Version = Version { protocol: 779 };
