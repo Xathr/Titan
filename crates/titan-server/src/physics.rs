@@ -284,6 +284,8 @@ pub struct Intent {
     pub jump: bool,
     /// Climbing a wall it is up against (a spider).
     pub climbs: bool,
+    /// Circling: sideways and forwards (the game's `xxa` and `zza`) instead of straight ahead at its speed.
+    pub strafe: Option<(f64, f64)>,
 }
 
 /// Moves a body by what it has in hand, as the game's `Entity.move` does: collides,
@@ -329,15 +331,16 @@ pub fn move_body(world: &World<'_>, body: &mut Body, build: &Build) -> Option<f6
 }
 
 /// Adds `speed` towards where it faces (the game's `moveRelative`), with `forward` its `zza`.
-fn push(body: &mut Body, speed: f64, forward: f64, yaw: f32) {
-    let length = forward * forward;
+fn push(body: &mut Body, speed: f64, input: (f64, f64), yaw: f32) {
+    let length = input.0 * input.0 + input.1 * input.1;
     if length < 1e-7 {
         return;
     }
-    let ahead = if length > 1.0 { 1.0 } else { forward } * speed;
+    let scale = if length > 1.0 { speed / length.sqrt() } else { speed };
+    let (x, z) = (input.0 * scale, input.1 * scale);
     let (sin, cos) = (f64::from(yaw.to_radians().sin()), f64::from(yaw.to_radians().cos()));
-    body.vel.0 += -ahead * sin;
-    body.vel.2 += ahead * cos;
+    body.vel.0 += x * cos - z * sin;
+    body.vel.2 += z * cos + x * sin;
 }
 
 /// One tick of a walking body (the game's `LivingEntity.aiStep` and `travel`):
@@ -374,7 +377,7 @@ pub fn tick(world: &World<'_>, body: &mut Body, build: &Build, intent: Intent) -
     let landed;
     if in_water || in_lava {
         let drag = if in_water { 0.8 } else { 0.5 };
-        push(body, 0.02, intent.speed, intent.yaw);
+        push(body, 0.02, intent.strafe.unwrap_or((0.0, intent.speed)), intent.yaw);
         landed = move_body(world, body, build);
         if in_water {
             body.vel = (body.vel.0 * drag, body.vel.1 * 0.8, body.vel.2 * drag);
@@ -405,7 +408,7 @@ pub fn tick(world: &World<'_>, body: &mut Body, build: &Build, intent: Intent) -
         } else {
             0.02
         };
-        push(body, speed, intent.speed, intent.yaw);
+        push(body, speed, intent.strafe.unwrap_or((0.0, intent.speed)), intent.yaw);
         if intent.climbs && body.horizontal_collision {
             body.vel.0 = body.vel.0.clamp(-0.15, 0.15);
             body.vel.2 = body.vel.2.clamp(-0.15, 0.15);

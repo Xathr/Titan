@@ -343,6 +343,93 @@ enum Gait {
 /// tick, which settles at 2.16 times the speed squared: a zombie's 0.23 is
 /// 0.114 blocks a tick, a spider's 0.3 is 0.19. What it is doing scales the
 /// speed first, by the factor the game's own goals for that creature use.
+/// Whether a creature shoots with a bow (the game's RangedBowAttackGoal).
+fn bow_user(kind: Kind) -> bool {
+    matches!(kind, Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Illusioner)
+}
+
+/// An archer after its target at `p`, as the game's RangedBowAttackGoal has it:
+/// it comes on until it has seen its target for a second within fifteen blocks,
+/// then stands and circles it (changing which way now and then, backing off when
+/// near), draws for a second and looses, and waits two seconds (one on hard; the
+/// bogged and the parched longer) before drawing again.
+fn archer(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), sound_name: &str, rng: &mut Rng) {
+    let v = &mut m.view;
+    let eye = (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2);
+    let seen = in_sight(shared, eye, (p.0, p.1 + 1.62, p.2));
+    let d2 = (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
+    let radius2 = 15.0f64 * 15.0;
+    if seen != (v.see_time > 0) {
+        v.see_time = 0;
+    }
+    v.see_time += if seen { 1 } else { -1 };
+    if d2 > radius2 || v.see_time < 20 {
+        // On towards it (the hunt's own path).
+        v.strafing = None;
+    } else {
+        m.target = None;
+        m.path.clear();
+        v.strafing = Some(v.strafing.map_or(0, |t| t + 1));
+    }
+    if v.strafing.is_some_and(|t| t >= 20) {
+        if rng.unit() < 0.3 {
+            v.strafe_cw = !v.strafe_cw;
+        }
+        if rng.unit() < 0.3 {
+            v.strafe_back = !v.strafe_back;
+        }
+        v.strafing = Some(0);
+    }
+    let speed_mod = if m.kind == Kind::Illusioner { 0.5 } else { 1.0 };
+    if v.strafing.is_some() {
+        if d2 > radius2 * 0.75 {
+            v.strafe_back = false;
+        } else if d2 < radius2 * 0.25 {
+            v.strafe_back = true;
+        }
+        v.strafe = Some((if v.strafe_cw { 0.5 } else { -0.5 }, if v.strafe_back { -0.5 } else { 0.5 }, m.kind.attr().speed * speed_mod));
+        // It faces its target as it circles.
+        m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
+    }
+    let show_bow = |m: &Mob, up: bool| shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(LIVING_FLAGS, u8::from(up))] }), cell(m.pos.0), cell(m.pos.2));
+    let v = &mut m.view;
+    if v.drawing > 0 {
+        v.drawing += 1;
+        if !seen && v.see_time < -60 {
+            v.drawing = 0;
+            show_bow(m, false);
+        } else if seen && v.drawing > 20 {
+            v.drawing = 0;
+            let hard = shared.rules.difficulty() == 3;
+            v.attack_time = match (m.kind, hard) {
+                (Kind::Bogged | Kind::Parched, true) => 50,
+                (Kind::Bogged | Kind::Parched, false) => 70,
+                (_, true) => 20,
+                _ => 40,
+            };
+            show_bow(m, false);
+            let from = (m.pos.0, m.pos.1 + 1.5, m.pos.2);
+            // A stray's arrows slow, a bogged's poison, a parched's weaken.
+            let effect = match m.kind {
+                Kind::Stray => Some(crate::effects::Effect { id: crate::effects::id::SLOWNESS, amplifier: 0, ticks: 600 }),
+                Kind::Bogged => Some(crate::effects::Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 80 }),
+                Kind::Parched => Some(crate::effects::Effect { id: crate::effects::id::WEAKNESS, amplifier: 0, ticks: 600 }),
+                _ => None,
+            };
+            crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 0.6, p.2), 1.6), shared.rules.monster_damage(4.0), effect);
+            if let Some(sound) = crate::sounds::id(sound_name) {
+                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
+        }
+    } else {
+        v.attack_time -= 1;
+        if v.attack_time <= 0 && v.see_time >= -60 {
+            v.drawing = 1;
+            show_bow(m, true);
+        }
+    }
+}
+
 /// What an animal is going after, for how hurried it is about it.
 #[derive(Clone, Copy, PartialEq)]
 enum Goal {
@@ -1176,6 +1263,18 @@ struct View {
     tempted: bool,
     /// Ticks it has been going to its mate (they breed after three seconds of it).
     courting: u16,
+    /// What it is fleeing, while it is.
+    flee: Option<Dread>,
+    /// An archer (the game's RangedBowAttackGoal): ticks it has seen (or, below 0, not
+    /// seen) its target, ticks to its next draw, ticks drawing, ticks circling (and
+    /// which ways), and how it is moving while it circles.
+    see_time: i32,
+    attack_time: i32,
+    drawing: u16,
+    strafing: Option<u16>,
+    strafe_cw: bool,
+    strafe_back: bool,
+    strafe: Option<(f64, f64, f64)>,
 }
 
 struct Mob {
@@ -3120,8 +3219,10 @@ impl Mobs {
                 }
                 // What it dreads comes first: a creeper runs from a cat, a skeleton from a wolf.
                 let dread = dread_of(m, &bodies, &targets, &sneaking);
-                if let Some(from) = dread {
-                    flee(m, from);
+                m.view.speed_mod = None;
+                match dread {
+                    Some(d) => flee(shared, m, d, rng),
+                    None => keep_fleeing(m),
                 }
                 let was_hunting = m.hunting;
                 // Piglins leave those who wear gold alone, until one hurts them.
@@ -3161,7 +3262,9 @@ impl Mobs {
                         m.target = None;
                         m.path.clear();
                     }
+                    m.view.strafe = None;
                     match style {
+                        Style::Arrows(sound_name) if bow_user(m.kind) => archer(shared, m, p, sound_name, rng),
                         Style::Arrows(sound_name) => {
                             // An archer keeps its distance and shoots every couple of seconds.
                             if d2 < 100.0 {
@@ -3660,6 +3763,9 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
             } else if m.wait > 0 {
                 m.wait -= 1;
                 None
+            } else if m.hunting {
+                // Busy with its quarry (an archer standing to shoot).
+                None
             } else if rng.next() % 120 == 0 {
                 // The game's (water avoiding) RandomStrollGoal: a chance in 120 a tick, off to
                 // the best of ten spots within ten blocks (seven up or down); out of water if in it.
@@ -3789,7 +3895,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     // The game's MoveControl: turned towards the next point by up to 90 degrees a
     // tick and walking at its speed; jumping when that point is up more than a
     // step close by, or when it stands in something low it cannot step out of.
-    let mut intent = physics::Intent { speed: 0.0, yaw: m.yaw, jump: false, climbs: matches!(m.kind, Kind::Spider | Kind::CaveSpider) };
+    let mut intent = physics::Intent { speed: 0.0, yaw: m.yaw, jump: false, climbs: matches!(m.kind, Kind::Spider | Kind::CaveSpider), strafe: None };
     if let Some((gx, gy, gz, speed)) = wanted {
         let (xd, yd, zd) = (gx - m.pos.0, gy - m.pos.1, gz - m.pos.2);
         if xd * xd + yd * yd + zd * zd >= 2.5e-7 {
@@ -3805,6 +3911,11 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 intent.jump = true;
             }
         }
+    }
+    // Circling its target (an archer): sideways and forwards at its speed.
+    if let (None, Some((x, z, speed))) = (wanted, m.view.strafe.take()) {
+        intent.speed = speed;
+        intent.strafe = Some((x, z));
     }
     intent.yaw = m.yaw;
     // Slimes go by hops: still on the ground between them, carried on through the air.
@@ -3896,37 +4007,108 @@ struct Around<'a> {
     small: &'a std::collections::HashSet<i32>,
 }
 
-/// Turns a creature to run from a spot: a few blocks the other way, at its fleeing pace.
-fn flee(m: &mut Mob, from: (f64, f64, f64)) {
-    let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
-    let far = (dx * dx + dz * dz).sqrt().max(0.01);
-    m.target = Some((m.pos.0 + dx / far * 8.0, m.pos.2 + dz / far * 8.0));
-    m.panic = m.panic.max(15);
+/// A creature's flight from something it dreads (the game's `AvoidEntityGoal`):
+/// off to a spot further from it, within sixteen blocks (seven up or down)
+/// and no more than a right angle off straight away, walking, and running
+/// once it is within seven blocks. It keeps on until it gets there.
+fn flee(shared: &Shared, m: &mut Mob, dread: Dread, rng: &mut Rng) {
+    let from = dread.from;
+    let gap = |p: (f64, f64, f64)| (p.0 - from.0).powi(2) + (p.1 - from.1).powi(2) + (p.2 - from.2).powi(2);
     m.hunting = false;
     m.wait = 0;
+    if m.view.flee.is_none() || m.target.is_none() {
+        let Some(spot) = spot_away(shared, m, 16, 7, from, rng).filter(|&s| gap(s) >= gap(m.pos)) else { return };
+        m.target = Some((spot.0, spot.2));
+        m.view.goal = Some(spot);
+        m.repath = 0;
+        m.path.clear();
+    }
+    m.view.flee = Some(dread);
+    m.view.speed_mod = Some(if gap(m.pos) < 49.0 { dread.sprint } else { dread.walk });
+}
+
+/// Keeps a creature that was fleeing going on to its spot at its pace, once what it fled is out of sight.
+fn keep_fleeing(m: &mut Mob) {
+    match m.view.flee {
+        Some(d) if m.target.is_some() => m.view.speed_mod = Some(d.walk),
+        _ => m.view.flee = None,
+    }
+}
+
+/// A spot away from `from` (the game's `DefaultRandomPos.getPosAway`).
+fn spot_away(shared: &Shared, m: &Mob, h: i32, v: i32, from: (f64, f64, f64), rng: &mut Rng) -> Option<(f64, f64, f64)> {
+    let malus = path_malus(m.kind);
+    let full = |x: i32, y: i32, z: i32| shared.world.block_at_resident(x, y, z).is_some_and(|s| physics::boxes_of(s) == [[0, 0, 0, 64, 64, 64]]);
+    let (mut ax, mut az) = (m.pos.0 - from.0, m.pos.2 - from.2);
+    if ax == 0.0 && az == 0.0 {
+        (ax, az) = (rng.unit() - 0.5, rng.unit() - 0.5);
+    }
+    let centre = az.atan2(ax) - std::f64::consts::FRAC_PI_2;
+    let mut best: Option<((i32, i32, i32), f64)> = None;
+    for _ in 0..10 {
+        let angle = centre + (2.0 * rng.unit() - 1.0) * std::f64::consts::FRAC_PI_2;
+        let dist = rng.unit().sqrt() * f64::from(h) * std::f64::consts::SQRT_2;
+        let (xt, zt) = (-dist * angle.sin(), dist * angle.cos());
+        if xt.abs() > f64::from(h) || zt.abs() > f64::from(h) {
+            continue;
+        }
+        let yt = (rng.next() % (2 * v as u64 + 1)) as i32 - v;
+        let at = ((m.pos.0 + xt).floor() as i32, (m.pos.1 + f64::from(yt)).floor() as i32, (m.pos.2 + zt).floor() as i32);
+        if !full(at.0, at.1 - 1, at.2) || malus[usize::from(pathfind::type_at(shared, at.0, at.1, at.2))] != 0.0 {
+            continue;
+        }
+        let value = walk_value(shared, m, at.0, at.1, at.2);
+        if best.is_none_or(|b| value > b.1) {
+            best = Some((at, value));
+        }
+    }
+    best.map(|(at, _)| (f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5))
+}
+
+/// Something a creature flees: where it is, and how fast it goes from it walking and running.
+#[derive(Clone, Copy, Debug)]
+struct Dread {
+    from: (f64, f64, f64),
+    walk: f64,
+    sprint: f64,
 }
 
 /// What a creature runs from, if any of it is near (the game's
-/// `AvoidEntityGoal`s): where the nearest such thing is.
-fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>) -> Option<(f64, f64, f64)> {
-    let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
-    // Which creatures, how near; and how near a player (a sneaking one does not count for a fox).
-    let (creatures, near, players): (fn(Kind) -> bool, f64, f64) = match m.kind {
-        Kind::Creeper => (|k| matches!(k, Kind::Cat | Kind::Ocelot), 6.0, 0.0),
-        Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::WitherSkeleton => (|k| k == Kind::Wolf, 6.0, 0.0),
-        Kind::Rabbit => (|k| k == Kind::Wolf || k.hostile(), 10.0, 8.0),
-        Kind::Fox => (|k| matches!(k, Kind::Wolf | Kind::PolarBear), 8.0, 16.0),
-        Kind::Ocelot => (|_| false, 0.0, 10.0),
-        Kind::Cat if !m.tamed => (|_| false, 0.0, 7.0),
-        Kind::Evoker | Kind::Illusioner => (|_| false, 0.0, 8.0),
-        Kind::Villager | Kind::WanderingTrader => (|k| matches!(k, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Zoglin | Kind::Vex) || (k.raider() && k != Kind::Witch), 8.0, 0.0),
-        Kind::Phantom => (|k| k == Kind::Cat, 16.0, 0.0),
+/// `AvoidEntityGoal`s, with each creature's distances and speeds): the nearest.
+fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, (f64, f64, f64))], sneaking: &std::collections::HashSet<Uuid>) -> Option<Dread> {
+    type Rule = (fn(Kind) -> bool, f64, f64, f64);
+    // Creatures it flees (which, how near, walking and running speeds), and players (how near, speeds).
+    let (creatures, players): (&[Rule], Option<(f64, f64, f64)>) = match m.kind {
+        Kind::Creeper => (&[(|k| matches!(k, Kind::Cat | Kind::Ocelot), 6.0, 1.0, 1.2)], None),
+        Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::WitherSkeleton => (&[(|k| k == Kind::Wolf, 6.0, 1.0, 1.2)], None),
+        Kind::Spider | Kind::CaveSpider => (&[(|k| k == Kind::Armadillo, 6.0, 1.0, 1.2)], None),
+        Kind::Rabbit => (&[(|k| k == Kind::Wolf, 10.0, 2.2, 2.2), (|k| k.hostile(), 4.0, 2.2, 2.2)], Some((8.0, 2.2, 2.2))),
+        Kind::Fox => (&[(|k| matches!(k, Kind::Wolf | Kind::PolarBear), 8.0, 1.6, 1.4)], Some((16.0, 1.6, 1.4))),
+        Kind::Ocelot => (&[], Some((16.0, 0.8, 1.33))),
+        Kind::Cat if !m.tamed => (&[], Some((16.0, 0.8, 1.33))),
+        Kind::Evoker => (&[(|k| k == Kind::Creaking, 8.0, 0.6, 1.0)], Some((8.0, 0.6, 1.0))),
+        Kind::Illusioner | Kind::Pillager | Kind::Vindicator => (&[(|k| k == Kind::Creaking, 8.0, 1.0, 1.2)], None),
+        Kind::WanderingTrader => (
+            &[(|k| matches!(k, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Vindicator | Kind::Vex), 8.0, 0.5, 0.5), (|k| matches!(k, Kind::Evoker | Kind::Illusioner), 12.0, 0.5, 0.5), (|k| k == Kind::Pillager, 15.0, 0.5, 0.5), (|k| k == Kind::Zoglin, 10.0, 0.5, 0.5)],
+            None,
+        ),
+        Kind::Villager => (&[(|k| matches!(k, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Zoglin | Kind::Vex) || (k.raider() && k != Kind::Witch), 8.0, 0.5, 0.5)], None),
+        Kind::Phantom => (&[(|k| k == Kind::Cat, 16.0, 1.0, 1.0)], None),
         _ => return None,
     };
-    let beast = bodies.iter().filter(|b| b.0 != m.id && creatures(b.2) && d2(b.1) < near * near).map(|b| b.1);
-    let fox = m.kind == Kind::Fox;
-    let person = targets.iter().filter(|(id, p)| d2(*p) < players * players && !(fox && sneaking.contains(id))).map(|t| t.1);
-    beast.chain(person).min_by(|a, b| d2(*a).total_cmp(&d2(*b)))
+    // Within its distance, and three blocks up or down.
+    let near = |p: (f64, f64, f64), r: f64| (p.1 - m.pos.1).abs() <= 3.0 && (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) <= r * r;
+    let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
+    let mut found: Vec<Dread> = Vec::new();
+    for &(which, r, walk, sprint) in creatures {
+        found.extend(bodies.iter().filter(|b| b.0 != m.id && which(b.2) && near(b.1, r)).map(|b| Dread { from: b.1, walk, sprint }));
+    }
+    if let Some((r, walk, sprint)) = players {
+        // A fox pays no heed to a player creeping up.
+        let fox = m.kind == Kind::Fox;
+        found.extend(targets.iter().filter(|(id, p)| near(*p, r) && !(fox && sneaking.contains(id))).map(|t| Dread { from: t.1, walk, sprint }));
+    }
+    found.into_iter().min_by(|a, b| d2(a.from).total_cmp(&d2(b.from)))
 }
 
 /// What a hunter goes for: which kinds, from how far off, and how hard it bites.
@@ -3958,8 +4140,12 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
     }
     let pos = m.pos;
     let d2 = |p: (f64, f64, f64)| (p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2) + (p.2 - pos.2).powi(2);
-    if let Some(from) = dread_of(m, around.bodies, around.targets, around.sneaking) {
-        flee(m, from);
+    if let Some(d) = dread_of(m, around.bodies, around.targets, around.sneaking) {
+        flee(shared, m, d, rng);
+        return;
+    }
+    keep_fleeing(m);
+    if m.view.flee.is_some() {
         return;
     }
     // Animals in love within eight blocks go to each other (the game's BreedGoal),
@@ -4057,6 +4243,8 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
 
 /// Where a creature's "mob flags" are in its entity data, and the flag for arms raised to strike.
 const MOB_FLAGS: u8 = 15;
+/// Where a living thing's "using its hand" (drawing a bow) is in its entity data.
+const LIVING_FLAGS: u8 = 8;
 const MOB_AGGRESSIVE: u8 = 4;
 /// Where an enderman's open jaw is in its entity data.
 const ENDERMAN_CREEPY: u8 = 17;
@@ -7553,7 +7741,7 @@ mod tests {
             let mut last = body.pos.0;
             let mut pace = 0.0;
             for _ in 0..60 {
-                physics::tick(&world, &mut body, &build, physics::Intent { speed, yaw: -90.0, jump: false, climbs: false });
+                physics::tick(&world, &mut body, &build, physics::Intent { speed, yaw: -90.0, jump: false, climbs: false, strafe: None });
                 pace = body.pos.0 - last;
                 last = body.pos.0;
             }
@@ -8289,6 +8477,28 @@ mod tests {
         }
         let (path, reached) = walk((31.5, -58.0, 0.5), (34, -60, 0));
         assert!(reached, "three down is fine: {path:?}");
+    }
+
+    #[test]
+    fn a_skeleton_draws_shoots_and_circles_as_the_games_does() {
+        let shared = flat();
+        let mut rng = Rng(5);
+        let mut skeleton = pig((0.5, -60.0, 0.5));
+        skeleton.kind = Kind::Skeleton;
+        let player = (8.5, -60.0, 0.5);
+        let (mut shots, mut circled) = (Vec::new(), false);
+        for t in 0..150 {
+            let before = skeleton.view.attack_time;
+            archer(&shared, &mut skeleton, player, "entity.skeleton.shoot", &mut rng);
+            if skeleton.view.attack_time > before {
+                shots.push(t);
+            }
+            circled |= skeleton.view.strafe.is_some();
+        }
+        // Drawn for a second before each shot, two seconds between on normal: shots at about 21, 82, 143.
+        assert_eq!(shots.len(), 3, "{shots:?}");
+        assert!((20..=22).contains(&shots[0]) && (60..=62).contains(&(shots[1] - shots[0])), "{shots:?}");
+        assert!(circled, "within fifteen blocks and seen for a second, it circles");
     }
 
     #[test]
