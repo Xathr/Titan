@@ -61,11 +61,11 @@ const STATISTICS_1_13: [i32; 58] = [
 ];
 
 /// What changes between two 1.13 versions, for the walkers below.
-struct Ops {
+pub(crate) struct Ops {
     /// Copies an item from the newer version's layout to the older's.
-    item: fn(&mut Reader, &mut Writer) -> Result<()>,
-    block_state: fn(i32) -> i32,
-    item_id: fn(i32) -> i32,
+    pub(crate) item: fn(&mut Reader, &mut Writer) -> Result<()>,
+    pub(crate) block_state: fn(i32) -> i32,
+    pub(crate) item_id: fn(i32) -> i32,
 }
 
 fn same(id: i32) -> i32 {
@@ -135,7 +135,7 @@ fn err(msg: impl Into<String>) -> DecodeError {
     DecodeError::Other(msg.into())
 }
 
-fn items(p: &[u8], skip: usize, counted: bool, ops: &Ops) -> Result<Vec<u8>> {
+pub(crate) fn items(p: &[u8], skip: usize, counted: bool, ops: &Ops) -> Result<Vec<u8>> {
     let mut r = Reader::new(p);
     let mut w = Writer::with_capacity(p.len());
     w.raw(r.bytes(skip)?);
@@ -153,7 +153,7 @@ fn items(p: &[u8], skip: usize, counted: bool, ops: &Ops) -> Result<Vec<u8>> {
     Ok(w.into_inner())
 }
 
-fn equipment(p: &[u8], ops: &Ops) -> Result<Vec<u8>> {
+pub(crate) fn equipment(p: &[u8], ops: &Ops) -> Result<Vec<u8>> {
     let mut r = Reader::new(p);
     let mut w = Writer::with_capacity(p.len());
     varint_copy(&mut r, &mut w)?;
@@ -355,7 +355,7 @@ fn recipes(p: &[u8], ops: &Ops) -> Result<Vec<u8>> {
 }
 
 /// ADVANCEMENTS: only an advancement's icon is an item.
-fn advancements(p: &[u8], ops: &Ops) -> Result<Vec<u8>> {
+pub(crate) fn advancements(p: &[u8], ops: &Ops) -> Result<Vec<u8>> {
     let mut r = Reader::new(p);
     let mut w = Writer::with_capacity(p.len());
     w.bool(r.bool()?); // reset

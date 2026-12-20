@@ -8,7 +8,7 @@ behind one address, set each one up as below and then read
 
 - A computer running Windows, Linux or macOS. A Raspberry Pi is enough.
 - Minecraft: Java Edition 26.4.1 to play on it. 26.4 works too, and older
-  versions back to 1.13 can join unless you turn that off.
+  versions back to 1.12 can join if you turn on `multiversion`.
 - Either a download from the
   [Releases page](https://github.com/xathr/titan/releases), or Rust if you
   want to build it yourself.
@@ -210,7 +210,7 @@ Keep `online_mode` on once you do this.
 
 ## Players on other Minecraft versions
 
-It's off by default. With `multiversion = true`, players on 1.13 up to 26.3
+It's off by default. With `multiversion = true`, players on 1.12 up to 26.3
 can join a 26.4.1 server. Titan translates what they send and receive. Blocks and items their
 version doesn't have show up as the closest thing it does have.
 

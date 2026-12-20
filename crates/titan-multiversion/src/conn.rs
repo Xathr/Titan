@@ -954,6 +954,15 @@ impl Connection {
         let pkt = Packet::new(id, payload);
         let translated = self.translate_serverbound(pkt).map_err(|e| format!("serverbound packet {id:#04x}: {e}"))?;
         self.send_backend_packets(translated, out);
+        let answers = self.chain.as_mut().map(Chain::take_answers).unwrap_or_default();
+        if !answers.is_empty() {
+            let mut bytes = Vec::new();
+            for p in answers {
+                self.client_out.frame_packet(p.id, &p.payload, &mut bytes);
+            }
+            self.client_out.seal(&mut bytes);
+            out.push(Action::SendClient(bytes));
+        }
         Ok(())
     }
 
