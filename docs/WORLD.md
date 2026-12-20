@@ -5,7 +5,13 @@
 Titan's world is endless and generated on demand from a **seed**. Only the
 chunks players have **edited** are written to disk; everything else is
 generated again when needed, so a world stays tiny however far you explore.
-Player data (position, inventory) is not saved yet.
+Players' position, game mode and inventory are saved in `playerdata/`.
+
+Saved chunks are not read when the server starts. A region file is read the
+first time something in it is needed (a player comes near, a command or a
+creature looks there), and its chunks are let go of again once nobody has been
+near it for a few seconds and its changes are saved. Memory stays about the same
+however much has been built.
 
 ## Vanilla terrain
 

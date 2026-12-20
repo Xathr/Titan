@@ -49,7 +49,7 @@ impl Server {
         let world = if config.world_dir.as_os_str().is_empty() {
             "in memory only".to_owned()
         } else {
-            format!("saved in \"{}\", {} edited chunks", config.world_dir.display(), self.shared.world.edited_chunks())
+            format!("saved in \"{}\", {} saved regions (read when needed)", config.world_dir.display(), self.shared.world.unloaded_regions())
         };
         let world = format!("{} (seed {}), {world}", self.shared.world.kind().name(), self.shared.world.seed() as i64);
         match self.local_addr() {
@@ -2394,8 +2394,9 @@ mod tests {
 
         // Second run, same directory: the changes are still there.
         let (addr, shared, stop, finished) = start_saving(&dir, 0).await;
-        assert_eq!(shared.world.edited_chunks(), 1);
+        assert_eq!(shared.world.edited_chunks(), 0, "saved chunks are read when needed, not at startup");
         assert_eq!(shared.world.block_at(3, -60, 0), Some(1), "the placed stone");
+        assert_eq!(shared.world.edited_chunks(), 1);
         assert_eq!(shared.world.block_at(1, -61, 0), Some(0), "the broken grass");
         assert_eq!(shared.world.block_at(5, -61, 5), Some(9), "everything else is the flat world");
 
@@ -2438,7 +2439,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("region")).unwrap();
         std::fs::write(dir.join("region").join("r.0.0.mca"), b"this is not a region file").unwrap();
         let (_addr, shared, stop, finished) = start_saving(&dir, 0).await;
-        assert_eq!(shared.world.edited_chunks(), 0, "the damaged file is ignored");
+        assert_eq!(shared.world.block_at(0, -61, 0), Some(9), "the damaged file is ignored");
+        assert_eq!(shared.world.edited_chunks(), 0);
         assert!(dir.join("region").join("r.0.0.mca.corrupt").exists(), "and kept aside for inspection");
         stop.send(()).unwrap();
         finished.await.unwrap();

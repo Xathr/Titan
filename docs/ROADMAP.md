@@ -71,8 +71,6 @@ refresh rather than a code change.
 
 ## Known gaps in saving
 
-* Everything saved is loaded into memory when the server starts, so memory
-  grows with the number of edited chunks. Chunks nobody has touched cost nothing.
 * A save rewrites each changed region file (up to 32 by 32 chunks) in full.
 * The blocks are saved in region files; each player's position, game mode and
   inventory are saved in `playerdata/` when they leave and at every autosave.

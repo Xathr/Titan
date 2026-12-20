@@ -382,6 +382,12 @@ fn evict<V>(map: &mut Recent<V>, limit: usize) {
 }
 
 impl GenCache {
+    /// Forgets everything kept for the chunks of one region.
+    fn forget_region(&mut self, region: (i32, i32)) {
+        self.bodies.retain(|k, _| region_of(k.0, k.1) != region);
+        self.sections.retain(|k, _| region_of(k.0, k.1) != region);
+    }
+
     fn body(&mut self, key: (i32, i32)) -> Option<Arc<[u8]>> {
         self.tick += 1;
         let tick = self.tick;
@@ -476,6 +482,11 @@ pub struct World {
     gen_store: Option<crate::genstore::GenStore>,
     /// Regions with changes not yet written to disk.
     dirty: Mutex<HashSet<(i32, i32)>>,
+    /// Regions saved on disk whose chunks are not in memory: they are read the first time
+    /// something in them is needed, and let go again when nobody is near (see `unload_far`).
+    unloaded: RwLock<HashSet<(i32, i32)>>,
+    /// Held while saving, so regions are not let go of while they are being written.
+    saving: Mutex<()>,
     /// Signs and the like.
     entities: crate::blockentity::BlockEntities,
     entities_path: Option<std::path::PathBuf>,
@@ -557,6 +568,8 @@ impl World {
             storage: None,
             gen_store: None,
             dirty: Mutex::default(),
+            unloaded: RwLock::default(),
+            saving: Mutex::default(),
             entities: crate::blockentity::BlockEntities::default(),
             entities_path: None,
             looked: Mutex::default(),
@@ -570,7 +583,7 @@ impl World {
         Self::open_with(biome, blocks, dir, Kind::Flat, 0)
     }
 
-    /// A world saved in `dir`, loading whatever was saved there before.
+    /// A world saved in `dir`, with whatever was saved there before (read as it is needed).
     ///
     /// The kind and seed are remembered in the folder, so a world keeps the
     /// terrain it was made with. A folder that has saved chunks but no record
@@ -578,7 +591,8 @@ impl World {
     pub fn open_with(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64) -> io::Result<Self> {
         set_aside_old_world(dir)?;
         let storage = Storage::open(dir)?;
-        let loaded = storage.load_all(blocks.state_count)?;
+        // Only which regions are saved is read now; their chunks are read when needed.
+        let saved = storage.regions_on_disk()?;
         let meta = dir.join("titan.world");
         let (kind, seed) = match std::fs::read_to_string(&meta).ok().and_then(|t| parse_meta(&t)) {
             Some(found) => found,
@@ -587,7 +601,7 @@ impl World {
                 let chosen = match crate::leveldat::read_seed(dir) {
                     // the game's world type too: amplified and large biomes are made the same way here
                     Some(found) => (crate::leveldat::read_overworld_settings(dir).and_then(|s| Kind::parse(&s)).filter(|k| k.is_vanilla_overworld()).unwrap_or(Kind::Vanilla), found),
-                    None if loaded.is_empty() => (wanted, seed),
+                    None if saved.is_empty() => (wanted, seed),
                     None => (Kind::Flat, 0),
                 };
                 std::fs::write(&meta, format!("generator = {}\nseed = {}\n", chosen.0.name(), chosen.1))?;
@@ -595,7 +609,7 @@ impl World {
             }
         };
         let mut world = Self::with_generator(biome, blocks, kind, seed);
-        world.chunks = RwLock::new(loaded.into_iter().map(|(key, sections)| (key, Chunk::from_sections(sections))).collect());
+        world.unloaded = RwLock::new(saved);
         world.storage = Some(storage);
         if kind.is_generated() {
             world.gen_store = crate::genstore::GenStore::open(dir, kind.name(), seed);
@@ -615,6 +629,96 @@ impl World {
         world.entities = crate::blockentity::BlockEntities::load(&path);
         world.entities_path = Some(path);
         Ok(world)
+    }
+
+    /// Makes sure the saved chunks of the region holding `key` are in memory (reading its
+    /// file the first time anything in it is needed). Must not be called with the chunk map
+    /// locked.
+    fn touch(&self, key: (i32, i32)) {
+        let region = region_of(key.0, key.1);
+        {
+            let unloaded = self.unloaded.read().unwrap_or_else(|e| e.into_inner());
+            if unloaded.is_empty() || !unloaded.contains(&region) {
+                return;
+            }
+        }
+        let mut unloaded = self.unloaded.write().unwrap_or_else(|e| e.into_inner());
+        if !unloaded.remove(&region) {
+            return;
+        }
+        let Some(storage) = &self.storage else { return };
+        match storage.load_region(region, self.blocks.state_count) {
+            Ok(found) => {
+                let mut chunks = self.write();
+                for (key, sections) in found {
+                    // a chunk already in memory is newer than the file
+                    chunks.entry(key).or_insert_with(|| Chunk::from_sections(sections));
+                }
+            }
+            Err(err) => tracing::warn!(?region, %err, "could not read a saved region"),
+        }
+        drop(unloaded);
+        // what was made of these chunks before they were read is out of date
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_region(region);
+        // and light worked out beside it, from what the generator would have put there
+        self.looked.lock().unwrap_or_else(|e| e.into_inner()).light.retain(|k, _| {
+            let (rx, rz) = region_of(k.0, k.1);
+            (rx - region.0).abs() > 1 || (rz - region.1).abs() > 1
+        });
+    }
+
+    /// `touch` for a chunk and the four next to it, whose borders light its edges.
+    fn touch_around(&self, (x, z): (i32, i32)) {
+        for key in [(x, z), (x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+            self.touch(key);
+        }
+    }
+
+    /// Whether the saved chunks of the region holding `key` are in memory (or it has none).
+    fn region_in_memory(&self, key: (i32, i32)) -> bool {
+        let unloaded = self.unloaded.read().unwrap_or_else(|e| e.into_inner());
+        unloaded.is_empty() || !unloaded.contains(&region_of(key.0, key.1))
+    }
+
+    /// Lets go of the saved regions that no one is near: those with no player within
+    /// `radius` chunks of `players` (block positions) and no unsaved changes. They are
+    /// read again when needed. Returns how many chunks were let go of.
+    pub fn unload_far(&self, players: &[(f64, f64, f64)], radius: i32) -> usize {
+        if self.storage.is_none() {
+            return 0;
+        }
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let near = |(rx, rz): (i32, i32)| {
+            players.iter().any(|&(x, _, z)| {
+                let (cx, cz) = ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4);
+                cx >= rx * 32 - radius && cx < rx * 32 + 32 + radius && cz >= rz * 32 - radius && cz < rz * 32 + 32 + radius
+            })
+        };
+        let mut unloaded = self.unloaded.write().unwrap_or_else(|e| e.into_inner());
+        let mut chunks = self.write();
+        // Read under the chunks' lock, which edits mark regions dirty under: none slips in between.
+        let dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let regions: HashSet<(i32, i32)> = chunks.keys().map(|k| region_of(k.0, k.1)).collect();
+        let gone: HashSet<(i32, i32)> = regions.into_iter().filter(|r| !dirty.contains(r) && !near(*r)).collect();
+        if gone.is_empty() {
+            return 0;
+        }
+        let before = chunks.len();
+        chunks.retain(|k, _| !gone.contains(&region_of(k.0, k.1)));
+        let count = before - chunks.len();
+        drop(chunks);
+        unloaded.extend(gone.iter().copied());
+        drop(unloaded);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        for region in gone {
+            cache.forget_region(region);
+        }
+        count
+    }
+
+    /// Saved regions whose chunks are on disk only.
+    pub fn unloaded_regions(&self) -> usize {
+        self.unloaded.read().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn kind(&self) -> Kind {
@@ -683,6 +787,9 @@ impl World {
     /// looking at them costs nothing.
     pub fn is_resident(&self, cx: i32, cz: i32) -> bool {
         // Only the game's own generator is slow enough for this to matter.
+        if !self.region_in_memory((cx, cz)) {
+            return false;
+        }
         !self.generator.kind().is_generated() || self.read().contains_key(&(cx, cz)) || self.cache.lock().unwrap_or_else(|e| e.into_inner()).section((cx, cz)).is_some()
     }
 
@@ -697,6 +804,9 @@ impl World {
         let (section, index) = (((y - MIN_Y) >> 4) as usize, block_index(x, y, z));
         if let Some(state) = self.read().get(&key).map(|chunk| chunk.sections[section].get(index)) {
             return Some(state);
+        }
+        if !self.region_in_memory(key) {
+            return None;
         }
         if let Some(flat) = &self.flat_sections {
             return Some(flat[section].get(index));
@@ -811,6 +921,7 @@ impl World {
     /// time; changes made while it runs are picked up by the next save.
     pub fn save(&self) -> io::Result<SaveStats> {
         let Some(storage) = &self.storage else { return Ok(SaveStats::default()) };
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(path) = &self.entities_path {
             if let Err(err) = self.entities.save(path) {
                 tracing::warn!(%err, "could not save the signs");
@@ -881,6 +992,7 @@ impl World {
         if !Self::in_bounds(x, y, z) {
             return None;
         }
+        self.touch((x >> 4, z >> 4));
         // Look at the edited chunks only briefly: making a chunk must not happen under the lock.
         let edited = self.read().get(&(x >> 4, z >> 4)).map(|chunk| chunk.sections[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)));
         Some(match edited {
@@ -904,8 +1016,21 @@ impl World {
         if u32::from(state) >= self.blocks.state_count {
             return Err(EditError::UnknownState);
         }
-        let mut chunks = self.write();
         let key = (x >> 4, z >> 4);
+        // Its region may be let go of between reading it and locking: then read it again, so an
+        // edit never lands in a region whose other chunks are on disk only.
+        let mut chunks = loop {
+            self.touch(key);
+            let chunks = self.write();
+            let loaded = match self.unloaded.try_read() {
+                Ok(unloaded) => !unloaded.contains(&region_of(key.0, key.1)),
+                Err(std::sync::TryLockError::Poisoned(p)) => !p.into_inner().contains(&region_of(key.0, key.1)),
+                Err(std::sync::TryLockError::WouldBlock) => false,
+            };
+            if loaded {
+                break chunks;
+            }
+        };
         // Do not create storage for a chunk just to record "nothing changed".
         if !chunks.contains_key(&key) {
             let ground = self.generated(key);
@@ -966,6 +1091,7 @@ impl World {
             return None;
         }
         let key = (x >> 4, z >> 4);
+        self.touch_around(key);
         // Making a chunk must not happen under the lock.
         let made = if self.read().contains_key(&key) { None } else { Some(self.generated(key)) };
         let chunks = self.read();
@@ -1018,6 +1144,9 @@ impl World {
             }
             None
         };
+        if !self.region_in_memory(key) {
+            return None;
+        }
         if let Some(chunk) = self.read().get(&key) {
             return look(&chunk.sections);
         }
@@ -1044,6 +1173,9 @@ impl World {
                 }
             }
         };
+        if !self.region_in_memory((cx, cz)) {
+            return found;
+        }
         if let Some(chunk) = self.read().get(&(cx, cz)) {
             look(&chunk.sections);
             return found;
@@ -1136,6 +1268,7 @@ impl World {
     /// after a block in the chunk changes.
     pub fn work_out_light(&self, cx: i32, cz: i32) {
         let key = (cx, cz);
+        self.touch_around(key);
         let light = {
             // What it needs is gathered under the lock; the lighting itself is done after,
             // so it does not hold up edits.
@@ -1320,6 +1453,7 @@ impl World {
         // The lock on the edited chunks is only held for quick looks: making or
         // encoding a chunk takes long enough that holding it would stall every edit
         // (and with it the tick). An edited chunk is copied out and encoded after.
+        self.touch_around((x, z));
         let edited = {
             let chunks = self.read();
             match chunks.get(&(x, z)) {
@@ -1370,6 +1504,9 @@ impl World {
     pub fn generate_missing(&self, keys: &[(i32, i32)]) {
         if !self.generator.kind().is_generated() {
             return;
+        }
+        for &key in keys {
+            self.touch(key);
         }
         let missing: Vec<(i32, i32)> = {
             let chunks = self.read();
@@ -2197,15 +2334,59 @@ mod tests {
         drop(w);
 
         let w = open(&dir);
-        assert_eq!(w.edited_chunks(), 3);
+        assert_eq!(w.edited_chunks(), 0, "nothing is read until it is needed");
+        assert_eq!(w.unloaded_regions(), 3);
         for (pos, state) in edits {
             assert_eq!(w.block_at(pos.0, pos.1, pos.2), Some(state), "{pos:?}");
         }
+        assert_eq!(w.edited_chunks(), 3);
         assert_eq!(w.block_at(3, -61, 3), Some(0), "the dug block stays dug");
         assert_eq!(w.block_at(4, -61, 3), Some(9), "its neighbour is still grass");
         // The reloaded chunk encodes exactly as before: same blocks, light and heights.
         let again = chunk(&w, 0, 0);
         assert_eq!(again.sections[0][block_index(3, -60, 3)], 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saved_chunks_are_let_go_of_and_read_again() {
+        let dir = temp_dir("unload");
+        let w = open(&dir);
+        w.set_block((3, -60, 3), 1, |_| {}).unwrap();
+        w.set_block((16 * 40, -60, 0), 2, |_| {}).unwrap();
+        let sent = chunk(&w, 0, 0).sections[0][block_index(3, -60, 3)];
+        assert_eq!(w.unload_far(&[], 0), 0, "unsaved changes are kept");
+        w.save().unwrap();
+        // Someone stands in region (0, 0): only the other region goes.
+        assert_eq!(w.unload_far(&[(5.0, -60.0, 5.0)], 10), 1);
+        assert_eq!((w.edited_chunks(), w.unloaded_regions()), (1, 1));
+        assert!(!w.is_resident(40, 0), "a chunk on disk only is not made up from the generator");
+        assert_eq!(w.block_at_resident(16 * 40, -60, 0), None);
+        assert_eq!(w.block_at(16 * 40, -60, 0), Some(2), "read back when asked for");
+        assert_eq!(w.unload_far(&[], 0), 2);
+        assert_eq!(chunk(&w, 0, 0).sections[0][block_index(3, -60, 3)], sent, "and sent the same");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_edit_in_a_region_on_disk_keeps_its_other_chunks() {
+        let dir = temp_dir("unload_edit");
+        let w = open(&dir);
+        w.set_block((3, -60, 3), 1, |_| {}).unwrap();
+        w.set_block((40, -60, 40), 2, |_| {}).unwrap();
+        w.save().unwrap();
+        w.unload_far(&[], 0);
+        drop(w);
+        let w = open(&dir);
+        // An edit in a chunk of the region that was never asked about...
+        w.set_block((100, -60, 100), 3, |_| {}).unwrap();
+        w.save().unwrap();
+        drop(w);
+        // ...and the chunks saved before are all still there.
+        let w = open(&dir);
+        assert_eq!(w.block_at(3, -60, 3), Some(1));
+        assert_eq!(w.block_at(40, -60, 40), Some(2));
+        assert_eq!(w.block_at(100, -60, 100), Some(3));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2275,9 +2456,9 @@ mod tests {
         std::fs::write(&file, b"cut short").unwrap();
 
         let w = open(&dir);
+        assert_eq!(w.block_at(0, 10, 0), Some(0), "that area is back to the flat world");
         assert_eq!(w.edited_chunks(), 0, "the unreadable region is not loaded");
         assert!(dir.join("region").join("r.0.0.mca.corrupt").exists());
-        assert_eq!(w.block_at(0, 10, 0), Some(0), "that area is back to the flat world");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

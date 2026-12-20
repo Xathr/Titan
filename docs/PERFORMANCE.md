@@ -59,8 +59,10 @@ Writes are limited to the regions that changed.
 * A joining player is sent about 2 MB of chunk data (view distance 8). It is
   cheap for the server, but it is bandwidth; lowering `view_distance` reduces
   it quickly (distance 4 is about a quarter).
-* Everything saved is loaded into memory at startup, so memory grows with the
-  amount built (about 2 KB per edited chunk of ordinary building).
+* Saved chunks are read a region at a time when someone comes near and let go
+  of when nobody is, so only what is built near players takes memory (about
+  2 KB per edited chunk of ordinary building). 6,400 saved chunks took 80 MB
+  when all were read at startup; the server now starts in 15 MB either way.
 
 ## Measuring it yourself
 
