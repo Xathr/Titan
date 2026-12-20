@@ -32,6 +32,7 @@ pub mod data_1_16_1;
 pub mod data_1_15;
 pub mod data_1_14;
 pub mod data_1_13_2;
+pub mod data_1_13;
 pub mod v26_3;
 pub mod v26_4;
 pub mod v26_2;
@@ -257,6 +258,8 @@ fn make_step(from: Version) -> Option<Box<dyn Translator + Send>> {
         485 => Some(Box::new(v1_15::Renumber { from: 485, to: 480 })),
         480 => Some(Box::new(v1_15::Renumber { from: 480, to: 477 })),
         477 => Some(Box::new(v1_13::V1_14To1_13_2::new())),
+        404 => Some(Box::new(v1_13::minor::V1_13_2To1_13_1)),
+        401 => Some(Box::new(v1_13::minor::V1_13_1To1_13::default())),
         _ => None,
     }
 }

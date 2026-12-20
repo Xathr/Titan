@@ -1306,5 +1306,7 @@ impl Translator for V1_14To1_13_2 {
     }
 }
 
+pub mod minor;
+
 #[cfg(test)]
 mod tests;
