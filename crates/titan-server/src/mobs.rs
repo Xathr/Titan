@@ -1533,6 +1533,8 @@ impl Kind {
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// The blow that last hurt it, before armour: while it still flinches only a harder one lands.
+    last_blow: f32,
     /// The warden: a pose it holds still in (emerging, roaring, digging) and for how many
     /// ticks more; its sonic boom being charged (ticks left) and the wait before the next;
     /// and the target it last roared at.
@@ -3061,8 +3063,13 @@ impl Mobs {
         let mut carried: Option<((f64, f64, f64), Vec<u8>)> = None;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
-        // Out of reach, or still flinching from the last hit.
-        if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach || m.hurt > 0 {
+        if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach {
+            return true;
+        }
+        // Still flinching from the last blow, only a harder one lands, and only what it has over
+        // that one, without another flinch or push (the game's `invulnerableTime`).
+        let full = m.hurt == 0;
+        if !full && damage <= m.view.last_blow {
             return true;
         }
         // A wither gathering its strength cannot be hurt. Hurt, it breaks the blocks round it a
@@ -3089,30 +3096,36 @@ impl Mobs {
         }
         // Armour takes some of the hit, as the game works it out.
         let (armor, toughness) = armor_of(&m.gear);
-        let damage = if armor > 0.0 { damage * (1.0 - (armor - damage / (2.0 + toughness / 4.0)).max(armor / 5.0).min(20.0) / 25.0) } else { damage };
+        let dealt = if full { damage } else { damage - m.view.last_blow };
+        m.view.last_blow = damage;
+        let damage = if armor > 0.0 { dealt * (1.0 - (armor - dealt / (2.0 + toughness / 4.0)).max(armor / 5.0).min(20.0) / 25.0) } else { dealt };
         m.health -= damage;
-        m.hurt = HURT_TICKS;
-        let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
-        shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: by.map(|b| b.1) }));
-        shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
+        let extra = f64::from(std::mem::take(&mut m.knockback)) / 10.0;
+        if full {
+            m.hurt = HURT_TICKS;
+            let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
+            shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: by.map(|b| b.1) }));
+            shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
+        }
         // The cry of pain, or the last one: clients do not make these on their own.
         let base = m.kind.ambient().split(".ambient").next().unwrap_or_default();
         let cry = format!("{base}{}", if m.health <= 0.0 { ".death" } else { ".hurt" });
-        if let Some(sound) = crate::sounds::id(&cry) {
+        if let Some(sound) = crate::sounds::id(&cry).filter(|_| full || m.health <= 0.0) {
             let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
             shared.players.broadcast(frame(&EntitySound { sound, source, entity_id, volume: 1.0, pitch: 1.0 }));
         }
         // Knocked back and a little up, as the game does: 0.4 for the blow, then the blow's
         // own extra (half a block for each level of knockback, half for a sprint, 0.4 for a sweep).
-        let extra = f64::from(std::mem::take(&mut m.knockback)) / 10.0;
-        let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
-        physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
-        if extra > 0.0 {
-            physics::knockback(&mut body, extra, dx, dz, m.kind.attr().resist);
-        }
-        m.vel = body.vel;
-        if m.vel.1 > 0.0 {
-            m.on_ground = false;
+        if full {
+            let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
+            physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
+            if extra > 0.0 {
+                physics::knockback(&mut body, extra, dx, dz, m.kind.attr().resist);
+            }
+            m.vel = body.vel;
+            if m.vel.1 > 0.0 {
+                m.on_ground = false;
+            }
         }
         if m.kind.boss() {
             use titan_protocol::packets::play::{BossChange, BossEvent};
@@ -9125,6 +9138,21 @@ mod tests {
         assert!(shared.mobs.attack_with(&shared, (20.3, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[1], 1.0, &crate::menu::Stack::EMPTY, 1.0, 5));
         assert!((speed(ids[0]) - 0.4).abs() < 1e-6);
         assert!((speed(ids[1]) - 0.7).abs() < 1e-6, "halved to 0.2, then half a block more");
+    }
+
+    #[test]
+    fn while_flinching_only_a_harder_blow_lands_and_only_its_difference() {
+        let shared = flat_with_a_player();
+        shared.mobs.summon(&shared, "pig", (20.5, -60.0, 12.5));
+        let id = shared.mobs.state().list.iter().find(|m| m.kind == Kind::Pig).unwrap().id;
+        let health = || shared.mobs.state().list.iter().find(|m| m.id == id).unwrap().health;
+        let hit = |damage: f32| shared.mobs.attack_with(&shared, (19.0, -60.0, 12.5), (Uuid::from_u128(1), 99), id, damage, &crate::menu::Stack::EMPTY, 1.0, 0);
+        hit(1.0);
+        assert_eq!(health(), 9.0);
+        hit(3.0);
+        assert_eq!(health(), 7.0, "two more, what three has over one");
+        hit(2.0);
+        assert_eq!(health(), 7.0, "a weaker blow does nothing");
     }
 
     #[test]
