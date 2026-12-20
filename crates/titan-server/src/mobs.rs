@@ -373,6 +373,105 @@ fn creeper_swell(shared: &Shared, m: &mut Mob, target: Option<(f64, f64, f64)>) 
     m.fuse >= CREEPER_FUSE
 }
 
+/// The fangs' kind of entity.
+const EVOKER_FANGS: i32 = 48;
+/// Where a spellcaster's spell is in its entity data: none, vexes, fangs.
+const ILLAGER_SPELL: u8 = 17;
+
+/// An evoker's spells, as the game's are: with a target, it calls up three vexes
+/// every seventeen seconds (less likely the more vexes are near, the game's
+/// `nextInt(8) + 1 > vexes`), else sends fangs every five; each spell is a second
+/// in the making (arms raised, standing still) and its fangs come in a line of
+/// sixteen at a target three or more blocks off, or in two rings round it if nearer.
+#[allow(clippy::too_many_arguments)]
+fn evoker_casts(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), ticks: i64, vexes: usize, summons: &mut Vec<(Kind, (f64, f64, f64))>, fangs: &mut Vec<Fang>, rng: &mut Rng) {
+    const VEXES: u8 = 1;
+    const FANGS: u8 = 2;
+    let spell = |m: &Mob, which: u8| shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(ILLAGER_SPELL, which)] }), cell(m.pos.0), cell(m.pos.2));
+    let sound = |m: &Mob, name: &str| {
+        if let Some(sound) = crate::sounds::id(name) {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+        }
+    };
+    m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
+    let v = &mut m.view;
+    if v.casting > 0 {
+        v.casting -= 1;
+        if v.warmup > 0 {
+            v.warmup -= 1;
+            if v.warmup == 0 {
+                let which = v.spell;
+                match which {
+                    VEXES => {
+                        for _ in 0..3 {
+                            let at = (m.pos.0.floor() - 2.0 + (rng.next() % 5) as f64 + 0.5, m.pos.1.floor() + 1.0, m.pos.2.floor() - 2.0 + (rng.next() % 5) as f64 + 0.5);
+                            summons.push((Kind::Vex, at));
+                        }
+                    }
+                    _ => {
+                        let low = p.1.min(m.pos.1);
+                        let high = p.1.max(m.pos.1) + 1.0;
+                        let toward = (p.2 - m.pos.2).atan2(p.0 - m.pos.0);
+                        let mut place = |x: f64, z: f64, delay: i32| {
+                            // Down from the higher of the two to ground with a top to stand on.
+                            let mut y = high.floor() as i32;
+                            while y >= low.floor() as i32 - 1 {
+                                if top(shared, cell(x), y - 1, cell(z)) >= 16 {
+                                    let here = top(shared, cell(x), y, cell(z));
+                                    let lift = if here == 0 || here == 255 { 0.0 } else { f64::from(here) / 16.0 };
+                                    fangs.push(Fang { id: shared.next_entity_id(), pos: (x, f64::from(y) + lift, z), warmup: delay, life: 0, owner: m.id });
+                                    return;
+                                }
+                                y -= 1;
+                            }
+                        };
+                        if (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) < 9.0 {
+                            for i in 0..5 {
+                                let a = toward + f64::from(i) * std::f64::consts::PI * 0.4;
+                                place(m.pos.0 + a.cos() * 1.5, m.pos.2 + a.sin() * 1.5, 0);
+                            }
+                            for i in 0..8 {
+                                let a = toward + f64::from(i) * std::f64::consts::PI * 2.0 / 8.0 + 1.256_637_1;
+                                place(m.pos.0 + a.cos() * 2.5, m.pos.2 + a.sin() * 2.5, 3);
+                            }
+                        } else {
+                            for i in 0..16 {
+                                let reach = 1.25 * f64::from(i + 1);
+                                place(m.pos.0 + toward.cos() * reach, m.pos.2 + toward.sin() * reach, i);
+                            }
+                        }
+                    }
+                }
+                sound(m, "entity.evoker.cast_spell");
+            }
+        }
+        if m.view.casting == 0 {
+            spell(m, 0);
+        }
+        // It stands while it casts.
+        m.target = None;
+        m.path.clear();
+        return;
+    }
+    let (spell_id, casting, interval, name) = if ticks >= v.next_vexes && (rng.next() % 8) as usize + 1 > vexes {
+        (VEXES, 100, 340, "entity.evoker.prepare_summon")
+    } else if ticks >= v.next_fangs {
+        (FANGS, 40, 100, "entity.evoker.prepare_attack")
+    } else {
+        return;
+    };
+    v.spell = spell_id;
+    v.casting = casting;
+    v.warmup = 20;
+    if spell_id == VEXES {
+        v.next_vexes = ticks + interval;
+    } else {
+        v.next_fangs = ticks + interval;
+    }
+    spell(m, spell_id);
+    sound(m, name);
+}
+
 /// Where a witch's "drinking" and a pillager's "loading its crossbow" are in their entity data.
 const WITCH_DRINKING: u8 = 17;
 const PILLAGER_LOADING: u8 = 17;
@@ -1444,6 +1543,13 @@ struct View {
     loading: u16,
     attack_delay: u16,
     path_delay: u16,
+    /// An evoker: the spell it is casting, ticks left casting and before it takes
+    /// effect, and when it may next call vexes and send fangs.
+    spell: u8,
+    casting: u16,
+    warmup: u16,
+    next_vexes: i64,
+    next_fangs: i64,
     /// An iron golem's foe, kept until it is gone or far off.
     foe: Option<i32>,
     /// An enderman: ticks since its target changed, whether its target stares at it now,
@@ -1632,6 +1738,19 @@ struct State {
     visits: (u32, u32),
     /// Ticks until the next pillager patrol may set out.
     patrol: u32,
+    /// An evoker's fangs, rising out of the ground.
+    fangs: Vec<Fang>,
+}
+
+/// An evoker's fang (the game's EvokerFangs): it waits its delay, snaps up, bites
+/// whoever stands on it eight ticks later for six, and is gone a second after.
+struct Fang {
+    id: i32,
+    pos: (f64, f64, f64),
+    /// Ticks until it snaps (counting on below zero), and its life since.
+    warmup: i32,
+    life: u8,
+    owner: i32,
 }
 
 /// An advancement a creature earned a player: who, the trigger, the creature, and its variety if it has them.
@@ -1799,7 +1918,7 @@ pub struct Mobs {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new() }) }
     }
 }
 
@@ -2842,7 +2961,7 @@ impl Mobs {
         if ticks % PEOPLE_EVERY == 0 {
             people_structures(shared, &players, &mut state);
         }
-        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, dried, .. } = &mut *state;
+        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, dried, fangs, .. } = &mut *state;
         if ticks % 20 == 0 && !dried.is_empty() {
             soak_dried_ghasts(shared, dried, list, ticks, rng);
         }
@@ -2929,6 +3048,7 @@ impl Mobs {
         let mut lifted: Vec<i32> = Vec::new();
         // Creatures called up this tick (an evoker's vexes): what, and where.
         let mut summons: Vec<(Kind, (f64, f64, f64))> = Vec::new();
+        let mut new_fangs: Vec<Fang> = Vec::new();
         // Creatures that became another kind this tick: what they are now, and where.
         let mut changed: Vec<(Kind, (f64, f64, f64))> = Vec::new();
         // Zombie villagers cured this tick: where, their job and trades, their look, who cured them.
@@ -3446,7 +3566,7 @@ impl Mobs {
                 }
                 let was_hunting = m.hunting;
                 // Piglins leave those who wear gold alone, until one hurts them.
-                let prey = if dread.is_some() { None } else { prey_of(shared, m, &targets, &sneaking, ticks, dark_sky, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id)));
+                let prey = if dread.is_some() && m.kind != Kind::Evoker { None } else { prey_of(shared, m, &targets, &sneaking, ticks, dark_sky, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id)));
                 m.hunting = prey.is_some();
                 // Arms up (and an enderman's jaw open) while it is after someone.
                 if was_hunting != m.hunting {
@@ -3478,7 +3598,10 @@ impl Mobs {
                     }
                 }
                 if let Some((id, p, d2)) = prey {
-                    m.target = Some((p.0, p.2));
+                    // An evoker does not go after anyone: it casts from where it is.
+                    if m.kind != Kind::Evoker {
+                        m.target = Some((p.0, p.2));
+                    }
                     // How high its prey is, for those that fly and swim.
                     m.high = p.1;
                     m.panic = 0;
@@ -3514,6 +3637,10 @@ impl Mobs {
                                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                                 }
                             }
+                        }
+                        Style::Spell(..) if m.kind == Kind::Evoker => {
+                            let vexes = bodies.iter().filter(|b| b.2 == Kind::Vex && (b.1.0 - m.pos.0).powi(2) + (b.1.1 - m.pos.1).powi(2) + (b.1.2 - m.pos.2).powi(2) < 256.0).count();
+                            evoker_casts(shared, m, p, ticks, vexes, &mut summons, &mut new_fangs, rng);
                         }
                         Style::Spell(damage, every, reach, sound_name) => {
                             // A caster keeps a little way off and strikes from there.
@@ -3763,6 +3890,37 @@ impl Mobs {
             let mut m = make(shared, kind, at, None, rng);
             m.charge = 600 + (rng.next() % 1800) as u16;
             list.push(m);
+        }
+        // Fangs: shown as they come, snapping, biting and gone as the game's do.
+        for f in &new_fangs {
+            shared.players.broadcast_near(frame(&titan_protocol::packets::play::SpawnObject { entity_id: f.id, uuid: Uuid::new_v4(), kind: EVOKER_FANGS, x: f.pos.0, y: f.pos.1, z: f.pos.2, data: 0, velocity: (0.0, 0.0, 0.0), yaw: 0.0, pitch: 0.0 }), cell(f.pos.0), cell(f.pos.2));
+        }
+        fangs.extend(new_fangs);
+        let mut fang_gone = Vec::new();
+        for f in fangs.iter_mut() {
+            f.warmup -= 1;
+            if f.warmup >= 0 {
+                continue;
+            }
+            if f.warmup == -1 {
+                shared.players.broadcast_near(frame(&EntityEvent { entity_id: f.id, event: 4 }), cell(f.pos.0), cell(f.pos.2));
+            }
+            if f.warmup == -8 {
+                // Whoever stands on it (its 0.5 by 0.8 box against theirs).
+                for (id, p) in &targets {
+                    if (p.0 - f.pos.0).abs() < 0.55 && (p.2 - f.pos.2).abs() < 0.55 && p.1 < f.pos.1 + 0.8 && f.pos.1 < p.1 + 1.8 {
+                        shared.players.hit_player(*id, 6.0, f.owner, (0.0, 0.0));
+                    }
+                }
+            }
+            f.life += 1;
+            if f.life > 22 {
+                fang_gone.push(f.id);
+            }
+        }
+        if !fang_gone.is_empty() {
+            fangs.retain(|f| !fang_gone.contains(&f.id));
+            shared.players.broadcast(frame(&RemoveEntities { entity_ids: fang_gone }));
         }
         // Creatures struck by creatures: hurt, thrown back, and (killed) dropping what they drop.
         let mut fallen: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
@@ -7311,12 +7469,12 @@ mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() };
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900 }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900 }]);
@@ -7518,8 +7676,12 @@ mod tests {
         let slot = shared.players.reserve(Uuid::from_u128(1), "Owner", 99).unwrap();
         let _ = slot.announce();
         slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((40.0, -60.0, 40.0)), rotation: None, on_ground: true });
-        for t in 1..200 {
+        // The golem looks for monsters at a chance in six a tick, as the game's does: give it time.
+        for t in 1..400 {
             shared.mobs.tick(&shared, t);
+            if shared.mobs.state().list.iter().all(|m| m.id != zombie_id || m.dead > 0) {
+                break;
+            }
         }
         assert!(shared.mobs.state().list.iter().all(|m| m.id != zombie_id || m.dead > 0), "the golem beat the zombie");
         let player = Uuid::from_u128(1);
@@ -8709,6 +8871,35 @@ mod tests {
         }
         let (path, reached) = walk((31.5, -58.0, 0.5), (34, -60, 0));
         assert!(reached, "three down is fine: {path:?}");
+    }
+
+    #[test]
+    fn an_evoker_calls_vexes_then_sends_a_line_of_fangs() {
+        let shared = flat();
+        let mut rng = Rng(3);
+        let mut evoker = pig((0.5, -60.0, 0.5));
+        evoker.kind = Kind::Evoker;
+        let player = (10.5, -60.0, 0.5);
+        let (mut summons, mut fangs) = (Vec::new(), Vec::new());
+        let mut vexes_at = None;
+        let mut fangs_at = None;
+        for t in 0..200 {
+            let (before_vexes, before_fangs) = (summons.len(), fangs.len());
+            evoker_casts(&shared, &mut evoker, player, t, summons.len(), &mut summons, &mut fangs, &mut rng);
+            if summons.len() > before_vexes && vexes_at.is_none() {
+                vexes_at = Some(t);
+            }
+            if fangs.len() > before_fangs && fangs_at.is_none() {
+                fangs_at = Some(t);
+            }
+        }
+        // Vexes first, a second after it starts; the summoning takes five seconds in all.
+        assert_eq!((vexes_at, summons.len()), (Some(20), 3));
+        assert_eq!(fangs_at, Some(121), "the next spell begins the tick after the last one ends");
+        // A line of sixteen fangs towards a player ten blocks off, each a tick later than the last.
+        assert_eq!(fangs.iter().map(|f| f.warmup).collect::<Vec<_>>(), (0..16).collect::<Vec<_>>());
+        assert!(fangs.windows(2).all(|w| w[1].pos.0 > w[0].pos.0 && (w[1].pos.0 - w[0].pos.0 - 1.25).abs() < 1e-9));
+        assert!(fangs.iter().all(|f| f.pos.1 == -60.0), "on the ground");
     }
 
     #[test]
