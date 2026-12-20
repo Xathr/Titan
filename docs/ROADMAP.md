@@ -53,6 +53,8 @@ refresh rather than a code change.
   hovering), but not replayed against the server's own physics, so a client
   that slides along walls or walks on water is not caught (the game's
   "moved wrongly" check).
+* Treasure maps found in shipwreck, ruin and camp chests are blank: chest loot
+  does not draw maps yet (cartographers' explorer maps do).
 
 ## Known gaps in building
 

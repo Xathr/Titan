@@ -2231,8 +2231,9 @@ impl Mobs {
         let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0)?;
         let trader = m.trader.as_mut()?;
         let mut levelled = false;
+        let mut origin = Homeland { shared, at: m.pos, kind: m.look as u8 };
         for &offer in made {
-            levelled |= trader.traded(offer, &mut |n| (rng.next() % n as u64) as usize);
+            levelled |= trader.traded(offer, &mut |n| (rng.next() % n as u64) as usize, &mut origin);
         }
         let now = (**trader).clone();
         let sound = if m.kind == Kind::WanderingTrader { "entity.wandering_trader.trade" } else if levelled { "entity.villager.celebrate" } else { "entity.villager.trade" };
@@ -7974,7 +7975,8 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                         if let Some((pos, profession)) = free_workstation(shared, (*x, *y, *z), &state.claimed) {
                             state.claimed.insert(pos);
                             let rng = &mut state.rng;
-                            m.trader = Some(Box::new(crate::trades::Trader::new(profession, &mut |n| (rng.next() % n as u64) as usize)));
+                            let mut origin = Homeland { shared, at, kind: m.look as u8 };
+                            m.trader = Some(Box::new(crate::trades::Trader::new(profession, &mut |n| (rng.next() % n as u64) as usize, &mut origin)));
                         }
                         show_villager(shared, &m);
                     }
@@ -8097,6 +8099,23 @@ fn villager_data(m: &Mob) -> DataEntry {
     }
 }
 
+/// What a villager's offers come from: its kind, and maps drawn from where it stands.
+struct Homeland<'a> {
+    shared: &'a Shared,
+    at: (f64, f64, f64),
+    kind: u8,
+}
+
+impl crate::trades::Origin for Homeland<'_> {
+    fn kind(&self) -> u8 {
+        self.kind
+    }
+
+    fn explorer_map(&mut self, map: &crate::trades::MapSpec<'_>) -> Option<crate::menu::Stack> {
+        self.shared.maps.explorer(self.shared, (cell(self.at.0), cell(self.at.2)), map)
+    }
+}
+
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
     let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default() };
@@ -8108,7 +8127,8 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
     if kind == Kind::ZombieVillager {
         m.look = shared.world.villager_kind_at(cell(at.0), cell(at.1), cell(at.2));
         let profession = (rng.next() % 15) as u8;
-        m.trader = Some(Box::new(crate::trades::Trader::new(profession, &mut |n| (rng.next() % n.max(1) as u64) as usize)));
+        let mut origin = Homeland { shared, at, kind: m.look as u8 };
+        m.trader = Some(Box::new(crate::trades::Trader::new(profession, &mut |n| (rng.next() % n.max(1) as u64) as usize, &mut origin)));
         show_villager(shared, &m);
     }
     // One zombie in twenty, of any of their kinds, is a baby.
@@ -9959,7 +9979,7 @@ mod tests {
         let shared = flat_with_a_player();
         let mut rng = Rng(41);
         let farmer = crate::trades::PROFESSIONS.iter().position(|p| *p == "farmer").unwrap() as u8;
-        let trader = crate::trades::Trader::new(farmer, &mut |n| n - 1);
+        let trader = crate::trades::Trader::new(farmer, &mut |n| n - 1, &mut crate::trades::Plains);
         let z = make(&shared, Kind::ZombieVillager, (6.5, -60.0, 6.5), Some((0, 0)), &mut rng);
         let id = z.id;
         shared.mobs.state().list.push(Mob { trader: Some(Box::new(trader.clone())), baby: 0, ..z });
@@ -10006,7 +10026,7 @@ mod tests {
         put((32, -60, 30), "carrots[age=3]");
         put((36, -60, 33), "composter");
         let farmer = crate::trades::PROFESSIONS.iter().position(|p| *p == "farmer").unwrap() as u8;
-        let mut trader = crate::trades::Trader::new(farmer, &mut |n| n - 1);
+        let mut trader = crate::trades::Trader::new(farmer, &mut |n| n - 1, &mut crate::trades::Plains);
         for o in &mut trader.offers {
             o.uses = o.trade.max_uses;
         }

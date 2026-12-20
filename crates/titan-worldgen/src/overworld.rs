@@ -687,6 +687,17 @@ impl Overworld {
         Some((cx * 16 + 8, cz * 16 + 8))
     }
 
+    /// The name of the biome at a block, as the game's `Level.getBiome` gives it, worked out
+    /// on its own (for sketching a map from the biomes).
+    pub fn biome_name_at(&self, x: i32, y: i32, z: i32) -> &str {
+        self.biomes.biome_at(x, y, z)
+    }
+
+    /// The chunk an explorer map of one of `names` leads to (see [`crate::structure`]'s `nearest_for_map`).
+    pub fn structure_for_map(&self, names: &[&str], cx: i32, cz: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool) -> Option<(i32, i32)> {
+        self.structures.nearest_for_map(names, cx, cz, rings, taken, self)
+    }
+
     /// The structures that start in a chunk.
     pub fn structures_starting_in(&self, cx: i32, cz: i32) -> crate::structure::Starts {
         self.structures.starting_in(cx, cz, self)

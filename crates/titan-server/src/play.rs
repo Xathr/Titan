@@ -1609,6 +1609,7 @@ where
                             eating = None;
                             if let Some(food) = crate::iteminfo::food_of(item) {
                                 if vitals.can_eat(food.always) {
+                                    let eaten = slot.held_stack();
                                     if let Some(left) = slot.use_one(hotbar_slot) {
                                         write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hotbar_slot), stack: left }).await?;
                                     }
@@ -1623,6 +1624,10 @@ where
                                         .collect();
                                     if name == "honey_bottle" {
                                         given.push(crate::effects::Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 0 });
+                                    }
+                                    // A suspicious stew gives the effect it was made with.
+                                    if let Some((id, ticks)) = crate::trades::stew_effect(&eaten) {
+                                        given.push(crate::effects::Effect { id, amplifier: 0, ticks });
                                     }
                                     if !given.is_empty() {
                                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;

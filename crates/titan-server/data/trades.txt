@@ -1,427 +1,468 @@
 # Villager trades, from the game's trade_set and villager_trade data.
 L armorer 1 2
-T armorer 1 smith/1/coal_emerald coal 15 - 0 emerald 1 16 2 0.05 -
-T armorer 1 armorer/1/emerald_iron_leggings emerald 7 - 0 iron_leggings 1 12 1 0.2 -
-T armorer 1 armorer/1/emerald_iron_boots emerald 4 - 0 iron_boots 1 12 1 0.2 -
-T armorer 1 armorer/1/emerald_iron_helmet emerald 5 - 0 iron_helmet 1 12 1 0.2 -
-T armorer 1 armorer/1/emerald_iron_chestplate emerald 9 - 0 iron_chestplate 1 12 1 0.2 -
+T armorer 1 smith/1/coal_emerald coal 15 - 0 emerald 1 16 2 0.05 - -
+T armorer 1 armorer/1/emerald_iron_leggings emerald 7 - 0 iron_leggings 1 12 1 0.2 - -
+T armorer 1 armorer/1/emerald_iron_boots emerald 4 - 0 iron_boots 1 12 1 0.2 - -
+T armorer 1 armorer/1/emerald_iron_helmet emerald 5 - 0 iron_helmet 1 12 1 0.2 - -
+T armorer 1 armorer/1/emerald_iron_chestplate emerald 9 - 0 iron_chestplate 1 12 1 0.2 - -
 L armorer 2 2
-T armorer 2 smith/2/iron_ingot_emerald iron_ingot 4 - 0 emerald 1 12 10 0.05 -
-T armorer 2 smith/2/emerald_bell emerald 36 - 0 bell 1 12 5 0.2 -
-T armorer 2 armorer/2/emerald_chainmail_boots emerald 1 - 0 chainmail_boots 1 12 5 0.2 -
-T armorer 2 armorer/2/emerald_chainmail_leggings emerald 3 - 0 chainmail_leggings 1 12 5 0.2 -
+T armorer 2 smith/2/iron_ingot_emerald iron_ingot 4 - 0 emerald 1 12 10 0.05 - -
+T armorer 2 smith/2/emerald_bell emerald 36 - 0 bell 1 12 5 0.2 - -
+T armorer 2 armorer/2/emerald_chainmail_boots emerald 1 - 0 chainmail_boots 1 12 5 0.2 - -
+T armorer 2 armorer/2/emerald_chainmail_leggings emerald 3 - 0 chainmail_leggings 1 12 5 0.2 - -
 L armorer 3 2
-T armorer 3 armorer/3/lava_bucket_emerald lava_bucket 1 - 0 emerald 1 12 20 0.05 -
-T armorer 3 armorer/3/emerald_chainmail_helmet emerald 1 - 0 chainmail_helmet 1 12 10 0.2 -
-T armorer 3 armorer/3/emerald_chainmail_chestplate emerald 4 - 0 chainmail_chestplate 1 12 10 0.2 -
-T armorer 3 armorer/3/emerald_shield emerald 5 - 0 shield 1 12 10 0.2 -
-T armorer 3 armorer/3/diamond_emerald diamond 1 - 0 emerald 1 12 20 0.05 -
+T armorer 3 armorer/3/lava_bucket_emerald lava_bucket 1 - 0 emerald 1 12 20 0.05 - -
+T armorer 3 armorer/3/emerald_chainmail_helmet emerald 1 - 0 chainmail_helmet 1 12 10 0.2 - -
+T armorer 3 armorer/3/emerald_chainmail_chestplate emerald 4 - 0 chainmail_chestplate 1 12 10 0.2 - -
+T armorer 3 armorer/3/emerald_shield emerald 5 - 0 shield 1 12 10 0.2 - -
+T armorer 3 armorer/3/diamond_emerald diamond 1 - 0 emerald 1 12 20 0.05 - -
 L armorer 4 2
-T armorer 4 armorer/4/emerald_enchanted_diamond_leggings emerald 14 - 0 diamond_leggings 1 3 15 0.2 L:5:19:#on_traded_equipment:cost
-T armorer 4 armorer/4/emerald_enchanted_diamond_boots emerald 8 - 0 diamond_boots 1 3 15 0.2 L:5:19:#on_traded_equipment:cost
+T armorer 4 armorer/4/emerald_enchanted_diamond_leggings emerald 14 - 0 diamond_leggings 1 3 15 0.2 L:5:19:#on_traded_equipment:cost -
+T armorer 4 armorer/4/emerald_enchanted_diamond_boots emerald 8 - 0 diamond_boots 1 3 15 0.2 L:5:19:#on_traded_equipment:cost -
 L armorer 5 2
-T armorer 5 armorer/5/emerald_enchanted_diamond_helmet emerald 8 - 0 diamond_helmet 1 3 30 0.2 L:5:19:#on_traded_equipment:cost
-T armorer 5 armorer/5/emerald_enchanted_diamond_chestplate emerald 16 - 0 diamond_chestplate 1 3 30 0.2 L:5:19:#on_traded_equipment:cost
+T armorer 5 armorer/5/emerald_enchanted_diamond_helmet emerald 8 - 0 diamond_helmet 1 3 30 0.2 L:5:19:#on_traded_equipment:cost -
+T armorer 5 armorer/5/emerald_enchanted_diamond_chestplate emerald 16 - 0 diamond_chestplate 1 3 30 0.2 L:5:19:#on_traded_equipment:cost -
 L butcher 1 2
-T butcher 1 butcher/1/chicken_emerald chicken 14 - 0 emerald 1 16 2 0.05 -
-T butcher 1 butcher/1/porkchop_emerald porkchop 7 - 0 emerald 1 16 2 0.05 -
-T butcher 1 butcher/1/rabbit_emerald rabbit 4 - 0 emerald 1 16 2 0.05 -
-T butcher 1 butcher/1/emerald_rabbit_stew emerald 1 - 0 rabbit_stew 1 12 1 0.05 -
+T butcher 1 butcher/1/chicken_emerald chicken 14 - 0 emerald 1 16 2 0.05 - -
+T butcher 1 butcher/1/porkchop_emerald porkchop 7 - 0 emerald 1 16 2 0.05 - -
+T butcher 1 butcher/1/rabbit_emerald rabbit 4 - 0 emerald 1 16 2 0.05 - -
+T butcher 1 butcher/1/emerald_rabbit_stew emerald 1 - 0 rabbit_stew 1 12 1 0.05 - -
 L butcher 2 2
-T butcher 2 butcher/2/coal_emerald coal 15 - 0 emerald 1 16 2 0.05 -
-T butcher 2 butcher/2/emerald_cooked_porkchop emerald 1 - 0 cooked_porkchop 5 16 5 0.05 -
-T butcher 2 butcher/2/emerald_cooked_chicken emerald 1 - 0 cooked_chicken 8 16 5 0.05 -
+T butcher 2 butcher/2/coal_emerald coal 15 - 0 emerald 1 16 2 0.05 - -
+T butcher 2 butcher/2/emerald_cooked_porkchop emerald 1 - 0 cooked_porkchop 5 16 5 0.05 - -
+T butcher 2 butcher/2/emerald_cooked_chicken emerald 1 - 0 cooked_chicken 8 16 5 0.05 - -
 L butcher 3 2
-T butcher 3 butcher/3/mutton_emerald mutton 7 - 0 emerald 1 16 20 0.05 -
-T butcher 3 butcher/3/beef_emerald beef 10 - 0 emerald 1 16 20 0.05 -
+T butcher 3 butcher/3/mutton_emerald mutton 7 - 0 emerald 1 16 20 0.05 - -
+T butcher 3 butcher/3/beef_emerald beef 10 - 0 emerald 1 16 20 0.05 - -
 L butcher 4 2
-T butcher 4 butcher/4/dried_kelp_block_emerald dried_kelp_block 10 - 0 emerald 1 12 30 0.05 -
+T butcher 4 butcher/4/dried_kelp_block_emerald dried_kelp_block 10 - 0 emerald 1 12 30 0.05 - -
 L butcher 5 2
-T butcher 5 butcher/5/sweet_berries_emerald sweet_berries 10 - 0 emerald 1 12 30 0.05 -
+T butcher 5 butcher/5/sweet_berries_emerald sweet_berries 10 - 0 emerald 1 12 30 0.05 - -
 L cartographer 1 2
-T cartographer 1 cartographer/1/paper_emerald paper 24 - 0 emerald 1 12 2 0.05 -
-T cartographer 1 cartographer/1/emerald_map emerald 7 - 0 map 1 12 1 0.05 -
+T cartographer 1 cartographer/1/paper_emerald paper 24 - 0 emerald 1 12 2 0.05 - -
+T cartographer 1 cartographer/1/emerald_map emerald 7 - 0 map 1 12 1 0.05 - -
 L cartographer 2 2
-T cartographer 2 cartographer/2/glass_pane_emerald glass_pane 11 - 0 emerald 1 12 10 0.05 -
+T cartographer 2 cartographer/2/glass_pane_emerald glass_pane 11 - 0 emerald 1 12 10 0.05 - -
+T cartographer 2 cartographer/2/emerald_and_compass_village_taiga_map emerald 8 compass 1 taiga_village_map 1 12 5 0.2 map:village_taiga:village_taiga:2:100 swamp,snow,plains
+T cartographer 2 cartographer/2/emerald_and_compass_explorer_swamp_map emerald 8 compass 1 swamp_hut_map 1 12 5 0.2 map:swamp_hut:swamp_hut:2:100 taiga,snow,jungle
+T cartographer 2 cartographer/2/emerald_and_compass_village_snowy_map emerald 8 compass 1 snowy_village_map 1 12 5 0.2 map:village_snowy:village_snowy:2:100 taiga,swamp
+T cartographer 2 cartographer/2/emerald_and_compass_village_savanna_map emerald 8 compass 1 savanna_village_map 1 12 5 0.2 map:village_savanna:village_savanna:2:100 plains,jungle,desert
+T cartographer 2 cartographer/2/emerald_and_compass_village_plains_map emerald 8 compass 1 plains_village_map 1 12 5 0.2 map:village_plains:village_plains:2:100 taiga,snow,savanna,desert
+T cartographer 2 cartographer/2/emerald_and_compass_explorer_jungle_map emerald 8 compass 1 jungle_pyramid_map 1 12 5 0.2 map:jungle_temple:jungle_pyramid:2:100 swamp,savanna,desert
+T cartographer 2 cartographer/2/emerald_and_compass_village_desert_map emerald 8 compass 1 desert_village_map 1 12 5 0.2 map:village_desert:village_desert:2:100 savanna,jungle
 L cartographer 3 2
-T cartographer 3 cartographer/3/compass_emerald compass 1 - 0 emerald 1 12 20 0.05 -
+T cartographer 3 cartographer/3/compass_emerald compass 1 - 0 emerald 1 12 20 0.05 - -
+T cartographer 3 cartographer/3/emerald_and_compass_ocean_monument_map emerald 13 compass 1 ocean_monument_map 1 12 10 0.2 map:monument:monument:2:100 -
+T cartographer 3 cartographer/3/emerald_and_compass_buried_trial_chambers_map emerald 12 compass 1 buried_trial_chambers_map 1 12 10 0.2 map:trial_chambers:trial_chambers:2:100 -
 L cartographer 4 2
-T cartographer 4 cartographer/4/emerald_item_frame emerald 7 - 0 item_frame 1 12 15 0.05 -
+T cartographer 4 cartographer/4/emerald_item_frame emerald 7 - 0 item_frame 1 12 15 0.05 - -
+T cartographer 4 cartographer/4/emerald_white_banner emerald 2 - 0 white_banner 1 12 15 0.05 - snow,plains
+T cartographer 4 cartographer/4/emerald_orange_banner emerald 2 - 0 orange_banner 1 12 15 0.05 - savanna,desert
+T cartographer 4 cartographer/4/emerald_magenta_banner emerald 2 - 0 magenta_banner 1 12 15 0.05 - savanna
+T cartographer 4 cartographer/4/emerald_blue_banner emerald 2 - 0 blue_banner 1 12 15 0.05 - snow,taiga
+T cartographer 4 cartographer/4/emerald_light_blue_banner emerald 2 - 0 light_blue_banner 1 12 15 0.05 - snow,swamp
+T cartographer 4 cartographer/4/emerald_yellow_banner emerald 2 - 0 yellow_banner 1 12 15 0.05 - plains,jungle
+T cartographer 4 cartographer/4/emerald_lime_banner emerald 2 - 0 lime_banner 1 12 15 0.05 - desert,taiga
+T cartographer 4 cartographer/4/emerald_pink_banner emerald 2 - 0 pink_banner 1 12 15 0.05 - taiga,plains
+T cartographer 4 cartographer/4/emerald_gray_banner emerald 2 - 0 gray_banner 1 12 15 0.05 - desert
+T cartographer 4 cartographer/4/emerald_cyan_banner emerald 2 - 0 cyan_banner 1 12 15 0.05 - desert,snow
+T cartographer 4 cartographer/4/emerald_purple_banner emerald 2 - 0 purple_banner 1 12 15 0.05 - taiga,swamp
+T cartographer 4 cartographer/4/emerald_brown_banner emerald 2 - 0 brown_banner 1 12 15 0.05 - plains,jungle
+T cartographer 4 cartographer/4/emerald_green_banner emerald 2 - 0 green_banner 1 12 15 0.05 - desert,savanna,jungle
+T cartographer 4 cartographer/4/emerald_red_banner emerald 2 - 0 red_banner 1 12 15 0.05 - snow,savanna
+T cartographer 4 cartographer/4/emerald_black_banner emerald 2 - 0 black_banner 1 12 15 0.05 - swamp
 L cartographer 5 2
-T cartographer 5 cartographer/5/emerald_globe_banner_pattern emerald 8 - 0 globe_banner_pattern 1 12 30 0.05 -
+T cartographer 5 cartographer/5/emerald_globe_banner_pattern emerald 8 - 0 globe_banner_pattern 1 12 30 0.05 - -
+T cartographer 5 cartographer/5/emerald_and_compass_woodland_mansion_map emerald 14 compass 1 woodland_mansion_map 1 12 30 0.2 map:mansion:mansion:2:100 -
 L cleric 1 2
-T cleric 1 cleric/1/rotten_flesh_emerald rotten_flesh 32 - 0 emerald 1 16 2 0.05 -
-T cleric 1 cleric/1/emerald_redstone emerald 1 - 0 redstone 2 12 1 0.05 -
+T cleric 1 cleric/1/rotten_flesh_emerald rotten_flesh 32 - 0 emerald 1 16 2 0.05 - -
+T cleric 1 cleric/1/emerald_redstone emerald 1 - 0 redstone 2 12 1 0.05 - -
 L cleric 2 2
-T cleric 2 cleric/2/gold_ingot_emerald gold_ingot 3 - 0 emerald 1 12 10 0.05 -
-T cleric 2 cleric/2/emerald_lapis_lazuli emerald 1 - 0 lapis_lazuli 1 12 5 0.05 -
+T cleric 2 cleric/2/gold_ingot_emerald gold_ingot 3 - 0 emerald 1 12 10 0.05 - -
+T cleric 2 cleric/2/emerald_lapis_lazuli emerald 1 - 0 lapis_lazuli 1 12 5 0.05 - -
 L cleric 3 2
-T cleric 3 cleric/3/rabbit_foot_emerald rabbit_foot 2 - 0 emerald 1 12 20 0.05 -
-T cleric 3 cleric/3/emerald_glowstone emerald 4 - 0 glowstone 1 12 10 0.05 -
+T cleric 3 cleric/3/rabbit_foot_emerald rabbit_foot 2 - 0 emerald 1 12 20 0.05 - -
+T cleric 3 cleric/3/emerald_glowstone emerald 4 - 0 glowstone 1 12 10 0.05 - -
 L cleric 4 2
-T cleric 4 cleric/4/turtle_scute_emerald turtle_scute 4 - 0 emerald 1 12 30 0.05 -
-T cleric 4 cleric/4/glass_bottle_emerald glass_bottle 9 - 0 emerald 1 12 30 0.05 -
-T cleric 4 cleric/4/emerald_ender_pearl emerald 5 - 0 ender_pearl 1 12 15 0.05 -
+T cleric 4 cleric/4/turtle_scute_emerald turtle_scute 4 - 0 emerald 1 12 30 0.05 - -
+T cleric 4 cleric/4/glass_bottle_emerald glass_bottle 9 - 0 emerald 1 12 30 0.05 - -
+T cleric 4 cleric/4/emerald_ender_pearl emerald 5 - 0 ender_pearl 1 12 15 0.05 - -
 L cleric 5 2
-T cleric 5 cleric/5/nether_wart_emerald nether_wart 22 - 0 emerald 1 12 30 0.05 -
-T cleric 5 cleric/5/emerald_experience_bottle emerald 3 - 0 experience_bottle 1 12 30 0.05 -
+T cleric 5 cleric/5/nether_wart_emerald nether_wart 22 - 0 emerald 1 12 30 0.05 - -
+T cleric 5 cleric/5/emerald_experience_bottle emerald 3 - 0 experience_bottle 1 12 30 0.05 - -
 L farmer 1 2
-T farmer 1 farmer/1/wheat_emerald wheat 20 - 0 emerald 1 16 2 0.05 -
-T farmer 1 farmer/1/potato_emerald potato 26 - 0 emerald 1 16 2 0.05 -
-T farmer 1 farmer/1/carrot_emerald carrot 22 - 0 emerald 1 16 2 0.05 -
-T farmer 1 farmer/1/beetroot_emerald beetroot 15 - 0 emerald 1 16 2 0.05 -
-T farmer 1 farmer/1/emerald_bread emerald 1 - 0 bread 6 16 1 0.05 -
+T farmer 1 farmer/1/wheat_emerald wheat 20 - 0 emerald 1 16 2 0.05 - -
+T farmer 1 farmer/1/potato_emerald potato 26 - 0 emerald 1 16 2 0.05 - -
+T farmer 1 farmer/1/carrot_emerald carrot 22 - 0 emerald 1 16 2 0.05 - -
+T farmer 1 farmer/1/beetroot_emerald beetroot 15 - 0 emerald 1 16 2 0.05 - -
+T farmer 1 farmer/1/emerald_bread emerald 1 - 0 bread 6 16 1 0.05 - -
 L farmer 2 2
-T farmer 2 farmer/2/pumpkin_emerald pumpkin 6 - 0 emerald 1 12 10 0.05 -
-T farmer 2 farmer/2/emerald_pumpkin_pie emerald 1 - 0 pumpkin_pie 4 12 5 0.05 -
-T farmer 2 farmer/2/emerald_apple emerald 1 - 0 apple 4 16 5 0.05 -
+T farmer 2 farmer/2/pumpkin_emerald pumpkin 6 - 0 emerald 1 12 10 0.05 - -
+T farmer 2 farmer/2/emerald_pumpkin_pie emerald 1 - 0 pumpkin_pie 4 12 5 0.05 - -
+T farmer 2 farmer/2/emerald_apple emerald 1 - 0 apple 4 16 5 0.05 - -
 L farmer 3 2
-T farmer 3 farmer/3/emerald_cookie emerald 3 - 0 cookie 18 12 10 0.05 -
-T farmer 3 farmer/3/melon_emerald melon 4 - 0 emerald 1 12 20 0.05 -
+T farmer 3 farmer/3/emerald_cookie emerald 3 - 0 cookie 18 12 10 0.05 - -
+T farmer 3 farmer/3/melon_emerald melon 4 - 0 emerald 1 12 20 0.05 - -
 L farmer 4 2
-T farmer 4 farmer/4/emerald_cake emerald 1 - 0 cake 1 12 15 0.05 -
+T farmer 4 farmer/4/emerald_cake emerald 1 - 0 cake 1 12 15 0.05 - -
+T farmer 4 farmer/4/emerald_suspicious_stew emerald 1 - 0 suspicious_stew 1 12 15 0.05 stew:night_vision/100,jump_boost/160,weakness/140,blindness/120,poison/280,saturation/7 -
 L farmer 5 2
-T farmer 5 farmer/5/emerald_golden_carrot emerald 3 - 0 golden_carrot 3 12 30 0.05 -
-T farmer 5 farmer/5/emerald_glistening_melon_slice emerald 4 - 0 glistering_melon_slice 3 12 30 0.05 -
+T farmer 5 farmer/5/emerald_golden_carrot emerald 3 - 0 golden_carrot 3 12 30 0.05 - -
+T farmer 5 farmer/5/emerald_glistening_melon_slice emerald 4 - 0 glistering_melon_slice 3 12 30 0.05 - -
 L fisherman 1 2
-T fisherman 1 fisherman/1/string_emerald string 20 - 0 emerald 1 16 2 0.05 -
-T fisherman 1 fisherman/1/coal_emerald coal 10 - 0 emerald 1 16 2 0.05 -
-T fisherman 1 fisherman/1/raw_cod_and_emerald_cooked_cod cod 6 emerald 1 cooked_cod 6 16 1 0.05 -
-T fisherman 1 fisherman/1/emerald_cod_bucket emerald 3 - 0 cod_bucket 1 16 1 0.05 -
+T fisherman 1 fisherman/1/string_emerald string 20 - 0 emerald 1 16 2 0.05 - -
+T fisherman 1 fisherman/1/coal_emerald coal 10 - 0 emerald 1 16 2 0.05 - -
+T fisherman 1 fisherman/1/raw_cod_and_emerald_cooked_cod cod 6 emerald 1 cooked_cod 6 16 1 0.05 - -
+T fisherman 1 fisherman/1/emerald_cod_bucket emerald 3 - 0 cod_bucket 1 16 1 0.05 - -
 L fisherman 2 2
-T fisherman 2 fisherman/2/cod_emerald cod 15 - 0 emerald 1 16 10 0.05 -
-T fisherman 2 fisherman/2/salmon_and_emerald_cooked_salmon salmon 6 emerald 1 cooked_salmon 6 16 5 0.05 -
-T fisherman 2 fisherman/2/emerald_campfire emerald 2 - 0 campfire 1 12 5 0.05 -
+T fisherman 2 fisherman/2/cod_emerald cod 15 - 0 emerald 1 16 10 0.05 - -
+T fisherman 2 fisherman/2/salmon_and_emerald_cooked_salmon salmon 6 emerald 1 cooked_salmon 6 16 5 0.05 - -
+T fisherman 2 fisherman/2/emerald_campfire emerald 2 - 0 campfire 1 12 5 0.05 - -
 L fisherman 3 2
-T fisherman 3 fisherman/3/salmon_emerald salmon 13 - 0 emerald 1 16 20 0.05 -
-T fisherman 3 fisherman/3/emerald_enchanted_fishing_rod emerald 3 - 0 fishing_rod 1 3 10 0.2 L:5:19:#on_traded_equipment:cost
+T fisherman 3 fisherman/3/salmon_emerald salmon 13 - 0 emerald 1 16 20 0.05 - -
+T fisherman 3 fisherman/3/emerald_enchanted_fishing_rod emerald 3 - 0 fishing_rod 1 3 10 0.2 L:5:19:#on_traded_equipment:cost -
 L fisherman 4 2
-T fisherman 4 fisherman/4/tropical_fish_emerald tropical_fish 6 - 0 emerald 1 12 30 0.05 -
+T fisherman 4 fisherman/4/tropical_fish_emerald tropical_fish 6 - 0 emerald 1 12 30 0.05 - -
 L fisherman 5 2
-T fisherman 5 fisherman/5/pufferfish_emerald pufferfish 4 - 0 emerald 1 12 30 0.05 -
+T fisherman 5 fisherman/5/pufferfish_emerald pufferfish 4 - 0 emerald 1 12 30 0.05 - -
+T fisherman 5 fisherman/5/oak_boat_emerald oak_boat 1 - 0 emerald 1 12 30 0.05 - plains
+T fisherman 5 fisherman/5/spruce_boat_emerald spruce_boat 1 - 0 emerald 1 12 30 0.05 - taiga,snow
+T fisherman 5 fisherman/5/jungle_boat_emerald jungle_boat 1 - 0 emerald 1 12 30 0.05 - desert,jungle
+T fisherman 5 fisherman/5/acacia_boat_emerald acacia_boat 1 - 0 emerald 1 12 30 0.05 - savanna
+T fisherman 5 fisherman/5/dark_oak_boat_emerald dark_oak_boat 1 - 0 emerald 1 12 30 0.05 - swamp
 L fletcher 1 2
-T fletcher 1 fletcher/1/stick_emerald stick 32 - 0 emerald 1 16 2 0.05 -
-T fletcher 1 fletcher/1/emerald_arrow emerald 1 - 0 arrow 16 12 1 0.05 -
-T fletcher 1 fletcher/1/gravel_and_emerald_flint gravel 10 emerald 1 flint 10 12 1 0.05 -
+T fletcher 1 fletcher/1/stick_emerald stick 32 - 0 emerald 1 16 2 0.05 - -
+T fletcher 1 fletcher/1/emerald_arrow emerald 1 - 0 arrow 16 12 1 0.05 - -
+T fletcher 1 fletcher/1/gravel_and_emerald_flint gravel 10 emerald 1 flint 10 12 1 0.05 - -
 L fletcher 2 2
-T fletcher 2 fletcher/2/flint_emerald flint 26 - 0 emerald 1 12 10 0.05 -
-T fletcher 2 fletcher/2/emerald_bow emerald 2 - 0 bow 1 12 5 0.05 -
+T fletcher 2 fletcher/2/flint_emerald flint 26 - 0 emerald 1 12 10 0.05 - -
+T fletcher 2 fletcher/2/emerald_bow emerald 2 - 0 bow 1 12 5 0.05 - -
 L fletcher 3 2
-T fletcher 3 fletcher/3/string_emerald string 14 - 0 emerald 1 16 20 0.05 -
-T fletcher 3 fletcher/3/emerald_crossbow emerald 3 - 0 crossbow 1 12 10 0.05 -
+T fletcher 3 fletcher/3/string_emerald string 14 - 0 emerald 1 16 20 0.05 - -
+T fletcher 3 fletcher/3/emerald_crossbow emerald 3 - 0 crossbow 1 12 10 0.05 - -
 L fletcher 4 2
-T fletcher 4 fletcher/4/feather_emerald feather 24 - 0 emerald 1 16 30 0.05 -
-T fletcher 4 fletcher/4/emerald_enchanted_bow emerald 2 - 0 bow 1 3 15 0.05 L:5:19:#on_traded_equipment:cost
+T fletcher 4 fletcher/4/feather_emerald feather 24 - 0 emerald 1 16 30 0.05 - -
+T fletcher 4 fletcher/4/emerald_enchanted_bow emerald 2 - 0 bow 1 3 15 0.05 L:5:19:#on_traded_equipment:cost -
 L fletcher 5 2
-T fletcher 5 fletcher/5/tripwire_hook_emerald tripwire_hook 8 - 0 emerald 1 12 30 0.05 -
-T fletcher 5 fletcher/5/emerald_enchanted_crossbow emerald 3 - 0 crossbow 1 3 15 0.05 L:5:19:#on_traded_equipment:cost
+T fletcher 5 fletcher/5/tripwire_hook_emerald tripwire_hook 8 - 0 emerald 1 12 30 0.05 - -
+T fletcher 5 fletcher/5/emerald_enchanted_crossbow emerald 3 - 0 crossbow 1 3 15 0.05 L:5:19:#on_traded_equipment:cost -
+T fletcher 5 fletcher/5/arrow_and_emerald_tipped_arrow emerald 2 arrow 5 tipped_arrow 5 12 30 0.05 potions:wind_charged+oozing+infested+weaving+night_vision+long_night_vision+invisibility+long_invisibility+fire_resistance+long_fire_resistance+leaping+long_leaping+strong_leaping+slowness+long_slowness+strong_slowness+turtle_master+long_turtle_master+strong_turtle_master+swiftness+long_swiftness+strong_swiftness+water_breathing+long_water_breathing+healing+strong_healing+harming+strong_harming+poison+long_poison+strong_poison+regeneration+long_regeneration+strong_regeneration+strength+long_strength+strong_strength+weakness+long_weakness+slow_falling+long_slow_falling+freezing+long_freezing -
 L leatherworker 1 2
-T leatherworker 1 leatherworker/1/leather_emerald leather 6 - 0 emerald 1 16 2 0.05 -
+T leatherworker 1 leatherworker/1/leather_emerald leather 6 - 0 emerald 1 16 2 0.05 - -
+T leatherworker 1 leatherworker/1/emerald_dyed_leather_leggings emerald 3 - 0 leather_leggings 1 12 1 0.2 dye -
+T leatherworker 1 leatherworker/1/emerald_dyed_leather_chestplate emerald 7 - 0 leather_chestplate 1 12 1 0.2 dye -
 L leatherworker 2 2
-T leatherworker 2 leatherworker/2/flint_emerald flint 26 - 0 emerald 1 12 10 0.05 -
+T leatherworker 2 leatherworker/2/flint_emerald flint 26 - 0 emerald 1 12 10 0.05 - -
+T leatherworker 2 leatherworker/2/emerald_dyed_leather_helmet emerald 5 - 0 leather_helmet 1 12 5 0.2 dye -
+T leatherworker 2 leatherworker/2/emerald_dyed_leather_boots emerald 4 - 0 leather_boots 1 12 5 0.2 dye -
 L leatherworker 3 2
-T leatherworker 3 leatherworker/3/rabbit_hide_emerald rabbit_hide 9 - 0 emerald 1 12 20 0.05 -
+T leatherworker 3 leatherworker/3/rabbit_hide_emerald rabbit_hide 9 - 0 emerald 1 12 20 0.05 - -
+T leatherworker 3 leatherworker/3/emerald_dyed_leather_chestplate emerald 7 - 0 leather_chestplate 1 12 1 0.2 dye -
 L leatherworker 4 2
-T leatherworker 4 leatherworker/4/turtle_scute_emerald turtle_scute 4 - 0 emerald 1 12 30 0.05 -
+T leatherworker 4 leatherworker/4/turtle_scute_emerald turtle_scute 4 - 0 emerald 1 12 30 0.05 - -
+T leatherworker 4 leatherworker/4/emerald_dyed_leather_horse_armor emerald 6 - 0 leather_horse_armor 1 12 15 0.2 dye -
 L leatherworker 5 2
-T leatherworker 5 leatherworker/5/emerald_saddle emerald 6 - 0 saddle 1 12 30 0.2 -
+T leatherworker 5 leatherworker/5/emerald_saddle emerald 6 - 0 saddle 1 12 30 0.2 - -
+T leatherworker 5 leatherworker/5/emerald_dyed_leather_helmet emerald 5 - 0 leather_helmet 1 12 5 0.2 dye -
 L librarian 1 2
-T librarian 1 librarian/1/paper_emerald paper 24 - 0 emerald 1 16 2 0.05 -
-T librarian 1 librarian/1/emerald_and_book_enchanted_book emerald 0 book 1 enchanted_book 1 12 1 0.2 R:#tradeable:cost:any:double
-T librarian 1 librarian/1/emerald_bookshelf emerald 9 - 0 bookshelf 1 12 1 0.05 -
+T librarian 1 librarian/1/paper_emerald paper 24 - 0 emerald 1 16 2 0.05 - -
+T librarian 1 librarian/1/emerald_and_book_enchanted_book emerald 0 book 1 enchanted_book 1 12 1 0.2 R:#tradeable:cost:any:double -
+T librarian 1 librarian/1/emerald_bookshelf emerald 9 - 0 bookshelf 1 12 1 0.05 - -
 L librarian 2 2
-T librarian 2 librarian/2/book_emerald book 4 - 0 emerald 1 12 10 0.05 -
-T librarian 2 librarian/2/emerald_and_book_enchanted_book emerald 0 book 1 enchanted_book 1 12 5 0.2 R:#tradeable:cost:any:double
-T librarian 2 librarian/2/emerald_lantern emerald 1 - 0 lantern 1 12 5 0.05 -
+T librarian 2 librarian/2/book_emerald book 4 - 0 emerald 1 12 10 0.05 - -
+T librarian 2 librarian/2/emerald_and_book_enchanted_book emerald 0 book 1 enchanted_book 1 12 5 0.2 R:#tradeable:cost:any:double -
+T librarian 2 librarian/2/emerald_lantern emerald 1 - 0 lantern 1 12 5 0.05 - -
 L librarian 3 2
-T librarian 3 librarian/3/ink_sac_emerald ink_sac 5 - 0 emerald 1 12 20 0.05 -
-T librarian 3 librarian/3/emerald_and_book_enchanted_book emerald 0 book 1 enchanted_book 1 12 10 0.2 R:#tradeable:cost:any:double
-T librarian 3 librarian/3/emerald_glass emerald 1 - 0 glass 4 12 10 0.05 -
+T librarian 3 librarian/3/ink_sac_emerald ink_sac 5 - 0 emerald 1 12 20 0.05 - -
+T librarian 3 librarian/3/emerald_and_book_enchanted_book emerald 0 book 1 enchanted_book 1 12 10 0.2 R:#tradeable:cost:any:double -
+T librarian 3 librarian/3/emerald_glass emerald 1 - 0 glass 4 12 10 0.05 - -
 L librarian 4 2
-T librarian 4 librarian/4/writable_book_emerald writable_book 2 - 0 emerald 1 12 30 0.05 -
-T librarian 4 librarian/4/emerald_book_and_enchanted_book emerald 0 book 1 enchanted_book 1 12 15 0.2 R:#tradeable:cost:any:double
-T librarian 4 librarian/4/emerald_clock emerald 5 - 0 clock 1 12 15 0.05 -
-T librarian 4 librarian/4/emerald_compass emerald 4 - 0 compass 1 12 15 0.05 -
+T librarian 4 librarian/4/writable_book_emerald writable_book 2 - 0 emerald 1 12 30 0.05 - -
+T librarian 4 librarian/4/emerald_book_and_enchanted_book emerald 0 book 1 enchanted_book 1 12 15 0.2 R:#tradeable:cost:any:double -
+T librarian 4 librarian/4/emerald_clock emerald 5 - 0 clock 1 12 15 0.05 - -
+T librarian 4 librarian/4/emerald_compass emerald 4 - 0 compass 1 12 15 0.05 - -
 L librarian 5 3
-T librarian 5 librarian/5/emerald_yellow_candle emerald 3 - 0 yellow_candle 1 12 30 0.05 -
-T librarian 5 librarian/5/emerald_red_candle emerald 3 - 0 red_candle 1 12 30 0.05 -
+T librarian 5 librarian/5/emerald_yellow_candle emerald 3 - 0 yellow_candle 1 12 30 0.05 - -
+T librarian 5 librarian/5/emerald_red_candle emerald 3 - 0 red_candle 1 12 30 0.05 - -
 L mason 1 2
-T mason 1 mason/1/clay_ball_emerald clay_ball 10 - 0 emerald 1 16 2 0.05 -
-T mason 1 mason/1/emerald_brick emerald 1 - 0 brick 10 16 1 0.05 -
+T mason 1 mason/1/clay_ball_emerald clay_ball 10 - 0 emerald 1 16 2 0.05 - -
+T mason 1 mason/1/emerald_brick emerald 1 - 0 brick 10 16 1 0.05 - -
 L mason 2 2
-T mason 2 mason/2/stone_emerald stone 20 - 0 emerald 1 16 10 0.05 -
-T mason 2 mason/2/emerald_chiseled_stone_bricks emerald 1 - 0 chiseled_stone_bricks 4 16 5 0.05 -
+T mason 2 mason/2/stone_emerald stone 20 - 0 emerald 1 16 10 0.05 - -
+T mason 2 mason/2/emerald_chiseled_stone_bricks emerald 1 - 0 chiseled_stone_bricks 4 16 5 0.05 - -
 L mason 3 2
-T mason 3 mason/3/granite_emerald granite 16 - 0 emerald 1 16 20 0.05 -
-T mason 3 mason/3/andesite_emerald andesite 16 - 0 emerald 1 16 20 0.05 -
-T mason 3 mason/3/diorite_emerald diorite 16 - 0 emerald 1 16 20 0.05 -
-T mason 3 mason/3/emerald_dripstone_block emerald 1 - 0 dripstone_block 4 16 10 0.05 -
-T mason 3 mason/3/emerald_polished_andesite emerald 1 - 0 polished_andesite 4 16 10 0.05 -
-T mason 3 mason/3/emerald_polished_diorite emerald 1 - 0 polished_diorite 4 16 10 0.05 -
-T mason 3 mason/3/emerald_polished_granite emerald 1 - 0 polished_granite 4 16 10 0.05 -
+T mason 3 mason/3/granite_emerald granite 16 - 0 emerald 1 16 20 0.05 - -
+T mason 3 mason/3/andesite_emerald andesite 16 - 0 emerald 1 16 20 0.05 - -
+T mason 3 mason/3/diorite_emerald diorite 16 - 0 emerald 1 16 20 0.05 - -
+T mason 3 mason/3/emerald_dripstone_block emerald 1 - 0 dripstone_block 4 16 10 0.05 - -
+T mason 3 mason/3/emerald_polished_andesite emerald 1 - 0 polished_andesite 4 16 10 0.05 - -
+T mason 3 mason/3/emerald_polished_diorite emerald 1 - 0 polished_diorite 4 16 10 0.05 - -
+T mason 3 mason/3/emerald_polished_granite emerald 1 - 0 polished_granite 4 16 10 0.05 - -
 L mason 4 2
-T mason 4 mason/4/quartz_emerald quartz 12 - 0 emerald 1 12 30 0.05 -
-T mason 4 mason/4/emerald_white_terracotta emerald 1 - 0 white_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_orange_terracotta emerald 1 - 0 orange_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_magenta_terracotta emerald 1 - 0 magenta_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_light_blue_terracotta emerald 1 - 0 light_blue_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_yellow_terracotta emerald 1 - 0 yellow_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_lime_terracotta emerald 1 - 0 lime_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_pink_terracotta emerald 1 - 0 pink_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_gray_terracotta emerald 1 - 0 gray_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_light_gray_terracotta emerald 1 - 0 light_gray_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_cyan_terracotta emerald 1 - 0 cyan_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_purple_terracotta emerald 1 - 0 purple_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_blue_terracotta emerald 1 - 0 blue_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_brown_terracotta emerald 1 - 0 brown_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_green_terracotta emerald 1 - 0 green_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_red_terracotta emerald 1 - 0 red_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_black_terracotta emerald 1 - 0 black_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_white_glazed_terracotta emerald 1 - 0 white_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_orange_glazed_terracotta emerald 1 - 0 orange_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_magenta_glazed_terracotta emerald 1 - 0 magenta_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_light_blue_glazed_terracotta emerald 1 - 0 light_blue_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_yellow_glazed_terracotta emerald 1 - 0 yellow_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_lime_glazed_terracotta emerald 1 - 0 lime_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_pink_glazed_terracotta emerald 1 - 0 pink_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_gray_glazed_terracotta emerald 1 - 0 gray_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_light_gray_glazed_terracotta emerald 1 - 0 light_gray_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_cyan_glazed_terracotta emerald 1 - 0 cyan_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_purple_glazed_terracotta emerald 1 - 0 purple_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_blue_glazed_terracotta emerald 1 - 0 blue_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_brown_glazed_terracotta emerald 1 - 0 brown_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_green_glazed_terracotta emerald 1 - 0 green_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_red_glazed_terracotta emerald 1 - 0 red_glazed_terracotta 1 12 15 0.05 -
-T mason 4 mason/4/emerald_black_glazed_terracotta emerald 1 - 0 black_glazed_terracotta 1 12 15 0.05 -
+T mason 4 mason/4/quartz_emerald quartz 12 - 0 emerald 1 12 30 0.05 - -
+T mason 4 mason/4/emerald_white_terracotta emerald 1 - 0 white_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_orange_terracotta emerald 1 - 0 orange_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_magenta_terracotta emerald 1 - 0 magenta_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_light_blue_terracotta emerald 1 - 0 light_blue_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_yellow_terracotta emerald 1 - 0 yellow_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_lime_terracotta emerald 1 - 0 lime_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_pink_terracotta emerald 1 - 0 pink_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_gray_terracotta emerald 1 - 0 gray_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_light_gray_terracotta emerald 1 - 0 light_gray_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_cyan_terracotta emerald 1 - 0 cyan_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_purple_terracotta emerald 1 - 0 purple_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_blue_terracotta emerald 1 - 0 blue_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_brown_terracotta emerald 1 - 0 brown_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_green_terracotta emerald 1 - 0 green_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_red_terracotta emerald 1 - 0 red_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_black_terracotta emerald 1 - 0 black_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_white_glazed_terracotta emerald 1 - 0 white_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_orange_glazed_terracotta emerald 1 - 0 orange_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_magenta_glazed_terracotta emerald 1 - 0 magenta_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_light_blue_glazed_terracotta emerald 1 - 0 light_blue_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_yellow_glazed_terracotta emerald 1 - 0 yellow_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_lime_glazed_terracotta emerald 1 - 0 lime_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_pink_glazed_terracotta emerald 1 - 0 pink_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_gray_glazed_terracotta emerald 1 - 0 gray_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_light_gray_glazed_terracotta emerald 1 - 0 light_gray_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_cyan_glazed_terracotta emerald 1 - 0 cyan_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_purple_glazed_terracotta emerald 1 - 0 purple_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_blue_glazed_terracotta emerald 1 - 0 blue_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_brown_glazed_terracotta emerald 1 - 0 brown_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_green_glazed_terracotta emerald 1 - 0 green_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_red_glazed_terracotta emerald 1 - 0 red_glazed_terracotta 1 12 15 0.05 - -
+T mason 4 mason/4/emerald_black_glazed_terracotta emerald 1 - 0 black_glazed_terracotta 1 12 15 0.05 - -
 L mason 5 2
-T mason 5 mason/5/emerald_quartz_pillar emerald 1 - 0 quartz_pillar 1 12 30 0.05 -
-T mason 5 mason/5/emerald_quartz_block emerald 1 - 0 quartz_block 1 12 30 0.05 -
+T mason 5 mason/5/emerald_quartz_pillar emerald 1 - 0 quartz_pillar 1 12 30 0.05 - -
+T mason 5 mason/5/emerald_quartz_block emerald 1 - 0 quartz_block 1 12 30 0.05 - -
 L shepherd 1 2
-T shepherd 1 shepherd/1/white_wool_emerald white_wool 18 - 0 emerald 1 16 2 0.05 -
-T shepherd 1 shepherd/1/brown_wool_emerald brown_wool 18 - 0 emerald 1 16 2 0.05 -
-T shepherd 1 shepherd/1/gray_wool_emerald gray_wool 18 - 0 emerald 1 16 2 0.05 -
-T shepherd 1 shepherd/1/black_wool_emerald black_wool 18 - 0 emerald 1 16 2 0.05 -
-T shepherd 1 shepherd/1/emerald_shears emerald 2 - 0 shears 1 12 1 0.05 -
+T shepherd 1 shepherd/1/white_wool_emerald white_wool 18 - 0 emerald 1 16 2 0.05 - -
+T shepherd 1 shepherd/1/brown_wool_emerald brown_wool 18 - 0 emerald 1 16 2 0.05 - -
+T shepherd 1 shepherd/1/gray_wool_emerald gray_wool 18 - 0 emerald 1 16 2 0.05 - -
+T shepherd 1 shepherd/1/black_wool_emerald black_wool 18 - 0 emerald 1 16 2 0.05 - -
+T shepherd 1 shepherd/1/emerald_shears emerald 2 - 0 shears 1 12 1 0.05 - -
 L shepherd 2 2
-T shepherd 2 shepherd/2/white_dye_emerald white_dye 12 - 0 emerald 1 16 10 0.05 -
-T shepherd 2 shepherd/2/gray_dye_emerald gray_dye 12 - 0 emerald 1 16 10 0.05 -
-T shepherd 2 shepherd/2/black_dye_emerald black_dye 12 - 0 emerald 1 16 10 0.05 -
-T shepherd 2 shepherd/2/light_blue_dye_emerald light_blue_dye 12 - 0 emerald 1 16 10 0.05 -
-T shepherd 2 shepherd/2/lime_dye_emerald lime_dye 12 - 0 emerald 1 16 10 0.05 -
-T shepherd 2 shepherd/2/emerald_white_wool emerald 1 - 0 white_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_orange_wool emerald 1 - 0 orange_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_magenta_wool emerald 1 - 0 magenta_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_light_blue_wool emerald 1 - 0 light_blue_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_yellow_wool emerald 1 - 0 yellow_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_lime_wool emerald 1 - 0 lime_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_pink_wool emerald 1 - 0 pink_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_gray_wool emerald 1 - 0 gray_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_light_gray_wool emerald 1 - 0 light_gray_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_cyan_wool emerald 1 - 0 cyan_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_purple_wool emerald 1 - 0 purple_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_blue_wool emerald 1 - 0 blue_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_brown_wool emerald 1 - 0 brown_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_green_wool emerald 1 - 0 green_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_red_wool emerald 1 - 0 red_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_black_wool emerald 1 - 0 black_wool 1 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_white_carpet emerald 1 - 0 white_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_orange_carpet emerald 1 - 0 orange_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_magenta_carpet emerald 1 - 0 magenta_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_light_blue_carpet emerald 1 - 0 light_blue_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_yellow_carpet emerald 1 - 0 yellow_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_lime_carpet emerald 1 - 0 lime_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_pink_carpet emerald 1 - 0 pink_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_gray_carpet emerald 1 - 0 gray_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_light_gray_carpet emerald 1 - 0 light_gray_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_cyan_carpet emerald 1 - 0 cyan_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_purple_carpet emerald 1 - 0 purple_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_blue_carpet emerald 1 - 0 blue_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_brown_carpet emerald 1 - 0 brown_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_green_carpet emerald 1 - 0 green_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_red_carpet emerald 1 - 0 red_carpet 4 16 5 0.05 -
-T shepherd 2 shepherd/2/emerald_black_carpet emerald 1 - 0 black_carpet 4 16 5 0.05 -
+T shepherd 2 shepherd/2/white_dye_emerald white_dye 12 - 0 emerald 1 16 10 0.05 - -
+T shepherd 2 shepherd/2/gray_dye_emerald gray_dye 12 - 0 emerald 1 16 10 0.05 - -
+T shepherd 2 shepherd/2/black_dye_emerald black_dye 12 - 0 emerald 1 16 10 0.05 - -
+T shepherd 2 shepherd/2/light_blue_dye_emerald light_blue_dye 12 - 0 emerald 1 16 10 0.05 - -
+T shepherd 2 shepherd/2/lime_dye_emerald lime_dye 12 - 0 emerald 1 16 10 0.05 - -
+T shepherd 2 shepherd/2/emerald_white_wool emerald 1 - 0 white_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_orange_wool emerald 1 - 0 orange_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_magenta_wool emerald 1 - 0 magenta_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_light_blue_wool emerald 1 - 0 light_blue_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_yellow_wool emerald 1 - 0 yellow_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_lime_wool emerald 1 - 0 lime_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_pink_wool emerald 1 - 0 pink_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_gray_wool emerald 1 - 0 gray_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_light_gray_wool emerald 1 - 0 light_gray_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_cyan_wool emerald 1 - 0 cyan_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_purple_wool emerald 1 - 0 purple_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_blue_wool emerald 1 - 0 blue_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_brown_wool emerald 1 - 0 brown_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_green_wool emerald 1 - 0 green_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_red_wool emerald 1 - 0 red_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_black_wool emerald 1 - 0 black_wool 1 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_white_carpet emerald 1 - 0 white_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_orange_carpet emerald 1 - 0 orange_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_magenta_carpet emerald 1 - 0 magenta_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_light_blue_carpet emerald 1 - 0 light_blue_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_yellow_carpet emerald 1 - 0 yellow_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_lime_carpet emerald 1 - 0 lime_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_pink_carpet emerald 1 - 0 pink_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_gray_carpet emerald 1 - 0 gray_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_light_gray_carpet emerald 1 - 0 light_gray_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_cyan_carpet emerald 1 - 0 cyan_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_purple_carpet emerald 1 - 0 purple_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_blue_carpet emerald 1 - 0 blue_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_brown_carpet emerald 1 - 0 brown_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_green_carpet emerald 1 - 0 green_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_red_carpet emerald 1 - 0 red_carpet 4 16 5 0.05 - -
+T shepherd 2 shepherd/2/emerald_black_carpet emerald 1 - 0 black_carpet 4 16 5 0.05 - -
 L shepherd 3 2
-T shepherd 3 shepherd/3/yellow_dye_emerald yellow_dye 12 - 0 emerald 1 16 20 0.05 -
-T shepherd 3 shepherd/3/light_gray_dye_emerald light_gray_dye 12 - 0 emerald 1 16 20 0.05 -
-T shepherd 3 shepherd/3/orange_dye_emerald orange_dye 12 - 0 emerald 1 16 20 0.05 -
-T shepherd 3 shepherd/3/red_dye_emerald red_dye 12 - 0 emerald 1 16 20 0.05 -
-T shepherd 3 shepherd/3/pink_dye_emerald pink_dye 12 - 0 emerald 1 16 20 0.05 -
-T shepherd 3 shepherd/3/emerald_white_bed emerald 3 - 0 white_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_orange_bed emerald 3 - 0 orange_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_magenta_bed emerald 3 - 0 magenta_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_light_blue_bed emerald 3 - 0 light_blue_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_yellow_bed emerald 3 - 0 yellow_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_lime_bed emerald 3 - 0 lime_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_pink_bed emerald 3 - 0 pink_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_gray_bed emerald 3 - 0 gray_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_light_gray_bed emerald 3 - 0 light_gray_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_cyan_bed emerald 3 - 0 cyan_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_purple_bed emerald 3 - 0 purple_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_blue_bed emerald 3 - 0 blue_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_brown_bed emerald 3 - 0 brown_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_green_bed emerald 3 - 0 green_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_red_bed emerald 3 - 0 red_bed 1 12 10 0.05 -
-T shepherd 3 shepherd/3/emerald_black_bed emerald 3 - 0 black_bed 1 12 10 0.05 -
+T shepherd 3 shepherd/3/yellow_dye_emerald yellow_dye 12 - 0 emerald 1 16 20 0.05 - -
+T shepherd 3 shepherd/3/light_gray_dye_emerald light_gray_dye 12 - 0 emerald 1 16 20 0.05 - -
+T shepherd 3 shepherd/3/orange_dye_emerald orange_dye 12 - 0 emerald 1 16 20 0.05 - -
+T shepherd 3 shepherd/3/red_dye_emerald red_dye 12 - 0 emerald 1 16 20 0.05 - -
+T shepherd 3 shepherd/3/pink_dye_emerald pink_dye 12 - 0 emerald 1 16 20 0.05 - -
+T shepherd 3 shepherd/3/emerald_white_bed emerald 3 - 0 white_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_orange_bed emerald 3 - 0 orange_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_magenta_bed emerald 3 - 0 magenta_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_light_blue_bed emerald 3 - 0 light_blue_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_yellow_bed emerald 3 - 0 yellow_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_lime_bed emerald 3 - 0 lime_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_pink_bed emerald 3 - 0 pink_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_gray_bed emerald 3 - 0 gray_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_light_gray_bed emerald 3 - 0 light_gray_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_cyan_bed emerald 3 - 0 cyan_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_purple_bed emerald 3 - 0 purple_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_blue_bed emerald 3 - 0 blue_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_brown_bed emerald 3 - 0 brown_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_green_bed emerald 3 - 0 green_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_red_bed emerald 3 - 0 red_bed 1 12 10 0.05 - -
+T shepherd 3 shepherd/3/emerald_black_bed emerald 3 - 0 black_bed 1 12 10 0.05 - -
 L shepherd 4 2
-T shepherd 4 shepherd/4/brown_dye_emerald brown_dye 12 - 0 emerald 1 16 30 0.05 -
-T shepherd 4 shepherd/4/purple_dye_emerald purple_dye 12 - 0 emerald 1 16 30 0.05 -
-T shepherd 4 shepherd/4/blue_dye_emerald blue_dye 12 - 0 emerald 1 16 30 0.05 -
-T shepherd 4 shepherd/4/green_dye_emerald green_dye 12 - 0 emerald 1 16 30 0.05 -
-T shepherd 4 shepherd/4/magenta_dye_emerald magenta_dye 12 - 0 emerald 1 16 30 0.05 -
-T shepherd 4 shepherd/4/cyan_dye_emerald cyan_dye 12 - 0 emerald 1 16 30 0.05 -
-T shepherd 4 shepherd/4/emerald_white_banner emerald 3 - 0 white_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_orange_banner emerald 3 - 0 orange_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_magenta_banner emerald 3 - 0 magenta_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_light_blue_banner emerald 3 - 0 light_blue_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_yellow_banner emerald 3 - 0 yellow_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_lime_banner emerald 3 - 0 lime_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_pink_banner emerald 3 - 0 pink_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_gray_banner emerald 3 - 0 gray_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_light_gray_banner emerald 3 - 0 light_gray_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_cyan_banner emerald 3 - 0 cyan_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_purple_banner emerald 3 - 0 purple_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_blue_banner emerald 3 - 0 blue_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_brown_banner emerald 3 - 0 brown_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_green_banner emerald 3 - 0 green_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_red_banner emerald 3 - 0 red_banner 1 12 15 0.05 -
-T shepherd 4 shepherd/4/emerald_black_banner emerald 3 - 0 black_banner 1 12 15 0.05 -
+T shepherd 4 shepherd/4/brown_dye_emerald brown_dye 12 - 0 emerald 1 16 30 0.05 - -
+T shepherd 4 shepherd/4/purple_dye_emerald purple_dye 12 - 0 emerald 1 16 30 0.05 - -
+T shepherd 4 shepherd/4/blue_dye_emerald blue_dye 12 - 0 emerald 1 16 30 0.05 - -
+T shepherd 4 shepherd/4/green_dye_emerald green_dye 12 - 0 emerald 1 16 30 0.05 - -
+T shepherd 4 shepherd/4/magenta_dye_emerald magenta_dye 12 - 0 emerald 1 16 30 0.05 - -
+T shepherd 4 shepherd/4/cyan_dye_emerald cyan_dye 12 - 0 emerald 1 16 30 0.05 - -
+T shepherd 4 shepherd/4/emerald_white_banner emerald 3 - 0 white_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_orange_banner emerald 3 - 0 orange_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_magenta_banner emerald 3 - 0 magenta_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_light_blue_banner emerald 3 - 0 light_blue_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_yellow_banner emerald 3 - 0 yellow_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_lime_banner emerald 3 - 0 lime_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_pink_banner emerald 3 - 0 pink_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_gray_banner emerald 3 - 0 gray_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_light_gray_banner emerald 3 - 0 light_gray_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_cyan_banner emerald 3 - 0 cyan_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_purple_banner emerald 3 - 0 purple_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_blue_banner emerald 3 - 0 blue_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_brown_banner emerald 3 - 0 brown_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_green_banner emerald 3 - 0 green_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_red_banner emerald 3 - 0 red_banner 1 12 15 0.05 - -
+T shepherd 4 shepherd/4/emerald_black_banner emerald 3 - 0 black_banner 1 12 15 0.05 - -
 L shepherd 5 2
-T shepherd 5 shepherd/5/emerald_painting emerald 2 - 0 painting 3 12 30 0.05 -
+T shepherd 5 shepherd/5/emerald_painting emerald 2 - 0 painting 3 12 30 0.05 - -
 L toolsmith 1 2
-T toolsmith 1 smith/1/coal_emerald coal 15 - 0 emerald 1 16 2 0.05 -
-T toolsmith 1 toolsmith/1/emerald_stone_axe emerald 1 - 0 stone_axe 1 12 1 0.2 -
-T toolsmith 1 toolsmith/1/emerald_stone_shovel emerald 1 - 0 stone_shovel 1 12 1 0.2 -
-T toolsmith 1 toolsmith/1/emerald_stone_pickaxe emerald 1 - 0 stone_pickaxe 1 12 1 0.2 -
-T toolsmith 1 toolsmith/1/emerald_stone_hoe emerald 1 - 0 stone_hoe 1 12 1 0.2 -
+T toolsmith 1 smith/1/coal_emerald coal 15 - 0 emerald 1 16 2 0.05 - -
+T toolsmith 1 toolsmith/1/emerald_stone_axe emerald 1 - 0 stone_axe 1 12 1 0.2 - -
+T toolsmith 1 toolsmith/1/emerald_stone_shovel emerald 1 - 0 stone_shovel 1 12 1 0.2 - -
+T toolsmith 1 toolsmith/1/emerald_stone_pickaxe emerald 1 - 0 stone_pickaxe 1 12 1 0.2 - -
+T toolsmith 1 toolsmith/1/emerald_stone_hoe emerald 1 - 0 stone_hoe 1 12 1 0.2 - -
 L toolsmith 2 2
-T toolsmith 2 smith/2/iron_ingot_emerald iron_ingot 4 - 0 emerald 1 12 10 0.05 -
-T toolsmith 2 smith/2/emerald_bell emerald 36 - 0 bell 1 12 5 0.2 -
+T toolsmith 2 smith/2/iron_ingot_emerald iron_ingot 4 - 0 emerald 1 12 10 0.05 - -
+T toolsmith 2 smith/2/emerald_bell emerald 36 - 0 bell 1 12 5 0.2 - -
 L toolsmith 3 2
-T toolsmith 3 toolsmith/3/flint_emerald flint 30 - 0 emerald 1 12 20 0.05 -
-T toolsmith 3 toolsmith/3/emerald_enchanted_iron_axe emerald 1 - 0 iron_axe 1 3 10 0.2 L:5:19:#on_traded_equipment:cost
-T toolsmith 3 toolsmith/3/emerald_enchanted_iron_shovel emerald 2 - 0 iron_shovel 1 3 10 0.2 L:5:19:#on_traded_equipment:cost
-T toolsmith 3 toolsmith/3/emerald_enchanted_iron_pickaxe emerald 3 - 0 iron_pickaxe 1 3 10 0.2 L:5:19:#on_traded_equipment:cost
-T toolsmith 3 toolsmith/3/emerald_diamond_hoe emerald 4 - 0 diamond_hoe 1 3 10 0.2 -
+T toolsmith 3 toolsmith/3/flint_emerald flint 30 - 0 emerald 1 12 20 0.05 - -
+T toolsmith 3 toolsmith/3/emerald_enchanted_iron_axe emerald 1 - 0 iron_axe 1 3 10 0.2 L:5:19:#on_traded_equipment:cost -
+T toolsmith 3 toolsmith/3/emerald_enchanted_iron_shovel emerald 2 - 0 iron_shovel 1 3 10 0.2 L:5:19:#on_traded_equipment:cost -
+T toolsmith 3 toolsmith/3/emerald_enchanted_iron_pickaxe emerald 3 - 0 iron_pickaxe 1 3 10 0.2 L:5:19:#on_traded_equipment:cost -
+T toolsmith 3 toolsmith/3/emerald_diamond_hoe emerald 4 - 0 diamond_hoe 1 3 10 0.2 - -
 L toolsmith 4 2
-T toolsmith 4 toolsmith/4/emerald_enchanted_diamond_axe emerald 12 - 0 diamond_axe 1 3 15 0.2 L:5:19:#on_traded_equipment:cost
-T toolsmith 4 toolsmith/4/emerald_enchanted_diamond_shovel emerald 5 - 0 diamond_shovel 1 3 15 0.2 L:5:19:#on_traded_equipment:cost
-T toolsmith 4 toolsmith/4/diamond_emerald diamond 1 - 0 emerald 1 12 30 0.05 -
+T toolsmith 4 toolsmith/4/emerald_enchanted_diamond_axe emerald 12 - 0 diamond_axe 1 3 15 0.2 L:5:19:#on_traded_equipment:cost -
+T toolsmith 4 toolsmith/4/emerald_enchanted_diamond_shovel emerald 5 - 0 diamond_shovel 1 3 15 0.2 L:5:19:#on_traded_equipment:cost -
+T toolsmith 4 toolsmith/4/diamond_emerald diamond 1 - 0 emerald 1 12 30 0.05 - -
 L toolsmith 5 2
-T toolsmith 5 toolsmith/5/emerald_enchanted_diamond_pickaxe emerald 13 - 0 diamond_pickaxe 1 3 30 0.2 L:5:19:#on_traded_equipment:cost
+T toolsmith 5 toolsmith/5/emerald_enchanted_diamond_pickaxe emerald 13 - 0 diamond_pickaxe 1 3 30 0.2 L:5:19:#on_traded_equipment:cost -
 L wandering_trader 1 2
-T wandering_trader 1 wandering_trader/water_bucket_emerald water_bucket 1 - 0 emerald 2 2 1 0.05 -
-T wandering_trader 1 wandering_trader/milk_bucket_emerald milk_bucket 1 - 0 emerald 2 2 1 0.05 -
-T wandering_trader 1 wandering_trader/fermented_spider_eye_emerald fermented_spider_eye 1 - 0 emerald 3 2 1 0.05 -
-T wandering_trader 1 wandering_trader/baked_potato_emerald baked_potato 4 - 0 emerald 1 2 1 0.05 -
-T wandering_trader 1 wandering_trader/hay_block_emerald hay_block 1 - 0 emerald 1 2 1 0.05 -
+T wandering_trader 1 wandering_trader/water_bottle_emerald potion@water 1 - 0 emerald 1 2 1 0.05 - -
+T wandering_trader 1 wandering_trader/water_bucket_emerald water_bucket 1 - 0 emerald 2 2 1 0.05 - -
+T wandering_trader 1 wandering_trader/milk_bucket_emerald milk_bucket 1 - 0 emerald 2 2 1 0.05 - -
+T wandering_trader 1 wandering_trader/fermented_spider_eye_emerald fermented_spider_eye 1 - 0 emerald 3 2 1 0.05 - -
+T wandering_trader 1 wandering_trader/baked_potato_emerald baked_potato 4 - 0 emerald 1 2 1 0.05 - -
+T wandering_trader 1 wandering_trader/hay_block_emerald hay_block 1 - 0 emerald 1 2 1 0.05 - -
 L wandering_trader 2 5
-T wandering_trader 2 wandering_trader/emerald_white_dye emerald 1 - 0 white_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_orange_dye emerald 1 - 0 orange_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_magenta_dye emerald 1 - 0 magenta_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_light_blue_dye emerald 1 - 0 light_blue_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_yellow_dye emerald 1 - 0 yellow_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_lime_dye emerald 1 - 0 lime_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_pink_dye emerald 1 - 0 pink_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_gray_dye emerald 1 - 0 gray_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_light_gray_dye emerald 1 - 0 light_gray_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_cyan_dye emerald 1 - 0 cyan_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_purple_dye emerald 1 - 0 purple_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_blue_dye emerald 1 - 0 blue_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_brown_dye emerald 1 - 0 brown_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_green_dye emerald 1 - 0 green_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_red_dye emerald 1 - 0 red_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_black_dye emerald 1 - 0 black_dye 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_fish_bucket emerald 3 - 0 tropical_fish_bucket 1 4 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_pufferfish_bucket emerald 3 - 0 pufferfish_bucket 1 4 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_sea_pickle emerald 2 - 0 sea_pickle 1 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_slime_ball emerald 4 - 0 slime_ball 1 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_glowstone emerald 2 - 0 glowstone 1 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_nautilus_shell emerald 5 - 0 nautilus_shell 1 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_fern emerald 1 - 0 fern 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_sugar_cane emerald 1 - 0 sugar_cane 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_pumpkin emerald 1 - 0 pumpkin 1 4 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_kelp emerald 3 - 0 kelp 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_cactus emerald 3 - 0 cactus 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_dandelion emerald 1 - 0 dandelion 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_poppy emerald 1 - 0 poppy 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_blue_orchid emerald 1 - 0 blue_orchid 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_allium emerald 1 - 0 allium 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_azure_bluet emerald 1 - 0 azure_bluet 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_red_tulip emerald 1 - 0 red_tulip 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_orange_tulip emerald 1 - 0 orange_tulip 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_white_tulip emerald 1 - 0 white_tulip 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_pink_tulip emerald 1 - 0 pink_tulip 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_oxeye_daisy emerald 1 - 0 oxeye_daisy 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_cornflower emerald 1 - 0 cornflower 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_lily_of_the_valley emerald 1 - 0 lily_of_the_valley 1 7 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_open_eyeblossom emerald 1 - 0 open_eyeblossom 1 7 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_wheat_seeds emerald 1 - 0 wheat_seeds 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_beetroot_seeds emerald 1 - 0 beetroot_seeds 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_pumpkin_seeds emerald 1 - 0 pumpkin_seeds 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_melon_seeds emerald 1 - 0 melon_seeds 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_acacia_sapling emerald 5 - 0 acacia_sapling 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_birch_sapling emerald 5 - 0 birch_sapling 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_dark_oak_sapling emerald 5 - 0 dark_oak_sapling 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_jungle_sapling emerald 5 - 0 jungle_sapling 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_oak_sapling emerald 5 - 0 oak_sapling 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_spruce_sapling emerald 5 - 0 spruce_sapling 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_cherry_sapling emerald 5 - 0 cherry_sapling 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_pale_oak_sapling emerald 5 - 0 pale_oak_sapling 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_mangrove_propagule emerald 5 - 0 mangrove_propagule 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_poplar_sapling emerald 5 - 0 poplar_sapling 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_brain_coral_block emerald 3 - 0 brain_coral_block 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_bubble_coral_block emerald 3 - 0 bubble_coral_block 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_fire_coral_block emerald 3 - 0 fire_coral_block 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_horn_coral_block emerald 3 - 0 horn_coral_block 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_tube_coral_block emerald 3 - 0 tube_coral_block 1 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_vine emerald 1 - 0 vine 3 4 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_pale_hanging_moss emerald 1 - 0 pale_hanging_moss 3 4 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_brown_mushroom emerald 1 - 0 brown_mushroom 3 4 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_red_mushroom emerald 1 - 0 red_mushroom 3 4 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_lily_pad emerald 1 - 0 lily_pad 5 2 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_small_dripleaf emerald 1 - 0 small_dripleaf 2 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_sand emerald 1 - 0 sand 8 8 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_red_sand emerald 1 - 0 red_sand 4 6 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_pointed_dripstone emerald 1 - 0 pointed_dripstone 2 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_sulfur_spike emerald 1 - 0 sulfur_spike 2 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_icicle emerald 1 - 0 icicle 2 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_rooted_dirt emerald 1 - 0 rooted_dirt 2 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_moss_block emerald 1 - 0 moss_block 2 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_pale_moss_block emerald 1 - 0 pale_moss_block 2 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_wildflowers emerald 1 - 0 wildflowers 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_dry_tall_grass emerald 1 - 0 tall_dry_grass 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_firefly_bush emerald 3 - 0 firefly_bush 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_golden_dandelion emerald 2 - 0 golden_dandelion 1 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_name_tag emerald 1 - 0 name_tag 1 5 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_shelf_mushroom emerald 1 - 0 shelf_mushroom 3 12 1 0.05 -
-T wandering_trader 2 wandering_trader/emerald_ice_crystal emerald 2 - 0 ice_crystal 1 5 1 0.05 -
+T wandering_trader 2 wandering_trader/emerald_white_dye emerald 1 - 0 white_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_orange_dye emerald 1 - 0 orange_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_magenta_dye emerald 1 - 0 magenta_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_light_blue_dye emerald 1 - 0 light_blue_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_yellow_dye emerald 1 - 0 yellow_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_lime_dye emerald 1 - 0 lime_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_pink_dye emerald 1 - 0 pink_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_gray_dye emerald 1 - 0 gray_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_light_gray_dye emerald 1 - 0 light_gray_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_cyan_dye emerald 1 - 0 cyan_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_purple_dye emerald 1 - 0 purple_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_blue_dye emerald 1 - 0 blue_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_brown_dye emerald 1 - 0 brown_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_green_dye emerald 1 - 0 green_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_red_dye emerald 1 - 0 red_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_black_dye emerald 1 - 0 black_dye 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_fish_bucket emerald 3 - 0 tropical_fish_bucket 1 4 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_pufferfish_bucket emerald 3 - 0 pufferfish_bucket 1 4 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_sea_pickle emerald 2 - 0 sea_pickle 1 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_slime_ball emerald 4 - 0 slime_ball 1 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_glowstone emerald 2 - 0 glowstone 1 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_nautilus_shell emerald 5 - 0 nautilus_shell 1 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_fern emerald 1 - 0 fern 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_sugar_cane emerald 1 - 0 sugar_cane 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_pumpkin emerald 1 - 0 pumpkin 1 4 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_kelp emerald 3 - 0 kelp 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_cactus emerald 3 - 0 cactus 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_dandelion emerald 1 - 0 dandelion 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_poppy emerald 1 - 0 poppy 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_blue_orchid emerald 1 - 0 blue_orchid 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_allium emerald 1 - 0 allium 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_azure_bluet emerald 1 - 0 azure_bluet 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_red_tulip emerald 1 - 0 red_tulip 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_orange_tulip emerald 1 - 0 orange_tulip 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_white_tulip emerald 1 - 0 white_tulip 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_pink_tulip emerald 1 - 0 pink_tulip 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_oxeye_daisy emerald 1 - 0 oxeye_daisy 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_cornflower emerald 1 - 0 cornflower 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_lily_of_the_valley emerald 1 - 0 lily_of_the_valley 1 7 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_open_eyeblossom emerald 1 - 0 open_eyeblossom 1 7 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_wheat_seeds emerald 1 - 0 wheat_seeds 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_beetroot_seeds emerald 1 - 0 beetroot_seeds 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_pumpkin_seeds emerald 1 - 0 pumpkin_seeds 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_melon_seeds emerald 1 - 0 melon_seeds 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_acacia_sapling emerald 5 - 0 acacia_sapling 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_birch_sapling emerald 5 - 0 birch_sapling 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_dark_oak_sapling emerald 5 - 0 dark_oak_sapling 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_jungle_sapling emerald 5 - 0 jungle_sapling 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_oak_sapling emerald 5 - 0 oak_sapling 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_spruce_sapling emerald 5 - 0 spruce_sapling 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_cherry_sapling emerald 5 - 0 cherry_sapling 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_pale_oak_sapling emerald 5 - 0 pale_oak_sapling 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_mangrove_propagule emerald 5 - 0 mangrove_propagule 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_poplar_sapling emerald 5 - 0 poplar_sapling 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_brain_coral_block emerald 3 - 0 brain_coral_block 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_bubble_coral_block emerald 3 - 0 bubble_coral_block 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_fire_coral_block emerald 3 - 0 fire_coral_block 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_horn_coral_block emerald 3 - 0 horn_coral_block 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_tube_coral_block emerald 3 - 0 tube_coral_block 1 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_vine emerald 1 - 0 vine 3 4 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_pale_hanging_moss emerald 1 - 0 pale_hanging_moss 3 4 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_brown_mushroom emerald 1 - 0 brown_mushroom 3 4 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_red_mushroom emerald 1 - 0 red_mushroom 3 4 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_lily_pad emerald 1 - 0 lily_pad 5 2 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_small_dripleaf emerald 1 - 0 small_dripleaf 2 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_sand emerald 1 - 0 sand 8 8 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_red_sand emerald 1 - 0 red_sand 4 6 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_pointed_dripstone emerald 1 - 0 pointed_dripstone 2 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_sulfur_spike emerald 1 - 0 sulfur_spike 2 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_icicle emerald 1 - 0 icicle 2 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_rooted_dirt emerald 1 - 0 rooted_dirt 2 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_moss_block emerald 1 - 0 moss_block 2 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_pale_moss_block emerald 1 - 0 pale_moss_block 2 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_wildflowers emerald 1 - 0 wildflowers 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_dry_tall_grass emerald 1 - 0 tall_dry_grass 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_firefly_bush emerald 3 - 0 firefly_bush 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_golden_dandelion emerald 2 - 0 golden_dandelion 1 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_name_tag emerald 1 - 0 name_tag 1 5 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_shelf_mushroom emerald 1 - 0 shelf_mushroom 3 12 1 0.05 - -
+T wandering_trader 2 wandering_trader/emerald_ice_crystal emerald 2 - 0 ice_crystal 1 5 1 0.05 - -
 L wandering_trader 3 2
-T wandering_trader 3 wandering_trader/emerald_packed_ice emerald 1 - 0 packed_ice 1 6 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_blue_ice emerald 6 - 0 blue_ice 1 6 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_gunpowder emerald 1 - 0 gunpowder 4 2 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_podzol emerald 3 - 0 podzol 3 6 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_acacia_log emerald 1 - 0 acacia_log 8 4 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_birch_log emerald 1 - 0 birch_log 8 4 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_dark_oak_log emerald 1 - 0 dark_oak_log 8 4 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_jungle_log emerald 1 - 0 jungle_log 8 4 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_oak_log emerald 1 - 0 oak_log 8 4 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_spruce_log emerald 1 - 0 spruce_log 8 4 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_cherry_log emerald 1 - 0 cherry_log 8 4 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_mangrove_log emerald 1 - 0 mangrove_log 8 4 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_pale_oak_log emerald 1 - 0 pale_oak_log 8 4 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_poplar_log emerald 1 - 0 poplar_log 8 4 1 0.05 -
-T wandering_trader 3 wandering_trader/emerald_enchanted_iron_pickaxe emerald 1 - 0 iron_pickaxe 1 1 1 0.2 L:5:19:#on_traded_equipment:cost
+T wandering_trader 3 wandering_trader/emerald_packed_ice emerald 1 - 0 packed_ice 1 6 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_blue_ice emerald 6 - 0 blue_ice 1 6 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_gunpowder emerald 1 - 0 gunpowder 4 2 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_podzol emerald 3 - 0 podzol 3 6 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_acacia_log emerald 1 - 0 acacia_log 8 4 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_birch_log emerald 1 - 0 birch_log 8 4 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_dark_oak_log emerald 1 - 0 dark_oak_log 8 4 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_jungle_log emerald 1 - 0 jungle_log 8 4 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_oak_log emerald 1 - 0 oak_log 8 4 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_spruce_log emerald 1 - 0 spruce_log 8 4 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_cherry_log emerald 1 - 0 cherry_log 8 4 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_mangrove_log emerald 1 - 0 mangrove_log 8 4 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_pale_oak_log emerald 1 - 0 pale_oak_log 8 4 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_poplar_log emerald 1 - 0 poplar_log 8 4 1 0.05 - -
+T wandering_trader 3 wandering_trader/emerald_enchanted_iron_pickaxe emerald 1 - 0 iron_pickaxe 1 1 1 0.2 L:5:19:#on_traded_equipment:cost -
+T wandering_trader 3 wandering_trader/emerald_long_invisibility_potion emerald 5 - 0 potion 1 1 1 0.05 potion:long_invisibility -
 L weaponsmith 1 2
-T weaponsmith 1 smith/1/coal_emerald coal 15 - 0 emerald 1 16 2 0.05 -
-T weaponsmith 1 weaponsmith/1/emerald_iron_axe emerald 3 - 0 iron_axe 1 12 1 0.2 -
-T weaponsmith 1 weaponsmith/1/emerald_enchanted_iron_sword emerald 2 - 0 iron_sword 1 3 1 0.2 L:5:19:#on_traded_equipment:cost
+T weaponsmith 1 smith/1/coal_emerald coal 15 - 0 emerald 1 16 2 0.05 - -
+T weaponsmith 1 weaponsmith/1/emerald_iron_axe emerald 3 - 0 iron_axe 1 12 1 0.2 - -
+T weaponsmith 1 weaponsmith/1/emerald_enchanted_iron_sword emerald 2 - 0 iron_sword 1 3 1 0.2 L:5:19:#on_traded_equipment:cost -
 L weaponsmith 2 2
-T weaponsmith 2 smith/2/iron_ingot_emerald iron_ingot 4 - 0 emerald 1 12 10 0.05 -
-T weaponsmith 2 smith/2/emerald_bell emerald 36 - 0 bell 1 12 5 0.2 -
+T weaponsmith 2 smith/2/iron_ingot_emerald iron_ingot 4 - 0 emerald 1 12 10 0.05 - -
+T weaponsmith 2 smith/2/emerald_bell emerald 36 - 0 bell 1 12 5 0.2 - -
 L weaponsmith 3 2
-T weaponsmith 3 weaponsmith/3/flint_emerald flint 24 - 0 emerald 1 12 20 0.05 -
+T weaponsmith 3 weaponsmith/3/flint_emerald flint 24 - 0 emerald 1 12 20 0.05 - -
 L weaponsmith 4 2
-T weaponsmith 4 weaponsmith/4/emerald_enchanted_diamond_axe emerald 12 - 0 diamond_axe 1 3 15 0.2 L:5:19:#on_traded_equipment:cost
-T weaponsmith 4 weaponsmith/4/diamond_emerald diamond 1 - 0 emerald 1 12 30 0.05 -
+T weaponsmith 4 weaponsmith/4/emerald_enchanted_diamond_axe emerald 12 - 0 diamond_axe 1 3 15 0.2 L:5:19:#on_traded_equipment:cost -
+T weaponsmith 4 weaponsmith/4/diamond_emerald diamond 1 - 0 emerald 1 12 30 0.05 - -
 L weaponsmith 5 2
-T weaponsmith 5 weaponsmith/5/emerald_enchanted_diamond_sword emerald 8 - 0 diamond_sword 1 3 30 0.2 L:5:19:#on_traded_equipment:cost
+T weaponsmith 5 weaponsmith/5/emerald_enchanted_diamond_sword emerald 8 - 0 diamond_sword 1 3 30 0.2 L:5:19:#on_traded_equipment:cost -

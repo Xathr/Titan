@@ -40,18 +40,58 @@ pub fn profession_of_workstation(block: &str) -> Option<u8> {
     PROFESSIONS.iter().position(|p| *p == name).map(|i| i as u8)
 }
 
+/// The kinds of villager (`villager_type`), by the biome they come from, as the game numbers them.
+pub const KINDS: [&str; 7] = ["desert", "jungle", "plains", "savanna", "snow", "swamp", "taiga"];
+
 /// One trade from the list.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Trade {
     pub name: String,
     pub wants: (i32, i32),
+    /// The potion the item wanted must hold (a water bottle), if one.
+    pub wants_potion: Option<u32>,
     pub also: Option<(i32, i32)>,
     pub gives: (i32, i32),
     pub max_uses: i32,
     pub xp: i32,
     pub discount: f32,
-    /// How the item given is enchanted (`R:…` or `L:…`, as in loot), if it is.
+    /// What is done to the item given, if anything: enchanted (`R:…` or `L:…`, as in
+    /// loot), `dye`d, a `stew:` effect, a `potion:` or one of some `potions:`, or made a `map:`.
     pub enchant: Option<String>,
+    /// The kinds of villager that offer it (all, if none are named).
+    pub when: Vec<u8>,
+}
+
+/// What a villager's offers depend on besides chance: its kind, and the maps it can draw.
+pub trait Origin {
+    /// Its kind (an index into [`KINDS`]).
+    fn kind(&self) -> u8;
+    /// A map of the nearest structure it names that is not on a map yet
+    /// (`ExplorationMapFunction`), or `None` when there is none near enough.
+    fn explorer_map(&mut self, map: &MapSpec<'_>) -> Option<Stack>;
+}
+
+/// An explorer map to draw: the item it is, the marker it shows, the structures it may lead
+/// to, how far it is zoomed out, and how many rings of their grid are looked through.
+#[derive(Debug)]
+pub struct MapSpec<'a> {
+    pub item: i32,
+    pub decoration: &'a str,
+    pub structures: &'a [&'a str],
+    pub zoom: u8,
+    pub rings: i32,
+}
+
+/// A villager of the plains that draws no maps (for the wandering trader, and tests).
+pub struct Plains;
+
+impl Origin for Plains {
+    fn kind(&self) -> u8 {
+        2
+    }
+    fn explorer_map(&mut self, _: &MapSpec<'_>) -> Option<Stack> {
+        None
+    }
 }
 
 struct Table {
@@ -75,12 +115,17 @@ fn table() -> &'static Table {
                         }
                     }
                 }
-                ["T", prof, level, name, wants, wc, also, ac, gives, gc, max_uses, xp, discount, enchant] => {
+                ["T", prof, level, name, wants, wc, also, ac, gives, gc, max_uses, xp, discount, enchant, when] => {
                     let (Some(prof), Ok(level)) = (profession(prof), level.parse::<usize>()) else { continue };
+                    let (wants, wants_potion) = match wants.split_once('@') {
+                        Some((wants, potion)) => (wants, crate::effects::potion_id(potion)),
+                        None => (*wants, None),
+                    };
                     let (Some(wants), Some(gives)) = (item(wants), item(gives)) else { continue };
                     let also = if *also == "-" { None } else { item(also).map(|a| (a, ac.parse().unwrap_or(1))) };
+                    let when = when.split(',').filter_map(|k| KINDS.iter().position(|x| x == &k).map(|i| i as u8)).collect();
                     if (1..=5).contains(&level) {
-                        levels[prof][level - 1].1.push(Trade { name: (*name).to_owned(), wants: (wants, wc.parse().unwrap_or(1)), also, gives: (gives, gc.parse().unwrap_or(1)), max_uses: max_uses.parse().unwrap_or(4), xp: xp.parse().unwrap_or(1), discount: discount.parse().unwrap_or(0.0), enchant: (*enchant != "-").then(|| (*enchant).to_owned()) });
+                        levels[prof][level - 1].1.push(Trade { name: (*name).to_owned(), wants: (wants, wc.parse().unwrap_or(1)), wants_potion, also, gives: (gives, gc.parse().unwrap_or(1)), max_uses: max_uses.parse().unwrap_or(4), xp: xp.parse().unwrap_or(1), discount: discount.parse().unwrap_or(0.0), enchant: (*enchant != "-").then(|| (*enchant).to_owned()), when });
                     }
                 }
                 _ => {}
@@ -112,7 +157,14 @@ impl Offer {
     /// `MerchantOffer.satisfiedBy`: whether these two stacks pay for it.
     pub fn paid_by(&self, a: &Stack, b: &Stack) -> bool {
         let (item, count) = self.price();
-        if a.is_empty() || a.item != item || a.count < count || a.data != [0, 0] {
+        if a.is_empty() || a.item != item || a.count < count {
+            return false;
+        }
+        let right_kind = match self.trade.wants_potion {
+            Some(potion) => crate::effects::potion_of(&a.to_raw()) == Some((item, potion)),
+            None => a.data == [0, 0],
+        };
+        if !right_kind {
             return false;
         }
         match self.trade.also {
@@ -130,15 +182,102 @@ impl Offer {
         (self.trade.wants.0, (self.trade.wants.1 + self.extra).clamp(1, 64))
     }
 
-    /// A new offer of a trade, its item enchanted now if the trade enchants it.
-    fn of(trade: &Trade, roll: &mut dyn FnMut(usize) -> usize) -> Self {
+    /// A new offer of a trade (`VillagerTrade.getOffer`), its item made now: enchanted, dyed,
+    /// filled or drawn. `None` if this villager does not offer it (it is of another kind, or
+    /// there is nothing to draw a map of).
+    fn of(trade: &Trade, roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) -> Option<Self> {
+        if !trade.when.is_empty() && !trade.when.contains(&origin.kind()) {
+            return None;
+        }
         let plain = Stack::new(trade.gives.0, trade.gives.1);
-        let (result, extra) = match &trade.enchant {
-            Some(spec) => crate::enchant::for_trade(&mut RollDice(roll), &plain, spec),
-            None => (plain, 0),
+        let spec = trade.enchant.as_deref().unwrap_or("");
+        let (result, extra) = if spec.is_empty() {
+            (plain, 0)
+        } else if spec == "dye" {
+            // One dye and one more for each of two three-in-four chances, of any colour.
+            let count = 1 + (0..2).filter(|_| (roll(1 << 24) as f32 / (1 << 24) as f32) < 0.75).count();
+            let dyes: Vec<usize> = (0..count).map(|_| roll(DYE_COLOURS.len())).collect();
+            (dyed(&plain, &dyes), 0)
+        } else if let Some(effects) = spec.strip_prefix("stew:") {
+            let effects: Vec<(&str, i32)> = effects.split(',').filter_map(|e| e.split_once('/')).map(|(e, t)| (e, t.parse().unwrap_or(0))).collect();
+            let (effect, ticks) = *effects.get(roll(effects.len().max(1)))?;
+            (stew(&plain, crate::effects::effect_id(effect)?, ticks), 0)
+        } else if let Some(potion) = spec.strip_prefix("potion:") {
+            (potion_of(&plain, potion)?, 0)
+        } else if let Some(potions) = spec.strip_prefix("potions:") {
+            let potions: Vec<&str> = potions.split('+').collect();
+            (potion_of(&plain, potions[roll(potions.len())])?, 0)
+        } else if let Some(map) = spec.strip_prefix("map:") {
+            let mut parts = map.split(':');
+            let (decoration, structures) = (parts.next()?, parts.next()?);
+            let zoom = parts.next().and_then(|z| z.parse().ok()).unwrap_or(2);
+            let rings = parts.next().and_then(|r| r.parse().ok()).unwrap_or(50);
+            let structures: Vec<&str> = structures.split('+').collect();
+            (origin.explorer_map(&MapSpec { item: trade.gives.0, decoration, structures: &structures, zoom, rings })?, 0)
+        } else {
+            crate::enchant::for_trade(&mut RollDice(roll), &plain, spec)
         };
-        Self { trade: trade.clone(), uses: 0, result, extra }
+        Some(Self { trade: trade.clone(), uses: 0, result, extra })
     }
+
+    /// Whether what it gives was made with data of its own (dyed, a potion, a map), kept whole when saved.
+    fn made(&self) -> bool {
+        self.trade.enchant.as_deref().is_some_and(|s| s == "dye" || s.starts_with("stew:") || s.starts_with("potion") || s.starts_with("map:"))
+    }
+}
+
+/// The colour of each dye, as the game tints with them (`CommonColors.TEXTURE_TINT_COLORS`).
+const DYE_COLOURS: [u32; 16] = [0xF9FFFE, 0xF9801D, 0xC74EBD, 0x3AB3DA, 0xFED83D, 0x80C71F, 0xF38BAA, 0x474F52, 0x9D9D97, 0x169C9C, 0x8932B8, 0x3C44AA, 0x835432, 0x5E7C16, 0xB02E26, 0x1D1D21];
+
+/// The item components a trade's item may carry.
+const DYED_COLOR: i32 = 48;
+const SUSPICIOUS_STEW_EFFECTS: i32 = 56;
+
+/// The colour of leather dyed with these dyes (`DyedItemColor.applyDyes`): their average, as bright as they are on average.
+pub fn dye_colour(dyes: &[usize]) -> u32 {
+    let (mut r, mut g, mut b, mut intensity) = (0u32, 0u32, 0u32, 0u32);
+    for &dye in dyes {
+        let c = DYE_COLOURS[dye];
+        let (cr, cg, cb) = ((c >> 16) & 255, (c >> 8) & 255, c & 255);
+        intensity += cr.max(cg).max(cb);
+        (r, g, b) = (r + cr, g + cg, b + cb);
+    }
+    let n = dyes.len().max(1) as u32;
+    let (r, g, b) = (r / n, g / n, b / n);
+    let average = intensity as f32 / n as f32;
+    let top = r.max(g).max(b).max(1) as f32;
+    let scale = |v: u32| (v as f32 * average / top) as u32;
+    (scale(r) << 16) | (scale(g) << 8) | scale(b)
+}
+
+fn dyed(plain: &Stack, dyes: &[usize]) -> Stack {
+    let mut data = vec![1, 0];
+    titan_protocol::WriteExt::write_varint(&mut data, DYED_COLOR);
+    data.extend_from_slice(&(dye_colour(dyes) as i32).to_be_bytes());
+    Stack { item: plain.item, count: 1, data }
+}
+
+fn stew(plain: &Stack, effect: u8, ticks: i32) -> Stack {
+    let mut data = vec![1, 0];
+    for v in [SUSPICIOUS_STEW_EFFECTS, 1, i32::from(effect), ticks] {
+        titan_protocol::WriteExt::write_varint(&mut data, v);
+    }
+    Stack { item: plain.item, count: plain.count, data }
+}
+
+/// The effect a suspicious stew gives, if it has one: its number and how many ticks.
+pub fn stew_effect(stack: &Stack) -> Option<(u8, i32)> {
+    let mut r = titan_protocol::Reader::new(&stack.data);
+    let (added, _removed) = (r.read_varint().ok()?, r.read_varint().ok()?);
+    if added < 1 || r.read_varint().ok()? != SUSPICIOUS_STEW_EFFECTS || r.read_varint().ok()? < 1 {
+        return None;
+    }
+    Some((u8::try_from(r.read_varint().ok()?).ok()?, r.read_varint().ok()?))
+}
+
+fn potion_of(plain: &Stack, potion: &str) -> Option<Stack> {
+    let raw = crate::effects::potion_stack(crate::drops::item_name(plain.item)?, potion, plain.count.max(1) as u32)?;
+    Some(Stack::from_raw(&raw))
 }
 
 /// The villager's random numbers, as the enchanting code asks for them.
@@ -166,9 +305,9 @@ pub struct Trader {
 
 impl Trader {
     /// A villager that has just taken a job: the offers of the first level.
-    pub fn new(profession: u8, roll: &mut dyn FnMut(usize) -> usize) -> Self {
+    pub fn new(profession: u8, roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) -> Self {
         let mut trader = Self { profession, level: 1, xp: 0, offers: Vec::new(), cured_by: Vec::new() };
-        trader.add_offers(roll);
+        trader.add_offers(roll, origin);
         trader
     }
 
@@ -177,7 +316,7 @@ impl Trader {
         let mut trader = Self { profession: WANDERING, level: 1, xp: 0, offers: Vec::new(), cured_by: Vec::new() };
         for part in 1..=3 {
             trader.level = part;
-            trader.add_offers(roll);
+            trader.add_offers(roll, &mut Plains);
         }
         trader.level = 1;
         trader
@@ -188,21 +327,23 @@ impl Trader {
         !self.offers.is_empty()
     }
 
-    /// `addOffersFromTradeSet`: a few trades of its level it does not offer yet, drawn at random.
-    fn add_offers(&mut self, roll: &mut dyn FnMut(usize) -> usize) {
+    /// `addOffersFromTradeSet`: a few trades of its level it does not offer yet, drawn at
+    /// random; one this villager cannot offer is passed over for another.
+    fn add_offers(&mut self, roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) {
         let Some((amount, pool)) = table().levels.get(usize::from(self.profession)).and_then(|l| l.get(usize::from(self.level) - 1)) else { return };
         let mut left: Vec<&Trade> = pool.iter().filter(|t| !self.offers.iter().any(|o| o.trade.name == t.name)).collect();
-        for _ in 0..*amount {
-            if left.is_empty() {
-                break;
-            }
+        let mut found = 0;
+        while found < *amount && !left.is_empty() {
             let trade = left.remove(roll(left.len()));
-            self.offers.push(Offer::of(trade, roll));
+            if let Some(offer) = Offer::of(trade, roll, origin) {
+                self.offers.push(offer);
+                found += 1;
+            }
         }
     }
 
     /// The villager made a trade: experience for it, and a new level with new offers once it has enough.
-    pub fn traded(&mut self, offer: usize, roll: &mut dyn FnMut(usize) -> usize) -> bool {
+    pub fn traded(&mut self, offer: usize, roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) -> bool {
         let Some(o) = self.offers.get_mut(offer) else { return false };
         o.uses += 1;
         if self.profession == WANDERING {
@@ -212,7 +353,7 @@ impl Trader {
         let next = LEVEL_XP.get(usize::from(self.level) - 1).copied();
         if next.is_some_and(|need| self.xp >= need) && self.level < 5 {
             self.level += 1;
-            self.add_offers(roll);
+            self.add_offers(roll, origin);
             return true;
         }
         false
@@ -235,7 +376,9 @@ impl Trader {
             .iter()
             .map(|o| {
                 let enchantments: Vec<String> = crate::enchant::of(&o.result).iter().map(|(id, level)| format!("{id}.{level}")).collect();
-                format!("{}={}={}={}", o.trade.name, o.uses, o.extra, enchantments.join("/"))
+                // What was made with data of its own (dyed, a potion, a map) is kept whole.
+                let made: String = if o.made() { o.result.data.iter().map(|b| format!("{b:02x}")).collect() } else { String::new() };
+                format!("{}={}={}={}={made}", o.trade.name, o.uses, o.extra, enchantments.join("/"))
             })
             .collect();
         let cured: Vec<String> = self.cured_by.iter().map(uuid::Uuid::to_string).collect();
@@ -269,7 +412,12 @@ impl Trader {
                 let (id, level) = e.split_once('.')?;
                 Some((id.parse().ok()?, level.parse().ok()?))
             }).collect();
-            let result = crate::enchant::apply(&Stack::new(trade.gives.0, trade.gives.1), &enchantments);
+            let made: Vec<u8> = fields.next().unwrap_or("").as_bytes().chunks(2).filter_map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()).collect();
+            let result = if made.len() >= 2 {
+                Stack { item: trade.gives.0, count: if trade.enchant.as_deref() == Some("dye") { 1 } else { trade.gives.1 }, data: made }
+            } else {
+                crate::enchant::apply(&Stack::new(trade.gives.0, trade.gives.1), &enchantments)
+            };
             Some(Offer { trade, uses, result, extra })
         });
         let offers = offers.collect();
@@ -291,6 +439,12 @@ pub fn offers_packet(window: i32, trader: &Trader) -> titan_protocol::packets::p
         .iter()
         .map(|o| MerchantOffer {
             cost_a: o.price(),
+            // A water bottle wanted is asked for as one: the potion it holds.
+            cost_a_components: o.trade.wants_potion.map(|potion| {
+                let mut out = vec![1];
+                out.extend_from_slice(&crate::effects::potion_component(potion));
+                out
+            }).unwrap_or_default(),
             result: o.result().to_raw(),
             cost_b: o.trade.also,
             out_of_stock: o.out_of_stock(),
@@ -317,7 +471,7 @@ mod tests {
                 let mut pick = |n: usize| n - 1;
                 let mut trader = Trader::wandering(&mut pick);
                 assert!(trader.offers.len() >= 8 && !trader.shows_progress(), "{}", trader.offers.len());
-                assert!(!trader.traded(0, &mut pick) && trader.level == 1);
+                assert!(!trader.traded(0, &mut pick, &mut Plains) && trader.level == 1);
                 assert_eq!(Trader::from_token(&trader.to_token()).unwrap(), trader);
             } else if matches!(*name, "none" | "nitwit") {
                 assert!(first.1.is_empty());
@@ -327,12 +481,12 @@ mod tests {
         }
         let farmer = PROFESSIONS.iter().position(|p| *p == "farmer").unwrap() as u8;
         let mut pick = |n: usize| n - 1;
-        let mut trader = Trader::new(farmer, &mut pick);
+        let mut trader = Trader::new(farmer, &mut pick, &mut Plains);
         assert_eq!(trader.offers.len(), 2);
         assert!(trader.offers.iter().all(|o| o.trade.name.starts_with("farmer/1/")));
         // Enough trades bring the next level and its offers.
         while trader.level == 1 {
-            trader.traded(0, &mut pick);
+            trader.traded(0, &mut pick, &mut Plains);
         }
         assert_eq!(trader.offers.len(), 4);
         let back = Trader::from_token(&trader.to_token()).unwrap();
@@ -346,7 +500,7 @@ mod tests {
         };
         let mut found = None;
         for _ in 0..40 {
-            let t = Trader::new(librarian, &mut roll);
+            let t = Trader::new(librarian, &mut roll, &mut Plains);
             if let Some(o) = t.offers.iter().find(|o| o.trade.enchant.is_some()) {
                 found = Some((o.clone(), t.clone()));
                 break;
@@ -363,7 +517,7 @@ mod tests {
     #[ignore = "debugging aid"]
     fn print_packets() {
         let farmer = PROFESSIONS.iter().position(|p| *p == "fletcher").unwrap() as u8;
-        let trader = Trader::new(farmer, &mut |n| n - 1);
+        let trader = Trader::new(farmer, &mut |n| n - 1, &mut Plains);
         let mut out = Vec::new();
         titan_protocol::Encode::encode(&offers_packet(3, &trader), &mut out);
         println!("OFFERS {}", out.iter().map(|b| format!("{b:02x}")).collect::<String>());
@@ -376,10 +530,110 @@ mod tests {
     fn an_offer_is_paid_for_with_enough_of_the_right_items() {
         let emerald = crate::drops::item_named("emerald").unwrap();
         let bread = crate::drops::item_named("bread").unwrap();
-        let offer = Offer { trade: Trade { name: "x".into(), wants: (emerald, 1), also: None, gives: (bread, 6), max_uses: 16, xp: 1, discount: 0.05, enchant: None }, uses: 0, result: Stack::new(bread, 6), extra: 0 };
+        let offer = Offer { trade: Trade { name: "x".into(), wants: (emerald, 1), wants_potion: None, also: None, gives: (bread, 6), max_uses: 16, xp: 1, discount: 0.05, enchant: None, when: Vec::new() }, uses: 0, result: Stack::new(bread, 6), extra: 0 };
         assert!(offer.paid_by(&Stack::new(emerald, 3), &Stack::EMPTY));
         assert!(!offer.paid_by(&Stack::new(bread, 3), &Stack::EMPTY));
         assert!(!offer.paid_by(&Stack::new(emerald, 3), &Stack::new(bread, 1)));
         assert_eq!(offer.result(), Stack::new(bread, 6));
+    }
+
+    /// A villager of some kind that draws a map of anything asked, marking what it was asked for.
+    struct Drawer(u8, Vec<String>);
+
+    impl Origin for Drawer {
+        fn kind(&self) -> u8 {
+            self.0
+        }
+        fn explorer_map(&mut self, map: &MapSpec<'_>) -> Option<Stack> {
+            self.1.push(map.decoration.to_owned());
+            Some(Stack::new(map.item, 1))
+        }
+    }
+
+    fn job(name: &str) -> u8 {
+        PROFESSIONS.iter().position(|p| *p == name).unwrap() as u8
+    }
+
+    /// Every offer a villager of a job and kind can make at a level, by trying every way of choosing.
+    fn every_offer(profession: u8, level: u8, origin: &mut dyn Origin) -> Vec<Offer> {
+        let pool = &table().levels[usize::from(profession)][usize::from(level) - 1].1;
+        pool.iter().filter_map(|t| Offer::of(t, &mut |n| n / 2, origin)).collect()
+    }
+
+    #[test]
+    fn every_trade_of_the_game_is_made() {
+        // All 399 trade lines are read: none is passed over for an item or a kind unknown.
+        let lines = include_str!("../data/trades.txt").lines().filter(|l| l.starts_with("T ")).count();
+        let read: usize = table().levels.iter().flatten().map(|(_, t)| t.len()).sum();
+        assert_eq!(read, lines);
+        // And each can be offered by a villager of some kind, with what it gives made.
+        for (profession, levels) in table().levels.iter().enumerate() {
+            for (level, (_, pool)) in levels.iter().enumerate() {
+                for trade in pool {
+                    let made = (0..KINDS.len() as u8).find_map(|kind| Offer::of(trade, &mut |n| n / 2, &mut Drawer(kind, Vec::new())));
+                    assert!(made.is_some(), "{} {} {}", PROFESSIONS[profession], level + 1, trade.name);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn some_trades_are_only_for_villagers_of_some_kinds() {
+        let fisherman = job("fisherman");
+        let boats = |kind: u8| -> Vec<String> { every_offer(fisherman, 5, &mut Drawer(kind, Vec::new())).into_iter().map(|o| o.trade.name).filter(|n| n.contains("boat")).collect() };
+        assert_eq!(boats(3), ["fisherman/5/acacia_boat_emerald"], "a savanna fisherman buys acacia boats");
+        assert_eq!(boats(5), ["fisherman/5/dark_oak_boat_emerald"]);
+        assert_eq!(boats(2), ["fisherman/5/oak_boat_emerald"]);
+        // A cartographer of the plains sells maps to the villages of other lands, not its own.
+        let mut drawer = Drawer(2, Vec::new());
+        let maps: Vec<String> = every_offer(job("cartographer"), 2, &mut drawer).into_iter().map(|o| o.trade.name).filter(|n| n.contains("map")).collect();
+        assert!(!maps.iter().any(|m| m.contains("plains_map")) && maps.iter().any(|m| m.contains("savanna_map")), "{maps:?}");
+        // With nothing to draw a map of, a map trade is passed over for another.
+        let mut trader = Trader { profession: job("cartographer"), level: 3, xp: 0, offers: Vec::new(), cured_by: Vec::new() };
+        trader.add_offers(&mut |_| 0, &mut Plains);
+        assert!(trader.offers.iter().all(|o| !o.trade.name.contains("map")) && !trader.offers.is_empty(), "{:?}", trader.offers.iter().map(|o| &o.trade.name).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn leather_is_dyed_and_stew_potions_and_arrows_are_filled() {
+        // One dye gives its own colour; red and yellow mix, as bright as the two on average.
+        assert_eq!(dye_colour(&[14]), 0xB02E26);
+        assert_eq!(dye_colour(&[14, 4]), dye_colour(&[4, 14]));
+        let mixed = dye_colour(&[14, 4]);
+        // Their average (215, 131, 49), whose brightest part is already the average brightness.
+        assert_eq!(mixed, 0xD78331);
+        let armour = every_offer(job("leatherworker"), 1, &mut Plains).into_iter().find(|o| o.trade.name.contains("dyed")).unwrap();
+        assert_eq!(armour.result.data[..3], [1, 0, DYED_COLOR as u8]);
+        let stew = every_offer(job("farmer"), 4, &mut Plains).into_iter().find(|o| o.trade.name.contains("stew")).unwrap();
+        let (effect, ticks) = stew_effect(&stew.result).unwrap();
+        assert!([(crate::effects::effect_id("night_vision").unwrap(), 100), (crate::effects::effect_id("saturation").unwrap(), 7)].contains(&(effect, ticks)) || ticks % 20 == 0, "{effect} {ticks}");
+        let arrows = every_offer(job("fletcher"), 5, &mut Plains).into_iter().find(|o| o.trade.name.contains("tipped")).unwrap();
+        assert_eq!(arrows.result.count, 5);
+        assert!(crate::effects::potion_of(&arrows.result.to_raw()).is_some());
+        // What was made is kept as it was.
+        let trader = Trader { profession: job("leatherworker"), level: 1, xp: 0, offers: vec![armour.clone(), arrows.clone()], cured_by: Vec::new() };
+        assert_eq!(Trader::from_token(&trader.to_token()).unwrap(), trader);
+    }
+
+    #[test]
+    fn the_wandering_trader_buys_water_bottles_only() {
+        let buying = &table().levels[usize::from(WANDERING)][0].1;
+        let trade = buying.iter().find(|t| t.name.contains("water_bottle")).unwrap();
+        let offer = Offer::of(trade, &mut |_| 0, &mut Plains).unwrap();
+        let water = Stack::from_raw(&crate::effects::potion_stack("potion", "water", 1).unwrap());
+        let poison = Stack::from_raw(&crate::effects::potion_stack("potion", "poison", 1).unwrap());
+        assert!(offer.paid_by(&water, &Stack::EMPTY));
+        assert!(!offer.paid_by(&poison, &Stack::EMPTY));
+        // And asks for one by its potion, so the game shows a water bottle.
+        let packet = offers_packet(1, &Trader { profession: WANDERING, level: 1, xp: 0, offers: vec![offer], cured_by: Vec::new() });
+        assert_eq!(packet.offers[0].cost_a_components[0], 1);
+    }
+
+    #[test]
+    fn cartographers_draw_explorer_maps() {
+        let mut drawer = Drawer(2, Vec::new());
+        let offers = every_offer(job("cartographer"), 5, &mut drawer);
+        assert!(offers.iter().any(|o| o.trade.name.contains("mansion")));
+        assert_eq!(drawer.1, ["mansion"]);
     }
 }

@@ -2170,6 +2170,9 @@ impl Decode for ContainerCloseRequest {
 pub struct MerchantOffer {
     /// Item id and count of the first price.
     pub cost_a: (i32, i32),
+    /// What the first price's item must carry, as the game writes an exact component match
+    /// (how many, then each); empty for anything.
+    pub cost_a_components: Vec<u8>,
     /// The item stack given, as the client writes stacks.
     pub result: Vec<u8>,
     pub cost_b: Option<(i32, i32)>,
@@ -2197,19 +2200,23 @@ impl Packet for MerchantOffers {
 
 impl Encode for MerchantOffers {
     fn encode(&self, out: &mut Vec<u8>) {
-        let cost = |out: &mut Vec<u8>, (item, count): (i32, i32)| {
+        let cost = |out: &mut Vec<u8>, (item, count): (i32, i32), components: &[u8]| {
             out.write_varint(item);
             out.write_varint(count);
-            out.write_varint(0); // no components asked for
+            if components.is_empty() {
+                out.write_varint(0); // no components asked for
+            } else {
+                out.extend_from_slice(components);
+            }
         };
         out.write_varint(self.window);
         out.write_varint(self.offers.len() as i32);
         for o in &self.offers {
-            cost(out, o.cost_a);
+            cost(out, o.cost_a, &o.cost_a_components);
             out.extend_from_slice(&o.result);
             out.write_bool(o.cost_b.is_some());
             if let Some(b) = o.cost_b {
-                cost(out, b);
+                cost(out, b, &[]);
             }
             out.write_bool(o.out_of_stock);
             out.write_i32(o.uses);

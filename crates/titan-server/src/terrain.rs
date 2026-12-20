@@ -186,6 +186,17 @@ impl Finder {
     pub fn nearest(&self, name: &str, x: i32, z: i32) -> Option<(i32, i32)> {
         self.0.overworld.nearest_structure(name, x, z, 6400)
     }
+
+    /// The name of the biome at a block (without `minecraft:`).
+    pub fn biome_name_at(&self, x: i32, y: i32, z: i32) -> String {
+        self.0.overworld.biome_name_at(x, y, z).trim_start_matches("minecraft:").to_owned()
+    }
+
+    /// The chunk an explorer map of one of `names` drawn at block `(x, z)` leads to: the
+    /// first structure not `taken` already, ring by ring, out to `rings` cells of its grid.
+    pub fn for_map(&self, names: &[&str], x: i32, z: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool) -> Option<(i32, i32)> {
+        self.0.overworld.structure_for_map(names, x >> 4, z >> 4, rings, taken)
+    }
 }
 
 struct Vanilla {

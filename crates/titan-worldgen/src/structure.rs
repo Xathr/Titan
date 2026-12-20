@@ -729,6 +729,35 @@ impl Structures {
         best.filter(|b| far(*b) <= i64::from(most_chunks).pow(2) * 2)
     }
 
+    /// Where an explorer map leads (`ChunkGenerator.findNearestMapStructure`): ring by ring of
+    /// each grid that places one of `names`, out to `rings` cells, the first start in the ring
+    /// that is not `taken` (on a map already); of those a ring finds in different grids, the
+    /// nearest. The chunk it starts in.
+    pub fn nearest_for_map(&self, names: &[&str], chunk_x: i32, chunk_z: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool, land: &dyn Land) -> Option<(i32, i32)> {
+        let sets: Vec<&Set> = self.sets.iter().filter(|s| s.entries.iter().any(|(d, _)| names.contains(&self.definitions[*d].name.as_str()))).collect();
+        let far = |p: (i32, i32)| i64::from(p.0 * 16 - chunk_x * 16).pow(2) + i64::from(p.1 * 16 - chunk_z * 16).pow(2);
+        for ring in 0..=rings {
+            let mut best: Option<(i32, i32)> = None;
+            for set in &sets {
+                let (cell_x, cell_z) = (chunk_x.div_euclid(set.spacing), chunk_z.div_euclid(set.spacing));
+                let first = (-ring..=ring).flat_map(|dx| (-ring..=ring).map(move |dz| (dx, dz))).filter(|(dx, dz)| dx.abs() == ring || dz.abs() == ring).find_map(|(dx, dz)| {
+                    let (x, z) = set.chunk_of_cell(self.seed, cell_x + dx, cell_z + dz);
+                    let starts = set.kept(self.seed, x, z) && !taken((x, z)) && self.starting_in(x, z, land).iter().any(|s| names.contains(&s.name.as_str()));
+                    starts.then_some((x, z))
+                });
+                if let Some(found) = first {
+                    if best.is_none_or(|b| far(found) < far(b)) {
+                        best = Some(found);
+                    }
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+        None
+    }
+
     /// The structures that start in a chunk.
     pub fn starting_in(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Starts {
         if let Some(known) = self.starts.lock().unwrap_or_else(|e| e.into_inner()).get(&(chunk_x, chunk_z)) {
