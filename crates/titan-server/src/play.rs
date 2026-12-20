@@ -1851,7 +1851,7 @@ fn shielded_by_armour(slot: &PlayerSlot<'_>, cause: &str, amount: f32) -> f32 {
     if matches!(cause, "generic_kill" | "out_of_world" | "starve") {
         return amount;
     }
-    let through = matches!(cause, "on_fire" | "freeze" | "fall" | "drown" | "magic" | "indirect_magic" | "wither" | "stalagmite" | "in_wall" | "cramming" | "fly_into_wall");
+    let through = matches!(cause, "on_fire" | "freeze" | "fall" | "drown" | "magic" | "indirect_magic" | "wither" | "stalagmite" | "in_wall" | "cramming" | "fly_into_wall" | "sonic_boom");
     let amount = if through {
         amount
     } else {

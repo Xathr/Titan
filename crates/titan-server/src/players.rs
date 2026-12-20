@@ -800,6 +800,12 @@ impl Players {
 
     /// Harm of a kind for a player, dealt by their connection when it next looks
     /// (an ender pearl's landing, and the like).
+    /// What harm is waiting for a player, taken (for tests).
+    #[cfg(test)]
+    pub fn take_harm_of(&self, uuid: Uuid) -> Option<(f32, &'static str)> {
+        self.members().get_mut(&uuid).and_then(|m| m.harm.take())
+    }
+
     pub fn harm_player(&self, uuid: Uuid, amount: f32, cause: &'static str) {
         if let Some(m) = self.members().get_mut(&uuid) {
             if m.harm.is_none_or(|(a, _)| amount > a) {
