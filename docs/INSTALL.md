@@ -125,7 +125,7 @@ they're added to your file without touching what you've set.
 | `spawn_animals`, `spawn_monsters` | `true` | Turn mobs off entirely. |
 | `monsters_per_player`, `animals_per_player` | `70`, `10` | How many are kept round each player. These are the game's own numbers. |
 | `multiversion` | `false` | Let other Minecraft versions join. |
-| `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. |
+| `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. `amplified` and `large_biomes` are the game's other world types. |
 | `autosave_seconds` | `30` | How often changes are written to disk. |
 
 The file has more than this, each with its own explanation.

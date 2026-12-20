@@ -1,6 +1,7 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Amplified and large biome worlds.** `world_type = "amplified"` makes the game's amplified world (towering mountains, deep valleys) and `"large_biomes"` its large biomes world (every biome four times as wide). Both match the game block for block, terrain, caves and features included, checked on 540 chunks across three seeds against the game's own code. A world copied from the game keeps the type it was made with, and the settings file Titan writes names the type, so the game reads it back the same.
 - **Quicker builds.** `cargo full` builds Titan and Titan Proxy at once (93 seconds here instead of 124 one after the other), and `cargo quick` rebuilds both in under ten seconds after a small change, for trying things out.
 - **Translation works with `proxy_protocol = true`.** Behind a front that sends a PROXY header (HAProxy, a TCP shield), Titan Proxy now reads the header first and then the player's version, so players on other versions are translated there too, with the real address the header gave passed on to the servers.
 - **Commands work for players on 1.20.4 and older.** Their commands reach the server as "signed" commands (the translator sends them so, for servers that check them), and Titan only read the plain kind: it ignored them, or disconnected the player for the extra data. Titan now reads the command from either and passes over the rest.

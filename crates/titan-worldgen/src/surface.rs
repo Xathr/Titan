@@ -17,7 +17,7 @@ use crate::random::{AnyFactory, Random};
 
 pub const MIN_Y: i32 = -64;
 pub const HEIGHT: i32 = 384;
-const MAX_GEN_Y: i32 = MIN_Y + HEIGHT - 1;
+pub(crate) const MAX_GEN_Y: i32 = MIN_Y + HEIGHT - 1;
 const WAY_BELOW_MIN_Y: i32 = -4064;
 
 pub const AIR: u16 = 0;

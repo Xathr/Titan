@@ -52,11 +52,11 @@ each dimension (`*_features_are_all_known`) fails if one is not.
   file.) The checking program is set to the file's value.
 - Water lakes are not made (the game's biomes have none any more).
 
-## Not offered yet
+## World types
 
-- The game's other world types: amplified and large biomes. Their settings
-  and noises are already in `data/worldgen.json`; the overworld still reads
-  only the normal settings.
+The usual world, amplified and large biomes are all made, each checked against
+the game (`ore_features_match_the_game`, `amplified_worlds_match_the_game`,
+`large_biome_worlds_match_the_game`).
 
 ## How to check a feature
 

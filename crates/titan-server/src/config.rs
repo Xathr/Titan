@@ -370,12 +370,15 @@ world_dir = {world}
 autosave_seconds = {autosave}
 
 # What a NEW world looks like (an existing world keeps its own):
-#   "vanilla" = Minecraft's own world generator: the same land, seas,
-#               mountains, rivers, biomes, ore and underground water as the
-#               real game makes from the same seed. (Caves are carved and
-#               trees planted only in later versions.)
-#   "terrain" = Titan's own simpler hills, seas, caves and trees
-#   "flat"    = an endless flat grass plain
+#   "vanilla"      = Minecraft's own world generator: the same land, caves,
+#                    structures and everything else as the real game makes
+#                    from the same seed
+#   "amplified"    = the game's amplified world: towering mountains and deep
+#                    valleys (heavier to generate)
+#   "large_biomes" = the game's large biomes world: every biome four times
+#                    as wide
+#   "terrain"      = Titan's own simpler hills, seas, caves and trees
+#   "flat"         = an endless flat grass plain
 world_type = "{world_type}"
 
 # How many threads make new terrain. 0 = three quarters of the cores (at least 1),
@@ -458,7 +461,7 @@ seed = {seed}
             return Err(ConfigError::Invalid("compression_threshold must be -1 (off) or at least 0".into()));
         }
         if crate::terrain::Kind::parse(&self.world_type).is_none() {
-            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"terrain\" or \"flat\"".into()));
+            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"amplified\", \"large_biomes\", \"terrain\" or \"flat\"".into()));
         }
         if !crate::gamerules::DIFFICULTIES.contains(&self.difficulty.as_str()) {
             return Err(ConfigError::Invalid("difficulty must be \"peaceful\", \"easy\", \"normal\" or \"hard\"".into()));

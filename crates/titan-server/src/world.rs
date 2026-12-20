@@ -585,7 +585,8 @@ impl World {
             None => {
                 // A world from the game or Paper carries its seed; use it.
                 let chosen = match crate::leveldat::read_seed(dir) {
-                    Some(found) => (Kind::Vanilla, found),
+                    // the game's world type too: amplified and large biomes are made the same way here
+                    Some(found) => (crate::leveldat::read_overworld_settings(dir).and_then(|s| Kind::parse(&s)).filter(|k| k.is_vanilla_overworld()).unwrap_or(Kind::Vanilla), found),
                     None if loaded.is_empty() => (wanted, seed),
                     None => (Kind::Flat, 0),
                 };
@@ -596,17 +597,17 @@ impl World {
         let mut world = Self::with_generator(biome, blocks, kind, seed);
         world.chunks = RwLock::new(loaded.into_iter().map(|(key, sections)| (key, Chunk::from_sections(sections))).collect());
         world.storage = Some(storage);
-        if matches!(kind, Kind::Vanilla | Kind::Nether | Kind::End) {
+        if kind.is_generated() {
             world.gen_store = crate::genstore::GenStore::open(dir, kind.name(), seed);
         }
-        if kind == Kind::Vanilla {
+        if kind.is_vanilla_overworld() {
             // A world made before already knows its spawn: the generator is not
             // needed (nor built) until a chunk has to be made.
             if let Some(spawn) = crate::leveldat::read_spawn(dir) {
                 world.generator.set_spawn(spawn);
             }
             let (x, y, z) = world.spawn();
-            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32)) {
+            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32), kind.overworld_settings()) {
                 tracing::warn!(%err, "could not write level.dat");
             }
         }
@@ -682,7 +683,7 @@ impl World {
     /// looking at them costs nothing.
     pub fn is_resident(&self, cx: i32, cz: i32) -> bool {
         // Only the game's own generator is slow enough for this to matter.
-        !matches!(self.generator.kind(), Kind::Vanilla | Kind::Nether | Kind::End) || self.read().contains_key(&(cx, cz)) || self.cache.lock().unwrap_or_else(|e| e.into_inner()).section((cx, cz)).is_some()
+        !self.generator.kind().is_generated() || self.read().contains_key(&(cx, cz)) || self.cache.lock().unwrap_or_else(|e| e.into_inner()).section((cx, cz)).is_some()
     }
 
     /// The block at a place if its chunk is in memory; `None` otherwise (the
@@ -700,7 +701,7 @@ impl World {
         if let Some(flat) = &self.flat_sections {
             return Some(flat[section].get(index));
         }
-        if !matches!(self.generator.kind(), Kind::Vanilla | Kind::Nether | Kind::End) {
+        if !self.generator.kind().is_generated() {
             return self.block_at(x, y, z);
         }
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -1367,7 +1368,7 @@ impl World {
     /// generated one after another, using every core. Does nothing for the
     /// worlds that generate quickly.
     pub fn generate_missing(&self, keys: &[(i32, i32)]) {
-        if !matches!(self.generator.kind(), Kind::Vanilla | Kind::Nether | Kind::End) {
+        if !self.generator.kind().is_generated() {
             return;
         }
         let missing: Vec<(i32, i32)> = {

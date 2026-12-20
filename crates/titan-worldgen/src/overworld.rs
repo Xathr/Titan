@@ -295,7 +295,14 @@ impl Overworld {
     /// Like [`new`](Self::new), sharing the biome table (and so the game's
     /// habit of remembering its last lookup) with other worlds.
     pub fn with_table(data: &Data, seed: i64, table: std::sync::Arc<BiomeTable>) -> Self {
-        let settings = data.settings("minecraft:overworld").expect("overworld settings");
+        Self::with_settings(data, seed, table, "minecraft:overworld")
+    }
+
+    /// The overworld of one of the game's world types: `minecraft:overworld`, or
+    /// `minecraft:amplified` (taller mountains, deeper valleys) or `minecraft:large_biomes`
+    /// (every biome four times as wide). They differ only in their noise settings.
+    pub fn with_settings(data: &Data, seed: i64, table: std::sync::Arc<BiomeTable>, name: &str) -> Self {
+        let settings = data.settings(name).expect("overworld settings");
         let mut world = World::new(data, seed);
         let router = &settings["noise_router"];
         let final_density = world.function(router["final_density"].as_str().expect("final_density"));
@@ -314,11 +321,11 @@ impl Overworld {
         };
         let sea_level = settings["sea_level"].as_i64().expect("sea_level") as i32;
         let sea_level_for_surface = settings["sea_level"].as_i64().expect("sea_level") as i32;
-        let mut surface = SurfaceBuilder::new(data, &mut world, sea_level_for_surface);
+        let mut surface = SurfaceBuilder::of(data, &mut world, sea_level_for_surface, name, (MIN_Y, crate::surface::MAX_GEN_Y));
         let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let structures = crate::structure::Structures::new(data, seed, &biome_names);
-        let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
+        let biomes = BiomeSource { climate: Climate::of(data, &mut world, name), table, zoom_seed: zoom::zoom_seed(seed) };
         Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level, lava_sea: false }, seed, caves: true, nether: false, end: None, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
@@ -1819,10 +1826,27 @@ mod tests {
 
     #[test]
     fn ore_features_match_the_game() {
+        check_fixtures(include_str!("../tests/feature_fixtures.txt"), "minecraft:overworld");
+    }
+
+    /// The amplified world type: terrain, caves and features, block for block as the game makes them.
+    #[test]
+    fn amplified_worlds_match_the_game() {
+        check_fixtures(include_str!("../tests/amplified_fixtures.txt"), "minecraft:amplified");
+    }
+
+    /// The large biomes world type, the same way.
+    #[test]
+    fn large_biome_worlds_match_the_game() {
+        check_fixtures(include_str!("../tests/large_biomes_fixtures.txt"), "minecraft:large_biomes");
+    }
+
+    /// Compares chunks made with the noise settings `settings` with fixture lines from the game
+    /// (`D seed middle-x middle-z dx dz hash counts`, and `S step features...` for the order).
+    fn check_fixtures(text: &str, settings: &str) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let data = Data::load();
         let table = std::sync::Arc::new(BiomeTable::load());
-        let text = include_str!("../tests/feature_fixtures.txt");
         let mut worlds: std::collections::HashMap<i64, Overworld> = std::collections::HashMap::new();
         // The lines of each region of nine chunks, in the order they appear.
         type Group<'a> = ((i64, i32, i32), Vec<&'a str>);
@@ -1831,7 +1855,7 @@ mod tests {
             let p: Vec<&str> = line.split(' ').collect();
             if p[0] == "S" {
                 let step: usize = p[1].parse().unwrap();
-                let world = worlds.entry(1).or_insert_with(|| Overworld::with_table(&data, 1, table.clone()).without_land_shaping());
+                let world = worlds.entry(1).or_insert_with(|| Overworld::with_settings(&data, 1, table.clone(), settings).without_land_shaping());
                 let got = world.decorator().step_names(step).join(" ");
                 assert_eq!(got, p[2..].join(" "), "order of step {step}");
                 continue;
@@ -1848,7 +1872,7 @@ mod tests {
             }
         }
         for ((seed, _, _), _) in &groups {
-            worlds.entry(*seed).or_insert_with(|| Overworld::with_table(&data, *seed, table.clone()).without_land_shaping());
+            worlds.entry(*seed).or_insert_with(|| Overworld::with_settings(&data, *seed, table.clone(), settings).without_land_shaping());
         }
         let next = AtomicUsize::new(0);
         let results = std::sync::Mutex::new((0usize, Vec::<String>::new()));
@@ -1890,7 +1914,7 @@ mod tests {
                             // Two chunks of the fixtures differ by a few blocks of the terrain itself
                             // (18 packed ice blocks that are snow, and one cave block at a chunk
                             // edge), before any feature runs; they are known and left out.
-                            let known = matches!((*seed, *cx, *cz, dx, dz), (-99, 70, -50, 1, -1) | (4242, -134, 256, -1, 1));
+                            let known = settings == "minecraft:overworld" && matches!((*seed, *cx, *cz, dx, dz), (-99, 70, -50, 1, -1) | (4242, -134, 256, -1, 1));
                             if !known && (got != want || hash != p[6].parse::<u64>().unwrap()) {
                                 wrong.push(format!("seed {seed} middle {cx} {cz} chunk {dx} {dz}: {}", diff_counts(&got, &want)));
                             }
