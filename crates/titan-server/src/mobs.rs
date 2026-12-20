@@ -54,6 +54,8 @@ const BEE_FLAGS: u8 = 18;
 const BEE_NECTAR: u8 = 8;
 /// Where a wolf's or cat's flags are (sitting 1, tamed 4).
 const TAMABLE_FLAGS: u8 = 18;
+/// A wolf's head on one side, begging.
+const WOLF_INTERESTED: u8 = 20;
 const TAMABLE_SITTING: u8 = 1;
 const TAMABLE_TAME: u8 = 4;
 /// Where a sheep's wool (its colour, and 0x10 once shorn) is kept in its entity data.
@@ -1465,6 +1467,9 @@ impl Kind {
             Kind::Mooshroom => matches!(food, "wheat"),
             Kind::Camel => matches!(food, "cactus"),
             Kind::Armadillo => matches!(food, "spider_eye"),
+            // The game's `wolf_food` (meat and fish) and `cat_food`.
+            Kind::Wolf => wolf_food(food).is_some(),
+            Kind::Cat => matches!(food, "cod" | "salmon"),
             _ => false,
         }
     }
@@ -1513,6 +1518,10 @@ impl Kind {
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// A wolf begging (head on one side) at a player holding a bone or meat: ticks left.
+    beg: u16,
+    /// A wolf wet from water, to shake itself dry once out.
+    wet: bool,
     /// A phantom's flight (the game's `Phantom`): the point it circles over, where it is
     /// making for, whether it is swooping, ticks to its next swoop, its speed, and its
     /// circling (angle, distance, height, which way round); and whether it had a target.
@@ -2346,10 +2355,30 @@ impl Mobs {
 
     pub fn tame_or_sit(&self, shared: &Shared, entity_id: i32, player: Uuid, held: Option<&str>) -> Option<bool> {
         let mut state = self.state();
-        let State { list, rng, earned, .. } = &mut *state;
+        let State { list, rng, earned, lovers, .. } = &mut *state;
         let m = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0 && matches!(m.kind, Kind::Wolf | Kind::Cat))?;
         if m.tamed {
             if m.owner != Some(player) {
+                return None;
+            }
+            // Its food heals it when hurt; at full health it is ready to breed (the game's
+            // `mobInteract`). A dye is for its collar, not for sitting down.
+            if let Some(food) = held.filter(|f| m.kind.eats(f)) {
+                let most = if m.kind == Kind::Wolf { 40.0 } else { m.kind.health() };
+                if m.health < most {
+                    let heal = if m.kind == Kind::Wolf { 2.0 * wolf_food(food).unwrap_or(1.0) } else { 2.0 };
+                    m.health = (m.health + heal).min(most);
+                    return Some(true);
+                }
+                if m.baby == 0 && m.love == 0 && m.rest == 0 {
+                    m.love = LOVE_TICKS;
+                    shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 18 }), cell(m.pos.0), cell(m.pos.2));
+                    lovers.insert(entity_id, player);
+                    return Some(true);
+                }
+                return None;
+            }
+            if held.is_some_and(|h| h.ends_with("_dye")) {
                 return None;
             }
             m.sitting = !m.sitting;
@@ -2809,7 +2838,8 @@ impl Mobs {
             shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 16 }), cell(m.pos.0), cell(m.pos.2));
             return true;
         }
-        if !m.kind.eats(food) {
+        // Wolves and cats are fed by their owners only (see `tame_or_sit`).
+        if !m.kind.eats(food) || matches!(m.kind, Kind::Wolf | Kind::Cat) {
             return false;
         }
         if m.baby > 0 {
@@ -3045,12 +3075,25 @@ impl Mobs {
             m.path.clear();
             m.wait = 0;
         }
+        let pack = (m.kind == Kind::Wolf && m.dead == 0 && by.is_some()).then(|| (m.pos, m.owner, by.map(|b| b.0)));
         // Zombified piglins stand together: those near one that is hurt turn on the player too.
         if m.kind == Kind::ZombifiedPiglin && by.is_some() {
             let at = m.pos;
             for other in list.iter_mut().filter(|o| o.kind == Kind::ZombifiedPiglin && o.dead == 0) {
                 if (other.pos.0 - at.0).powi(2) + (other.pos.2 - at.2).powi(2) < 400.0 {
                     other.angry = ANGRY_TICKS;
+                }
+            }
+        }
+        // A wolf calls its pack: wolves near it (sixteen blocks across, ten up or down) with
+        // nobody to go for and the same owner turn on whoever hurt it, unless it is their
+        // owner (the game's HurtByTargetGoal, alerting others).
+        if let Some((at, owner, who)) = pack {
+            for other in list.iter_mut().filter(|o| o.kind == Kind::Wolf && o.dead == 0 && o.id != entity_id && o.prey.is_none() && o.owner == owner && o.owner != who) {
+                if (other.pos.0 - at.0).abs() <= 16.0 && (other.pos.2 - at.2).abs() <= 16.0 && (other.pos.1 - at.1).abs() <= 10.0 {
+                    other.angry = ANGRY_TICKS;
+                    other.prey = who;
+                    other.unseen = 0;
                 }
             }
         }
@@ -3159,14 +3202,18 @@ impl Mobs {
             lovers.retain(|id, _| list.iter().any(|m| m.id == *id && m.love > 0 && m.dead == 0));
         }
         // Two fed animals of a kind that meet have a baby, which takes after one of them.
-        let mut born: Vec<(Kind, (f64, f64, f64), i32)> = Vec::new();
+        // Young to come: what, where, which look, and whose (a tamed pair's).
+        type Young = (Kind, (f64, f64, f64), i32, Option<Uuid>);
+        let mut born: Vec<Young> = Vec::new();
         for i in 0..list.len() {
             if list[i].love == 0 || list[i].dead > 0 {
                 continue;
             }
             let (kind, at) = (list[i].kind, list[i].pos);
             let courted = |j: usize| list[i].view.courting >= 60 || list[j].view.courting >= 60;
-            let mate = (i + 1..list.len()).find(|&j| list[j].love > 0 && list[j].dead == 0 && list[j].kind == kind && (list[j].pos.0 - at.0).powi(2) + (list[j].pos.1 - at.1).powi(2) + (list[j].pos.2 - at.2).powi(2) < 9.0 && courted(j));
+            // Wolves and cats mate only tamed, and not while sitting (the game's `canMate`).
+            let pet = |k: usize| !matches!(kind, Kind::Wolf | Kind::Cat) || (list[k].tamed && !list[k].sitting);
+            let mate = (i + 1..list.len()).find(|&j| list[j].love > 0 && list[j].dead == 0 && list[j].kind == kind && (list[j].pos.0 - at.0).powi(2) + (list[j].pos.1 - at.1).powi(2) + (list[j].pos.2 - at.2).powi(2) < 9.0 && courted(j) && pet(i) && pet(j));
             if let Some(j) = mate {
                 for k in [i, j] {
                     list[k].love = 0;
@@ -3176,10 +3223,11 @@ impl Mobs {
                 for who in [a, b].into_iter().flatten().collect::<std::collections::BTreeSet<_>>() {
                     earned.push((who, "bred_animals", kind.name(), None));
                 }
-                born.push((kind, at, list[if rng.next() % 2 == 0 { i } else { j }].look));
+                let owner = list[i].owner.filter(|_| matches!(kind, Kind::Wolf | Kind::Cat));
+                born.push((kind, at, list[if rng.next() % 2 == 0 { i } else { j }].look, owner));
             }
         }
-        for (kind, at, look) in born {
+        for (kind, at, look, owner) in born {
             // Frogs have tadpoles, a few at a time, which grow into frogs of wherever they grow up.
             if kind == Kind::Frog {
                 for _ in 0..2 + rng.next() % 4 {
@@ -3191,8 +3239,18 @@ impl Mobs {
             let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default() };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
-            let m = Mob { look, ..m };
+            let mut m = Mob { look, ..m };
             show_variety(shared, &m);
+            // A tamed pair's young is their owner's too.
+            if let Some(owner) = owner {
+                m.tamed = true;
+                m.owner = Some(owner);
+                m.home = Some((cell(at.0) >> 4, cell(at.2) >> 4));
+                if kind == Kind::Wolf {
+                    m.health = 40.0;
+                }
+                shared.players.broadcast_near(frame(&tame_data(&m)), cell(at.0), cell(at.2));
+            }
             list.push(m);
         }
         if ticks % 20 == 0 {
@@ -3238,6 +3296,9 @@ impl Mobs {
         for m in list.iter_mut() {
             if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) && m.dead == 0 {
                 guardian_tick(shared, m, &targets, ticks);
+            }
+            if m.kind == Kind::Wolf && m.dead == 0 {
+                wolf_tick(shared, m, &holding, rng);
             }
             // A piglin goes for gold lying within nine blocks and picks it up (the game's
             // GoToWantedItem and pickUpItem); one it cannot get to in ten seconds it leaves
@@ -3734,7 +3795,18 @@ impl Mobs {
                     }
                 } else {
                     m.hunting = false;
-                    if m.tamed && m.sitting {
+                    // A pet in love goes to its mate within eight blocks, unless its owner is more
+                    // than ten off (the game's FollowOwnerGoal comes before its BreedGoal).
+                    let owner_far = m.owner.and_then(|o| owners.get(&o)).is_some_and(|&at| d2(at) > 100.0);
+                    let mate = (m.love > 0 && !m.sitting && !owner_far).then(|| in_love.iter().filter(|l| l.0 != m.id && l.2 == m.kind && d2(l.1) < 64.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)))).flatten();
+                    if let Some(mate) = mate {
+                        m.target = Some((mate.1 .0, mate.1 .2));
+                        m.view.courting = m.view.courting.saturating_add(1);
+                    } else {
+                        m.view.courting = 0;
+                    }
+                    if mate.is_some() {
+                    } else if m.tamed && m.sitting {
                         m.target = None;
                         m.path.clear();
                     } else if let Some(&at) = m.owner.and_then(|o| owners.get(&o)).filter(|_| m.tamed) {
@@ -4734,6 +4806,8 @@ fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, 
             None,
         ),
         Kind::Phantom => (&[(|k| k == Kind::Cat, 16.0, 1.0, 1.0)], None),
+        // A wild wolf keeps well away from llamas (the game's WolfAvoidEntityGoal).
+        Kind::Wolf if !m.tamed => (&[(|k| matches!(k, Kind::Llama | Kind::TraderLlama), 24.0, 1.5, 1.5)], None),
         _ => return None,
     };
     // Within its distance, and three blocks up or down.
@@ -5440,6 +5514,36 @@ fn guardian_beam(shared: &Shared, m: &mut Mob, id: Uuid, p: (f64, f64, f64), dam
         shared.players.harm_player(id, shared.rules.monster_damage(magic), "indirect_magic");
         shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, (0.0, 0.0));
         guardian_beam_off(shared, m);
+    }
+}
+
+/// A wolf's own ways each tick: it begs, head on one side, at a player within eight
+/// blocks holding a bone or wolf food, for two to four seconds at a time (the game's
+/// `BegGoal`); and once out of water and on the ground it shakes itself dry.
+fn wolf_tick(shared: &Shared, m: &mut Mob, holding: &[crate::players::Holding], rng: &mut Rng) {
+    let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
+    let tempting = holding.iter().filter(|h| d2(h.1) < 64.0 && h.2.iter().flatten().any(|item| *item == "bone" || wolf_food(item).is_some())).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)));
+    let begging = m.view.beg > 0;
+    match tempting {
+        Some(h) if m.angry == 0 && !m.hunting => {
+            if m.view.beg == 0 {
+                m.view.beg = 40 + (rng.next() % 40) as u16;
+            }
+            m.view.beg -= 1;
+            m.view.gaze = 2;
+            m.view.gaze_player = false;
+            m.view.gaze_at = (h.1 .0, h.1 .1 + 1.62, h.1 .2);
+        }
+        _ => m.view.beg = 0,
+    }
+    if begging != (m.view.beg > 0) {
+        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(WOLF_INTERESTED, m.view.beg > 0)] }), cell(m.pos.0), cell(m.pos.2));
+    }
+    if water_at(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)) {
+        m.view.wet = true;
+    } else if m.view.wet && m.on_ground {
+        m.view.wet = false;
+        shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 8 }), cell(m.pos.0), cell(m.pos.2));
     }
 }
 
@@ -7648,6 +7752,22 @@ fn weapon_bonus(gear: &[(u8, &str)]) -> f32 {
     })
 }
 
+/// How filling a wolf's food is (its nutrition), if it is wolf food (the game's
+/// `wolf_food` tag: meat, fish and rabbit stew). A tamed wolf fed is healed twice that.
+fn wolf_food(food: &str) -> Option<f32> {
+    Some(match food {
+        "beef" | "porkchop" | "rabbit" => 3.0,
+        "cooked_beef" | "cooked_porkchop" => 8.0,
+        "chicken" | "mutton" | "cod" | "salmon" => 2.0,
+        "cooked_chicken" | "cooked_mutton" | "cooked_salmon" => 6.0,
+        "cooked_rabbit" | "cooked_cod" => 5.0,
+        "rotten_flesh" => 4.0,
+        "tropical_fish" | "pufferfish" => 1.0,
+        "rabbit_stew" => 10.0,
+        _ => return None,
+    })
+}
+
 /// The packet showing what a creature holds and wears.
 fn gear_packet(m: &Mob) -> titan_protocol::packets::play::SetEquipment {
     let entries = m.gear.iter().filter_map(|&(slot, name)| Some((slot, if name == CAPTAIN_BANNER { ominous_banner() } else { crate::drops::stack_of(crate::drops::item_named(name)?, 1) }))).collect();
@@ -8247,6 +8367,50 @@ mod tests {
         assert!(t > 85, "only after holding the laser on them: {t}");
         assert_eq!(harm.map(|h| h.1), Some("indirect_magic"));
         assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.view.beam.is_none()), "and it starts again");
+    }
+
+    #[test]
+    fn tamed_wolves_fed_meat_have_a_pup_of_their_own_and_wolves_beg_at_a_bone() {
+        let shared = flat_with_a_player();
+        let player = Uuid::from_u128(1);
+        let mut rng = Rng(11);
+        let mut ids = Vec::new();
+        for x in [10.5, 12.5] {
+            let w = make(&shared, Kind::Wolf, (x, -60.0, 14.5), Some((0, 0)), &mut rng);
+            ids.push(w.id);
+            shared.mobs.state().list.push(w);
+        }
+        for &id in &ids {
+            for _ in 0..40 {
+                if shared.mobs.state().list.iter().any(|m| m.id == id && m.tamed) {
+                    break;
+                }
+                shared.mobs.tame_or_sit(&shared, id, player, Some("bone"));
+            }
+            assert_eq!(shared.mobs.tame_or_sit(&shared, id, player, None), Some(false), "it stands up");
+            assert_eq!(shared.mobs.tame_or_sit(&shared, id, player, Some("cooked_beef")), Some(true), "fed at full health, it is ready to breed");
+        }
+        assert!(!shared.mobs.feed(&shared, ids[0], "beef", player), "not the way animals are fed");
+        let mut pup = None;
+        for t in 1..400 {
+            shared.mobs.tick(&shared, t);
+            pup = shared.mobs.state().list.iter().find(|m| m.kind == Kind::Wolf && m.baby > 0).map(|m| (m.tamed, m.owner));
+            if pup.is_some() {
+                break;
+            }
+        }
+        assert_eq!(pup, Some((true, Some(player))), "the pup is theirs");
+        // A wild wolf begs at a bone held near it.
+        let wild = make(&shared, Kind::Wolf, (14.5, -60.0, 12.5), None, &mut rng);
+        let wild_id = wild.id;
+        shared.mobs.state().list.push(wild);
+        let holding = [(player, (12.0, -60.0, 12.0), [Some("bone"), None])];
+        let mut state = shared.mobs.state();
+        let m = state.list.iter_mut().find(|m| m.id == wild_id).unwrap();
+        wolf_tick(&shared, m, &holding, &mut rng);
+        assert!(m.view.beg > 0);
+        wolf_tick(&shared, m, &[], &mut rng);
+        assert_eq!(m.view.beg, 0, "and stops when it is put away");
     }
 
     #[test]
