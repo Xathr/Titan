@@ -28,6 +28,9 @@
 //! the `.wasm` file into the server's `plugins` folder. Only the events you
 //! write are exported, so the server never calls a plugin for nothing.
 //!
+//! The same library writes plugins for Titan Proxy: see the [`proxy`] module
+//! for the calls and events it has.
+//!
 //! See `docs/PLUGINS.md` in Titan for what each call and event does.
 
 #![allow(clippy::missing_safety_doc)]
@@ -494,6 +497,46 @@ pub mod net {
     }
 }
 
+// --- Titan Proxy ------------------------------------------------------------
+
+/// Calls only Titan Proxy has, for plugins in the proxy's `plugins` folder.
+///
+/// The proxy also has these of the calls above, which work as they do on the
+/// server: `log`, `broadcast`, `tell`, `kick`, `register_command`,
+/// `run_command` (a proxy console command), `player_count`,
+/// `online_players` (everyone on the proxy), `is_op` (a proxy admin), `uuid`,
+/// the storage, `read_config` and `write_default_config`, `schedule`,
+/// `cancel_timer`, `now_millis` and `random`. A plugin using any other call
+/// is for the server only, and the proxy says so when it will not load it.
+///
+/// The proxy's events are `on_load!`, `on_join!`, `on_leave!`, `on_switch!`,
+/// `on_command!`, `on_command_any!`, `on_timer!`, `on_second!` and
+/// `on_server_stop!`.
+pub mod proxy {
+    use crate::{read_out, sys};
+
+    /// Sends a player to a server (or a group of them) by its name in the proxy's settings.
+    pub fn send_to_server(player: &str, server: &str) {
+        unsafe { sys::send_to_server(player.as_ptr(), player.len(), server.as_ptr(), server.len()) }
+    }
+
+    /// The server a player is on (empty while they move between servers); `None` if they are not online.
+    pub fn server_of(player: &str) -> Option<String> {
+        read_out(32, |p, c| unsafe { sys::get_player_server(player.as_ptr(), player.len(), p, c) })
+    }
+
+    /// The servers in the proxy's settings.
+    pub fn servers() -> Vec<String> {
+        read_out(256, |p, c| unsafe { sys::server_names(p, c) }).unwrap_or_default().lines().map(str::to_owned).collect()
+    }
+
+    /// How many players are on a server; `None` if it is not answering or not a server.
+    pub fn players_on(server: &str) -> Option<usize> {
+        let count = unsafe { sys::server_player_count(server.as_ptr(), server.len()) };
+        (count >= 0).then_some(count as usize)
+    }
+}
+
 // --- Events -----------------------------------------------------------------
 
 /// Defines an event with no arguments.
@@ -603,6 +646,19 @@ two_text_event! {
     /// A player completed an advancement, for example `story/mine_stone`.
     /// `on_advancement!(|player, advancement| { ... });`
     on_advancement;
+}
+
+/// Titan Proxy: a player is now on server `to`, having been on `from` (empty
+/// when they have just joined). `on_switch!(|player, from, to| { ... });`
+#[macro_export]
+macro_rules! on_switch {
+    ($handler:expr) => {
+        #[unsafe(no_mangle)]
+        pub extern "C" fn on_switch(pp: *const u8, pl: usize, fp: *const u8, fl: usize, tp: *const u8, tl: usize) {
+            let handler: fn(&str, &str, &str) = $handler;
+            handler(unsafe { $crate::__private::text(pp, pl) }, unsafe { $crate::__private::text(fp, fl) }, unsafe { $crate::__private::text(tp, tl) })
+        }
+    };
 }
 
 /// A player breaks a block; return true to keep it. `on_block_break!(|player, x, y, z| false);`

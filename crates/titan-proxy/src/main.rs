@@ -12,6 +12,7 @@ mod config;
 mod ids;
 mod legacy;
 mod log;
+mod plugins;
 mod session;
 mod state;
 mod text;
@@ -102,6 +103,17 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
     updates::check(proxy.config().update_check);
     tokio::spawn(backend::watch_servers(proxy.clone()));
     tokio::spawn(report_usage(proxy.clone()));
+    proxy.plugins.start(&proxy);
+    // Plugins' timers, twenty times a second.
+    let ticking = proxy.clone();
+    tokio::spawn(async move {
+        let mut every = tokio::time::interval(Duration::from_millis(50));
+        every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            every.tick().await;
+            ticking.plugins.tick(&ticking);
+        }
+    });
     info!("Done ({:.3}s)! For help, type \"help\"; \"stop\" or Ctrl+C stops.", log::uptime());
 
     let (lines_tx, mut lines) = tokio::sync::mpsc::unbounded_channel::<String>();
@@ -142,6 +154,7 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
         }
     }
     info!("Stopping the proxy");
+    proxy.plugins.on_stop(&proxy);
     for player in proxy.everyone() {
         player.ask(Control::Kick(proxy.say(|m| &m.shutdown, &player.identity.name, &[])));
     }
@@ -190,6 +203,13 @@ fn connection(stream: tokio::net::TcpStream, peer: std::net::SocketAddr, proxy: 
         }
         proxy.note_connection(-1);
     });
+}
+
+/// A command run by a plugin, as if typed at the console (it cannot stop the proxy).
+pub(crate) fn console_command(proxy: &Proxy, line: &str) {
+    if !command(proxy, line) {
+        warn!("a plugin cannot stop the proxy");
+    }
 }
 
 /// A command typed at the console. False to stop the proxy.
@@ -282,8 +302,21 @@ fn command(proxy: &Proxy, line: &str) -> bool {
             let mb = |bytes: u64| format!("{:.1} MB", bytes as f64 / 1_048_576.0);
             info!("{} reads ({}), {} writes ({}) since the proxy started", READS.load(Relaxed), mb(BYTES_IN.load(Relaxed)), WRITES.load(Relaxed), mb(BYTES_OUT.load(Relaxed)));
         }
+        "plugins" | "pl" => match words.next() {
+            Some("reload") => {
+                proxy.plugins.reload(proxy);
+                info!("Plugins read again: {}", list_or_none(&proxy.plugins.names()));
+            }
+            _ => {
+                info!("Plugins ({}): {}", proxy.plugins.names().len(), list_or_none(&proxy.plugins.names()));
+                for command in proxy.plugins.commands() {
+                    info!("  /{}§7 - {} ({}{})", command.name, command.help, command.plugin, if command.op_only { ", admins only" } else { "" });
+                }
+            }
+        },
         "help" | "?" => {
             info!("reload                    read titan-proxy.toml again, without disconnecting anyone");
+            info!("plugins [reload]          the plugins in the plugins folder (and read it again)");
             info!("stats                     CPU and RAM in use, and how much has passed through");
             info!("list                      who is online, by server");
             info!("send <player|all> <server>  move players to a server");
@@ -295,4 +328,9 @@ fn command(proxy: &Proxy, line: &str) -> bool {
         other => info!("Unknown command \"{other}\". Type \"help\"."),
     }
     true
+}
+
+/// Names in a list, or "none".
+fn list_or_none(names: &[String]) -> String {
+    if names.is_empty() { "none".to_owned() } else { names.join(", ") }
 }

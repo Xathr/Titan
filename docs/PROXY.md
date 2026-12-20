@@ -314,6 +314,7 @@ Type these into the proxy's window:
 | `alert <message>` | Say something to everyone. |
 | `maintenance on [kick]`, `maintenance off` | Close or open the network. |
 | `reload` | Read `titan-proxy.toml` again. |
+| `plugins [reload]` | The plugins loaded and the commands they add (and load them again). |
 | `stats` | CPU and RAM in use, and how much data has passed through. |
 | `stop` | Shut down. |
 
@@ -375,9 +376,17 @@ straight through. And remember that with `online_mode` on, everything to
 and from players is encrypted, which is the one cost that grows with
 traffic.
 
+## Plugins
+
+The proxy runs its own plugins: `.wasm` files in the `plugins` folder beside
+`titan-proxy.toml`, written in Rust with the same library as Titan's server
+plugins. They can greet players, add commands that work across the network,
+send players between servers and keep track of who is where. See
+[Plugins for Titan Proxy](PLUGINS.md#plugins-for-titan-proxy).
+
 ## What it doesn't do
 
-- It can't run Velocity or BungeeCord plugins.
+- It can't run Velocity or BungeeCord plugins (it has [its own](#plugins)).
 - It doesn't translate between Minecraft versions.
 - Minecraft older than 1.8 and Bedrock players can't join through it.
 

@@ -1,0 +1,639 @@
+//! Plugins for the proxy: `.wasm` files in the `plugins` folder beside its
+//! settings, run in the same small sandboxed interpreter as Titan's own
+//! plugins, and written with the same `titan-plugin` library.
+//!
+//! A plugin reaches the proxy only through the functions it imports from the
+//! `titan` module. Those it shares with the server (log, tell, kick, timers,
+//! storage, its settings file and so on) have the same names and meaning, so a
+//! plugin that only uses them runs on either; the proxy adds its own (sending a
+//! player to a server, which server they are on, the servers there are). Every
+//! call into a plugin has a budget of work, so one that loops forever is
+//! stopped, not the proxy. What it asks for is carried out once it returns.
+//! See `docs/PLUGINS.md`.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock, Weak};
+
+use wasmi::{Caller, Config, Engine, Extern, Instance, Linker, Memory, Module, Store, Val};
+
+use crate::state::{Control, Proxy};
+use crate::{info, warn};
+
+/// How much work one call into a plugin may do before it is stopped.
+const FUEL_PER_CALL: u64 = 20_000_000;
+/// The most bytes of text a plugin may hand the proxy at once.
+const MAX_TEXT: u32 = 64 * 1024;
+
+/// Something a plugin asked the proxy to do.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Log(String),
+    Broadcast(String),
+    Message { player: String, text: String },
+    Command(String),
+    Kick { player: String, reason: String },
+    Send { player: String, server: String },
+    Register { name: String, help: String, op_only: bool },
+    /// Call the plugin's `on_timer(id)` after `delay` ticks (twentieths of a second), then every `period` if above 0.
+    Schedule { id: i32, delay: i32, period: i32 },
+    Cancel { id: i32 },
+}
+
+/// A command a plugin added.
+#[derive(Debug, Clone)]
+pub struct PluginCommand {
+    pub name: String,
+    pub help: String,
+    pub op_only: bool,
+    pub plugin: String,
+}
+
+struct Timer {
+    plugin: String,
+    id: i32,
+    due: i64,
+    period: i64,
+}
+
+/// What a plugin's calls see while it runs.
+#[derive(Default)]
+struct Host {
+    actions: Vec<Action>,
+    proxy: Weak<Proxy>,
+    storage: BTreeMap<String, String>,
+    storage_file: Option<PathBuf>,
+    storage_changed: bool,
+}
+
+fn read_storage(path: &Path) -> BTreeMap<String, String> {
+    let unescape = |s: &str| {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars();
+        while let Some(c) = chars.next() {
+            if c == '\\' {
+                match chars.next() {
+                    Some('t') => out.push('\t'),
+                    Some('n') => out.push('\n'),
+                    Some(other) => out.push(other),
+                    None => {}
+                }
+            } else {
+                out.push(c);
+            }
+        }
+        out
+    };
+    std::fs::read_to_string(path).unwrap_or_default().lines().filter_map(|line| line.split_once('\t')).map(|(k, v)| (unescape(k), unescape(v))).collect()
+}
+
+fn write_storage(path: &Path, storage: &BTreeMap<String, String>) {
+    let escape = |s: &str| s.replace('\\', "\\\\").replace('\t', "\\t").replace('\n', "\\n");
+    let text: String = storage.iter().map(|(k, v)| format!("{}\t{}\n", escape(k), escape(v))).collect();
+    let temp = path.with_extension("data.tmp");
+    if std::fs::write(&temp, text).and_then(|()| std::fs::rename(&temp, path)).is_err() {
+        warn!("could not save {}", path.display());
+    }
+}
+
+/// Reads text a plugin points at in its memory.
+fn read_text(caller: &Caller<'_, Host>, ptr: i32, len: i32) -> Option<String> {
+    let memory = caller.get_export("memory").and_then(Extern::into_memory)?;
+    let (ptr, len) = (u32::try_from(ptr).ok()?, u32::try_from(len).ok()?);
+    if len > MAX_TEXT {
+        return None;
+    }
+    let mut bytes = vec![0; len as usize];
+    memory.read(caller, ptr as usize, &mut bytes).ok()?;
+    String::from_utf8(bytes).ok()
+}
+
+/// Writes bytes into a plugin's memory if they fit in `capacity`; returns how many it needs.
+fn give_back(caller: &mut Caller<'_, Host>, out: i32, capacity: i32, bytes: &[u8]) -> i32 {
+    let needed = bytes.len() as i32;
+    if needed <= capacity {
+        if let Some(memory) = caller.get_export("memory").and_then(Extern::into_memory) {
+            let _ = memory.write(caller, out.max(0) as usize, bytes);
+        }
+    }
+    needed
+}
+
+fn proxy_of(caller: &Caller<'_, Host>) -> Option<std::sync::Arc<Proxy>> {
+    caller.data().proxy.upgrade()
+}
+
+fn linker(engine: &Engine) -> Linker<Host> {
+    let mut linker = Linker::new(engine);
+    let act = |c: &mut Caller<'_, Host>, action: Action| c.data_mut().actions.push(action);
+    // --- The calls shared with Titan's plugins ---
+    let _ = linker.func_wrap("titan", "log", move |mut c: Caller<'_, Host>, p: i32, l: i32| {
+        if let Some(text) = read_text(&c, p, l) {
+            act(&mut c, Action::Log(text));
+        }
+    });
+    let _ = linker.func_wrap("titan", "broadcast", move |mut c: Caller<'_, Host>, p: i32, l: i32| {
+        if let Some(text) = read_text(&c, p, l) {
+            act(&mut c, Action::Broadcast(text));
+        }
+    });
+    let _ = linker.func_wrap("titan", "send_message", move |mut c: Caller<'_, Host>, np: i32, nl: i32, tp: i32, tl: i32| {
+        if let (Some(player), Some(text)) = (read_text(&c, np, nl), read_text(&c, tp, tl)) {
+            act(&mut c, Action::Message { player, text });
+        }
+    });
+    let _ = linker.func_wrap("titan", "run_command", move |mut c: Caller<'_, Host>, p: i32, l: i32| {
+        if let Some(line) = read_text(&c, p, l) {
+            act(&mut c, Action::Command(line));
+        }
+    });
+    let _ = linker.func_wrap("titan", "kick", move |mut c: Caller<'_, Host>, np: i32, nl: i32, rp: i32, rl: i32| {
+        if let (Some(player), Some(reason)) = (read_text(&c, np, nl), read_text(&c, rp, rl)) {
+            act(&mut c, Action::Kick { player, reason });
+        }
+    });
+    let _ = linker.func_wrap("titan", "register_command", move |mut c: Caller<'_, Host>, np: i32, nl: i32, hp: i32, hl: i32, op_only: i32| {
+        if let (Some(name), Some(help)) = (read_text(&c, np, nl), read_text(&c, hp, hl)) {
+            act(&mut c, Action::Register { name: name.trim_start_matches('/').to_ascii_lowercase(), help, op_only: op_only != 0 });
+        }
+    });
+    let _ = linker.func_wrap("titan", "player_count", |c: Caller<'_, Host>| -> i32 { proxy_of(&c).map_or(0, |p| p.online() as i32) });
+    let _ = linker.func_wrap("titan", "online_players", |mut c: Caller<'_, Host>, out: i32, capacity: i32| -> i32 {
+        let names = proxy_of(&c).map(|p| p.everyone().iter().map(|pl| pl.identity.name.clone()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        give_back(&mut c, out, capacity, names.as_bytes())
+    });
+    let _ = linker.func_wrap("titan", "is_op", |c: Caller<'_, Host>, np: i32, nl: i32| -> i32 {
+        let (Some(proxy), Some(name)) = (proxy_of(&c), read_text(&c, np, nl)) else { return 0 };
+        let uuid = proxy.find(&name).map(|p| p.identity.uuid).unwrap_or_default();
+        proxy.config().is_admin(&name, uuid).into()
+    });
+    let _ = linker.func_wrap("titan", "get_player_uuid", |mut c: Caller<'_, Host>, np: i32, nl: i32, out: i32, capacity: i32| -> i32 {
+        let found = read_text(&c, np, nl).and_then(|name| proxy_of(&c)?.find(&name)).map(|p| p.identity.uuid.to_string());
+        match found {
+            Some(uuid) => give_back(&mut c, out, capacity, uuid.as_bytes()),
+            None => -1,
+        }
+    });
+    let _ = linker.func_wrap("titan", "storage_get", |mut c: Caller<'_, Host>, kp: i32, kl: i32, out: i32, capacity: i32| -> i32 {
+        let value = read_text(&c, kp, kl).and_then(|k| c.data().storage.get(&k).cloned());
+        match value {
+            Some(v) => give_back(&mut c, out, capacity, v.as_bytes()),
+            None => -1,
+        }
+    });
+    let _ = linker.func_wrap("titan", "storage_set", |mut c: Caller<'_, Host>, kp: i32, kl: i32, vp: i32, vl: i32| {
+        if let (Some(k), Some(v)) = (read_text(&c, kp, kl), read_text(&c, vp, vl)) {
+            let host = c.data_mut();
+            if host.storage.len() < 10_000 || host.storage.contains_key(&k) {
+                host.storage.insert(k, v);
+                host.storage_changed = true;
+            }
+        }
+    });
+    let _ = linker.func_wrap("titan", "storage_remove", |mut c: Caller<'_, Host>, kp: i32, kl: i32| {
+        if let Some(k) = read_text(&c, kp, kl) {
+            let host = c.data_mut();
+            host.storage_changed |= host.storage.remove(&k).is_some();
+        }
+    });
+    let _ = linker.func_wrap("titan", "schedule", move |mut c: Caller<'_, Host>, id: i32, delay: i32, period: i32| act(&mut c, Action::Schedule { id, delay: delay.max(1), period: period.max(0) }));
+    let _ = linker.func_wrap("titan", "cancel_timer", move |mut c: Caller<'_, Host>, id: i32| act(&mut c, Action::Cancel { id }));
+    let _ = linker.func_wrap("titan", "now_millis", |_: Caller<'_, Host>| -> i64 { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64) });
+    let _ = linker.func_wrap("titan", "random", |_: Caller<'_, Host>| -> i64 {
+        static SEED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0x9E37_79B9_7F4A_7C15);
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        let mut x = SEED.fetch_add(0x9E37_79B9_7F4A_7C15, std::sync::atomic::Ordering::Relaxed) ^ nanos;
+        x ^= x >> 30;
+        x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+        x ^= x >> 27;
+        x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+        (x ^ (x >> 31)) as i64
+    });
+    // The plugin's own settings file, `plugins/<name>.toml`.
+    let _ = linker.func_wrap("titan", "read_config", |mut c: Caller<'_, Host>, out: i32, capacity: i32| -> i32 {
+        let Some(path) = c.data().storage_file.as_ref().map(|f| f.with_extension("toml")) else { return -1 };
+        match std::fs::read_to_string(path) {
+            Ok(text) => give_back(&mut c, out, capacity, text.as_bytes()),
+            Err(_) => -1,
+        }
+    });
+    let _ = linker.func_wrap("titan", "write_default_config", |c: Caller<'_, Host>, p: i32, l: i32| {
+        let Some(path) = c.data().storage_file.as_ref().map(|f| f.with_extension("toml")) else { return };
+        if let (false, Some(text)) = (path.exists(), read_text(&c, p, l)) {
+            let _ = std::fs::write(path, text);
+        }
+    });
+    // --- The proxy's own calls ---
+    // Sends a player to a server (or group) by its name in the settings.
+    let _ = linker.func_wrap("titan", "send_to_server", move |mut c: Caller<'_, Host>, np: i32, nl: i32, sp: i32, sl: i32| {
+        if let (Some(player), Some(server)) = (read_text(&c, np, nl), read_text(&c, sp, sl)) {
+            act(&mut c, Action::Send { player, server });
+        }
+    });
+    // The server a player is on ("" while between servers); -1 if they are not online.
+    let _ = linker.func_wrap("titan", "get_player_server", |mut c: Caller<'_, Host>, np: i32, nl: i32, out: i32, capacity: i32| -> i32 {
+        let found = read_text(&c, np, nl).and_then(|name| proxy_of(&c)?.find(&name)).map(|p| p.server());
+        match found {
+            Some(server) => give_back(&mut c, out, capacity, server.as_bytes()),
+            None => -1,
+        }
+    });
+    // The servers in the settings, one name a line.
+    let _ = linker.func_wrap("titan", "server_names", |mut c: Caller<'_, Host>, out: i32, capacity: i32| -> i32 {
+        let names = proxy_of(&c).map(|p| p.config().servers.keys().cloned().collect::<Vec<_>>().join("\n")).unwrap_or_default();
+        give_back(&mut c, out, capacity, names.as_bytes())
+    });
+    // How many players are on a server; -1 if it is not answering (or not a server).
+    let _ = linker.func_wrap("titan", "server_player_count", |c: Caller<'_, Host>, sp: i32, sl: i32| -> i32 {
+        let (Some(proxy), Some(server)) = (proxy_of(&c), read_text(&c, sp, sl)) else { return -1 };
+        if !proxy.config().servers.contains_key(&server) || proxy.is_down(&server) {
+            return -1;
+        }
+        proxy.names_on(&server).len() as i32
+    });
+    linker
+}
+
+struct Plugin {
+    name: String,
+    store: Store<Host>,
+    instance: Instance,
+    memory: Option<Memory>,
+    commands: Vec<PluginCommand>,
+}
+
+impl Plugin {
+    fn load(engine: &Engine, linker: &Linker<Host>, path: &Path) -> Result<Self, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("could not read it: {e}"))?;
+        let mut plugin = Self::from_bytes(engine, linker, &plugin_name(path), &bytes)?;
+        let file = path.with_extension("data");
+        let host = plugin.store.data_mut();
+        host.storage = read_storage(&file);
+        host.storage_file = Some(file);
+        Ok(plugin)
+    }
+
+    fn from_bytes(engine: &Engine, linker: &Linker<Host>, name: &str, bytes: &[u8]) -> Result<Self, String> {
+        let module = Module::new(engine, bytes).map_err(|e| format!("it is not a WebAssembly module: {e}"))?;
+        let mut store = Store::new(engine, Host::default());
+        let _ = store.set_fuel(FUEL_PER_CALL);
+        let instance = linker.instantiate(&mut store, &module).and_then(|pre| pre.start(&mut store)).map_err(|e| format!("it could not start (it may use a call only Titan's server has): {e}"))?;
+        let memory = instance.get_memory(&store, "memory");
+        Ok(Self { name: name.to_owned(), store, instance, memory, commands: Vec::new() })
+    }
+
+    fn exports(&self) -> Vec<String> {
+        self.instance.exports(&self.store).map(|e| e.name().to_owned()).collect()
+    }
+
+    fn put_text(&mut self, text: &[u8]) -> Option<(i32, i32)> {
+        let alloc = self.instance.get_typed_func::<i32, i32>(&self.store, "titan_alloc").ok()?;
+        let len = text.len() as i32;
+        let ptr = alloc.call(&mut self.store, len).ok()?;
+        self.memory?.write(&mut self.store, ptr as usize, text).ok()?;
+        Some((ptr, len))
+    }
+
+    /// Calls an exported function, if the plugin has it, with text and number arguments.
+    /// Returns what it returned (0 when it returns nothing), or `None` if missing or failed.
+    fn call(&mut self, export: &str, texts: &[&str], numbers: &[i32]) -> Option<i32> {
+        let func = self.instance.get_func(&self.store, export)?;
+        let _ = self.store.set_fuel(FUEL_PER_CALL);
+        let mut args = Vec::new();
+        let mut handed = Vec::new();
+        for text in texts {
+            let Some((ptr, len)) = self.put_text(text.as_bytes()) else {
+                warn!("plugin {} has {export} but no titan_alloc to take text with", self.name);
+                return None;
+            };
+            handed.push((ptr, len));
+            args.extend([Val::I32(ptr), Val::I32(len)]);
+        }
+        args.extend(numbers.iter().map(|n| Val::I32(*n)));
+        let mut results = vec![Val::I32(0); func.ty(&self.store).results().len()];
+        let outcome = func.call(&mut self.store, &args, &mut results);
+        if let Ok(free) = self.instance.get_typed_func::<(i32, i32), ()>(&self.store, "titan_free") {
+            for (ptr, len) in handed {
+                let _ = self.store.set_fuel(FUEL_PER_CALL);
+                let _ = free.call(&mut self.store, (ptr, len));
+            }
+        }
+        let host = self.store.data_mut();
+        if std::mem::take(&mut host.storage_changed) {
+            if let Some(file) = &host.storage_file {
+                write_storage(file, &host.storage);
+            }
+        }
+        match outcome {
+            Ok(()) => Some(results.first().and_then(Val::i32).unwrap_or(0)),
+            Err(err) => {
+                warn!("plugin {} failed in {export}: {err}", self.name);
+                None
+            }
+        }
+    }
+}
+
+fn plugin_name(path: &Path) -> String {
+    path.file_stem().map_or_else(|| "plugin".to_owned(), |s| s.to_string_lossy().into_owned())
+}
+
+thread_local! {
+    /// How deep plugin calls are nested (a plugin's command can run another).
+    static DEPTH: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+/// The plugins loaded, and the folder they came from.
+pub struct Plugins {
+    engine: Engine,
+    dir: Option<PathBuf>,
+    loaded: Mutex<Vec<Plugin>>,
+    exported: Mutex<HashSet<String>>,
+    timers: Mutex<Vec<Timer>>,
+    now: std::sync::atomic::AtomicI64,
+    proxy: OnceLock<Weak<Proxy>>,
+}
+
+impl Plugins {
+    /// Loads every `.wasm` file in `dir` (making the folder if it is not there); none for `None`.
+    pub fn load(dir: Option<PathBuf>) -> Self {
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let plugins = Self { engine: Engine::new(&config), dir, loaded: Mutex::new(Vec::new()), exported: Mutex::new(HashSet::new()), timers: Mutex::new(Vec::new()), now: std::sync::atomic::AtomicI64::new(0), proxy: OnceLock::new() };
+        plugins.reload_files();
+        plugins
+    }
+
+    fn reload_files(&self) {
+        let Some(dir) = &self.dir else { return };
+        if !dir.exists() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let mut files: Vec<PathBuf> = std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "wasm")).collect();
+        files.sort();
+        let linker = linker(&self.engine);
+        let mut loaded = Vec::new();
+        for path in files {
+            match Plugin::load(&self.engine, &linker, &path) {
+                Ok(plugin) => loaded.push(plugin),
+                Err(err) => warn!("could not load plugin {}: {err}", path.display()),
+            }
+        }
+        *self.exported.lock().unwrap_or_else(|e| e.into_inner()) = loaded.iter().flat_map(Plugin::exports).collect();
+        self.timers.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *self.loaded.lock().unwrap_or_else(|e| e.into_inner()) = loaded;
+    }
+
+    /// Starts the plugins (their `on_load`).
+    pub fn start(&self, proxy: &std::sync::Arc<Proxy>) {
+        let _ = self.proxy.set(std::sync::Arc::downgrade(proxy));
+        self.start_loaded(proxy);
+    }
+
+    fn start_loaded(&self, proxy: &Proxy) {
+        if self.loaded.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+            return;
+        }
+        self.each(proxy, None, "on_load", &[], &[]);
+        for plugin in self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            let commands: Vec<String> = plugin.commands.iter().map(|c| format!("/{}", c.name)).collect();
+            if commands.is_empty() {
+                info!("§7Plugin §f{}§7 loaded", plugin.name);
+            } else {
+                info!("§7Plugin §f{}§7 loaded, adding {}", plugin.name, commands.join(", "));
+            }
+        }
+    }
+
+    /// Reads the folder again and starts what is there (`plugins reload`).
+    pub fn reload(&self, proxy: &Proxy) {
+        self.reload_files();
+        self.start_loaded(proxy);
+    }
+
+    pub fn names(&self) -> Vec<String> {
+        self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|p| p.name.clone()).collect()
+    }
+
+    /// The commands the plugins added.
+    pub fn commands(&self) -> Vec<PluginCommand> {
+        self.loaded.lock().unwrap_or_else(|e| e.into_inner()).iter().flat_map(|p| p.commands.clone()).collect()
+    }
+
+    fn wants(&self, export: &str) -> bool {
+        self.exported.lock().unwrap_or_else(|e| e.into_inner()).contains(export)
+    }
+
+    /// Calls every plugin with `export` (or the one named); true if any returned non-zero.
+    fn each(&self, proxy: &Proxy, only: Option<&str>, export: &str, texts: &[&str], numbers: &[i32]) -> bool {
+        if DEPTH.get() >= 4 || !self.wants(export) {
+            return false;
+        }
+        let weak = self.proxy.get().cloned().unwrap_or_default();
+        let mut cancelled = false;
+        let mut actions = Vec::new();
+        {
+            let mut loaded = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+            let now = self.now.load(std::sync::atomic::Ordering::Relaxed);
+            for plugin in loaded.iter_mut().filter(|p| only.is_none_or(|name| p.name == name)) {
+                plugin.store.data_mut().proxy = weak.clone();
+                cancelled |= plugin.call(export, texts, numbers).is_some_and(|r| r != 0);
+                actions.extend(self.take_actions(plugin, now));
+            }
+        }
+        DEPTH.set(DEPTH.get() + 1);
+        for (plugin, action) in actions {
+            apply(proxy, &plugin, action);
+        }
+        DEPTH.set(DEPTH.get() - 1);
+        cancelled
+    }
+
+    fn take_actions(&self, plugin: &mut Plugin, now: i64) -> Vec<(String, Action)> {
+        let mut out = Vec::new();
+        for action in std::mem::take(&mut plugin.store.data_mut().actions) {
+            match action {
+                Action::Register { name, help, op_only } => {
+                    if !plugin.commands.iter().any(|c| c.name == name) {
+                        plugin.commands.push(PluginCommand { name, help, op_only, plugin: plugin.name.clone() });
+                    }
+                }
+                Action::Schedule { id, delay, period } => {
+                    let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
+                    timers.retain(|t| !(t.plugin == plugin.name && t.id == id));
+                    if timers.len() < 10_000 {
+                        timers.push(Timer { plugin: plugin.name.clone(), id, due: now + i64::from(delay), period: i64::from(period) });
+                    }
+                }
+                Action::Cancel { id } => self.timers.lock().unwrap_or_else(|e| e.into_inner()).retain(|t| !(t.plugin == plugin.name && t.id == id)),
+                other => out.push((plugin.name.clone(), other)),
+            }
+        }
+        out
+    }
+
+    /// Twenty times a second: the timers that are due go off, and once a second `on_second`.
+    pub fn tick(&self, proxy: &Proxy) {
+        let now = self.now.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let due: Vec<(String, i32)> = {
+            let mut timers = self.timers.lock().unwrap_or_else(|e| e.into_inner());
+            let mut due = Vec::new();
+            timers.retain_mut(|t| {
+                if t.due > now {
+                    return true;
+                }
+                due.push((t.plugin.clone(), t.id));
+                t.due = now + t.period;
+                t.period > 0
+            });
+            due
+        };
+        for (plugin, id) in due {
+            self.each(proxy, Some(&plugin), "on_timer", &[], &[id]);
+        }
+        if now % 20 == 0 {
+            self.each(proxy, None, "on_second", &[], &[]);
+        }
+    }
+
+    pub fn on_join(&self, proxy: &Proxy, player: &str) {
+        self.each(proxy, None, "on_join", &[player], &[]);
+    }
+
+    pub fn on_leave(&self, proxy: &Proxy, player: &str) {
+        self.each(proxy, None, "on_leave", &[player], &[]);
+    }
+
+    /// A player is now on `to`, having been on `from` ("" when they had just joined).
+    pub fn on_switch(&self, proxy: &Proxy, player: &str, from: &str, to: &str) {
+        self.each(proxy, None, "on_switch", &[player, from, to], &[]);
+    }
+
+    pub fn on_stop(&self, proxy: &Proxy) {
+        self.each(proxy, None, "on_server_stop", &[], &[]);
+    }
+
+    /// A command a player typed, seen by every plugin with `on_command_any`;
+    /// then, if a plugin added it, run by that plugin. True if it was taken
+    /// (stopped by a plugin, or a plugin's own) and goes no further.
+    pub fn command(&self, proxy: &Proxy, player: &str, line: &str, admin: bool, tell: &mut dyn FnMut(String)) -> bool {
+        if self.each(proxy, None, "on_command_any", &[player, line], &[]) {
+            return true;
+        }
+        let Some(name) = line.split_whitespace().next().map(str::to_ascii_lowercase) else { return false };
+        let Some(command) = self.commands().into_iter().find(|c| c.name == name) else { return false };
+        if command.op_only && !admin {
+            tell(format!("§cYou may not use /{name}."));
+            return true;
+        }
+        self.each(proxy, Some(&command.plugin), "on_command", &[player, line], &[]);
+        true
+    }
+}
+
+/// Carries out what a plugin asked for.
+fn apply(proxy: &Proxy, plugin: &str, action: Action) {
+    match action {
+        Action::Log(text) => info!("[{plugin}] {text}"),
+        Action::Broadcast(text) => {
+            info!("[{plugin}] {text}");
+            for player in proxy.everyone() {
+                player.ask(Control::Chat(text.clone()));
+            }
+        }
+        Action::Message { player, text } => {
+            if player.eq_ignore_ascii_case("Server") || player.eq_ignore_ascii_case("Console") {
+                info!("[{plugin}] {text}");
+            } else if let Some(player) = proxy.find(&player) {
+                player.ask(Control::Chat(text));
+            }
+        }
+        Action::Command(line) => {
+            crate::console_command(proxy, &line);
+        }
+        Action::Kick { player, reason } => {
+            if let Some(player) = proxy.find(&player) {
+                player.ask(Control::Kick(reason));
+            }
+        }
+        Action::Send { player, server } => match (proxy.find(&player), proxy.config().place_named(&server)) {
+            (Some(player), Some(server)) => {
+                player.ask(Control::Connect(server.clone()));
+            }
+            (_, None) => warn!("plugin {plugin} asked to send {player} to {server}, which is not a server"),
+            _ => {}
+        },
+        Action::Register { .. } | Action::Schedule { .. } | Action::Cancel { .. } => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A proxy plugin: adds /lobbyme (which sends you to the lobby), greets those who
+    /// join, and logs the server each player moves to.
+    const PLUGIN: &str = r#"
+        (module
+          (import "titan" "register_command" (func $register (param i32 i32 i32 i32 i32)))
+          (import "titan" "send_message" (func $tell (param i32 i32 i32 i32)))
+          (import "titan" "send_to_server" (func $send (param i32 i32 i32 i32)))
+          (import "titan" "log" (func $log (param i32 i32)))
+          (memory (export "memory") 1)
+          (global $next (mut i32) (i32.const 1024))
+          (data (i32.const 0) "lobbyme")
+          (data (i32.const 16) "go to the lobby")
+          (data (i32.const 32) "Welcome to the network")
+          (data (i32.const 64) "lobby")
+          (func (export "titan_alloc") (param i32) (result i32) (local $p i32)
+            (local.set $p (global.get $next))
+            (global.set $next (i32.add (global.get $next) (local.get 0)))
+            (local.get $p))
+          (func (export "on_load") (call $register (i32.const 0) (i32.const 7) (i32.const 16) (i32.const 15) (i32.const 0)))
+          (func (export "on_join") (param i32 i32) (call $tell (local.get 0) (local.get 1) (i32.const 32) (i32.const 22)))
+          (func (export "on_command") (param i32 i32 i32 i32) (call $send (local.get 0) (local.get 1) (i32.const 64) (i32.const 5)))
+          (func (export "on_switch") (param i32 i32 i32 i32 i32 i32) (call $log (local.get 4) (local.get 5))))
+    "#;
+
+    fn plugin(wat: &str) -> Result<Plugin, String> {
+        let mut config = Config::default();
+        config.consume_fuel(true);
+        let engine = Engine::new(&config);
+        Plugin::from_bytes(&engine, &linker(&engine), "test", &wat::parse_str(wat).unwrap())
+    }
+
+    #[test]
+    fn a_proxy_plugin_registers_greets_sends_and_hears_of_switches() {
+        let mut p = plugin(PLUGIN).unwrap();
+        p.call("on_load", &[], &[]);
+        assert_eq!(p.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Register { name: "lobbyme".into(), help: "go to the lobby".into(), op_only: false }]);
+        p.call("on_join", &["Amy"], &[]);
+        assert_eq!(p.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Message { player: "Amy".into(), text: "Welcome to the network".into() }]);
+        p.call("on_command", &["Amy", "lobbyme"], &[]);
+        assert_eq!(p.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Send { player: "Amy".into(), server: "lobby".into() }]);
+        p.call("on_switch", &["Amy", "lobby", "survival"], &[]);
+        assert_eq!(p.store.data_mut().actions.drain(..).collect::<Vec<_>>(), vec![Action::Log("survival".into())]);
+    }
+
+    #[test]
+    fn a_plugin_for_the_server_only_is_not_loaded_and_says_why() {
+        let server_only = r#"(module (import "titan" "set_block" (func (param i32 i32 i32 i32 i32))) (memory (export "memory") 1))"#;
+        let err = plugin(server_only).err().expect("not loaded");
+        assert!(err.contains("only Titan's server has"), "{err}");
+    }
+
+    #[test]
+    fn the_proxy_loads_its_plugins_folder_and_their_commands_take_over() {
+        let dir = std::env::temp_dir().join(format!("titan-proxy-plugins-{}", std::process::id()));
+        std::fs::create_dir_all(dir.join("plugins")).unwrap();
+        std::fs::write(dir.join("plugins").join("lobby.wasm"), wat::parse_str(PLUGIN).unwrap()).unwrap();
+        let proxy = std::sync::Arc::new(Proxy::new(crate::config::Config::default(), dir.join("titan-proxy.toml")));
+        proxy.plugins.start(&proxy);
+        assert_eq!(proxy.plugins.names(), vec!["lobby".to_owned()]);
+        assert_eq!(proxy.plugins.commands().iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), vec!["lobbyme"]);
+        let mut said = Vec::new();
+        assert!(proxy.plugins.command(&proxy, "Amy", "lobbyme", false, &mut |t| said.push(t)), "the plugin's command is taken");
+        assert!(!proxy.plugins.command(&proxy, "Amy", "server lobby", false, &mut |t| said.push(t)), "others go on as before");
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
