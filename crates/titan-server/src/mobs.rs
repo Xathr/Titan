@@ -343,6 +343,36 @@ enum Gait {
 /// tick, which settles at 2.16 times the speed squared: a zombie's 0.23 is
 /// 0.114 blocks a tick, a spider's 0.3 is 0.19. What it is doing scales the
 /// speed first, by the factor the game's own goals for that creature use.
+/// A creeper's fuse, as the game's SwellGoal and Creeper.tick have it: once its
+/// target is within three blocks it stops and swells, a tick at a time, as long
+/// as the target stays within seven and in sight; otherwise the swelling goes
+/// back down a tick at a time. Thirty ticks of it and it explodes (returns true).
+fn creeper_swell(shared: &Shared, m: &mut Mob, target: Option<(f64, f64, f64)>) -> bool {
+    let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
+    let swelling = m.view.swell_dir > 0 || target.is_some_and(|p| d2(p) < 9.0);
+    let dir: i8 = match target {
+        _ if !swelling => -1,
+        Some(p) if d2(p) <= 49.0 && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) => 1,
+        _ => -1,
+    };
+    if swelling {
+        // It stands where it is while it swells.
+        m.target = None;
+        m.path.clear();
+    }
+    if dir != m.view.swell_dir {
+        m.view.swell_dir = dir;
+        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, i32::from(dir))] }), cell(m.pos.0), cell(m.pos.2));
+    }
+    if dir > 0 && m.fuse == 0 {
+        if let Some(sound) = crate::sounds::id("entity.creeper.primed") {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 0.5 }), cell(m.pos.0), cell(m.pos.2));
+        }
+    }
+    m.fuse = if dir > 0 { m.fuse + 1 } else { m.fuse.saturating_sub(1) };
+    m.fuse >= CREEPER_FUSE
+}
+
 /// Whether a creature shoots with a bow (the game's RangedBowAttackGoal).
 fn bow_user(kind: Kind) -> bool {
     matches!(kind, Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Illusioner)
@@ -1275,6 +1305,13 @@ struct View {
     strafe_cw: bool,
     strafe_back: bool,
     strafe: Option<(f64, f64, f64)>,
+    /// Which way a creeper's swelling goes: 1 up, -1 down.
+    swell_dir: i8,
+    /// An enderman: ticks since its target changed, whether its target stares at it now,
+    /// and ticks it has been far from its target unstared at.
+    aggro_ago: u32,
+    stared: bool,
+    teleport_time: u32,
 }
 
 struct Mob {
@@ -2937,8 +2974,11 @@ impl Mobs {
                     Kind::Enderman => {
                         let (x, y, z) = (cell(m.pos.0), cell(m.pos.1 + 0.5), cell(m.pos.2));
                         let mine = (ticks + i64::from(m.id)).rem_euclid(20);
-                        // Looked in the face (from within its range, with nothing between), it is after whoever did it.
-                        if m.angry == 0 && mine % 5 == 0 {
+                        m.view.aggro_ago = m.view.aggro_ago.saturating_add(1);
+                        m.view.stared = false;
+                        // Looked in the face (from within its range, with nothing between), it is after whoever
+                        // did it; stared at again from within four blocks while after them, it is off.
+                        if (m.angry == 0 && mine % 5 == 0) || m.angry > 0 {
                             let head = (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2);
                             let starer = gazes.iter().find(|(id, (eye, (yaw, pitch)))| {
                                 let to = (head.0 - eye.0, head.1 - eye.1, head.2 - eye.2);
@@ -2950,18 +2990,38 @@ impl Mobs {
                                 let look = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
                                 (look.0 * to.0 + look.1 * to.1 + look.2 * to.2) / far > 1.0 - 0.025 / far && in_sight(shared, *eye, head)
                             });
-                            if let Some((id, _)) = starer {
-                                m.angry = ANGRY_TICKS;
-                                m.prey = Some(*id);
-                                m.unseen = 0;
-                                if let Some(sound) = crate::sounds::id("entity.enderman.stare") {
-                                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 2.5, pitch: 1.0 }), x, z);
+                            match starer {
+                                Some((id, (eye, _))) if m.angry > 0 && m.prey == Some(*id) => {
+                                    m.view.stared = true;
+                                    m.view.teleport_time = 0;
+                                    if (eye.0 - m.pos.0).powi(2) + (eye.1 - 1.62 - m.pos.1).powi(2) + (eye.2 - m.pos.2).powi(2) < 16.0 {
+                                        blink(shared, m, None, rng);
+                                    }
                                 }
+                                Some((id, _)) if m.angry == 0 => {
+                                    m.angry = ANGRY_TICKS;
+                                    m.prey = Some(*id);
+                                    m.unseen = 0;
+                                    m.view.aggro_ago = 0;
+                                    if let Some(sound) = crate::sounds::id("entity.enderman.stare") {
+                                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 2.5, pitch: 1.0 }), x, z);
+                                    }
+                                }
+                                _ => {}
                             }
                         }
                         // Water and rain hurt it, and it is off somewhere dry; by day it will not stay in the sun.
                         let wet = water_at(shared, x, y, z) || (shared.dim == 0 && shared.weather() > 0 && mine == 0 && open_sky(shared, x, y, z));
-                        let sunlit = shared.dim == 0 && !dark_sky && m.angry == 0 && mine == 0 && rng.next() % 3 == 0 && open_sky(shared, x, y, z);
+                        // (By day, half a minute after its target last changed, the brighter the more likely.)
+                        let sunlit = shared.dim == 0 && !dark_sky && m.view.aggro_ago >= 600 && open_sky(shared, x, y, z) && {
+                            let bright = brightness(shared, x, y, z);
+                            bright > 0.5 && rng.unit() * 30.0 < (bright - 0.4) * 2.0
+                        };
+                        if sunlit {
+                            m.angry = 0;
+                            m.prey = None;
+                            m.view.aggro_ago = 0;
+                        }
                         if wet || sunlit {
                             if wet && ticks % 10 == 0 {
                                 blows.push((m.id, 1.0, m.pos));
@@ -3241,14 +3301,20 @@ impl Mobs {
                 }
                 if let Some((_, p, d2)) = prey {
                     // A spider (or an angry wolf) a few blocks off springs at its prey.
-                    if matches!(m.kind, Kind::Spider | Kind::CaveSpider | Kind::Wolf) && m.on_ground && (4.0..16.0).contains(&d2) && rng.next() % 5 == 0 {
-                        let far = d2.sqrt();
-                        m.vel = ((p.0 - m.pos.0) / far * 0.4, 0.4, (p.2 - m.pos.2) / far * 0.4);
+                    // (The game's LeapAtTargetGoal: two to four blocks off, on the ground, a chance in
+                    // three every other tick; 0.4 towards it and up, and a fifth of how it was moving.)
+                    let d3 = d2 + (p.1 - m.pos.1).powi(2);
+                    if matches!(m.kind, Kind::Spider | Kind::CaveSpider | Kind::Wolf) && m.on_ground && (4.0..=16.0).contains(&d3) && (ticks + i64::from(m.id)) % 2 == 0 && rng.next() % 3 == 0 {
+                        let far = d2.sqrt().max(1e-4);
+                        m.vel = ((p.0 - m.pos.0) / far * 0.4 + m.vel.0 * 0.2, 0.4, (p.2 - m.pos.2) / far * 0.4 + m.vel.2 * 0.2);
                         m.on_ground = false;
                     }
-                    // An enderman far from its prey is suddenly beside them.
-                    if m.kind == Kind::Enderman && d2 > 256.0 && rng.next() % 30 == 0 {
-                        blink(shared, m, Some(p), rng);
+                    // An enderman far from its prey, and not stared at, is beside them every three seconds.
+                    if m.kind == Kind::Enderman && d2 + (p.1 - m.pos.1).powi(2) > 256.0 && !m.view.stared {
+                        m.view.teleport_time += 1;
+                        if m.view.teleport_time >= 60 && blink(shared, m, Some(p), rng) {
+                            m.view.teleport_time = 0;
+                        }
                     }
                 }
                 if let Some((id, p, d2)) = prey {
@@ -3381,24 +3447,10 @@ impl Mobs {
                             }
                         }
                         Style::Explodes => {
-                            // A creeper swells when it gets close, and calms down again if its prey gets away.
-                            let near = d2 < 9.0 && (p.1 - m.pos.1).abs() < 3.0;
-                            if m.fuse == 0 && near {
-                                m.fuse = 1;
-                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, 1)] }), cell(m.pos.0), cell(m.pos.2));
-                                if let Some(sound) = crate::sounds::id("entity.creeper.primed") {
-                                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 0.5 }), cell(m.pos.0), cell(m.pos.2));
-                                }
-                            } else if m.fuse > 0 && d2 > 49.0 {
-                                m.fuse = 0;
-                                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, -1)] }), cell(m.pos.0), cell(m.pos.2));
-                            } else if m.fuse > 0 {
-                                m.fuse += 1;
-                                if m.fuse >= CREEPER_FUSE {
-                                    booms.push(m.pos);
-                                    gone.push(m.id);
-                                    continue;
-                                }
+                            if creeper_swell(shared, m, Some(p)) {
+                                booms.push(m.pos);
+                                gone.push(m.id);
+                                continue;
                             }
                         }
                         Style::Melee(_) if m.kind == Kind::Warden && d2 > reach_of(m).powi(2) && d2 < 15.0 * 15.0 && m.cooldown == 0 => {
@@ -3485,9 +3537,10 @@ impl Mobs {
                     // Nobody left to shoot at: it closes up.
                     m.burst = 0;
                     shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(SHULKER_PEEK, 0)] }), cell(m.pos.0), cell(m.pos.2));
-                } else if m.fuse > 0 {
-                    m.fuse = 0;
-                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(CREEPER_SWELL, -1)] }), cell(m.pos.0), cell(m.pos.2));
+                } else if m.kind == Kind::Creeper && creeper_swell(shared, m, None) {
+                    booms.push(m.pos);
+                    gone.push(m.id);
+                    continue;
                 }
             }
             match m.mount.map(|mount| bodies.iter().find(|b| b.0 == mount)) {
@@ -8477,6 +8530,38 @@ mod tests {
         }
         let (path, reached) = walk((31.5, -58.0, 0.5), (34, -60, 0));
         assert!(reached, "three down is fine: {path:?}");
+    }
+
+    #[test]
+    fn a_creeper_swells_stands_and_calms_down_a_tick_at_a_time() {
+        let shared = flat();
+        let mut creeper = pig((0.5, -60.0, 0.5));
+        creeper.kind = Kind::Creeper;
+        creeper.target = Some((5.0, 0.5));
+        // Four blocks off: not yet.
+        assert!(!creeper_swell(&shared, &mut creeper, Some((4.5, -60.0, 0.5))));
+        assert_eq!(creeper.fuse, 0);
+        // Within three: it stops where it is and swells.
+        for _ in 0..10 {
+            assert!(!creeper_swell(&shared, &mut creeper, Some((2.5, -60.0, 0.5))));
+        }
+        assert_eq!((creeper.fuse, creeper.target), (10, None));
+        // Backed off to five (within seven): it keeps swelling.
+        for _ in 0..5 {
+            creeper_swell(&shared, &mut creeper, Some((5.5, -60.0, 0.5)));
+        }
+        assert_eq!(creeper.fuse, 15);
+        // Out past seven: it calms down a tick at a time, not all at once.
+        for _ in 0..4 {
+            creeper_swell(&shared, &mut creeper, Some((9.5, -60.0, 0.5)));
+        }
+        assert_eq!(creeper.fuse, 11);
+        // Back within three: on from where it was, thirty in all and it goes off.
+        let mut ticks = 0;
+        while !creeper_swell(&shared, &mut creeper, Some((2.5, -60.0, 0.5))) {
+            ticks += 1;
+        }
+        assert_eq!(ticks, 18);
     }
 
     #[test]
