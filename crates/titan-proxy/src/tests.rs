@@ -1400,3 +1400,37 @@ async fn players_on_other_versions_are_translated_when_multiversion_is_on() {
     }
     assert_eq!(other.logins()[0].protocol, 767);
 }
+
+#[tokio::test]
+async fn players_on_other_versions_are_translated_behind_a_proxy_header() {
+    let games = Server::start(kind("games")).await;
+    let (addr, _) = proxy_with(&[("games", &games)], |config| {
+        config.multiversion = true;
+        config.proxy_protocol = true;
+    })
+    .await;
+    for (protocol, name) in [(767, "Oldie"), (779, "Newer")] {
+        let mut stream = TcpStream::connect(addr).await.unwrap();
+        tokio::io::AsyncWriteExt::write_all(&mut stream, b"PROXY TCP4 203.0.113.7 127.0.0.1 51000 25565\r\n").await.unwrap();
+        let mut game = Conn::new(stream);
+        game.send(0, &handshake(protocol, "localhost", 2)).await;
+        let mut start = string(name);
+        start.write_uuid(uuid::Uuid::nil());
+        game.send(login::S_START, &start).await;
+        let success = finish_login(&mut game, protocol).await;
+        let mut r = Reader::new(&success);
+        r.read_uuid().unwrap();
+        assert_eq!(r.read_string(16).unwrap(), name);
+        for _ in 0..100 {
+            if games.logins().iter().any(|l| l.name == name) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        let logins = games.logins();
+        let seen = logins.iter().find(|l| l.name == name).expect("logged in behind the header");
+        // translated or not, the server behind sees 26.4.1, and the address the header gave
+        assert_eq!(seen.protocol, 779);
+        assert_eq!(seen.forwarded.as_ref().map(|f| f.address.as_str()), Some("203.0.113.7"));
+    }
+}

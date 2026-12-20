@@ -409,9 +409,9 @@ on ("Minecraft 1.21, translated"). Things their version doesn't have show as
 the nearest thing it does.
 
 A version left out of `allowed_versions` is passed on as it is, as if
-`multiversion` were off.
-Translation isn't available with `proxy_protocol = true` yet: those players
-are passed on as they are too.
+`multiversion` were off. Translation also works behind a front that sends a
+PROXY header (`proxy_protocol = true`): the proxy reads the header first, then
+the player's version, and passes on the address the header gave.
 
 ## What it doesn't do
 
