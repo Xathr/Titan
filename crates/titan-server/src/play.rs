@@ -399,6 +399,9 @@ where
     type Brushing = ((i32, i32, i32), Instant, Option<u8>);
     let mut brushing: Option<Brushing> = None;
     let mut last_move: Option<((f64, f64, f64), bool)> = None;
+    // The latest step, in any game mode: where it ended, when, how far across, and whether on the ground.
+    type Stride = ((f64, f64, f64), Instant, f64, bool);
+    let mut stride: Option<Stride> = None;
     let mut last_block: Option<(i32, i32, i32)> = None;
     let mut last_attack = Instant::now();
     // After being hit a player cannot be hit again for half a second.
@@ -542,6 +545,8 @@ where
                             }
                         }
                         if let Some((x, y, z)) = mv.position {
+                            let across = stride.map_or(0.0, |((px, _, pz), _, _, _)| ((x - px).powi(2) + (z - pz).powi(2)).sqrt());
+                            stride = Some(((x, y, z), Instant::now(), across, mv.on_ground));
                             if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                                 let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
                                 let blocks = shared.world.blocks();
@@ -553,21 +558,46 @@ where
                                     blocks.fluid_of(s).is_some() || matches!(name, "ladder" | "vine" | "scaffolding" | "cobweb" | "powder_snow" | "twisting_vines" | "twisting_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "cave_vines" | "cave_vines_plant" | "sweet_berry_bush" | "bubble_column")
                                 }) || vitals.effects.has(crate::effects::id::SLOW_FALLING) || vitals.effects.has(crate::effects::id::LEVITATION);
                                 if let Some(((px, py, pz), was_on_ground)) = last_move {
-                                    let flat = ((x - px).powi(2) + (z - pz).powi(2)).sqrt().min(10.0);
-                                    if slot.is_sprinting() {
-                                        vitals.exhaust(0.1 * flat as f32);
-                                    }
-                                    if was_on_ground && !mv.on_ground && y - py > 0.2 {
+                                    let (dx, dy, dz) = (x - px, y - py, z - pz);
+                                    if was_on_ground && !mv.on_ground && dy > 0.2 {
                                         vitals.exhaust(if slot.is_sprinting() { 0.2 } else { 0.05 });
                                         shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::JUMP, 1);
                                     }
-                                    // Statistics: how far, and how (in centimetres).
+                                    // How far, and how, in centimetres, and what it tires them
+                                    // (`ServerPlayer.checkMovementStatistics`).
                                     {
                                         use crate::statistics::{custom, kind};
-                                        let cm = (flat * 100.0).round() as i32;
-                                        let how = if soft { custom::SWIM_ONE_CM } else if slot.is_gliding() { custom::FLY_ONE_CM } else if !mv.on_ground { 0 } else if slot.is_sprinting() { custom::SPRINT_ONE_CM } else { custom::WALK_ONE_CM };
-                                        if how != 0 && cm > 0 {
+                                        let cm = |d: f64| (d.min(10.0) * 100.0).round() as i32;
+                                        let (flat, whole) = (cm((dx * dx + dz * dz).sqrt()), cm((dx * dx + dy * dy + dz * dz).sqrt()));
+                                        let water = |y: f64| shared.world.block_at_resident(bx, y.floor() as i32, bz).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+                                        let in_water = water(y);
+                                        let swimming = in_water && slot.is_sprinting();
+                                        let eye = if swimming || slot.is_gliding() { 0.4 } else if slot.is_sneaking() { 1.27 } else { 1.62 };
+                                        let climbing = at_feet.is_some_and(|s| matches!(blocks.name_of(s), "ladder" | "vine" | "scaffolding" | "twisting_vines" | "twisting_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "cave_vines" | "cave_vines_plant"));
+                                        let (how, cm, tires) = if swimming {
+                                            (custom::SWIM_ONE_CM, whole, 0.01)
+                                        } else if water(y + eye) {
+                                            (custom::WALK_UNDER_WATER_ONE_CM, whole, 0.01)
+                                        } else if in_water {
+                                            (custom::WALK_ON_WATER_ONE_CM, flat, 0.01)
+                                        } else if climbing {
+                                            (custom::CLIMB_ONE_CM, if dy > 0.0 { cm(dy) } else { 0 }, 0.0)
+                                        } else if mv.on_ground {
+                                            if slot.is_sprinting() {
+                                                (custom::SPRINT_ONE_CM, flat, 0.1)
+                                            } else if slot.is_sneaking() {
+                                                (custom::CROUCH_ONE_CM, flat, 0.0)
+                                            } else {
+                                                (custom::WALK_ONE_CM, flat, 0.0)
+                                            }
+                                        } else if slot.is_gliding() {
+                                            (custom::AVIATE_ONE_CM, whole, 0.0)
+                                        } else {
+                                            (custom::FLY_ONE_CM, if flat > 25 { flat } else { 0 }, 0.0)
+                                        };
+                                        if cm > 0 {
                                             shared.statistics.add(slot.uuid(), kind::CUSTOM, how, cm);
+                                            vitals.exhaust(tires * cm as f32 * 0.01);
                                         }
                                         if !mv.on_ground && y < py && !soft {
                                             shared.statistics.add(slot.uuid(), kind::CUSTOM, custom::FALL_ONE_CM, ((py - y) * 100.0).round() as i32);
@@ -684,7 +714,12 @@ where
                             drinking = None;
                             brushing = None;
                         }
+                        let before = shared.world.block_at(action.pos.0, action.pos.1, action.pos.2);
                         building::handle_action(&shared, slot, &action);
+                        // Breaking a block tires a player a little.
+                        if slot.game_mode() == 0 && before.is_some_and(|b| !shared.world.blocks().is_air(b)) && shared.world.block_at(action.pos.0, action.pos.1, action.pos.2) != before {
+                            vitals.exhaust(0.005);
+                        }
                     }
                     serverbound::USE_ITEM => 'use_item: {
                         let used: UseItem = packet.decode()?;
@@ -831,41 +866,67 @@ where
                         let hit: titan_protocol::packets::play::Attack = packet.decode()?;
                         if slot.game_mode() != 3 && !vitals.is_dead() {
                             let item = slot.held_item().and_then(crate::drops::item_name);
-                            // A swing made before the weapon has recovered is weaker; a full
-                            // one made while falling is a critical hit.
+                            // A swing made before the weapon has recovered is weaker (`Player.attack`).
                             let strength = crate::combat::charge(last_attack.elapsed().as_secs_f32(), crate::combat::attack_cooldown(item));
                             last_attack = Instant::now();
+                            let full = strength > 0.9;
+                            // A full swing while sprinting knocks further.
+                            let sprint_blow = full && slot.is_sprinting();
+                            // A full one while falling is a critical hit: not sprinting, not blinded,
+                            // and not in water or on a ladder (which end a fall).
                             let falling = last_move.is_some_and(|(_, on_ground)| !on_ground) && vitals.is_falling();
+                            let critical = full && falling && !slot.is_sprinting() && !vitals.effects.has(crate::effects::id::BLINDNESS);
                             // Strength adds to a hit and weakness takes from it.
-                            let damage = (crate::combat::attack_damage(item) + vitals.effects.attack_bonus()).max(0.0) * strength * if strength > 0.9 && falling { 1.5 } else { 1.0 };
+                            let base = (crate::combat::attack_damage(item) + vitals.effects.attack_bonus()).max(0.0) * strength * if critical { 1.5 } else { 1.0 };
+                            // A full swing of a sword, on the ground and moving no faster than a walk, sweeps.
+                            let walking = stride.is_some_and(|(_, at, across, on_ground)| on_ground && (at.elapsed() > std::time::Duration::from_millis(100) || across < 0.25));
+                            let sweep = full && !critical && !sprint_blow && walking && item.is_some_and(|n| n.ends_with("_sword"));
                             let me = slot.position();
                             let weapon = slot.held_stack();
-                            let mut landed = shared.shots.attack(&shared, (me.0, me.1 + 1.62, me.2), (slot.uuid(), slot.entity_id()), hit.entity_id) || shared.frames.attack(&shared, hit.entity_id, slot.game_mode() == 1) || shared.vehicles.attack(&shared, me, slot.game_mode() == 1, hit.entity_id) || shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, damage) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, damage, &weapon);
+                            // Half a block of push for each level of knockback, and half for a sprint, in tenths.
+                            let push = crate::enchant::level(&weapon, "knockback").max(0) as u32 * 5 + if sprint_blow { 5 } else { 0 };
+                            let mut landed = shared.shots.attack(&shared, (me.0, me.1 + 1.62, me.2), (slot.uuid(), slot.entity_id()), hit.entity_id) || shared.frames.attack(&shared, hit.entity_id, slot.game_mode() == 1) || shared.vehicles.attack(&shared, me, slot.game_mode() == 1, hit.entity_id) || shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, base) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, base, &weapon, strength, push);
                             if !landed && shared.rules.on(crate::gamerules::rule::PVP) {
                                 // Another player, if fighting is allowed and they are in reach.
                                 if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
                                     let (dx, dy, dz) = (at.0 - me.0, at.1 - me.1, at.2 - me.2);
-                                    let flat = (dx * dx + dz * dz).sqrt().max(0.01);
                                     if (dx * dx + dy * dy + dz * dz).sqrt() <= crate::mobs::ATTACK_REACH {
                                         let victim = shared.players.name_of_uuid(target).unwrap_or_default();
                                         // Teammates with friendly fire off, or a plugin, may stop the blow.
                                         if shared.scoreboard.may_hurt(slot.name(), &victim) && !(shared.plugins.wants("on_attack") && shared.plugins.on_attack(&shared, slot.name(), &victim)) {
-                                            if slot.held_item().and_then(crate::drops::item_name).is_some_and(|n| n.ends_with("_axe")) {
+                                            if item.is_some_and(|n| n.ends_with("_axe")) {
                                                 shared.players.axe_blow(target);
                                             }
-                                            shared.players.hit_player(target, damage, slot.entity_id(), (dx / flat, dz / flat));
+                                            shared.players.hit_player(target, base + sharpness(&weapon) * strength, slot.entity_id(), player_push((dx, dz), push));
                                         }
                                         landed = true;
                                     }
                                 }
                             }
-                            if landed && strength > 0.9 && falling {
-                                // A critical hit's sparks.
-                                let (x, _, z) = slot.position();
-                                shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Animate { entity_id: hit.entity_id, action: titan_protocol::packets::play::Animate::CRITICAL_HIT }), x.floor() as i32, z.floor() as i32);
-                            }
-                            if landed && slot.game_mode() != 1 {
-                                building::wear_held_tool(&shared, slot, crate::wear::cost_of_hitting);
+                            if landed {
+                                let sound = |name: &str| {
+                                    if let Some(sound) = crate::sounds::id(name) {
+                                        shared.players.broadcast_near(frame(&titan_protocol::packets::play::EntitySound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, entity_id: slot.entity_id(), volume: 1.0, pitch: 1.0 }), me.0.floor() as i32, me.2.floor() as i32);
+                                    }
+                                };
+                                if sprint_blow {
+                                    sound("entity.player.attack.knockback");
+                                    slot.set_sprinting(false);
+                                }
+                                if critical {
+                                    sound("entity.player.attack.crit");
+                                    shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Animate { entity_id: hit.entity_id, action: titan_protocol::packets::play::Animate::CRITICAL_HIT }), me.0.floor() as i32, me.2.floor() as i32);
+                                }
+                                if sweep {
+                                    sound("entity.player.attack.sweep");
+                                    sweep_round(&shared, slot, hit.entity_id, base, &weapon, strength);
+                                } else if !critical {
+                                    sound(if full { "entity.player.attack.strong" } else { "entity.player.attack.weak" });
+                                }
+                                vitals.exhaust(0.1);
+                                if slot.game_mode() != 1 {
+                                    building::wear_held_tool(&shared, slot, crate::wear::cost_of_hitting);
+                                }
                             }
                         }
                     }
@@ -1388,8 +1449,12 @@ where
                 // and then drowns: two points a second. Out of water breath comes back fast.
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
                     let (x, y, z) = slot.position();
-                    let eyes = (x.floor() as i32, (y + if slot.is_sneaking() { 1.27 } else { 1.62 }).floor() as i32, z.floor() as i32);
-                    let under = shared.world.block_at_resident(eyes.0, eyes.1, eyes.2).and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+                    let water = |y: f64| shared.world.block_at_resident(x.floor() as i32, y.floor() as i32, z.floor() as i32).and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+                    // Swimming (sprinting in water) or gliding, the eyes are low; sneaking, a little lower.
+                    let eye = if slot.is_gliding() || (slot.is_sprinting() && water(y)) { 0.4 } else if slot.is_sneaking() { 1.27 } else { 1.62 };
+                    // A bubble column gives air instead of taking it.
+                    let bubbles = shared.world.block_at_resident(x.floor() as i32, (y + eye).floor() as i32, z.floor() as i32).is_some_and(|s| shared.world.blocks().name_of(s) == "bubble_column");
+                    let under = water(y + eye) && !bubbles;
                     let breathes = vitals.effects.has(12) || vitals.effects.has(28);
                     if under && !breathes {
                         let respiration = slot.armour_enchantment("respiration");
@@ -1401,6 +1466,8 @@ where
                             air -= 1;
                             if air <= -20 {
                                 air = 0;
+                                // The bubbles of a drowning breath.
+                                shared.players.broadcast_near(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 67 }), x.floor() as i32, z.floor() as i32);
                                 if shared.rules.on(crate::gamerules::rule::DROWNING_DAMAGE) {
                                     hurt(w, &shared, slot, &mut vitals, 2.0, "drown", None).await?;
                                 }
@@ -1470,7 +1537,7 @@ where
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                     // Peaceful: no hunger, and health and food come back on their own.
                     vitals.hungry = shared.config.hunger && shared.rules.difficulty() > 0;
-                    changed = vitals.tick(now, shared.rules.on(crate::gamerules::rule::NATURAL_REGENERATION), shared.rules.difficulty() == 0, shared.rules.starving_floor());
+                    changed = vitals.tick(5, shared.rules.on(crate::gamerules::rule::NATURAL_REGENERATION), shared.rules.difficulty() == 0, shared.rules.starving_floor());
                     if vitals.take_starving() {
                         hurt(w, &shared, slot, &mut vitals, 1.0, "starve", None).await?;
                     }
@@ -1843,6 +1910,57 @@ impl Harm {
     }
 }
 
+/// What sharpness adds to a blow at full strength: half a heart and half again for each level.
+fn sharpness(weapon: &crate::menu::Stack) -> f32 {
+    let level = crate::enchant::level(weapon, "sharpness");
+    if level > 0 { 0.5 * level as f32 + 0.5 } else { 0.0 }
+}
+
+/// The push for a player struck from `(dx, dz)`: the blow's 0.4, which any further push (in
+/// tenths) halves and then adds to, as `LivingEntity.knockback` does twice over. The length of
+/// what comes back, times 0.4, is how far across they go.
+fn player_push((dx, dz): (f64, f64), push: u32) -> (f64, f64) {
+    let flat = (dx * dx + dz * dz).sqrt().max(0.01);
+    let across = if push > 0 { 0.2 + f64::from(push) / 10.0 } else { 0.4 };
+    let scale = across / 0.4 / flat;
+    (dx * scale, dz * scale)
+}
+
+/// A sword's sweep (`Player.doSweepAttack`): whatever lives within a block across and a quarter up
+/// or down of the one struck, and within three blocks of the player, takes one plus the sweeping
+/// edge share of the blow, weakened as the swing was, and a push of 0.4. Their own pets are spared.
+fn sweep_round(shared: &Shared, slot: &PlayerSlot<'_>, struck: i32, base: f32, weapon: &crate::menu::Stack, strength: f32) {
+    let me = slot.position();
+    let body = shared.mobs.body_of(struck).or_else(|| shared.players.target_by_entity(struck).map(|(_, at)| (at, 0.6, 1.8)));
+    let Some((at, width, height)) = body else { return };
+    let half = width / 2.0 + 1.0;
+    let (lo, hi) = ((at.0 - half, at.1 - 0.25, at.2 - half), (at.0 + half, at.1 + height + 0.25, at.2 + half));
+    let level = crate::enchant::level(weapon, "sweeping_edge").max(0) as f32;
+    let damage = (1.0 + level / (level + 1.0) * base) * strength;
+    let near = |p: (f64, f64, f64)| (p.0 - me.0).powi(2) + (p.1 - me.1).powi(2) + (p.2 - me.2).powi(2) < 9.0;
+    for (id, pos) in shared.mobs.touching(lo, hi) {
+        if id != struck && near(pos) && !shared.mobs.owned_by(id, slot.uuid()) {
+            shared.mobs.attack_with(shared, me, (slot.uuid(), slot.entity_id()), id, damage, weapon, strength, 4);
+        }
+    }
+    if shared.rules.on(crate::gamerules::rule::PVP) {
+        for (uuid, pos) in shared.players.targets() {
+            let inside = pos.0 + 0.3 > lo.0 && pos.0 - 0.3 < hi.0 && pos.2 + 0.3 > lo.2 && pos.2 - 0.3 < hi.2 && pos.1 + 1.8 > lo.1 && pos.1 < hi.1;
+            if uuid == slot.uuid() || !inside || !near(pos) || shared.players.entity_id_of(uuid) == Some(struck) {
+                continue;
+            }
+            let victim = shared.players.name_of_uuid(uuid).unwrap_or_default();
+            if shared.scoreboard.may_hurt(slot.name(), &victim) && !(shared.plugins.wants("on_attack") && shared.plugins.on_attack(shared, slot.name(), &victim)) {
+                shared.players.hit_player(uuid, damage + sharpness(weapon) * strength, slot.entity_id(), player_push((pos.0 - me.0, pos.2 - me.2), 4));
+            }
+        }
+    }
+    // The sweep's arc, a block in front of them at waist height.
+    let yaw = f64::from(slot.rotation().0).to_radians();
+    let (dx, dz) = (-yaw.sin(), yaw.cos());
+    crate::particles::show(shared, "sweep_attack", (me.0 + dx, me.1 + 0.9, me.2 + dz), (dx as f32, 0.0, dz as f32), 0.0, 0);
+}
+
 /// What armour and its enchantments take off a hurt of a kind. Fire, falls,
 /// drowning, starving, freezing and magic go through armour (the game's
 /// `bypasses_armor` damage types); protection lessens all but `/kill`, fire
@@ -2081,7 +2199,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
             shared.players.broadcast_everywhere(frame(&titan_protocol::packets::play::SystemChatTranslated { key, args }));
         }
         if !shared.rules.on(crate::gamerules::rule::KEEP_INVENTORY) {
-            // Everything carried falls where the player died, and the experience is gone.
+            // Everything carried falls where the player died.
             let at = slot.position();
             if let Some(stacks) = slot.inventory() {
                 for (i, stack) in stacks.iter().enumerate().skip(1) {
@@ -2092,6 +2210,9 @@ async fn hurt<W: AsyncWrite + Unpin>(
                 }
                 write_typed(w, &titan_protocol::packets::play::ContainerSetContent { window: 0, state_id: 0, stacks: vec![vec![0]; 46], carried: vec![0] }).await?;
             }
+            // Seven points for each level they had, up to a hundred, fall as orbs; the rest is gone.
+            let level = crate::xp::level_of(slot.xp());
+            shared.orbs.drop_xp(shared, at, (level * 7).min(100));
             slot.reset_xp();
         }
         info!("§c! §f{name}§r died");

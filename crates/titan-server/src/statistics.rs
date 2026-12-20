@@ -24,9 +24,14 @@ pub mod custom {
     pub const TOTAL_WORLD_TIME: i32 = 2;
     pub const TIME_SINCE_DEATH: i32 = 3;
     pub const WALK_ONE_CM: i32 = 6;
+    pub const CROUCH_ONE_CM: i32 = 7;
     pub const SPRINT_ONE_CM: i32 = 8;
+    pub const WALK_ON_WATER_ONE_CM: i32 = 9;
     pub const FALL_ONE_CM: i32 = 10;
+    pub const CLIMB_ONE_CM: i32 = 11;
     pub const FLY_ONE_CM: i32 = 12;
+    pub const WALK_UNDER_WATER_ONE_CM: i32 = 13;
+    pub const AVIATE_ONE_CM: i32 = 19;
     pub const SWIM_ONE_CM: i32 = 20;
     pub const JUMP: i32 = 23;
     pub const DAMAGE_DEALT: i32 = 25;
@@ -157,15 +162,20 @@ impl Statistics {
 }
 
 /// The plain statistics kept here, by name.
-const CUSTOM_NAMES: [(&str, i32); 17] = [
+const CUSTOM_NAMES: [(&str, i32); 22] = [
     ("leave_game", custom::LEAVE_GAME),
     ("play_time", custom::PLAY_TIME),
     ("total_world_time", custom::TOTAL_WORLD_TIME),
     ("time_since_death", custom::TIME_SINCE_DEATH),
     ("walk_one_cm", custom::WALK_ONE_CM),
+    ("crouch_one_cm", custom::CROUCH_ONE_CM),
     ("sprint_one_cm", custom::SPRINT_ONE_CM),
+    ("walk_on_water_one_cm", custom::WALK_ON_WATER_ONE_CM),
     ("fall_one_cm", custom::FALL_ONE_CM),
+    ("climb_one_cm", custom::CLIMB_ONE_CM),
     ("fly_one_cm", custom::FLY_ONE_CM),
+    ("walk_under_water_one_cm", custom::WALK_UNDER_WATER_ONE_CM),
+    ("aviate_one_cm", custom::AVIATE_ONE_CM),
     ("swim_one_cm", custom::SWIM_ONE_CM),
     ("jump", custom::JUMP),
     ("damage_dealt", custom::DAMAGE_DEALT),

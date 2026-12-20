@@ -1715,7 +1715,7 @@ struct Mob {
     trader: Option<Box<crate::trades::Trader>>,
     /// A villager's kind, by the biome it lives in (its `villager_type`; 2 is plains).
     look: i32,
-    /// The looting and knockback of the weapon that last hit it.
+    /// The looting of the weapon that last hit it, and the extra push of that blow in tenths.
     looting: u32,
     knockback: u32,
     /// Ticks a neutral creature stays angry after being hurt.
@@ -2938,8 +2938,11 @@ impl Mobs {
 
     /// A player hit a creature. Returns true if it was one of ours.
     /// A hit with `weapon`: sharpness, smite and bane of arthropods add to it,
-    /// knockback throws further and looting brings more drops.
-    pub fn attack_with(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32, weapon: &crate::menu::Stack) -> bool {
+    /// knockback throws further and looting brings more drops. `strength` is how far the
+    /// swing had recovered, which weakens the enchantments' part too, and `push` the extra
+    /// knockback in tenths (the weapon's, a sprint's, or a sweep's).
+    #[allow(clippy::too_many_arguments)]
+    pub fn attack_with(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32, weapon: &crate::menu::Stack, strength: f32, push: u32) -> bool {
         use crate::enchant::level;
         let kind = self.state().list.iter().find(|m| m.id == entity_id).map(|m| m.kind);
         let mut bonus = 0.0;
@@ -2957,9 +2960,10 @@ impl Mobs {
             let mut state = self.state();
             if let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id) {
                 m.looting = level(weapon, "looting").max(0) as u32;
-                m.knockback = level(weapon, "knockback").max(0) as u32;
+                m.knockback = push;
             }
         }
+        let bonus = bonus * strength;
         let alive_before = self.alive(entity_id);
         // A guardian lying still has its spikes out: whoever strikes it is hurt for two.
         let spiked = self.state().list.iter().any(|m| m.id == entity_id && matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) && !m.view.moving && m.dead == 0);
@@ -2997,6 +3001,31 @@ impl Mobs {
             }
         }
         landed
+    }
+
+    /// Whether a creature is tamed by this player (a sweep of their sword spares it).
+    pub fn owned_by(&self, entity_id: i32, player: Uuid) -> bool {
+        self.state().list.iter().any(|m| m.id == entity_id && m.owner == Some(player))
+    }
+
+    /// Where a living creature stands and how big it is: its feet, width and height.
+    pub fn body_of(&self, entity_id: i32) -> Option<((f64, f64, f64), f64, f64)> {
+        self.state().list.iter().find(|m| m.id == entity_id && m.dead == 0).map(|m| (m.pos, m.kind.attr().width, m.kind.attr().height))
+    }
+
+    /// The living creatures whose bodies reach into the box from `lo` to `hi`, and where they stand.
+    pub fn touching(&self, lo: (f64, f64, f64), hi: (f64, f64, f64)) -> Vec<(i32, (f64, f64, f64))> {
+        self.state()
+            .list
+            .iter()
+            .filter(|m| m.dead == 0)
+            .filter(|m| {
+                let a = m.kind.attr();
+                let half = a.width / 2.0;
+                m.pos.0 + half > lo.0 && m.pos.0 - half < hi.0 && m.pos.2 + half > lo.2 && m.pos.2 - half < hi.2 && m.pos.1 + a.height > lo.1 && m.pos.1 < hi.1
+            })
+            .map(|m| (m.id, m.pos))
+            .collect()
     }
 
     /// An explosion at `center`: every creature near it is hurt and thrown back, less the further away it is.
@@ -3073,13 +3102,13 @@ impl Mobs {
             let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
             shared.players.broadcast(frame(&EntitySound { sound, source, entity_id, volume: 1.0, pitch: 1.0 }));
         }
-        // Knocked back and a little up, as the game does: 0.4 for the blow, and half a
-        // block more for each level of knockback on the weapon.
-        let level = f64::from(std::mem::take(&mut m.knockback));
+        // Knocked back and a little up, as the game does: 0.4 for the blow, then the blow's
+        // own extra (half a block for each level of knockback, half for a sprint, 0.4 for a sweep).
+        let extra = f64::from(std::mem::take(&mut m.knockback)) / 10.0;
         let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
         physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
-        if level > 0.0 {
-            physics::knockback(&mut body, level * 0.5, dx, dz, m.kind.attr().resist);
+        if extra > 0.0 {
+            physics::knockback(&mut body, extra, dx, dz, m.kind.attr().resist);
         }
         m.vel = body.vel;
         if m.vel.1 > 0.0 {
@@ -9079,6 +9108,26 @@ mod tests {
     }
 
     #[test]
+    fn a_sweep_reaches_creatures_beside_the_one_struck_and_a_sprint_throws_further() {
+        let shared = flat_with_a_player();
+        shared.mobs.summon(&shared, "pig", (20.5, -60.0, 12.5));
+        shared.mobs.summon(&shared, "pig", (21.8, -60.0, 12.5));
+        shared.mobs.summon(&shared, "pig", (24.0, -60.0, 12.5));
+        let ids: Vec<i32> = shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Pig).map(|m| m.id).collect();
+        // The box round the first pig, a block across and a quarter up and down, takes in the second only.
+        let (at, width, height) = shared.mobs.body_of(ids[0]).unwrap();
+        let half = width / 2.0 + 1.0;
+        let caught: Vec<i32> = shared.mobs.touching((at.0 - half, at.1 - 0.25, at.2 - half), (at.0 + half, at.1 + height + 0.25, at.2 + half)).into_iter().map(|(id, _)| id).collect();
+        assert!(caught.contains(&ids[0]) && caught.contains(&ids[1]) && !caught.contains(&ids[2]));
+        // A plain blow pushes 0.4; one with a sprint (five tenths more) throws further.
+        let speed = |id: i32| shared.mobs.state().list.iter().find(|m| m.id == id).map(|m| m.vel.0.hypot(m.vel.2)).unwrap();
+        assert!(shared.mobs.attack_with(&shared, (19.0, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[0], 1.0, &crate::menu::Stack::EMPTY, 1.0, 0));
+        assert!(shared.mobs.attack_with(&shared, (20.3, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[1], 1.0, &crate::menu::Stack::EMPTY, 1.0, 5));
+        assert!((speed(ids[0]) - 0.4).abs() < 1e-6);
+        assert!((speed(ids[1]) - 0.7).abs() < 1e-6, "halved to 0.2, then half a block more");
+    }
+
+    #[test]
     fn the_warden_climbs_out_roars_and_charges_its_sonic_boom() {
         let shared = flat_with_a_player();
         shared.players.set_game_mode("Near", 0);
@@ -9087,7 +9136,7 @@ mod tests {
         let pose = |shared: &Shared| shared.mobs.state().list.iter().find(|m| m.id == id).and_then(|m| m.view.pose.map(|p| p.0));
         assert_eq!(pose(&shared), Some(POSE_EMERGING));
         // Climbing out it cannot be hurt.
-        assert!(shared.mobs.attack_with(&shared, (21.0, -60.0, 12.5), (Uuid::from_u128(1), 99), id, 20.0, &crate::menu::Stack::EMPTY));
+        assert!(shared.mobs.attack_with(&shared, (21.0, -60.0, 12.5), (Uuid::from_u128(1), 99), id, 20.0, &crate::menu::Stack::EMPTY, 1.0, 0));
         assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.health == Kind::Warden.health()));
         let (mut roared, mut boomed_at) = (false, None);
         for t in 1..=600 {
@@ -9214,7 +9263,7 @@ mod tests {
         let creaking = shared.mobs.state().hearts[&heart].expect("a creaking came");
         assert!(shared.mobs.alive(creaking));
         // Nothing hurts it.
-        assert!(shared.mobs.attack_with(&shared, (10.0, -60.0, 10.0), (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY));
+        assert!(shared.mobs.attack_with(&shared, (10.0, -60.0, 10.0), (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY, 1.0, 0));
         assert!(shared.mobs.alive(creaking));
         // Its heart broken, it goes.
         shared.edit_block(heart, 0).unwrap();
