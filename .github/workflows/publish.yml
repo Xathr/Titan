@@ -1,20 +1,16 @@
 # Publishes a version: ready-to-run programs for Windows and Linux, attached
 # to a release on GitHub.
 #
-# Three ways to start it:
-#   1. On GitHub, open Releases, "Draft a new release", give it a new tag such
-#      as v0.0.2-12.26 and publish. The programs are built and attached to it.
-#   2. Actions tab, "Publish a version", "Run workflow": type a version such as
-#      v0.0.2-12.26. A new one is tagged on main (or the branch given) first.
-#   3. Push a tag from your computer:  git tag v0.0.2-12.26  then  git push origin v0.0.2-12.26
-# Each way, a release left without a description gets one: the changelog
-# entries added since the version before, and what the downloads hold. A
-# description written by hand is kept as it is.
+# It runs only when started by hand: Actions tab, "Publish a version",
+# "Run workflow", and type a version such as v0.0.2-12.26. A new one is
+# tagged on main (or the branch given) first. Pushing a tag or publishing a
+# release on GitHub does not start it.
+# A release left without a description gets one: the changelog entries added
+# since the version before, and what the downloads hold. A description
+# written by hand is kept as it is.
 name: Publish a version
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
     inputs:
       tag:

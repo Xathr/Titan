@@ -24,21 +24,11 @@ A version is a tag such as `v0.0.2-12.26` (the version, then the month and
 year) with a release on GitHub that has the ready-to-run programs attached.
 The "Publish a version" workflow (`.github/workflows/publish.yml`), the only
 workflow, builds the server and the proxy for Windows and Linux and attaches
-them. Any of these starts it:
-
-- On GitHub: Releases, "Draft a new release", type a new tag, pick `main`
-  as the target, and publish. Leave the description empty to have one
-  written for you, or write your own.
-- On GitHub: Actions, "Publish a version", "Run workflow", and type the new
-  version. It is tagged on `main` (or the branch you give) first.
-- From your computer, on the commit to publish:
-
-  ```bash
-  git tag v0.0.2-12.26
-  ```
-  ```bash
-  git push origin v0.0.2-12.26
-  ```
+them. It only runs when you start it: on GitHub, Actions, "Publish a version",
+"Run workflow", and type the new version. It is tagged on `main` (or the
+branch you give) first. Pushing a tag or publishing a release by hand does
+not start it, so you can also make a release yourself and attach files you
+built, without the workflow running.
 
 A release left without a description gets one: the changelog entries added
 since the version before, and what the downloads hold. A description written
