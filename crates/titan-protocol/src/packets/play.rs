@@ -1619,7 +1619,7 @@ impl Encode for SetEntityData {
                 DataEntry::Villager { kind, profession, level } | DataEntry::ZombieVillager { kind, profession, level } => {
                     // A villager's: entity 0-7, living 8-14, mob 15, ageable 16-17, abstract villager 18,
                     // then its data. A zombie villager's: zombie 16-18, converting 19, then its data.
-                    out.write_u8(if matches!(entry, DataEntry::ZombieVillager { .. }) { 20 } else { 19 });
+                    out.write_u8(if matches!(entry, DataEntry::ZombieVillager { .. }) { 21 } else { 19 });
                     out.write_varint(18); // the villager data serializer
                     out.write_varint(kind);
                     out.write_varint(profession);

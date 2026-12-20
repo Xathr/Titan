@@ -34,7 +34,7 @@ const CREEPER_POWER: f32 = 3.0;
 /// Where an animal's "is a baby" is in its entity data; how long love, growing up and resting last.
 const BABY: u8 = 16;
 /// Where a zombie villager shows it is being cured (shaking) in its entity data.
-const ZOMBIE_VILLAGER_CONVERTING: u8 = 19;
+const ZOMBIE_VILLAGER_CONVERTING: u8 = 20;
 /// Where a slime's or magma cube's size is in its entity data (after the "is a baby"
 /// they now share with animals), and the size made.
 const SLIME_SIZE: u8 = 18;
