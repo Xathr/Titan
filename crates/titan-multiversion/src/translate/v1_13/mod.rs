@@ -25,7 +25,7 @@
 
 use super::data_1_13_2 as d;
 use super::v1_16_4::{lookup, same_name};
-use super::v1_17_1::{item_with, nbt_copy, string_copy, update_advancements, varint_copy};
+use super::v1_17_1::{nbt_copy, string_copy, update_advancements, varint_copy};
 use super::{Packet, State, TResult, Translator};
 use crate::proto::buf::{DecodeError, Reader, Result, Writer};
 use crate::proto::version::Version;
@@ -281,7 +281,35 @@ fn block_state(id: i32) -> i32 {
 }
 
 fn item(r: &mut Reader, w: &mut Writer) -> Result<()> {
-    item_with(r, w, item_id)
+    item_with_lore(r, w, item_id, super::v1_12::legacy_text)
+}
+
+/// An item, its number changed by `map`, each line of its lore by `text`: 1.14 keeps lore
+/// as JSON text, 1.13.2 as plain text with colour codes.
+fn item_with_lore(r: &mut Reader, w: &mut Writer, map: fn(i32) -> i32, text: fn(&str) -> String) -> Result<()> {
+    let present = r.bool()?;
+    w.bool(present);
+    if !present {
+        return Ok(());
+    }
+    w.varint(map(r.varint()?));
+    w.i8(r.i8()?);
+    match crate::proto::nbt::read_named_optional(r)? {
+        None => {
+            w.u8(0);
+        }
+        Some(mut tag) => {
+            if let Some(lines) = tag.get_mut("display").and_then(|d| d.get_mut("Lore")).and_then(crate::proto::nbt::Tag::as_list_mut) {
+                for line in lines {
+                    if let crate::proto::nbt::Tag::String(s) = line {
+                        *s = text(s);
+                    }
+                }
+            }
+            crate::proto::nbt::write_named(w, &tag);
+        }
+    }
+    Ok(())
 }
 
 fn particle_id(id: i32) -> i32 {
@@ -1093,7 +1121,7 @@ fn item_first(p: &[u8], skip: usize) -> Result<Vec<u8>> {
     let mut r = Reader::new(p);
     let mut w = Writer::with_capacity(p.len());
     w.raw(r.bytes(skip)?);
-    item_with(&mut r, &mut w, item_id_to_server)?;
+    item_with_lore(&mut r, &mut w, item_id_to_server, super::v1_12::text_from_legacy)?;
     w.raw(r.remaining());
     Ok(w.into_inner())
 }
@@ -1103,7 +1131,7 @@ fn container_click(p: &[u8]) -> Result<Vec<u8>> {
     let mut w = Writer::with_capacity(p.len());
     w.raw(r.bytes(1 + 2 + 1 + 2)?);
     varint_copy(&mut r, &mut w)?;
-    item_with(&mut r, &mut w, item_id_to_server)?;
+    item_with_lore(&mut r, &mut w, item_id_to_server, super::v1_12::text_from_legacy)?;
     Ok(w.into_inner())
 }
 
