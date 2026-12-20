@@ -35,6 +35,7 @@ pub mod data_1_13_2;
 pub mod data_1_13;
 pub mod data_1_12;
 pub mod data_1_9;
+pub mod data_1_8;
 pub mod legacy;
 pub mod v26_3;
 pub mod v26_4;
@@ -70,6 +71,7 @@ pub mod v1_12;
 pub mod v1_11;
 pub mod v1_10;
 pub mod v1_9;
+pub mod v1_8;
 #[cfg(test)]
 mod fuzz_tests;
 #[cfg(test)]
@@ -300,6 +302,7 @@ fn make_step(from: Version) -> Option<Box<dyn Translator + Send>> {
         110 => Some(Box::new(v1_9::V1_9_4To1_9_2)),
         109 => Some(Box::new(v1_15::Renumber { from: 109, to: 108 })),
         108 => Some(Box::new(v1_9::V1_9_1To1_9)),
+        107 => Some(Box::new(v1_8::V1_9To1_8::new())),
         _ => None,
     }
 }

@@ -36,6 +36,8 @@ const ADD_ENTITY: i32 = 0;
 const ADD_MOB: i32 = 3;
 const ADD_PLAYER: i32 = 5;
 const AWARD_STATS: i32 = 7;
+const ADD_PAINTING: i32 = 4;
+const BLOCK_DESTRUCTION: i32 = 8;
 const BLOCK_ENTITY_DATA: i32 = 9;
 const BLOCK_EVENT: i32 = 10;
 const BLOCK_UPDATE: i32 = 11;
@@ -57,11 +59,13 @@ const MOVE_ENTITY_POS: i32 = 40;
 const MOVE_ENTITY_POS_ROT: i32 = 41;
 const OPEN_BOOK: i32 = 45;
 const OPEN_SCREEN: i32 = 46;
+const OPEN_SIGN_EDITOR: i32 = 47;
 const REMOVE_ENTITIES: i32 = 55;
 const RESPAWN: i32 = 58;
 const SET_CHUNK_CACHE_CENTER: i32 = 64;
 const SET_CHUNK_CACHE_RADIUS: i32 = 65;
 const SET_ENTITY_DATA: i32 = 67;
+const SET_SPAWN_POSITION: i32 = 77;
 const SET_EQUIPPED_ITEM: i32 = 70;
 const SOUND_ENTITY: i32 = 80;
 const SOUND: i32 = 81;
@@ -87,6 +91,11 @@ const OLD_CONTAINER_CLICK: i32 = 8;
 const OLD_EDIT_BOOK: i32 = 11;
 const OLD_SET_CREATIVE_MODE_SLOT: i32 = 36;
 const OLD_USE_ITEM_ON: i32 = 41;
+const OLD_QUERY_BLOCK_NBT: i32 = 1;
+const OLD_PLAYER_DIGGING: i32 = 24;
+const OLD_UPDATE_COMMAND_BLOCK: i32 = 34;
+const OLD_UPDATE_STRUCTURE_BLOCK: i32 = 37;
+const OLD_UPDATE_SIGN: i32 = 38;
 
 // 1.14 entity types this step treats specially.
 const AREA_EFFECT_CLOUD: i32 = 0;
@@ -539,6 +548,30 @@ fn add_mob(p: &[u8], player: bool) -> Result<(i32, i32, (f64, f64, f64), Vec<u8>
 }
 
 /// One value of an entity's data with 1.13.2's numbers inside it.
+/// A block position as 1.13.2 packs it (x, y, z from the top bit down; 1.14 packs x, z, y).
+pub fn position_to_old(p: i64) -> i64 {
+    let (x, y, z) = (p >> 38, p << 52 >> 52, p << 26 >> 38);
+    (x & 0x3ff_ffff) << 38 | (y & 0xfff) << 26 | (z & 0x3ff_ffff)
+}
+
+/// A 1.13.2 block position as 1.14 packs it.
+pub fn position_to_new(p: i64) -> i64 {
+    let (x, y, z) = (p >> 38, p << 26 >> 52, p << 38 >> 38);
+    (x & 0x3ff_ffff) << 38 | (z & 0x3ff_ffff) << 12 | (y & 0xfff)
+}
+
+/// Repacks the position `at` bytes into a packet (after `varints` varints there).
+fn repack_position(payload: &mut [u8], varints: usize, at: usize, f: fn(i64) -> i64) -> Result<()> {
+    let mut r = Reader::new(payload);
+    for _ in 0..varints {
+        r.varint()?;
+    }
+    let start = r.position() + at;
+    let bytes: [u8; 8] = payload.get(start..start + 8).and_then(|b| b.try_into().ok()).ok_or_else(|| err("no position"))?;
+    payload[start..start + 8].copy_from_slice(&f(i64::from_be_bytes(bytes)).to_be_bytes());
+    Ok(())
+}
+
 fn data_value(ty: i32, minecart_block: bool, r: &mut Reader, w: &mut Writer) -> Result<()> {
     match ty {
         0 | 7 => {
@@ -564,13 +597,13 @@ fn data_value(ty: i32, minecart_block: bool, r: &mut Reader, w: &mut Writer) -> 
             w.raw(r.bytes(12)?);
         }
         9 => {
-            w.raw(r.bytes(8)?);
+            w.i64(position_to_old(r.i64()?));
         }
         10 => {
             let present = r.bool()?;
             w.bool(present);
             if present {
-                w.raw(r.bytes(8)?);
+                w.i64(position_to_old(r.i64()?));
             }
         }
         11 | 17 | 18 => {
@@ -1124,9 +1157,31 @@ impl V1_14To1_13_2 {
     }
 
     fn play_clientbound(&mut self, pkt: &mut Packet, out: &mut Vec<Packet>) -> TResult {
-        let p = &pkt.payload[..];
-        let e = |e: DecodeError| format!("clientbound 0x{:02x}: {e}", pkt.id);
+        let pid = pkt.id;
+        let e = |e: DecodeError| format!("clientbound 0x{pid:02x}: {e}");
         let id = *CLIENTBOUND.get(pkt.id as usize).ok_or_else(|| format!("clientbound packet 0x{:02x} 1.14 does not have", pkt.id))?;
+        // block positions are packed another way in 1.13.2
+        let at = match pkt.id {
+            ADD_PAINTING => Some((2, 16)),
+            BLOCK_DESTRUCTION => Some((1, 0)),
+            BLOCK_ENTITY_DATA | BLOCK_EVENT | BLOCK_UPDATE | OPEN_SIGN_EDITOR | SET_SPAWN_POSITION => Some((0, 0)),
+            LEVEL_EVENT => Some((0, 4)),
+            _ => None,
+        };
+        if let Some((varints, offset)) = at {
+            if pkt.id == ADD_PAINTING {
+                // id, uuid, then the painting's kind (a varint) before the position
+                let mut r = Reader::new(&pkt.payload);
+                r.varint().map_err(e)?;
+                r.bytes(16).map_err(e)?;
+                r.varint().map_err(e)?;
+                let start = r.position();
+                repack_position(&mut pkt.payload[start..], 0, 0, position_to_old).map_err(e)?;
+            } else {
+                repack_position(&mut pkt.payload, varints, offset, position_to_old).map_err(e)?;
+            }
+        }
+        let p = &pkt.payload[..];
         let payload = match pkt.id {
             LIGHT_UPDATE => {
                 self.light = Some(light_update(p).map_err(e)?);
@@ -1264,9 +1319,18 @@ impl V1_14To1_13_2 {
     }
 
     fn play_serverbound(&mut self, pkt: &mut Packet, out: &mut Vec<Packet>) -> TResult {
-        let p = &pkt.payload[..];
-        let e = |e: DecodeError| format!("serverbound 0x{:02x}: {e}", pkt.id);
+        let pid = pkt.id;
+        let e = |e: DecodeError| format!("serverbound 0x{pid:02x}: {e}");
         let id = *SERVERBOUND.get(pkt.id as usize).ok_or_else(|| format!("serverbound packet 0x{:02x} 1.13.2 does not have", pkt.id))?;
+        // positions the other way round from clientbound
+        match pkt.id {
+            OLD_QUERY_BLOCK_NBT | OLD_PLAYER_DIGGING => repack_position(&mut pkt.payload, 1, 0, position_to_new).map_err(e)?,
+            OLD_UPDATE_COMMAND_BLOCK | OLD_UPDATE_STRUCTURE_BLOCK | OLD_UPDATE_SIGN | OLD_USE_ITEM_ON => {
+                repack_position(&mut pkt.payload, 0, 0, position_to_new).map_err(e)?
+            }
+            _ => {}
+        }
+        let p = &pkt.payload[..];
         let payload = match pkt.id {
             OLD_USE_ITEM_ON => use_item_on(p).map_err(e)?,
             OLD_CONTAINER_CLICK => container_click(p).map_err(e)?,

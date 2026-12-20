@@ -42,7 +42,7 @@ Other stuff that works:
   lists them all. You can type them in game or in the server console.
 - Saving the world and player data on a timer and on shutdown
 - Online mode (Mojang account checks) or offline mode
-- Older clients, anything from 1.9 up to 26.3, can join too. The server
+- Older clients, anything from 1.8 up to 26.3, can join too. The server
   translates for them. You can turn that off or limit it to certain versions.
 
 ## Running it

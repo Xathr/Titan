@@ -109,7 +109,7 @@ fn a_sleeping_player_uses_a_bed_and_sounds_come_from_where_entities_are() {
     let out = clientbound(&mut step, SET_ENTITY_DATA, w.into_inner());
     assert_eq!(out[0].payload, vec![5, 0xff], "where it sleeps is not entity data in 1.13.2");
     let mut bed = Writer::new();
-    bed.varint(5).i64(99);
+    bed.varint(5).i64(position_to_old(99)); // y 99, packed the 1.13.2 way
     assert_eq!((out[1].id, out[1].payload.clone()), (OLD_USE_BED, bed.buf));
     let mut w = Writer::new();
     w.varint(1).varint(0).varint(5).f32(1.0).f32(1.0);
@@ -127,6 +127,29 @@ fn using_an_item_on_a_block_puts_the_hand_first() {
     let mut out = Vec::new();
     V1_14To1_13_2::new().serverbound(State::Play, &mut Packet::new(OLD_USE_ITEM_ON, w.into_inner()), &mut out).unwrap();
     let mut expected = Writer::new();
-    expected.varint(0).i64(77).varint(1).f32(0.5).f32(0.5).f32(0.5).bool(false);
+    expected.varint(0).i64(position_to_new(77)).varint(1).f32(0.5).f32(0.5).f32(0.5).bool(false);
     assert_eq!((out[0].id, out[0].payload.clone()), (44, expected.buf));
+}
+
+#[test]
+fn block_positions_are_packed_the_1_13_way() {
+    let new = (104i64 << 38) | (3 << 12) | 72;
+    let old = (104i64 << 38) | (72 << 26) | 3;
+    assert_eq!(position_to_old(new), old);
+    assert_eq!(position_to_new(old), new);
+    let below = ((-5i64 & 0x3ff_ffff) << 38) | ((-7i64 & 0x3ff_ffff) << 12) | (-2i64 & 0xfff);
+    assert_eq!(position_to_new(position_to_old(below)), below);
+    let mut step = V1_14To1_13_2::new();
+    let mut w = Writer::new();
+    w.i64(new).varint(1);
+    let mut out = Vec::new();
+    step.clientbound(State::Play, &mut Packet::new(BLOCK_UPDATE, w.into_inner()), &mut out).unwrap();
+    assert_eq!(Reader::new(&out[0].payload).i64().unwrap(), old);
+    let mut w = Writer::new();
+    w.varint(0).i64(old).u8(1);
+    let mut back = Vec::new();
+    step.serverbound(State::Play, &mut Packet::new(OLD_PLAYER_DIGGING, w.into_inner()), &mut back).unwrap();
+    let mut r = Reader::new(&back[0].payload);
+    r.varint().unwrap();
+    assert_eq!(r.i64().unwrap(), new);
 }
