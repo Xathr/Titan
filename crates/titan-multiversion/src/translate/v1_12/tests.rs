@@ -124,8 +124,9 @@ fn ids_move_for_1_12() {
     step.clientbound(State::Play, &mut Packet::new(31, vec![1]), &mut out).unwrap();
     assert_eq!(out.iter().map(|p| p.id).collect::<Vec<_>>(), vec![43, 31]);
     let mut back = Vec::new();
-    for id in [0, 1, 2, 12, 18, 32] {
+    for id in [0, 1, 2, 12, 18, 19, 32] {
         step.serverbound(State::Play, &mut Packet::new(id, vec![]), &mut back).unwrap();
     }
-    assert_eq!(back.iter().map(|p| p.id).collect::<Vec<_>>(), vec![0, 1, 11, 18, 32]);
+    // 18 steers a boat in 1.12 (17 in 1.12.1); 19 is the abilities in both
+    assert_eq!(back.iter().map(|p| p.id).collect::<Vec<_>>(), vec![0, 1, 11, 17, 19, 32]);
 }

@@ -19,7 +19,7 @@ mod world;
 #[cfg(test)]
 mod tests;
 
-pub use items::{item_down, item_up};
+pub use items::{item_down, item_up, legacy_text};
 
 use super::data_1_12 as d;
 use super::v1_13::minor::{advancements, equipment, items as item_list, Ops};
@@ -684,7 +684,7 @@ impl Translator for V1_12_2To1_12_1 {
 
 /// 1.12.1 (338) → 1.12 (335): 1.12 has no "craft recipe response" (1.12.1's clientbound 43),
 /// and its serverbound 1 prepares a crafting grid, which 1.12.1 replaced with its own recipe
-/// request further on. Nothing else changed.
+/// request at 18, so 1.12's 2 to 18 are one less in 1.12.1. Nothing else changed.
 #[derive(Default)]
 pub struct V1_12_1To1_12;
 
@@ -711,7 +711,7 @@ impl Translator for V1_12_1To1_12 {
     fn serverbound(&mut self, state: State, pkt: &mut Packet, out: &mut Vec<Packet>) -> TResult {
         let id = match (state, pkt.id) {
             (State::Play, PREPARE_GRID_1_12) => return Ok(()),
-            (State::Play, id) if id > PREPARE_GRID_1_12 && id < PLACE_RECIPE_1_12_1 => id - 1,
+            (State::Play, id) if id > PREPARE_GRID_1_12 && id <= PLACE_RECIPE_1_12_1 => id - 1,
             (_, id) => id,
         };
         out.push(Packet::new(id, std::mem::take(&mut pkt.payload)));

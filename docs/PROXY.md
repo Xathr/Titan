@@ -14,15 +14,15 @@ It takes Minecraft 1.8 up to 26.4.1. Players on other versions than 26.4.1
 can be handled in one of two ways:
 
 - **The proxy translates them** (`multiversion = true`), the way Titan does on
-  its own. Players on 1.12 to 26.3 are turned into 26.4.1 players before any
+  its own. Players on 1.9 to 26.3 are turned into 26.4.1 players before any
   server sees them, so the servers behind only need 26.4.1, and moving between
   servers works the same for everyone. See [Other versions](#other-versions).
 - **They are passed on as they are** (`multiversion = false`, the default), so
   the server they land on has to take their version itself. A Titan server
-  takes 1.12 and newer with its own `multiversion` setting. On Paper,
+  takes 1.9 and newer with its own `multiversion` setting. On Paper,
   ViaVersion (with ViaBackwards and ViaRewind for the oldest games) does it.
 
-Versions the proxy can't translate yet (1.8 to 1.11.2) are always passed on.
+Versions the proxy can't translate yet (1.8) are always passed on.
 
 Players on 1.20.2 and newer are moved between servers through the game's
 configuration screen. Older games have no such screen, so they are moved the
@@ -395,7 +395,7 @@ send players between servers and keep track of who is where. See
 ## Other versions
 
 With `multiversion = true` in `titan-proxy.toml`, the proxy translates players
-on Minecraft 1.12 up to 26.3 to 26.4.1, with the same translator standalone
+on Minecraft 1.9 up to 26.3 to 26.4.1, with the same translator standalone
 Titan uses:
 
 ```toml
@@ -410,14 +410,14 @@ on ("Minecraft 1.21, translated"). Things their version doesn't have show as
 the nearest thing it does.
 
 A version left out of `allowed_versions`, or one the proxy can't translate
-(1.8 to 1.11.2 for now), is passed on as it is, as if `multiversion` were off.
+(1.8 for now), is passed on as it is, as if `multiversion` were off.
 Translation isn't available with `proxy_protocol = true` yet: those players
 are passed on as they are too.
 
 ## What it doesn't do
 
 - It can't run Velocity or BungeeCord plugins (it has [its own](#plugins)).
-- It translates 1.12 and newer only. Older games are passed on to the server.
+- It translates 1.9 and newer only. Older games are passed on to the server.
 - Minecraft older than 1.8 and Bedrock players can't join through it.
 
 ## When something goes wrong
