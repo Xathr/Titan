@@ -6136,7 +6136,10 @@ fn brightness(shared: &Shared, x: i32, y: i32, z: i32) -> f64 {
     // and a spot past that counts as half lit. Chunks not in memory are never made for it.
     let kept = shared.world.light_kept(x, y, z).or_else(|| {
         let left = &shared.mobs.light_left;
-        (left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok()).then(|| shared.world.light_resident(x, y, z)).flatten()
+        (left.load(Ordering::Relaxed) > 0).then(|| {
+            left.fetch_sub(1, Ordering::Relaxed);
+            shared.world.light_resident(x, y, z)
+        }).flatten()
     });
     let Some((sky, block)) = kept else { return 0.5 };
     let darken = sky_darken(shared.day_time(), shared.weather());
