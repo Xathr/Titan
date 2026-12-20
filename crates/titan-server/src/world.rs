@@ -710,6 +710,45 @@ impl World {
         })
     }
 
+    /// What `block_at_resident` gives for every block of the box from `lo` to `hi` (inclusive),
+    /// into `out`, x slowest and y fastest, looking at the chunks once rather than once a block.
+    pub fn region_resident(&self, lo: (i32, i32, i32), hi: (i32, i32, i32), out: &mut Vec<Option<u16>>) {
+        out.clear();
+        let mut missing = Vec::new();
+        {
+            let chunks = self.read();
+            for x in lo.0..=hi.0 {
+                let mut column: Option<((i32, i32), Option<&Chunk>)> = None;
+                for z in lo.2..=hi.2 {
+                    let key = (x >> 4, z >> 4);
+                    let chunk = match column {
+                        Some((k, c)) if k == key => c,
+                        _ => {
+                            let c = chunks.get(&key);
+                            column = Some((key, c));
+                            c
+                        }
+                    };
+                    for y in lo.1..=hi.1 {
+                        let state = match chunk {
+                            _ if !Self::in_bounds(x, y, z) => None,
+                            Some(chunk) => Some(chunk.sections[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z))),
+                            None => {
+                                missing.push((out.len(), (x, y, z)));
+                                None
+                            }
+                        };
+                        out.push(state);
+                    }
+                }
+            }
+        }
+        // Chunks not in memory: the slower way, without the chunks held.
+        for (i, (x, y, z)) in missing {
+            out[i] = self.block_at_resident(x, y, z);
+        }
+    }
+
     /// Fluid blocks of newly generated chunks that should be ticked.
     pub fn take_pending_fluids(&self) -> Vec<(i32, i32, i32)> {
         self.generator.take_pending_fluids()

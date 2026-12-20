@@ -73,6 +73,24 @@ pub fn boxes_of(state: u16) -> &'static [[u8; 6]] {
     s.index.get(usize::from(state)).and_then(|&i| s.shapes.get(usize::from(i))).map_or(&[[0, 0, 0, 64, 64, 64]], Vec::as_slice)
 }
 
+/// Whether a state is an open door or fence gate, which bodies walk through: worked out
+/// once for every state, a bit each.
+fn open_way(state: u16) -> bool {
+    static OPEN: std::sync::OnceLock<Vec<u64>> = std::sync::OnceLock::new();
+    let bits = OPEN.get_or_init(|| {
+        let states = crate::anvil::States::get();
+        let mut bits = vec![0u64; usize::from(u16::MAX) / 64 + 1];
+        for state in 0..=u16::MAX {
+            let name = states.name(state);
+            if (name.ends_with("_door") || name.ends_with("fence_gate")) && states.property(state, "open") == Some("true") {
+                bits[usize::from(state) / 64] |= 1 << (state % 64);
+            }
+        }
+        bits
+    });
+    bits[usize::from(state) / 64] & (1 << (state % 64)) != 0
+}
+
 /// How high the collision boxes of a state reach, in sixteenths (0 for none).
 pub fn top_of(state: u16) -> u8 {
     boxes_of(state).iter().map(|b| b[4]).max().map_or(0, |top| (u16::from(top) * 16 / 64).max(1) as u8)
@@ -137,25 +155,28 @@ impl World<'_> {
     /// The collision boxes of the blocks round `area`, in blocks. Where the chunk
     /// is not in memory there is a full block, so nothing falls out of the world.
     fn colliders(&self, area: &Aabb) -> Vec<Aabb> {
-        let mut out = Vec::new();
+        let mut out = Vec::with_capacity(16);
+        // No block's shape reaches out of its own cell but towards the next one up, east or
+        // south (a fence or wall upwards, a piston's arm), so only the cells the box covers,
+        // and the ones before them, can be in the way.
         let lo = |v: f64| (v - 1e-7).floor() as i32 - 1;
-        let hi = |v: f64| (v + 1e-7).floor() as i32 + 1;
+        let hi = |v: f64| (v + 1e-7).floor() as i32;
+        let (from, to) = ((lo(area.min[0]), lo(area.min[1]), lo(area.min[2])), (hi(area.max[0]), hi(area.max[1]), hi(area.max[2])));
+        let size = |a: i32, b: i32| usize::try_from(b - a + 1).unwrap_or(0);
+        let mut states = Vec::with_capacity(size(from.0, to.0) * size(from.1, to.1) * size(from.2, to.2));
+        self.shared.world.region_resident(from, to, &mut states);
         let blocks = self.shared.world.blocks();
-        for x in lo(area.min[0])..=hi(area.max[0]) {
-            for z in lo(area.min[2])..=hi(area.max[2]) {
-                for y in lo(area.min[1])..=hi(area.max[1]) {
-                    let boxes: &[[u8; 6]] = match self.state(x, y, z) {
+        let mut states = states.into_iter();
+        for x in from.0..=to.0 {
+            for z in from.2..=to.2 {
+                for y in from.1..=to.1 {
+                    let boxes: &[[u8; 6]] = match states.next().flatten() {
                         None => &[[0, 0, 0, 64, 64, 64]],
                         // A strider stands on lava, at its top (eight ninths of a block for a source).
                         Some(s) if self.on_lava && blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava) => &[[0, 0, 0, 64, 57, 64]],
-                        Some(s) => {
-                            let name = blocks.name_of(s);
-                            // An open door or gate is a way through.
-                            if blocks.property(s, "open") == Some("true") && (name.ends_with("_door") || name.ends_with("fence_gate")) {
-                                continue;
-                            }
-                            boxes_of(s)
-                        }
+                        // An open door or gate is a way through.
+                        Some(s) if open_way(s) => continue,
+                        Some(s) => boxes_of(s),
                     };
                     for b in boxes {
                         let block = Aabb {
@@ -181,28 +202,32 @@ impl World<'_> {
         self.state(x, y, z).map_or("air", |s| self.shared.world.blocks().name_of(s))
     }
 
-    /// How deep the water (or lava) is at a body's feet: how far its top is above them.
-    pub fn fluid_depth(&self, area: &Aabb, lava: bool) -> f64 {
+    /// How deep the water and the lava are at a body's feet (how far their tops are above
+    /// them), from one look at the blocks.
+    pub fn fluid_depths(&self, area: &Aabb) -> (f64, f64) {
         let blocks = self.shared.world.blocks();
-        let mut deepest: f64 = 0.0;
-        for x in area.min[0].floor() as i32..=(area.max[0] - 1e-7).floor() as i32 {
-            for z in area.min[2].floor() as i32..=(area.max[2] - 1e-7).floor() as i32 {
-                for y in area.min[1].floor() as i32..=(area.max[1] - 1e-7).floor() as i32 {
-                    let Some((fluid, level)) = self.state(x, y, z).and_then(|s| blocks.fluid_of(s)) else { continue };
-                    if (fluid == crate::fluid::Fluid::Lava) != lava {
-                        continue;
-                    }
-                    // A source is eight ninths of a block high, flowing water less, falling water full.
-                    let above = self.state(x, y + 1, z).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == fluid);
-                    let height = if above { 1.0 } else if level == 0 || level >= 8 { 8.0 / 9.0 } else { f64::from(8 - level) / 9.0 };
-                    let top = f64::from(y) + height;
-                    if top > area.min[1] {
-                        deepest = deepest.max(top - area.min[1]);
-                    }
+        let (from, to) = (
+            (area.min[0].floor() as i32, area.min[1].floor() as i32, area.min[2].floor() as i32),
+            ((area.max[0] - 1e-7).floor() as i32, (area.max[1] - 1e-7).floor() as i32 + 1, (area.max[2] - 1e-7).floor() as i32),
+        );
+        let mut states = Vec::new();
+        self.shared.world.region_resident(from, to, &mut states);
+        let tall = usize::try_from(to.1 - from.1 + 1).unwrap_or(0);
+        let mut deepest = [0.0f64; 2];
+        for column in states.chunks(tall.max(1)) {
+            for (dy, state) in column.iter().enumerate().take(tall - 1) {
+                let Some((fluid, level)) = state.and_then(|s| blocks.fluid_of(s)) else { continue };
+                // A source is eight ninths of a block high, flowing water less, falling water full.
+                let above = column[dy + 1].and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == fluid);
+                let height = if above { 1.0 } else if level == 0 || level >= 8 { 8.0 / 9.0 } else { f64::from(8 - level) / 9.0 };
+                let top = f64::from(from.1 + dy as i32) + height;
+                let which = usize::from(fluid == crate::fluid::Fluid::Lava);
+                if top > area.min[1] {
+                    deepest[which] = deepest[which].max(top - area.min[1]);
                 }
             }
         }
-        deepest
+        (deepest[0], deepest[1])
     }
 }
 
@@ -353,8 +378,8 @@ pub fn tick(world: &World<'_>, body: &mut Body, build: &Build, intent: Intent) -
         }
     }
     let area = Aabb::of(body.pos, build.width, build.height);
-    let water = world.fluid_depth(&area, false);
-    let lava = if build.on_lava { 0.0 } else { world.fluid_depth(&area, true) };
+    let (water, lava) = world.fluid_depths(&area);
+    let lava = if build.on_lava { 0.0 } else { lava };
     let (in_water, in_lava) = (water > 0.0, lava > 0.0);
     // The depth past which it swims up instead of jumping (the game's `getFluidJumpThreshold`).
     let threshold = if build.height * 0.85 < 0.4 { 0.0 } else { 0.4 };
@@ -444,6 +469,17 @@ pub fn knockback(body: &mut Body, power: f64, dx: f64, dz: f64, resist: f64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn no_shape_reaches_further_than_into_the_next_cell_up() {
+        // What `World::colliders` counts on: it looks only at the cells a body covers and the
+        // ones before them. Shapes start in their own cell, and end at most a cell further on.
+        for shape in &shapes().shapes {
+            for b in shape {
+                assert!(b[3] <= 128 && b[4] <= 128 && b[5] <= 128, "{b:?}");
+            }
+        }
+    }
 
     #[test]
     fn the_games_collision_boxes_are_read() {

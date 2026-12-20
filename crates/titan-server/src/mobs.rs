@@ -4854,7 +4854,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     if !strider && floats(m.kind) {
         let area = physics::Aabb::of(m.pos, attr.width, attr.height);
         let threshold = if attr.height * 0.85 < 0.4 { 0.0 } else { 0.4 };
-        if (world.fluid_depth(&area, false) > threshold || world.fluid_depth(&area, true) > 0.0) && rng.unit() < 0.8 {
+        let (water, lava) = world.fluid_depths(&area);
+        if (water > threshold || lava > 0.0) && rng.unit() < 0.8 {
             intent.jump = true;
         }
     }
@@ -9623,6 +9624,28 @@ mod tests {
         slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((12.0, -60.0, 12.0)), rotation: None, on_ground: true });
         std::mem::forget(slot);
         shared
+    }
+
+    /// How long the creatures' ticks take: `cargo test --release bench_creature_ticks -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_creature_ticks() {
+        let shared = flat_with_a_player();
+        shared.players.set_game_mode("Near", 1);
+        let kinds = ["spider", "skeleton", "creeper", "zombie", "cow", "chicken", "sheep", "pig"];
+        for i in 0..160 {
+            let (a, r) = (f64::from(i) * 2.4, 16.0 + f64::from(i % 40));
+            shared.mobs.summon(&shared, kinds[i as usize % kinds.len()], (12.0 + a.cos() * r, -60.0, 12.0 + a.sin() * r));
+        }
+        for t in 1..=100 {
+            shared.mobs.tick(&shared, t);
+        }
+        let started = std::time::Instant::now();
+        for t in 101..=600 {
+            shared.mobs.tick(&shared, t);
+        }
+        let alive = shared.mobs.state().list.iter().filter(|m| m.dead == 0).count();
+        eprintln!("{alive} creatures: {:.3} ms a tick", started.elapsed().as_secs_f64() * 1000.0 / 500.0);
     }
 
     #[test]
