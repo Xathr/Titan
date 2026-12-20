@@ -76,6 +76,12 @@ pub fn parse_key_exchange_response(payload: &[u8]) -> Result<(&[u8], &[u8])> {
 /// some versions have: strict error handling (1.20.5-1.21.1) and the session id (26.2+).
 pub fn login_finished(protocol: i32, uuid: u128, name: &str, props: &[(&str, &str, Option<&str>)], session_id: u128, options: u8) -> Vec<u8> {
     let mut w = Writer::new();
+    // Before 1.16 the UUID is written as text, with its hyphens.
+    if protocol < 735 {
+        w.string(&uuid::Uuid::from_u128(uuid).hyphenated().to_string());
+        w.string(name);
+        return w.into_inner();
+    }
     w.uuid(uuid);
     w.string(name);
     // 1.18.2 and older learn the profile's properties (the skin) from the player list instead
