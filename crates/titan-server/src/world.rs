@@ -1051,6 +1051,19 @@ impl World {
         Some((slices.get(layer >> 4)?.at(cell), slices.get(LIGHT_SECTIONS + (layer >> 4))?.at(cell)))
     }
 
+    /// The sky's light and the blocks' light at a place in a chunk in memory: what is
+    /// kept, else worked out once and kept (a millisecond or two, again only after a
+    /// block in it changes). `None` for a chunk not in memory, which is never made for it.
+    pub fn light_resident(&self, x: i32, y: i32, z: i32) -> Option<(u8, u8)> {
+        self.light_kept(x, y, z).or_else(|| {
+            if !self.is_resident(x >> 4, z >> 4) {
+                return None;
+            }
+            self.work_out_light(x >> 4, z >> 4);
+            self.light_kept(x, y, z)
+        })
+    }
+
     /// Works out a chunk's light and keeps it, for a chunk that is in memory.
     /// This is the slow part (a millisecond or two); it is done again only
     /// after a block in the chunk changes.

@@ -1183,7 +1183,7 @@ fn daylight(v: &View<'_>) {
             shared.redstone.detectors.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
             continue;
         }
-        let sky = v.shared.world.light_at(p.0, p.1, p.2).map_or(15, |l| l.0) as i32;
+        let sky = v.shared.world.light_resident(p.0, p.1, p.2).map_or(15, |l| l.0) as i32;
         let inverted = v.is(p, "inverted", "true");
         let raw = sky - 11 + (sun * 15.0).round() as i32 - dimmed;
         let level = if inverted { 15 - raw.clamp(0, 15) } else { raw.clamp(0, 15) };

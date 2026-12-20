@@ -1973,12 +1973,18 @@ const SPAWNER_FIRST: u32 = 20;
 
 pub struct Mobs {
     state: Mutex<State>,
+    /// Chunks whose light creatures may still have worked out this tick to choose where
+    /// to wander (a millisecond or two each, the first time a chunk is asked about).
+    light_left: std::sync::atomic::AtomicU32,
 }
+
+/// How many chunks' light wandering creatures may work out a tick.
+const WANDER_LIGHT_PER_TICK: u32 = 2;
 
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new() }) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new() }), light_left: std::sync::atomic::AtomicU32::new(WANDER_LIGHT_PER_TICK) }
     }
 }
 
@@ -3015,6 +3021,7 @@ impl Mobs {
     /// One tick: animals walk about, new ones appear, far ones go.
     /// Returns a chunk it would like loaded (somewhere it wanted to put a creature).
     pub fn tick(&self, shared: &Shared, ticks: i64) -> Option<(i32, i32)> {
+        self.light_left.store(WANDER_LIGHT_PER_TICK, std::sync::atomic::Ordering::Relaxed);
         let players = shared.players.positions();
         let targets = shared.players.targets();
         let sneaking = shared.players.sneaking();
@@ -6124,7 +6131,14 @@ fn standable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
 /// How bright a spot is, from 0 to 1, as the game weighs it for where to wander
 /// (its `getLightLevelDependentMagicValue`).
 fn brightness(shared: &Shared, x: i32, y: i32, z: i32) -> f64 {
-    let (sky, block) = shared.world.light_at(x, y, z).unwrap_or((0, 0));
+    use std::sync::atomic::Ordering;
+    // Light kept already costs nothing; working a chunk's out is kept to a couple a tick,
+    // and a spot past that counts as half lit. Chunks not in memory are never made for it.
+    let kept = shared.world.light_kept(x, y, z).or_else(|| {
+        let left = &shared.mobs.light_left;
+        (left.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)).is_ok()).then(|| shared.world.light_resident(x, y, z)).flatten()
+    });
+    let Some((sky, block)) = kept else { return 0.5 };
     let darken = sky_darken(shared.day_time(), shared.weather());
     let level = f64::from(sky.saturating_sub(darken).max(block)) / 15.0;
     let ambient = if shared.dim == 1 { 0.1 } else { 0.0 };
