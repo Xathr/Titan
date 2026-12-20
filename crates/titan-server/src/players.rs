@@ -627,6 +627,11 @@ impl Players {
         self.members().get(&uuid).map(|m| m.name.clone())
     }
 
+    /// How much health a player has.
+    pub fn health_of(&self, uuid: Uuid) -> Option<f32> {
+        self.members().get(&uuid).map(|m| m.health)
+    }
+
     /// A player, by name, as plugins see them.
     pub fn plugin_view(&self, name: &str) -> Option<PluginView> {
         let members = self.members();

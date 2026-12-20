@@ -373,6 +373,127 @@ fn creeper_swell(shared: &Shared, m: &mut Mob, target: Option<(f64, f64, f64)>) 
     m.fuse >= CREEPER_FUSE
 }
 
+/// Where a witch's "drinking" and a pillager's "loading its crossbow" are in their entity data.
+const WITCH_DRINKING: u8 = 17;
+const PILLAGER_LOADING: u8 = 17;
+
+/// A witch drinks what it needs, as the game's does: water breathing under water,
+/// fire resistance when burning, healing now and then when hurt, swiftness half
+/// the time when its target is more than eleven blocks off. Drinking takes 32
+/// ticks, during which it stands still and throws nothing.
+fn witch_drinks(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) {
+    const WATER_BREATHING: u8 = 1;
+    const FIRE_RESISTANCE: u8 = 2;
+    const HEALING: u8 = 3;
+    const SWIFTNESS: u8 = 4;
+    let flag = |m: &Mob, on: bool| shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(WITCH_DRINKING, on)] }), cell(m.pos.0), cell(m.pos.2));
+    if m.view.fireproof_until > ticks {
+        m.burning = 0;
+    }
+    m.view.swift = m.view.swift_until > ticks;
+    if m.view.drinking > 0 {
+        m.view.drinking -= 1;
+        m.target = None;
+        m.path.clear();
+        if m.view.drinking == 0 {
+            match m.view.drink {
+                HEALING => m.health = (m.health + 4.0).min(m.kind.health()),
+                SWIFTNESS => m.view.swift_until = ticks + 3600,
+                FIRE_RESISTANCE => m.view.fireproof_until = ticks + 3600,
+                _ => {}
+            }
+            flag(m, false);
+        }
+        return;
+    }
+    let far_target = m.hunting && m.target.is_some_and(|(tx, tz)| (tx - m.pos.0).powi(2) + (tz - m.pos.2).powi(2) > 121.0);
+    let drink = if rng.unit() < 0.15 && water_at(shared, cell(m.pos.0), cell(m.pos.1 + m.kind.attr().eye), cell(m.pos.2)) {
+        Some(WATER_BREATHING)
+    } else if rng.unit() < 0.15 && m.burning > 0 && m.view.fireproof_until <= ticks {
+        Some(FIRE_RESISTANCE)
+    } else if rng.unit() < 0.05 && m.health < m.kind.health() {
+        Some(HEALING)
+    } else if rng.unit() < 0.5 && far_target && m.view.swift_until <= ticks {
+        Some(SWIFTNESS)
+    } else {
+        None
+    };
+    if let Some(drink) = drink {
+        m.view.drink = drink;
+        m.view.drinking = 32;
+        flag(m, true);
+        if let Some(sound) = crate::sounds::id("entity.witch.drink") {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 0.8 + rng.unit() as f32 * 0.4 }), cell(m.pos.0), cell(m.pos.2));
+        }
+    }
+}
+
+/// A pillager after its target at `p`, as the game's RangedCrossbowAttackGoal has it:
+/// it comes on (at half pace with its crossbow loaded) until within eight blocks with
+/// the target seen for a quarter of a second, stands and loads for 25 ticks, holds it
+/// loaded for one to two seconds, then looses as soon as it can see its target.
+fn crossbowman(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), sound_name: &str, rng: &mut Rng) {
+    const UNLOADED: u8 = 0;
+    const LOADING: u8 = 1;
+    const LOADED: u8 = 2;
+    const READY: u8 = 3;
+    let seen = in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2));
+    let d2 = (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
+    let v = &mut m.view;
+    if seen != (v.see_time > 0) {
+        v.see_time = 0;
+    }
+    v.see_time += if seen { 1 } else { -1 };
+    let must_move = (d2 > 64.0 || v.see_time < 5) && v.attack_delay == 0;
+    if must_move {
+        // On towards it, working out the way every one to two seconds.
+        v.speed_mod = Some(if v.crossbow == UNLOADED { 1.0 } else { 0.5 });
+        if v.path_delay == 0 {
+            v.path_delay = 20 + (rng.next() % 21) as u16;
+            m.repath = 0;
+        } else {
+            v.path_delay -= 1;
+        }
+    } else {
+        v.path_delay = 0;
+        m.target = None;
+        m.path.clear();
+    }
+    let flags = |m: &Mob, on: bool| shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(PILLAGER_LOADING, on), DataEntry::Byte(LIVING_FLAGS, u8::from(on))] }), cell(m.pos.0), cell(m.pos.2));
+    let v = &mut m.view;
+    match v.crossbow {
+        UNLOADED if !must_move => {
+            v.crossbow = LOADING;
+            v.loading = 0;
+            flags(m, true);
+        }
+        LOADING => {
+            v.loading += 1;
+            if v.loading >= 25 {
+                v.crossbow = LOADED;
+                v.attack_delay = 20 + (rng.next() % 20) as u16;
+                flags(m, false);
+            }
+        }
+        LOADED => {
+            v.attack_delay -= 1;
+            if v.attack_delay == 0 {
+                v.crossbow = READY;
+            }
+        }
+        READY if seen => {
+            v.crossbow = UNLOADED;
+            m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
+            let from = (m.pos.0, m.pos.1 + 1.5, m.pos.2);
+            crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 0.6, p.2), 1.6), shared.rules.monster_damage(4.0), None);
+            if let Some(sound) = crate::sounds::id(sound_name) {
+                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
+        }
+        _ => {}
+    }
+}
+
 /// Whether a creature shoots with a bow (the game's RangedBowAttackGoal).
 fn bow_user(kind: Kind) -> bool {
     matches!(kind, Kind::Skeleton | Kind::Stray | Kind::Bogged | Kind::Parched | Kind::Illusioner)
@@ -531,7 +652,8 @@ fn gait_speed(m: &Mob, gait: Gait) -> f64 {
         _ => m.kind.attr().speed,
     };
     // A baby monster is half as fast again.
-    speed * factor * if m.baby == ALWAYS_A_BABY { 1.5 } else { 1.0 }
+    // Swiftness (a witch's own potion) is a fifth faster.
+    speed * factor * if m.baby == ALWAYS_A_BABY { 1.5 } else { 1.0 } * if m.view.swift { 1.2 } else { 1.0 }
 }
 
 /// How a monster fights.
@@ -658,7 +780,7 @@ impl Kind {
             Kind::Pillager => Style::Arrows("item.crossbow.shoot"),
             Kind::Creeper => Style::Explodes,
             Kind::Evoker => Style::Spell(6.0, 100, 12.0, "entity.evoker.cast_spell"),
-            Kind::Witch => Style::Spell(4.0, 60, 8.0, "entity.witch.throw"),
+            Kind::Witch => Style::Spell(4.0, 60, 10.0, "entity.witch.throw"),
             Kind::Guardian => Style::Spell(6.0, 80, 14.0, "entity.guardian.attack"),
             Kind::ElderGuardian => Style::Spell(8.0, 80, 14.0, "entity.elder_guardian.curse"),
             Kind::Spider | Kind::CaveSpider => Style::Melee(2.0),
@@ -1307,6 +1429,23 @@ struct View {
     strafe: Option<(f64, f64, f64)>,
     /// Which way a creeper's swelling goes: 1 up, -1 down.
     swell_dir: i8,
+    /// A witch: ticks left drinking and what, until when it is swift and fireproof,
+    /// and until when what it threw at its target lasts.
+    drinking: u16,
+    drink: u8,
+    swift_until: i64,
+    swift: bool,
+    fireproof_until: i64,
+    slowed_until: i64,
+    poisoned_until: i64,
+    weakened_until: i64,
+    /// A pillager's crossbow: unloaded, loading, loaded, ready; ticks at it, ticks to its shot, ticks to its next path.
+    crossbow: u8,
+    loading: u16,
+    attack_delay: u16,
+    path_delay: u16,
+    /// An iron golem's foe, kept until it is gone or far off.
+    foe: Option<i32>,
     /// An enderman: ticks since its target changed, whether its target stares at it now,
     /// and ticks it has been far from its target unstared at.
     aggro_ago: u32,
@@ -2786,6 +2925,8 @@ impl Mobs {
         let small: std::collections::HashSet<i32> = list.iter().filter(|m| m.size == 1).map(|m| m.id).collect();
         // Blows creatures dealt other creatures this tick: whom, how hard, from where.
         let mut blows: Vec<(i32, f32, (f64, f64, f64))> = Vec::new();
+        // Those an iron golem struck, which it throws up as well.
+        let mut lifted: Vec<i32> = Vec::new();
         // Creatures called up this tick (an evoker's vexes): what, and where.
         let mut summons: Vec<(Kind, (f64, f64, f64))> = Vec::new();
         // Creatures that became another kind this tick: what they are now, and where.
@@ -2889,6 +3030,9 @@ impl Mobs {
                 if m.harm > 0.0 {
                     blows.push((m.id, std::mem::take(&mut m.harm), m.pos));
                 }
+            }
+            if m.kind == Kind::Witch && m.dead == 0 {
+                witch_drinks(shared, m, ticks, rng);
             }
             // Lives with an end or a change coming.
             if m.dead == 0 {
@@ -3219,19 +3363,35 @@ impl Mobs {
                 }
                 let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
                 let foe = match m.kind {
-                    Kind::IronGolem => bodies.iter().filter(|b| b.2.hostile() && b.2 != Kind::Creeper && d2(b.1) < 256.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))).copied(),
+                    // A golem keeps after the monster it has; it looks for one at a chance in six a tick
+                    // (the game's NearestAttackableTargetGoal for its enemies, creepers apart).
+                    Kind::IronGolem => {
+                        let kept = m.view.foe.and_then(|id| bodies.iter().find(|b| b.0 == id)).filter(|b| d2(b.1) < 256.0).copied();
+                        let found = kept.or_else(|| (rng.next() % 6 == 0).then(|| bodies.iter().filter(|b| b.2.hostile() && b.2 != Kind::Creeper && d2(b.1) < 256.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))).copied()).flatten());
+                        m.view.foe = found.map(|b| b.0);
+                        found
+                    }
                     Kind::Wolf if !m.sitting => m.owner.and_then(|o| foes.get(&o)).and_then(|id| bodies.iter().find(|b| b.0 == *id && b.0 != m.id)).filter(|b| d2(b.1) < 256.0).copied(),
                     _ => None,
                 };
-                if let Some((foe_id, at, _)) = foe {
+                if let Some((foe_id, at, foe_kind)) = foe {
                     m.hunting = true;
                     m.panic = 0;
                     m.target = Some((at.0, at.2));
-                    if d2(at) < 2.5 * 2.5 && m.cooldown == 0 {
+                    m.high = at.1;
+                    // Within reach as the game reckons it: its box widened by 0.83 across, against the foe's.
+                    let a = m.kind.attr();
+                    let f = foe_kind.attr();
+                    let reach = a.width / 2.0 + (2.04f64).sqrt() - 0.6 + f.width / 2.0;
+                    let within = (at.0 - m.pos.0).abs() < reach && (at.2 - m.pos.2).abs() < reach && at.1 < m.pos.1 + a.height && m.pos.1 < at.1 + f.height;
+                    if within && m.cooldown == 0 {
                         m.cooldown = 20;
-                        // A golem's blow is 7.5 to 22.5 and throws its foe up; a wolf bites for 4.
-                        let damage = if m.kind == Kind::IronGolem { 7.5 + rng.unit() as f32 * 15.0 } else { 4.0 };
+                        // A golem's blow is 7.5 and 0 to 14 more, and throws its foe up; a wolf bites for 4.
+                        let damage = if m.kind == Kind::IronGolem { 7.5 + (rng.next() % 15) as f32 } else { 4.0 };
                         blows.push((foe_id, damage, m.pos));
+                        if m.kind == Kind::IronGolem {
+                            lifted.push(foe_id);
+                        }
                         m.yaw = (-(at.0 - m.pos.0)).atan2(at.2 - m.pos.2).to_degrees() as f32;
                         if m.kind == Kind::IronGolem {
                             shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 4 }), cell(m.pos.0), cell(m.pos.2));
@@ -3331,6 +3491,7 @@ impl Mobs {
                     m.view.strafe = None;
                     match style {
                         Style::Arrows(sound_name) if bow_user(m.kind) => archer(shared, m, p, sound_name, rng),
+                        Style::Arrows(sound_name) if m.kind == Kind::Pillager => crossbowman(shared, m, p, sound_name, rng),
                         Style::Arrows(sound_name) => {
                             // An archer keeps its distance and shoots every couple of seconds.
                             if d2 < 100.0 {
@@ -3360,7 +3521,12 @@ impl Mobs {
                                 m.target = None;
                                 m.path.clear();
                             }
-                            let in_reach = d2 < reach * reach && (p.1 - m.pos.1).abs() < reach;
+                            // A witch stands once within ten blocks of whoever it has seen (its RangedAttackGoal).
+                            if m.kind == Kind::Witch && d2 < 100.0 && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
+                                m.target = None;
+                                m.path.clear();
+                            }
+                            let in_reach = d2 < reach * reach && (p.1 - m.pos.1).abs() < reach && !(m.kind == Kind::Witch && m.view.drinking > 0);
                             // A ghast opens its mouth half a second before it shoots.
                             if m.kind == Kind::Ghast && in_reach && m.cooldown == 10 {
                                 m.burst = 1;
@@ -3416,14 +3582,23 @@ impl Mobs {
                                             shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                                         }
                                     }
-                                    // A witch throws what suits: slowness at one far off, then poison, then harm.
+                                    // A witch throws what suits, as the game's does: slowness at one eight or more
+                                    // blocks off not slowed already, poison at one with eight or more health not
+                                    // poisoned already, now and then weakness at one right beside it, else harming.
+                                    // (It remembers what it threw and for how long.)
                                     Kind::Witch => {
-                                        m.burst = (m.burst + 1) % 4;
-                                        let (effect, colour) = match m.burst {
-                                            1 if far >= 8.0 => (Some((crate::effects::id::SLOWNESS, 1800)), 0x8B_AF_E0),
-                                            1 | 2 => (Some((crate::effects::id::POISON, 900)), 0x87_A3_63),
-                                            3 if far <= 3.0 => (Some((crate::effects::id::WEAKNESS, 1800)), 0x48_4D_48),
-                                            _ => (None, 0xA9_65_6A),
+                                        let health = shared.players.health_of(id).unwrap_or(20.0);
+                                        let (effect, colour) = if far >= 8.0 && ticks >= m.view.slowed_until {
+                                            m.view.slowed_until = ticks + 1800;
+                                            (Some((crate::effects::id::SLOWNESS, 1800)), 0x8B_AF_E0)
+                                        } else if health >= 8.0 && ticks >= m.view.poisoned_until {
+                                            m.view.poisoned_until = ticks + 900;
+                                            (Some((crate::effects::id::POISON, 900)), 0x87_A3_63)
+                                        } else if far <= 3.0 && ticks >= m.view.weakened_until && rng.unit() < 0.25 {
+                                            m.view.weakened_until = ticks + 1800;
+                                            (Some((crate::effects::id::WEAKNESS, 1800)), 0x48_4D_48)
+                                        } else {
+                                            (None, 0xA9_65_6A)
                                         };
                                         match effect {
                                             Some((effect, time)) => {
@@ -3608,6 +3783,10 @@ impl Mobs {
                 let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
                 physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
                 m.vel = body.vel;
+                // An iron golem's blow throws it up as well.
+                if lifted.contains(&id) {
+                    m.vel.1 += 0.4 * (1.0 - m.kind.attr().resist).max(0.0);
+                }
                 if m.vel.1 > 0.0 {
                     m.on_ground = false;
                 }
@@ -8530,6 +8709,32 @@ mod tests {
         }
         let (path, reached) = walk((31.5, -58.0, 0.5), (34, -60, 0));
         assert!(reached, "three down is fine: {path:?}");
+    }
+
+    #[test]
+    fn a_pillager_loads_holds_and_looses_as_the_games_does() {
+        let shared = flat();
+        let mut rng = Rng(9);
+        let mut pillager = pig((0.5, -60.0, 0.5));
+        pillager.kind = Kind::Pillager;
+        let player = (6.5, -60.0, 0.5);
+        let mut shots = Vec::new();
+        let mut loading_from = None;
+        for t in 0..200 {
+            let before = pillager.view.crossbow;
+            crossbowman(&shared, &mut pillager, player, "item.crossbow.shoot", &mut rng);
+            if before == 0 && pillager.view.crossbow == 1 && loading_from.is_none() {
+                loading_from = Some(t);
+            }
+            if before == 3 && pillager.view.crossbow == 0 {
+                shots.push(t);
+            }
+        }
+        // It stands to load once it has seen its target a quarter of a second (five ticks),
+        // loads for 25 ticks, holds it one to two seconds, and looses.
+        assert_eq!(loading_from, Some(4));
+        assert!((4 + 25 + 20..=4 + 25 + 40).contains(&shots[0]), "{shots:?}");
+        assert!(shots.len() >= 3 && shots.windows(2).all(|w| (46..=66).contains(&(w[1] - w[0]))), "{shots:?}");
     }
 
     #[test]
