@@ -104,12 +104,18 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
     tokio::spawn(backend::watch_servers(proxy.clone()));
     tokio::spawn(report_usage(proxy.clone()));
     proxy.plugins.start(&proxy);
-    // Plugins' timers, twenty times a second.
+    // Plugins' timers, twenty times a second; with no plugin that keeps time, a look once a
+    // second whether one has been loaded, so an idle proxy is not woken for nothing.
     let ticking = proxy.clone();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(Duration::from_millis(50));
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
+            if !ticking.plugins.keeps_time() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                every.reset();
+                continue;
+            }
             every.tick().await;
             ticking.plugins.tick(&ticking);
         }

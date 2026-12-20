@@ -265,7 +265,6 @@ impl Section {
     }
 
     /// Bytes of memory the blocks occupy.
-    #[cfg(test)]
     pub fn memory(&self) -> usize {
         match self {
             Self::Uniform(_) => 2,

@@ -186,3 +186,28 @@ What changed:
   players arriving on new land fell from 600 ms to 73 ms.
 * **The chunks round each player stay in memory** (400 rather than 96), so
   creatures move and spawn in all of them.
+
+## Late December 2026: creatures and light
+
+Vanilla world, seed 42, view distance 8, one bot joining a new world, before
+and after, on the same machine:
+
+| | Before | After |
+|---|---|---|
+| One idle player, steady | 51 ms of CPU a second | 30 ms a second |
+| One player sprinting about for 20 s | 43 s of CPU | 34 to 39 s |
+| Titan Proxy, a player walking through it for 40 s | 240 ms of CPU | 170 ms |
+| Titan Proxy memory | 6.4 MB | 6.4 MB |
+
+What changed:
+
+* **Light is kept across block changes that cannot alter it.** Every change
+  threw away the light kept for creatures in that chunk and its four
+  neighbours, so settling water and growing plants had it worked out about
+  800 times in a minute and a half round one idle player. Now only changes
+  to how blocks let light through or give it off do.
+* **Creatures read the blocks round them in one go**, and only the cells that
+  could be in their way, instead of one block at a time a block further out
+  on every side. Their movement takes about 40% less time.
+* **The proxy no longer wakes twenty times a second** for plugin timers when
+  no plugin uses them.

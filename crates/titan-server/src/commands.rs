@@ -1045,11 +1045,17 @@ fn format_bytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
 }
 
-fn memory(_: &Context<'_>) -> Vec<String> {
-    match crate::stats::process_memory() {
+fn memory(ctx: &Context<'_>) -> Vec<String> {
+    let mut lines = match crate::stats::process_memory() {
         Some((now, peak)) => vec!["# Memory".to_owned(), format!("In use: §a{}§r (highest so far §7{}§r)", format_bytes(now), format_bytes(peak))],
         None => vec!["! Memory use cannot be read on this system.".to_owned()],
-    }
+    };
+    // What the world holds of it.
+    let (blocks, encoded) = ctx.world.memory_use();
+    let (lit, light) = ctx.world.looked_size();
+    lines.push(format!("§7Changed chunks:§r {} §8({} of blocks, {} ready to send)", ctx.world.edited_chunks(), format_bytes(blocks as u64), format_bytes(encoded as u64)));
+    lines.push(format!("§7Light kept for creatures:§r {lit} chunks §8({})", format_bytes(light as u64)));
+    lines
 }
 
 fn format_duration(d: std::time::Duration) -> String {

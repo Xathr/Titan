@@ -780,12 +780,17 @@ impl World {
         for chunk in self.read().values() {
             *chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
+        // The light and biomes kept for creatures, which do nothing with nobody here.
+        {
+            let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+            looked.light = Default::default();
+            looked.biomes = Default::default();
+        }
         // Last, so that what was just let go of goes back to the system too.
         crate::stats::give_back_memory();
     }
 
     /// Bytes held by edited chunks' blocks and by their cached encodings.
-    #[cfg(test)]
     pub fn memory_use(&self) -> (usize, usize) {
         let chunks = self.read();
         let blocks = chunks.values().flat_map(|c| &c.sections).map(Section::memory).sum();
@@ -1177,8 +1182,7 @@ impl World {
         }
     }
 
-    /// How many chunks have their light kept, and how many bytes that takes (for `memory`).
-    #[cfg(test)]
+    /// How many chunks have their light kept, and how many bytes that and their biomes take (for `memory`).
     pub fn looked_size(&self) -> (usize, usize) {
         let looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
         let light: usize = looked.light.values().map(|(_, slices)| slices.iter().map(|s| if matches!(s, LightSlice::Each(_)) { CELLS_PER_SECTION / 2 + 16 } else { 16 }).sum::<usize>()).sum();
