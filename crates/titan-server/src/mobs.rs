@@ -1470,6 +1470,8 @@ impl Kind {
             // The game's `wolf_food` (meat and fish) and `cat_food`.
             Kind::Wolf => wolf_food(food).is_some(),
             Kind::Cat => matches!(food, "cod" | "salmon"),
+            // The game's `bee_food`: the flowers.
+            Kind::Bee => crate::farming::flower(food),
             _ => false,
         }
     }
@@ -1518,6 +1520,11 @@ impl Kind {
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// A bee: ticks before it may go into its hive again, whether it is going in now, and
+    /// how many crops it has grown since it last took nectar.
+    stay_out: u16,
+    entering: bool,
+    crops_grown: u8,
     /// A wolf begging (head on one side) at a player holding a bone or meat: ticks left.
     beg: u16,
     /// A wolf wet from water, to shake itself dry once out.
@@ -1809,6 +1816,8 @@ struct State {
     patrol: u32,
     /// An evoker's fangs, rising out of the ground.
     fangs: Vec<Fang>,
+    /// Bees inside their hives: by hive, each with how long it has been in.
+    hived: Hived,
 }
 
 /// An evoker's fang (the game's EvokerFangs): it waits its delay, snaps up, bites
@@ -2015,7 +2024,7 @@ fn clock() -> u64 {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)) }
     }
 }
 
@@ -3076,6 +3085,8 @@ impl Mobs {
             m.wait = 0;
         }
         let pack = (m.kind == Kind::Wolf && m.dead == 0 && by.is_some()).then(|| (m.pos, m.owner, by.map(|b| b.0)));
+        // Bees likewise: those within forty-eight blocks across (ten up or down) that have not stung.
+        let swarm = (m.kind == Kind::Bee && m.dead == 0 && by.is_some()).then(|| (m.pos, by.map(|b| b.0)));
         // Zombified piglins stand together: those near one that is hurt turn on the player too.
         if m.kind == Kind::ZombifiedPiglin && by.is_some() {
             let at = m.pos;
@@ -3088,6 +3099,16 @@ impl Mobs {
         // A wolf calls its pack: wolves near it (sixteen blocks across, ten up or down) with
         // nobody to go for and the same owner turn on whoever hurt it, unless it is their
         // owner (the game's HurtByTargetGoal, alerting others).
+        if let Some((at, who)) = swarm {
+            for other in list.iter_mut().filter(|o| o.kind == Kind::Bee && o.dead == 0 && o.id != entity_id && o.prey.is_none() && o.charge == 0) {
+                if (other.pos.0 - at.0).abs() <= 48.0 && (other.pos.2 - at.2).abs() <= 48.0 && (other.pos.1 - at.1).abs() <= 10.0 {
+                    other.angry = ANGRY_TICKS;
+                    other.prey = who;
+                    other.unseen = 0;
+                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: other.id, entries: vec![DataEntry::Byte(BEE_FLAGS, 2)] }), cell(other.pos.0), cell(other.pos.2));
+                }
+            }
+        }
         if let Some((at, owner, who)) = pack {
             for other in list.iter_mut().filter(|o| o.kind == Kind::Wolf && o.dead == 0 && o.id != entity_id && o.prey.is_none() && o.owner == owner && o.owner != who) {
                 if (other.pos.0 - at.0).abs() <= 16.0 && (other.pos.2 - at.2).abs() <= 16.0 && (other.pos.1 - at.1).abs() <= 10.0 {
@@ -3181,7 +3202,7 @@ impl Mobs {
         if ticks % PEOPLE_EVERY == 0 {
             people_structures(shared, &players, &mut state);
         }
-        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, dried, fangs, .. } = &mut *state;
+        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, dried, fangs, hived, .. } = &mut *state;
         if ticks % 20 == 0 && !dried.is_empty() {
             soak_dried_ghasts(shared, dried, list, ticks, rng);
         }
@@ -4183,6 +4204,7 @@ impl Mobs {
             sync(shared, m);
         }
         part("their turns");
+        bees_in_hives(shared, list, hived, rng);
         // A vex lives a short while.
         for (kind, at) in changed {
             let m = make(shared, kind, at, None, rng);
@@ -4867,6 +4889,7 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
     if m.love > 0 {
         if let Some(mate) = around.in_love.iter().filter(|l| l.0 != m.id && l.2 == m.kind && d2(l.1) < 64.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))) {
             m.target = Some((mate.1 .0, mate.1 .2));
+            m.high = mate.1 .1;
             m.hunting = true;
             m.view.speed_mod = Some(goal_speed(m.kind, Goal::Breed));
             m.view.courting = m.view.courting.saturating_add(1);
@@ -4920,6 +4943,7 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
         m.view.gaze_at = (at.0, at.1 + 1.62, at.2);
         if d2(*at) > 6.25 {
             m.target = Some((at.0, at.2));
+            m.high = at.1;
             m.hunting = true;
             m.view.speed_mod = Some(goal_speed(kind, Goal::Tempt));
         } else {
@@ -5856,18 +5880,57 @@ fn squid_strokes(shared: &Shared, m: &mut Mob, rng: &mut Rng, goal: Option<(f64,
     m.dirty = m.pos != before;
 }
 
-/// A bee's day: off to a flower near its nest, a while on it, then home with
-/// the nectar, which fills the nest a step towards honey (`Bee`). Angry, it
-/// flies at its target instead (see the creature's tick).
+/// Bees inside their hives: by hive, each with how long it has been in.
+type Hived = std::collections::HashMap<(i32, i32, i32), Vec<(Mob, u32)>>;
+
+/// Whether bees keep to their hives here and now: at night, and in rain, in the
+/// overworld (the game's `BEES_STAY_IN_HIVE`).
+fn bees_stay_in(shared: &Shared) -> bool {
+    let time = shared.day_time().rem_euclid(24_000);
+    shared.dim == 0 && ((12_542..23_460).contains(&time) || shared.weather() > 0)
+}
+
+/// The crops a bee carrying pollen helps grow (the game's `bee_growables`), and their
+/// last age.
+fn bee_grows(name: &str) -> Option<(&'static str, u8)> {
+    match name {
+        "wheat" | "carrots" | "potatoes" | "melon_stem" | "pumpkin_stem" => Some(("age", 7)),
+        "beetroots" | "sweet_berry_bush" => Some(("age", 3)),
+        _ => None,
+    }
+}
+
+/// A bee's day, as the game's goals have it: off to a flower near its hive, a while on
+/// it, then home with the nectar, growing the crops it passes over on the way (one in
+/// thirty a tick, ten at most); in at night and in the rain too, unless it went in less
+/// than twenty seconds ago. Going in, it is taken out of the world (see `tick`). Angry,
+/// it flies at its target instead; tempted or in love, to where its target is.
 fn fly_bee(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let before = m.pos;
     if m.hurt > 0 {
         m.hurt -= 1;
     }
-    let goal = if m.angry > 0 || m.hunting {
+    m.view.stay_out = m.view.stay_out.saturating_sub(1);
+    let led = m.view.tempted || m.love > 0;
+    let wants_home = m.angry == 0 && !m.hunting && !led && m.charge == 0 && m.view.stay_out == 0 && (m.sheared || bees_stay_in(shared)) && m.hive.is_some();
+    // Pollen grows crops below it.
+    if m.sheared && m.view.crops_grown < 10 && rng.next() % 30 == 0 {
+        let blocks = shared.world.blocks();
+        for down in 1..=2 {
+            let at = (cell(m.pos.0), cell(m.pos.1) - down, cell(m.pos.2));
+            let Some(state) = shared.world.block_at_resident(at.0, at.1, at.2) else { continue };
+            let Some((property, most)) = bee_grows(blocks.name_of(state)) else { continue };
+            let age = blocks.property(state, property).and_then(|a| a.parse::<u8>().ok()).unwrap_or(most);
+            if age < most {
+                let _ = shared.edit_block(at, blocks.changed(state, &[(property, &(age + 1).to_string())]));
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2011, pos: at, data: 15 }), at.0, at.2);
+                m.view.crops_grown += 1;
+            }
+        }
+    }
+    let goal = if m.angry > 0 || m.hunting || led {
         m.target.map(|(x, z)| (x, m.high + 1.0, z))
-    } else if m.sheared {
-        // Carrying nectar: home.
+    } else if wants_home {
         m.hive.map(|h| (f64::from(h.0) + 0.5, f64::from(h.1) + 0.5, f64::from(h.2) + 0.5))
     } else {
         // Looking for a flower: try a spot near now and then, then keep to it.
@@ -5889,37 +5952,24 @@ fn fly_bee(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     if let Some(g) = goal {
         let d = (g.0 - m.pos.0, g.1 - m.pos.1, g.2 - m.pos.2);
         let length = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt();
-        // (The nest is solid: being at its side is being home.)
-        if length < if m.sheared { 1.3 } else { 0.6 } && m.angry == 0 {
-            if m.sheared {
-                // Home with nectar: the nest fills a step (to five, then it drips honey).
-                m.sheared = false;
-                if let Some(h) = m.hive {
-                    let blocks = shared.world.blocks();
-                    if let Some(state) = shared.world.block_at_resident(h.0, h.1, h.2).filter(|s| matches!(blocks.name_of(*s), "bee_nest" | "beehive")) {
-                        let level = blocks.property(state, "honey_level").and_then(|l| l.parse::<u8>().ok()).unwrap_or(0);
-                        if level < 5 {
-                            let _ = shared.edit_block(h, blocks.changed(state, &[("honey_level", &(level + 1).to_string())]));
-                        }
-                    }
-                }
-                m.target = None;
-                m.wait = 200 + (rng.next() % 400) as u32;
-            } else if m.target.is_some() {
-                // On the flower a while, then off home with the nectar.
+        if wants_home && length < 2.0 {
+            // At its hive (within two blocks of its middle): in it goes.
+            m.view.entering = true;
+        } else if !wants_home && !led && length < 0.6 && m.angry == 0 && m.target.is_some() && !m.sheared {
+            // On the flower a while, then it has nectar to take home.
+            if m.wait == 0 {
+                m.wait = 200;
+            } else {
+                m.wait -= 1;
                 if m.wait == 0 {
-                    m.wait = 200;
-                } else {
-                    m.wait -= 1;
-                    if m.wait == 0 {
-                        m.sheared = true;
-                        m.target = None;
-                        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, BEE_NECTAR)] }), cell(m.pos.0), cell(m.pos.2));
-                    }
+                    m.sheared = true;
+                    m.view.crops_grown = 0;
+                    m.target = None;
+                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, BEE_NECTAR)] }), cell(m.pos.0), cell(m.pos.2));
                 }
             }
         } else if m.wait > 0 && !m.sheared && m.target.is_none() {
-            // Resting in or by the nest.
+            // Resting a moment.
             m.wait -= 1;
         } else {
             let step = if m.angry > 0 { 0.2 } else { 0.1_f64 }.min(length);
@@ -5928,7 +5978,7 @@ fn fly_bee(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 m.pos = next;
             } else if passable(shared, cell(m.pos.0), cell(m.pos.1 + 1.0), cell(m.pos.2)) {
                 m.pos.1 += 0.1;
-            } else {
+            } else if !wants_home {
                 m.target = None;
             }
             m.yaw = (-d.0).atan2(d.2).to_degrees() as f32;
@@ -5937,6 +5987,83 @@ fn fly_bee(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     m.vel = (m.vel.0 * 0.6, 0.0, m.vel.2 * 0.6);
     m.on_ground = false;
     m.dirty = m.pos != before;
+}
+
+/// Bees going into their hives this tick are taken out of the world (three to a hive at
+/// most); those inside long enough (two minutes with nectar, thirty seconds without) come
+/// out in front of it once it is day and dry, the nectar they brought filling the hive a
+/// step (now and then two). A hive gone lets its bees out at once (the game's
+/// `BeehiveBlockEntity`).
+fn bees_in_hives(shared: &Shared, list: &mut Vec<Mob>, hived: &mut Hived, rng: &mut Rng) {
+    let sound = |name: &str, at: (i32, i32, i32)| {
+        if let Some(id) = crate::sounds::id(name) {
+            shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound: id, source: sound_source::BLOCKS, pos: (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5), volume: 1.0, pitch: 1.0 }), at.0, at.2);
+        }
+    };
+    let mut i = 0;
+    while i < list.len() {
+        if std::mem::take(&mut list[i].view.entering) {
+            let hive = list[i].hive.unwrap_or_default();
+            let inside = hived.entry(hive).or_default();
+            if inside.len() < 3 {
+                let bee = list.swap_remove(i);
+                shared.players.broadcast_near(frame(&RemoveEntities { entity_ids: vec![bee.id] }), cell(bee.pos.0), cell(bee.pos.2));
+                sound("block.beehive.enter", hive);
+                inside.push((bee, 0));
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let stay_in = bees_stay_in(shared);
+    let blocks = shared.world.blocks();
+    hived.retain(|&hive, inside| {
+        if !shared.world.is_resident(hive.0 >> 4, hive.2 >> 4) {
+            return true;
+        }
+        let state = shared.world.block_at_resident(hive.0, hive.1, hive.2).filter(|s| matches!(blocks.name_of(*s), "bee_nest" | "beehive"));
+        let facing = state.and_then(|s| blocks.property(s, "facing")).unwrap_or("south");
+        let step = match facing {
+            "north" => (0.0, -1.0),
+            "east" => (1.0, 0.0),
+            "west" => (-1.0, 0.0),
+            _ => (0.0, 1.0),
+        };
+        let mut k = 0;
+        while k < inside.len() {
+            inside[k].1 += 1;
+            let (bee, ticks) = &inside[k];
+            let due = *ticks >= if bee.sheared { 2400 } else { 600 } && !stay_in;
+            if !(due || state.is_none()) {
+                k += 1;
+                continue;
+            }
+            let (mut bee, _) = inside.swap_remove(k);
+            if bee.sheared {
+                bee.sheared = false;
+                if let Some(state) = state {
+                    let level = blocks.property(state, "honey_level").and_then(|l| l.parse::<u8>().ok()).unwrap_or(0);
+                    let more = if rng.next() % 100 == 0 { 2 } else { 1 };
+                    if level < 5 {
+                        let _ = shared.edit_block(hive, blocks.changed(state, &[("honey_level", &(level + more).min(5).to_string())]));
+                    }
+                }
+            }
+            let a = bee.kind.attr();
+            let out = 0.55 + a.width / 2.0;
+            bee.pos = (f64::from(hive.0) + 0.5 + out * step.0, f64::from(hive.1) + 0.5 - a.height / 2.0, f64::from(hive.2) + 0.5 + out * step.1);
+            bee.sent = bee.pos;
+            bee.target = None;
+            bee.view.stay_out = 400;
+            shared.players.broadcast(frame(&SpawnMob { entity_id: bee.id, uuid: bee.uuid, kind: bee.kind.entity_type(), x: bee.pos.0, y: bee.pos.1, z: bee.pos.2, yaw: bee.yaw }));
+            if bee.baby > 0 {
+                shared.players.broadcast(frame(&SetEntityData { entity_id: bee.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+            }
+            sound("block.beehive.exit", hive);
+            list.push(bee);
+        }
+        !inside.is_empty()
+    });
 }
 
 /// A vex's flight: straight at its prey, through walls and all; idle, it drifts.
@@ -8077,12 +8204,12 @@ mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new() };
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900 }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900 }]);
@@ -8468,7 +8595,7 @@ mod tests {
 
     #[test]
     fn a_bee_brings_nectar_home_and_fills_its_nest() {
-        let shared = flat();
+        let shared = flat_with_a_player();
         let blocks = shared.world.blocks();
         let nest = (0, -57, 0);
         shared.edit_block(nest, blocks.parse_state("bee_nest[facing=south,honey_level=0]").unwrap()).unwrap();
@@ -8476,11 +8603,33 @@ mod tests {
         let mut rng = Rng(11);
         let mut bee = make(&shared, Kind::Bee, (0.5, -58.0, 1.5), None, &mut rng);
         bee.hive = Some(nest);
-        for _ in 0..6000 {
-            step(&shared, &mut bee, &mut rng);
+        let id = bee.id;
+        shared.mobs.state().list.push(bee);
+        // It takes nectar from the poppy, goes into its nest with it, and stays in two
+        // minutes before it comes out again, the nest a step fuller.
+        let (mut went_in, mut came_out) = (false, false);
+        for t in 1..8000 {
+            shared.mobs.tick(&shared, t);
+            let inside = shared.mobs.state().hived.get(&nest).is_some_and(|b| b.iter().any(|(m, _)| m.id == id));
+            went_in |= inside;
+            came_out |= went_in && !inside;
+            if came_out {
+                break;
+            }
         }
+        assert!(went_in && came_out, "in and out again");
         let level = blocks.property(shared.world.block_at(0, -57, 0).unwrap(), "honey_level").unwrap_or("0").to_owned();
         assert_ne!(level, "0", "the nest has some honey");
+        // At night the nest's bees go in, three at most (the rest wait outside).
+        shared.set_day_time(18_000);
+        for t in 8000..12000 {
+            shared.mobs.tick(&shared, t);
+        }
+        let state = shared.mobs.state();
+        let inside = state.hived.get(&nest).map_or(0, Vec::len);
+        let ours_in = state.hived.get(&nest).is_some_and(|b| b.iter().any(|(m, _)| m.id == id));
+        assert!(ours_in || inside == 3, "in for the night, or its nest is full ({inside} in)");
+        assert!(state.list.iter().filter(|m| m.kind == Kind::Bee && m.hive == Some(nest)).count() + inside >= 1);
     }
 
     #[test]
