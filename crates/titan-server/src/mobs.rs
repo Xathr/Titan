@@ -1132,6 +1132,8 @@ struct View {
     jump_delay: u8,
     /// A spot it picked to go to (strolling, panicking), with its height.
     goal: Option<(f64, f64, f64)>,
+    /// Where its quarry was when it last worked out the way to it.
+    pathed_to: Option<(f64, f64, f64)>,
 }
 
 struct Mob {
@@ -3269,7 +3271,7 @@ impl Mobs {
                             }
                         }
                         Style::Melee(damage) => {
-                            if d2 < reach_of(m).powi(2) && p.1 - m.pos.1 < m.kind.attr().height + 0.83 && m.pos.1 - p.1 < 2.63 && m.cooldown == 0 {
+                            if within_melee(m, &p) && m.cooldown == 0 && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
                                 // A phantom climbs away again after a swoop.
                                 m.cooldown = if m.kind == Kind::Phantom { 100 } else { HIT_EVERY };
                                 let far = d2.sqrt().max(0.01);
@@ -3645,9 +3647,21 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 // Work out a way round what is in between, again every so often (from the
                 // ground or the water: in the air it keeps going as it was, as the game's
                 // MoveControl does through a jump).
-                if !(m.on_ground || afloat) {
+                // A hunter works its way out again (the game's MeleeAttackGoal) every 4 to 10
+                // ticks, less often when far off, and only when its quarry has moved a block
+                // (or now and then all the same).
+                let quarry = (tx, m.high, tz);
+                let moved = m.view.pathed_to.is_none_or(|q| (q.0 - quarry.0).powi(2) + (q.1 - quarry.1).powi(2) + (q.2 - quarry.2).powi(2) >= 1.0);
+                let keep_path = !(m.on_ground || afloat) || (m.repath == 0 && m.hunting && !moved && rng.unit() >= 0.05);
+                if keep_path {
                 } else if m.repath == 0 {
-                    m.repath = if m.hunting { 20 } else { 60 };
+                    m.repath = if m.hunting {
+                        m.view.pathed_to = Some(quarry);
+                        let far = (tx - m.pos.0).powi(2) + (m.high - m.pos.1).powi(2) + (tz - m.pos.2).powi(2);
+                        4 + (rng.next() % 7) as u32 + if far > 1024.0 { 10 } else if far > 256.0 { 5 } else { 0 }
+                    } else {
+                        60
+                    };
                     // The game's pathfinder, towards the ground at the target (or the height of its quarry).
                     let walker = walker_of(shared, m);
                     let ty = match m.view.goal {
@@ -4485,6 +4499,15 @@ fn set_alight(shared: &Shared, m: &mut Mob, ticks: u16) {
 
 /// How near (across the ground) a creature must be to land a blow: the game
 /// reaches from its body's edge, so the wide ones hit from further off.
+/// Whether a player standing at `p` is within a creature's reach (the game's
+/// `isWithinMeleeAttackRange`): its box widened by √2.04 − 0.6 each way across
+/// touches the player's.
+fn within_melee(m: &Mob, p: &(f64, f64, f64)) -> bool {
+    let a = m.kind.attr();
+    let reach = a.width / 2.0 + (2.04f64).sqrt() - 0.6 + 0.3;
+    (p.0 - m.pos.0).abs() < reach && (p.2 - m.pos.2).abs() < reach && p.1 < m.pos.1 + a.height && m.pos.1 < p.1 + 1.8
+}
+
 fn reach_of(m: &Mob) -> f64 {
     m.kind.attr().width / 2.0 + 0.83 + 0.3
 }
@@ -4552,7 +4575,7 @@ fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sn
             }
             None => m.prey = None,
         }
-    } else if mine == 0 && !(spider && !dark_here(shared, m, dark_sky)) {
+    } else if rng.next() % 10 == 0 && !(spider && !dark_here(shared, m, dark_sky)) {
         let reach = |id: &Uuid| if sneaking.contains(id) { range * 0.8 } else { range };
         m.prey = targets.iter().filter(|(id, p)| d3(p) <= reach(id).powi(2) && seen(p)).min_by(|a, b| d3(&a.1).total_cmp(&d3(&b.1))).map(|t| t.0);
         m.unseen = 0;
@@ -8195,6 +8218,18 @@ mod tests {
         }
         let (path, reached) = walk((31.5, -58.0, 0.5), (34, -60, 0));
         assert!(reached, "three down is fine: {path:?}");
+    }
+
+    #[test]
+    fn a_zombie_reaches_as_far_as_the_games_does() {
+        let mut zombie = pig((0.0, 64.0, 0.0));
+        zombie.kind = Kind::Zombie;
+        // Its box (0.6 wide) widened by 0.83 each way, against a player's 0.6: 1.43 across.
+        assert!(within_melee(&zombie, &(1.42, 64.0, 0.0)) && !within_melee(&zombie, &(1.44, 64.0, 0.0)));
+        // Square, not round: further on the diagonal.
+        assert!(within_melee(&zombie, &(1.4, 64.0, 1.4)));
+        // Not above its head or under its feet.
+        assert!(within_melee(&zombie, &(0.5, 65.9, 0.0)) && !within_melee(&zombie, &(0.5, 66.0, 0.0)) && !within_melee(&zombie, &(0.5, 62.1, 0.0)));
     }
 
     #[test]
