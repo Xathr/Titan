@@ -263,8 +263,8 @@ starts, so a typo can't silently do nothing.
 motd = "&#ff8800&lMy Network\n&7{online}/{max} online"
 ```
 
-- For a picture, put a 64 by 64 PNG called `server-icon.png` next to
-  `titan-proxy.toml`.
+- The picture is Titan Proxy's logo. For your own, put a 64 by 64 PNG called
+  `server-icon.png` next to `titan-proxy.toml`.
 - Hovering over the player count shows up to twelve names. Set
   `show_players_in_list = false` to hide them.
 - `[host_motd]` gives each address in `[forced_hosts]` its own text.

@@ -71,6 +71,11 @@ impl Raids {
         self.raid.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    /// The creatures fighting in the raid under way, if one is.
+    pub fn raider_ids(&self) -> Vec<i32> {
+        self.raid().as_ref().filter(|r| r.over.is_none()).map(|r| r.raiders.clone()).unwrap_or_default()
+    }
+
     /// The raid kept in a world folder (`raid.txt`), if one was under way. The wave
     /// that was on comes again: its raiders were not kept.
     pub fn load(dir: Option<std::path::PathBuf>) -> Self {

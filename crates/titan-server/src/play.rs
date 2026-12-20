@@ -1251,9 +1251,9 @@ where
                                 }
                             }
                         }
-                        // The blow still pushes them back a little.
-                        let _ = attacker;
-                        write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity: (push.0 * 0.2, 0.0, push.1 * 0.2) }).await?;
+                        // The blow still pushes them back a little; a ravager blocked is stunned, or throws them hard.
+                        let velocity = shared.mobs.blocked_by_shield(&shared, attacker, slot.position()).unwrap_or((push.0 * 0.2, 0.0, push.1 * 0.2));
+                        write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity }).await?;
                         (0.0, None)
                     }
                     _ => (dealt, hit_by),

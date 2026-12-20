@@ -219,7 +219,8 @@ max_players = 100
 ping_passthrough = false
 # Show who is online when the mouse is over the player count in the server list.
 show_players_in_list = true
-# A picture for the server list: put a 64x64 PNG called server-icon.png beside this file.
+# A picture for the server list: put a 64x64 PNG called server-icon.png beside this file
+# (without one, the server list shows Titan Proxy's logo).
 
 # Start with the network closed to everyone but admins, with this message in the server
 # list. "maintenance on" and "maintenance off" in the console switch it while running.

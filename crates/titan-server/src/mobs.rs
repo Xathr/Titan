@@ -508,6 +508,8 @@ fn piglin_loves(name: &str) -> bool {
 
 /// Where a witch's "drinking" and a pillager's "loading its crossbow" are in their entity data.
 const WITCH_DRINKING: u8 = 17;
+/// A piglin charging its crossbow.
+const PIGLIN_LOADING: u8 = 18;
 /// A guardian's data: whether it is swimming somewhere (spikes in), and whom its laser is on.
 const GUARDIAN_MOVING: u8 = 16;
 const GUARDIAN_TARGET: u8 = 17;
@@ -595,7 +597,9 @@ fn crossbowman(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), sound_name: &st
         m.target = None;
         m.path.clear();
     }
-    let flags = |m: &Mob, on: bool| shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(PILLAGER_LOADING, on), DataEntry::Byte(LIVING_FLAGS, u8::from(on))] }), cell(m.pos.0), cell(m.pos.2));
+    // A piglin's "charging its crossbow" is a place further on than a pillager's.
+    let loading = if m.kind == Kind::Piglin { PIGLIN_LOADING } else { PILLAGER_LOADING };
+    let flags = |m: &Mob, on: bool| shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(loading, on), DataEntry::Byte(LIVING_FLAGS, u8::from(on))] }), cell(m.pos.0), cell(m.pos.2));
     let v = &mut m.view;
     match v.crossbow {
         UNLOADED if !must_move => {
@@ -767,6 +771,8 @@ fn gait_speed(m: &Mob, gait: Gait) -> f64 {
         (Gait::Chase, Kind::WitherSkeleton | Kind::Fox | Kind::Panda) => 1.2,
         (Gait::Chase, Kind::PolarBear) => 1.25,
         (Gait::Chase, Kind::Villager) => 0.5,
+        // A ravager speeds up to 0.35 from its 0.3 with a target.
+        (Gait::Chase, Kind::Ravager) => 0.35 / 0.3,
         (Gait::Chase, _) => 1.0,
         (Gait::Panic, Kind::Cow | Kind::Mooshroom | Kind::Goat | Kind::Panda | Kind::PolarBear | Kind::Armadillo | Kind::Sniffer) => 2.0,
         (Gait::Panic, Kind::Fox) => 2.2,
@@ -1520,6 +1526,12 @@ impl Kind {
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// A ravager roared this tick: the creatures near it are hurt and thrown once all have moved.
+    roared: bool,
+    /// A ravager: ticks of its bite, of being stunned (after a shield blocked it), and of its roar.
+    bite: u8,
+    stunned: u8,
+    roar: u8,
     /// A bee: ticks before it may go into its hive again, whether it is going in now, and
     /// how many crops it has grown since it last took nectar.
     stay_out: u16,
@@ -2004,6 +2016,8 @@ pub struct Mobs {
     pathed: std::sync::atomic::AtomicBool,
     /// The slowest part of the last tick, and how long it took (for the slow tick warning).
     slowest: Mutex<(&'static str, std::time::Duration)>,
+    /// The creatures in the raid under way, as it was at the start of the tick.
+    raiders: Mutex<std::collections::HashSet<i32>>,
 }
 
 /// How long creatures may spend a tick searching out paths (the first search always
@@ -2024,7 +2038,7 @@ fn clock() -> u64 {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default() }
     }
 }
 
@@ -2419,6 +2433,28 @@ impl Mobs {
             shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 6 }), cell(m.pos.0), cell(m.pos.2));
         }
         Some(true)
+    }
+
+    /// A player's shield took a creature's blow. A ravager not roaring is stunned for two
+    /// seconds half the time, or else throws them back hard (the game's `blockedByItem`):
+    /// how the player is thrown, if not as usual.
+    pub fn blocked_by_shield(&self, shared: &Shared, attacker: i32, player: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+        let mut state = self.state();
+        let State { list, rng, .. } = &mut *state;
+        let m = list.iter_mut().find(|m| m.id == attacker && m.kind == Kind::Ravager && m.dead == 0 && m.view.roar == 0)?;
+        let (dx, dz) = (player.0 - m.pos.0, player.2 - m.pos.2);
+        if rng.next() % 2 == 0 {
+            m.view.stunned = 40;
+            shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 39 }), cell(m.pos.0), cell(m.pos.2));
+            if let Some(sound) = crate::sounds::id("entity.ravager.stunned") {
+                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
+            // Pushed apart, as two bodies are.
+            let far = (dx * dx + dz * dz).sqrt().max(0.01);
+            return Some((dx / far * 0.05, 0.0, dz / far * 0.05));
+        }
+        let dd = (dx * dx + dz * dz).max(0.001);
+        Some((dx / dd * 4.0, 0.2, dz / dd * 4.0))
     }
 
     /// Piglins near a player who opened or broke what they guard turn on them (the
@@ -3162,6 +3198,7 @@ impl Mobs {
     /// One tick: animals walk about, new ones appear, far ones go.
     /// Returns a chunk it would like loaded (somewhere it wanted to put a creature).
     pub fn tick(&self, shared: &Shared, ticks: i64) -> Option<(i32, i32)> {
+        *self.raiders.lock().unwrap_or_else(|e| e.into_inner()) = shared.raids.raider_ids().into_iter().collect();
         // Times its parts, keeping the slowest.
         let mut part_started = std::time::Instant::now();
         let mut slowest = ("", std::time::Duration::ZERO);
@@ -3320,6 +3357,9 @@ impl Mobs {
             }
             if m.kind == Kind::Wolf && m.dead == 0 {
                 wolf_tick(shared, m, &holding, rng);
+            }
+            if m.kind == Kind::Ravager && m.dead == 0 {
+                ravager_tick(shared, m, rng);
             }
             // A piglin goes for gold lying within nine blocks and picks it up (the game's
             // GoToWantedItem and pickUpItem); one it cannot get to in ten seconds it leaves
@@ -3930,6 +3970,17 @@ impl Mobs {
                     match style {
                         Style::Arrows(sound_name) if bow_user(m.kind) => archer(shared, m, p, sound_name, rng),
                         Style::Arrows(sound_name) if m.kind == Kind::Pillager => crossbowman(shared, m, p, sound_name, rng),
+                        // A piglin holding a crossbow shoots as a pillager does, backing off from
+                        // anyone within five blocks (the game's BackUpIfTooClose).
+                        Style::Melee(_) if m.kind == Kind::Piglin && m.gear.iter().any(|g| g.0 == 0 && g.1 == "crossbow") => {
+                            crossbowman(shared, m, p, "item.crossbow.shoot", rng);
+                            if d2 < 25.0 {
+                                let far = d2.sqrt().max(0.01);
+                                m.target = Some((m.pos.0 - (p.0 - m.pos.0) / far * 2.0, m.pos.2 - (p.2 - m.pos.2) / far * 2.0));
+                                m.view.speed_mod = Some(0.75);
+                                m.repath = 0;
+                            }
+                        }
                         Style::Arrows(sound_name) => {
                             // An archer keeps its distance and shoots every couple of seconds.
                             if d2 < 100.0 {
@@ -4103,7 +4154,7 @@ impl Mobs {
                             }
                         }
                         Style::Melee(damage) => {
-                            if within_melee(m, &p) && m.cooldown == 0 && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
+                            if within_melee(m, &p) && m.cooldown == 0 && !(m.kind == Kind::Ravager && (m.view.stunned > 0 || m.view.roar > 0)) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
                                 m.cooldown = HIT_EVERY;
                                 let far = d2.sqrt().max(0.01);
                                 // A cube hits by its size; the smallest slime not at all.
@@ -4117,6 +4168,9 @@ impl Mobs {
                                     shared.players.axe_blow(id);
                                 }
                                 shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                                if m.kind == Kind::Ravager {
+                                    ravager_bites(shared, m);
+                                }
                                 // The player's wolves go for whatever hit them.
                                 foes.insert(id, m.id);
                                 // A bee that stings loses its sting: it calms down, and dies within a minute.
@@ -4161,6 +4215,9 @@ impl Mobs {
                                 _ => 4.0,
                             };
                             blows.push((victim, shared.rules.monster_damage(damage), m.pos));
+                            if m.kind == Kind::Ravager {
+                                ravager_bites(shared, m);
+                            }
                             if !m.kind.raider() {
                                 bitten.push(victim);
                             }
@@ -4188,7 +4245,13 @@ impl Mobs {
                     m.mount = None;
                     m.dirty = true;
                 }
-                None => step(shared, m, rng),
+                None => {
+                    let (held, before) = (m.kind == Kind::Ravager && ravager_still(m), m.pos);
+                    step(shared, m, rng);
+                    if held {
+                        (m.pos.0, m.pos.2, m.vel.0, m.vel.2) = (before.0, before.2, 0.0, 0.0);
+                    }
+                }
             }
             if m.chatter == 0 {
                 m.chatter = rng.range(200.0, 600.0) as u32;
@@ -4205,6 +4268,22 @@ impl Mobs {
         }
         part("their turns");
         bees_in_hives(shared, list, hived, rng);
+        // A ravager's roar: the creatures within four blocks of it (not illagers, and not
+        // ravagers) are hurt for six, and thrown back hard (harder the nearer).
+        let roars: Vec<(f64, f64, f64)> = list.iter_mut().filter_map(|m| std::mem::take(&mut m.view.roared).then_some(m.pos)).collect();
+        for at in roars {
+            for o in list.iter_mut().filter(|o| o.dead == 0 && o.kind != Kind::Ravager) {
+                let (dx, dz) = (o.pos.0 - at.0, o.pos.2 - at.2);
+                if dx.abs() > 5.5 || dz.abs() > 5.5 || (o.pos.1 - at.1).abs() > 6.0 {
+                    continue;
+                }
+                if !matches!(o.kind, Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Illusioner) {
+                    blows.push((o.id, shared.rules.monster_damage(6.0), at));
+                }
+                let dd = (dx * dx + dz * dz).max(0.001);
+                o.vel = (o.vel.0 + dx / dd * 4.0, o.vel.1 + 0.2, o.vel.2 + dz / dd * 4.0);
+            }
+        }
         // A vex lives a short while.
         for (kind, at) in changed {
             let m = make(shared, kind, at, None, rng);
@@ -4700,8 +4779,9 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
             set_door(shared, (cx, y, cz), true);
             m.door = Some((cx, y, cz));
         }
-        // On hard a zombie after its prey beats down a wooden door in its way.
-        if m.hunting && shared.rules.difficulty() == 3 && matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Frostbite) {
+        // On hard a zombie after its prey beats down a wooden door in its way; so does a
+        // vindicator in a raid, on normal too.
+        if (m.hunting && shared.rules.difficulty() == 3 && matches!(m.kind, Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Frostbite)) || vindicator_breaks_doors(shared, m) {
             batter_door(shared, m, (cx, y, cz));
         }
         // Stuck against it: look for another way, and an idle wanderer gives up.
@@ -5541,6 +5621,80 @@ fn guardian_beam(shared: &Shared, m: &mut Mob, id: Uuid, p: (f64, f64, f64), dam
     }
 }
 
+/// Whether a ravager stands still: biting, stunned or roaring (the game's `isImmobile`).
+fn ravager_still(m: &Mob) -> bool {
+    m.view.bite > 0 || m.view.stunned > 0 || m.view.roar > 0
+}
+
+/// A ravager bites: its jaws open (the game's entity event 4), and it stands still half a second.
+fn ravager_bites(shared: &Shared, m: &mut Mob) {
+    m.view.bite = 10;
+    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 4 }), cell(m.pos.0), cell(m.pos.2));
+    if let Some(sound) = crate::sounds::id("entity.ravager.attack") {
+        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+    }
+}
+
+/// A ravager's own ways each tick (the game's `Ravager.aiStep`): it tramples the leaves
+/// it walks into (game rule allowing), jumping where there were none; its bite and stun
+/// wear off, and once out of a stun it roars, a second later hurting everything within
+/// four blocks but illagers for six and throwing creatures back.
+fn ravager_tick(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
+    if m.view.bumped && shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
+        let a = m.kind.attr();
+        let (lo, hi) = ((m.pos.0 - a.width / 2.0 - 0.2, m.pos.1 - 0.2, m.pos.2 - a.width / 2.0 - 0.2), (m.pos.0 + a.width / 2.0 + 0.2, m.pos.1 + a.height + 0.2, m.pos.2 + a.width / 2.0 + 0.2));
+        let blocks = shared.world.blocks();
+        let mut broke = false;
+        for x in cell(lo.0)..=cell(hi.0) {
+            for y in cell(lo.1)..=cell(hi.1) {
+                for z in cell(lo.2)..=cell(hi.2) {
+                    let Some(state) = shared.world.block_at_resident(x, y, z) else { continue };
+                    let name = blocks.name_of(state);
+                    if name.ends_with("_leaves") && shared.edit_block((x, y, z), 0).is_ok() {
+                        broke = true;
+                        shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: (x, y, z), data: i32::from(state) }), x, z);
+                        let property = |p: &str| blocks.property(state, p).map(str::to_owned);
+                        for (item, count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
+                            shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(y) + 0.25, f64::from(z) + 0.5), crate::drops::stack_of(item, count));
+                        }
+                    }
+                }
+            }
+        }
+        if !broke && m.on_ground {
+            m.vel.1 = 0.42;
+            m.on_ground = false;
+        }
+    }
+    m.view.bite = m.view.bite.saturating_sub(1);
+    if m.view.stunned > 0 {
+        m.view.stunned -= 1;
+        if rng.next() % 6 == 0 {
+            crate::particles::show(shared, "entity_effect", (m.pos.0, m.pos.1 + m.kind.attr().height - 0.3, m.pos.2), (0.3, 0.0, 0.3), 0.0, 1);
+        }
+        if m.view.stunned == 0 {
+            m.view.roar = 20;
+            if let Some(sound) = crate::sounds::id("entity.ravager.roar") {
+                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
+        }
+    }
+    if m.view.roar > 0 {
+        m.view.roar -= 1;
+        if m.view.roar == 10 {
+            let a = m.kind.attr();
+            let near = |p: (f64, f64, f64), w: f64, h: f64| (p.0 - m.pos.0).abs() < a.width / 2.0 + 4.0 + w / 2.0 && (p.2 - m.pos.2).abs() < a.width / 2.0 + 4.0 + w / 2.0 && p.1 < m.pos.1 + a.height + 4.0 && m.pos.1 - 4.0 < p.1 + h;
+            for (id, p) in shared.players.targets() {
+                if near(p, 0.6, 1.8) {
+                    shared.players.hit_player(id, shared.rules.monster_damage(6.0), m.id, (0.0, 0.0));
+                }
+            }
+            m.view.roared = true;
+            shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 69 }), cell(m.pos.0), cell(m.pos.2));
+        }
+    }
+}
+
 /// A wolf's own ways each tick: it begs, head on one side, at a player within eight
 /// blocks holding a bone or wolf food, for two to four seconds at a time (the game's
 /// `BegGoal`); and once out of water and on the ground it shakes itself dry.
@@ -5699,6 +5853,12 @@ fn enderman_holdable(name: &str) -> bool {
         name,
         "grass_block" | "dirt" | "coarse_dirt" | "podzol" | "mycelium" | "rooted_dirt" | "moss_block" | "pale_moss_block" | "mud" | "muddy_mangrove_roots" | "sand" | "red_sand" | "gravel" | "clay" | "tnt" | "cactus" | "pumpkin" | "carved_pumpkin" | "melon" | "brown_mushroom" | "red_mushroom" | "crimson_fungus" | "crimson_nylium" | "crimson_roots" | "warped_fungus" | "warped_nylium" | "warped_roots" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "red_tulip" | "orange_tulip" | "white_tulip" | "pink_tulip" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "wither_rose" | "torchflower" | "closed_eyeblossom" | "open_eyeblossom"
     )
+}
+
+/// Whether a vindicator breaks down doors: in a raid, on normal and hard (the game's
+/// `VindicatorBreakDoorGoal`).
+fn vindicator_breaks_doors(shared: &Shared, m: &Mob) -> bool {
+    m.kind == Kind::Vindicator && shared.rules.difficulty() >= 2 && shared.mobs.raiders.lock().unwrap_or_else(|e| e.into_inner()).contains(&m.id)
 }
 
 /// A zombie knocks at a wooden door in its way: a knock a second, and after
@@ -6538,7 +6698,8 @@ fn walker_of(shared: &Shared, m: &Mob) -> pathfind::Walker {
     };
     let opens_doors = match m.kind {
         Kind::Villager | Kind::Piglin | Kind::PiglinBrute => true,
-        Kind::Zombie | Kind::Husk | Kind::ZombieVillager | Kind::Vindicator => shared.rules.difficulty() == 3,
+        Kind::Zombie | Kind::Husk | Kind::ZombieVillager => shared.rules.difficulty() == 3,
+        Kind::Vindicator => vindicator_breaks_doors(shared, m),
         _ => false,
     };
     pathfind::Walker {
@@ -7262,18 +7423,27 @@ fn may_come(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), light: &Lig
         Kind::Husk | Kind::Stray => light.dark(shared, x, y, z, rng) && open_sky(shared, x, y, z),
         // Three blocks tall.
         Kind::Enderman => light.dark(shared, x, y, z, rng) && passable(shared, x, y + 2, z),
-        Kind::Rabbit => matches!(below, "grass_block" | "snow" | "snow_block" | "sand") && bright(shared),
-        Kind::Fox | Kind::Wolf => matches!(below, "grass_block" | "snow" | "snow_block" | "podzol" | "coarse_dirt") && bright(shared),
-        Kind::Goat => matches!(below, "stone" | "snow" | "snow_block" | "packed_ice" | "gravel") && bright(shared),
-        Kind::PolarBear => matches!(below, "ice" | "grass_block" | "snow_block") && bright(shared),
-        Kind::Mooshroom => below == "mycelium" && bright(shared),
-        Kind::Parrot => (below == "grass_block" || below.ends_with("_leaves") || below.ends_with("_log")) && bright(shared),
-        Kind::Ocelot => rng.next() % 3 != 0 && (below == "grass_block" || below.ends_with("_leaves")),
-        Kind::Frog => matches!(below, "grass_block" | "mud" | "mangrove_roots" | "muddy_mangrove_roots") && bright(shared),
-        Kind::Armadillo => (matches!(below, "grass_block" | "red_sand" | "coarse_dirt") || below.ends_with("terracotta")) && bright(shared),
-        Kind::Turtle => below == "sand" && y < SEA_LEVEL + 4 && bright(shared),
-        kind if kind.category() == Category::Creature => below == "grass_block" && bright(shared),
+        Kind::Ocelot => rng.next() % 3 != 0 && animal_ground(kind, below, y),
+        kind if kind.category() == Category::Creature => animal_ground(kind, below, y) && bright(shared),
         _ => light.dark(shared, x, y, z, rng),
+    }
+}
+
+/// Whether an animal may come standing on `below` at height `y` (the game's
+/// `*_spawnable_on` block tags, as each animal's spawn rule uses them).
+fn animal_ground(kind: Kind, below: &str, y: i32) -> bool {
+    match kind {
+        Kind::Rabbit => matches!(below, "grass_block" | "snow" | "snow_block" | "sand"),
+        Kind::Fox | Kind::Wolf => matches!(below, "grass_block" | "snow" | "snow_block" | "podzol" | "coarse_dirt"),
+        Kind::Goat => matches!(below, "stone" | "snow" | "snow_block" | "packed_ice" | "gravel"),
+        Kind::PolarBear => matches!(below, "ice" | "grass_block" | "snow_block"),
+        Kind::Mooshroom => below == "mycelium",
+        Kind::Parrot => below == "grass_block" || below.ends_with("_leaves") || below.ends_with("_log"),
+        Kind::Ocelot => below == "grass_block" || below.ends_with("_leaves"),
+        Kind::Frog => matches!(below, "grass_block" | "mud" | "mangrove_roots" | "muddy_mangrove_roots"),
+        Kind::Armadillo => matches!(below, "grass_block" | "red_sand" | "coarse_dirt") || below.ends_with("terracotta"),
+        Kind::Turtle => below == "sand" && y < SEA_LEVEL + 4,
+        _ => below == "grass_block",
     }
 }
 
@@ -7543,13 +7713,20 @@ fn chunk_animals(shared: &Shared, (cx, cz): (i32, i32), list: &mut Vec<Mob>) -> 
     if rng.unit() >= CHUNK_ANIMALS {
         return false;
     }
-    // The grass under any plants or trees on top.
-    let ground = |x: i32, z: i32| {
+    // On the surface, as the game finds it (`getTopNonCollidingPos`): the highest block
+    // anything bumps into, leaves apart, where water counts too: never under the sea,
+    // nor in a cave under the ground.
+    let surface = |x: i32, z: i32| -> Option<(i32, &'static str)> {
         let (top, _) = shared.world.top_block(x, z)?;
-        (top - 40..=top).rev().find(|&y| grazing(shared, x, y, z) && dry_floor(shared, x, y + 1, z)).map(|y| y + 1)
+        let blocks = shared.world.blocks();
+        let y = (top - 64..=top).rev().find(|&y| water_at(shared, x, y, z) || (firm(shared, x, y, z) && !shared.world.block_at_resident(x, y, z).is_some_and(|s| blocks.name_of(s).ends_with("_leaves"))))?;
+        if water_at(shared, x, y, z) || !dry_floor(shared, x, y + 1, z) {
+            return None;
+        }
+        Some((y + 1, block_here(shared, x, y, z)))
     };
     let (mx, mz) = (cx * 16 + 8, cz * 16 + 8);
-    let Some(y) = ground(mx, mz) else { return false };
+    let Some((y, _)) = surface(mx, mz) else { return false };
     let biome = shared.world.biome_at(mx, y, mz);
     let Some((name, count)) = crate::spawns::pick(&biome, "creature", rng.next(), rng.next()) else { return false };
     let Some(kind) = Kind::of_structure(name).filter(|k| k.category() == Category::Creature) else { return false };
@@ -7559,7 +7736,7 @@ fn chunk_animals(shared: &Shared, (cx, cz): (i32, i32), list: &mut Vec<Mob>) -> 
             break;
         }
         let (x, z) = (cx * 16 + (rng.next() % 16) as i32, cz * 16 + (rng.next() % 16) as i32);
-        let Some(y) = ground(x, z) else { continue };
+        let Some((y, _)) = surface(x, z).filter(|&(y, below)| animal_ground(kind, below, y)) else { continue };
         let mut m = make(shared, kind, (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5), Some((cx, cz)), &mut rng);
         m.on_ground = true;
         list.push(m);
@@ -8167,12 +8344,6 @@ fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob
     spawners.retain(|_, (_, delay)| *delay != u32::MAX);
 }
 
-/// Ground animals come out on: grass and the like, not leaves or stone floors of buildings.
-fn grazing(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
-    let name = shared.world.block_at_resident(x, y, z).map_or("", |s| shared.world.blocks().name_of(s));
-    matches!(name, "grass_block" | "snow_block" | "snow" | "sand" | "red_sand" | "mycelium" | "mud" | "podzol" | "coarse_dirt" | "dirt" | "moss_block" | "stone" | "gravel" | "ice" | "packed_ice" | "terracotta" | "powder_snow")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -8538,6 +8709,61 @@ mod tests {
         assert!(m.view.beg > 0);
         wolf_tick(&shared, m, &[], &mut rng);
         assert_eq!(m.view.beg, 0, "and stops when it is put away");
+    }
+
+    #[test]
+    fn a_ravager_blocked_by_a_shield_is_stunned_then_roars_round_it() {
+        let shared = flat_with_a_player();
+        shared.players.set_game_mode("Near", 0);
+        let mut rng = Rng(5);
+        let ravager = make(&shared, Kind::Ravager, (14.5, -60.0, 12.5), Some((0, 0)), &mut rng);
+        let pig = make(&shared, Kind::Pig, (16.5, -60.0, 12.5), Some((0, 0)), &mut rng);
+        let (rid, pid) = (ravager.id, pig.id);
+        shared.mobs.state().list.extend([ravager, pig]);
+        // Half the time a block stuns it; the other half throws the player hard.
+        let mut stunned = false;
+        for _ in 0..20 {
+            let thrown = shared.mobs.blocked_by_shield(&shared, rid, (12.0, -60.0, 12.0)).expect("a ravager");
+            if shared.mobs.state().list.iter().any(|m| m.id == rid && m.view.stunned > 0) {
+                stunned = true;
+                break;
+            }
+            assert!(thrown.0 < -0.5, "thrown back away from it: {thrown:?}");
+        }
+        assert!(stunned);
+        let at = shared.mobs.position_of(rid).unwrap();
+        let mut pig_hurt = false;
+        for t in 1..=60 {
+            shared.mobs.tick(&shared, t);
+            if t < 40 {
+                let now = shared.mobs.position_of(rid).unwrap();
+                assert!((now.0 - at.0).abs() < 1e-9 && (now.2 - at.2).abs() < 1e-9, "it stands still while stunned");
+            }
+            pig_hurt |= shared.mobs.state().list.iter().any(|m| m.id == pid && m.health < Kind::Pig.health());
+        }
+        assert!(pig_hurt, "its roar hurt the pig beside it");
+        assert!(shared.mobs.blocked_by_shield(&shared, pid, (12.0, -60.0, 12.0)).is_none(), "only ravagers");
+    }
+
+    #[test]
+    fn a_piglin_with_a_crossbow_shoots_at_a_player() {
+        let shared = flat_with_a_player();
+        shared.players.set_game_mode("Near", 0);
+        let mut rng = Rng(21);
+        let mut archer = make(&shared, Kind::Piglin, (19.5, -60.0, 12.5), Some((0, 0)), &mut rng);
+        archer.gear = vec![(0, "crossbow")];
+        archer.baby = 0;
+        let id = archer.id;
+        shared.mobs.state().list.push(archer);
+        let mut shot = false;
+        for t in 1..300 {
+            shared.mobs.tick(&shared, t);
+            shot |= shared.arrows.lock().unwrap().iter().any(|a| a.owner == id);
+            if shot {
+                break;
+            }
+        }
+        assert!(shot, "the crossbow piglin shot at the player");
     }
 
     #[test]
