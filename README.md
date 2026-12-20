@@ -1,4 +1,4 @@
-<p align="center"><img src="docs/logo/titan.svg" alt="Titan logo" width="160"></p>
+<p align="center"><img src="docs/logo/titan-wordmark.svg" alt="Titan" width="420"></p>
 
 # Titan
 

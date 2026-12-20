@@ -1,4 +1,4 @@
-<p align="center"><img src="logo/titan-proxy.svg" alt="Titan Proxy logo" width="140"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="logo/titan-proxy-wordmark-dark.svg"><img src="logo/titan-proxy-wordmark.svg" alt="Titan Proxy" width="520"></picture></p>
 
 # Titan Proxy
 
