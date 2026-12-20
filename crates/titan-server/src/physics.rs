@@ -193,6 +193,70 @@ impl World<'_> {
         out
     }
 
+    /// Whether a body moved from `old` to `new` would be inside a block it was not inside
+    /// before (`ServerGamePacketListenerImpl.isEntityCollidingWithAnythingNew`): each block
+    /// counts by its whole shape, and both boxes are taken a hair smaller. `None` where the
+    /// blocks are not in memory.
+    pub fn meets_something_new(&self, old: &Aabb, new: &Aabb) -> Option<bool> {
+        let shrink = |b: &Aabb| Aabb { min: b.min.map(|v| v + 1e-5), max: b.max.map(|v| v - 1e-5) };
+        let (old, new) = (shrink(old), shrink(new));
+        // A shape reaches at most into the next cell up, east or south (see `colliders`).
+        let (from, to) = (new.min.map(|v| v.floor() as i32 - 1), new.max.map(|v| v.floor() as i32));
+        let mut states = Vec::new();
+        self.shared.world.region_resident((from[0], from[1], from[2]), (to[0], to[1], to[2]), &mut states);
+        let blocks = self.shared.world.blocks();
+        let mut states = states.into_iter();
+        for x in from[0]..=to[0] {
+            for z in from[2]..=to[2] {
+                for y in from[1]..=to[1] {
+                    let state = match states.next().flatten() {
+                        Some(state) => state,
+                        // Above or below the world nothing is in the way.
+                        None if !crate::world::World::in_bounds(x, y, z) => continue,
+                        None => return None,
+                    };
+                    // Their shapes depend on who is standing where.
+                    if matches!(blocks.name_of(state), "scaffolding" | "powder_snow") {
+                        continue;
+                    }
+                    let (mut in_new, mut in_old) = (false, false);
+                    for b in boxes_of(state) {
+                        let block = Aabb {
+                            min: [f64::from(x) + f64::from(b[0]) / 64.0, f64::from(y) + f64::from(b[1]) / 64.0, f64::from(z) + f64::from(b[2]) / 64.0],
+                            max: [f64::from(x) + f64::from(b[3]) / 64.0, f64::from(y) + f64::from(b[4]) / 64.0, f64::from(z) + f64::from(b[5]) / 64.0],
+                        };
+                        in_new |= overlaps(&block, &new);
+                        in_old |= overlaps(&block, &old);
+                    }
+                    if in_new && !in_old {
+                        return Some(true);
+                    }
+                }
+            }
+        }
+        Some(false)
+    }
+
+    /// Whether every block a box touches is air (`ServerGamePacketListenerImpl.noBlocksAround`
+    /// looks round a player grown by a sixteenth and reaching 0.55 lower). `None` where the
+    /// blocks are not in memory.
+    pub fn only_air_in(&self, area: &Aabb) -> Option<bool> {
+        let blocks = self.shared.world.blocks();
+        for x in area.min[0].floor() as i32..=area.max[0].floor() as i32 {
+            for z in area.min[2].floor() as i32..=area.max[2].floor() as i32 {
+                for y in area.min[1].floor() as i32..=area.max[1].floor() as i32 {
+                    if !crate::world::World::in_bounds(x, y, z) {
+                        continue;
+                    }
+                    if !blocks.is_air(self.shared.world.block_at_resident(x, y, z)?) {
+                        return Some(false);
+                    }
+                }
+            }
+        }
+        Some(true)
+    }
+
     /// Whether anything solid overlaps the box.
     pub fn collides(&self, area: &Aabb) -> bool {
         self.colliders(area).iter().any(|b| overlaps(b, area))

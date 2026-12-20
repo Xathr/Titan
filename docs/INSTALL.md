@@ -122,6 +122,7 @@ they're added to your file without touching what you've set.
 | `default_gamemode` | `survival` | What new players start in. |
 | `difficulty` | `normal` | `peaceful`, `easy`, `normal` or `hard`. |
 | `pvp` | `true` | Whether players can hurt each other. |
+| `allow_flight` | `false` | Let survival players hover in the air without being disconnected. |
 | `spawn_animals`, `spawn_monsters` | `true` | Turn mobs off entirely. |
 | `monsters_per_player`, `animals_per_player` | `70`, `10` | How many are kept round each player. These are the game's own numbers. |
 | `multiversion` | `false` | Let other Minecraft versions join. |

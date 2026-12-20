@@ -277,6 +277,8 @@ struct Member {
     /// Experience points earned in all, and whether the client has yet to be told.
     xp: u32,
     xp_changed: bool,
+    /// Whether the server has moved the player (`teleport`) since their connection last looked.
+    put: bool,
     /// Inventory slots the server changed that the client has not been shown.
     slots_changed: Vec<u8>,
     /// Where the player comes back to after dying, once they have slept.
@@ -869,6 +871,7 @@ impl Players {
             member.motion.x = x;
             member.motion.y = y;
             member.motion.z = z;
+            member.put = true;
             (member.entity_id, member.name.clone())
         };
         let teleport_id = NEXT_TELEPORT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -1044,6 +1047,7 @@ impl Players {
                 hit_by: None,
                 xp,
                 xp_changed: false,
+                put: false,
                 slots_changed: Vec::new(),
                 bed,
                 spawn_forced,
@@ -1226,6 +1230,12 @@ impl PlayerSlot<'_> {
         let Some(m) = members.get_mut(&self.uuid) else { return Vec::new() };
         let changed = std::mem::take(&mut m.slots_changed);
         changed.into_iter().map(|k| (k, m.slots.get(&k).cloned().unwrap_or_else(|| vec![0]))).collect()
+    }
+
+    /// Whether the server has moved the player since this was last asked (their moves
+    /// until the game has taken that in are from where they were).
+    pub fn take_put(&self) -> bool {
+        self.players.members().get_mut(&self.uuid).is_some_and(|m| std::mem::take(&mut m.put))
     }
 
     /// The player's experience total if it changed since the client was told.

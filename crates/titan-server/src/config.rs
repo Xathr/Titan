@@ -75,6 +75,8 @@ pub struct Config {
     pub hunger: bool,
     /// Whether falling hurts.
     pub fall_damage: bool,
+    /// Whether survival players may float in the air without being disconnected (the game's `allow-flight`).
+    pub allow_flight: bool,
     /// Whether pigs, cows, sheep and chickens appear.
     pub spawn_animals: bool,
     /// Whether zombies appear at night.
@@ -146,6 +148,7 @@ impl Default for Config {
             difficulty: "normal".to_owned(),
             hunger: true,
             fall_damage: true,
+            allow_flight: false,
             spawn_animals: true,
             spawn_monsters: true,
             animals_per_player: 10,
@@ -282,6 +285,10 @@ hunger = {hunger}
 # false = falling never hurts.
 fall_damage = {fall_damage}
 
+# true = survival players may hover in the air (with a mod or a flying cheat)
+# without being disconnected after four seconds, as the game's allow-flight.
+allow_flight = {allow_flight}
+
 # Seconds before an item lying on the ground disappears (300 = 5 minutes).
 # Lower keeps busy servers lighter.
 item_despawn_seconds = {item_despawn}
@@ -406,6 +413,7 @@ seed = {seed}
             difficulty = self.difficulty,
             hunger = self.hunger,
             fall_damage = self.fall_damage,
+            allow_flight = self.allow_flight,
             item_despawn = self.item_despawn_seconds,
             spawn_animals = self.spawn_animals,
             spawn_monsters = self.spawn_monsters,

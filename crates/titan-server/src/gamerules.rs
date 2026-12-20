@@ -153,6 +153,8 @@ pub mod rule {
     pub const PORTAL_CREATIVE_DELAY: usize = index("players_nether_portal_creative_delay");
     pub const PORTAL_DELAY: usize = index("players_nether_portal_default_delay");
     pub const PVP: usize = index("pvp");
+    pub const PLAYER_MOVEMENT_CHECK: usize = index("player_movement_check");
+    pub const ELYTRA_MOVEMENT_CHECK: usize = index("elytra_movement_check");
     pub const SLEEPING_PERCENTAGE: usize = index("players_sleeping_percentage");
     pub const RANDOM_TICK_SPEED: usize = index("random_tick_speed");
     pub const REDUCED_DEBUG_INFO: usize = index("reduced_debug_info");

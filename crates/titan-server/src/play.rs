@@ -436,6 +436,9 @@ where
     // After a trip, the client's moves are from where it was until it has
     // taken in the new place, and are passed over as the game does.
     let mut awaiting_teleport = false;
+    // The game's checks on how the player moves, and the number for the next time they are put back.
+    let mut moves = crate::movement::MoveCheck::default();
+    let mut put_back_id = 100;
     // A move to another dimension (or a respawn), to make after this turn:
     // the dimension, where (or `None` to go by a portal), and what the client keeps.
     let mut travel: Option<Trip> = None;
@@ -496,6 +499,7 @@ where
             }
             packet = r.next_packet() => {
                 let mut packet = packet?;
+                let mut steered = false;
                 // A boat steered by its rider moves the rider too: from here on it
                 // is handled as the player moving there (chunks follow them).
                 if packet.id == serverbound::MOVE_VEHICLE {
@@ -509,8 +513,35 @@ where
                         titan_protocol::WriteExt::write_f64(&mut body, z);
                         titan_protocol::WriteExt::write_u8(&mut body, 1);
                         packet = titan_protocol::RawPacket { id: serverbound::MOVE_PLAYER_POS, body };
+                        steered = true;
                     }
                 }
+                // Moved by the server (`/tp`): their moves are from where they were until the game takes that in.
+                if matches!(packet.id, serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY) && slot.take_put() {
+                    awaiting_teleport = true;
+                }
+                // Too far at once, into a block, or hovering: the game's checks (riders are moved by what they ride).
+                let verdict = match packet.id {
+                    serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY if !awaiting_teleport && !steered => match PlayerMove::decode(packet.id, &packet.body) {
+                        Ok(mv) if is_sane(&mv) => {
+                            let mover = crate::movement::Mover {
+                                at: slot.position(),
+                                game_mode: slot.game_mode(),
+                                gliding: slot.is_gliding(),
+                                sneaking: slot.is_sneaking(),
+                                sleeping: slot.sleeping().is_some(),
+                                levitating: vitals.effects.has(crate::effects::id::LEVITATION),
+                            };
+                            match moves.judge(&shared, &mover, mv.position, shared.world_ticks()) {
+                                crate::movement::Verdict::Fine => crate::movement::Verdict::Fine,
+                                _ if shared.vehicles.ridden_by(slot.uuid()).is_some() || shared.mobs.ridden_by(slot.uuid()).is_some() => crate::movement::Verdict::Fine,
+                                refused => refused,
+                            }
+                        }
+                        _ => crate::movement::Verdict::Fine,
+                    },
+                    _ => crate::movement::Verdict::Fine,
+                };
                 slot.note_packet(packet.id);
                 match packet.id {
                     serverbound::KEEP_ALIVE => {
@@ -521,6 +552,27 @@ where
                                 pending = None;
                             }
                         }
+                    }
+                    serverbound::MOVE_PLAYER_POS
+                    | serverbound::MOVE_PLAYER_POS_ROT
+                    | serverbound::MOVE_PLAYER_ROT
+                    | serverbound::MOVE_PLAYER_STATUS_ONLY
+                        if verdict != crate::movement::Verdict::Fine =>
+                    {
+                        if verdict == crate::movement::Verdict::Floating {
+                            tracing::warn!("{name} was kicked for floating too long!");
+                            return kick(w, name, &crate::lang::tr("kick_flying")).await;
+                        }
+                        let (x, y, z) = slot.position();
+                        if verdict == crate::movement::Verdict::TooQuick {
+                            tracing::warn!("{name} moved too quickly!");
+                        } else {
+                            tracing::warn!("{name} moved wrongly!");
+                        }
+                        // Put back where the server has them, and their moves passed over until the game has taken that in.
+                        put_back_id += 1;
+                        write_typed(w, &SyncPlayerPosition { teleport_id: put_back_id, x, y, z, yaw: 0.0, pitch: 0.0, keep_look: true }).await?;
+                        awaiting_teleport = true;
                     }
                     serverbound::MOVE_PLAYER_POS
                     | serverbound::MOVE_PLAYER_POS_ROT
@@ -960,6 +1012,8 @@ where
                         vitals.forget_fall();
                         last_move = None;
                         awaiting_teleport = false;
+                        slot.take_put();
+                        moves.reset();
                     }
                     serverbound::CLIENT_COMMAND => {
                         let command: titan_protocol::packets::play::ClientCommand = packet.decode()?;

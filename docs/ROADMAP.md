@@ -49,8 +49,10 @@ refresh rather than a code change.
 
 ## Known gaps in the play state
 
-* Movement is not validated beyond rejecting non-finite or out-of-range
-  coordinates.
+* Moves are checked as the game checks them (too far at once, into a block,
+  hovering), but not replayed against the server's own physics, so a client
+  that slides along walls or walks on water is not caught (the game's
+  "moved wrongly" check).
 
 ## Known gaps in building
 

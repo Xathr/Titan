@@ -258,6 +258,11 @@ impl Vehicles {
     }
 
     /// Where the vehicle a player rides is, if they ride one.
+    /// Whether a boat (something a player can stand on) is within `reach` of a spot.
+    pub fn boat_near(&self, at: (f64, f64, f64), reach: f64) -> bool {
+        self.list().iter().any(|v| !v.on_rails() && (v.pos.0 - at.0).powi(2) + (v.pos.1 - at.1).powi(2) + (v.pos.2 - at.2).powi(2) <= reach * reach)
+    }
+
     pub fn ridden_by(&self, rider: Uuid) -> Option<(f64, f64, f64)> {
         self.list().iter().find(|v| v.rider.is_some_and(|r| r.0 == rider)).map(|v| v.pos)
     }

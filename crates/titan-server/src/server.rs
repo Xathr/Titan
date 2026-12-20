@@ -484,7 +484,8 @@ mod tests {
         use titan_protocol::WriteExt;
         let mut body = Vec::new();
         body.write_f64(x);
-        body.write_f64(64.0);
+        // On the grass of the flat world.
+        body.write_f64(-60.0);
         body.write_f64(z);
         body.write_u8(1);
         (titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, body)
@@ -543,9 +544,12 @@ mod tests {
         let (addr, _shutdown) = start().await;
         let mut s = login_and_join(addr, "Walker").await;
 
-        // One chunk east: the centre moves and a new column of 5 chunks arrives.
-        let (id, body) = move_packet(17.0, 0.5);
-        write_packet(&mut s, id, &body).await.unwrap();
+        // One chunk east (walked, not jumped: too far at once is refused): the centre
+        // moves and a new column of 5 chunks arrives.
+        for x in [6.0, 12.0, 17.0] {
+            let (id, body) = move_packet(x, 0.5);
+            write_packet(&mut s, id, &body).await.unwrap();
+        }
         let raw = loop {
             let raw = read_packet(&mut s).await.unwrap();
             if raw.id == SetCenterChunk::ID {
@@ -1300,6 +1304,73 @@ mod tests {
         assert_eq!(again, there);
     }
 
+    /// The game's checks on moves: a jump too far and a step into a wall put the player
+    /// back, and hovering in the air gets them disconnected.
+    #[tokio::test]
+    async fn moves_too_far_into_walls_or_hovering_are_refused() {
+        use titan_protocol::packets::play::{PlayDisconnect, SyncPlayerPosition};
+        use titan_protocol::{Reader, WriteExt};
+        let config = Config { default_gamemode: "survival".into(), ..test_config() };
+        let timing = PlayTiming { tick_interval: Duration::from_millis(5), ..PlayTiming::default() };
+        let server = Server::bind_with_timing(config, timing).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_tx, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut s = login_and_join(addr, "Cheater").await;
+        async fn step(s: &mut TcpStream, at: (f64, f64, f64)) {
+            let mut body = Vec::new();
+            body.write_f64(at.0);
+            body.write_f64(at.1);
+            body.write_f64(at.2);
+            body.write_u8(0);
+            write_packet(s, titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, &body).await.unwrap();
+        }
+        // Waits to be put back; takes it in, and says where to.
+        async fn put_back(s: &mut TcpStream) -> (f64, f64, f64) {
+            let body = loop {
+                let raw = tokio::time::timeout(Duration::from_secs(5), read_packet(s)).await.expect("put back").unwrap();
+                if raw.id == SyncPlayerPosition::ID {
+                    break raw.body;
+                }
+            };
+            let mut r = Reader::new(&body);
+            let id = r.read_varint().unwrap();
+            let at = (r.read_f64().unwrap(), r.read_f64().unwrap(), r.read_f64().unwrap());
+            let mut accept = Vec::new();
+            accept.write_varint(id);
+            write_packet(s, titan_protocol::packets::play::serverbound::ACCEPT_TELEPORTATION, &accept).await.unwrap();
+            at
+        }
+        let home = (0.5, -60.0, 0.5);
+        step(&mut s, home).await;
+        // Twenty blocks in one move.
+        step(&mut s, (20.5, -60.0, 0.5)).await;
+        assert_eq!(put_back(&mut s).await, home);
+        // Through a wall of stone two blocks high.
+        let stone = shared.world.blocks().state_of("stone").unwrap();
+        shared.edit_many(&[((2, -60, 0), stone), ((2, -59, 0), stone)]);
+        step(&mut s, home).await;
+        step(&mut s, (2.5, -60.0, 0.5)).await;
+        assert_eq!(put_back(&mut s).await, home);
+        // Up in the air and staying there: after 80 ticks, out.
+        step(&mut s, home).await;
+        let air = (0.5, -55.0, 0.5);
+        let reason = loop {
+            step(&mut s, air).await;
+            let raw = match tokio::time::timeout(Duration::from_millis(5), read_packet(&mut s)).await {
+                Ok(raw) => raw.unwrap(),
+                Err(_) => continue,
+            };
+            if raw.id == PlayDisconnect::ID {
+                break String::from_utf8_lossy(&raw.body).into_owned();
+            }
+        };
+        assert!(reason.contains("Flying is not enabled"), "{reason}");
+    }
+
     /// A client going through portals as a real one does: it keeps sending its
     /// old place for a moment, then takes the new one and stands in the portal
     /// it arrived by. It is not sent back until it steps out and in again, and
@@ -1403,8 +1474,17 @@ mod tests {
             }
         }
         const SYNC_POSITION: i32 = <titan_protocol::packets::play::SyncPlayerPosition as Packet>::ID;
+        // Puts the player somewhere far (a move that long would be refused), as `/tp` does.
+        async fn put(shared: &Shared, s: &mut Out, rx: &mut In, at: (f64, f64, f64)) {
+            shared.players.teleport("Traveller", at).expect("online");
+            let body = expect(s, rx, SYNC_POSITION).await;
+            let mut accept = Vec::new();
+            accept.write_varint(Reader::new(&body).read_varint().unwrap());
+            write_packet(s, titan_protocol::packets::play::serverbound::ACCEPT_TELEPORTATION, &accept).await.unwrap();
+            step(s, at).await;
+        }
         let start = (12.0, -60.0, 20.5);
-        step(&mut s, start).await;
+        put(&shared, &mut s, &mut rx, start).await;
         let there = trip(&mut s, &mut rx, start).await;
         assert!(crate::portal::inside(&nether, there), "{there:?}");
         stay(&mut s, &mut rx, there).await;
@@ -1413,11 +1493,11 @@ mod tests {
         build(&nether, bx, by, bz);
         let second = (f64::from(bx) + 1.0, f64::from(by), f64::from(bz) + 0.5);
         // Out of the first for long enough (half a second, checked four times a second), and into the second.
-        step(&mut s, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
+        put(&shared, &mut s, &mut rx, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
         stay(&mut s, &mut rx, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
         step(&mut s, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
-        step(&mut s, second).await;
+        put(&shared, &mut s, &mut rx, second).await;
         let home = trip(&mut s, &mut rx, second).await;
         assert!(crate::portal::inside(&shared, home), "{home:?}");
         stay(&mut s, &mut rx, home).await;

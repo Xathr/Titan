@@ -295,6 +295,9 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
         ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let (centre_x, centre_z, y) = (0.5, 0.5, -60.0);
         let (mut angle, mut steps) = (0.0f64, 0u32);
+        // How far out from the centre it has walked: it walks out to its circle first, since
+        // the server puts back a player who goes too far in one move.
+        let mut out = 0.0f64;
         let mut chatted = o.chat.is_none();
         let mut in_world = false;
 
@@ -378,8 +381,13 @@ async fn run(o: Options, joined: tokio::sync::mpsc::UnboundedSender<()>) -> Resu
                         }
                         continue;
                     }
-                    angle += 0.05;
-                    let (x, z) = (centre_x + o.radius * angle.cos(), centre_z + o.radius * angle.sin());
+                    let (x, z) = if out < o.radius {
+                        out = (out + 0.5).min(o.radius);
+                        (centre_x + out, centre_z)
+                    } else {
+                        angle += 0.05;
+                        (centre_x + o.radius * angle.cos(), centre_z + o.radius * angle.sin())
+                    };
                     // Face the direction of travel; yaw 0 looks along +Z, 90 along -X.
                     let (dx, dz) = (-angle.sin(), angle.cos());
                     let yaw = (-dx.atan2(dz)).to_degrees() as f32;
