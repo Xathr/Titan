@@ -187,7 +187,8 @@ you're an operator. `help` lists them all. The ones you'll use most:
 | `whitelist on`, `off`, `add <name>`, `remove <name>` | Control who may join. |
 | `gamemode <mode> [name]` | Change a game mode. |
 | `tp`, `give`, `time`, `weather`, `difficulty`, `gamerule` | As in the game. |
-| `tps`, `memory` | How the server is doing. |
+| `tps`, `mspt`, `lag` | How the server is keeping up: ticks a second and how long they take. |
+| `memory` | Memory in use, and how much of it is changed chunks and the light kept for creatures. |
 | `save-all` | Save now. |
 | `reload` | Read the settings and lists again. |
 | `stop` | Save and shut down. |

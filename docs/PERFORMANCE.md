@@ -199,6 +199,11 @@ and after, on the same machine:
 | Titan Proxy, a player walking through it for 40 s | 240 ms of CPU | 170 ms |
 | Titan Proxy memory | 6.4 MB | 6.4 MB |
 
+On a flat world, after: about 14 MB with nobody online, 32 MB with 100
+players joined, and 27 MB and about 10% of one core with 40 players walking
+about among the creatures. The binary is about 22 MB, most of it the game's
+data built in, and the proxy about 5 MB.
+
 What changed:
 
 * **Light is kept across block changes that cannot alter it.** Every change
