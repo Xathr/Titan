@@ -771,7 +771,7 @@ fn gait_speed(m: &Mob, gait: Gait) -> f64 {
         (Gait::Panic, Kind::Strider) => 1.65,
         (Gait::Panic, Kind::Camel | Kind::CamelHusk) => 4.0,
         (Gait::Panic, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama | Kind::Turtle) => 1.2,
-        (Gait::Panic, Kind::Villager) => 0.7,
+        (Gait::Panic, Kind::Villager) => 0.75,
         (Gait::Panic, Kind::WanderingTrader) => 0.5,
         (Gait::Panic, _) => 1.25,
     };
@@ -1510,6 +1510,8 @@ impl Kind {
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// When (in world ticks) a villager last lay down to sleep.
+    slept: Option<i64>,
     /// Which way its head points, and how far up or down it looks.
     head: f32,
     pitch: f32,
@@ -3073,7 +3075,7 @@ impl Mobs {
             list.push(m);
         }
         if ticks % 20 == 0 {
-            villages(shared, list, beds, rng);
+            villages(shared, list, beds, ticks, rng);
         }
         // The beds taken are those of the villagers still about.
         if ticks % 400 == 0 {
@@ -4577,7 +4579,11 @@ fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, 
             &[(|k| matches!(k, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Vindicator | Kind::Vex), 8.0, 0.5, 0.5), (|k| matches!(k, Kind::Evoker | Kind::Illusioner), 12.0, 0.5, 0.5), (|k| k == Kind::Pillager, 15.0, 0.5, 0.5), (|k| k == Kind::Zoglin, 10.0, 0.5, 0.5)],
             None,
         ),
-        Kind::Villager => (&[(|k| matches!(k, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Zoglin | Kind::Vex) || (k.raider() && k != Kind::Witch), 8.0, 0.5, 0.5)], None),
+        // The game's `VillagerHostilesSensor` distances; it runs at its panic pace (0.5 × 1.5).
+        Kind::Villager => (
+            &[(|k| matches!(k, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Vex), 8.0, 0.75, 0.75), (|k| matches!(k, Kind::Vindicator | Kind::Zoglin), 10.0, 0.75, 0.75), (|k| matches!(k, Kind::Evoker | Kind::Illusioner | Kind::Ravager), 12.0, 0.75, 0.75), (|k| k == Kind::Pillager, 15.0, 0.75, 0.75)],
+            None,
+        ),
         Kind::Phantom => (&[(|k| k == Kind::Cat, 16.0, 1.0, 1.0)], None),
         _ => return None,
     };
@@ -4898,6 +4904,7 @@ fn set_asleep(shared: &Shared, m: &mut Mob, asleep: bool) {
     m.path.clear();
     if asleep {
         m.pos = in_bed(head);
+        m.view.slept = Some(shared.world_ticks());
         crate::farming::take_bed(shared, head);
     } else {
         crate::farming::leave_bed(shared, head);
@@ -5141,9 +5148,9 @@ fn tend_crops(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) -> bool {
 }
 
 /// Once a second: villagers with food to spare and a free bed near have a
-/// baby, and villagers gathered three together with no iron golem about call
-/// one up (as the game's villagers do when they gossip or are frightened).
-fn villages(shared: &Shared, list: &mut Vec<Mob>, beds: &mut std::collections::HashSet<(i32, i32, i32)>, rng: &mut Rng) {
+/// baby, and villagers who have slept call up an iron golem when frightened
+/// or chatting together with none about.
+fn villages(shared: &Shared, list: &mut Vec<Mob>, beds: &mut std::collections::HashSet<(i32, i32, i32)>, ticks: i64, rng: &mut Rng) {
     let blocks = shared.world.blocks();
     // Those with food to spare (a farmer, mostly) share it with villagers close by who are short.
     let mut gifts: Vec<(usize, usize, u8)> = Vec::new();
@@ -5194,27 +5201,42 @@ fn villages(shared: &Shared, list: &mut Vec<Mob>, beds: &mut std::collections::H
         show_villager(shared, &baby);
         list.push(baby);
     }
-    // Golems: three grown villagers within ten blocks of one another, none of them having
-    // called one in the last half minute, and no golem within sixteen blocks.
+    // Golems, as the game's `spawnGolemIfNeeded`: a villager wants one if it has slept within
+    // the last day and sees no golem within sixteen blocks. One panicking asks every five
+    // seconds and needs three such (itself among them) within ten blocks; two chatting (within
+    // two blocks, each at most once a minute) need five.
+    let now = shared.world_ticks();
     let grown: Vec<(usize, (f64, f64, f64))> = list.iter().enumerate().filter(|(_, m)| m.kind == Kind::Villager && m.dead == 0 && m.baby == 0 && !m.asleep).map(|(i, m)| (i, m.pos)).collect();
     let golems: Vec<(f64, f64, f64)> = list.iter().filter(|m| m.kind == Kind::IronGolem && m.dead == 0).map(|m| m.pos).collect();
-    let mut called: Option<((f64, f64, f64), Vec<usize>)> = None;
+    let wants = |m: &Mob| m.view.slept.is_some_and(|t| now - t < 24_000) && !golems.iter().any(|g| (g.0 - m.pos.0).abs() <= 16.0 && (g.2 - m.pos.2).abs() <= 16.0 && (g.1 - m.pos.1).abs() <= 16.0);
+    let mut called: Option<(f64, f64, f64)> = None;
+    let mut chats: Vec<(usize, usize)> = Vec::new();
     for &(i, at) in &grown {
-        if list[i].gossip > 0 || rng.next() % 4 != 0 {
-            continue;
-        }
-        let near: Vec<usize> = grown.iter().filter(|(_, p)| (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 100.0).map(|(k, _)| *k).collect();
-        let golem_near = golems.iter().any(|g| (g.0 - at.0).abs() < 16.0 && (g.2 - at.2).abs() < 16.0 && (g.1 - at.1).abs() < 13.0);
-        if near.len() >= 3 && !golem_near && near.iter().all(|&k| list[k].gossip == 0) {
-            called = Some((at, near));
+        let m = &list[i];
+        let agree = |needed: usize| grown.iter().filter(|(k, p)| (p.0 - at.0).abs() <= 10.3 && (p.2 - at.2).abs() <= 10.3 && (p.1 - at.1).abs() <= 11.95 && wants(&list[*k])).take(5).count() >= needed;
+        if (m.panic > 0 || m.view.flee.is_some()) && ticks % 100 == 0 && wants(m) && agree(3) {
+            called = Some(at);
             break;
         }
-    }
-    if let Some((at, near)) = called {
-        for k in near {
-            list[k].gossip = 600;
+        if m.gossip > 0 || m.panic > 0 {
+            continue;
         }
-        // Somewhere to stand within eight blocks.
+        if let Some(&(j, _)) = grown.iter().find(|(j, p)| *j != i && list[*j].gossip == 0 && list[*j].panic == 0 && !chats.iter().any(|c| c.0 == *j || c.1 == *j) && (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) <= 4.0) {
+            if chats.iter().any(|c| c.0 == i || c.1 == i) {
+                continue;
+            }
+            chats.push((i, j));
+            if wants(m) && agree(5) {
+                called = Some(at);
+            }
+        }
+    }
+    for (i, j) in chats {
+        list[i].gossip = 1200;
+        list[j].gossip = 1200;
+    }
+    if let Some(at) = called {
+        // Ten tries at somewhere to stand within eight blocks across and six up or down.
         let spot = (0..10).find_map(|_| {
             let (x, z) = (cell(at.0) + (rng.next() % 17) as i32 - 8, cell(at.2) + (rng.next() % 17) as i32 - 8);
             let y = (cell(at.1) - 6..=cell(at.1) + 6).rev().find(|&y| firm(shared, x, y - 1, z) && passable(shared, x, y, z) && passable(shared, x, y + 1, z) && passable(shared, x, y + 2, z))?;
@@ -8448,11 +8470,17 @@ mod tests {
         for x in [41.5, 42.5, 43.5] {
             let m = make(&shared, Kind::Villager, (x, -60.0, 44.5), Some((2, 2)), &mut rng);
             ids.push(m.id);
-            shared.mobs.state().list.push(Mob { baby: 0, ..m });
+            let mut m = Mob { baby: 0, ..m };
+            // They slept last night; the game's villagers call no golem otherwise.
+            m.view.slept = Some(shared.world_ticks());
+            shared.mobs.state().list.push(m);
         }
         let villager = |id: i32| shared.mobs.state().list.iter().find(|m| m.id == id).map(|m| (m.pos, m.asleep, m.bed, m.hide, m.food));
-        // Three villagers together with no golem near: one is called up (each looks once a second, one time in four).
+        // Three villagers together with no golem near, and one of them frightened: a golem is called up.
         for t in 1..=600 {
+            if let Some(m) = shared.mobs.state().list.iter_mut().find(|m| m.id == ids[0]) {
+                m.panic = m.panic.max(30);
+            }
             shared.mobs.tick(&shared, t);
             if shared.mobs.state().list.iter().any(|m| m.kind == Kind::IronGolem) {
                 break;
