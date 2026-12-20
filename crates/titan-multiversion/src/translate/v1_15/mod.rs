@@ -473,7 +473,7 @@ fn respawn(p: &[u8]) -> Result<(Vec<u8>, i32)> {
 
 /// `values`, each `bits` wide, packed end to end the way 1.15 packs them (one may run on into
 /// the next long).
-fn pack_spanning(values: impl ExactSizeIterator<Item = u32>, bits: u32) -> Vec<i64> {
+pub(super) fn pack_spanning(values: impl ExactSizeIterator<Item = u32>, bits: u32) -> Vec<i64> {
     let mut out = vec![0u64; (values.len() * bits as usize).div_ceil(64)];
     let mask = (1u64 << bits) - 1;
     for (i, v) in values.enumerate() {

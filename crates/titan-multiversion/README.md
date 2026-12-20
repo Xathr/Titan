@@ -1,6 +1,6 @@
 # titan-multiversion
 
-Lets clients on other Minecraft: Java Edition versions (1.15 to 26.3) join a
+Lets clients on other Minecraft: Java Edition versions (1.14 to 26.3) join a
 26.4 server by translating their protocol.
 
 This is the translation core of the [Multiversion](https://github.com/Xathr/Multiversion)
