@@ -76,7 +76,13 @@ pub async fn run(shared: Arc<Shared>) {
         shared.stats.record(started, took);
         if took > shared.timing.tick_interval {
             let (slowest, part) = lap.worst;
-            warn!(?took, slowest, ?part, "tick took longer than its budget");
+            if slowest == "creatures" {
+                // Which part of theirs.
+                let (within, within_took) = shared.mobs.slowest_part();
+                warn!(?took, slowest, ?part, within, ?within_took, "tick took longer than its budget");
+            } else {
+                warn!(?took, slowest, ?part, "tick took longer than its budget");
+            }
         }
     }
 }
@@ -170,6 +176,8 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             });
         }
         lap.mark("creatures");
+        // The light and biomes creatures asked about, likewise.
+        crate::mobs::Mobs::work_out_wanted(shared);
         // The creatures of new chunks' structures are worked out in the background.
         let wanted = shared.mobs.wanted_creatures();
         if !wanted.is_empty() {

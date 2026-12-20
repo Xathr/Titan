@@ -1973,19 +1973,26 @@ const SPAWNER_FIRST: u32 = 20;
 
 pub struct Mobs {
     state: Mutex<State>,
-    /// The slow lookups (a chunk's light or biomes worked out the first time it is asked
-    /// about) made this tick for spawning and wandering, and until when (in `clock()`
-    /// nanoseconds) more may be made.
-    worked_out: std::sync::atomic::AtomicU32,
-    work_until: std::sync::atomic::AtomicU64,
-    /// The tick those are for.
-    work_tick: std::sync::atomic::AtomicI64,
+    /// Chunks whose light and biomes spawning or wandering asked about before they were
+    /// worked out. That is slow (milliseconds a chunk, many times that on a small server),
+    /// so it is never done in the tick: they are worked out in the background, and the
+    /// spots in them passed over until then.
+    wanted: Mutex<std::collections::HashSet<(i32, i32)>>,
+    /// Whether the background is at it now.
+    working: std::sync::atomic::AtomicBool,
+    /// Until when (in `clock()` nanoseconds) creatures may still search out paths this
+    /// tick, and whether one has yet: see `PATH_NANOS_A_TICK`.
+    paths_until: std::sync::atomic::AtomicU64,
+    pathed: std::sync::atomic::AtomicBool,
+    /// The slowest part of the last tick, and how long it took (for the slow tick warning).
+    slowest: Mutex<(&'static str, std::time::Duration)>,
 }
 
-/// At most this many slow lookups a tick, and only within this long of the tick's start
-/// (the first one always), so a slow machine does fewer rather than falling behind.
-const WORKED_OUT_A_TICK: u32 = 4;
-const WORK_NANOS_A_TICK: u64 = 2_000_000;
+/// How long creatures may spend a tick searching out paths (the first search always
+/// runs). A search that cannot reach its end looks over hundreds of places, and many
+/// creatures may want one in the same tick: those past this wait a tick, which nobody
+/// sees, rather than the tick running late.
+const PATH_NANOS_A_TICK: u64 = 3_000_000;
 
 /// How long natural spawning may take a tick.
 const SPAWN_NANOS_A_TICK: u64 = 4_000_000;
@@ -1999,7 +2006,7 @@ fn clock() -> u64 {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new() }), worked_out: Default::default(), work_until: Default::default(), work_tick: std::sync::atomic::AtomicI64::new(i64::MIN) }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)) }
     }
 }
 
@@ -2078,20 +2085,55 @@ fn cell(v: f64) -> i32 {
 }
 
 impl Mobs {
-    /// Starts the tick's allowance of slow lookups, once a tick.
-    fn new_work_tick(&self, ticks: i64) {
-        use std::sync::atomic::Ordering;
-        if self.work_tick.swap(ticks, Ordering::Relaxed) != ticks {
-            self.worked_out.store(0, Ordering::Relaxed);
-            self.work_until.store(clock() + WORK_NANOS_A_TICK, Ordering::Relaxed);
-        }
+    /// The slowest part of the creatures' last tick, and how long it took.
+    pub fn slowest_part(&self) -> (&'static str, std::time::Duration) {
+        *self.slowest.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Whether a slow lookup may be made now (and counts it): see `WORKED_OUT_A_TICK`.
-    fn may_work_out(&self) -> bool {
+    /// Whether a creature may search out a path now: see `PATH_NANOS_A_TICK`.
+    fn may_search(&self) -> bool {
         use std::sync::atomic::Ordering;
-        let made = self.worked_out.fetch_add(1, Ordering::Relaxed);
-        made == 0 || (made < WORKED_OUT_A_TICK && clock() < self.work_until.load(Ordering::Relaxed))
+        cfg!(test) || !self.pathed.swap(true, Ordering::Relaxed) || clock() < self.paths_until.load(Ordering::Relaxed)
+    }
+
+    /// Whether the light and biomes of a chunk not worked out yet may be worked out here
+    /// and now: never in the server (it asks for them in the background instead, see
+    /// `work_out_wanted`), always in tests, which have no background.
+    fn may_work_out(&self, chunk: (i32, i32)) -> bool {
+        if cfg!(test) {
+            return true;
+        }
+        self.wanted.lock().unwrap_or_else(|e| e.into_inner()).insert(chunk);
+        false
+    }
+
+    /// Works out, in the background, the light and biomes of the chunks asked about
+    /// (those still in memory); one batch at a time, and what is asked meanwhile waits
+    /// for the next.
+    pub fn work_out_wanted(shared: &std::sync::Arc<Shared>) {
+        use std::sync::atomic::Ordering;
+        if shared.mobs.working.load(Ordering::Relaxed) {
+            return;
+        }
+        let chunks: Vec<(i32, i32)> = shared.mobs.wanted.lock().unwrap_or_else(|e| e.into_inner()).drain().collect();
+        if chunks.is_empty() {
+            return;
+        }
+        shared.mobs.working.store(true, Ordering::Relaxed);
+        let shared = std::sync::Arc::clone(shared);
+        tokio::task::spawn_blocking(move || {
+            for (cx, cz) in chunks {
+                if shared.world.is_resident(cx, cz) {
+                    if shared.world.light_kept(cx * 16, 64, cz * 16).is_none() {
+                        shared.world.work_out_light(cx, cz);
+                    }
+                    if !shared.world.biomes_kept(cx, cz) {
+                        shared.world.biome_at(cx * 16, 64, cz * 16);
+                    }
+                }
+            }
+            shared.mobs.working.store(false, Ordering::Relaxed);
+        });
     }
 
     fn state(&self) -> std::sync::MutexGuard<'_, State> {
@@ -3052,7 +3094,19 @@ impl Mobs {
     /// One tick: animals walk about, new ones appear, far ones go.
     /// Returns a chunk it would like loaded (somewhere it wanted to put a creature).
     pub fn tick(&self, shared: &Shared, ticks: i64) -> Option<(i32, i32)> {
-        self.new_work_tick(ticks);
+        // Times its parts, keeping the slowest.
+        let mut part_started = std::time::Instant::now();
+        let mut slowest = ("", std::time::Duration::ZERO);
+        let mut part = |name: &'static str| {
+            let took = part_started.elapsed();
+            part_started = std::time::Instant::now();
+            if took > slowest.1 {
+                slowest = (name, took);
+            }
+            *self.slowest.lock().unwrap_or_else(|e| e.into_inner()) = slowest;
+        };
+        self.paths_until.store(clock() + PATH_NANOS_A_TICK, std::sync::atomic::Ordering::Relaxed);
+        self.pathed.store(false, std::sync::atomic::Ordering::Relaxed);
         let players = shared.players.positions();
         let targets = shared.players.targets();
         let sneaking = shared.players.sneaking();
@@ -3094,6 +3148,7 @@ impl Mobs {
             }
             run_trials(shared, &players, list, rng, trials, ticks);
         }
+        part("spawners and breeding");
         let mut gone = Vec::new();
         // Two fed animals of a kind that meet have a baby.
         if ticks % 200 == 0 {
@@ -4051,6 +4106,7 @@ impl Mobs {
             look_about(m, &players, rng);
             sync(shared, m);
         }
+        part("their turns");
         // A vex lives a short while.
         for (kind, at) in changed {
             let m = make(shared, kind, at, None, rng);
@@ -4174,6 +4230,7 @@ impl Mobs {
             list.retain(|m| !gone.contains(&m.id));
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
         }
+        part("blows and changes");
         // Monsters come while the rules allow, and never on peaceful.
         let monsters = shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && shared.rules.difficulty() > 0;
         let wanted = None;
@@ -4182,6 +4239,7 @@ impl Mobs {
         if shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) {
             natural_spawns(shared, &players, monsters, ticks, list, rng);
         }
+        part("natural spawning");
         // At night a creaking heart with a player near wakes and calls up its creaking near it;
         // by day, or with its heart broken, the creaking goes.
         if shared.dim == 0 && ticks % 20 == 7 {
@@ -4258,6 +4316,7 @@ impl Mobs {
         if shared.dim == 0 && monsters && dark_sky && ticks % 1200 == 600 && shared.rules.on(crate::gamerules::rule::SPAWN_PHANTOMS) {
             spawn_phantoms(shared, list, rng, awake);
         }
+        part("traders, patrols and phantoms");
         drop(state);
         for (pos, name, count) in fallen {
             if let Some(item) = crate::drops::item_named(name) {
@@ -4372,6 +4431,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 let moved = m.view.pathed_to.is_none_or(|q| (q.0 - quarry.0).powi(2) + (q.1 - quarry.1).powi(2) + (q.2 - quarry.2).powi(2) >= 1.0);
                 let keep_path = !(m.on_ground || afloat) || (m.repath == 0 && m.hunting && !moved && rng.unit() >= 0.05);
                 if keep_path {
+                } else if m.repath == 0 && !shared.mobs.may_search() {
+                    // No time left for searching this tick: it tries again next tick.
                 } else if m.repath == 0 {
                     m.repath = if m.hunting {
                         m.view.pathed_to = Some(quarry);
@@ -6162,11 +6223,9 @@ fn standable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
 /// How bright a spot is, from 0 to 1, as the game weighs it for where to wander
 /// (its `getLightLevelDependentMagicValue`).
 fn brightness(shared: &Shared, x: i32, y: i32, z: i32) -> f64 {
-    // Light kept already costs nothing; working a chunk's out is kept to a few a tick,
-    // and a spot past that counts as half lit. Chunks not in memory are never made for it.
-    let kept = shared.world.light_kept(x, y, z).or_else(|| {
-        shared.mobs.may_work_out().then(|| shared.world.light_resident(x, y, z)).flatten()
-    });
+    // Light kept already costs nothing; a chunk's not worked out yet is asked for in the
+    // background, and its spots count as half lit until then.
+    let kept = shared.world.light_kept(x, y, z).or_else(|| shared.mobs.may_work_out((x >> 4, z >> 4)).then(|| shared.world.light_resident(x, y, z)).flatten());
     let Some((sky, block)) = kept else { return 0.5 };
     let darken = sky_darken(shared.day_time(), shared.weather());
     let level = f64::from(sky.saturating_sub(darken).max(block)) / 15.0;
@@ -6621,11 +6680,11 @@ impl Light {
         Self { darken: sky_darken(shared.day_time(), weather), thunder: weather >= 2, moon: MOON[(ticks.div_euclid(24_000).rem_euclid(8)) as usize] }
     }
 
-    /// The sky's light and the blocks' light at a place; `None` if the chunk's
-    /// light is not worked out and there is no time left to do it this tick.
+    /// The sky's light and the blocks' light at a place; `None` while the chunk's
+    /// light is not worked out (it is asked for).
     fn at(&self, shared: &Shared, x: i32, y: i32, z: i32) -> Option<(u8, u8)> {
         let found = shared.world.light_kept(x, y, z).or_else(|| {
-            if !shared.mobs.may_work_out() {
+            if !shared.mobs.may_work_out((x >> 4, z >> 4)) {
                 return None;
             }
             shared.world.work_out_light(x >> 4, z >> 4);
@@ -6637,7 +6696,7 @@ impl Light {
 
     /// The biome at a place, on the same terms.
     fn biome(&self, shared: &Shared, x: i32, y: i32, z: i32) -> Option<String> {
-        (shared.world.biomes_kept(x >> 4, z >> 4) || shared.mobs.may_work_out()).then(|| shared.world.biome_at(x, y, z))
+        (shared.world.biomes_kept(x >> 4, z >> 4) || shared.mobs.may_work_out((x >> 4, z >> 4))).then(|| shared.world.biome_at(x, y, z))
     }
 
     /// The light a creature would see: the brighter of the blocks' light and what is left of the sky's.
@@ -6746,7 +6805,6 @@ fn natural_spawns(shared: &Shared, players: &[(f64, f64, f64)], monsters: bool, 
         return;
     }
     let light = Light::now(shared, ticks);
-    shared.mobs.new_work_tick(ticks);
     shared.world.tick_looked();
     // A few milliseconds a tick at most: past that the chunks left (they come in no
     // set order) wait for the next tick, so a slow machine spawns a little slower
