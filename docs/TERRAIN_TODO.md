@@ -25,48 +25,38 @@ Lush caves are complete: moss on floors and ceilings with what grows on it
 (azaleas, moss carpets, grass, cave vines), clay pools with small and big
 dripleaves, and rooted azalea trees with their rooted dirt and hanging roots.
 
-## Not done yet (in the order that matters most)
+## Structures
 
-Every feature the overworld's biomes list is now made. What is left is
-structures.
+Every structure the game has is made: in the overworld swamp huts, desert
+pyramids, jungle temples, igloos, shipwrecks, ocean ruins, ruined portals,
+buried treasure, mineshafts (with their chest minecarts), strongholds, ocean
+monuments, woodland mansions, and everything built from template pools
+(villages, pillager outposts, trail ruins, trial chambers, ancient cities); in
+the nether fortresses, bastions, nether fossils and ruined portals; in the end,
+end cities. What lives in them is there too: chest loot, spawners, village
+creatures, the monsters of structures, and villager trades.
 
-**Structures.** The groundwork is done (placement grid, biome check, pieces
-laid out and placed across chunks, the jigsaw assembler, the shaping of
-land under structures) and swamp huts, desert pyramids, jungle temples,
-villages, pillager outposts, abandoned camps, igloos and shipwrecks are
-made, and ruined portals. Still to do, roughly easiest first:
+Every feature listed by the biomes of all three dimensions is made; a test for
+each dimension (`*_features_are_all_known`) fails if one is not.
 
-1. The last single-piece building written in code: buried treasure.
-2. Buildings made of templates are done for the overworld (igloos,
-   shipwrecks, ocean ruins, ruined portals). The portals of the nether
-   wait for the nether itself.
-3. Many-piece buildings written in code are done (mineshafts, strongholds,
-   ocean monuments, woodland mansions); the chest minecarts in mineshafts are
-   not made yet.
-4. Every overworld building assembled from template pools is done
-   (villages, pillager outposts, abandoned camps, trail ruins, trial
-   chambers and ancient cities). The sculk that creeps over an ancient city
-   can differ from the game's where it crosses a chunk border.
-5. What lives in them: chest loot, village creatures, the monsters of
-   structures, spawners, keeping them across a restart and villager trades
-   are done, and loot and trades are enchanted. Still missing: the trades that
-   need maps, potions or dyes.
+## Known differences
 
-Smaller known differences:
-
-- The suspicious sand under a desert well is placed, but without its loot
-  (block data from templates is not carried over yet).
-
-- Cherry trees follow the game's data file, where the chance of a missing
-  corner leaf is 0.25. (The game's code says 0.5, but the game loads the
-  file.) The checking program is set to the file's value.
+- The sculk that creeps over an ancient city can differ from the game's where
+  it crosses a chunk border.
 - Two chunks in the 4,707 differ before any feature runs: 18 packed ice
   blocks that the game makes snow blocks (seed -99, chunk 71 -51) and one
   cave block at a chunk edge (seed 4242, chunk -135 257). Listed in
   `ore_features_match_the_game` as known.
-- Chests and spawners in monster rooms are empty and have no mob yet (the
-  server does not store block entities).
-- Water lakes are not made (the game's biomes here have none).
+- Cherry trees follow the game's data file, where the chance of a missing
+  corner leaf is 0.25. (The game's code says 0.5, but the game loads the
+  file.) The checking program is set to the file's value.
+- Water lakes are not made (the game's biomes have none any more).
+
+## Not offered yet
+
+- The game's other world types: amplified and large biomes. Their settings
+  and noises are already in `data/worldgen.json`; the overworld still reads
+  only the normal settings.
 
 ## How to check a feature
 

@@ -137,3 +137,18 @@ mod end_feature_tests {
         assert!(missing.is_empty(), "not made: {missing:?}");
     }
 }
+
+#[cfg(test)]
+mod overworld_feature_tests {
+    /// Every feature of the overworld's biomes can be made.
+    #[test]
+    fn overworld_features_are_all_known() {
+        let data = crate::density::Data::load();
+        let world = crate::overworld::Overworld::new(&data, 1);
+        let decorator = world.decorator();
+        let supported = decorator.supported();
+        let missing: Vec<String> = (0..decorator.step_count()).flat_map(|s| decorator.step_names(s).into_iter().map(move |n| (s, n))).filter(|(_, n)| !supported.contains(n)).map(|(s, n)| format!("{s}:{n}")).collect();
+        assert!(missing.is_empty(), "not made: {missing:?}");
+    }
+}
+
