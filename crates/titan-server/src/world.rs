@@ -291,11 +291,13 @@ struct Chunk {
     encoded: Mutex<Option<Arc<[u8]>>>,
     /// Counts its edits, so an encoding made without the lock held can tell if it is out of date.
     version: u64,
+    /// Counts the edits that changed how light passes or is given off, likewise for its light.
+    light_version: u64,
 }
 
 impl Chunk {
     fn from_sections(sections: Vec<Section>) -> Self {
-        Self { sections, encoded: Mutex::new(None), version: 0 }
+        Self { sections, encoded: Mutex::new(None), version: 0, light_version: 0 }
     }
 
     /// Whether every block equals the generated ones.
@@ -915,8 +917,11 @@ impl World {
         section.set(index, state);
         chunk.invalidate();
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(key);
-        // Its light has changed, and its neighbours' may have along the border.
-        {
+        // Its light has changed, and its neighbours' may have along the border; unless the
+        // two blocks let light through and give it off alike (water rising or falling, a crop
+        // growing, grass spreading onto dirt), when no light can have changed.
+        if self.blocks.dampening(old) != self.blocks.dampening(state) || self.blocks.emission(old) != self.blocks.emission(state) {
+            chunk.light_version += 1;
             let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
             for near in [key, (key.0 - 1, key.1), (key.0 + 1, key.1), (key.0, key.1 - 1), (key.0, key.1 + 1)] {
                 looked.light.remove(&near);
@@ -1131,7 +1136,7 @@ impl World {
             let made = if self.read().contains_key(&key) { None } else { Some(self.generated(key)) };
             let (inputs, edges, version) = {
                 let chunks = self.read();
-                let version = chunks.get(&key).map(|c| c.version);
+                let version = light_versions(&chunks, key);
                 let late;
                 let sections = match chunks.get(&key) {
                     Some(chunk) => &chunk.sections,
@@ -1146,10 +1151,10 @@ impl World {
         };
         let (light, version) = light;
         let slices: Vec<LightSlice> = light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect();
-        // Edited meanwhile: this light is out of date, so it is not kept. (Checked and kept
+        // It or a neighbour edited meanwhile: this light is out of date, so it is not kept. (Checked and kept
         // under the lock edits take, so none comes in between.)
         let chunks = self.read();
-        if chunks.get(&key).map(|c| c.version) != version {
+        if light_versions(&chunks, key) != version {
             return;
         }
         let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
@@ -1593,6 +1598,11 @@ fn write_block_palette(out: &mut Vec<u8>, states: &[u16; SECTION_VOLUME], state_
 }
 
 /// How each cell of a chunk affects light, laid out as the light engine expects.
+/// How far a chunk and its four neighbours have been edited in ways that change light.
+fn light_versions(chunks: &ChunkMap, key: (i32, i32)) -> [Option<u64>; 5] {
+    [key, (key.0 - 1, key.1), (key.0 + 1, key.1), (key.0, key.1 - 1), (key.0, key.1 + 1)].map(|k| chunks.get(&k).map(|c| c.light_version))
+}
+
 fn light_inputs(sections: &[Section], blocks: &WorldBlocks) -> (Vec<u8>, Vec<u8>) {
     let (mut dampening, mut emission) = (vec![0u8; CELLS], vec![0u8; CELLS]);
     let mut states = [0u16; SECTION_VOLUME];
