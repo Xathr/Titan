@@ -281,7 +281,7 @@ impl Shots {
     }
 
     #[cfg(test)]
-    fn count(&self) -> usize {
+    pub(crate) fn count(&self) -> usize {
         self.list().len()
     }
 }

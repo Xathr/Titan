@@ -157,7 +157,10 @@ pub fn tick(shared: &Shared) {
         shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
     }
     for (id, at, by, damage) in struck {
-        shared.mobs.shot(shared, id, at, by, damage);
+        // The wither in its armour (at half health) is not hurt by arrows.
+        if !shared.mobs.arrow_proof(id) {
+            shared.mobs.shot(shared, id, at, by, damage);
+        }
     }
     if let Some(arrow) = crate::drops::item_named("arrow") {
         for at in landed {
