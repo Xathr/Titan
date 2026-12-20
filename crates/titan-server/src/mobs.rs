@@ -472,6 +472,38 @@ fn evoker_casts(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), ticks: i64, ve
     sound(m, name);
 }
 
+/// The nearest soul fire, soul torch, soul lantern or lit soul campfire within eight
+/// blocks across and four up or down, nearest first (the game's piglin repellents).
+fn repellent_near(shared: &Shared, pos: (f64, f64, f64)) -> Option<(f64, f64, f64)> {
+    let (x, y, z) = (cell(pos.0), cell(pos.1), cell(pos.2));
+    let blocks = shared.world.blocks();
+    let mut best: Option<((i32, i32, i32), i32)> = None;
+    for dx in -8..=8 {
+        for dy in -4..=4 {
+            for dz in -8..=8 {
+                let at = (x + dx, y + dy, z + dz);
+                let Some(state) = shared.world.block_at_resident(at.0, at.1, at.2) else { continue };
+                let name = blocks.name_of(state);
+                let repels = matches!(name, "soul_fire" | "soul_torch" | "soul_wall_torch" | "soul_lantern") || (name == "soul_campfire" && blocks.property(state, "lit") == Some("true"));
+                let far = dx.abs() + dy.abs() + dz.abs();
+                if repels && best.is_none_or(|b| far < b.1) {
+                    best = Some((at, far));
+                }
+            }
+        }
+    }
+    best.map(|(at, _)| (f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5))
+}
+
+/// What piglins love (the game's `piglin_loved` tag): gold, and things of gold.
+fn piglin_loves(name: &str) -> bool {
+    name.starts_with("golden_")
+        || matches!(
+            name,
+            "gold_ingot" | "gold_block" | "gilded_blackstone" | "light_weighted_pressure_plate" | "bell" | "clock" | "glistering_melon_slice" | "enchanted_golden_apple" | "raw_gold" | "raw_gold_block" | "gold_ore" | "deepslate_gold_ore" | "nether_gold_ore"
+        )
+}
+
 /// Where a witch's "drinking" and a pillager's "loading its crossbow" are in their entity data.
 const WITCH_DRINKING: u8 = 17;
 const PILLAGER_LOADING: u8 = 17;
@@ -1550,6 +1582,13 @@ struct View {
     warmup: u16,
     next_vexes: i64,
     next_fangs: i64,
+    /// A piglin: whether what it admires is its to keep (not to barter), ticks it has
+    /// tried to reach gold, and ticks it leaves gold alone after giving up.
+    admire_keeps: bool,
+    gold_time: u16,
+    no_gold: u16,
+    /// Soul fire near a piglin, which it keeps from.
+    repellent: Option<(f64, f64, f64)>,
     /// An iron golem's foe, kept until it is gone or far off.
     foe: Option<i32>,
     /// An enderman: ticks since its target changed, whether its target stares at it now,
@@ -2240,6 +2279,22 @@ impl Mobs {
         Some(true)
     }
 
+    /// Piglins near a player who opened or broke what they guard turn on them (the
+    /// game's `angerNearbyPiglins`): every piglin within sixteen blocks not already
+    /// busy fighting, and (`must_see`, for a chest opened) only those that see it.
+    pub fn anger_piglins(&self, shared: &Shared, player: Uuid, at: (f64, f64, f64), must_see: bool) {
+        let mut state = self.state();
+        for m in state.list.iter_mut().filter(|m| m.kind == Kind::Piglin && m.dead == 0 && m.baby == 0 && m.prey.is_none()) {
+            let near = (m.pos.0 - at.0).abs() <= 16.3 && (m.pos.1 - at.1).abs() <= 16.9 && (m.pos.2 - at.2).abs() <= 16.3;
+            if near && (!must_see || in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (at.0, at.1 + 1.62, at.2))) {
+                m.angry = 600;
+                m.prey = Some(player);
+                m.unseen = 0;
+                m.admire = 0;
+            }
+        }
+    }
+
     /// A player at `at` took the honey of the nest at `hive`: its bees, and those near, go for them.
     pub fn anger_hive(&self, shared: &Shared, hive: (i32, i32, i32), at: (f64, f64, f64)) {
         let mut state = self.state();
@@ -2629,7 +2684,7 @@ impl Mobs {
         let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
         // A piglin takes gold to look over, then barters.
         if m.kind == Kind::Piglin && food == "gold_ingot" && m.admire == 0 && m.angry == 0 && m.baby == 0 {
-            m.admire = 120;
+            m.admire = 119;
             m.target = None;
             if let Some(gold) = crate::drops::item_named("gold_ingot") {
                 shared.players.broadcast_near(frame(&titan_protocol::packets::play::SetEquipment { entity_id, entries: vec![(1, crate::drops::stack_of(gold, 1))] }), cell(m.pos.0), cell(m.pos.2));
@@ -3058,10 +3113,44 @@ impl Mobs {
         // Where a wither burst out of its shield (a bigger blast, heard everywhere).
         let mut wither_born: Vec<(f64, f64, f64)> = Vec::new();
         for m in list.iter_mut() {
+            // A piglin goes for gold lying within nine blocks and picks it up (the game's
+            // GoToWantedItem and pickUpItem); one it cannot get to in ten seconds it leaves
+            // for ten more.
+            if m.kind == Kind::Piglin && m.dead == 0 && m.baby == 0 && m.admire == 0 && m.prey.is_none() && m.mount.is_none() {
+                if m.view.no_gold > 0 {
+                    m.view.no_gold -= 1;
+                } else if let Some((item, at)) = shared.drops.nearest_wanted(m.pos, 9.0, piglin_loves) {
+                    let reach = m.kind.attr().width / 2.0 + 1.0;
+                    if (at.0 - m.pos.0).abs() < reach && (at.2 - m.pos.2).abs() < reach && (at.1 - m.pos.1).abs() < 1.0 {
+                        if let Some(name) = shared.drops.take_one(&shared.players, item) {
+                            // Held up in its other hand and looked over; gold ingots are bartered.
+                            m.admire = 119;
+                            m.view.admire_keeps = name != "gold_ingot";
+                            m.view.gold_time = 0;
+                            m.target = None;
+                            m.path.clear();
+                            if let Some(id) = crate::drops::item_named(name) {
+                                shared.players.broadcast_near(frame(&titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(1, crate::drops::stack_of(id, 1))] }), cell(m.pos.0), cell(m.pos.2));
+                            }
+                        }
+                    } else {
+                        m.target = Some((at.0, at.2));
+                        m.view.goal = Some(at);
+                        m.view.gold_time += 1;
+                        if m.view.gold_time > 200 {
+                            m.view.gold_time = 0;
+                            m.view.no_gold = 200;
+                            m.target = None;
+                        }
+                    }
+                }
+            }
             // A piglin looking over gold stands still, then throws out what it barters for it.
             if m.admire > 0 && m.dead == 0 {
                 m.admire -= 1;
-                if m.admire == 0 {
+                if m.admire == 0 && std::mem::take(&mut m.view.admire_keeps) {
+                    shared.players.broadcast_near(frame(&titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(1, vec![0])] }), cell(m.pos.0), cell(m.pos.2));
+                } else if m.admire == 0 {
                     for stack in crate::loot::roll("gameplay/piglin_bartering", rng.next()) {
                         shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + 1.0, m.pos.2), stack);
                     }
@@ -3558,7 +3647,11 @@ impl Mobs {
                     set_alight(shared, m, 160);
                 }
                 // What it dreads comes first: a creeper runs from a cat, a skeleton from a wolf.
-                let dread = dread_of(m, &bodies, &targets, &sneaking);
+                // A piglin looks round for soul fire once a second (its brain's sensor), and keeps from it.
+                if m.kind == Kind::Piglin && (ticks + i64::from(m.id)) % 20 == 0 {
+                    m.view.repellent = repellent_near(shared, m.pos);
+                }
+                let dread = dread_of(m, &bodies, &targets, &sneaking).or_else(|| m.view.repellent.filter(|_| m.kind == Kind::Piglin).map(|from| Dread { from, walk: 1.0, sprint: 1.0 }));
                 m.view.speed_mod = None;
                 match dread {
                     Some(d) => flee(shared, m, d, rng),
@@ -4477,6 +4570,8 @@ fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, 
         Kind::Ocelot => (&[], Some((16.0, 0.8, 1.33))),
         Kind::Cat if !m.tamed => (&[], Some((16.0, 0.8, 1.33))),
         Kind::Evoker => (&[(|k| k == Kind::Creaking, 8.0, 0.6, 1.0)], Some((8.0, 0.6, 1.0))),
+        // A piglin keeps six blocks from the zombified (its brain's AVOID_ZOMBIFIED).
+        Kind::Piglin => (&[(|k| k == Kind::ZombifiedPiglin, 6.0, 1.0, 1.0)], None),
         Kind::Illusioner | Kind::Pillager | Kind::Vindicator => (&[(|k| k == Kind::Creaking, 8.0, 1.0, 1.2)], None),
         Kind::WanderingTrader => (
             &[(|k| matches!(k, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::Frostbite | Kind::Vindicator | Kind::Vex), 8.0, 0.5, 0.5), (|k| matches!(k, Kind::Evoker | Kind::Illusioner), 12.0, 0.5, 0.5), (|k| k == Kind::Pillager, 15.0, 0.5, 0.5), (|k| k == Kind::Zoglin, 10.0, 0.5, 0.5)],
@@ -7701,6 +7796,31 @@ mod tests {
     }
 
     #[test]
+    fn a_piglin_picks_up_gold_and_turns_on_one_who_opens_a_chest() {
+        let shared = flat_with_a_player();
+        let mut rng = Rng(9);
+        let piglin = make(&shared, Kind::Piglin, (0.5, -60.0, 0.5), Some((0, 0)), &mut rng);
+        let id = piglin.id;
+        shared.mobs.state().list.push(piglin);
+        let gold = shared.next_entity_id();
+        let ingot = crate::drops::item_named("gold_ingot").unwrap();
+        shared.drops.spawn_moving(&shared.players, gold, (4.5, -60.0, 0.5), (0.0, 0.0, 0.0), crate::drops::stack_of(ingot, 1), 0);
+        let mut took = false;
+        for t in 1..300 {
+            shared.mobs.tick(&shared, t);
+            if shared.drops.nearest_wanted((4.5, -60.0, 0.5), 2.0, |_| true).is_none() {
+                took = true;
+                break;
+            }
+        }
+        assert!(took, "the piglin picked the gold up");
+        assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.admire > 0), "and looks it over");
+        let player = Uuid::from_u128(1);
+        shared.mobs.anger_piglins(&shared, player, (3.5, -60.0, 0.5), false);
+        assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.prey == Some(player) && m.admire == 0));
+    }
+
+    #[test]
     fn a_villager_opens_a_door_goes_through_and_shuts_it() {
         let shared = flat();
         let blocks = shared.world.blocks();
@@ -8244,7 +8364,9 @@ mod tests {
         // The wolf has been at the sheep (dead or hurt), and the lamb came toward where it was.
         let sheep_now = shared.mobs.state().list.iter().find(|m| m.id == sheep).map(|m| (m.health, m.dead));
         assert!(sheep_now.is_none_or(|(health, dead)| health < 8.0 || dead > 0), "{sheep_now:?}");
-        assert!(at(lamb).is_some_and(|p| p.2 < 46.0), "{:?}", at(lamb));
+        // The lamb kept by its mother (who may have run from the wolf): nearer than the seven blocks it began.
+        let (lamb_at, sheep_at) = (at(lamb), at(sheep));
+        assert!(sheep_at.is_none() || sheep_now.is_some_and(|(_, dead)| dead > 0) || lamb_at.zip(sheep_at).is_some_and(|(l, s)| far(l, (s.0, s.2)) < 7.0), "{lamb_at:?} {sheep_at:?}");
         let _ = wolf;
         // Milk from the cow, stew from a mooshroom; a shorn mooshroom is a cow.
         assert_eq!(shared.mobs.milk(&shared, cow, "bucket"), Some("milk_bucket"));

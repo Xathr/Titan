@@ -190,6 +190,10 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
             } else {
                 connect::refresh(shared, pos);
                 settle(shared, pos);
+                // Breaking what piglins guard (gold, its ores, chests) turns those near on the breaker, seen or not.
+                if old.map(|s| shared.world.blocks().name_of(s)).is_some_and(guarded_by_piglins) {
+                    shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), false);
+                }
                 // Everyone else sees the pieces fly and hears it break; the breaker's own client already does that.
                 if let Some(state) = old {
                     shared.players.broadcast_except(frame(&titan_protocol::packets::play::LevelEvent { event: titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, data: i32::from(state) }), slot.entity_id());
@@ -870,4 +874,11 @@ mod tests {
         assert!(within_reach((0.5, 0.0, 0.5), (0, 8, 0)));
         assert!(!within_reach((0.5, 0.0, 0.5), (0, 12, 0)));
     }
+}
+
+/// The blocks piglins guard (the game's `guarded_by_piglins` tag).
+fn guarded_by_piglins(name: &str) -> bool {
+    matches!(name, "gold_block" | "barrel" | "chest" | "ender_chest" | "gilded_blackstone" | "trapped_chest" | "raw_gold_block" | "gold_ore" | "deepslate_gold_ore" | "nether_gold_ore")
+        || name.ends_with("shulker_box")
+        || (name.contains("copper_chest"))
 }

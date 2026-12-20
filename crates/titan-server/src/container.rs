@@ -177,6 +177,10 @@ pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Po
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
     let id = open_plain(shared, slot, hotbar, stacks, menu, title);
     opened(shared, pos, true);
+    // Piglins who see it guard barrels and shulker boxes.
+    if name == "barrel" || name.ends_with("shulker_box") {
+        shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
+    }
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
@@ -193,6 +197,7 @@ pub fn open_cart(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: P
 /// Opens the player's ender chest.
 pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos) {
     opened(shared, pos, true);
+    shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
     let stacks = shared.world.entities().ender(&slot.uuid().to_string());
     let id = open_plain(shared, slot, hotbar, stacks, GENERIC_9X3, "Ender Chest");
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Ender(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
@@ -476,6 +481,8 @@ pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     lid(shared, &parts, true);
+    // Piglins who see it guard chests.
+    shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Chest(parts), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 

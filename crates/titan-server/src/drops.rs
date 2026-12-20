@@ -268,6 +268,35 @@ impl Drops {
         self.list().push(Drop { id, uuid, pos, stack, age: 0, delay, vel, resting: false });
     }
 
+    /// The nearest item lying within `reach` of `pos` (and ready to be picked up)
+    /// whose name `wanted` likes: its entity id and where it is.
+    pub fn nearest_wanted(&self, pos: (f64, f64, f64), reach: f64, wanted: impl Fn(&str) -> bool) -> Option<(i32, (f64, f64, f64))> {
+        let d2 = |p: (f64, f64, f64)| (p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2) + (p.2 - pos.2).powi(2);
+        self.list()
+            .iter()
+            .filter(|d| d.delay == 0 && d2(d.pos) <= reach * reach && crate::container::item_of(&d.stack).and_then(item_name).is_some_and(&wanted))
+            .min_by(|a, b| d2(a.pos).total_cmp(&d2(b.pos)))
+            .map(|d| (d.id, d.pos))
+    }
+
+    /// Takes one item of a dropped stack off the ground (the rest stay); its name.
+    pub fn take_one(&self, players: &Players, id: i32) -> Option<&'static str> {
+        let mut list = self.list();
+        let i = list.iter().position(|d| d.id == id)?;
+        let name = crate::container::item_of(&list[i].stack).and_then(item_name)?;
+        match one_less(&list[i].stack)? {
+            Some(rest) => {
+                list[i].stack = rest.clone();
+                players.broadcast(frame(&ItemEntityData { entity_id: id, stack: rest }));
+            }
+            None => {
+                list.remove(i);
+                players.broadcast(frame(&RemoveEntities { entity_ids: vec![id] }));
+            }
+        }
+        Some(name)
+    }
+
     /// Offers each item lying in the block at `cell` to `take`; the ones it
     /// takes are gone from the ground.
     pub fn take_into(&self, players: &Players, cell: (i32, i32, i32), mut take: impl FnMut(&[u8]) -> bool) {
