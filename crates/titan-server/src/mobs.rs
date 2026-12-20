@@ -506,6 +506,9 @@ fn piglin_loves(name: &str) -> bool {
 
 /// Where a witch's "drinking" and a pillager's "loading its crossbow" are in their entity data.
 const WITCH_DRINKING: u8 = 17;
+/// A guardian's data: whether it is swimming somewhere (spikes in), and whom its laser is on.
+const GUARDIAN_MOVING: u8 = 16;
+const GUARDIAN_TARGET: u8 = 17;
 const PILLAGER_LOADING: u8 = 17;
 
 /// A witch drinks what it needs, as the game's does: water breathing under water,
@@ -1510,6 +1513,22 @@ impl Kind {
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// A phantom's flight (the game's `Phantom`): the point it circles over, where it is
+    /// making for, whether it is swooping, ticks to its next swoop, its speed, and its
+    /// circling (angle, distance, height, which way round); and whether it had a target.
+    anchor: Option<(i32, i32, i32)>,
+    aim: (f64, f64, f64),
+    swooping: bool,
+    next_swoop: i32,
+    wing_speed: f32,
+    circle: Option<(f32, f32, f32, f32)>,
+    had_target: bool,
+    /// A guardian's laser: ticks into the attack (from -10), while it has one going.
+    beam: Option<i32>,
+    /// Whether a guardian is shown swimming somewhere.
+    moving: bool,
+    /// Players an elder guardian has cursed, and until when the curse holds.
+    cursed: Vec<(Uuid, i64)>,
     /// When (in world ticks) a villager last lay down to sleep.
     slept: Option<i64>,
     /// Which way its head points, and how far up or down it looks.
@@ -2747,7 +2766,12 @@ impl Mobs {
             }
         }
         let alive_before = self.alive(entity_id);
+        // A guardian lying still has its spikes out: whoever strikes it is hurt for two.
+        let spiked = self.state().list.iter().any(|m| m.id == entity_id && matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) && !m.view.moving && m.dead == 0);
         let landed = self.hurt(shared, from, Some(by), entity_id, damage + bonus, ATTACK_REACH);
+        if landed && spiked {
+            shared.players.harm_player(by.0, 2.0, "thorns");
+        }
         if landed {
             // Statistics: damage dealt (in tenths), and a creature killed.
             use crate::statistics::{custom, kind};
@@ -3115,6 +3139,9 @@ impl Mobs {
         // Where a wither burst out of its shield (a bigger blast, heard everywhere).
         let mut wither_born: Vec<(f64, f64, f64)> = Vec::new();
         for m in list.iter_mut() {
+            if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) && m.dead == 0 {
+                guardian_tick(shared, m, &targets, ticks);
+            }
             // A piglin goes for gold lying within nine blocks and picks it up (the game's
             // GoToWantedItem and pickUpItem); one it cannot get to in ten seconds it leaves
             // for ten more.
@@ -3663,6 +3690,9 @@ impl Mobs {
                 // Piglins leave those who wear gold alone, until one hurts them.
                 let prey = if dread.is_some() && m.kind != Kind::Evoker { None } else { prey_of(shared, m, &targets, &sneaking, ticks, dark_sky, rng) }.filter(|(id, ..)| !(m.kind == Kind::Piglin && m.angry == 0 && golden.contains(id)));
                 m.hunting = prey.is_some();
+                if prey.is_none() && m.view.beam.is_some() {
+                    guardian_beam_off(shared, m);
+                }
                 // Arms up (and an enderman's jaw open) while it is after someone.
                 if was_hunting != m.hunting {
                     let entry = match m.kind {
@@ -3733,6 +3763,7 @@ impl Mobs {
                                 }
                             }
                         }
+                        Style::Spell(damage, ..) if matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) => guardian_beam(shared, m, id, p, damage),
                         Style::Spell(..) if m.kind == Kind::Evoker => {
                             let vexes = bodies.iter().filter(|b| b.2 == Kind::Vex && (b.1.0 - m.pos.0).powi(2) + (b.1.1 - m.pos.1).powi(2) + (b.1.2 - m.pos.2).powi(2) < 256.0).count();
                             evoker_casts(shared, m, p, ticks, vexes, &mut summons, &mut new_fangs, rng);
@@ -3865,10 +3896,25 @@ impl Mobs {
                                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 3.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                             }
                         }
+                        // A phantom bites only as its swoop touches them (its box, widened a fifth of a
+                        // block, meeting theirs), and then circles again.
+                        Style::Melee(damage) if m.kind == Kind::Phantom => {
+                            let grow = 1.0 + 0.15 * f64::from(m.size);
+                            let (half, tall) = (m.kind.attr().width * grow / 2.0 + 0.2, m.kind.attr().height * grow + 0.2);
+                            let touching = (p.0 - m.pos.0).abs() < half + 0.3 && (p.2 - m.pos.2).abs() < half + 0.3 && p.1 < m.pos.1 + tall && m.pos.1 - 0.2 < p.1 + 1.8;
+                            if m.view.swooping && touching {
+                                m.view.swooping = false;
+                                if in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
+                                    let far = d2.sqrt().max(0.01);
+                                    shared.players.hit_player(id, shared.rules.monster_damage(damage + f32::from(m.size)), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                                    foes.insert(id, m.id);
+                                    shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1039, pos: (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)), data: 0 }), cell(m.pos.0), cell(m.pos.2));
+                                }
+                            }
+                        }
                         Style::Melee(damage) => {
                             if within_melee(m, &p) && m.cooldown == 0 && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
-                                // A phantom climbs away again after a swoop.
-                                m.cooldown = if m.kind == Kind::Phantom { 100 } else { HIT_EVERY };
+                                m.cooldown = HIT_EVERY;
                                 let far = d2.sqrt().max(0.01);
                                 // A cube hits by its size; the smallest slime not at all.
                                 let damage = match (m.kind, m.size) {
@@ -4212,7 +4258,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
             m.vel = (0.0, 0.0, 0.0);
             return;
         }
-        Kind::Phantom => return fly_phantom(shared, m),
+        Kind::Phantom => return fly_phantom(shared, m, rng),
         Kind::Bat => return fly_bat(shared, m, rng),
         Kind::Bee => return fly_bee(shared, m, rng),
         Kind::Vex => return fly_vex(m, rng),
@@ -5261,6 +5307,73 @@ fn set_alight(shared: &Shared, m: &mut Mob, ticks: u16) {
     m.burning = m.burning.max(ticks);
 }
 
+/// A guardian's laser, the game's `GuardianAttackGoal`: it stops still and looks at
+/// its target; ten ticks on the laser shows on them, and once it has been on them
+/// four seconds (an elder's, three) it hurts, magic that armour does not stop (1,
+/// 3 on hard, 2 more from an elder) and then its own blow. Losing sight of them, or
+/// (all but an elder) having them within three blocks, ends it.
+fn guardian_beam(shared: &Shared, m: &mut Mob, id: Uuid, p: (f64, f64, f64), damage: f32) {
+    let elder = m.kind == Kind::ElderGuardian;
+    m.target = None;
+    m.path.clear();
+    let d3 = (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
+    let eye = (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2);
+    if (!elder && d3 <= 9.0) || !in_sight(shared, eye, (p.0, p.1 + 1.62, p.2)) {
+        if m.view.beam.is_some() {
+            guardian_beam_off(shared, m);
+        }
+        return;
+    }
+    m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
+    let t = m.view.beam.map_or(-10, |t| t + 1);
+    m.view.beam = Some(t);
+    if t == 0 {
+        if let Some(target) = shared.players.entity_id_of(id) {
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(GUARDIAN_TARGET, target)] }), cell(m.pos.0), cell(m.pos.2));
+            shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 21 }), cell(m.pos.0), cell(m.pos.2));
+        }
+    } else if t >= if elder { 60 } else { 80 } {
+        let magic = 1.0 + if shared.rules.difficulty() == 3 { 2.0 } else { 0.0 } + if elder { 2.0 } else { 0.0 };
+        shared.players.harm_player(id, shared.rules.monster_damage(magic), "indirect_magic");
+        shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, (0.0, 0.0));
+        guardian_beam_off(shared, m);
+    }
+}
+
+/// What a guardian shows of itself each tick: its spikes drawn in while it swims
+/// somewhere; and an elder's curse, every minute, of mining fatigue III for five
+/// minutes on the players within fifty blocks not already well cursed, who see its
+/// face for it (the game's `ElderGuardian.customServerAiStep`).
+fn guardian_tick(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], ticks: i64) {
+    let moving = m.view.beam.is_none() && (m.target.is_some() || !m.path.is_empty());
+    if moving != m.view.moving {
+        m.view.moving = moving;
+        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(GUARDIAN_MOVING, moving)] }), cell(m.pos.0), cell(m.pos.2));
+    }
+    if m.kind != Kind::ElderGuardian || (ticks + i64::from(m.id)) % 1200 != 0 {
+        return;
+    }
+    m.view.cursed.retain(|&(_, until)| until > ticks);
+    for &(id, p) in targets {
+        let near = (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) < 50.0 * 50.0;
+        if !near || m.view.cursed.iter().any(|&(who, until)| who == id && until - ticks >= 1200) {
+            continue;
+        }
+        m.view.cursed.retain(|&(who, _)| who != id);
+        m.view.cursed.push((id, ticks + 6000));
+        shared.players.give_effect(id, crate::effects::Effect { id: crate::effects::id::MINING_FATIGUE, amplifier: 2, ticks: 6000 });
+        if let Some(entity) = shared.players.entity_id_of(id) {
+            shared.players.send_to(entity, frame(&titan_protocol::packets::play::GameEvent { event: 10, value: 1.0 }));
+        }
+    }
+}
+
+/// A guardian's laser goes off.
+fn guardian_beam_off(shared: &Shared, m: &mut Mob) {
+    m.view.beam = None;
+    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(GUARDIAN_TARGET, 0)] }), cell(m.pos.0), cell(m.pos.2));
+}
+
 /// How near (across the ground) a creature must be to land a blow: the game
 /// reaches from its body's edge, so the wide ones hit from further off.
 /// Whether a player standing at `p` is within a creature's reach (the game's
@@ -5679,28 +5792,178 @@ fn fly_bat(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     m.dirty = m.pos != before;
 }
 
-/// A phantom's flight: it circles high over its player, then swoops on them
-/// (and climbs away again after a hit).
-fn fly_phantom(shared: &Shared, m: &mut Mob) {
+/// A phantom's flight, as the game's `Phantom` goals and `PhantomMoveControl` have it.
+/// With no one to go for, or between swoops, it circles a point (five to fifteen
+/// blocks round, a little above or below it). Given a target it first circles twenty
+/// to forty blocks over them, and half a second later swoops straight at them,
+/// again every eight to twelve seconds; a swoop ends when it touches them (the hit is
+/// in `tick`), bumps into something or is hurt. Losing its target, it rises ten to
+/// thirty blocks over the ground. It turns four degrees a tick and speeds up to 1.8
+/// while flying straight.
+fn fly_phantom(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let before = m.pos;
-    m.repath = m.repath.wrapping_add(1);
-    let angle = f64::from(m.repath) * 0.05 + f64::from(m.id);
-    let (cx, cz) = m.target.unwrap_or((m.pos.0, m.pos.2));
-    let swoop = m.hunting && m.cooldown < 30;
-    let goal = if swoop { (cx, m.high + 0.9, cz) } else { (cx + angle.cos() * 10.0, m.high + 14.0, cz + angle.sin() * 10.0) };
-    let d = (goal.0 - m.pos.0, goal.1 - m.pos.1, goal.2 - m.pos.2);
-    let length = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt().max(0.001);
-    let speed = if swoop { 0.45_f64 } else { 0.3 }.min(length);
-    let next = (m.pos.0 + d.0 / length * speed + m.vel.0, m.pos.1 + d.1 / length * speed, m.pos.2 + d.2 / length * speed + m.vel.2);
-    if passable(shared, cell(next.0), cell(next.1), cell(next.2)) {
-        m.pos = next;
-    } else if passable(shared, cell(m.pos.0), cell(m.pos.1 + 1.0), cell(m.pos.2)) {
-        m.pos.1 += 0.3;
+    let here = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
+    let anchor = *m.view.anchor.get_or_insert((here.0, here.1 + 5, here.2));
+    let target = m.prey.and(m.target).filter(|_| m.hunting).map(|(x, z)| (x, m.high, z));
+    let sea = match shared.dim {
+        1 => 32,
+        2 => 0,
+        _ => 63,
+    };
+    let air = |x: i32, y: i32, z: i32| shared.world.block_at_resident(x, y, z).is_none_or(|b| shared.world.blocks().is_air(b));
+    let mut above_target = |t: (f64, f64, f64), rng: &mut Rng| {
+        let y = (cell(t.1) + 20 + (rng.next() % 20) as i32).max(sea + 1);
+        m.view.anchor = Some((cell(t.0), y, cell(t.2)));
+    };
+    // The strategy: a new target, circle half a second first; then swoop now and then.
+    match target {
+        Some(t) => {
+            if !m.view.had_target {
+                m.view.had_target = true;
+                m.view.next_swoop = 10;
+                m.view.swooping = false;
+                above_target(t, rng);
+            }
+            if !m.view.swooping {
+                m.view.next_swoop -= 1;
+                if m.view.next_swoop <= 0 {
+                    m.view.swooping = true;
+                    above_target(t, rng);
+                    m.view.next_swoop = (8 + (rng.next() % 4) as i32) * 20;
+                    if let Some(sound) = crate::sounds::id("entity.phantom.swoop") {
+                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 10.0, pitch: 0.95 + rng.unit() as f32 * 0.1 }), here.0, here.2);
+                    }
+                }
+            }
+        }
+        None => {
+            if m.view.had_target {
+                m.view.had_target = false;
+                m.view.swooping = false;
+                if let Some(a) = m.view.anchor {
+                    let ground = shared.world.top_block(a.0, a.2).map_or(a.1, |(y, _)| y + 1);
+                    m.view.anchor = Some((a.0, ground + 10 + (rng.next() % 20) as i32, a.2));
+                }
+            }
+        }
     }
-    m.yaw = (-d.0).atan2(d.2).to_degrees() as f32;
-    m.vel = (m.vel.0 * 0.6, 0.0, m.vel.2 * 0.6);
+    let anchor = m.view.anchor.unwrap_or(anchor);
+    match target.filter(|_| m.view.swooping) {
+        // Swooping: straight at their middle, until it bumps into something or is hurt.
+        Some(t) => {
+            m.view.circle = None;
+            m.view.aim = (t.0, t.1 + 0.9, t.2);
+            if m.hurt > 0 {
+                m.view.swooping = false;
+            }
+        }
+        None => {
+            let next = |c: &mut (f32, f32, f32, f32)| {
+                c.0 += c.3 * 15f32.to_radians();
+                (f64::from(anchor.0) + f64::from(c.1 * c.0.cos()), f64::from(anchor.1) - 4.0 + f64::from(c.2), f64::from(anchor.2) + f64::from(c.1 * c.0.sin()))
+            };
+            let mut c = match m.view.circle {
+                Some(c) => c,
+                None => {
+                    let mut c = (0.0, 5.0 + rng.unit() as f32 * 10.0, -4.0 + rng.unit() as f32 * 9.0, if rng.next() % 2 == 0 { 1.0 } else { -1.0 });
+                    m.view.aim = next(&mut c);
+                    c
+                }
+            };
+            if rng.next() % 350 == 0 {
+                c.2 = -4.0 + rng.unit() as f32 * 9.0;
+            }
+            if rng.next() % 250 == 0 {
+                c.1 += 1.0;
+                if c.1 > 15.0 {
+                    c.1 = 5.0;
+                    c.3 = -c.3;
+                }
+            }
+            if rng.next() % 450 == 0 {
+                c.0 = rng.unit() as f32 * std::f32::consts::TAU;
+                m.view.aim = next(&mut c);
+            }
+            let d = (m.view.aim.0 - m.pos.0, m.view.aim.1 - m.pos.1, m.view.aim.2 - m.pos.2);
+            if d.0 * d.0 + d.1 * d.1 + d.2 * d.2 < 4.0 {
+                m.view.aim = next(&mut c);
+            }
+            if m.view.aim.1 < m.pos.1 && !air(here.0, here.1 - 1, here.2) {
+                c.2 = c.2.max(1.0);
+                m.view.aim = next(&mut c);
+            }
+            if m.view.aim.1 > m.pos.1 && !air(here.0, here.1 + 1, here.2) {
+                c.2 = c.2.min(-1.0);
+                m.view.aim = next(&mut c);
+            }
+            m.view.circle = Some(c);
+        }
+    }
+    // Steering (`PhantomMoveControl`).
+    if m.view.wing_speed == 0.0 {
+        m.view.wing_speed = 0.1;
+    }
+    let (mut dx, dy, mut dz) = (m.view.aim.0 - m.pos.0, m.view.aim.1 - m.pos.1, m.view.aim.2 - m.pos.2);
+    let mut across = (dx * dx + dz * dz).sqrt();
+    if across.abs() > 1e-5 {
+        let scale = 1.0 - (dy * 0.7).abs() / across;
+        dx *= scale;
+        dz *= scale;
+        across = (dx * dx + dz * dz).sqrt();
+        let whole = (dx * dx + dz * dz + dy * dy).sqrt();
+        let prev = m.yaw;
+        let a = wrap_degrees(m.yaw + 90.0);
+        let b = wrap_degrees((dz.atan2(dx) as f32).to_degrees());
+        m.yaw = approach_degrees(a, b, 4.0) - 90.0;
+        let speed = &mut m.view.wing_speed;
+        *speed = if wrap_degrees(m.yaw - prev).abs() < 3.0 { approach(*speed, 1.8, 0.005 * (1.8 / *speed)) } else { approach(*speed, 0.2, 0.025) };
+        let pitch = -((-dy).atan2(across).to_degrees()) as f32;
+        m.view.pitch = pitch;
+        let heading = (m.yaw + 90.0).to_radians();
+        let want = (
+            f64::from(*speed * heading.cos()) * (dx / whole).abs(),
+            f64::from(*speed * pitch.to_radians().sin()) * (dy / whole).abs(),
+            f64::from(*speed * heading.sin()) * (dz / whole).abs(),
+        );
+        m.vel = (m.vel.0 + (want.0 - m.vel.0) * 0.2, m.vel.1 + (want.1 - m.vel.1) * 0.2, m.vel.2 + (want.2 - m.vel.2) * 0.2);
+    }
+    // Flying (`travelFlying`): moved, then slowed by the air.
+    let attr = m.kind.attr();
+    let grow = 1.0 + 0.15 * f64::from(m.size);
+    let world = physics::World { shared, on_lava: false };
+    let build = physics::Build { width: attr.width * grow, height: attr.height * grow, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false };
+    let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: false, ..Default::default() };
+    physics::move_body(&world, &mut body, &build);
+    if body.horizontal_collision {
+        // It turns about, and a swoop that hits something ends.
+        m.yaw += 180.0;
+        m.view.wing_speed = 0.1;
+        m.view.swooping = false;
+    }
+    m.pos = body.pos;
+    m.vel = (body.vel.0 * 0.91, body.vel.1 * 0.91, body.vel.2 * 0.91);
     m.on_ground = false;
     m.dirty = m.pos != before;
+}
+
+fn wrap_degrees(a: f32) -> f32 {
+    let a = a % 360.0;
+    if a >= 180.0 {
+        a - 360.0
+    } else if a < -180.0 {
+        a + 360.0
+    } else {
+        a
+    }
+}
+
+/// Turns `from` towards `to` by at most `step` degrees (the game's `approachDegrees`).
+fn approach_degrees(from: f32, to: f32, step: f32) -> f32 {
+    from + wrap_degrees(to - from).clamp(-step, step)
+}
+
+fn approach(from: f32, to: f32, step: f32) -> f32 {
+    if from < to { (from + step).min(to) } else { (from - step).max(to) }
 }
 
 /// Phantoms for the players who have not slept in three days: once a minute
@@ -6075,6 +6338,11 @@ fn turn_towards(from: f32, to: f32, most: f32) -> f32 {
 /// nothing to look at.
 fn look_about(m: &mut Mob, players: &[(f64, f64, f64)], rng: &mut Rng) {
     if m.dead > 0 || m.asleep {
+        return;
+    }
+    // A phantom looks where it flies (its pitch set by its flight).
+    if m.kind == Kind::Phantom {
+        m.view.head = m.yaw;
         return;
     }
     let eye = m.pos.1 + m.kind.attr().height * 0.85;
@@ -7843,6 +8111,42 @@ mod tests {
     }
 
     #[test]
+    fn a_guardian_holds_its_laser_on_a_player_before_it_hurts() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap();
+        // A pool for it, three deep.
+        let water = shared.world.blocks().parse_state("water").unwrap();
+        for x in -2..10 {
+            for z in -3..4 {
+                for y in -60..-57 {
+                    let _ = shared.edit_block((x, y, z), water);
+                }
+            }
+        }
+        let mut rng = Rng(3);
+        let guardian = make(&shared, Kind::Guardian, (0.5, -60.0, 0.5), Some((0, 0)), &mut rng);
+        let id = guardian.id;
+        shared.mobs.state().list.push(guardian);
+        let slot = shared.players.reserve(Uuid::from_u128(1), "Diver", 99).unwrap();
+        let _ = slot.announce();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((7.5, -60.0, 0.5)), rotation: None, on_ground: true });
+        shared.players.set_game_mode("Diver", 0);
+        let mut first = None;
+        for t in 1..400 {
+            shared.mobs.tick(&shared, t);
+            let (damage, _) = slot.take_damage();
+            if damage > 0.0 {
+                first = Some((t, slot.take_harm()));
+                break;
+            }
+        }
+        let (t, harm) = first.expect("the laser hurt");
+        assert!(t > 85, "only after holding the laser on them: {t}");
+        assert_eq!(harm.map(|h| h.1), Some("indirect_magic"));
+        assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.view.beam.is_none()), "and it starts again");
+    }
+
+    #[test]
     fn a_villager_opens_a_door_goes_through_and_shuts_it() {
         let shared = flat();
         let blocks = shared.world.blocks();
@@ -8011,11 +8315,17 @@ mod tests {
         p.high = -60.0;
         p.hunting = true;
         p.target = Some((0.5, 0.5));
-        p.cooldown = 0;
-        for _ in 0..200 {
-            fly_phantom(&shared, &mut p);
+        p.prey = Some(Uuid::from_u128(9));
+        // Half a second circling over its player, then it swoops.
+        let mut lowest = p.pos.1;
+        for t in 0..200 {
+            fly_phantom(&shared, &mut p, &mut rng);
+            lowest = lowest.min(p.pos.1);
+            if t == 5 {
+                assert!(!p.view.swooping);
+            }
         }
-        assert!(p.pos.1 < -57.0, "it came down: {:?}", p.pos);
+        assert!(lowest < -58.0, "it came down: {:?} {lowest}", p.pos);
     }
 
     #[test]
@@ -8477,9 +8787,12 @@ mod tests {
         }
         let villager = |id: i32| shared.mobs.state().list.iter().find(|m| m.id == id).map(|m| (m.pos, m.asleep, m.bed, m.hide, m.food));
         // Three villagers together with no golem near, and one of them frightened: a golem is called up.
+        // (Frightened just before the five-second check, while the three are still together.)
         for t in 1..=600 {
-            if let Some(m) = shared.mobs.state().list.iter_mut().find(|m| m.id == ids[0]) {
-                m.panic = m.panic.max(30);
+            if t % 100 == 99 {
+                if let Some(m) = shared.mobs.state().list.iter_mut().find(|m| m.id == ids[0]) {
+                    m.panic = m.panic.max(30);
+                }
             }
             shared.mobs.tick(&shared, t);
             if shared.mobs.state().list.iter().any(|m| m.kind == Kind::IronGolem) {
