@@ -160,6 +160,7 @@ the proxy's port should be reachable from outside.
 |---|---|
 | `/server` | Shows where you are, the other servers, and which are offline. |
 | `/server <name>` | Moves you there. |
+| `/servers` | The same as `/server`, with or without a name. |
 | `/hub` or `/lobby` | Takes you back to the first server in `try`. |
 
 These complete with Tab, server names included.

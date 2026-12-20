@@ -793,7 +793,7 @@ impl Session {
         let mut words = line.split_ascii_whitespace();
         let config = self.proxy.config();
         match words.next().map(str::to_ascii_lowercase).as_deref() {
-            Some("server") if config.command_on("server") => match words.next() {
+            Some("server" | "servers") if config.command_on("server") => match words.next() {
                 Some(wanted) => {
                     let wanted = wanted.to_owned();
                     self.move_to(&wanted, true);

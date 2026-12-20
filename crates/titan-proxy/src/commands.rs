@@ -96,7 +96,10 @@ pub fn with_commands(body: &[u8], config: &Config, admin: bool, protocol: i32, p
         top.push(next);
         literal(&mut added, "server", first..last);
         names.for_each(|name| literal(&mut added, name, 0..0));
-        next = last;
+        // "/servers" does the same, with the same server names after it
+        top.push(last);
+        literal(&mut added, "servers", first..last);
+        next = last + 1;
     }
     for name in ["hub", "lobby", "glist"] {
         if config.command_on(name) && (admin || name != "glist") {
@@ -171,11 +174,12 @@ mod tests {
         let mut config = Config::default();
         config.servers.insert("survival".to_owned(), "h:1".to_owned());
         let tree = with_proxy_commands(&small_tree(), &config, false, 779).unwrap();
-        let mut expected = vec![7, 0, 4, 1, 2, 5, 6];
+        let mut expected = vec![8, 0, 5, 1, 2, 5, 6, 7];
         literal(&mut expected, "help", 0..0);
         literal(&mut expected, "server", 3..5);
         literal(&mut expected, "lobby", 0..0);
         literal(&mut expected, "survival", 0..0);
+        literal(&mut expected, "servers", 3..5);
         literal(&mut expected, "hub", 0..0);
         literal(&mut expected, "lobby", 0..0);
         expected.push(0);
@@ -185,7 +189,7 @@ mod tests {
         // A server kept for admins is not offered to anyone else.
         config.restricted_servers = vec!["survival".to_owned()];
         let tree = with_proxy_commands(&small_tree(), &config, false, 779).unwrap();
-        assert_eq!(tree[0], 6);
+        assert_eq!(tree[0], 7);
         assert!(!String::from_utf8_lossy(&tree).contains("survival"));
 
         // Only what is switched on is added.

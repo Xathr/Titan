@@ -1023,7 +1023,7 @@ async fn the_proxys_commands_are_added_to_what_the_game_completes() {
         lobby.send(ids.c_commands, &tree);
         let (id, got) = game.recv().await;
         assert_eq!(id, ids.c_commands);
-        assert_eq!(got[..7], [6, 0, 4, 1, 2, 4, 5], "three commands more under the root (threshold {threshold}, {padding} bytes)");
+        assert_eq!(got[..8], [7, 0, 5, 1, 2, 4, 5, 6], "four commands more under the root (threshold {threshold}, {padding} bytes)");
         let tail = String::from_utf8_lossy(&got[got.len() - 40..]).into_owned();
         assert!(tail.contains("server") && tail.contains("lobby") && tail.contains("hub"), "{tail:?}");
     }
