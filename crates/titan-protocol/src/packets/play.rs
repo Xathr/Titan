@@ -2395,6 +2395,44 @@ pub struct PlayerDied {
     pub message: String,
 }
 
+/// Player Combat Kill, as [`PlayerDied`], with the game's own death message
+/// (`death.attack.mob` and the like), translated by the player's game.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerDiedTranslated {
+    pub entity_id: i32,
+    pub key: String,
+    pub args: Vec<crate::text::TextPart>,
+}
+
+impl Packet for PlayerDiedTranslated {
+    const ID: i32 = 0x46;
+}
+
+impl Encode for PlayerDiedTranslated {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        text::write_translated_nbt(out, &self.key, &self.args);
+    }
+}
+
+/// System Chat with text the player's game translates (a death message, say).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemChatTranslated {
+    pub key: String,
+    pub args: Vec<crate::text::TextPart>,
+}
+
+impl Packet for SystemChatTranslated {
+    const ID: i32 = 0x7D;
+}
+
+impl Encode for SystemChatTranslated {
+    fn encode(&self, out: &mut Vec<u8>) {
+        text::write_translated_nbt(out, &self.key, &self.args);
+        out.write_bool(false);
+    }
+}
+
 impl Packet for PlayerDied {
     const ID: i32 = 0x46;
 }

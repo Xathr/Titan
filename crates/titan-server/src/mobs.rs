@@ -2457,6 +2457,12 @@ impl Mobs {
         Some(true)
     }
 
+    /// The ids of the creatures there are (for tests).
+    #[cfg(test)]
+    pub fn state_ids_for_tests(&self) -> Vec<i32> {
+        self.state().list.iter().map(|m| m.id).collect()
+    }
+
     /// Whether an arrow glances off this creature (the wither in its armour).
     pub fn arrow_proof(&self, entity_id: i32) -> bool {
         self.state().list.iter().any(|m| m.id == entity_id && wither_armoured(m))

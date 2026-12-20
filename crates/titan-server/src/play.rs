@@ -1931,6 +1931,80 @@ fn surroundings(shared: &Shared, slot: &PlayerSlot<'_>, harm: &mut Harm, frozen:
     }
 }
 
+/// The game's name for the message of a kind of harm (each damage type's `message_id`).
+fn death_message_id(cause: &str) -> &'static str {
+    match cause {
+        "arrow" => "arrow",
+        "bad_respawn_point" => "badRespawnPoint",
+        "cactus" => "cactus",
+        "campfire" | "soul_campfire" | "in_fire" => "inFire",
+        "cramming" => "cramming",
+        "dragon_breath" => "dragonBreath",
+        "drown" => "drown",
+        "dry_out" => "dryout",
+        "explosion" => "explosion",
+        "player_explosion" => "explosion.player",
+        "falling_anvil" => "anvil",
+        "falling_block" => "fallingBlock",
+        "falling_stalactite" => "fallingStalactite",
+        "fireball" => "fireball",
+        "fireworks" => "fireworks",
+        "fly_into_wall" => "flyIntoWall",
+        "freeze" => "freeze",
+        "generic_kill" => "genericKill",
+        "hot_floor" => "hotFloor",
+        "in_wall" => "inWall",
+        "indirect_magic" => "indirectMagic",
+        "lava" => "lava",
+        "lightning_bolt" => "lightningBolt",
+        "mace_smash" => "mace_smash",
+        "magic" => "magic",
+        "mob_attack" | "mob_attack_no_aggro" | "mob_projectile" | "spit" | "wind_charge" => "mob",
+        "on_fire" | "unattributed_fireball" => "onFire",
+        "out_of_world" => "outOfWorld",
+        "outside_border" => "outsideBorder",
+        "player_attack" => "player",
+        "sonic_boom" => "sonic_boom",
+        "spear" => "spear",
+        "stalagmite" => "stalagmite",
+        "starve" => "starve",
+        "sting" => "sting",
+        "sweet_berry_bush" => "sweetBerryBush",
+        "thorns" => "thorns",
+        "thrown" => "thrown",
+        "trident" => "trident",
+        "wither" => "wither",
+        "wither_skull" => "witherSkull",
+        _ => "generic",
+    }
+}
+
+/// The message the game shows when a player dies, as its translation key and the parts
+/// that go into it (the game's `DamageSource.getLocalizedDeathMessage`): the player, and
+/// whoever killed them (a player by name, a creature by its kind, in the reader's
+/// language). A fall is "fell from a high place".
+fn death_message(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>) -> (String, Vec<titan_protocol::text::TextPart>) {
+    use titan_protocol::text::TextPart;
+    let mut args = vec![TextPart::Plain(victim.to_owned())];
+    if matches!(cause, "fall" | "ender_pearl") {
+        return ("death.fell.accident.generic".to_owned(), args);
+    }
+    let player = killer.and_then(|id| shared.players.name_of(id));
+    let creature = killer.and_then(|id| shared.mobs.type_of(id)).and_then(crate::mobs::entity_name_of);
+    let mut id = death_message_id(cause);
+    if id == "mob" && player.is_some() {
+        id = "player";
+    }
+    match (player, creature) {
+        (Some(name), _) => args.push(TextPart::Plain(name)),
+        (None, Some(kind)) => args.push(TextPart::Key(format!("entity.minecraft.{kind}"))),
+        // Harm that needs someone to have dealt it, with nobody: the plain message.
+        (None, None) if matches!(id, "mob" | "player" | "arrow" | "thorns" | "sonic_boom" | "indirectMagic" | "witherSkull" | "trident" | "thrown" | "sting" | "spear" | "mace_smash") => id = "generic",
+        (None, None) => {}
+    }
+    (format!("death.attack.{id}"), args)
+}
+
 async fn hurt<W: AsyncWrite + Unpin>(
     w: &mut W,
     shared: &Shared,
@@ -2000,9 +2074,11 @@ async fn hurt<W: AsyncWrite + Unpin>(
         let name = slot.name();
         shared.vehicles.dismount(shared, slot.uuid());
         shared.mobs.dismount(shared, slot.uuid());
-        write_typed(w, &titan_protocol::packets::play::PlayerDied { entity_id: slot.entity_id(), message: crate::lang::tr_with("player_died", &[("name", name)]) }).await?;
+        // The game's own message for how they died, which each player's game shows in their language.
+        let (key, args) = death_message(shared, name, cause, hit_by.map(|h| h.0));
+        write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;
         if shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
-            shared.players.broadcast_everywhere(frame(&SystemChat::colored(crate::lang::tr_with("player_died", &[("name", name)]), "white")));
+            shared.players.broadcast_everywhere(frame(&titan_protocol::packets::play::SystemChatTranslated { key, args }));
         }
         if !shared.rules.on(crate::gamerules::rule::KEEP_INVENTORY) {
             // Everything carried falls where the player died, and the experience is gone.
@@ -2345,5 +2421,24 @@ mod tests {
         add("Sleeping", &|o| encode_typed(o, &SetEntityData { entity_id: 5, entries: vec![DataEntry::OptionalBlock(16, Some(9)), DataEntry::OptionalBlock(16, None), DataEntry::Byte(18, 5), DataEntry::Int(18, 2)] }).unwrap());
         std::fs::create_dir_all("/tmp/mca").unwrap();
         std::fs::write("/tmp/mca/packets.txt", lines.join("\n")).unwrap();
+    }
+}
+#[cfg(test)]
+mod death_messages {
+    use super::death_message;
+    use titan_protocol::text::TextPart;
+
+    #[test]
+    fn each_death_has_the_games_own_message() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        let shared = crate::state::Shared::new(config, Default::default()).unwrap();
+        let steve = TextPart::Plain("Steve".into());
+        assert_eq!(death_message(&shared, "Steve", "drown", None), ("death.attack.drown".into(), vec![steve.clone()]));
+        assert_eq!(death_message(&shared, "Steve", "fall", None), ("death.fell.accident.generic".into(), vec![steve.clone()]));
+        assert_eq!(death_message(&shared, "Steve", "on_fire", None).0, "death.attack.onFire");
+        assert_eq!(death_message(&shared, "Steve", "sonic_boom", None).0, "death.attack.generic", "no warden to name");
+        shared.mobs.summon(&shared, "zombie", (0.5, -60.0, 0.5));
+        let zombie = shared.mobs.state_ids_for_tests()[0];
+        assert_eq!(death_message(&shared, "Steve", "mob_attack", Some(zombie)), ("death.attack.mob".into(), vec![steve, TextPart::Key("entity.minecraft.zombie".into())]));
     }
 }

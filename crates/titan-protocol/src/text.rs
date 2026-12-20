@@ -17,6 +17,47 @@ pub fn write_plain_nbt(out: &mut Vec<u8>, text: &str) {
     out.write_bytes(&encoded);
 }
 
+/// A part of a translated text: plain text, or a key the game translates itself.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TextPart {
+    Plain(String),
+    Key(String),
+}
+
+/// Appends a text the player's game translates into their own language, such as
+/// `death.attack.mob` with the dead player's and the killer's names: a network NBT
+/// compound `{translate, with: [...]}`.
+pub fn write_translated_nbt(out: &mut Vec<u8>, key: &str, args: &[TextPart]) {
+    const TAG_COMPOUND: u8 = 10;
+    const TAG_LIST: u8 = 9;
+    const TAG_END: u8 = 0;
+    let string = |out: &mut Vec<u8>, name: &str, value: &str| {
+        out.write_u8(TAG_STRING);
+        out.write_u16(name.len() as u16);
+        out.write_bytes(name.as_bytes());
+        let value = modified_utf8(value);
+        out.write_u16(u16::try_from(value.len()).expect("text under 64 KiB"));
+        out.write_bytes(&value);
+    };
+    out.write_u8(TAG_COMPOUND);
+    string(out, "translate", key);
+    if !args.is_empty() {
+        out.write_u8(TAG_LIST);
+        out.write_u16(4);
+        out.write_bytes(b"with");
+        out.write_u8(TAG_COMPOUND);
+        out.write_i32(args.len() as i32);
+        for arg in args {
+            match arg {
+                TextPart::Plain(text) => string(out, "text", text),
+                TextPart::Key(key) => string(out, "translate", key),
+            }
+            out.write_u8(TAG_END);
+        }
+    }
+    out.write_u8(TAG_END);
+}
+
 /// Appends a text component with an optional colour as a network NBT compound.
 ///
 /// Colours are the vanilla names (`"yellow"`, `"gray"`, ...). Without a colour
