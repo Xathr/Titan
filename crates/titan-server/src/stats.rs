@@ -142,6 +142,36 @@ pub fn tune_allocator() {
     }
 }
 
+/// Lowers the priority of the calling thread, for background work (making
+/// chunks, saving, working out light): on a machine with few cores it then
+/// gives way to the tick, which would otherwise wait its turn and run late.
+pub fn background_thread() {
+    #[cfg(target_os = "linux")]
+    {
+        unsafe extern "C" {
+            fn setpriority(which: i32, who: u32, prio: i32) -> i32;
+        }
+        // SAFETY: on Linux a process id of 0 with PRIO_PROCESS (0) means the calling
+        // thread alone; the call takes no pointers.
+        unsafe {
+            setpriority(0, 0, 10);
+        }
+    }
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GetCurrentThread() -> isize;
+            fn SetThreadPriority(thread: isize, priority: i32) -> i32;
+        }
+        // SAFETY: `GetCurrentThread` returns a pseudo-handle for the calling thread
+        // that needs no closing; -1 is THREAD_PRIORITY_BELOW_NORMAL.
+        unsafe {
+            SetThreadPriority(GetCurrentThread(), -1);
+        }
+    }
+}
+
 /// Hands memory the server has freed back to the operating system (on Linux
 /// with glibc, which keeps freed memory otherwise; elsewhere it already does).
 pub fn give_back_memory() {

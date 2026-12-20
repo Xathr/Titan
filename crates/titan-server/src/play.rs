@@ -443,7 +443,10 @@ where
                 let group: Vec<(i32, i32)> = to_send.iter().skip(ready).take(GENERATE_AHEAD).copied().collect();
                 let world = std::sync::Arc::clone(&shared);
                 let count = group.len();
-                ahead = Some((count, tokio::task::spawn_blocking(move || world.world.generate_missing(&group))));
+                ahead = Some((count, tokio::task::spawn_blocking(move || {
+                    crate::stats::background_thread();
+                    world.world.generate_missing(&group);
+                })));
             }
             done = async { (&mut ahead.as_mut().expect("guarded").1).await }, if ahead.is_some() => {
                 let (count, _) = ahead.take().expect("guarded");

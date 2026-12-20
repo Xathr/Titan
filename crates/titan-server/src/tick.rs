@@ -172,6 +172,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             // Load that chunk in the background so creatures can appear there next time.
             let world = std::sync::Arc::clone(shared);
             tokio::task::spawn_blocking(move || {
+                crate::stats::background_thread();
                 world.world.block_at(cx * 16, 64, cz * 16);
             });
         }
@@ -183,6 +184,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         if !wanted.is_empty() {
             let world = std::sync::Arc::clone(shared);
             tokio::task::spawn_blocking(move || {
+                crate::stats::background_thread();
                 for chunk in wanted {
                     let found = world.world.structure_creatures(chunk.0, chunk.1);
                     world.mobs.creatures_found(chunk, found);

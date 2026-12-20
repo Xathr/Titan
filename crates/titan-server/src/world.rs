@@ -449,7 +449,12 @@ pub fn set_generation_threads(n: usize) {
 
 fn generation_threads() -> usize {
     match GENERATION_THREADS.load(std::sync::atomic::Ordering::Relaxed) {
-        0 => (std::thread::available_parallelism().map_or(2, |n| n.get()) * 3).div_ceil(4).max(1),
+        // Three cores in four, and on a small machine one fewer than it has, so the tick
+        // keeps a core of its own while players' chunks are made.
+        0 => {
+            let cores = std::thread::available_parallelism().map_or(2, |n| n.get());
+            (cores * 3).div_ceil(4).min(cores - 1).max(1)
+        }
         n => n,
     }
 }
@@ -1174,6 +1179,12 @@ impl World {
     /// The structure with monsters of its own that a spot is in, if it is in
     /// one: an ocean monument, a witch's hut or a pillager outpost. Which chunks
     /// such a structure touches is kept, so asking costs little anywhere else.
+    /// Whether the structures touching a chunk are known already, so `haunt_at` there
+    /// costs nothing (working them out can take tens of milliseconds).
+    pub fn haunts_known(&self, cx: i32, cz: i32) -> bool {
+        self.looked.lock().unwrap_or_else(|e| e.into_inner()).haunts.contains_key(&(cx, cz))
+    }
+
     pub fn haunt_at(&self, pos: (i32, i32, i32)) -> Option<&'static str> {
         const HAUNTS: [&str; 3] = ["monument", "swamp_hut", "pillager_outpost"];
         let chunk = (pos.0 >> 4, pos.2 >> 4);
@@ -1323,10 +1334,13 @@ impl World {
         let next = std::sync::atomic::AtomicUsize::new(0);
         std::thread::scope(|scope| {
             for _ in 0..workers {
-                scope.spawn(|| loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    let Some(&(x, z)) = missing.get(i) else { break };
-                    self.chunk_body(x, z);
+                scope.spawn(|| {
+                    crate::stats::background_thread();
+                    loop {
+                        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        let Some(&(x, z)) = missing.get(i) else { break };
+                        self.chunk_body(x, z);
+                    }
                 });
             }
         });

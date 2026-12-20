@@ -1973,7 +1973,7 @@ const SPAWNER_FIRST: u32 = 20;
 
 pub struct Mobs {
     state: Mutex<State>,
-    /// Chunks whose light and biomes spawning or wandering asked about before they were
+    /// Chunks whose light, biomes and structures spawning or wandering asked about before they were
     /// worked out. That is slow (milliseconds a chunk, many times that on a small server),
     /// so it is never done in the tick: they are worked out in the background, and the
     /// spots in them passed over until then.
@@ -2122,6 +2122,7 @@ impl Mobs {
         shared.mobs.working.store(true, Ordering::Relaxed);
         let shared = std::sync::Arc::clone(shared);
         tokio::task::spawn_blocking(move || {
+            crate::stats::background_thread();
             for (cx, cz) in chunks {
                 if shared.world.is_resident(cx, cz) {
                     if shared.world.light_kept(cx * 16, 64, cz * 16).is_none() {
@@ -2129,6 +2130,9 @@ impl Mobs {
                     }
                     if !shared.world.biomes_kept(cx, cz) {
                         shared.world.biome_at(cx * 16, 64, cz * 16);
+                    }
+                    if shared.dim == 0 && !shared.world.haunts_known(cx, cz) {
+                        shared.world.haunt_at((cx * 16, 64, cz * 16));
                     }
                 }
             }
@@ -6916,6 +6920,10 @@ fn creature_for(shared: &Shared, category: Category, table: &str, (x, y, z): (i3
     }
     // An ocean monument, a witch's hut and a pillager outpost bring their own, and nothing else.
     if category == Category::Monster && shared.dim == 0 {
+        // Which structures touch the chunk is worked out in the background the first time.
+        if !shared.world.haunts_known(x >> 4, z >> 4) && !shared.mobs.may_work_out((x >> 4, z >> 4)) {
+            return None;
+        }
         match shared.world.haunt_at((x, y, z)) {
             Some("monument") => return Some((Kind::Guardian, 2 + (rng.next() % 3) as u32)),
             Some("swamp_hut") => return Some((Kind::Witch, 1)),

@@ -180,7 +180,12 @@ async fn save_world(shared: &Arc<Shared>) {
     }
     for dim in shared.dimensions().into_iter().skip(1) {
         let world = dim.clone();
-        match tokio::task::spawn_blocking(move || world.world.save()).await {
+        match tokio::task::spawn_blocking(move || {
+            crate::stats::background_thread();
+            world.world.save()
+        })
+        .await
+        {
             Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
                 info!("The nether saved ({} chunks in {} regions)", stats.chunks, stats.regions);
             }
