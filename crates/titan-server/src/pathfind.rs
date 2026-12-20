@@ -59,6 +59,51 @@ fn type_of_state(state: u16) -> u8 {
     TYPES.get(usize::from(state)).copied().unwrap_or(BLOCKED)
 }
 
+fn state_type(shared: &crate::state::Shared, x: i32, y: i32, z: i32) -> u8 {
+    match shared.world.block_at_resident(x, y, z) {
+        Some(s) => type_of_state(s),
+        None => BLOCKED,
+    }
+}
+
+/// The type of a cell for a body standing in it (the game's `getPathTypeStatic`):
+/// open air over something walkable is walkable, or less, next to danger.
+pub fn type_at(shared: &crate::state::Shared, x: i32, y: i32, z: i32) -> u8 {
+    let t = state_type(shared, x, y, z);
+    if t != OPEN {
+        return t;
+    }
+    match state_type(shared, x, y - 1, z) {
+        OPEN | WATER | LAVA | WALKABLE => OPEN,
+        FIRE => FIRE,
+        DAMAGING => DAMAGING,
+        STICKY => STICKY,
+        POWDER_SNOW => ON_TOP_OF_POWDER_SNOW,
+        DAMAGE_CAUTIOUS => DAMAGE_CAUTIOUS,
+        DROP_DOWN => ON_TOP_OF_DROP_DOWN,
+        _ => {
+            // Walkable, unless danger is next to it (the game's `checkNeighbourBlocks`).
+            for dx in -1..=1 {
+                for dy in -1..=1 {
+                    for dz in -1..=1 {
+                        if dx == 0 && dz == 0 {
+                            continue;
+                        }
+                        match state_type(shared, x + dx, y + dy, z + dz) {
+                            DAMAGING => return DAMAGING_IN_NEIGHBOR,
+                            FIRE | LAVA => return FIRE_IN_NEIGHBOR,
+                            WATER => return WATER_BORDER,
+                            DAMAGE_CAUTIOUS => return DAMAGE_CAUTIOUS,
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            WALKABLE
+        }
+    }
+}
+
 /// A creature, as the pathfinder sees it.
 #[derive(Clone, Debug)]
 pub struct Walker {
@@ -134,50 +179,11 @@ struct Search<'a> {
 
 impl<'a> Search<'a> {
     fn state_type(&self, x: i32, y: i32, z: i32) -> u8 {
-        match self.world.shared.world.block_at_resident(x, y, z) {
-            Some(s) => type_of_state(s),
-            None => BLOCKED,
-        }
+        state_type(self.world.shared, x, y, z)
     }
 
-    /// The type of a cell for a body standing in it (the game's `getPathTypeStatic`):
-    /// open air over something walkable is walkable, or less, next to danger.
     fn static_type(&self, x: i32, y: i32, z: i32) -> u8 {
-        let t = self.state_type(x, y, z);
-        if t != OPEN {
-            return t;
-        }
-        match self.state_type(x, y - 1, z) {
-            OPEN | WATER | LAVA | WALKABLE => OPEN,
-            FIRE => FIRE,
-            DAMAGING => DAMAGING,
-            STICKY => STICKY,
-            POWDER_SNOW => ON_TOP_OF_POWDER_SNOW,
-            DAMAGE_CAUTIOUS => DAMAGE_CAUTIOUS,
-            DROP_DOWN => ON_TOP_OF_DROP_DOWN,
-            _ => self.neighbours(x, y, z),
-        }
-    }
-
-    /// Walkable, unless danger is next to it (the game's `checkNeighbourBlocks`).
-    fn neighbours(&self, x: i32, y: i32, z: i32) -> u8 {
-        for dx in -1..=1 {
-            for dy in -1..=1 {
-                for dz in -1..=1 {
-                    if dx == 0 && dz == 0 {
-                        continue;
-                    }
-                    match self.state_type(x + dx, y + dy, z + dz) {
-                        DAMAGING => return DAMAGING_IN_NEIGHBOR,
-                        FIRE | LAVA => return FIRE_IN_NEIGHBOR,
-                        WATER => return WATER_BORDER,
-                        DAMAGE_CAUTIOUS => return DAMAGE_CAUTIOUS,
-                        _ => {}
-                    }
-                }
-            }
-        }
-        WALKABLE
+        type_at(self.world.shared, x, y, z)
     }
 
     fn malus(&self, t: u8) -> f32 {

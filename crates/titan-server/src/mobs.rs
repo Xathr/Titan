@@ -1130,6 +1130,8 @@ struct View {
     bumped: bool,
     stuck: u8,
     jump_delay: u8,
+    /// A spot it picked to go to (strolling, panicking), with its height.
+    goal: Option<(f64, f64, f64)>,
 }
 
 struct Mob {
@@ -2336,7 +2338,6 @@ impl Mobs {
         let damage = if armor > 0.0 { damage * (1.0 - (armor - damage / (2.0 + toughness / 4.0)).max(armor / 5.0).min(20.0) / 25.0) } else { damage };
         m.health -= damage;
         m.hurt = HURT_TICKS;
-        let away = dz.atan2(dx);
         let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
         shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: by.map(|b| b.1) }));
         shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
@@ -2435,8 +2436,11 @@ impl Mobs {
             m.prey = by.map(|b| b.0);
             m.unseen = 0;
         } else {
-            m.panic = 60;
-            m.target = Some((m.pos.0 + away.cos() * 12.0, m.pos.2 + away.sin() * 12.0));
+            // It panics for as long as the game remembers the blow (two seconds), running
+            // from spot to spot near it (see `step`).
+            m.panic = 40;
+            m.target = None;
+            m.path.clear();
             m.wait = 0;
         }
         // Zombified piglins stand together: those near one that is hurt turn on the player too.
@@ -3604,22 +3608,38 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let mut wanted: Option<(f64, f64, f64, f64)> = None;
     match m.target {
         None => {
-            if m.wait > 0 {
+            let spot = if m.panic > 0 && !m.kind.hostile() {
+                // The game's PanicGoal: for a while after being hurt, off at a run to
+                // somewhere close (within 5 blocks, 4 up or down); on fire, to water.
+                water_near(shared, m).or_else(|| random_spot(shared, m, 5, 4, false, rng))
+            } else if m.wait > 0 {
                 m.wait -= 1;
-            } else if rng.unit() < 0.5 {
-                let (angle, dist) = (rng.range(0.0, std::f64::consts::TAU), rng.range(3.0, 8.0));
-                m.target = Some((m.pos.0 + angle.cos() * dist, m.pos.2 + angle.sin() * dist));
+                None
+            } else if rng.next() % 120 == 0 {
+                // The game's (water avoiding) RandomStrollGoal: a chance in 120 a tick, off to
+                // the best of ten spots within ten blocks (seven up or down); out of water if in it.
+                if afloat {
+                    random_spot(shared, m, 15, 7, true, rng).or_else(|| random_spot(shared, m, 10, 7, false, rng))
+                } else if rng.unit() >= 0.001 {
+                    random_spot(shared, m, 10, 7, true, rng)
+                } else {
+                    random_spot(shared, m, 10, 7, false, rng)
+                }
             } else {
-                m.wait = rng.range(20.0, 100.0) as u32;
+                None
+            };
+            if let Some(at) = spot {
+                m.target = Some((at.0, at.2));
+                m.view.goal = Some(at);
+                m.repath = 0;
             }
         }
         Some((tx, tz)) => {
             let (dx, dz) = (tx - m.pos.0, tz - m.pos.2);
             let dist = (dx * dx + dz * dz).sqrt();
             if dist < if m.kind.hostile() { 0.9 } else { 0.3 } {
-                if !m.kind.hostile() {
+                if !m.hunting {
                     m.target = None;
-                    m.wait = rng.range(30.0, 160.0) as u32;
                 }
             } else {
                 // Work out a way round what is in between, again every so often (from the
@@ -3630,7 +3650,12 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                     m.repath = if m.hunting { 20 } else { 60 };
                     // The game's pathfinder, towards the ground at the target (or the height of its quarry).
                     let walker = walker_of(shared, m);
-                    let ty = if m.hunting { m.high.floor() as i32 } else { ground_y(shared, cell(tx), cell(tz), cell(m.pos.1)) };
+                    let ty = match m.view.goal {
+                        _ if m.hunting => m.high.floor() as i32,
+                        // A spot it picked itself is at a known height.
+                        Some(g) if g.0 == tx && g.2 == tz => g.1.floor() as i32,
+                        _ => ground_y(shared, cell(tx), cell(tz), cell(m.pos.1)),
+                    };
                     match pathfind::find(shared, &walker, (cell(tx), ty, cell(tz)), 1) {
                         Some((path, _)) => m.path = path,
                         None => m.path.clear(),
@@ -3653,6 +3678,10 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 let centre = (width + 1.0).floor() * 0.5;
                 while m.path.last().is_some_and(|w| (f64::from(w.0) + centre - m.pos.0).abs() < near && (f64::from(w.2) + centre - m.pos.2).abs() < near && (f64::from(w.1) - m.pos.1).abs() < 1.0) {
                     m.path.pop();
+                }
+                // A path walked to its end is done (the game's navigation is done), near enough.
+                if m.path.is_empty() && !m.hunting && m.repath > 0 {
+                    m.target = None;
                 }
                 // Head for the next point of the path; a hunter with none goes straight for its quarry.
                 wanted = match m.path.last() {
@@ -5040,6 +5069,73 @@ fn spawn_phantoms(shared: &Shared, list: &mut Vec<Mob>, rng: &mut Rng, awake: &s
 /// Whether a creature can stand in the cell: room for it, and floor under it.
 fn standable(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
     passable(shared, x, y, z) && passable(shared, x, y + 1, z) && firm(shared, x, y - 1, z)
+}
+
+/// How bright a spot is, from 0 to 1, as the game weighs it for where to wander
+/// (its `getLightLevelDependentMagicValue`).
+fn brightness(shared: &Shared, x: i32, y: i32, z: i32) -> f64 {
+    let (sky, block) = shared.world.light_at(x, y, z).unwrap_or((0, 0));
+    let darken = sky_darken(shared.day_time(), shared.weather());
+    let level = f64::from(sky.saturating_sub(darken).max(block)) / 15.0;
+    let ambient = if shared.dim == 1 { 0.1 } else { 0.0 };
+    level / (4.0 - 3.0 * level) * (1.0 - ambient) + ambient
+}
+
+/// How much a creature likes a spot to wander to (the game's `getWalkTargetValue`):
+/// animals grass most, then light; monsters the dark; others any.
+fn walk_value(shared: &Shared, m: &Mob, x: i32, y: i32, z: i32) -> f64 {
+    if m.kind.category() == Category::Creature {
+        if block_here(shared, x, y - 1, z) == "grass_block" { 10.0 } else { brightness(shared, x, y, z) - 0.5 }
+    } else if m.kind.hostile() {
+        0.5 - brightness(shared, x, y, z)
+    } else {
+        0.0
+    }
+}
+
+/// A spot to wander or run to (the game's `LandRandomPos`, or `DefaultRandomPos`
+/// when not `land`): the best of ten tries within `h` blocks across and `v` up or
+/// down, where it could stand, not costly for it to stand on, and (on land) out
+/// of anything solid and not in water.
+fn random_spot(shared: &Shared, m: &Mob, h: i32, v: i32, land: bool, rng: &mut Rng) -> Option<(f64, f64, f64)> {
+    let malus = path_malus(m.kind);
+    let full = |x: i32, y: i32, z: i32| shared.world.block_at_resident(x, y, z).is_some_and(|s| physics::boxes_of(s) == [[0, 0, 0, 64, 64, 64]]);
+    let mut best: Option<((i32, i32, i32), f64)> = None;
+    for _ in 0..10 {
+        let pick = |rng: &mut Rng, r: i32| (rng.next() % (2 * r as u64 + 1)) as i32 - r;
+        let (dx, dy, dz) = (pick(rng, h), pick(rng, v), pick(rng, h));
+        let mut at = ((m.pos.0 + f64::from(dx)).floor() as i32, (m.pos.1 + f64::from(dy)).floor() as i32, (m.pos.2 + f64::from(dz)).floor() as i32);
+        if !(-64..320).contains(&at.1) || !full(at.0, at.1 - 1, at.2) {
+            continue;
+        }
+        if land {
+            while top(shared, at.0, at.1, at.2) != 0 && at.1 < 320 {
+                at.1 += 1;
+            }
+            if water_at(shared, at.0, at.1, at.2) {
+                continue;
+            }
+        }
+        if malus[usize::from(pathfind::type_at(shared, at.0, at.1, at.2))] != 0.0 {
+            continue;
+        }
+        let value = walk_value(shared, m, at.0, at.1, at.2);
+        if best.is_none_or(|b| value > b.1) {
+            best = Some((at, value));
+        }
+    }
+    best.map(|(at, _)| (f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5))
+}
+
+/// On fire, the nearest water within five blocks (three high) to run to (the game's `PanicGoal`).
+fn water_near(shared: &Shared, m: &Mob) -> Option<(f64, f64, f64)> {
+    if m.burning == 0 {
+        return None;
+    }
+    let (x, y, z) = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
+    let mut spots: Vec<(i32, i32, i32)> = (-5..=5).flat_map(|dx| (-1..=1).flat_map(move |dy| (-5..=5).map(move |dz| (x + dx, y + dy, z + dz)))).filter(|p| water_at(shared, p.0, p.1, p.2)).collect();
+    spots.sort_by_key(|p| (p.0 - x).abs() + (p.1 - y).abs() + (p.2 - z).abs());
+    spots.first().map(|p| (f64::from(p.0), f64::from(p.1), f64::from(p.2)))
 }
 
 /// What the pathfinder needs to know of a creature (see `pathfind`).
@@ -8099,6 +8195,48 @@ mod tests {
         }
         let (path, reached) = walk((31.5, -58.0, 0.5), (34, -60, 0));
         assert!(reached, "three down is fine: {path:?}");
+    }
+
+    #[test]
+    fn creatures_wander_now_and_then_as_the_games_do_and_panic_when_hurt() {
+        let shared = flat();
+        let mut rng = Rng(11);
+        let mut m = pig((0.5, -60.0, 0.5));
+        m.wait = 0;
+        m.on_ground = true;
+        let (mut starts, mut still, mut farthest) = (0, 0, 0.0f64);
+        for _ in 0..1200 {
+            let before = m.target;
+            let at = m.pos;
+            step(&shared, &mut m, &mut rng);
+            if before.is_none() && m.target.is_some() {
+                starts += 1;
+                let t = m.target.unwrap();
+                farthest = farthest.max((t.0 - m.pos.0).abs().max((t.1 - m.pos.2).abs()));
+            }
+            if m.pos == at {
+                still += 1;
+            }
+        }
+        // A chance in 120 a tick while idle: a handful of walks a minute, standing still between.
+        assert!((3..=20).contains(&starts), "set off {starts} times");
+        assert!(farthest <= 10.6, "never further than ten blocks: {farthest}");
+        assert!(still > 400, "mostly standing about: {still} still ticks of 1200");
+        // Hurt, it runs to spots close by for two seconds, faster than it walks.
+        let mut m = pig((0.5, -60.0, 0.5));
+        m.on_ground = true;
+        m.panic = 40;
+        let (mut fastest, mut run) = (0.0f64, 0.0);
+        for _ in 0..40 {
+            let at = m.pos;
+            step(&shared, &mut m, &mut rng);
+            let d = (m.pos.0 - at.0).hypot(m.pos.2 - at.2);
+            fastest = fastest.max(d);
+            run += d;
+        }
+        assert!(run > 4.0, "it ran about: {run} blocks");
+        let walking = gait_speed(&m, Gait::Stroll).powi(2) / (1.0 - 0.546);
+        assert!(fastest > walking * 1.2, "at a run: {fastest} against a walk of {walking}");
     }
 
     #[test]
