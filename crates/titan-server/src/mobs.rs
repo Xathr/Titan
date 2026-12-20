@@ -343,6 +343,40 @@ enum Gait {
 /// tick, which settles at 2.16 times the speed squared: a zombie's 0.23 is
 /// 0.114 blocks a tick, a spider's 0.3 is 0.19. What it is doing scales the
 /// speed first, by the factor the game's own goals for that creature use.
+/// What an animal is going after, for how hurried it is about it.
+#[derive(Clone, Copy, PartialEq)]
+enum Goal {
+    Tempt,
+    Breed,
+    Parent,
+}
+
+/// The speed modifier each animal's goals use in the game (its `registerGoals`).
+fn goal_speed(kind: Kind, goal: Goal) -> f64 {
+    match (goal, kind) {
+        (Goal::Tempt, Kind::Cow | Kind::Mooshroom | Kind::Llama | Kind::TraderLlama | Kind::Bee | Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Camel) => 1.25,
+        (Goal::Tempt, Kind::Pig) => 1.2,
+        (Goal::Tempt, Kind::Sheep | Kind::Turtle) => 1.1,
+        (Goal::Tempt, Kind::Cat | Kind::Ocelot) => 0.6,
+        (Goal::Tempt, _) => 1.0,
+        (Goal::Breed, Kind::Rabbit | Kind::Cat | Kind::Ocelot) => 0.8,
+        (Goal::Breed, _) => 1.0,
+        (Goal::Parent, Kind::Cow | Kind::Mooshroom | Kind::Fox | Kind::Panda | Kind::PolarBear | Kind::Bee) => 1.25,
+        (Goal::Parent, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama | Kind::SkeletonHorse | Kind::ZombieHorse) => 1.0,
+        (Goal::Parent, _) => 1.1,
+    }
+}
+
+/// How far off a creature looks at a player (its LookAtPlayerGoal's range).
+fn look_range(kind: Kind) -> f64 {
+    match kind {
+        Kind::Rabbit | Kind::Cat | Kind::Ocelot => 10.0,
+        Kind::Fox => 24.0,
+        Kind::Cow | Kind::Mooshroom | Kind::Pig | Kind::Sheep | Kind::Chicken | Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama | Kind::Panda | Kind::PolarBear => 6.0,
+        _ => 8.0,
+    }
+}
+
 /// The speed the game's MoveControl gives a creature (`setSpeed`): its movement
 /// speed, times how hurried it is (the factor its goals use).
 fn gait_speed(m: &Mob, gait: Gait) -> f64 {
@@ -360,7 +394,8 @@ fn gait_speed(m: &Mob, gait: Gait) -> f64 {
         (Gait::Chase, Kind::PolarBear) => 1.25,
         (Gait::Chase, Kind::Villager) => 0.5,
         (Gait::Chase, _) => 1.0,
-        (Gait::Panic, Kind::Cow | Kind::Mooshroom | Kind::Goat | Kind::Panda | Kind::PolarBear | Kind::Fox | Kind::Armadillo | Kind::Sniffer) => 2.0,
+        (Gait::Panic, Kind::Cow | Kind::Mooshroom | Kind::Goat | Kind::Panda | Kind::PolarBear | Kind::Armadillo | Kind::Sniffer) => 2.0,
+        (Gait::Panic, Kind::Fox) => 2.2,
         (Gait::Panic, Kind::Rabbit) => 2.2,
         (Gait::Panic, Kind::Chicken) => 1.4,
         (Gait::Panic, Kind::Wolf | Kind::Cat) => 1.5,
@@ -1134,6 +1169,13 @@ struct View {
     goal: Option<(f64, f64, f64)>,
     /// Where its quarry was when it last worked out the way to it.
     pathed_to: Option<(f64, f64, f64)>,
+    /// How hurried it is about what it is going to (a goal's speed modifier), if not its usual gait.
+    speed_mod: Option<f64>,
+    /// Ticks it ignores food held out after losing interest; whether it was following some.
+    calm: u16,
+    tempted: bool,
+    /// Ticks it has been going to its mate (they breed after three seconds of it).
+    courting: u16,
 }
 
 struct Mob {
@@ -2551,7 +2593,8 @@ impl Mobs {
                 continue;
             }
             let (kind, at) = (list[i].kind, list[i].pos);
-            let mate = (i + 1..list.len()).find(|&j| list[j].love > 0 && list[j].dead == 0 && list[j].kind == kind && (list[j].pos.0 - at.0).powi(2) + (list[j].pos.1 - at.1).powi(2) + (list[j].pos.2 - at.2).powi(2) < 9.0);
+            let courted = |j: usize| list[i].view.courting >= 60 || list[j].view.courting >= 60;
+            let mate = (i + 1..list.len()).find(|&j| list[j].love > 0 && list[j].dead == 0 && list[j].kind == kind && (list[j].pos.0 - at.0).powi(2) + (list[j].pos.1 - at.1).powi(2) + (list[j].pos.2 - at.2).powi(2) < 9.0 && courted(j));
             if let Some(j) = mate {
                 for k in [i, j] {
                     list[k].love = 0;
@@ -3683,7 +3726,10 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                 } else {
                     m.repath -= 1;
                 }
-                let speed = gait_speed(m, if m.panic > 0 { Gait::Panic } else if m.hunting { Gait::Chase } else { Gait::Stroll });
+                let speed = match m.view.speed_mod {
+                    Some(f) => m.kind.attr().speed * f,
+                    None => gait_speed(m, if m.panic > 0 { Gait::Panic } else if m.hunting { Gait::Chase } else { Gait::Stroll }),
+                };
                 // A point of the path is reached once the body is about over it (the game's
                 // PathNavigation: within half its width, or 0.75 less that for small ones).
                 let width = m.kind.attr().width;
@@ -3906,6 +3952,7 @@ fn quarry_of(m: &Mob) -> Option<Quarry> {
 #[allow(clippy::too_many_arguments)]
 fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Vec<(i32, f32, (f64, f64, f64))>, ticks: i64, rng: &mut Rng) {
     let was_going = std::mem::take(&mut m.hunting);
+    m.view.speed_mod = None;
     if m.panic > 0 {
         return;
     }
@@ -3915,14 +3962,21 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
         flee(m, from);
         return;
     }
-    // Animals in love go to each other.
+    // Animals in love within eight blocks go to each other (the game's BreedGoal),
+    // and have their young after three seconds of it, close together.
     if m.love > 0 {
         if let Some(mate) = around.in_love.iter().filter(|l| l.0 != m.id && l.2 == m.kind && d2(l.1) < 64.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))) {
             m.target = Some((mate.1 .0, mate.1 .2));
             m.hunting = true;
+            m.view.speed_mod = Some(goal_speed(m.kind, Goal::Breed));
+            m.view.courting = m.view.courting.saturating_add(1);
+            m.view.gaze = 1;
+            m.view.gaze_player = false;
+            m.view.gaze_at = (mate.1 .0, mate.1 .1 + m.kind.attr().eye, mate.1 .2);
             return;
         }
     }
+    m.view.courting = 0;
     if let Some((quarry, range, bite)) = quarry_of(m) {
         m.cooldown = m.cooldown.saturating_sub(1);
         let frog = m.kind == Kind::Frog;
@@ -3949,32 +4003,47 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
             return;
         }
     }
-    // Food held out within ten blocks draws it, up to a couple of blocks off.
+    // Food held out within ten blocks draws it, up to two and a half blocks off, looking
+    // at whoever holds it (the game's TemptGoal); when they put it away it pays no heed
+    // to food for five seconds.
     let kind = m.kind;
-    let tempter = around.holding.iter().filter(|h| d2(h.1) < 100.0 && h.2.iter().flatten().any(|item| kind.eats(item))).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)));
+    let tempter = if m.view.calm > 0 {
+        m.view.calm -= 1;
+        None
+    } else {
+        around.holding.iter().filter(|h| d2(h.1) < 100.0 && h.2.iter().flatten().any(|item| kind.eats(item))).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1)))
+    };
     if let Some((_, at, _)) = tempter {
+        m.view.tempted = true;
+        m.view.gaze = 1;
+        m.view.gaze_player = false;
+        m.view.gaze_at = (at.0, at.1 + 1.62, at.2);
         if d2(*at) > 6.25 {
             m.target = Some((at.0, at.2));
             m.hunting = true;
+            m.view.speed_mod = Some(goal_speed(kind, Goal::Tempt));
         } else {
             // Near enough: it stands and looks at them.
             m.target = None;
             m.path.clear();
             m.wait = 10;
-            let yaw = (-(at.0 - pos.0)).atan2(at.2 - pos.2).to_degrees() as f32;
-            if (yaw - m.yaw).abs() > 5.0 {
-                m.yaw = yaw;
-                shared.players.broadcast_near(frame(&MoveEntityPosRot { entity_id: m.id, delta: [0, 0, 0], yaw, pitch: 0.0, on_ground: m.on_ground }), cell(pos.0), cell(pos.2));
-                shared.players.broadcast_near(frame(&RotateHead { entity_id: m.id, yaw }), cell(pos.0), cell(pos.2));
-            }
         }
         return;
     }
+    if std::mem::take(&mut m.view.tempted) {
+        m.view.calm = 100;
+        m.target = None;
+        m.path.clear();
+    }
     // The young keep by a grown one of their kind.
     if m.baby > 0 && m.baby != ALWAYS_A_BABY && ((ticks + i64::from(m.id)).rem_euclid(10) == 0 || was_going) {
-        if let Some((at, _)) = around.grown.iter().filter(|g| g.1 == kind && d2(g.0) < 256.0 && d2(g.0) > 9.0).min_by(|a, b| d2(a.0).total_cmp(&d2(b.0))) {
+        // The game's FollowParentGoal: after the nearest grown one within eight blocks
+        // (sixteen once going) until within three.
+        let reach = if was_going { 256.0 } else { 64.0 };
+        if let Some((at, _)) = around.grown.iter().filter(|g| g.1 == kind && d2(g.0) < reach).min_by(|a, b| d2(a.0).total_cmp(&d2(b.0))).filter(|g| d2(g.0) > 9.0) {
             m.target = Some((at.0, at.2));
             m.hunting = true;
+            m.view.speed_mod = Some(goal_speed(kind, Goal::Parent));
             return;
         }
     }
@@ -5315,7 +5384,8 @@ fn look_about(m: &mut Mob, players: &[(f64, f64, f64)], rng: &mut Rng) {
     }
     let eye = m.pos.1 + m.kind.attr().height * 0.85;
     let d2 = |p: &(f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
-    let nearest = players.iter().filter(|p| d2(p) < 8.0 * 8.0).min_by(|a, b| d2(a).total_cmp(&d2(b))).copied();
+    let range = look_range(m.kind);
+    let nearest = players.iter().filter(|p| d2(p) < range * range).min_by(|a, b| d2(a).total_cmp(&d2(b))).copied();
     let looking_at = if let (true, Some((tx, tz))) = (m.hunting, m.target) {
         // At its quarry: the player standing there, or the spot.
         let quarry = players.iter().find(|p| (p.0 - tx).powi(2) + (p.2 - tz).powi(2) < 2.0).map(|p| (p.0, p.1 + 1.62, p.2));
@@ -7572,9 +7642,10 @@ mod tests {
         // A cow eight blocks from the player and their wheat; a pig that does not care for wheat.
         let cow = add(Kind::Cow, (20.5, 12.5), 0);
         let pig = add(Kind::Pig, (12.5, 20.5), 0);
-        // A lamb a long way from the only grown sheep; a wolf with that sheep in sight.
+        // A lamb seven blocks from the only grown sheep (within the eight the game's young
+        // look for a parent in); a wolf with that sheep in sight.
         let sheep = add(Kind::Sheep, (40.5, 40.5), 0);
-        let lamb = add(Kind::Sheep, (40.5, 52.5), GROW_TICKS);
+        let lamb = add(Kind::Sheep, (40.5, 47.5), GROW_TICKS);
         let wolf = add(Kind::Wolf, (52.5, 40.5), 0);
         // A creeper with a cat beside it, and a hen about to lay.
         let creeper = add(Kind::Creeper, (-20.5, -20.5), 0);
@@ -7591,7 +7662,7 @@ mod tests {
         // The wolf has been at the sheep (dead or hurt), and the lamb came toward where it was.
         let sheep_now = shared.mobs.state().list.iter().find(|m| m.id == sheep).map(|m| (m.health, m.dead));
         assert!(sheep_now.is_none_or(|(health, dead)| health < 8.0 || dead > 0), "{sheep_now:?}");
-        assert!(at(lamb).is_some_and(|p| p.2 < 50.0), "{:?}", at(lamb));
+        assert!(at(lamb).is_some_and(|p| p.2 < 46.0), "{:?}", at(lamb));
         let _ = wolf;
         // Milk from the cow, stew from a mooshroom; a shorn mooshroom is a cow.
         assert_eq!(shared.mobs.milk(&shared, cow, "bucket"), Some("milk_bucket"));
