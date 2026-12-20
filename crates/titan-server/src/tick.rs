@@ -17,6 +17,9 @@ const CLOCK_SYNC_TICKS: i64 = 20;
 /// Ticks between checks for whether the world generator can let go of its caches.
 const IDLE_CHECK_TICKS: i64 = 200;
 
+/// How long the fluids of newly made chunks may take to look over a tick.
+const NEW_FLUIDS_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+
 pub async fn run(shared: Arc<Shared>) {
     let mut ticker = interval(shared.timing.tick_interval);
     // If the server falls behind, skip ticks instead of bursting to catch up.
@@ -58,32 +61,49 @@ pub async fn run(shared: Arc<Shared>) {
 
         let started = Instant::now();
         let ticks = shared.advance_world();
+        let mut lap = Lap::new();
         for dim in shared.dimensions() {
-            tick_dimension(&dim, ticks);
+            tick_dimension(&dim, ticks, &mut lap);
         }
         shared.plugins.deliver_network(&shared);
+        lap.mark("plugin network");
         shared.players.sync_entities();
+        lap.mark("entity sync");
         if ticks % CLOCK_SYNC_TICKS == 0 {
             shared.players.broadcast_everywhere(shared.time_frame());
         }
         let took = started.elapsed();
         shared.stats.record(started, took);
         if took > shared.timing.tick_interval {
-            warn!(?took, "tick took longer than its budget");
+            let (slowest, part) = lap.worst;
+            if slowest == "creatures" {
+                // Which part of theirs.
+                let (within, within_took) = shared.mobs.slowest_part();
+                warn!(?took, slowest, ?part, within, ?within_took, "tick took longer than its budget");
+            } else {
+                warn!(?took, slowest, ?part, "tick took longer than its budget");
+            }
         }
     }
 }
 
 /// One tick of one dimension: its fluids, fire, falling blocks, creatures and so on.
-fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
+fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
     {
         // Fluids of chunks made just now settle. Only those with air beside or
         // under them can move, and chunks already let go of are skipped, as reading
         // them would mean making them again in the middle of a tick.
-        let pending = shared.world.take_pending_fluids();
+        let mut pending = shared.world.take_pending_fluids();
         if !pending.is_empty() {
             let blocks = shared.world.blocks();
-            for pos in pending {
+            // A few milliseconds a tick: what is left waits for the next.
+            let started = Instant::now();
+            while let Some(pos) = pending.pop() {
+                if started.elapsed() > NEW_FLUIDS_BUDGET {
+                    pending.push(pos);
+                    shared.world.return_pending_fluids(pending);
+                    break;
+                }
                 if !shared.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
                     continue;
                 }
@@ -96,9 +116,13 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
                 }
             }
         }
+        lap.mark("fluids of new chunks");
         shared.run_scheduled(ticks);
+        lap.mark("scheduled blocks");
         crate::redstone::tick(shared, ticks);
+        lap.mark("redstone");
         shared.vehicles.tick(shared);
+        lap.mark("vehicles");
         shared.splashes.tick(shared);
         shared.throws.tick(shared);
         shared.orbs.tick(shared, ticks);
@@ -107,27 +131,40 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
         shared.frames.tick(shared);
         shared.vaults.tick(shared);
         crate::brewing::tick(shared);
+        lap.mark("projectiles and blocks");
         crate::nature::tick(shared);
+        lap.mark("random ticks");
         crate::gravity::tick(shared, ticks);
+        lap.mark("falling blocks");
         crate::leaves::tick(shared, ticks);
+        lap.mark("leaves");
         crate::explosion::tick(shared, ticks);
+        lap.mark("explosions");
         crate::fire::tick(shared, ticks);
+        lap.mark("fire");
         crate::arrows::tick(shared);
         shared.shots.tick(shared);
+        lap.mark("arrows and shots");
         shared.sculk.tick(shared, ticks);
+        lap.mark("sculk");
         shared.raids.tick(shared, ticks);
+        lap.mark("raids");
         shared.plugins.tick(shared, ticks);
         if ticks % 20 == 0 {
             shared.plugins.on_second(shared);
         }
+        lap.mark("plugins");
         if ticks % crate::hopper::EVERY == 0 {
             crate::hopper::tick(shared);
         }
+        lap.mark("hoppers");
         if ticks % 20 == 0 {
             crate::farming::tick(shared);
             crate::farming::pass_night(shared);
         }
+        lap.mark("farming");
         shared.drops.tick(shared);
+        lap.mark("dropped items");
         for (who, trigger, creature, variety) in shared.mobs.take_earned() {
             crate::advancements::award(shared, who, trigger, &crate::advancements::Event { entity: Some(creature), variant: variety.as_deref(), ..Default::default() });
         }
@@ -135,14 +172,19 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
             // Load that chunk in the background so creatures can appear there next time.
             let world = std::sync::Arc::clone(shared);
             tokio::task::spawn_blocking(move || {
+                crate::stats::background_thread();
                 world.world.block_at(cx * 16, 64, cz * 16);
             });
         }
+        lap.mark("creatures");
+        // The light and biomes creatures asked about, likewise.
+        crate::mobs::Mobs::work_out_wanted(shared);
         // The creatures of new chunks' structures are worked out in the background.
         let wanted = shared.mobs.wanted_creatures();
         if !wanted.is_empty() {
             let world = std::sync::Arc::clone(shared);
             tokio::task::spawn_blocking(move || {
+                crate::stats::background_thread();
                 for chunk in wanted {
                     let found = world.world.structure_creatures(chunk.0, chunk.1);
                     world.mobs.creatures_found(chunk, found);
@@ -150,9 +192,33 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64) {
             });
         }
         shared.tick_furnaces();
+        lap.mark("furnaces");
         shared.fight.tick(shared, ticks);
+        lap.mark("fights");
         if ticks % IDLE_CHECK_TICKS == 0 {
             shared.world.trim_idle_generation();
+        }
+        lap.mark("generator caches");
+    }
+}
+
+/// Times the parts of a tick, keeping the slowest, so a slow tick can say what held it up.
+struct Lap {
+    last: Instant,
+    worst: (&'static str, std::time::Duration),
+}
+
+impl Lap {
+    fn new() -> Self {
+        Lap { last: Instant::now(), worst: ("", std::time::Duration::ZERO) }
+    }
+
+    fn mark(&mut self, part: &'static str) {
+        let now = Instant::now();
+        let took = now - self.last;
+        self.last = now;
+        if took > self.worst.1 {
+            self.worst = (part, took);
         }
     }
 }

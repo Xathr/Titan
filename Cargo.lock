@@ -1223,6 +1223,8 @@ dependencies = [
  "toml",
  "ureq",
  "uuid",
+ "wasmi",
+ "wat",
 ]
 
 [[package]]

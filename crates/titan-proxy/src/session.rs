@@ -85,6 +85,8 @@ struct Session {
     /// answer goes on only if it matches, so a late answer to the old server's
     /// does not get the player thrown off the new one.
     last_ping: Option<Vec<u8>>,
+    /// The server the player was last on, for plugins' `on_switch`.
+    previous: String,
 }
 
 /// Serves a player who is through login until they leave.
@@ -96,6 +98,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
     let player = Arc::new(Player::new(who.clone(), tx));
     proxy.join(player.clone());
     info!("§a+ §f{}§r joined from {}§7 (Minecraft {}, {} online)", who.name, who.addr.ip(), crate::ids::version_name(who.protocol), proxy.online());
+    proxy.plugins.on_join(&proxy, &who.name);
     let _slot = client.slot;
     let mut session = Session {
         proxy: proxy.clone(),
@@ -121,6 +124,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
         spawned: false,
         listed: Vec::new(),
         last_ping: None,
+        previous: String::new(),
     };
     session.serve().await;
     if let Some((_, connecting)) = session.pending.take() {
@@ -128,6 +132,7 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
     }
     proxy.leave(&player);
     info!("§c- §f{}§r left§7 ({} online)", session.who.name, proxy.online());
+    proxy.plugins.on_leave(&proxy, &session.who.name);
 }
 
 async fn fill(backend: &mut Option<Backend>) -> std::io::Result<()> {
@@ -443,7 +448,9 @@ impl Session {
             // The proxy's own commands go into the list, so the game completes them too.
             self.commands_watch = 0;
             let config = self.proxy.config();
-            return Ok(match crate::commands::with_proxy_commands(&body, &config, self.is_admin(), self.who.protocol) {
+            let admin = self.is_admin();
+            let plugin_commands: Vec<String> = self.proxy.plugins.commands().into_iter().filter(|c| admin || !c.op_only).map(|c| c.name).collect();
+            return Ok(match crate::commands::with_commands(&body, &config, admin, self.who.protocol, &plugin_commands) {
                 Some(tree) => {
                     self.client_out.queue(id, &tree);
                     false
@@ -672,6 +679,8 @@ impl Session {
     async fn install(&mut self, mut new: Backend) -> Result<(), Gone> {
         info!("§f{}§r is on §b{}", self.who.name, new.name);
         self.player.set_server(&new.name);
+        let from = std::mem::replace(&mut self.previous, new.name.clone());
+        self.proxy.plugins.on_switch(&self.proxy, &self.who.name, &from, &new.name);
         self.tried.clear();
         self.limbo = None;
         self.commands_watch = 64;
@@ -767,6 +776,16 @@ impl Session {
 
     /// A command the player typed. True if it was one of the proxy's own.
     async fn command(&mut self, line: &str) -> Result<bool, Gone> {
+        // Plugins hear it first; one may stop it, or it may be a plugin's own command.
+        let proxy = self.proxy.clone();
+        let mut said = Vec::new();
+        let taken = proxy.plugins.command(&proxy, &self.who.name, line, self.is_admin(), &mut |text| said.push(text));
+        for text in said {
+            self.chat(&text);
+        }
+        if taken {
+            return Ok(true);
+        }
         let mut words = line.split_ascii_whitespace();
         let config = self.proxy.config();
         match words.next().map(str::to_ascii_lowercase).as_deref() {

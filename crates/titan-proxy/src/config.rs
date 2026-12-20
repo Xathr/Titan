@@ -81,7 +81,7 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             bind: "0.0.0.0:25565".to_owned(),
-            motd: "§bA Titan Proxy server".to_owned(),
+            motd: "§#ffc896§lT§#fbad6a§lI§#f5873a§lT§#df6d2a§lA§#c9541a§lN §#b8eef9§lP§#86d6e9§lR§#4fb8d2§lO§#3a9cb6§lX§#24809a§lY §7Every server, one address\n§#b8eef9Join and pick where to play".to_owned(),
             max_players: 100,
             online_mode: true,
             session_server: "https://sessionserver.mojang.com".to_owned(),
@@ -99,7 +99,7 @@ impl Default for Config {
             disabled_plugin_requests: Vec::new(),
             whitelist: None,
             maintenance: false,
-            maintenance_motd: "§cDown for maintenance.\n§7Back soon!".to_owned(),
+            maintenance_motd: "§#f5873a§lTITAN §#4fb8d2§lPROXY §8| §cDown for maintenance\n§7Back soon, thanks for waiting".to_owned(),
             show_players_in_list: true,
             health_check_seconds: 10,
             usage_report_seconds: 60,
@@ -212,19 +212,20 @@ bind = "0.0.0.0:25565"
 
 # Shown in the game's server list. Colours, a second line and {online}/{max} work
 # here as in [messages] at the end of this file.
-motd = "&bA Titan Proxy server"
+motd = "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &#b8eef9&lP&#86d6e9&lR&#4fb8d2&lO&#3a9cb6&lX&#24809a&lY &7Every server, one address\n&#b8eef9Join and pick where to play"
 max_players = 100
 
 # Ask the first server in `try` for the server list entry instead of using the two lines above.
 ping_passthrough = false
 # Show who is online when the mouse is over the player count in the server list.
 show_players_in_list = true
-# A picture for the server list: put a 64x64 PNG called server-icon.png beside this file.
+# A picture for the server list: put a 64x64 PNG called server-icon.png beside this file
+# (without one, the server list shows Titan Proxy's logo).
 
 # Start with the network closed to everyone but admins, with this message in the server
 # list. "maintenance on" and "maintenance off" in the console switch it while running.
 maintenance = false
-maintenance_motd = "&cDown for maintenance.\n&7Back soon!"
+maintenance_motd = "&#f5873a&lTITAN &#4fb8d2&lPROXY &8| &cDown for maintenance\n&7Back soon, thanks for waiting"
 
 # Check each player's account with Mojang. Leave on unless every player is offline-mode.
 # The servers behind the proxy must have their own online mode OFF: the proxy does the checking.

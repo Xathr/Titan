@@ -127,7 +127,7 @@ impl Default for Config {
         Self {
             address: IpAddr::from([0, 0, 0, 0]),
             port: 25565,
-            motd: "A Titan Minecraft Server".to_owned(),
+            motd: "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game".to_owned(),
             max_players: 20,
             worker_threads: 0,
             view_distance: 8,

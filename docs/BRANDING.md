@@ -19,18 +19,28 @@ Longer version, for a store page or the GitHub "About" box:
 
 ## Logo
 
-[`logo/titan.svg`](logo/titan.svg): a block moon with a ring around it. Titan
-is Saturn's largest moon, so the logo is a rust-orange block in orbit, with a
-serifed, blade-pointed **T** wrapped around its front corner, a glowing core
-on top, and a double ice-blue ring carrying a small block of its own. It is an SVG, so it
-scales to any size; a 64 by 64 copy is the default icon in the server list.
+The logos are made of plain shapes, in the same style as
+[Magnox Resources](https://github.com/Xathr/MagnoxResources): letters built from
+thick square-ended strokes, and a mark of four angular shards in four shades of
+one colour.
 
-Ready-made copies: [`logo/titan.png`](logo/titan.png) (512 by 512) and
-[`logo/social.png`](logo/social.png) (1280 by 640, for the picture GitHub shows
-when the repository is shared: repository Settings, "Social preview").
+Titan's mark is a **T** of four shards, its bar dipping to a notch in the middle
+and its stem coming to a point, in shades of rust orange:
 
-Titan Proxy has its own, [`logo/titan-proxy.svg`](logo/titan-proxy.svg) (and
-[`logo/titan-proxy.png`](logo/titan-proxy.png), 512 by 512). It is the same
-block and ring with the colours the other way round, an ice-blue block inside
-an orange ring, and three small orange blocks on the ring for the servers
-behind the proxy.
+- [`logo/titan-wordmark.svg`](logo/titan-wordmark.svg): **TITAN** and the mark,
+  for the top of a page.
+- [`logo/titan.svg`](logo/titan.svg): the mark alone on a dark rounded square,
+  for an icon; [`logo/titan.png`](logo/titan.png) is a 512 by 512 copy, and a
+  64 by 64 one is the default icon in the server list.
+- [`logo/social.png`](logo/social.png): 1280 by 640, for the picture GitHub
+  shows when the repository is shared (repository Settings, "Social preview").
+
+Titan Proxy uses the same T in shades of ice blue, between the two words, as
+**TITAN ✦ PROXY**:
+
+- [`logo/titan-proxy-wordmark.svg`](logo/titan-proxy-wordmark.svg), with a
+  deep teal **PROXY** for light backgrounds, and
+  [`logo/titan-proxy-wordmark-dark.svg`](logo/titan-proxy-wordmark-dark.svg),
+  with a lighter one for dark backgrounds.
+- [`logo/titan-proxy.svg`](logo/titan-proxy.svg) and
+  [`logo/titan-proxy.png`](logo/titan-proxy.png): the mark alone, for an icon.

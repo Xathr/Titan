@@ -61,7 +61,14 @@ fn argument(out: &mut Vec<u8>, name: &str, how: Typed, runs: bool, children: std
 /// `None` if the tree is not laid out the way the game and the usual servers
 /// write it (root first), in which case it is passed on as it came: the
 /// commands still work, they just are not suggested.
+#[cfg(test)]
 pub fn with_proxy_commands(body: &[u8], config: &Config, admin: bool, protocol: i32) -> Option<Vec<u8>> {
+    with_commands(body, config, admin, protocol, &[])
+}
+
+/// As [`with_proxy_commands`], with the commands plugins added (each taking
+/// whatever is typed after it) as well.
+pub fn with_commands(body: &[u8], config: &Config, admin: bool, protocol: i32, plugin_commands: &[String]) -> Option<Vec<u8>> {
 
     let (count, mut at) = varint_whole(body).ok()?;
     // The first node must be the root, and the packet must end by saying so.
@@ -123,6 +130,13 @@ pub fn with_proxy_commands(body: &[u8], config: &Config, admin: bool, protocol: 
         argument(&mut added, "player", Typed::OneWord, false, first..last, protocol);
         names.for_each(|name| literal(&mut added, name, 0..0));
         next = last;
+    }
+    // The plugins' commands: /name, and /name with anything after it.
+    for name in plugin_commands.iter().filter(|name| !name.is_empty() && !name.contains(' ')) {
+        top.push(next);
+        literal(&mut added, name, next + 1..next + 2);
+        argument(&mut added, "arguments", Typed::RestOfLine, true, 0..0, protocol);
+        next += 2;
     }
     if top.is_empty() {
         return None;

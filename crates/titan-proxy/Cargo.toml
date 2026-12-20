@@ -23,7 +23,10 @@ miniz_oxide = "0.9"
 titan-protocol.workspace = true
 titan-multiversion.workspace = true
 ureq = { version = "2", default-features = false, features = ["tls"] }
+# Plugins: WebAssembly run in a small sandboxed interpreter, as Titan's are.
+wasmi = { version = "0.46", default-features = false, features = ["std"] }
 
 [dev-dependencies]
+wat = "1"
 rsa = "0.9"
 rand_core = { version = "0.6", features = ["getrandom"] }

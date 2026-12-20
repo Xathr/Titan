@@ -287,6 +287,62 @@ pub extern "C" fn on_http(body: *const u8, len: usize, id: i32, status: i32) {
 }
 ```
 
+## Plugins for Titan Proxy
+
+Titan Proxy runs plugins too, written the same way with the same
+`titan-plugin` library, and built the same way. Put the `.wasm` file in the
+`plugins` folder beside `titan-proxy.toml` and restart the proxy, or type
+`plugins reload` in its console (`plugins` on its own lists what is loaded
+and the commands they add).
+
+A plugin on the proxy sees the whole network: everyone on the proxy, and
+which server each player is on. Many calls are the same as the server's, and
+a plugin that only uses those runs on either:
+
+| Call | On the proxy |
+|---|---|
+| `log`, `broadcast`, `tell` | The console, everyone on the network, one player. |
+| `kick` | Off the network altogether. |
+| `register_command`, `on_command!` | A command anyone on the network can use, on any server, shown in the game's suggestions. |
+| `run_command` | A proxy console command, like `send Amy survival` or `alert hello`. |
+| `player_count`, `online_players`, `uuid` | Everyone on the proxy. |
+| `is_op` | Whether the player is one of the proxy's admins. |
+| storage, `read_config`, `write_default_config` | As on the server, in `plugins/<name>.data` and `plugins/<name>.toml`. |
+| `schedule`, `cancel_timer` | Timers in ticks, twenty a second, as on the server. They run whether or not anyone is online. |
+| `now_millis`, `random` | As on the server. |
+
+and the proxy has its own, in `titan_plugin::proxy`:
+
+| Call | What it does |
+|---|---|
+| `proxy::send_to_server(player, server)` | Sends a player to a server, or to a group from `[groups]`. |
+| `proxy::server_of(player)` | The server a player is on. |
+| `proxy::servers()` | The servers in `titan-proxy.toml`. |
+| `proxy::players_on(server)` | How many players are on a server, or `None` if it isn't answering. |
+
+Its events are `on_load!`, `on_join!` and `on_leave!` (joining and leaving
+the network), `on_switch!` (a player arrived on a server: `|player, from, to|`,
+with `from` empty when they've just joined), `on_command!`,
+`on_command_any!` (any command a player types, before the proxy or the
+server sees it; return true to stop it), `on_timer!`, `on_second!` and
+`on_server_stop!`. The proxy doesn't see chat, so there is no `on_chat!`.
+
+A plugin that uses a call only the server has (blocks, inventories,
+creatures and so on) won't load on the proxy, and the console says so.
+
+```rust
+use titan_plugin::*;
+
+// /lobby from anywhere on the network, and a welcome on every server.
+on_load!(|| register_command("lobby", "go back to the lobby", false));
+
+on_command!(|player, _line| proxy::send_to_server(player, "lobby"));
+
+on_switch!(|player, _from, to| {
+    tell(player, &format!("§7You are on §b{to}§7 ({} here)", proxy::players_on(to).unwrap_or(0)));
+});
+```
+
 ## Other languages
 
 Any language that can build a WebAssembly module with imports from `titan`

@@ -1178,7 +1178,11 @@ async fn turned_away(addr: SocketAddr, name: &str) -> String {
 #[tokio::test]
 async fn maintenance_closes_the_network_to_everyone_but_admins() {
     let lobby = Server::start(kind("lobby")).await;
-    let (addr, proxy) = proxy_with(&[("lobby", &lobby)], |config| config.admins = vec!["Boss".to_owned()]).await;
+    let (addr, proxy) = proxy_with(&[("lobby", &lobby)], |config| {
+        config.admins = vec!["Boss".to_owned()];
+        config.maintenance_motd = "§cDown for maintenance.\n§7Back soon!".to_owned();
+    })
+    .await;
 
     let (_someone, ids) = join(addr, "Someone").await;
     let (mut boss, _) = join(addr, "Boss").await;

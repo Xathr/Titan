@@ -443,7 +443,10 @@ where
                 let group: Vec<(i32, i32)> = to_send.iter().skip(ready).take(GENERATE_AHEAD).copied().collect();
                 let world = std::sync::Arc::clone(&shared);
                 let count = group.len();
-                ahead = Some((count, tokio::task::spawn_blocking(move || world.world.generate_missing(&group))));
+                ahead = Some((count, tokio::task::spawn_blocking(move || {
+                    crate::stats::background_thread();
+                    world.world.generate_missing(&group);
+                })));
             }
             done = async { (&mut ahead.as_mut().expect("guarded").1).await }, if ahead.is_some() => {
                 let (count, _) = ahead.take().expect("guarded");
@@ -1248,9 +1251,9 @@ where
                                 }
                             }
                         }
-                        // The blow still pushes them back a little.
-                        let _ = attacker;
-                        write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity: (push.0 * 0.2, 0.0, push.1 * 0.2) }).await?;
+                        // The blow still pushes them back a little; a ravager blocked is stunned, or throws them hard.
+                        let velocity = shared.mobs.blocked_by_shield(&shared, attacker, slot.position()).unwrap_or((push.0 * 0.2, 0.0, push.1 * 0.2));
+                        write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity }).await?;
                         (0.0, None)
                     }
                     _ => (dealt, hit_by),

@@ -67,14 +67,20 @@ impl Player {
     }
 }
 
-/// The picture for the server list, if `server-icon.png` is in `dir` and is a
-/// PNG of a sensible size: as the text the game expects.
+/// Titan Proxy's own picture for the server list: its logo, 64 by 64.
+const DEFAULT_ICON: &[u8] = include_bytes!("../data/icon.png");
+
+/// The picture for the server list, as the text the game expects: `server-icon.png`
+/// in `dir` if it is there and a PNG of a sensible size, otherwise the proxy's logo.
 fn read_icon(dir: &Path) -> Option<Arc<str>> {
-    let bytes = std::fs::read(dir.join("server-icon.png")).ok()?;
-    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") || bytes.len() > 64 * 1024 {
-        crate::warn!("server-icon.png is not a PNG of 64 KB or less, so it is not shown");
-        return None;
-    }
+    let bytes = match std::fs::read(dir.join("server-icon.png")) {
+        Ok(bytes) if bytes.starts_with(b"\x89PNG\r\n\x1a\n") && bytes.len() <= 64 * 1024 => bytes,
+        Ok(_) => {
+            crate::warn!("server-icon.png is not a PNG of 64 KB or less, so the proxy's own picture is shown");
+            DEFAULT_ICON.to_vec()
+        }
+        Err(_) => DEFAULT_ICON.to_vec(),
+    };
     Some(format!("data:image/png;base64,{}", base64(&bytes)).into())
 }
 
@@ -164,6 +170,8 @@ pub struct Proxy {
     pub connections: AtomicUsize,
     /// The last server list entry fetched from a server, and when (for `ping_passthrough`).
     pub status_cache: Mutex<HashMap<i32, (std::time::Instant, String)>>,
+    /// The plugins in the `plugins` folder beside the settings.
+    pub plugins: crate::plugins::Plugins,
 }
 
 impl Proxy {
@@ -172,7 +180,8 @@ impl Proxy {
         let dir = path.parent().map(Path::to_owned).unwrap_or_default();
         let maintenance = AtomicBool::new(config.maintenance);
         let icon = RwLock::new(if path.as_os_str().is_empty() { None } else { read_icon(&dir) });
-        Self { config: RwLock::new(Arc::new(config)), path, limiter: Limiter::default(), maintenance, down: RwLock::new(HashSet::new()), icon, keys: ServerKeys::deferred(), agent, players: Mutex::new(HashMap::new()), connections: AtomicUsize::new(0), status_cache: Mutex::new(HashMap::new()) }
+        let plugins = crate::plugins::Plugins::load((!path.as_os_str().is_empty()).then(|| dir.join("plugins")));
+        Self { config: RwLock::new(Arc::new(config)), path, limiter: Limiter::default(), maintenance, down: RwLock::new(HashSet::new()), icon, keys: ServerKeys::deferred(), agent, players: Mutex::new(HashMap::new()), connections: AtomicUsize::new(0), status_cache: Mutex::new(HashMap::new()), plugins }
     }
 
     /// The settings as they are now.

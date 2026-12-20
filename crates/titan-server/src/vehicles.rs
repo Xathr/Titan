@@ -196,7 +196,6 @@ impl Vehicles {
         });
         let v = Vehicle { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos, vel: (0.0, 0.0, 0.0), yaw, rider: None, push: None, damage: 0.0, hurt: 0, sent: pos, store };
         shared.players.broadcast(frame(&v.spawn()));
-        sound(shared, if KINDS[kind].2 { "entity.minecart.inside" } else { "entity.boat.paddle_water" }, pos, 0.0);
         self.list().push(v);
     }
 
@@ -334,7 +333,6 @@ impl Vehicles {
                 }
                 shared.world.entities().remove(store_pos(n));
             }
-            sound(shared, if v.on_rails() { "entity.minecart.riding" } else { "entity.boat.paddle_land" }, v.pos, 0.0);
         }
         true
     }
@@ -364,12 +362,6 @@ impl Vehicles {
                 v.sent = v.pos;
             }
         }
-    }
-}
-
-fn sound(shared: &Shared, name: &str, at: (f64, f64, f64), _pitch: f32) {
-    if let Some(sound) = crate::sounds::id(name) {
-        shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::NEUTRAL, pos: at, volume: 1.0, pitch: 1.0 }), at.0.floor() as i32, at.2.floor() as i32);
     }
 }
 

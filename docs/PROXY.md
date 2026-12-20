@@ -1,4 +1,4 @@
-<p align="center"><img src="logo/titan-proxy.svg" alt="Titan Proxy logo" width="140"></p>
+<p align="center"><picture><source media="(prefers-color-scheme: dark)" srcset="logo/titan-proxy-wordmark-dark.svg"><img src="logo/titan-proxy-wordmark.svg" alt="Titan Proxy" width="520"></picture></p>
 
 # Titan Proxy
 
@@ -263,8 +263,8 @@ starts, so a typo can't silently do nothing.
 motd = "&#ff8800&lMy Network\n&7{online}/{max} online"
 ```
 
-- For a picture, put a 64 by 64 PNG called `server-icon.png` next to
-  `titan-proxy.toml`.
+- The picture is Titan Proxy's logo. For your own, put a 64 by 64 PNG called
+  `server-icon.png` next to `titan-proxy.toml`.
 - Hovering over the player count shows up to twelve names. Set
   `show_players_in_list = false` to hide them.
 - `[host_motd]` gives each address in `[forced_hosts]` its own text.
@@ -314,6 +314,7 @@ Type these into the proxy's window:
 | `alert <message>` | Say something to everyone. |
 | `maintenance on [kick]`, `maintenance off` | Close or open the network. |
 | `reload` | Read `titan-proxy.toml` again. |
+| `plugins [reload]` | The plugins loaded and the commands they add (and load them again). |
 | `stats` | CPU and RAM in use, and how much data has passed through. |
 | `stop` | Shut down. |
 
@@ -375,9 +376,17 @@ straight through. And remember that with `online_mode` on, everything to
 and from players is encrypted, which is the one cost that grows with
 traffic.
 
+## Plugins
+
+The proxy runs its own plugins: `.wasm` files in the `plugins` folder beside
+`titan-proxy.toml`, written in Rust with the same library as Titan's server
+plugins. They can greet players, add commands that work across the network,
+send players between servers and keep track of who is where. See
+[Plugins for Titan Proxy](PLUGINS.md#plugins-for-titan-proxy).
+
 ## What it doesn't do
 
-- It can't run Velocity or BungeeCord plugins.
+- It can't run Velocity or BungeeCord plugins (it has [its own](#plugins)).
 - It doesn't translate between Minecraft versions.
 - Minecraft older than 1.8 and Bedrock players can't join through it.
 

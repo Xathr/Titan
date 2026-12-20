@@ -23,7 +23,7 @@ pub struct Arrow {
     age: u32,
     damage: f32,
     /// The creature that shot it, which it cannot hit.
-    owner: i32,
+    pub(crate) owner: i32,
     /// What it does to whoever it hits (a stray's slows them).
     effect: Option<crate::effects::Effect>,
     /// The player who shot it, if one did: then it hits creatures too, and
