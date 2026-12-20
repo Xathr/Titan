@@ -238,6 +238,7 @@ mod tests {
             address: [127, 0, 0, 1].into(),
             port: 0,
             view_distance: 2,
+            multiversion: true,
             world_dir: std::path::PathBuf::new(),
             autosave_seconds: 0,
             online_mode: false,

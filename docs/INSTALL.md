@@ -124,7 +124,7 @@ they're added to your file without touching what you've set.
 | `pvp` | `true` | Whether players can hurt each other. |
 | `spawn_animals`, `spawn_monsters` | `true` | Turn mobs off entirely. |
 | `monsters_per_player`, `animals_per_player` | `70`, `10` | How many are kept round each player. These are the game's own numbers. |
-| `multiversion` | `true` | Let other Minecraft versions join. |
+| `multiversion` | `false` | Let other Minecraft versions join. |
 | `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. |
 | `autosave_seconds` | `30` | How often changes are written to disk. |
 
@@ -210,8 +210,8 @@ Keep `online_mode` on once you do this.
 
 ## Players on other Minecraft versions
 
-With `multiversion = true`, players on 1.13 up to 26.3 can join a 26.4.1
-server. Titan translates what they send and receive. Blocks and items their
+It's off by default. With `multiversion = true`, players on 1.13 up to 26.3
+can join a 26.4.1 server. Titan translates what they send and receive. Blocks and items their
 version doesn't have show up as the closest thing it does have.
 
 `allowed_versions` narrows it down. Each entry is `"*"` for everything, one

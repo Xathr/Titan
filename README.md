@@ -80,7 +80,7 @@ autosave_seconds = 30       # 0 only saves on shutdown
 compression_threshold = 256 # -1 turns compression off
 compress_local = false      # don't bother compressing for LAN players
 online_mode = true
-multiversion = true         # let older clients in
+multiversion = false        # true lets older clients in
 allowed_versions = ["*"]    # or e.g. ["1.21.*", "26.1-26.3"]
 ```
 
