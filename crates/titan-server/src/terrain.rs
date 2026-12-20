@@ -509,6 +509,13 @@ impl Generator {
         self.built().map(|v| std::mem::take(&mut *v.pending_fluids.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default()
     }
 
+    /// Puts back fluids not got to this tick, for the next.
+    pub fn return_pending_fluids(&self, left: Vec<(i32, i32, i32)>) {
+        if let Some(v) = self.built() {
+            v.pending_fluids.lock().unwrap_or_else(|e| e.into_inner()).extend(left);
+        }
+    }
+
     /// How much the generator's caches hold, for measuring.
     #[cfg(test)]
     pub fn cache_bytes(&self) -> [(usize, usize); 3] {

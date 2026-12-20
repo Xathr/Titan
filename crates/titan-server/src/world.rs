@@ -289,11 +289,13 @@ struct Chunk {
     sections: Vec<Section>,
     /// The encoded chunk (everything after its coordinates), until the next edit.
     encoded: Mutex<Option<Arc<[u8]>>>,
+    /// Counts its edits, so an encoding made without the lock held can tell if it is out of date.
+    version: u64,
 }
 
 impl Chunk {
     fn from_sections(sections: Vec<Section>) -> Self {
-        Self { sections, encoded: Mutex::new(None) }
+        Self { sections, encoded: Mutex::new(None), version: 0 }
     }
 
     /// Whether every block equals the generated ones.
@@ -306,6 +308,7 @@ impl Chunk {
 
     fn invalidate(&mut self) {
         *self.encoded.get_mut().unwrap_or_else(|e| e.into_inner()) = None;
+        self.version += 1;
     }
 }
 
@@ -707,6 +710,11 @@ impl World {
         self.generator.take_pending_fluids()
     }
 
+    /// Puts back fluids not got to this tick, for the next.
+    pub fn return_pending_fluids(&self, left: Vec<(i32, i32, i32)>) {
+        self.generator.return_pending_fluids(left);
+    }
+
     /// Lets go of what the terrain generator keeps once nothing was made for a while.
     pub fn trim_idle_generation(&self) {
         if self.generator.trim_if_idle(std::time::Duration::from_secs(8)) {
@@ -767,13 +775,17 @@ impl World {
             let keys: Vec<(i32, i32)> = self.read().keys().filter(|key| region_of(key.0, key.1) == region).copied().collect();
             let grounds: HashMap<(i32, i32), Arc<Vec<Section>>> = keys.iter().map(|&key| (key, self.generated(key))).collect();
             let biomes: HashMap<(i32, i32), Vec<Vec<i32>>> = keys.iter().map(|&(x, z)| ((x, z), self.biomes_of(x, z))).collect();
-            let (bytes, count) = {
+            // Only copied under the lock (quick); compared and encoded after, so a save
+            // does not hold up edits, and the tick with them, while it works.
+            let copied: Vec<((i32, i32), Chunk)> = {
                 let chunks = self.read();
-                let mut selected: Vec<crate::anvil::ChunkOut> = chunks
+                chunks.iter().filter(|(key, _)| region_of(key.0, key.1) == region).map(|(key, chunk)| (*key, Chunk::from_sections(chunk.sections.clone()))).collect()
+            };
+            let (bytes, count) = {
+                let mut selected: Vec<crate::anvil::ChunkOut> = copied
                     .iter()
-                    .filter(|(key, _)| region_of(key.0, key.1) == region)
                     // A chunk that was edited back to how it started needs no space.
-                    .filter(|(key, chunk)| grounds.get(*key).is_none_or(|ground| !chunk.matches(ground)))
+                    .filter(|(key, chunk)| grounds.get(key).is_none_or(|ground| !chunk.matches(ground)))
                     .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice(), biomes.get(key).map_or(&[][..], |b| b.as_slice())))
                     .collect();
                 selected.sort_unstable_by_key(|(x, z, _, _)| (*x, *z));
@@ -1070,20 +1082,32 @@ impl World {
     pub fn work_out_light(&self, cx: i32, cz: i32) {
         let key = (cx, cz);
         let light = {
+            // What it needs is gathered under the lock; the lighting itself is done after,
+            // so it does not hold up edits.
             let made = if self.read().contains_key(&key) { None } else { Some(self.generated(key)) };
-            let chunks = self.read();
-            let late;
-            let sections = match chunks.get(&key) {
-                Some(chunk) => &chunk.sections,
-                None => {
-                    late = made.unwrap_or_else(|| self.generated(key));
-                    &late[..]
-                }
+            let (inputs, edges, version) = {
+                let chunks = self.read();
+                let version = chunks.get(&key).map(|c| c.version);
+                let late;
+                let sections = match chunks.get(&key) {
+                    Some(chunk) => &chunk.sections,
+                    None => {
+                        late = made.unwrap_or_else(|| self.generated(key));
+                        &late[..]
+                    }
+                };
+                (light_inputs(sections, &self.blocks), self.edges(&chunks, cx, cz), version)
             };
-            let (dampening, emission) = light_inputs(sections, &self.blocks);
-            light::compute(&dampening, &emission, &self.edges(&chunks, cx, cz))
+            (light::compute(&inputs.0, &inputs.1, &edges), version)
         };
+        let (light, version) = light;
         let slices: Vec<LightSlice> = light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect();
+        // Edited meanwhile: this light is out of date, so it is not kept. (Checked and kept
+        // under the lock edits take, so none comes in between.)
+        let chunks = self.read();
+        if chunks.get(&key).map(|c| c.version) != version {
+            return;
+        }
         let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
         let now = looked.now;
         looked.light.insert(key, (now, slices));
@@ -1233,19 +1257,35 @@ impl World {
     /// header and coordinates. Shared, not copied: all unedited chunks are the
     /// same bytes, and an edited chunk's encoding is kept until its next edit.
     pub fn chunk_body(&self, x: i32, z: i32) -> Arc<[u8]> {
-        // The lock on the edited chunks is only held for quick looks: making a
-        // chunk takes long enough that holding it would stall every edit.
-        {
+        // The lock on the edited chunks is only held for quick looks: making or
+        // encoding a chunk takes long enough that holding it would stall every edit
+        // (and with it the tick). An edited chunk is copied out and encoded after.
+        let edited = {
             let chunks = self.read();
-            if let Some(chunk) = chunks.get(&(x, z)) {
-                let mut cache = chunk.encoded.lock().unwrap_or_else(|e| e.into_inner());
-                return cache
-                    .get_or_insert_with(|| {
-                        let edges = self.edges(&chunks, x, z);
-                        encode_body(&chunk.sections, &self.biomes_of(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &chunk.sections)).into()
-                    })
-                    .clone();
+            match chunks.get(&(x, z)) {
+                Some(chunk) => {
+                    if let Some(done) = chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+                        return done.clone();
+                    }
+                    Some((chunk.sections.clone(), self.edges(&chunks, x, z), chunk.version))
+                }
+                None => None,
             }
+        };
+        if let Some((sections, edges, version)) = edited {
+            let body: Arc<[u8]> = encode_body(&sections, &self.biomes_of(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &sections)).into();
+            {
+                let chunks = self.read();
+                match chunks.get(&(x, z)) {
+                    Some(chunk) if chunk.version == version => {
+                        *chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()) = Some(body.clone());
+                        return body;
+                    }
+                    _ => {}
+                }
+            }
+            // Edited (or let go of) meanwhile: this is out of date.
+            return self.chunk_body(x, z);
         }
         if let Some(flat) = &self.flat_body {
             return flat.clone();

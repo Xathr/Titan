@@ -852,6 +852,13 @@ pub fn handle_sign_update(shared: &Shared, slot: &PlayerSlot<'_>, update: &Updat
     }
 }
 
+/// The blocks piglins guard (the game's `guarded_by_piglins` tag).
+fn guarded_by_piglins(name: &str) -> bool {
+    matches!(name, "gold_block" | "barrel" | "chest" | "ender_chest" | "gilded_blackstone" | "trapped_chest" | "raw_gold_block" | "gold_ore" | "deepslate_gold_ore" | "nether_gold_ore")
+        || name.ends_with("shulker_box")
+        || name.contains("copper_chest")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -874,11 +881,4 @@ mod tests {
         assert!(within_reach((0.5, 0.0, 0.5), (0, 8, 0)));
         assert!(!within_reach((0.5, 0.0, 0.5), (0, 12, 0)));
     }
-}
-
-/// The blocks piglins guard (the game's `guarded_by_piglins` tag).
-fn guarded_by_piglins(name: &str) -> bool {
-    matches!(name, "gold_block" | "barrel" | "chest" | "ender_chest" | "gilded_blackstone" | "trapped_chest" | "raw_gold_block" | "gold_ore" | "deepslate_gold_ore" | "nether_gold_ore")
-        || name.ends_with("shulker_box")
-        || (name.contains("copper_chest"))
 }

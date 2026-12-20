@@ -17,6 +17,9 @@ const CLOCK_SYNC_TICKS: i64 = 20;
 /// Ticks between checks for whether the world generator can let go of its caches.
 const IDLE_CHECK_TICKS: i64 = 200;
 
+/// How long the fluids of newly made chunks may take to look over a tick.
+const NEW_FLUIDS_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
+
 pub async fn run(shared: Arc<Shared>) {
     let mut ticker = interval(shared.timing.tick_interval);
     // If the server falls behind, skip ticks instead of bursting to catch up.
@@ -84,10 +87,17 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         // Fluids of chunks made just now settle. Only those with air beside or
         // under them can move, and chunks already let go of are skipped, as reading
         // them would mean making them again in the middle of a tick.
-        let pending = shared.world.take_pending_fluids();
+        let mut pending = shared.world.take_pending_fluids();
         if !pending.is_empty() {
             let blocks = shared.world.blocks();
-            for pos in pending {
+            // A few milliseconds a tick: what is left waits for the next.
+            let started = Instant::now();
+            while let Some(pos) = pending.pop() {
+                if started.elapsed() > NEW_FLUIDS_BUDGET {
+                    pending.push(pos);
+                    shared.world.return_pending_fluids(pending);
+                    break;
+                }
                 if !shared.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
                     continue;
                 }
