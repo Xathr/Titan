@@ -40,6 +40,24 @@ pub fn attack_damage(item: Option<&str>) -> f32 {
     }
 }
 
+/// Damage of a hit with the item in hand by 1.8's rules, which counted the hand's one point
+/// on top of the weapon's and made axes, pickaxes and shovels a little better than a hand.
+pub fn old_attack_damage(item: Option<&str>) -> f32 {
+    let Some(name) = item else { return 1.0 };
+    // Wood, stone, copper, iron, gold, diamond, netherite (copper as stone, netherite one past diamond).
+    if name.ends_with("_sword") {
+        tier(name, [5.0, 6.0, 6.0, 7.0, 5.0, 8.0, 9.0])
+    } else if name.ends_with("_axe") && !name.ends_with("pickaxe") {
+        tier(name, [4.0, 5.0, 5.0, 6.0, 4.0, 7.0, 8.0])
+    } else if name.ends_with("_pickaxe") {
+        tier(name, [3.0, 4.0, 4.0, 5.0, 3.0, 6.0, 7.0])
+    } else if name.ends_with("_shovel") {
+        tier(name, [2.0, 3.0, 3.0, 4.0, 2.0, 5.0, 6.0])
+    } else {
+        attack_damage(item)
+    }
+}
+
 /// Seconds until a swing is back at full strength.
 pub fn attack_cooldown(item: Option<&str>) -> f32 {
     let Some(name) = item else { return 0.25 };

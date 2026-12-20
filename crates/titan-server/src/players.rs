@@ -1064,7 +1064,7 @@ impl Players {
         );
         drop(members);
         self.inner.wake.notify_one();
-        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None), last_packet: std::sync::atomic::AtomicI32::new(-1) })
+        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None), last_packet: std::sync::atomic::AtomicI32::new(-1), game_protocol: std::sync::atomic::AtomicI32::new(titan_protocol::PROTOCOL_VERSION) })
     }
 }
 
@@ -1081,6 +1081,8 @@ pub struct PlayerSlot<'a> {
     address: Mutex<Option<std::net::SocketAddr>>,
     /// The number of the packet being handled, for saying which one went wrong.
     last_packet: std::sync::atomic::AtomicI32,
+    /// The protocol of the player's own game (another version's, when it is translated).
+    game_protocol: std::sync::atomic::AtomicI32,
 }
 
 impl PlayerSlot<'_> {
@@ -1115,6 +1117,16 @@ impl PlayerSlot<'_> {
     }
 
     /// Sets the skin textures other players will see.
+    /// Notes the protocol of the player's own game.
+    pub fn set_game_protocol(&self, protocol: i32) {
+        self.game_protocol.store(protocol, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The protocol of the player's own game (47 for 1.8).
+    pub fn game_protocol(&self) -> i32 {
+        self.game_protocol.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub fn set_properties(&self, properties: Vec<Property>) {
         if let Some(member) = self.players.members().get_mut(&self.uuid) {
             member.properties = properties.into();

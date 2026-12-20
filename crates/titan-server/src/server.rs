@@ -1818,6 +1818,42 @@ mod tests {
         next_of(&mut bob, &[SetEntityMotion::ID]).await;
     }
 
+    /// With `old_combat` on, a hit is by 1.8's rules: an iron sword deals 1.8's seven, and
+    /// a second swing straight after hits as hard as the first.
+    #[tokio::test]
+    async fn old_combat_hits_by_1_8_rules() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{SetHealth, SpawnPlayer};
+        let server = Server::bind_with_timing(Config { old_combat: "everyone".into(), ..test_config() }, PlayTiming::default()).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut alice = login_and_join(addr, "Alice").await;
+        let mut bob = login_and_join(addr, "Bob").await;
+        let (_, body) = next_of(&mut alice, &[SpawnPlayer::ID]).await;
+        let bob_id = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        pick_item(&mut alice, 36, crate::drops::item_named("iron_sword").unwrap()).await;
+        select_slot(&mut alice, 0).await;
+        // Bob heals nothing back meanwhile.
+        command(&mut alice, "gamerule natural_health_regeneration false").await;
+        for s in [&mut alice, &mut bob] {
+            command(s, "gamemode survival").await;
+            wait_for_chat(s, "Survival").await;
+        }
+        let mut body = Vec::new();
+        body.write_varint(bob_id);
+        write_packet(&mut alice, titan_protocol::packets::play::serverbound::ATTACK, &body).await.unwrap();
+        let (_, health) = next_of(&mut bob, &[SetHealth::ID]).await;
+        assert_eq!(titan_protocol::Reader::new(&health).read_f32().unwrap(), 13.0, "seven, not the current game's six");
+        // Once Bob can be hurt again, a swing with no wait at all still hits for seven.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        write_packet(&mut alice, titan_protocol::packets::play::serverbound::ATTACK, &body).await.unwrap();
+        let (_, health) = next_of(&mut bob, &[SetHealth::ID]).await;
+        assert_eq!(titan_protocol::Reader::new(&health).read_f32().unwrap(), 6.0);
+    }
+
     #[tokio::test]
     async fn plain_blocks_break_in_survival_and_a_crafting_table_opens() {
         use titan_protocol::packets::play::{BlockUpdate, ContainerSetContent, OpenScreen, SpawnItem};

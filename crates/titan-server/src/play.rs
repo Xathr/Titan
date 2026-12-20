@@ -918,8 +918,14 @@ where
                         let hit: titan_protocol::packets::play::Attack = packet.decode()?;
                         if slot.game_mode() != 3 && !vitals.is_dead() {
                             let item = slot.held_item().and_then(crate::drops::item_name);
+                            // 1.8's rules, for those `old_combat` gives them to: no cooldown, no sweep.
+                            let old = match shared.config.old_combat.as_str() {
+                                "everyone" => true,
+                                "1.8_players" => slot.game_protocol() <= 47,
+                                _ => false,
+                            };
                             // A swing made before the weapon has recovered is weaker (`Player.attack`).
-                            let strength = crate::combat::charge(last_attack.elapsed().as_secs_f32(), crate::combat::attack_cooldown(item));
+                            let strength = if old { 1.0 } else { crate::combat::charge(last_attack.elapsed().as_secs_f32(), crate::combat::attack_cooldown(item)) };
                             last_attack = Instant::now();
                             let full = strength > 0.9;
                             // A full swing while sprinting knocks further.
@@ -927,12 +933,14 @@ where
                             // A full one while falling is a critical hit: not sprinting, not blinded,
                             // and not in water or on a ladder (which end a fall).
                             let falling = last_move.is_some_and(|(_, on_ground)| !on_ground) && vitals.is_falling();
-                            let critical = full && falling && !slot.is_sprinting() && !vitals.effects.has(crate::effects::id::BLINDNESS);
+                            // (1.8 let a sprinting player strike one too.)
+                            let critical = full && falling && (old || !slot.is_sprinting()) && !vitals.effects.has(crate::effects::id::BLINDNESS);
                             // Strength adds to a hit and weakness takes from it.
-                            let base = (crate::combat::attack_damage(item) + vitals.effects.attack_bonus()).max(0.0) * strength * if critical { 1.5 } else { 1.0 };
+                            let damage = if old { crate::combat::old_attack_damage(item) } else { crate::combat::attack_damage(item) };
+                            let base = (damage + vitals.effects.attack_bonus()).max(0.0) * strength * if critical { 1.5 } else { 1.0 };
                             // A full swing of a sword, on the ground and moving no faster than a walk, sweeps.
                             let walking = stride.is_some_and(|(_, at, across, on_ground)| on_ground && (at.elapsed() > std::time::Duration::from_millis(100) || across < 0.25));
-                            let sweep = full && !critical && !sprint_blow && walking && item.is_some_and(|n| n.ends_with("_sword"));
+                            let sweep = !old && full && !critical && !sprint_blow && walking && item.is_some_and(|n| n.ends_with("_sword"));
                             let me = slot.position();
                             let weapon = slot.held_stack();
                             // Half a block of push for each level of knockback, and half for a sprint, in tenths.

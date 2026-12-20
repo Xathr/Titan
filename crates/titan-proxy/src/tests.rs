@@ -1432,5 +1432,9 @@ async fn players_on_other_versions_are_translated_behind_a_proxy_header() {
         // translated or not, the server behind sees 26.4.1, and the address the header gave
         assert_eq!(seen.protocol, 779);
         assert_eq!(seen.forwarded.as_ref().map(|f| f.address.as_str()), Some("203.0.113.7"));
+        // The server is told which version a translated player's game is; a player on the
+        // server's own version needs no such note.
+        let told = seen.forwarded.as_ref().and_then(|f| f.properties.iter().find(|p| p.name == "titan:protocol")).map(|p| p.value.clone());
+        assert_eq!(told, (protocol != 779).then(|| protocol.to_string()), "protocol {protocol}");
     }
 }
