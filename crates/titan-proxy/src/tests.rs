@@ -1356,3 +1356,47 @@ async fn messages_can_be_reworded_with_colours_values_and_several_lines() {
     let text = String::from_utf8_lossy(&last.last().unwrap().1).into_owned();
     assert!(text.contains("#123456") && text.contains("see you"), "{text:?}");
 }
+
+#[tokio::test]
+async fn players_on_other_versions_are_translated_when_multiversion_is_on() {
+    let lobby = Server::start(kind("lobby")).await;
+    let games = Server::start(kind("games")).await;
+    let (addr, _) = proxy_with(&[("lobby", &lobby), ("games", &games)], |config| {
+        config.multiversion = true;
+        config.forced_hosts.insert("play.example.net".to_owned(), vec!["games".to_owned()]);
+    })
+    .await;
+    // 1.21: the translator answers in 1.21's own layout and logs in to the proxy as 26.4.1.
+    let mut game = Conn::new(TcpStream::connect(addr).await.unwrap());
+    game.send(0, &handshake(767, "play.example.net", 2)).await;
+    let mut start = string("Oldie");
+    start.write_uuid(uuid::Uuid::nil());
+    game.send(login::S_START, &start).await;
+    let success = finish_login(&mut game, 767).await;
+    let mut r = Reader::new(&success);
+    r.read_uuid().unwrap();
+    assert_eq!(r.read_string(16).unwrap(), "Oldie");
+    // The server behind sees a 26.4.1 player, on the server for the address they typed.
+    for _ in 0..100 {
+        if !games.logins().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let seen = games.logins();
+    assert_eq!((seen[0].protocol, seen[0].name.as_str()), (779, "Oldie"));
+    assert!(lobby.logins().is_empty());
+
+    // Switched off, the same player is passed on as they are, for the server to take.
+    let other = Server::start(kind("other")).await;
+    let (addr, _) = proxy(&[("other", &other)]).await;
+    let (mut game, ids) = join_as(addr, 767, "Oldie", "localhost").await;
+    into_play(&mut game, ids, true).await;
+    for _ in 0..100 {
+        if !other.logins().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(other.logins()[0].protocol, 767);
+}

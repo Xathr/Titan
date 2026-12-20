@@ -103,6 +103,9 @@ pub struct Connection {
     pub backend_out: Outbound,
     pub created_ms: u64,
     pub username: String,
+    /// The address and port the player typed, passed on to the server behind (a proxy picks
+    /// a server by it).
+    pub client_host: (String, u16),
     pub client_uuid: u128,
     pub profile: Option<Profile>,
     verify_token: Vec<u8>,
@@ -150,6 +153,7 @@ impl Connection {
             backend_out: Outbound::default(),
             created_ms: now_millis(),
             username: String::new(),
+            client_host: (String::new(), 0),
             client_uuid: 0,
             profile: None,
             verify_token: Vec::new(),
@@ -323,8 +327,9 @@ impl Connection {
         }
         let mut r = Reader::new(payload);
         let protocol = r.varint().map_err(|e| e.to_string())?;
-        let _address = r.string_max(255).map_err(|e| e.to_string())?;
-        let _port = r.u16().map_err(|e| e.to_string())?;
+        let address = r.string_max(255).map_err(|e| e.to_string())?;
+        let port = r.u16().map_err(|e| e.to_string())?;
+        self.client_host = (address.to_string(), port);
         let next = r.varint().map_err(|e| e.to_string())?;
         self.client_version = Version { protocol };
         let peer = self.peer;
@@ -395,14 +400,24 @@ impl Connection {
     fn status_backend_connected(&mut self, shared: &Shared, out: &mut Vec<Action>) {
         let mut w = Writer::new();
         w.varint(BACKEND.protocol);
-        w.string(&shared.backend_addr.ip().to_string());
-        w.u16(shared.backend_addr.port());
+        self.write_backend_host(&mut w, shared);
         w.varint(1);
         let hs = Packet::new(0, w.into_inner());
         self.backend_pkt(&hs, out);
         let req = Packet::new(ids::STATUS_S_REQUEST, Vec::new());
         self.backend_pkt(&req, out);
         self.phase = Phase::StatusBackendWait;
+    }
+
+    /// The address in a handshake to the server behind: the one the player typed, if known.
+    fn write_backend_host(&self, w: &mut Writer, shared: &Shared) {
+        if self.client_host.0.is_empty() {
+            w.string(&shared.backend_addr.ip().to_string());
+            w.u16(shared.backend_addr.port());
+        } else {
+            w.string(&self.client_host.0);
+            w.u16(self.client_host.1);
+        }
     }
 
     fn status_fallback_json(&self, shared: &Shared) -> String {
@@ -633,8 +648,7 @@ impl Connection {
             Phase::BackendConnecting => {
                 let mut w = Writer::new();
                 w.varint(BACKEND.protocol);
-                w.string(&shared.backend_addr.ip().to_string());
-                w.u16(shared.backend_addr.port());
+                self.write_backend_host(&mut w, shared);
                 w.varint(2);
                 let hs = Packet::new(0, w.into_inner());
                 self.backend_pkt(&hs, out);

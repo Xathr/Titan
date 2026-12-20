@@ -38,6 +38,8 @@ pub struct Identity {
     pub protocol: i32,
     /// The address the player typed, lower case.
     pub host: String,
+    /// The version their game is really on, when the proxy translates it to `protocol`.
+    pub translated_from: Option<i32>,
 }
 
 /// A player who is online.

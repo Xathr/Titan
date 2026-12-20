@@ -10,11 +10,19 @@ on one of your servers. From there they can hop to another with
 The servers behind it don't have to be Titan. Paper, Folia, Purpur and
 Spigot work as well.
 
-It takes Minecraft 1.8 up to 26.4.1. The proxy doesn't translate between
-versions, so a player's version has to be one the server they land on
-accepts. A Titan server accepts 1.20.2 and newer. On Paper, ViaVersion (with
-ViaBackwards and ViaRewind for the oldest games) lets one server take all of
-them.
+It takes Minecraft 1.8 up to 26.4.1. Players on other versions than 26.4.1
+can be handled in one of two ways:
+
+- **The proxy translates them** (`multiversion = true`), the way Titan does on
+  its own. Players on 1.16 to 26.3 are turned into 26.4.1 players before any
+  server sees them, so the servers behind only need 26.4.1, and moving between
+  servers works the same for everyone. See [Other versions](#other-versions).
+- **They are passed on as they are** (`multiversion = false`, the default), so
+  the server they land on has to take their version itself. A Titan server
+  takes 1.16 and newer with its own `multiversion` setting. On Paper,
+  ViaVersion (with ViaBackwards and ViaRewind for the oldest games) does it.
+
+Versions the proxy can't translate yet (1.8 to 1.15) are always passed on.
 
 Players on 1.20.2 and newer are moved between servers through the game's
 configuration screen. Older games have no such screen, so they are moved the
@@ -384,10 +392,32 @@ plugins. They can greet players, add commands that work across the network,
 send players between servers and keep track of who is where. See
 [Plugins for Titan Proxy](PLUGINS.md#plugins-for-titan-proxy).
 
+## Other versions
+
+With `multiversion = true` in `titan-proxy.toml`, the proxy translates players
+on Minecraft 1.16 up to 26.3 to 26.4.1, with the same translator standalone
+Titan uses:
+
+```toml
+multiversion = true
+allowed_versions = ["*"]    # or e.g. ["1.20.*", "1.21-26.3"]
+```
+
+The proxy checks their account in their own version's way, then they join
+like any 26.4.1 player: the servers behind see 26.4.1, forced hosts, groups
+and `/server` work as usual, and the console shows the version they're really
+on ("Minecraft 1.21, translated"). Things their version doesn't have show as
+the nearest thing it does.
+
+A version left out of `allowed_versions`, or one the proxy can't translate
+(1.8 to 1.15 for now), is passed on as it is, as if `multiversion` were off.
+Translation isn't available with `proxy_protocol = true` yet: those players
+are passed on as they are too.
+
 ## What it doesn't do
 
 - It can't run Velocity or BungeeCord plugins (it has [its own](#plugins)).
-- It doesn't translate between Minecraft versions.
+- It translates 1.16 and newer only. Older games are passed on to the server.
 - Minecraft older than 1.8 and Bedrock players can't join through it.
 
 ## When something goes wrong

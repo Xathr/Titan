@@ -16,6 +16,7 @@ mod plugins;
 mod session;
 mod state;
 mod text;
+mod translated;
 mod updates;
 mod usage;
 #[cfg(test)]
@@ -202,6 +203,17 @@ async fn report_usage(proxy: Arc<Proxy>) {
 fn connection(stream: tokio::net::TcpStream, peer: std::net::SocketAddr, proxy: Arc<Proxy>) {
     tokio::spawn(async move {
         proxy.note_connection(1);
+        // A player on another version, if the proxy translates theirs (not behind a front
+        // that sends a PROXY header first: then the handshake cannot be looked at here).
+        if proxy.config().multiversion && !proxy.config().proxy_protocol {
+            if let Some(protocol) = translated::peek_protocol(&stream).await {
+                if translated::translates(&proxy, protocol) {
+                    translated::serve(stream, peer, proxy.clone()).await;
+                    proxy.note_connection(-1);
+                    return;
+                }
+            }
+        }
         match client::accept(stream, peer, &proxy).await {
             Ok(Some(client)) => session::run(client, proxy.clone()).await,
             Ok(None) => {}
