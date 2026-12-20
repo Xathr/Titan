@@ -27,6 +27,8 @@ pub fn pack_angle(degrees: f32) -> u8 {
 pub mod serverbound {
     pub const ACCEPT_TELEPORTATION: i32 = 0x00;
     pub const CHAT_COMMAND: i32 = 0x07;
+    /// A command sent with signed arguments; Titan reads only the command.
+    pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
     pub const KEEP_ALIVE: i32 = 0x1C;
     pub const MOVE_PLAYER_POS: i32 = 0x1E;
@@ -1271,6 +1273,26 @@ impl Decode for ChatCommand {
     }
 }
 
+/// Serverbound, Play state, ID 0x08 (Signed Chat Command): a command with its arguments signed.
+/// Titan does not check the signatures, so only the command is kept; what follows it (the time,
+/// the salt, the signatures and which messages were seen) is passed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedChatCommand {
+    pub command: String,
+}
+
+impl Packet for SignedChatCommand {
+    const ID: i32 = serverbound::CHAT_COMMAND_SIGNED;
+}
+
+impl Decode for SignedChatCommand {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let command = r.read_string(32767)?;
+        r.read_bytes(r.remaining())?;
+        Ok(Self { command })
+    }
+}
+
 /// Serverbound, Play state, ID 0x2B (Player Input): which keys are held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerInput {
@@ -1645,6 +1667,17 @@ pub fn read_move_xz(body: &[u8]) -> Result<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signed_command_keeps_only_the_command() {
+        // "list", then a time, a salt, no signed arguments and what was seen
+        let mut body = vec![4, b'l', b'i', b's', b't'];
+        body.extend_from_slice(&[0; 16]);
+        body.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let mut r = Reader::new(&body);
+        assert_eq!(SignedChatCommand::decode(&mut r).unwrap().command, "list");
+        assert!(r.is_empty());
+    }
 
     #[test]
     fn positions_pack_like_vanilla() {

@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use titan_protocol::packets::configuration::ClientInformation;
 use titan_protocol::packets::play::{
-    ChatCommand, CommandAction, PlayerCommand, PlayerInput, Punch, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
+    ChatCommand, SignedChatCommand, CommandAction, PlayerCommand, PlayerInput, Punch, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
     SetCreativeModeSlot, UseItem, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
     KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove,
     SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
@@ -1167,8 +1167,15 @@ where
                             }
                         }
                     }
-                    serverbound::CHAT_COMMAND => {
-                        let command: ChatCommand = packet.decode()?;
+                    // older games' commands come signed (the translator sends them so); only the
+                    // command itself is used
+                    serverbound::CHAT_COMMAND | serverbound::CHAT_COMMAND_SIGNED => {
+                        let command: ChatCommand = if packet.id == serverbound::CHAT_COMMAND {
+                            packet.decode()?
+                        } else {
+                            let signed: SignedChatCommand = packet.decode()?;
+                            ChatCommand { command: signed.command }
+                        };
                         match chat_limit.check(Instant::now()) {
                             ChatVerdict::Allow => {}
                             ChatVerdict::Drop => {
