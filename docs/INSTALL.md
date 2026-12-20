@@ -266,6 +266,13 @@ cargo build --release
 
 Then restart the server. Your world and settings are kept.
 
+### Quicker builds
+
+`cargo full` builds Titan and Titan Proxy together, which is quicker than one after the
+other. While trying changes, `cargo quick` rebuilds both in a few seconds after a small
+change, where a release build takes over a minute; those land in `target/quick` and run a
+little slower, so use `cargo full` for a server people play on.
+
 ## When something goes wrong
 
 | What you see | What to do |

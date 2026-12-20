@@ -1,0 +1,10 @@
+# Short build commands.
+#
+# `cargo full`  builds Titan and Titan Proxy together for running a server (both at once is
+#               about a quarter quicker than one after the other). Results in target/release.
+# `cargo quick` builds both for trying changes: a few seconds after a small change, where a
+#               release build takes over a minute. They run a little slower; results in
+#               target/quick.
+[alias]
+full = "build --release -p titan-server -p titan-proxy"
+quick = "build --profile quick -p titan-server -p titan-proxy"
