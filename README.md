@@ -68,7 +68,7 @@ it from. Here are the main settings:
 ```toml
 address = "0.0.0.0"
 port = 25565
-motd = "A Titan Minecraft Server"
+motd = "&#ffc896&lT&#fbad6a&lI&#f5873a&lT&#df6d2a&lA&#c9541a&lN &7Minecraft server\n&#ffc896Light, fast and true to the game"
 max_players = 20
 worker_threads = 0          # 0 picks for you
 view_distance = 8           # 2 to 32

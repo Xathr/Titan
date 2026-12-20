@@ -114,7 +114,7 @@ they're added to your file without touching what you've set.
 | Setting | Default | What it does |
 |---|---|---|
 | `port` | `25565` | The port players connect to. |
-| `motd` | `A Titan Minecraft Server` | The text in the server list. |
+| `motd` | `TITAN Minecraft server` (in the logo's colours), over `Light, fast and true to the game` | The text in the server list. |
 | `max_players` | `20` | How many can be on at once. |
 | `view_distance` | `8` | Chunks sent around each player, 2 to 32. Lower is lighter. |
 | `online_mode` | `true` | Check accounts with Mojang. See below. |
