@@ -48,15 +48,35 @@ fn bad(what: &'static str) -> io::Error {
 pub async fn accept(stream: TcpStream, peer: SocketAddr, proxy: &Arc<Proxy>) -> io::Result<Option<Client>> {
     let _ = stream.set_nodelay(true);
     let (read, write) = stream.into_split();
-    let mut conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, proxy.config().compression_level), peer, slot: None };
-    match tokio::time::timeout(LOGIN_TIME, conn.greet(proxy)).await {
-        Ok(Ok(Some(identity))) => match conn.slot.take() {
-            Some(slot) => Ok(Some(Client { inbound: conn.inbound, outbound: conn.outbound, identity, slot })),
-            None => Ok(None),
-        },
-        Ok(Ok(None)) => Ok(None),
-        Ok(Err(e)) => Err(e),
-        Err(_) => Err(io::ErrorKind::TimedOut.into()),
+    let conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, proxy.config().compression_level), peer, slot: None, trusted: None, translated_from: None };
+    conn.finish(proxy).await
+}
+
+/// A player on another version, through the translator (see `translated`): it has
+/// already checked the account and holds the connection's place in its address's
+/// allowance. It speaks 26.4.1 over a pipe inside the proxy, without encryption or
+/// compression. `profile` is `None` when it only asks for the server list.
+pub async fn accept_piped(pipe: tokio::io::DuplexStream, peer: SocketAddr, profile: Option<Trusted>, from: i32, slot: Slot, proxy: &Arc<Proxy>) -> io::Result<Option<Client>> {
+    let (read, write) = tokio::io::split(pipe);
+    let conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, 1), peer, slot: Some(slot), trusted: Some(profile), translated_from: Some(from) };
+    conn.finish(proxy).await
+}
+
+/// Who the translator vouches for: their UUID, name and skin.
+pub type Trusted = (Uuid, String, Vec<Property>);
+
+impl Connection {
+    /// Sees the connection through to the end of login.
+    async fn finish(mut self, proxy: &Arc<Proxy>) -> io::Result<Option<Client>> {
+        match tokio::time::timeout(LOGIN_TIME, self.greet(proxy)).await {
+            Ok(Ok(Some(identity))) => match self.slot.take() {
+                Some(slot) => Ok(Some(Client { inbound: self.inbound, outbound: self.outbound, identity, slot })),
+                None => Ok(None),
+            },
+            Ok(Ok(None)) => Ok(None),
+            Ok(Err(e)) => Err(e),
+            Err(_) => Err(io::ErrorKind::TimedOut.into()),
+        }
     }
 }
 
@@ -65,10 +85,16 @@ struct Connection {
     outbound: Outbound,
     peer: SocketAddr,
     slot: Option<Slot>,
+    /// Through the translator: who it vouches for, if anyone, and the player's own version.
+    trusted: Option<Option<Trusted>>,
+    translated_from: Option<i32>,
 }
 
 impl Connection {
     async fn greet(&mut self, proxy: &Arc<Proxy>) -> io::Result<Option<Identity>> {
+        if self.trusted.is_some() {
+            return self.handshake(proxy).await;
+        }
         if proxy.config().proxy_protocol {
             if let Some(real) = self.proxy_header().await? {
                 self.peer = real;
@@ -80,6 +106,10 @@ impl Connection {
         if self.slot.is_none() {
             return Err(io::Error::other("too many connections from this address"));
         }
+        self.handshake(proxy).await
+    }
+
+    async fn handshake(&mut self, proxy: &Arc<Proxy>) -> io::Result<Option<Identity>> {
         let (id, body) = self.inbound.next_packet().await?;
         if id != 0 {
             return Err(bad("not a handshake"));
@@ -148,7 +178,14 @@ impl Connection {
             return self.refuse("Invalid characters in username").await;
         }
 
-        let (uuid, name, properties) = if proxy.config().online_mode {
+        let trusted = match &self.trusted {
+            Some(Some(profile)) => Some(profile.clone()),
+            Some(None) => return Err(bad("a login through the translator with nobody vouched for")),
+            None => None,
+        };
+        let (uuid, name, properties) = if let Some(profile) = trusted {
+            profile
+        } else if proxy.config().online_mode {
             match self.verify(proxy, protocol, &name).await? {
                 Some(profile) => profile,
                 None => return Ok(None),
@@ -165,7 +202,7 @@ impl Connection {
 
         // Compression: versions before 26.4 switch it on as soon as they are told the
         // threshold; from 26.4 it starts once login has been acknowledged.
-        let threshold = if is_local(self.peer.ip()) && !proxy.config().compress_local { -1 } else { proxy.config().compression_threshold };
+        let threshold = if self.trusted.is_some() || (is_local(self.peer.ip()) && !proxy.config().compress_local) { -1 } else { proxy.config().compression_threshold };
         let late = protocol >= 778;
         if threshold >= 0 {
             let mut out = Vec::new();
@@ -192,7 +229,7 @@ impl Connection {
             self.outbound.threshold = threshold;
             self.inbound.compressed = true;
         }
-        Ok(Some(Identity { uuid, name, properties, addr: self.peer, protocol, host }))
+        Ok(Some(Identity { uuid, name, properties, addr: self.peer, protocol, host, translated_from: self.translated_from }))
     }
 
     /// Encrypts the connection and checks the account with Mojang. `None` if

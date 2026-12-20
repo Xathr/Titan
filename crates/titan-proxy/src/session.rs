@@ -97,7 +97,11 @@ pub async fn run(client: Client, proxy: Arc<Proxy>) {
     let (tx, control) = unbounded_channel();
     let player = Arc::new(Player::new(who.clone(), tx));
     proxy.join(player.clone());
-    info!("§a+ §f{}§r joined from {}§7 (Minecraft {}, {} online)", who.name, who.addr.ip(), crate::ids::version_name(who.protocol), proxy.online());
+    let version = match who.translated_from {
+        Some(from) => format!("{}, translated", titan_multiversion::proto::version::Version { protocol: from }.name()),
+        None => crate::ids::version_name(who.protocol).to_owned(),
+    };
+    info!("§a+ §f{}§r joined from {}§7 (Minecraft {version}, {} online)", who.name, who.addr.ip(), proxy.online());
     proxy.plugins.on_join(&proxy, &who.name);
     let _slot = client.slot;
     let mut session = Session {
@@ -789,7 +793,7 @@ impl Session {
         let mut words = line.split_ascii_whitespace();
         let config = self.proxy.config();
         match words.next().map(str::to_ascii_lowercase).as_deref() {
-            Some("server") if config.command_on("server") => match words.next() {
+            Some("server" | "servers") if config.command_on("server") => match words.next() {
                 Some(wanted) => {
                     let wanted = wanted.to_owned();
                     self.move_to(&wanted, true);

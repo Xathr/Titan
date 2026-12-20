@@ -291,11 +291,13 @@ struct Chunk {
     encoded: Mutex<Option<Arc<[u8]>>>,
     /// Counts its edits, so an encoding made without the lock held can tell if it is out of date.
     version: u64,
+    /// Counts the edits that changed how light passes or is given off, likewise for its light.
+    light_version: u64,
 }
 
 impl Chunk {
     fn from_sections(sections: Vec<Section>) -> Self {
-        Self { sections, encoded: Mutex::new(None), version: 0 }
+        Self { sections, encoded: Mutex::new(None), version: 0, light_version: 0 }
     }
 
     /// Whether every block equals the generated ones.
@@ -710,6 +712,45 @@ impl World {
         })
     }
 
+    /// What `block_at_resident` gives for every block of the box from `lo` to `hi` (inclusive),
+    /// into `out`, x slowest and y fastest, looking at the chunks once rather than once a block.
+    pub fn region_resident(&self, lo: (i32, i32, i32), hi: (i32, i32, i32), out: &mut Vec<Option<u16>>) {
+        out.clear();
+        let mut missing = Vec::new();
+        {
+            let chunks = self.read();
+            for x in lo.0..=hi.0 {
+                let mut column: Option<((i32, i32), Option<&Chunk>)> = None;
+                for z in lo.2..=hi.2 {
+                    let key = (x >> 4, z >> 4);
+                    let chunk = match column {
+                        Some((k, c)) if k == key => c,
+                        _ => {
+                            let c = chunks.get(&key);
+                            column = Some((key, c));
+                            c
+                        }
+                    };
+                    for y in lo.1..=hi.1 {
+                        let state = match chunk {
+                            _ if !Self::in_bounds(x, y, z) => None,
+                            Some(chunk) => Some(chunk.sections[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z))),
+                            None => {
+                                missing.push((out.len(), (x, y, z)));
+                                None
+                            }
+                        };
+                        out.push(state);
+                    }
+                }
+            }
+        }
+        // Chunks not in memory: the slower way, without the chunks held.
+        for (i, (x, y, z)) in missing {
+            out[i] = self.block_at_resident(x, y, z);
+        }
+    }
+
     /// Fluid blocks of newly generated chunks that should be ticked.
     pub fn take_pending_fluids(&self) -> Vec<(i32, i32, i32)> {
         self.generator.take_pending_fluids()
@@ -739,12 +780,17 @@ impl World {
         for chunk in self.read().values() {
             *chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()) = None;
         }
+        // The light and biomes kept for creatures, which do nothing with nobody here.
+        {
+            let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
+            looked.light = Default::default();
+            looked.biomes = Default::default();
+        }
         // Last, so that what was just let go of goes back to the system too.
         crate::stats::give_back_memory();
     }
 
     /// Bytes held by edited chunks' blocks and by their cached encodings.
-    #[cfg(test)]
     pub fn memory_use(&self) -> (usize, usize) {
         let chunks = self.read();
         let blocks = chunks.values().flat_map(|c| &c.sections).map(Section::memory).sum();
@@ -876,8 +922,11 @@ impl World {
         section.set(index, state);
         chunk.invalidate();
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(key);
-        // Its light has changed, and its neighbours' may have along the border.
-        {
+        // Its light has changed, and its neighbours' may have along the border; unless the
+        // two blocks let light through and give it off alike (water rising or falling, a crop
+        // growing, grass spreading onto dirt), when no light can have changed.
+        if self.blocks.dampening(old) != self.blocks.dampening(state) || self.blocks.emission(old) != self.blocks.emission(state) {
+            chunk.light_version += 1;
             let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
             for near in [key, (key.0 - 1, key.1), (key.0 + 1, key.1), (key.0, key.1 - 1), (key.0, key.1 + 1)] {
                 looked.light.remove(&near);
@@ -1092,7 +1141,7 @@ impl World {
             let made = if self.read().contains_key(&key) { None } else { Some(self.generated(key)) };
             let (inputs, edges, version) = {
                 let chunks = self.read();
-                let version = chunks.get(&key).map(|c| c.version);
+                let version = light_versions(&chunks, key);
                 let late;
                 let sections = match chunks.get(&key) {
                     Some(chunk) => &chunk.sections,
@@ -1107,10 +1156,10 @@ impl World {
         };
         let (light, version) = light;
         let slices: Vec<LightSlice> = light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect();
-        // Edited meanwhile: this light is out of date, so it is not kept. (Checked and kept
+        // It or a neighbour edited meanwhile: this light is out of date, so it is not kept. (Checked and kept
         // under the lock edits take, so none comes in between.)
         let chunks = self.read();
-        if chunks.get(&key).map(|c| c.version) != version {
+        if light_versions(&chunks, key) != version {
             return;
         }
         let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
@@ -1133,8 +1182,7 @@ impl World {
         }
     }
 
-    /// How many chunks have their light kept, and how many bytes that takes (for `memory`).
-    #[cfg(test)]
+    /// How many chunks have their light kept, and how many bytes that and their biomes take (for `memory`).
     pub fn looked_size(&self) -> (usize, usize) {
         let looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
         let light: usize = looked.light.values().map(|(_, slices)| slices.iter().map(|s| if matches!(s, LightSlice::Each(_)) { CELLS_PER_SECTION / 2 + 16 } else { 16 }).sum::<usize>()).sum();
@@ -1554,6 +1602,11 @@ fn write_block_palette(out: &mut Vec<u8>, states: &[u16; SECTION_VOLUME], state_
 }
 
 /// How each cell of a chunk affects light, laid out as the light engine expects.
+/// How far a chunk and its four neighbours have been edited in ways that change light.
+fn light_versions(chunks: &ChunkMap, key: (i32, i32)) -> [Option<u64>; 5] {
+    [key, (key.0 - 1, key.1), (key.0 + 1, key.1), (key.0, key.1 - 1), (key.0, key.1 + 1)].map(|k| chunks.get(&k).map(|c| c.light_version))
+}
+
 fn light_inputs(sections: &[Section], blocks: &WorldBlocks) -> (Vec<u8>, Vec<u8>) {
     let (mut dampening, mut emission) = (vec![0u8; CELLS], vec![0u8; CELLS]);
     let mut states = [0u16; SECTION_VOLUME];

@@ -39,6 +39,7 @@ pub mod id {
     pub const JUMP_BOOST: u8 = 7;
     pub const LEVITATION: u8 = 24;
     pub const SLOW_FALLING: u8 = 27;
+    pub const BLINDNESS: u8 = 14;
 }
 
 /// Every potion, by its id in the `minecraft:potion` registry, with what it

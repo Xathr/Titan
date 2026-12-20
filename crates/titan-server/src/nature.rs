@@ -70,7 +70,7 @@ pub fn grow_tree(shared: &Shared, pos: Pos) -> bool {
             for dz in -radius..=radius {
                 let corner = radius > 0 && dx.abs() == radius && dz.abs() == radius;
                 // Corners are cut off the cap, and off about half of the wide layers.
-                if corner && (radius == 1 || roll(shared, (dx + 8) as u64 * 31 + y as u64, (dz + 8) as u64) % 2 == 0) {
+                if corner && (radius == 1 || roll(shared, ((dx + 8) as u64 * 31).wrapping_add(y as u64), (dz + 8) as u64) % 2 == 0) {
                     continue;
                 }
                 let p = (pos.0 + dx, y, pos.2 + dz);

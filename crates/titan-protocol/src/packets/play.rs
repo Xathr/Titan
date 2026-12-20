@@ -1431,6 +1431,8 @@ pub enum DataEntry {
     Float(u8, f32),
     /// A villager's look: its kind (by biome), job and level.
     Villager { kind: i32, profession: i32, level: i32 },
+    /// A zombie villager's: the same, in its own place.
+    ZombieVillager { kind: i32, profession: i32, level: i32 },
     /// The bed a player or villager lies in, if any.
     SleepingAt(Option<(i32, i32, i32)>),
     /// A number that may be missing (what a firework rocket is attached to).
@@ -1614,9 +1616,10 @@ impl Encode for SetEntityData {
                     out.write_varint(3);
                     out.write_f32(v);
                 }
-                DataEntry::Villager { kind, profession, level } => {
-                    // Entity 0-7, living 8-14, mob 15, ageable 16-17, abstract villager 18, then its data.
-                    out.write_u8(19);
+                DataEntry::Villager { kind, profession, level } | DataEntry::ZombieVillager { kind, profession, level } => {
+                    // A villager's: entity 0-7, living 8-14, mob 15, ageable 16-17, abstract villager 18,
+                    // then its data. A zombie villager's: zombie 16-18, converting 19, then its data.
+                    out.write_u8(if matches!(entry, DataEntry::ZombieVillager { .. }) { 21 } else { 19 });
                     out.write_varint(18); // the villager data serializer
                     out.write_varint(kind);
                     out.write_varint(profession);
@@ -2390,6 +2393,44 @@ impl Encode for SetHealth {
 pub struct PlayerDied {
     pub entity_id: i32,
     pub message: String,
+}
+
+/// Player Combat Kill, as [`PlayerDied`], with the game's own death message
+/// (`death.attack.mob` and the like), translated by the player's game.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlayerDiedTranslated {
+    pub entity_id: i32,
+    pub key: String,
+    pub args: Vec<crate::text::TextPart>,
+}
+
+impl Packet for PlayerDiedTranslated {
+    const ID: i32 = 0x46;
+}
+
+impl Encode for PlayerDiedTranslated {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+        text::write_translated_nbt(out, &self.key, &self.args);
+    }
+}
+
+/// System Chat with text the player's game translates (a death message, say).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SystemChatTranslated {
+    pub key: String,
+    pub args: Vec<crate::text::TextPart>,
+}
+
+impl Packet for SystemChatTranslated {
+    const ID: i32 = 0x7D;
+}
+
+impl Encode for SystemChatTranslated {
+    fn encode(&self, out: &mut Vec<u8>) {
+        text::write_translated_nbt(out, &self.key, &self.args);
+        out.write_bool(false);
+    }
 }
 
 impl Packet for PlayerDied {

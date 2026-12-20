@@ -29,6 +29,14 @@ pub mod data_1_17_1;
 pub mod data_1_18_2;
 pub mod data_1_16_4;
 pub mod data_1_16_1;
+pub mod data_1_15;
+pub mod data_1_14;
+pub mod data_1_13_2;
+pub mod data_1_13;
+pub mod data_1_12;
+pub mod data_1_9;
+pub mod data_1_8;
+pub mod legacy;
 pub mod v26_3;
 pub mod v26_4;
 pub mod v26_2;
@@ -56,6 +64,14 @@ pub mod v1_17;
 pub mod v1_16_4;
 pub mod v1_16_3;
 pub mod v1_16_1;
+pub mod v1_15;
+pub mod v1_14;
+pub mod v1_13;
+pub mod v1_12;
+pub mod v1_11;
+pub mod v1_10;
+pub mod v1_9;
+pub mod v1_8;
 #[cfg(test)]
 mod fuzz_tests;
 #[cfg(test)]
@@ -103,6 +119,11 @@ pub trait Translator {
     fn take_replies(&mut self) -> Vec<(State, Packet)> {
         Vec::new()
     }
+    /// Packets this step answers the client with by itself (`to`-version play packets), for
+    /// requests the server does not answer. The chain collects them after every serverbound call.
+    fn take_answers(&mut self) -> Vec<Packet> {
+        Vec::new()
+    }
     /// The client has no configuration phase (1.20.1 and older): the proxy acknowledges login
     /// to the server itself and this step stands in for the client during configuration.
     fn emulates_configuration(&self) -> bool {
@@ -118,6 +139,8 @@ pub struct Chain {
     pub client: Version,
     /// Steps' own packets for the server, already translated to the backend version.
     replies: Vec<Packet>,
+    /// Steps' own answers for the client, already translated to the client's version.
+    answers: Vec<Packet>,
 }
 
 impl Chain {
@@ -129,7 +152,7 @@ impl Chain {
     /// The steps from the server's `backend` version down to `client`.
     pub fn between(backend: Version, client: Version) -> Option<Chain> {
         if client == backend {
-            return Some(Chain { steps: Vec::new(), client, replies: Vec::new() });
+            return Some(Chain { steps: Vec::new(), client, replies: Vec::new(), answers: Vec::new() });
         }
         let mut steps: Vec<Box<dyn Translator + Send>> = Vec::new();
         let mut current = backend;
@@ -138,7 +161,7 @@ impl Chain {
             current = step.to();
             steps.push(step);
         }
-        Some(Chain { steps, client, replies: Vec::new() })
+        Some(Chain { steps, client, replies: Vec::new(), answers: Vec::new() })
     }
 
     pub fn is_passthrough(&self) -> bool {
@@ -160,14 +183,30 @@ impl Chain {
 
     pub fn serverbound(&mut self, state: State, pkt: Packet) -> Result<Vec<Packet>, String> {
         let mut current = vec![pkt];
-        for step in self.steps.iter_mut().rev() {
+        for i in (0..self.steps.len()).rev() {
             let mut next = Vec::with_capacity(current.len());
             for p in &mut current {
-                step.serverbound(state, p, &mut next)?;
+                self.steps[i].serverbound(state, p, &mut next)?;
             }
             current = next;
+            for answer in self.steps[i].take_answers() {
+                let mut down = vec![answer];
+                for step in self.steps[i + 1..].iter_mut() {
+                    let mut next = Vec::with_capacity(down.len());
+                    for p in &mut down {
+                        step.clientbound(State::Play, p, &mut next)?;
+                    }
+                    down = next;
+                }
+                self.answers.append(&mut down);
+            }
         }
         Ok(current)
+    }
+
+    /// Packets for the client that the steps answered with themselves (client version).
+    pub fn take_answers(&mut self) -> Vec<Packet> {
+        std::mem::take(&mut self.answers)
     }
 
     /// Takes step `i`'s own packets up through the newer steps, towards the server.
@@ -242,6 +281,28 @@ fn make_step(from: Version) -> Option<Box<dyn Translator + Send>> {
         753 => Some(Box::new(v1_16_3::V1_16_3To1_16_2::new())),
         751 => Some(Box::new(v1_16_1::V1_16_2To1_16_1::new())),
         736 => Some(Box::new(v1_16_1::V1_16_1To1_16::new())),
+        735 => Some(Box::new(v1_15::V1_16To1_15::new(578))),
+        578 => Some(Box::new(v1_15::Renumber { from: 578, to: 575 })),
+        575 => Some(Box::new(v1_15::Renumber { from: 575, to: 573 })),
+        573 => Some(Box::new(v1_14::V1_15To1_14_4::new())),
+        498 => Some(Box::new(v1_14::V1_14_4To1_14_3)),
+        490 => Some(Box::new(v1_14::V1_14_3To1_14_2)),
+        485 => Some(Box::new(v1_15::Renumber { from: 485, to: 480 })),
+        480 => Some(Box::new(v1_15::Renumber { from: 480, to: 477 })),
+        477 => Some(Box::new(v1_13::V1_14To1_13_2::new())),
+        404 => Some(Box::new(v1_13::minor::V1_13_2To1_13_1)),
+        401 => Some(Box::new(v1_13::minor::V1_13_1To1_13::default())),
+        393 => Some(Box::new(v1_12::V1_13To1_12_2::new())),
+        340 => Some(Box::new(v1_12::V1_12_2To1_12_1)),
+        338 => Some(Box::new(v1_12::V1_12_1To1_12)),
+        335 => Some(Box::new(v1_11::V1_12To1_11_1::new())),
+        316 => Some(Box::new(v1_11::V1_11_1To1_11::default())),
+        315 => Some(Box::new(v1_10::V1_11To1_10::new())),
+        210 => Some(Box::new(v1_9::V1_10To1_9_4::new())),
+        110 => Some(Box::new(v1_9::V1_9_4To1_9_2)),
+        109 => Some(Box::new(v1_15::Renumber { from: 109, to: 108 })),
+        108 => Some(Box::new(v1_9::V1_9_1To1_9)),
+        107 => Some(Box::new(v1_8::V1_9To1_8::new())),
         _ => None,
     }
 }
@@ -338,7 +399,7 @@ mod chain_tests {
     /// steps, in the state it belongs to, and comes out of the chain for the proxy to send.
     #[test]
     fn replies_go_through_the_newer_steps() {
-        let mut chain = Chain { steps: vec![Box::new(Shift), Box::new(v1_20::V1_20_2To1_20::new())], client: Version { protocol: 763 }, replies: Vec::new() };
+        let mut chain = Chain { steps: vec![Box::new(Shift), Box::new(v1_20::V1_20_2To1_20::new())], client: Version { protocol: 763 }, replies: Vec::new(), answers: Vec::new() };
         assert!(chain.emulates_configuration());
         let start = chain.login_acknowledged().unwrap();
         assert_eq!(start.iter().map(|p| p.id).collect::<Vec<_>>(), vec![200 + v1_20::ids::new::S_CONFIG_CLIENT_INFORMATION]);

@@ -238,6 +238,7 @@ mod tests {
             address: [127, 0, 0, 1].into(),
             port: 0,
             view_distance: 2,
+            multiversion: true,
             world_dir: std::path::PathBuf::new(),
             autosave_seconds: 0,
             online_mode: false,
@@ -1627,7 +1628,9 @@ mod tests {
         let (_, body) = next_of(&mut s, &[SetHealth::ID]).await;
         assert_eq!(titan_protocol::Reader::new(&body).read_f32().unwrap(), 0.0);
         let (_, body) = next_of(&mut s, &[PlayerDied::ID]).await;
-        assert!(String::from_utf8_lossy(&body).contains("Alice died"));
+        // The game's own message for /kill, with the player's name in it.
+        let text = String::from_utf8_lossy(&body);
+        assert!(text.contains("death.attack.genericKill") && text.contains("Alice"), "{text}");
         // The Respawn button.
         write_packet(&mut s, titan_protocol::packets::play::serverbound::CLIENT_COMMAND, &[0]).await.unwrap();
         next_of(&mut s, &[Respawn::ID]).await;

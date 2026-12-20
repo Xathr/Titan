@@ -34,7 +34,7 @@ const CREEPER_POWER: f32 = 3.0;
 /// Where an animal's "is a baby" is in its entity data; how long love, growing up and resting last.
 const BABY: u8 = 16;
 /// Where a zombie villager shows it is being cured (shaking) in its entity data.
-const ZOMBIE_VILLAGER_CONVERTING: u8 = 19;
+const ZOMBIE_VILLAGER_CONVERTING: u8 = 20;
 /// Where a slime's or magma cube's size is in its entity data (after the "is a baby"
 /// they now share with animals), and the size made.
 const SLIME_SIZE: u8 = 18;
@@ -67,6 +67,12 @@ const BOOST_TIME: u8 = 18;
 const WITHER_HEALTH: f32 = 300.0;
 const WITHER_CHARGE: u16 = 220;
 const WITHER_INVULNERABLE: u8 = 19;
+/// The game's poses a warden takes (its `Pose` numbers).
+const POSE_ROARING: u8 = 11;
+const POSE_EMERGING: u8 = 13;
+const POSE_DIGGING: u8 = 14;
+/// What each of the wither's three heads looks at (an entity id, 0 for nothing): the middle one, then the sides.
+const WITHER_TARGETS: [u8; 3] = [16, 17, 18];
 /// Ticks without sleep before phantoms come (three days).
 const INSOMNIA: u32 = 72_000;
 const LOVE_TICKS: u32 = 600;
@@ -939,7 +945,8 @@ impl Kind {
             Kind::Blaze => Style::Spell(5.0, 100, 16.0, "entity.blaze.shoot"),
             Kind::Shulker => Style::Spell(4.0, 40, 16.0, "entity.shulker.shoot"),
             Kind::Breeze => Style::Spell(1.0, 40, 16.0, "entity.breeze.shoot"),
-            Kind::Wither => Style::Spell(8.0, 20, 24.0, "entity.wither.shoot"),
+            // Its middle head fires every two seconds within twenty blocks (the game's RangedAttackGoal).
+            Kind::Wither => Style::Spell(8.0, 40, 20.0, "entity.wither.shoot"),
             Kind::Warden => Style::Melee(30.0),
             Kind::Bee => Style::Melee(2.0),
             Kind::Ravager => Style::Melee(12.0),
@@ -1526,6 +1533,23 @@ impl Kind {
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// The blow that last hurt it, before armour: while it still flinches only a harder one lands.
+    last_blow: f32,
+    /// The warden: a pose it holds still in (emerging, roaring, digging) and for how many
+    /// ticks more; its sonic boom being charged (ticks left) and the wait before the next;
+    /// and the target it last roared at.
+    pose: Option<(u8, u8)>,
+    sonic: u8,
+    sonic_wait: u8,
+    roared_at: Option<Uuid>,
+    /// The wither's side heads: whom each is after (an entity id, 0 for nobody), the tick
+    /// each looks again, and how many looks running each has had nobody; the middle
+    /// head's target as last shown; and ticks before it breaks the blocks round it.
+    heads: [i32; 2],
+    head_next: [i64; 2],
+    head_idle: [u8; 2],
+    head_shown: i32,
+    break_in: u8,
     /// A ravager roared this tick: the creatures near it are hurt and thrown once all have moved.
     roared: bool,
     /// A ravager: ticks of its bite, of being stunned (after a shield blocked it), and of its roar.
@@ -1693,7 +1717,7 @@ struct Mob {
     trader: Option<Box<crate::trades::Trader>>,
     /// A villager's kind, by the biome it lives in (its `villager_type`; 2 is plains).
     look: i32,
-    /// The looting and knockback of the weapon that last hit it.
+    /// The looting of the weapon that last hit it, and the extra push of that blow in tenths.
     looting: u32,
     knockback: u32,
     /// Ticks a neutral creature stays angry after being hurt.
@@ -2435,6 +2459,17 @@ impl Mobs {
         Some(true)
     }
 
+    /// The ids of the creatures there are (for tests).
+    #[cfg(test)]
+    pub fn state_ids_for_tests(&self) -> Vec<i32> {
+        self.state().list.iter().map(|m| m.id).collect()
+    }
+
+    /// Whether an arrow glances off this creature (the wither in its armour).
+    pub fn arrow_proof(&self, entity_id: i32) -> bool {
+        self.state().list.iter().any(|m| m.id == entity_id && wither_armoured(m))
+    }
+
     /// A player's shield took a creature's blow. A ravager not roaring is stunned for two
     /// seconds half the time, or else throws them back hard (the game's `blockedByItem`):
     /// how the player is thrown, if not as usual.
@@ -2742,6 +2777,10 @@ impl Mobs {
         if kind == Kind::IronGolem {
             m.home = Some((cell(at.0) >> 4, cell(at.2) >> 4));
         }
+        if kind == Kind::Warden {
+            // It climbs out of the ground, still and unharmed, for nearly seven seconds.
+            warden_pose(shared, &mut m, POSE_EMERGING, 134);
+        }
         if kind == Kind::Wither {
             // It gathers its strength, glowing blue, healing up from a third of its health.
             m.charge = WITHER_CHARGE;
@@ -2811,7 +2850,7 @@ impl Mobs {
             if m.baby > 0 {
                 titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] })?;
             }
-            if m.kind == Kind::Villager {
+            if matches!(m.kind, Kind::Villager | Kind::ZombieVillager) {
                 titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![villager_data(m)] })?;
             }
             if m.size > 0 {
@@ -2901,8 +2940,11 @@ impl Mobs {
 
     /// A player hit a creature. Returns true if it was one of ours.
     /// A hit with `weapon`: sharpness, smite and bane of arthropods add to it,
-    /// knockback throws further and looting brings more drops.
-    pub fn attack_with(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32, weapon: &crate::menu::Stack) -> bool {
+    /// knockback throws further and looting brings more drops. `strength` is how far the
+    /// swing had recovered, which weakens the enchantments' part too, and `push` the extra
+    /// knockback in tenths (the weapon's, a sprint's, or a sweep's).
+    #[allow(clippy::too_many_arguments)]
+    pub fn attack_with(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32, weapon: &crate::menu::Stack, strength: f32, push: u32) -> bool {
         use crate::enchant::level;
         let kind = self.state().list.iter().find(|m| m.id == entity_id).map(|m| m.kind);
         let mut bonus = 0.0;
@@ -2920,9 +2962,10 @@ impl Mobs {
             let mut state = self.state();
             if let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id) {
                 m.looting = level(weapon, "looting").max(0) as u32;
-                m.knockback = level(weapon, "knockback").max(0) as u32;
+                m.knockback = push;
             }
         }
+        let bonus = bonus * strength;
         let alive_before = self.alive(entity_id);
         // A guardian lying still has its spikes out: whoever strikes it is hurt for two.
         let spiked = self.state().list.iter().any(|m| m.id == entity_id && matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) && !m.view.moving && m.dead == 0);
@@ -2962,6 +3005,31 @@ impl Mobs {
         landed
     }
 
+    /// Whether a creature is tamed by this player (a sweep of their sword spares it).
+    pub fn owned_by(&self, entity_id: i32, player: Uuid) -> bool {
+        self.state().list.iter().any(|m| m.id == entity_id && m.owner == Some(player))
+    }
+
+    /// Where a living creature stands and how big it is: its feet, width and height.
+    pub fn body_of(&self, entity_id: i32) -> Option<((f64, f64, f64), f64, f64)> {
+        self.state().list.iter().find(|m| m.id == entity_id && m.dead == 0).map(|m| (m.pos, m.kind.attr().width, m.kind.attr().height))
+    }
+
+    /// The living creatures whose bodies reach into the box from `lo` to `hi`, and where they stand.
+    pub fn touching(&self, lo: (f64, f64, f64), hi: (f64, f64, f64)) -> Vec<(i32, (f64, f64, f64))> {
+        self.state()
+            .list
+            .iter()
+            .filter(|m| m.dead == 0)
+            .filter(|m| {
+                let a = m.kind.attr();
+                let half = a.width / 2.0;
+                m.pos.0 + half > lo.0 && m.pos.0 - half < hi.0 && m.pos.2 + half > lo.2 && m.pos.2 - half < hi.2 && m.pos.1 + a.height > lo.1 && m.pos.1 < hi.1
+            })
+            .map(|m| (m.id, m.pos))
+            .collect()
+    }
+
     /// An explosion at `center`: every creature near it is hurt and thrown back, less the further away it is.
     pub fn blast(&self, shared: &Shared, center: (f64, f64, f64), power: f32) {
         let reach = f64::from(power) * 2.0;
@@ -2995,13 +3063,29 @@ impl Mobs {
         let mut carried: Option<((f64, f64, f64), Vec<u8>)> = None;
         let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
-        // Out of reach, or still flinching from the last hit.
-        if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach || m.hurt > 0 {
+        if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach {
             return true;
         }
-        // A wither gathering its strength cannot be hurt.
+        // Still flinching from the last blow, only a harder one lands, and only what it has over
+        // that one, without another flinch or push (the game's `invulnerableTime`).
+        let full = m.hurt == 0;
+        if !full && damage <= m.view.last_blow {
+            return true;
+        }
+        // A wither gathering its strength cannot be hurt. Hurt, it breaks the blocks round it a
+        // second later, and its heads look about sooner.
         if m.charge > 0 && m.kind == Kind::Wither {
             return true;
+        }
+        // A warden climbing out or digging down cannot be hurt.
+        if m.kind == Kind::Warden && m.view.pose.is_some_and(|(pose, _)| pose != POSE_ROARING) {
+            return true;
+        }
+        if m.kind == Kind::Wither {
+            if m.view.break_in == 0 {
+                m.view.break_in = 20;
+            }
+            m.view.head_idle = m.view.head_idle.map(|i| i.saturating_add(3));
         }
         // Nothing hurts a creaking: it only sways. Its heart must be broken.
         if m.kind == Kind::Creaking {
@@ -3012,30 +3096,36 @@ impl Mobs {
         }
         // Armour takes some of the hit, as the game works it out.
         let (armor, toughness) = armor_of(&m.gear);
-        let damage = if armor > 0.0 { damage * (1.0 - (armor - damage / (2.0 + toughness / 4.0)).max(armor / 5.0).min(20.0) / 25.0) } else { damage };
+        let dealt = if full { damage } else { damage - m.view.last_blow };
+        m.view.last_blow = damage;
+        let damage = if armor > 0.0 { dealt * (1.0 - (armor - dealt / (2.0 + toughness / 4.0)).max(armor / 5.0).min(20.0) / 25.0) } else { dealt };
         m.health -= damage;
-        m.hurt = HURT_TICKS;
-        let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
-        shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: by.map(|b| b.1) }));
-        shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
+        let extra = f64::from(std::mem::take(&mut m.knockback)) / 10.0;
+        if full {
+            m.hurt = HURT_TICKS;
+            let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
+            shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: by.map(|b| b.1) }));
+            shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
+        }
         // The cry of pain, or the last one: clients do not make these on their own.
         let base = m.kind.ambient().split(".ambient").next().unwrap_or_default();
         let cry = format!("{base}{}", if m.health <= 0.0 { ".death" } else { ".hurt" });
-        if let Some(sound) = crate::sounds::id(&cry) {
+        if let Some(sound) = crate::sounds::id(&cry).filter(|_| full || m.health <= 0.0) {
             let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
             shared.players.broadcast(frame(&EntitySound { sound, source, entity_id, volume: 1.0, pitch: 1.0 }));
         }
-        // Knocked back and a little up, as the game does: 0.4 for the blow, and half a
-        // block more for each level of knockback on the weapon.
-        let level = f64::from(std::mem::take(&mut m.knockback));
-        let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
-        physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
-        if level > 0.0 {
-            physics::knockback(&mut body, level * 0.5, dx, dz, m.kind.attr().resist);
-        }
-        m.vel = body.vel;
-        if m.vel.1 > 0.0 {
-            m.on_ground = false;
+        // Knocked back and a little up, as the game does: 0.4 for the blow, then the blow's
+        // own extra (half a block for each level of knockback, half for a sprint, 0.4 for a sweep).
+        if full {
+            let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
+            physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
+            if extra > 0.0 {
+                physics::knockback(&mut body, extra, dx, dz, m.kind.attr().resist);
+            }
+            m.vel = body.vel;
+            if m.vel.1 > 0.0 {
+                m.on_ground = false;
+            }
         }
         if m.kind.boss() {
             use titan_protocol::packets::play::{BossChange, BossEvent};
@@ -3717,11 +3807,16 @@ impl Mobs {
                         }
                     }
                 }
-                m.charge = if m.hunting { 0 } else { m.charge.saturating_add(1) };
+                m.charge = if m.hunting || m.view.pose.is_some() { 0 } else { m.charge.saturating_add(1) };
                 if m.charge >= 1200 {
+                    // Left alone a minute, it digs back down (five seconds), and is gone.
+                    m.charge = 0;
+                    warden_pose(shared, m, POSE_DIGGING, 100);
                     if let Some(sound) = crate::sounds::id("entity.warden.dig") {
-                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 5.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                     }
+                }
+                if warden_tick(shared, m, &targets) {
                     gone.push(m.id);
                     continue;
                 }
@@ -3744,6 +3839,7 @@ impl Mobs {
                 if ticks % 20 == 0 && m.health < WITHER_HEALTH {
                     m.health = (m.health + 1.0).min(WITHER_HEALTH);
                 }
+                wither_heads(shared, m, &bodies, ticks, rng);
             }
             // A shorn sheep now and then eats the grass under it, and its wool grows back.
             if m.kind == Kind::Sheep && m.sheared && m.dead == 0 && rng.next() % 1000 == 0 {
@@ -4122,18 +4218,13 @@ impl Mobs {
                                 continue;
                             }
                         }
-                        Style::Melee(_) if m.kind == Kind::Warden && d2 > reach_of(m).powi(2) && d2 < 15.0 * 15.0 && m.cooldown == 0 => {
-                            // Out of reach of its fists, the warden roars a sonic boom straight through everything.
-                            m.cooldown = 40;
-                            let far = d2.sqrt().max(0.01);
-                            shared.players.hit_player(id, shared.rules.monster_damage(10.0), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                        // Out of reach of its fists, within fifteen blocks across and twenty up or
+                        // down, the warden charges a sonic boom (see `warden_tick`).
+                        Style::Melee(_) if m.kind == Kind::Warden && d2 > reach_of(m).powi(2) && d2 < 15.0 * 15.0 && (p.1 - m.pos.1).abs() < 20.0 && m.view.sonic == 0 && m.view.sonic_wait == 0 && m.view.pose.is_none() => {
+                            m.view.sonic = 60;
                             m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
-                            for i in 1..(far as i32) {
-                                let f = f64::from(i) / far;
-                                let at = (m.pos.0 + (p.0 - m.pos.0) * f, m.pos.1 + 1.6 + (p.1 - m.pos.1) * f, m.pos.2 + (p.2 - m.pos.2) * f);
-                                crate::particles::show(shared, "sonic_boom", at, (0.0, 0.0, 0.0), 0.0, 1);
-                            }
-                            if let Some(sound) = crate::sounds::id("entity.warden.sonic_boom") {
+                            shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 62 }), cell(m.pos.0), cell(m.pos.2));
+                            if let Some(sound) = crate::sounds::id("entity.warden.sonic_charge") {
                                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 3.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                             }
                         }
@@ -4154,7 +4245,7 @@ impl Mobs {
                             }
                         }
                         Style::Melee(damage) => {
-                            if within_melee(m, &p) && m.cooldown == 0 && !(m.kind == Kind::Ravager && (m.view.stunned > 0 || m.view.roar > 0)) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
+                            if within_melee(m, &p) && m.cooldown == 0 && !(m.kind == Kind::Ravager && (m.view.stunned > 0 || m.view.roar > 0)) && !(m.kind == Kind::Warden && (m.view.pose.is_some() || m.view.sonic > 0)) && in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (p.0, p.1 + 1.62, p.2)) {
                                 m.cooldown = HIT_EVERY;
                                 let far = d2.sqrt().max(0.01);
                                 // A cube hits by its size; the smallest slime not at all.
@@ -4168,6 +4259,14 @@ impl Mobs {
                                     shared.players.axe_blow(id);
                                 }
                                 shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                                if m.kind == Kind::Warden {
+                                    m.cooldown = 18;
+                                    m.view.sonic_wait = 40;
+                                    shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 4 }), cell(m.pos.0), cell(m.pos.2));
+                                    if let Some(sound) = crate::sounds::id("entity.warden.attack_impact") {
+                                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 10.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                                    }
+                                }
                                 if m.kind == Kind::Ravager {
                                     ravager_bites(shared, m);
                                 }
@@ -4246,7 +4345,7 @@ impl Mobs {
                     m.dirty = true;
                 }
                 None => {
-                    let (held, before) = (m.kind == Kind::Ravager && ravager_still(m), m.pos);
+                    let (held, before) = ((m.kind == Kind::Ravager && ravager_still(m)) || (m.kind == Kind::Warden && (m.view.pose.is_some() || m.view.sonic > 0)), m.pos);
                     step(shared, m, rng);
                     if held {
                         (m.pos.0, m.pos.2, m.vel.0, m.vel.2) = (before.0, before.2, 0.0, 0.0);
@@ -4392,7 +4491,9 @@ impl Mobs {
         for (id, at, trader, look) in turned {
             gone.push(id);
             let m = make(shared, Kind::ZombieVillager, at, None, rng);
-            list.push(Mob { trader, look, ..m });
+            let m = Mob { trader, look, ..m };
+            show_villager(shared, &m);
+            list.push(m);
         }
         // Peaceful sends every monster away.
         if shared.rules.difficulty() == 0 {
@@ -4533,6 +4634,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
             return;
         }
         Kind::Phantom => return fly_phantom(shared, m, rng),
+        Kind::Wither if m.hunting => return fly_wither(shared, m),
         Kind::Bat => return fly_bat(shared, m, rng),
         Kind::Bee => return fly_bee(shared, m, rng),
         Kind::Vex => return fly_vex(m, rng),
@@ -4752,7 +4854,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     if !strider && floats(m.kind) {
         let area = physics::Aabb::of(m.pos, attr.width, attr.height);
         let threshold = if attr.height * 0.85 < 0.4 { 0.0 } else { 0.4 };
-        if (world.fluid_depth(&area, false) > threshold || world.fluid_depth(&area, true) > 0.0) && rng.unit() < 0.8 {
+        let (water, lava) = world.fluid_depths(&area);
+        if (water > threshold || lava > 0.0) && rng.unit() < 0.8 {
             intent.jump = true;
         }
     }
@@ -5619,6 +5722,214 @@ fn guardian_beam(shared: &Shared, m: &mut Mob, id: Uuid, p: (f64, f64, f64), dam
         shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, (0.0, 0.0));
         guardian_beam_off(shared, m);
     }
+}
+
+/// Whether the wither has its armour on: at half its health or less, when arrows glance off it.
+fn wither_armoured(m: &Mob) -> bool {
+    m.kind == Kind::Wither && m.charge == 0 && m.health <= WITHER_HEALTH / 2.0
+}
+
+/// Whether a creature can be harmed by the wither (the game's `wither_friends` are not:
+/// the undead).
+fn withers_foe(kind: Kind) -> bool {
+    !matches!(kind, Kind::Wither | Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::ZombifiedPiglin | Kind::Zoglin | Kind::Skeleton | Kind::Stray | Kind::WitherSkeleton | Kind::Bogged | Kind::Parched | Kind::Phantom | Kind::SkeletonHorse | Kind::ZombieHorse | Kind::Giant | Kind::Frostbite | Kind::ZombieNautilus | Kind::CamelHusk)
+}
+
+/// Where one of the wither's heads is: 0 the middle, 1 and 2 the sides.
+fn wither_head(m: &Mob, head: usize) -> (f64, f64, f64) {
+    if head == 0 {
+        return (m.pos.0, m.pos.1 + 3.0, m.pos.2);
+    }
+    let angle = f64::from(m.yaw + 180.0 * (head as f32 - 1.0)).to_radians();
+    (m.pos.0 + angle.cos() * 1.3, m.pos.1 + 2.2, m.pos.2 + angle.sin() * 1.3)
+}
+
+/// The wither's heads, after its middle one has done its part (`WitherBoss.customServerAiStep`).
+/// Each side head looks again every half to one second: one with a target shoots it (and
+/// waits two to three seconds), letting it go past thirty blocks or out of sight; one
+/// without picks anyone within twenty blocks across and eight up or down but the undead;
+/// on normal and hard, one idle for sixteen looks fires at a random spot near. A second
+/// after it was hurt, it breaks every block round it but the few it cannot.
+fn wither_heads(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), Kind)], ticks: i64, rng: &mut Rng) {
+    let shoot = |m: &Mob, head: usize, at: (f64, f64, f64)| {
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1024, pos: (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)), data: 0 }), cell(m.pos.0), cell(m.pos.2));
+        shared.shots.fire(shared, crate::shots::Kind::WitherSkull, m.id, wither_head(m, head), at, None);
+    };
+    // Where a target is now: a player (by entity id) or a creature.
+    let where_is = |id: i32| -> Option<(f64, f64, f64)> {
+        shared.players.target_by_entity(id).map(|(_, p)| (p.0, p.1 + 0.9, p.2)).or_else(|| bodies.iter().find(|b| b.0 == id && withers_foe(b.2)).map(|b| (b.1 .0, b.1 .1 + b.2.attr().height * 0.5, b.1 .2)))
+    };
+    for i in 0..2 {
+        if ticks < m.view.head_next[i] {
+            continue;
+        }
+        m.view.head_next[i] = ticks + 10 + (rng.next() % 10) as i64;
+        if shared.rules.difficulty() >= 2 {
+            m.view.head_idle[i] += 1;
+            if m.view.head_idle[i] > 15 {
+                let at = (m.pos.0 + rng.range(-10.0, 10.0), m.pos.1 + rng.range(-5.0, 5.0), m.pos.2 + rng.range(-10.0, 10.0));
+                shoot(m, i + 1, at);
+                m.view.head_idle[i] = 0;
+            }
+        }
+        let head = wither_head(m, i + 1);
+        if m.view.heads[i] > 0 {
+            let target = where_is(m.view.heads[i]).filter(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) <= 900.0 && in_sight(shared, head, *p));
+            match target {
+                Some(at) => {
+                    shoot(m, i + 1, at);
+                    m.view.head_next[i] = ticks + 40 + (rng.next() % 20) as i64;
+                    m.view.head_idle[i] = 0;
+                }
+                None => {
+                    m.view.heads[i] = 0;
+                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(WITHER_TARGETS[i + 1], 0)] }), cell(m.pos.0), cell(m.pos.2));
+                }
+            }
+            continue;
+        }
+        let near = |p: (f64, f64, f64)| (p.0 - m.pos.0).abs() <= 20.45 && (p.2 - m.pos.2).abs() <= 20.45 && p.1 > m.pos.1 - 8.0 && p.1 < m.pos.1 + 11.5;
+        let mut choices: Vec<i32> = shared.players.targets().into_iter().filter(|(_, p)| near(*p)).filter_map(|(id, _)| shared.players.entity_id_of(id)).collect();
+        choices.extend(bodies.iter().filter(|b| b.0 != m.id && withers_foe(b.2) && near(b.1)).map(|b| b.0));
+        if !choices.is_empty() {
+            let pick = choices[(rng.next() % choices.len() as u64) as usize];
+            m.view.heads[i] = pick;
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(WITHER_TARGETS[i + 1], pick)] }), cell(m.pos.0), cell(m.pos.2));
+        }
+    }
+    // The middle head looks at its own target.
+    let middle = m.prey.and_then(|p| shared.players.entity_id_of(p)).filter(|_| m.hunting).unwrap_or(0);
+    if middle != m.view.head_shown {
+        m.view.head_shown = middle;
+        shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(WITHER_TARGETS[0], middle)] }), cell(m.pos.0), cell(m.pos.2));
+    }
+    if m.view.break_in > 0 {
+        m.view.break_in -= 1;
+        if m.view.break_in == 0 && shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
+            let blocks = shared.world.blocks();
+            let mut broke = false;
+            let (x0, y0, z0) = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
+            for x in x0 - 1..=x0 + 1 {
+                for y in y0..=y0 + 3 {
+                    for z in z0 - 1..=z0 + 1 {
+                        let Some(state) = shared.world.block_at_resident(x, y, z) else { continue };
+                        let name = blocks.name_of(state);
+                        if blocks.is_air(state) || wither_immune(name) || blocks.fluid_of(state).is_some() {
+                            continue;
+                        }
+                        if shared.edit_block((x, y, z), 0).is_ok() {
+                            broke = true;
+                            let property = |p: &str| blocks.property(state, p).map(str::to_owned);
+                            for (item, count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
+                                shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(y) + 0.25, f64::from(z) + 0.5), crate::drops::stack_of(item, count));
+                            }
+                        }
+                    }
+                }
+            }
+            if broke {
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1022, pos: (x0, y0, z0), data: 0 }), x0, z0);
+            }
+        }
+    }
+}
+
+/// The blocks the wither cannot break (the game's `wither_immune`).
+fn wither_immune(name: &str) -> bool {
+    matches!(name, "barrier" | "bedrock" | "end_portal" | "end_portal_frame" | "end_gateway" | "command_block" | "repeating_command_block" | "chain_command_block" | "structure_block" | "jigsaw" | "moving_piston" | "light" | "reinforced_deepslate" | "test_block" | "test_instance_block")
+}
+
+/// The wither's flight with a target (the game's `WitherBoss.aiStep`): it climbs till it is
+/// five blocks over them (level with them once armoured), and makes for them across till
+/// within three blocks.
+fn fly_wither(shared: &Shared, m: &mut Mob) {
+    let before = m.pos;
+    let target = m.target.map(|(x, z)| (x, m.high, z));
+    let mut vel = (m.vel.0, m.vel.1 * 0.6, m.vel.2);
+    if let Some(t) = target {
+        if m.pos.1 < t.1 || (!wither_armoured(m) && m.pos.1 < t.1 + 5.0) {
+            let up = vel.1.max(0.0);
+            vel.1 = up + 0.3 - up * 0.6;
+        }
+        let (dx, dz) = (t.0 - m.pos.0, t.2 - m.pos.2);
+        let across = (dx * dx + dz * dz).sqrt();
+        if across * across > 9.0 {
+            vel.0 += dx / across * 0.3 - vel.0 * 0.6;
+            vel.2 += dz / across * 0.3 - vel.2 * 0.6;
+        }
+    }
+    if vel.0 * vel.0 + vel.2 * vel.2 > 0.05 {
+        m.yaw = (vel.2.atan2(vel.0).to_degrees() - 90.0) as f32;
+    }
+    let a = m.kind.attr();
+    let world = physics::World { shared, on_lava: false };
+    let build = physics::Build { width: a.width, height: a.height, step: 0.0, jump: 0.0, gravity: 0.0, on_lava: false };
+    let mut body = physics::Body { pos: m.pos, vel, on_ground: false, ..Default::default() };
+    physics::move_body(&world, &mut body, &build);
+    m.pos = body.pos;
+    m.vel = (body.vel.0 * 0.91, body.vel.1 * 0.98, body.vel.2 * 0.91);
+    m.on_ground = false;
+    m.dirty = m.pos != before;
+}
+
+/// The warden takes a pose for so many ticks, holding still in it.
+fn warden_pose(shared: &Shared, m: &mut Mob, pose: u8, ticks: u8) {
+    m.view.pose = Some((pose, ticks));
+    m.target = None;
+    m.path.clear();
+    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(i32::from(pose))] }), cell(m.pos.0), cell(m.pos.2));
+}
+
+/// The warden's own ways each tick (the game's `Warden` and its brain): a pose held runs
+/// out (a dig ending with it gone: returns true); it roars four seconds at a new target;
+/// and a sonic boom being charged goes off 34 ticks in at its target if still within
+/// fifteen blocks across and twenty up or down, hurting for ten through any armour, after
+/// which it waits two seconds before charging another.
+fn warden_tick(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))]) -> bool {
+    m.view.sonic_wait = m.view.sonic_wait.saturating_sub(1);
+    if let Some((pose, left)) = m.view.pose {
+        if left > 1 {
+            m.view.pose = Some((pose, left - 1));
+        } else {
+            m.view.pose = None;
+            if pose == POSE_DIGGING {
+                return true;
+            }
+            shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Pose(0)] }), cell(m.pos.0), cell(m.pos.2));
+        }
+        return false;
+    }
+    if let Some(prey) = m.prey.filter(|p| m.hunting && m.view.roared_at != Some(*p)) {
+        m.view.roared_at = Some(prey);
+        warden_pose(shared, m, POSE_ROARING, 84);
+        if let Some(sound) = crate::sounds::id("entity.warden.roar") {
+            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 3.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+        }
+        return false;
+    }
+    if m.view.sonic > 0 {
+        m.view.sonic -= 1;
+        if m.view.sonic == 60 - 34 {
+            let at = m.prey.and_then(|id| targets.iter().find(|t| t.0 == id)).filter(|t| (t.1 .0 - m.pos.0).powi(2) + (t.1 .2 - m.pos.2).powi(2) < 225.0 && (t.1 .1 - m.pos.1).abs() < 20.0);
+            if let Some(&(id, p)) = at {
+                let from = (m.pos.0, m.pos.1 + 1.6, m.pos.2);
+                let to = (p.0, p.1 + 0.9, p.2);
+                let far = ((to.0 - from.0).powi(2) + (to.1 - from.1).powi(2) + (to.2 - from.2).powi(2)).sqrt().max(0.01);
+                for i in 1..=(far.floor() as i32 + 7) {
+                    let f = f64::from(i) / far;
+                    crate::particles::show(shared, "sonic_boom", (from.0 + (to.0 - from.0) * f, from.1 + (to.1 - from.1) * f, from.2 + (to.2 - from.2) * f), (0.0, 0.0, 0.0), 0.0, 1);
+                }
+                if let Some(sound) = crate::sounds::id("entity.warden.sonic_boom") {
+                    shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 3.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+                }
+                shared.players.harm_player(id, shared.rules.monster_damage(10.0), "sonic_boom");
+            }
+        }
+        if m.view.sonic == 0 {
+            m.view.sonic_wait = 40;
+        }
+    }
+    false
 }
 
 /// Whether a ravager stands still: biting, stunned or roaring (the game's `isImmobile`).
@@ -7772,14 +8083,18 @@ fn free_workstation(shared: &Shared, at: (i32, i32, i32), claimed: &std::collect
 
 /// Shows a villager's kind, job and level.
 fn show_villager(shared: &Shared, m: &Mob) {
-    if m.kind == Kind::Villager {
+    if matches!(m.kind, Kind::Villager | Kind::ZombieVillager) {
         shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![villager_data(m)] }));
     }
 }
 
 fn villager_data(m: &Mob) -> DataEntry {
     let (profession, level) = m.trader.as_ref().map_or((0, 1), |t| (i32::from(t.profession), i32::from(t.level)));
-    DataEntry::Villager { kind: m.look, profession, level }
+    // A zombie villager keeps the look, job and level it had as a villager.
+    match m.kind {
+        Kind::ZombieVillager => DataEntry::ZombieVillager { kind: m.look, profession, level },
+        _ => DataEntry::Villager { kind: m.look, profession, level },
+    }
 }
 
 /// A new creature, shown to everyone.
@@ -7787,6 +8102,15 @@ fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32
     let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default() };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
+    // A zombie villager has the look of the biome it is in and any job (a nitwit and none
+    // among them), as the game's `ZombieVillager.finalizeSpawn` gives it; a villager turned
+    // keeps its own instead (see where they turn).
+    if kind == Kind::ZombieVillager {
+        m.look = shared.world.villager_kind_at(cell(at.0), cell(at.1), cell(at.2));
+        let profession = (rng.next() % 15) as u8;
+        m.trader = Some(Box::new(crate::trades::Trader::new(profession, &mut |n| (rng.next() % n.max(1) as u64) as usize)));
+        show_villager(shared, &m);
+    }
     // One zombie in twenty, of any of their kinds, is a baby.
     if matches!(kind, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::ZombifiedPiglin) && rng.next() % 20 == 0 {
         m.baby = ALWAYS_A_BABY;
@@ -8767,6 +9091,98 @@ mod tests {
     }
 
     #[test]
+    fn the_withers_side_heads_find_their_own_targets_and_it_breaks_out_when_hurt() {
+        let shared = flat_with_a_player();
+        let mut rng = Rng(8);
+        let mut wither = make(&shared, Kind::Wither, (30.5, -60.0, 30.5), None, &mut rng);
+        wither.health = WITHER_HEALTH;
+        let pig = make(&shared, Kind::Pig, (36.5, -60.0, 30.5), None, &mut rng);
+        let bodies = vec![(pig.id, pig.pos, Kind::Pig), (wither.id, wither.pos, Kind::Wither)];
+        // A side head picks the pig (never another wither, nor the undead), then fires at it.
+        for t in 0..40 {
+            wither_heads(&shared, &mut wither, &bodies, t, &mut rng);
+        }
+        assert!(wither.view.heads.contains(&pig.id), "{:?}", wither.view.heads);
+        assert!(shared.shots.count() > 0, "and shot at it");
+        assert!(!withers_foe(Kind::Skeleton) && withers_foe(Kind::Pig));
+        // Arrows glance off it only once it is down to half its health.
+        assert!(!wither_armoured(&wither));
+        wither.health = WITHER_HEALTH / 2.0;
+        assert!(wither_armoured(&wither));
+        // Hurt, it breaks the blocks round it a second later (not bedrock).
+        let blocks = shared.world.blocks();
+        shared.edit_block((31, -59, 30), blocks.state_of("stone").unwrap()).unwrap();
+        shared.edit_block((29, -59, 30), blocks.state_of("bedrock").unwrap()).unwrap();
+        wither.view.break_in = 20;
+        for t in 40..61 {
+            wither_heads(&shared, &mut wither, &bodies, t, &mut rng);
+        }
+        assert!(blocks.is_air(shared.world.block_at(31, -59, 30).unwrap()), "the stone is gone");
+        assert_eq!(blocks.name_of(shared.world.block_at(29, -59, 30).unwrap()), "bedrock");
+    }
+
+    #[test]
+    fn a_sweep_reaches_creatures_beside_the_one_struck_and_a_sprint_throws_further() {
+        let shared = flat_with_a_player();
+        shared.mobs.summon(&shared, "pig", (20.5, -60.0, 12.5));
+        shared.mobs.summon(&shared, "pig", (21.8, -60.0, 12.5));
+        shared.mobs.summon(&shared, "pig", (24.0, -60.0, 12.5));
+        let ids: Vec<i32> = shared.mobs.state().list.iter().filter(|m| m.kind == Kind::Pig).map(|m| m.id).collect();
+        // The box round the first pig, a block across and a quarter up and down, takes in the second only.
+        let (at, width, height) = shared.mobs.body_of(ids[0]).unwrap();
+        let half = width / 2.0 + 1.0;
+        let caught: Vec<i32> = shared.mobs.touching((at.0 - half, at.1 - 0.25, at.2 - half), (at.0 + half, at.1 + height + 0.25, at.2 + half)).into_iter().map(|(id, _)| id).collect();
+        assert!(caught.contains(&ids[0]) && caught.contains(&ids[1]) && !caught.contains(&ids[2]));
+        // A plain blow pushes 0.4; one with a sprint (five tenths more) throws further.
+        let speed = |id: i32| shared.mobs.state().list.iter().find(|m| m.id == id).map(|m| m.vel.0.hypot(m.vel.2)).unwrap();
+        assert!(shared.mobs.attack_with(&shared, (19.0, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[0], 1.0, &crate::menu::Stack::EMPTY, 1.0, 0));
+        assert!(shared.mobs.attack_with(&shared, (20.3, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[1], 1.0, &crate::menu::Stack::EMPTY, 1.0, 5));
+        assert!((speed(ids[0]) - 0.4).abs() < 1e-6);
+        assert!((speed(ids[1]) - 0.7).abs() < 1e-6, "halved to 0.2, then half a block more");
+    }
+
+    #[test]
+    fn while_flinching_only_a_harder_blow_lands_and_only_its_difference() {
+        let shared = flat_with_a_player();
+        shared.mobs.summon(&shared, "pig", (20.5, -60.0, 12.5));
+        let id = shared.mobs.state().list.iter().find(|m| m.kind == Kind::Pig).unwrap().id;
+        let health = || shared.mobs.state().list.iter().find(|m| m.id == id).unwrap().health;
+        let hit = |damage: f32| shared.mobs.attack_with(&shared, (19.0, -60.0, 12.5), (Uuid::from_u128(1), 99), id, damage, &crate::menu::Stack::EMPTY, 1.0, 0);
+        hit(1.0);
+        assert_eq!(health(), 9.0);
+        hit(3.0);
+        assert_eq!(health(), 7.0, "two more, what three has over one");
+        hit(2.0);
+        assert_eq!(health(), 7.0, "a weaker blow does nothing");
+    }
+
+    #[test]
+    fn the_warden_climbs_out_roars_and_charges_its_sonic_boom() {
+        let shared = flat_with_a_player();
+        shared.players.set_game_mode("Near", 0);
+        shared.mobs.summon(&shared, "warden", (22.5, -60.0, 12.5));
+        let id = shared.mobs.state().list.iter().find(|m| m.kind == Kind::Warden).unwrap().id;
+        let pose = |shared: &Shared| shared.mobs.state().list.iter().find(|m| m.id == id).and_then(|m| m.view.pose.map(|p| p.0));
+        assert_eq!(pose(&shared), Some(POSE_EMERGING));
+        // Climbing out it cannot be hurt.
+        assert!(shared.mobs.attack_with(&shared, (21.0, -60.0, 12.5), (Uuid::from_u128(1), 99), id, 20.0, &crate::menu::Stack::EMPTY, 1.0, 0));
+        assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.health == Kind::Warden.health()));
+        let (mut roared, mut boomed_at) = (false, None);
+        for t in 1..=600 {
+            shared.mobs.tick(&shared, t);
+            roared |= pose(&shared) == Some(POSE_ROARING);
+            if let Some((_, cause)) = shared.players.take_harm_of(Uuid::from_u128(1)) {
+                boomed_at = Some((t, cause));
+                break;
+            }
+        }
+        assert!(roared, "it roared at the player");
+        let (t, cause) = boomed_at.expect("a sonic boom");
+        assert_eq!(cause, "sonic_boom");
+        assert!(t > 134 + 84 + 34, "only after climbing out, roaring and charging: {t}");
+    }
+
+    #[test]
     fn a_villager_opens_a_door_goes_through_and_shuts_it() {
         let shared = flat();
         let blocks = shared.world.blocks();
@@ -8876,7 +9292,7 @@ mod tests {
         let creaking = shared.mobs.state().hearts[&heart].expect("a creaking came");
         assert!(shared.mobs.alive(creaking));
         // Nothing hurts it.
-        assert!(shared.mobs.attack_with(&shared, (10.0, -60.0, 10.0), (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY));
+        assert!(shared.mobs.attack_with(&shared, (10.0, -60.0, 10.0), (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY, 1.0, 0));
         assert!(shared.mobs.alive(creaking));
         // Its heart broken, it goes.
         shared.edit_block(heart, 0).unwrap();
@@ -9208,6 +9624,28 @@ mod tests {
         slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((12.0, -60.0, 12.0)), rotation: None, on_ground: true });
         std::mem::forget(slot);
         shared
+    }
+
+    /// How long the creatures' ticks take: `cargo test --release bench_creature_ticks -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_creature_ticks() {
+        let shared = flat_with_a_player();
+        shared.players.set_game_mode("Near", 1);
+        let kinds = ["spider", "skeleton", "creeper", "zombie", "cow", "chicken", "sheep", "pig"];
+        for i in 0..160 {
+            let (a, r) = (f64::from(i) * 2.4, 16.0 + f64::from(i % 40));
+            shared.mobs.summon(&shared, kinds[i as usize % kinds.len()], (12.0 + a.cos() * r, -60.0, 12.0 + a.sin() * r));
+        }
+        for t in 1..=100 {
+            shared.mobs.tick(&shared, t);
+        }
+        let started = std::time::Instant::now();
+        for t in 101..=600 {
+            shared.mobs.tick(&shared, t);
+        }
+        let alive = shared.mobs.state().list.iter().filter(|m| m.dead == 0).count();
+        eprintln!("{alive} creatures: {:.3} ms a tick", started.elapsed().as_secs_f64() * 1000.0 / 500.0);
     }
 
     #[test]

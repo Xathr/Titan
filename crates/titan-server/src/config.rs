@@ -151,7 +151,7 @@ impl Default for Config {
             animals_per_player: 10,
             monsters_per_player: 70,
             item_despawn_seconds: 300,
-            multiversion: true,
+            multiversion: false,
             allowed_versions: vec!["*".to_owned()],
             session_server: "https://sessionserver.mojang.com".to_owned(),
             public_commands: PUBLIC_COMMANDS.iter().map(|c| (*c).to_owned()).collect(),
@@ -302,10 +302,10 @@ monsters_per_player = {monsters}
 
 # --- Other Minecraft versions ------------------------------
 
-# true  = players on other versions (1.16 to 26.3) can join; what they send
+# true  = players on other versions (1.8 to 26.3) can join; what they send
 #         and receive is translated. Things their version does not have show
 #         as the nearest thing it does.
-# false = only Minecraft 26.4.1 can join.
+# false = only Minecraft 26.4.1 can join. This is the default.
 multiversion = {multiversion}
 
 # Which versions may join when multiversion is on. Each entry is "*" (all),

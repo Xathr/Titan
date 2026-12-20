@@ -19,7 +19,78 @@ use miniz_oxide::inflate::core::inflate_flags::{TINFL_FLAG_PARSE_ZLIB_HEADER, TI
 use miniz_oxide::inflate::core::{DecompressorOxide, decompress};
 use titan_protocol::crypto::{Decrypt, Encrypt};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::{DuplexStream, ReadHalf, WriteHalf};
 use tokio::net::tcp::{OwnedReadHalf, OwnedWriteHalf};
+
+/// Where a connection's bytes come from: a socket, or a pipe inside the proxy (a player
+/// on another version, whose packets the translator hands over already in 26.4.1).
+pub enum ReadSide {
+    Tcp(OwnedReadHalf),
+    Pipe(ReadHalf<DuplexStream>),
+}
+
+impl From<OwnedReadHalf> for ReadSide {
+    fn from(read: OwnedReadHalf) -> Self {
+        Self::Tcp(read)
+    }
+}
+
+impl From<ReadHalf<DuplexStream>> for ReadSide {
+    fn from(read: ReadHalf<DuplexStream>) -> Self {
+        Self::Pipe(read)
+    }
+}
+
+impl ReadSide {
+    async fn readable(&self) -> io::Result<()> {
+        match self {
+            Self::Tcp(read) => read.readable().await,
+            // A pipe has nothing to wait on separately: the read itself waits.
+            Self::Pipe(_) => Ok(()),
+        }
+    }
+
+    async fn read_buf(&mut self, buf: &mut Vec<u8>) -> io::Result<usize> {
+        match self {
+            Self::Tcp(read) => read.read_buf(buf).await,
+            Self::Pipe(read) => read.read_buf(buf).await,
+        }
+    }
+}
+
+/// Where a connection's bytes go, as [`ReadSide`].
+pub enum WriteSide {
+    Tcp(OwnedWriteHalf),
+    Pipe(WriteHalf<DuplexStream>),
+}
+
+impl From<OwnedWriteHalf> for WriteSide {
+    fn from(write: OwnedWriteHalf) -> Self {
+        Self::Tcp(write)
+    }
+}
+
+impl From<WriteHalf<DuplexStream>> for WriteSide {
+    fn from(write: WriteHalf<DuplexStream>) -> Self {
+        Self::Pipe(write)
+    }
+}
+
+impl WriteSide {
+    fn try_write(&self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Tcp(write) => write.try_write(bytes),
+            Self::Pipe(_) => Err(io::ErrorKind::WouldBlock.into()),
+        }
+    }
+
+    async fn write_all(&mut self, bytes: &[u8]) -> io::Result<()> {
+        match self {
+            Self::Tcp(write) => write.write_all(bytes).await,
+            Self::Pipe(write) => write.write_all(bytes).await,
+        }
+    }
+}
 
 /// The longest frame the game allows (a three-byte length).
 pub const MAX_FRAME: usize = (1 << 21) - 1;
@@ -163,7 +234,7 @@ pub struct Peek {
 
 /// The reading half of a connection.
 pub struct Inbound {
-    read: OwnedReadHalf,
+    read: ReadSide,
     pub buf: Vec<u8>,
     pos: usize,
     decrypt: Option<Decrypt>,
@@ -176,8 +247,8 @@ pub struct Inbound {
 }
 
 impl Inbound {
-    pub fn new(read: OwnedReadHalf) -> Self {
-        Self { read, buf: Vec::new(), pos: 0, decrypt: None, compressed: false, grow: MIN_READ, need: 0 }
+    pub fn new(read: impl Into<ReadSide>) -> Self {
+        Self { read: read.into(), buf: Vec::new(), pos: 0, decrypt: None, compressed: false, grow: MIN_READ, need: 0 }
     }
 
     /// Decrypts everything from now on, including what has arrived but not been used.
@@ -318,7 +389,7 @@ impl Inbound {
 
 /// The writing half of a connection.
 pub struct Outbound {
-    write: OwnedWriteHalf,
+    write: WriteSide,
     encrypt: Option<Encrypt>,
     /// The compression threshold; negative while frames are not compressed.
     pub threshold: i32,
@@ -329,8 +400,8 @@ pub struct Outbound {
 }
 
 impl Outbound {
-    pub fn new(write: OwnedWriteHalf, level: u32) -> Self {
-        Self { write, encrypt: None, threshold: -1, level, scratch: Vec::new() }
+    pub fn new(write: impl Into<WriteSide>, level: u32) -> Self {
+        Self { write: write.into(), encrypt: None, threshold: -1, level, scratch: Vec::new() }
     }
 
     pub fn enable_encryption(&mut self, cipher: Encrypt) {

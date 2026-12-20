@@ -4,14 +4,12 @@
 //! Moving, healing and taking damage tire the player; food and saturation pay
 //! for it, and an empty stomach starves them down to half a heart.
 
-use std::time::{Duration, Instant};
 
 /// Full health, in half hearts.
 pub const MAX_HEALTH: f32 = 20.0;
 /// Lowest height before the world's edge starts to hurt.
 const VOID_Y: f64 = -128.0;
 /// Seconds between the points of health that come back.
-const REGEN_EVERY: Duration = Duration::from_secs(4);
 
 #[derive(Debug)]
 pub struct Vitals {
@@ -26,7 +24,9 @@ pub struct Vitals {
     dead: bool,
     /// Highest point since the feet last left the ground, while falling.
     peak: Option<f64>,
-    last_heal: Instant,
+    /// The game's food tick timer, and ticks lived, both in game ticks.
+    timer: u32,
+    age: u32,
     /// Status effects in force.
     pub effects: crate::effects::Active,
     /// Extra hearts that take hits first (a golden apple's).
@@ -35,7 +35,7 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, effects: crate::effects::Active::default(), absorption: 0.0, hungry: true, dead: false, peak: None, last_heal: Instant::now() }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, effects: crate::effects::Active::default(), absorption: 0.0, hungry: true, dead: false, peak: None, timer: 0, age: 0 }
     }
 }
 
@@ -175,30 +175,59 @@ impl Vitals {
         0.0
     }
 
-    /// Every few seconds: a well-fed player heals (which tires them), a
-    /// starving one loses health down to half a heart. True if anything changed.
-    /// `regen` is the natural health regeneration rule; on `peaceful` health
-    /// and food come back by themselves; starving stops at `floor` health.
-    pub fn tick(&mut self, now: Instant, regen: bool, peaceful: bool, floor: f32) -> bool {
-        if self.dead || now.duration_since(self.last_heal) < REGEN_EVERY {
+    /// `ticks` game ticks of the game's `FoodData.tick`: full of food with saturation to spare,
+    /// a player heals quickly (a sixth of a heart for each point of saturation, twice a second,
+    /// tiring them as much); with 18 or more food, a heart every four seconds, at a cost of six
+    /// exhaustion; with none, starving hurts every four seconds down to `floor` health. `regen`
+    /// is the natural health regeneration rule; on `peaceful` health comes back every second and
+    /// food every half (`Player.aiStep`). True if health or food changed.
+    pub fn tick(&mut self, ticks: u32, regen: bool, peaceful: bool, floor: f32) -> bool {
+        if self.dead {
             return false;
         }
-        self.last_heal = now;
-        if peaceful && (self.health < MAX_HEALTH || self.food < 20) {
-            self.health = (self.health + 1.0).min(MAX_HEALTH);
-            self.food = (self.food + 1).min(20);
-            true
-        } else if regen && self.food >= 18 && self.health < MAX_HEALTH {
-            self.health = (self.health + 1.0).min(MAX_HEALTH);
-            self.exhaust(6.0);
-            true
-        } else if self.food == 0 && self.health > floor {
-            // The hurt is dealt by whoever ticks this, so a death shows as one.
-            self.starving = true;
-            false
-        } else {
-            false
+        let mut changed = false;
+        let before = self.age;
+        self.age = self.age.wrapping_add(ticks);
+        if peaceful && regen {
+            let passed = |every: u32| self.age / every != before / every;
+            if self.health < MAX_HEALTH && passed(20) {
+                self.health = (self.health + 1.0).min(MAX_HEALTH);
+                changed = true;
+            }
+            if self.food < 20 && passed(10) {
+                self.food += 1;
+                changed = true;
+            }
         }
+        let can_heal = self.health > 0.0 && self.health < MAX_HEALTH;
+        if regen && self.saturation > 0.0 && can_heal && self.food >= 20 {
+            self.timer += ticks;
+            if self.timer >= 10 {
+                let spent = self.saturation.min(6.0);
+                self.health = (self.health + spent / 6.0).min(MAX_HEALTH);
+                self.exhaust(spent);
+                self.timer = 0;
+                changed = true;
+            }
+        } else if regen && self.food >= 18 && can_heal {
+            self.timer += ticks;
+            if self.timer >= 80 {
+                self.health = (self.health + 1.0).min(MAX_HEALTH);
+                self.exhaust(6.0);
+                self.timer = 0;
+                changed = true;
+            }
+        } else if self.food == 0 {
+            self.timer += ticks;
+            if self.timer >= 80 {
+                // The hurt is dealt by whoever ticks this, so a death shows as one.
+                self.starving = self.health > floor;
+                self.timer = 0;
+            }
+        } else {
+            self.timer = 0;
+        }
+        changed
     }
 }
 
@@ -261,12 +290,19 @@ mod tests {
     fn health_comes_back_slowly_and_costs_food() {
         let mut v = Vitals::default();
         v.hurt(5.0);
-        let start = Instant::now();
-        assert!(!v.tick(start, true, false, 1.0));
-        assert!(v.tick(start + Duration::from_secs(5), true, false, 1.0));
-        assert_eq!(v.health(), 16.0);
-        assert!(!v.tick(start + Duration::from_secs(6), true, false, 1.0));
-        assert!(v.saturation() < 5.0, "healing tired the player");
+        // Full, with saturation: a sixth of a heart per point of it, every half second.
+        assert!(!v.tick(5, true, false, 1.0));
+        assert!(v.tick(5, true, false, 1.0));
+        assert_eq!(v.health(), 15.0 + 5.0 / 6.0);
+        assert_eq!(v.saturation(), 4.0, "the five points spent tired the player");
+        // Not full: a heart every four seconds.
+        v.exhaust(19.0);
+        assert_eq!((v.food(), v.saturation()), (19, 0.0));
+        for _ in 0..15 {
+            assert!(!v.tick(5, true, false, 1.0));
+        }
+        assert!(v.tick(5, true, false, 1.0));
+        assert!((v.health() - (16.0 + 5.0 / 6.0)).abs() < 1e-4);
     }
 
     #[test]
@@ -289,9 +325,8 @@ mod tests {
             v.exhaust(40.0);
         }
         assert_eq!(v.food(), 0);
-        let start = Instant::now();
-        for i in 1..=30 {
-            v.tick(start + Duration::from_secs(5 * i), true, false, 1.0);
+        for _ in 1..=30 * 16 {
+            v.tick(5, true, false, 1.0);
             if v.take_starving() {
                 v.hurt(1.0);
             }

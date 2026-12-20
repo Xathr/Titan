@@ -16,6 +16,7 @@ mod plugins;
 mod session;
 mod state;
 mod text;
+mod translated;
 mod updates;
 mod usage;
 #[cfg(test)]
@@ -104,12 +105,18 @@ async fn serve(proxy: Arc<Proxy>) -> i32 {
     tokio::spawn(backend::watch_servers(proxy.clone()));
     tokio::spawn(report_usage(proxy.clone()));
     proxy.plugins.start(&proxy);
-    // Plugins' timers, twenty times a second.
+    // Plugins' timers, twenty times a second; with no plugin that keeps time, a look once a
+    // second whether one has been loaded, so an idle proxy is not woken for nothing.
     let ticking = proxy.clone();
     tokio::spawn(async move {
         let mut every = tokio::time::interval(Duration::from_millis(50));
         every.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         loop {
+            if !ticking.plugins.keeps_time() {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                every.reset();
+                continue;
+            }
             every.tick().await;
             ticking.plugins.tick(&ticking);
         }
@@ -196,6 +203,17 @@ async fn report_usage(proxy: Arc<Proxy>) {
 fn connection(stream: tokio::net::TcpStream, peer: std::net::SocketAddr, proxy: Arc<Proxy>) {
     tokio::spawn(async move {
         proxy.note_connection(1);
+        // A player on another version, if the proxy translates theirs (not behind a front
+        // that sends a PROXY header first: then the handshake cannot be looked at here).
+        if proxy.config().multiversion && !proxy.config().proxy_protocol {
+            if let Some(protocol) = translated::peek_protocol(&stream).await {
+                if translated::translates(&proxy, protocol) {
+                    translated::serve(stream, peer, proxy.clone()).await;
+                    proxy.note_connection(-1);
+                    return;
+                }
+            }
+        }
         match client::accept(stream, peer, &proxy).await {
             Ok(Some(client)) => session::run(client, proxy.clone()).await,
             Ok(None) => {}

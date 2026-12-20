@@ -4,7 +4,7 @@
 
 A Minecraft Java Edition server written from scratch in Rust. It runs
 Minecraft 26.4.1 (protocol 779) and tries to use as little memory and CPU as
-possible. When nobody's online it sits at around 5 MB of RAM and does
+possible. When nobody's online it sits at around 15 MB of RAM and does
 basically nothing.
 
 <p align="center">
@@ -28,7 +28,10 @@ isn't matching yet is tracked in [docs/TERRAIN_TODO.md](docs/TERRAIN_TODO.md).
 
 Other stuff that works:
 
-- Survival basics: health, hunger, XP, fall damage, death and respawning
+- Survival basics: health, hunger, XP, fall damage, drowning, death and
+  respawning, with the game's own death messages
+- Fighting as in the game: sword sweeps, critical hits, sprint knockback,
+  weak swings when you click too fast, and shields
 - Chests, crafting, furnaces, dropped items
 - Animals, villagers with trading, and the usual hostile mobs, plus the ones
   that live in structures
@@ -39,7 +42,7 @@ Other stuff that works:
   lists them all. You can type them in game or in the server console.
 - Saving the world and player data on a timer and on shutdown
 - Online mode (Mojang account checks) or offline mode
-- Older clients, anything from 1.16 up to 26.3, can join too. The server
+- Older clients, anything from 1.8 up to 26.3, can join too. The server
   translates for them. You can turn that off or limit it to certain versions.
 
 ## Running it
@@ -77,7 +80,7 @@ autosave_seconds = 30       # 0 only saves on shutdown
 compression_threshold = 256 # -1 turns compression off
 compress_local = false      # don't bother compressing for LAN players
 online_mode = true
-multiversion = true         # let older clients in
+multiversion = false        # true lets older clients in
 allowed_versions = ["*"]    # or e.g. ["1.21.*", "26.1-26.3"]
 ```
 
@@ -129,15 +132,15 @@ cargo build --release -p titan-proxy
 
 ## How light is it?
 
-These are numbers from release builds. There's more detail in
-[docs/PERFORMANCE.md](docs/PERFORMANCE.md).
+These are numbers from release builds on a flat world. There's more detail,
+and the game's own generator, in [docs/PERFORMANCE.md](docs/PERFORMANCE.md).
 
 | | |
 |---|---|
-| Idle, nobody online | ~5 MB RAM, no CPU |
-| 100 players joined | ~7 MB RAM, all in 160 ms |
-| 40 players walking around, all seeing each other | ~5.5 MB, ~5% of one core |
-| Binary size | ~1.9 MB, no runtime dependencies |
+| Idle, nobody online | ~14 MB RAM, no CPU |
+| 100 players joined | ~32 MB RAM |
+| 40 players walking around, all seeing each other, with creatures about | ~27 MB, ~10% of one core |
+| Binary size | ~22 MB (the game's data is built in), the proxy ~5 MB, no runtime dependencies |
 | 100 built-up chunks | ~210 KB RAM, a few KB each on disk |
 
 ## Code layout

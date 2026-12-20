@@ -33,6 +33,10 @@ pub struct Config {
     pub compression_threshold: i32,
     pub compression_level: u32,
     pub compress_local: bool,
+    /// Translate players on other versions to 26.4.1, so the servers behind need only that.
+    pub multiversion: bool,
+    /// The versions translated when `multiversion` is on.
+    pub allowed_versions: Vec<String>,
     pub max_connections_per_ip: u32,
     pub new_connections_per_ip: u32,
     pub admins: Vec<String>,
@@ -91,6 +95,8 @@ impl Default for Config {
             compression_threshold: 256,
             compression_level: 4,
             compress_local: false,
+            multiversion: false,
+            allowed_versions: vec!["*".to_owned()],
             max_connections_per_ip: 10,
             new_connections_per_ip: 30,
             admins: Vec::new(),
@@ -253,6 +259,17 @@ compression_level = 4
 # Players on this machine or the local network are sent everything uncompressed:
 # bandwidth is free there, and it saves the proxy the work.
 compress_local = false
+
+# Players on other Minecraft versions:
+#   false = they are passed on to the servers as they are, so each server has to take
+#           their version itself (Titan does, and Paper with ViaVersion).
+#   true  = the proxy translates them to 26.4.1, as Titan does on its own: the servers
+#           behind only need 26.4.1, and switching servers works the same for everyone.
+#           Versions the proxy cannot translate yet are still passed on as they are.
+multiversion = false
+# Which versions it translates when multiversion is on. Each entry is "*" (all), a version
+# ("1.20.4"), a family ("1.21.*") or a range ("1.19-1.20.6").
+allowed_versions = ["*"]
 
 # Players kicked from a server (or whose server stops) are moved to the next one in `try`
 # instead of being disconnected.

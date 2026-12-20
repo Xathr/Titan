@@ -8,7 +8,7 @@ behind one address, set each one up as below and then read
 
 - A computer running Windows, Linux or macOS. A Raspberry Pi is enough.
 - Minecraft: Java Edition 26.4.1 to play on it. 26.4 works too, and older
-  versions back to 1.16 can join unless you turn that off.
+  versions back to 1.8 can join if you turn on `multiversion`.
 - Either a download from the
   [Releases page](https://github.com/xathr/titan/releases), or Rust if you
   want to build it yourself.
@@ -124,7 +124,7 @@ they're added to your file without touching what you've set.
 | `pvp` | `true` | Whether players can hurt each other. |
 | `spawn_animals`, `spawn_monsters` | `true` | Turn mobs off entirely. |
 | `monsters_per_player`, `animals_per_player` | `70`, `10` | How many are kept round each player. These are the game's own numbers. |
-| `multiversion` | `true` | Let other Minecraft versions join. |
+| `multiversion` | `false` | Let other Minecraft versions join. |
 | `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. |
 | `autosave_seconds` | `30` | How often changes are written to disk. |
 
@@ -187,7 +187,8 @@ you're an operator. `help` lists them all. The ones you'll use most:
 | `whitelist on`, `off`, `add <name>`, `remove <name>` | Control who may join. |
 | `gamemode <mode> [name]` | Change a game mode. |
 | `tp`, `give`, `time`, `weather`, `difficulty`, `gamerule` | As in the game. |
-| `tps`, `memory` | How the server is doing. |
+| `tps`, `mspt`, `lag` | How the server is keeping up: ticks a second and how long they take. |
+| `memory` | Memory in use, and how much of it is changed chunks and the light kept for creatures. |
 | `save-all` | Save now. |
 | `reload` | Read the settings and lists again. |
 | `stop` | Save and shut down. |
@@ -209,8 +210,8 @@ Keep `online_mode` on once you do this.
 
 ## Players on other Minecraft versions
 
-With `multiversion = true`, players on 1.16 up to 26.3 can join a 26.4.1
-server. Titan translates what they send and receive. Blocks and items their
+It's off by default. With `multiversion = true`, players on 1.8 up to 26.3
+can join a 26.4.1 server. Titan translates what they send and receive. Blocks and items their
 version doesn't have show up as the closest thing it does have.
 
 `allowed_versions` narrows it down. Each entry is `"*"` for everything, one

@@ -473,6 +473,11 @@ impl Plugins {
     }
 
     /// Twenty times a second: the timers that are due go off, and once a second `on_second`.
+    /// Whether any plugin has timers or counts seconds, which [`tick`](Self::tick) is for.
+    pub fn keeps_time(&self) -> bool {
+        self.wants("on_timer") || self.wants("on_second")
+    }
+
     pub fn tick(&self, proxy: &Proxy) {
         let now = self.now.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let due: Vec<(String, i32)> = {
