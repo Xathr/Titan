@@ -33,10 +33,7 @@ Most of the game is there and checked against the game's own code:
 
 ## Next
 
-The list from the last round is done. What would come next:
-
-1. **Names and collars on creatures.** Name tags and a tamed animal's collar colour
-   are not kept on creatures yet, so they are not saved either.
+The list from the last round is done, and nothing is waiting on it right now.
 
 ## How registry data works
 

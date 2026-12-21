@@ -1063,6 +1063,12 @@ where
                             container::open_cart(&shared, slot, &hotbar, store, kind);
                         } else if hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking() && shared.vehicles.mount(&shared, (slot.uuid(), slot.entity_id()), entity) {
                             // In it now (or it was taken).
+                        } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("name_tag") && crate::enchant::name(&crate::menu::Stack::from_raw(&held)).is_some_and(|name| shared.mobs.name(&shared, entity, name)) {
+                            // Named: the tag is used up.
+                            if slot.game_mode() == 0 {
+                                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                            }
                         } else if let Some(used) = (hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking()).then(|| shared.mobs.ride(&shared, (slot.uuid(), slot.entity_id()), entity, slot.held_item().and_then(crate::drops::item_name))).flatten() {
                             // Saddled it (the saddle is used up), or got on.
                             if used && slot.game_mode() == 0 {
@@ -1080,7 +1086,7 @@ where
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                 write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
                             }
-                        } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name).is_some_and(|item| item.ends_with("_dye") && shared.mobs.dye(&shared, entity, item)) {
+                        } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name).is_some_and(|item| item.ends_with("_dye") && shared.mobs.dye(&shared, entity, slot.uuid(), item)) {
                             // The dye is used up.
                             if slot.game_mode() == 0 {
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);

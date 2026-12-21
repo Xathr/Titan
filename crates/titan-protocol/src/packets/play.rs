@@ -1444,7 +1444,7 @@ pub mod entity_data {
 }
 
 /// One value of an entity's synchronised data.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DataEntry {
     Flags(u8),
     Pose(i32),
@@ -1471,6 +1471,8 @@ pub enum DataEntry {
     /// One of a list the game keeps (a cat's or a wolf's variety): the place, the
     /// number of the kind of list in the game's data types, and which of the list.
     Listed(u8, i32, i32),
+    /// The name a creature was given with a name tag, if any.
+    Name(Option<String>),
 }
 
 impl DataEntry {
@@ -1619,6 +1621,14 @@ impl Encode for SetEntityData {
                     out.write_u8(index);
                     out.write_varint(kind);
                     out.write_varint(which);
+                }
+                DataEntry::Name(ref name) => {
+                    out.write_u8(2);
+                    out.write_varint(6);
+                    out.write_bool(name.is_some());
+                    if let Some(name) = name {
+                        text::write_component_nbt(out, name, None);
+                    }
                 }
                 DataEntry::OptionalBlock(index, v) => {
                     out.write_u8(index);

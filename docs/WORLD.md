@@ -127,12 +127,14 @@ the game or Paper are read back too. The game recalculates light and height
 maps when it loads the chunks.
 
 The creatures Titan keeps (those of villages and other structures, tamed
-animals, and every animal the game keeps however far players go: pigs, cows,
-sheep, horses and the rest, but not untamed cats and ocelots, fish or squid) are written to the game's `entities` files as well as Titan's own
+animals, every animal the game keeps however far players go: pigs, cows,
+sheep, horses and the rest, but not untamed cats and ocelots, fish or squid,
+and any creature given a name with a name tag) are written to the game's `entities` files as well as Titan's own
 `creatures.txt`, with what kind they are, where, their health, how far a baby
-has to grow, their owner, and a villager's kind, job and level. A world with no
+has to grow, their owner, name and collar colour, and a villager's kind, job, level
+and offers. A world with no
 `creatures.txt` (one from the game or Paper) has its creatures read from the
-`entities` files instead; a villager's offers are made afresh for its job and level.
+`entities` files instead.
 
 The nether and the end are kept in `DIM-1` and `DIM1` inside the world folder, as
 the game keeps them. A world from Paper, which keeps them beside it
