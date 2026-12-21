@@ -1820,6 +1820,50 @@ mod tests {
         next_of(&mut bob, &[SetEntityMotion::ID]).await;
     }
 
+    /// A player who walks under a ceiling one block high crawls, and others see them lying
+    /// down; out again, they stand.
+    #[tokio::test]
+    async fn a_player_under_a_low_ceiling_is_seen_crawling() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{DataEntry, SetEntityData, entity_data};
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut crawler = login_and_join(addr, "Crawler").await;
+        let mut watcher = login_and_join(addr, "Watcher").await;
+        let stone = shared.world.blocks().state_of("stone").unwrap();
+        shared.edit_many(&[((3, -59, 0), stone)]);
+        let step = |x: f64| {
+            let mut body = Vec::new();
+            body.write_f64(x);
+            body.write_f64(-60.0);
+            body.write_f64(0.5);
+            body.write_u8(1);
+            body
+        };
+        // Waits for a Set Entity Data that gives this pose.
+        async fn wait_for(watcher: &mut TcpStream, want: i32) {
+            let mut wanted = Vec::new();
+            titan_protocol::Encode::encode(&SetEntityData { entity_id: 0, entries: vec![DataEntry::Pose(want)] }, &mut wanted);
+            let wanted = &wanted[1..wanted.len() - 1];
+            loop {
+                let (_, body) = next_of(watcher, &[SetEntityData::ID]).await;
+                if body.windows(wanted.len()).any(|w| w == wanted) {
+                    return;
+                }
+            }
+        }
+        write_packet(&mut crawler, titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, &step(1.5)).await.unwrap();
+        write_packet(&mut crawler, titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, &step(3.5)).await.unwrap();
+        wait_for(&mut watcher, entity_data::POSE_SWIMMING).await;
+        write_packet(&mut crawler, titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, &step(5.5)).await.unwrap();
+        wait_for(&mut watcher, entity_data::POSE_STANDING).await;
+    }
+
     /// With `old_combat` on, a hit is by 1.8's rules: an iron sword deals 1.8's seven, and
     /// a second swing straight after hits as hard as the first.
     #[tokio::test]

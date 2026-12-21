@@ -162,6 +162,17 @@ impl Motion {
     }
 }
 
+/// How tall a player is in a pose (`Player.POSES`).
+pub fn pose_height(pose: i32) -> f64 {
+    use titan_protocol::packets::play::entity_data::{POSE_CROUCHING, POSE_FALL_FLYING, POSE_SLEEPING, POSE_SWIMMING};
+    match pose {
+        POSE_CROUCHING => 1.5,
+        POSE_FALL_FLYING | POSE_SWIMMING => 0.6,
+        POSE_SLEEPING => 0.2,
+        _ => 1.8,
+    }
+}
+
 /// What other players see of a player beyond where they stand and look.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct Look {
@@ -179,11 +190,16 @@ struct Look {
     sleeping: Option<(i32, i32, i32)>,
     /// Gliding with an elytra.
     gliding: bool,
+    /// Swimming: sprinting under water.
+    swimming: bool,
+    /// The pose they are pressed into where the one they want does not fit (crouching,
+    /// or crawling), as the game's `Player.updatePlayerPose` works it out.
+    squeezed: Option<i32>,
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { sneaking: false, sprinting: false, invisible: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false }
+        Self { sneaking: false, sprinting: false, invisible: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false, swimming: false, squeezed: None }
     }
 }
 
@@ -194,16 +210,26 @@ impl Look {
             | (if self.invisible { entity_data::INVISIBLE } else { 0 })
             | (if self.burning { entity_data::ON_FIRE } else { 0 })
             | (if self.gliding { entity_data::FALL_FLYING } else { 0 })
+            | (if self.swimming { entity_data::SWIMMING } else { 0 })
     }
 
-    fn pose(&self) -> i32 {
-        if self.sleeping.is_some() {
+    /// The pose they want, in the game's order: gliding, asleep, swimming, crouching, standing.
+    fn wanted_pose(&self) -> i32 {
+        if self.gliding {
+            entity_data::POSE_FALL_FLYING
+        } else if self.sleeping.is_some() {
             entity_data::POSE_SLEEPING
+        } else if self.swimming {
+            entity_data::POSE_SWIMMING
         } else if self.sneaking {
             entity_data::POSE_CROUCHING
         } else {
             entity_data::POSE_STANDING
         }
+    }
+
+    fn pose(&self) -> i32 {
+        self.squeezed.unwrap_or_else(|| self.wanted_pose())
     }
 
     /// Every value, for someone who has not seen this player before.
@@ -1327,6 +1353,26 @@ impl PlayerSlot<'_> {
     /// Damage others have dealt since the last call.
     pub fn take_damage(&self) -> (f32, Option<Hit>) {
         self.players.members().get_mut(&self.uuid).map_or((0.0, None), |m| (std::mem::take(&mut m.damage), m.hit_by.take()))
+    }
+
+    /// The player started or stopped swimming.
+    pub fn set_swimming(&self, swimming: bool) {
+        self.update_look(|look| look.swimming = swimming);
+    }
+
+    pub fn is_swimming(&self) -> bool {
+        self.players.members().get(&self.uuid).is_some_and(|m| m.look.swimming)
+    }
+
+    /// The pose the player is pressed into where the one they want does not fit, or `None`.
+    pub fn set_squeezed(&self, pose: Option<i32>) {
+        self.update_look(|look| look.squeezed = pose);
+    }
+
+    /// How tall the player is in the pose they are in.
+    pub fn height(&self) -> f64 {
+        let pose = self.players.members().get(&self.uuid).map_or(titan_protocol::packets::play::entity_data::POSE_STANDING, |m| m.look.pose());
+        pose_height(pose)
     }
 
     pub fn is_sprinting(&self) -> bool {

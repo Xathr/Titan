@@ -528,7 +528,7 @@ where
                                 at: slot.position(),
                                 game_mode: slot.game_mode(),
                                 gliding: slot.is_gliding(),
-                                sneaking: slot.is_sneaking(),
+                                height: slot.height(),
                                 sleeping: slot.sleeping().is_some(),
                                 levitating: vitals.effects.has(crate::effects::id::LEVITATION),
                             };
@@ -588,6 +588,9 @@ where
                             return kick(w, name, &crate::lang::tr("kick_bad_move")).await;
                         }
                         slot.apply_move(&mv);
+                        if let Some(at) = mv.position {
+                            update_pose(&shared, slot, at);
+                        }
                         // Plugins hear of each step into another block.
                         if let Some((x, y, z)) = mv.position.filter(|_| shared.plugins.wants("on_move")) {
                             let block = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
@@ -1998,6 +2001,45 @@ fn player_push((dx, dz): (f64, f64), push: u32) -> (f64, f64) {
     let across = if push > 0 { 0.2 + f64::from(push) / 10.0 } else { 0.4 };
     let scale = across / 0.4 / flat;
     (dx * scale, dz * scale)
+}
+
+/// Whether a player swims, and the pose they are in where the one they want does not fit
+/// (`Player.updateSwimming` and `updatePlayerPose`): a player sprinting with their eyes and
+/// feet in water swims, and keeps swimming while sprinting in water; one standing where only
+/// crouching fits crouches, and where only a body lying down fits, crawls.
+fn update_pose(shared: &Shared, slot: &PlayerSlot<'_>, at: (f64, f64, f64)) {
+    use titan_protocol::packets::play::entity_data::{POSE_CROUCHING, POSE_SWIMMING};
+    let blocks = shared.world.blocks();
+    let water = |y: f64| shared.world.block_at_resident(at.0.floor() as i32, y.floor() as i32, at.2.floor() as i32).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+    let sprinting = slot.is_sprinting() && slot.game_mode() != 3;
+    let swimming = if slot.is_swimming() { sprinting && (water(at.1) || water(at.1 + 0.5)) } else { sprinting && water(at.1) && water(at.1 + 1.62) };
+    if swimming != slot.is_swimming() {
+        slot.set_swimming(swimming);
+    }
+    // Spectators go through everything, and a sleeper lies where the bed is.
+    if slot.game_mode() == 3 || slot.sleeping().is_some() {
+        slot.set_squeezed(None);
+        return;
+    }
+    let world = crate::physics::World { shared, on_lava: false };
+    let fits = |height: f64| {
+        let body = crate::physics::Aabb::of(at, 0.6, height);
+        let shrunk = crate::physics::Aabb { min: body.min.map(|v| v + 1e-7), max: body.max.map(|v| v - 1e-7) };
+        !world.collides(&shrunk)
+    };
+    // Where not even crawling fits (inside a block), the pose is left as it was.
+    if !fits(0.6) {
+        return;
+    }
+    let wanted = if slot.is_gliding() || swimming { 0.6 } else if slot.is_sneaking() { 1.5 } else { 1.8 };
+    let squeezed = if fits(wanted) {
+        None
+    } else if fits(1.5) {
+        Some(POSE_CROUCHING)
+    } else {
+        Some(POSE_SWIMMING)
+    };
+    slot.set_squeezed(squeezed);
 }
 
 /// A sword's sweep (`Player.doSweepAttack`): whatever lives within a block across and a quarter up

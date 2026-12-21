@@ -1427,12 +1427,17 @@ pub mod entity_data {
     pub const ON_FIRE: u8 = 1;
     pub const SNEAKING: u8 = 1 << 1;
     pub const SPRINTING: u8 = 1 << 3;
+    /// Swimming (sprinting under water).
+    pub const SWIMMING: u8 = 1 << 4;
     pub const INVISIBLE: u8 = 1 << 5;
     /// Gliding with an elytra.
     pub const FALL_FLYING: u8 = 1 << 7;
 
     pub const POSE_STANDING: i32 = 0;
+    pub const POSE_FALL_FLYING: i32 = 1;
     pub const POSE_SLEEPING: i32 = 2;
+    /// Swimming, or crawling where nothing taller fits.
+    pub const POSE_SWIMMING: i32 = 3;
     pub const POSE_CROUCHING: i32 = 5;
     /// Where a living entity sleeps (an optional block position).
     pub const SLEEPING_POS: u8 = 14;

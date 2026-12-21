@@ -37,7 +37,8 @@ pub struct Mover {
     pub at: (f64, f64, f64),
     pub game_mode: i32,
     pub gliding: bool,
-    pub sneaking: bool,
+    /// How tall they are in the pose they are in (see `players::pose_height`).
+    pub height: f64,
     pub sleeping: bool,
     pub levitating: bool,
 }
@@ -118,13 +119,7 @@ impl MoveCheck {
 
 /// How tall the player is, by how they hold themselves.
 fn height(mover: &Mover) -> f64 {
-    if mover.gliding {
-        0.6
-    } else if mover.sneaking {
-        1.5
-    } else {
-        1.8
-    }
+    mover.height
 }
 
 /// Whether a move from `first_good` to `to` is further than `packets` moves can go.
@@ -134,9 +129,9 @@ pub fn too_quick(first_good: (f64, f64, f64), to: (f64, f64, f64), gliding: bool
     dx * dx + dy * dy + dz * dz > allowed * f64::from(packets)
 }
 
-/// Whether a move would put the player inside a block they were not in already. The
-/// server does not know when a player crawls, so a move that fits a crawling player
-/// is let through.
+/// Whether a move would put the player inside a block they were not in already. A player
+/// may have just dropped to crawling (the server finds out from this very move), so a move
+/// that fits a crawling player is let through.
 fn into_block(world: &World<'_>, mover: &Mover, to: (f64, f64, f64)) -> bool {
     let meets = |h: f64| world.meets_something_new(&Aabb::of(mover.at, 0.6, h), &Aabb::of(to, 0.6, h)) == Some(true);
     meets(height(mover)) && meets(0.6)
