@@ -487,6 +487,8 @@ pub struct World {
     unloaded: RwLock<HashSet<(i32, i32)>>,
     /// Held while saving, so regions are not let go of while they are being written.
     saving: Mutex<()>,
+    /// Held while a region is read from disk, so two threads do not both read the same one.
+    reading: Mutex<()>,
     /// Signs and the like.
     entities: crate::blockentity::BlockEntities,
     entities_path: Option<std::path::PathBuf>,
@@ -572,6 +574,7 @@ impl World {
             dirty: Mutex::default(),
             unloaded: RwLock::default(),
             saving: Mutex::default(),
+            reading: Mutex::default(),
             entities: crate::blockentity::BlockEntities::default(),
             entities_path: None,
             looked: Mutex::default(),
@@ -644,27 +647,37 @@ impl World {
                 return;
             }
         }
-        let mut unloaded = self.unloaded.write().unwrap_or_else(|e| e.into_inner());
-        if !unloaded.remove(&region) {
-            return;
+        // The file is read with no lock on the world held: reading a region takes long
+        // enough that every look at a block would wait for it otherwise. Until it is in,
+        // the region counts as not in memory, as before.
+        let _reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.unloaded.read().unwrap_or_else(|e| e.into_inner()).contains(&region) {
+            return; // read by another thread meanwhile
         }
         let Some(storage) = &self.storage else { return };
         let mut block_entities = Vec::new();
-        match storage.load_region(region, self.blocks.state_count, &mut block_entities) {
-            Ok(found) => {
-                let mut chunks = self.write();
-                for (key, sections) in found {
-                    // a chunk already in memory is newer than the file
-                    chunks.entry(key).or_insert_with(|| Chunk::from_sections(sections));
-                }
-                drop(chunks);
-                // Chests, signs and the like saved with the chunks (by the game or Paper,
-                // or by Titan), where they are not known already.
-                self.entities.take_in_from_game(&block_entities);
+        let found = storage.load_region(region, self.blocks.state_count, &mut block_entities);
+        {
+            // Put in and marked as in memory together, under the lock that letting go of
+            // regions takes, so it cannot be let go of halfway.
+            let mut unloaded = self.unloaded.write().unwrap_or_else(|e| e.into_inner());
+            if !unloaded.remove(&region) {
+                return;
             }
-            Err(err) => tracing::warn!(?region, %err, "could not read a saved region"),
+            match found {
+                Ok(found) => {
+                    let mut chunks = self.write();
+                    for (key, sections) in found {
+                        // a chunk already in memory is newer than the file
+                        chunks.entry(key).or_insert_with(|| Chunk::from_sections(sections));
+                    }
+                }
+                Err(err) => tracing::warn!(?region, %err, "could not read a saved region"),
+            }
         }
-        drop(unloaded);
+        // Chests, signs and the like saved with the chunks (by the game or Paper,
+        // or by Titan), where they are not known already.
+        self.entities.take_in_from_game(&block_entities);
         // what was made of these chunks before they were read is out of date
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_region(region);
         // and light worked out beside it, from what the generator would have put there
@@ -1064,6 +1077,10 @@ impl World {
             return Err(EditError::UnknownState);
         }
         let key = (x >> 4, z >> 4);
+        // The ground of a chunk not edited before is got first: making it (or reading it back)
+        // under the lock below would hold up every look at a block meanwhile.
+        self.touch(key);
+        let ground = if self.read().contains_key(&key) { None } else { Some(self.generated(key)) };
         // Its region may be let go of between reading it and locking: then read it again, so an
         // edit never lands in a region whose other chunks are on disk only.
         let mut chunks = loop {
@@ -1079,13 +1096,18 @@ impl World {
             }
         };
         // Do not create storage for a chunk just to record "nothing changed".
-        if !chunks.contains_key(&key) {
-            let ground = self.generated(key);
-            if ground[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)) == state {
-                return Ok(false);
+        let chunk = match chunks.entry(key) {
+            std::collections::hash_map::Entry::Occupied(found) => found.into_mut(),
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                // Edited by no one in between: the ground got above is still its own. (Let go of
+                // and edited again since is so rare that making it here is fine.)
+                let ground = ground.unwrap_or_else(|| self.generated(key));
+                if ground[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)) == state {
+                    return Ok(false);
+                }
+                slot.insert(Chunk::from_sections((*ground).clone()))
             }
-        }
-        let chunk = chunks.entry(key).or_insert_with(|| Chunk::from_sections((*self.generated(key)).clone()));
+        };
         let section = &mut chunk.sections[((y - MIN_Y) >> 4) as usize];
         let index = block_index(x, y, z);
         let old = section.get(index);
@@ -1147,29 +1169,39 @@ impl World {
                 &late[..]
             }
         };
-        let light = light::compute(&light_region(sections, &self.around(&chunks, key.0, key.1), &self.blocks));
+        let kept = self.around_kept(&chunks, key.0, key.1);
+        let light = light::compute(&light_region(sections, &self.around_rest(key.0, key.1, kept), &self.blocks));
         let cell = light::cell((x & 15) as usize, (y - MIN_Y) as usize + 16, (z & 15) as usize);
         Some((light.sky[cell], light.block[cell]))
     }
 
     /// The eight chunks round one, for lighting it (light reaches into it from them): their
-    /// blocks where they are at hand (changed, or made and kept), else how high their
-    /// columns reach (a chunk is not made only to light another).
-    fn around(&self, chunks: &ChunkMap, x: i32, z: i32) -> [Near; 8] {
+    /// blocks where they are at hand (changed, or made and kept). The rest, missing here, are
+    /// given by [`around_rest`](Self::around_rest), which works them out once the locks are let go.
+    fn around_kept(&self, chunks: &ChunkMap, x: i32, z: i32) -> [Option<Near>; 8] {
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
         AROUND.map(|(dx, dz)| {
             let key = (x + dx, z + dz);
             if let Some(chunk) = chunks.get(&key) {
-                return Near::Blocks(Arc::new(chunk.sections.clone()));
+                return Some(Near::Blocks(Arc::new(chunk.sections.clone())));
             }
             if let Some(flat) = &self.flat_sections {
-                return Near::Blocks(flat.clone());
+                return Some(Near::Blocks(flat.clone()));
             }
-            if let Some(made) = cache.section(key) {
-                return Near::Blocks(made);
-            }
-            let (bx, bz) = (key.0 * 16, key.1 * 16);
-            Near::Heights(Box::new(std::array::from_fn(|i| self.generator.column_top(bx + (i & 15) as i32, bz + (i >> 4) as i32))))
+            cache.section(key).map(Near::Blocks)
+        })
+    }
+
+    /// The chunks round one that [`around_kept`](Self::around_kept) did not have: how high their
+    /// columns reach (a chunk is not made only to light another). Working that out takes a
+    /// while, so it must be done with no lock held, or every look at a block waits for it.
+    fn around_rest(&self, x: i32, z: i32, kept: [Option<Near>; 8]) -> [Near; 8] {
+        let mut kept = kept.into_iter();
+        std::array::from_fn(|i| {
+            kept.next().flatten().unwrap_or_else(|| {
+                let (bx, bz) = ((x + AROUND[i].0) * 16, (z + AROUND[i].1) * 16);
+                Near::Heights(Box::new(std::array::from_fn(|i| self.generator.column_top(bx + (i & 15) as i32, bz + (i >> 4) as i32))))
+            })
         })
     }
 
@@ -1327,8 +1359,9 @@ impl World {
                     Some(chunk) => Arc::new(chunk.sections.clone()),
                     None => made.unwrap_or_else(|| self.generated(key)),
                 };
-                (sections, self.around(&chunks, cx, cz), version)
+                (sections, self.around_kept(&chunks, cx, cz), version)
             };
+            let around = self.around_rest(cx, cz, around);
             (light::compute(&light_region(&sections, &around, &self.blocks)), version)
         };
         let (light, version) = light;
@@ -1505,12 +1538,13 @@ impl World {
                     if let Some(done) = chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                         return done.clone();
                     }
-                    Some((chunk.sections.clone(), self.around(&chunks, x, z), chunk.version))
+                    Some((chunk.sections.clone(), self.around_kept(&chunks, x, z), chunk.version))
                 }
                 None => None,
             }
         };
         if let Some((sections, edges, version)) = edited {
+            let edges = self.around_rest(x, z, edges);
             let body: Arc<[u8]> = encode_body(&sections, &self.biomes_of(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &sections)).into();
             {
                 let chunks = self.read();
@@ -1531,7 +1565,8 @@ impl World {
         if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).body((x, z)) {
             return found;
         }
-        let edges = self.around(&self.read(), x, z);
+        let kept = self.around_kept(&self.read(), x, z);
+        let edges = self.around_rest(x, z, kept);
         let sections = self.generated((x, z));
         let body: Arc<[u8]> = encode_body(&sections, &self.biomes_of(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &sections)).into();
         // If the chunk was edited while it was being made, this is out of date.
@@ -2879,8 +2914,9 @@ mod timing {
             for cz in -1..=1 {
                 let chunks = w.read();
                 let sections = chunks.get(&(cx, cz)).map_or_else(|| (*w.generated((cx, cz))).clone(), |c| c.sections.clone());
-                let light = light::compute(&light_region(&sections, &w.around(&chunks, cx, cz), &w.blocks));
+                let kept = w.around_kept(&chunks, cx, cz);
                 drop(chunks);
+                let light = light::compute(&light_region(&sections, &w.around_rest(cx, cz, kept), &w.blocks));
                 for y in -64..-10 {
                     for z in 0..16 {
                         for x in 0..16 {
@@ -2921,7 +2957,8 @@ mod timing {
         for x in 0..4 {
             for z in 0..4 {
                 let sections = w.generated((x, z));
-                let around = w.around(&w.read(), x, z);
+                let kept = w.around_kept(&w.read(), x, z);
+                let around = w.around_rest(x, z, kept);
                 let light = light::compute(&light_region(&sections, &around, &w.blocks));
                 n += light.sky.len();
             }
