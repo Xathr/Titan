@@ -16,7 +16,7 @@ use titan_protocol::{WriteExt, varint};
 
 use crate::blockdef::BlockDef;
 use crate::section::{SECTION_VOLUME, Section};
-use crate::light::{self, CELLS, CELLS_PER_SECTION, Edges, LIGHT_SECTIONS};
+use crate::light::{self, CELLS_PER_SECTION, LIGHT_SECTIONS};
 use crate::anvil::encode_region;
 use crate::storage::{Storage, region_of};
 use crate::terrain::{Generator, Kind};
@@ -555,8 +555,10 @@ impl World {
         let (mut flat_body, mut flat_sections) = (None, None);
         if kind == Kind::Flat {
             let sections = generator.chunk(0, 0);
-            flat_body = Some(encode_body(&sections, &generator.biomes(0, 0), &blocks, &Edges::uniform(4), &[]).into());
-            flat_sections = Some(Arc::new(sections));
+            let sections = Arc::new(sections);
+            let around: [Near; 8] = std::array::from_fn(|_| Near::Blocks(sections.clone()));
+            flat_body = Some(encode_body(&sections, &generator.biomes(0, 0), &blocks, &around, &[]).into());
+            flat_sections = Some(sections);
         }
         Self {
             blocks,
@@ -1051,26 +1053,23 @@ impl World {
         // Its light has changed, and its neighbours' may have along the border; unless the
         // two blocks let light through and give it off alike (water rising or falling, a crop
         // growing, grass spreading onto dirt), when no light can have changed.
-        if self.blocks.dampening(old) != self.blocks.dampening(state) || self.blocks.emission(old) != self.blocks.emission(state) {
+        let light_changed = self.blocks.dampening(old) != self.blocks.dampening(state) || self.blocks.emission(old) != self.blocks.emission(state) || light::shape_of(old) != light::shape_of(state);
+        if light_changed {
             chunk.light_version += 1;
             let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
-            for near in [key, (key.0 - 1, key.1), (key.0 + 1, key.1), (key.0, key.1 - 1), (key.0, key.1 + 1)] {
-                looked.light.remove(&near);
+            looked.light.remove(&key);
+            for (dx, dz) in AROUND {
+                looked.light.remove(&(key.0 + dx, key.1 + dz));
             }
         }
         if self.storage.is_some() {
             self.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(region_of(key.0, key.1));
         }
-        // A neighbour lights its edge using our border columns, so an edit on
-        // the border makes its cached encoding out of date too.
-        let (lx, lz) = (x & 15, z & 15);
-        for (on_border, neighbour) in [
-            (lx == 0, (key.0 - 1, key.1)),
-            (lx == 15, (key.0 + 1, key.1)),
-            (lz == 0, (key.0, key.1 - 1)),
-            (lz == 15, (key.0, key.1 + 1)),
-        ] {
-            if on_border {
+        // Light reaches 14 blocks into the chunks round it, and their column heights are
+        // ours at the border, so a change in light makes their kept encodings out of date too.
+        if light_changed {
+            for (dx, dz) in AROUND {
+                let neighbour = (key.0 + dx, key.1 + dz);
                 if let Some(other) = chunks.get_mut(&neighbour) {
                     other.invalidate();
                 }
@@ -1103,27 +1102,30 @@ impl World {
                 &late[..]
             }
         };
-        let (dampening, emission) = light_inputs(sections, &self.blocks);
-        let light = light::compute(&dampening, &emission, &self.edges(&chunks, key.0, key.1));
+        let light = light::compute(&light_region(sections, &self.around(&chunks, key.0, key.1), &self.blocks));
         let cell = light::cell((x & 15) as usize, (y - MIN_Y) as usize + 16, (z & 15) as usize);
         Some((light.sky[cell], light.block[cell]))
     }
 
-    /// The column heights just outside a chunk, for lighting its edges.
-    fn edges(&self, chunks: &ChunkMap, x: i32, z: i32) -> Edges {
-        let height = |wx: i32, wz: i32| -> u16 {
-            match chunks.get(&(wx >> 4, wz >> 4)) {
-                Some(chunk) => column_height(&chunk.sections, &self.blocks, (wx & 15) as usize, (wz & 15) as usize) as u16,
-                None => self.generator.column_top(wx, wz),
+    /// The eight chunks round one, for lighting it (light reaches into it from them): their
+    /// blocks where they are at hand (changed, or made and kept), else how high their
+    /// columns reach (a chunk is not made only to light another).
+    fn around(&self, chunks: &ChunkMap, x: i32, z: i32) -> [Near; 8] {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        AROUND.map(|(dx, dz)| {
+            let key = (x + dx, z + dz);
+            if let Some(chunk) = chunks.get(&key) {
+                return Near::Blocks(Arc::new(chunk.sections.clone()));
             }
-        };
-        let (bx, bz) = (x * 16, z * 16);
-        Edges {
-            west: std::array::from_fn(|k| height(bx - 1, bz + k as i32)),
-            east: std::array::from_fn(|k| height(bx + 16, bz + k as i32)),
-            north: std::array::from_fn(|k| height(bx + k as i32, bz - 1)),
-            south: std::array::from_fn(|k| height(bx + k as i32, bz + 16)),
-        }
+            if let Some(flat) = &self.flat_sections {
+                return Near::Blocks(flat.clone());
+            }
+            if let Some(made) = cache.section(key) {
+                return Near::Blocks(made);
+            }
+            let (bx, bz) = (key.0 * 16, key.1 * 16);
+            Near::Heights(Box::new(std::array::from_fn(|i| self.generator.column_top(bx + (i & 15) as i32, bz + (i >> 4) as i32))))
+        })
     }
 
     /// Signs and other blocks with data.
@@ -1273,20 +1275,16 @@ impl World {
             // What it needs is gathered under the lock; the lighting itself is done after,
             // so it does not hold up edits.
             let made = if self.read().contains_key(&key) { None } else { Some(self.generated(key)) };
-            let (inputs, edges, version) = {
+            let (sections, around, version) = {
                 let chunks = self.read();
                 let version = light_versions(&chunks, key);
-                let late;
                 let sections = match chunks.get(&key) {
-                    Some(chunk) => &chunk.sections,
-                    None => {
-                        late = made.unwrap_or_else(|| self.generated(key));
-                        &late[..]
-                    }
+                    Some(chunk) => Arc::new(chunk.sections.clone()),
+                    None => made.unwrap_or_else(|| self.generated(key)),
                 };
-                (light_inputs(sections, &self.blocks), self.edges(&chunks, cx, cz), version)
+                (sections, self.around(&chunks, cx, cz), version)
             };
-            (light::compute(&inputs.0, &inputs.1, &edges), version)
+            (light::compute(&light_region(&sections, &around, &self.blocks)), version)
         };
         let (light, version) = light;
         let slices: Vec<LightSlice> = light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect();
@@ -1462,7 +1460,7 @@ impl World {
                     if let Some(done) = chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                         return done.clone();
                     }
-                    Some((chunk.sections.clone(), self.edges(&chunks, x, z), chunk.version))
+                    Some((chunk.sections.clone(), self.around(&chunks, x, z), chunk.version))
                 }
                 None => None,
             }
@@ -1488,7 +1486,7 @@ impl World {
         if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).body((x, z)) {
             return found;
         }
-        let edges = self.edges(&self.read(), x, z);
+        let edges = self.around(&self.read(), x, z);
         let sections = self.generated((x, z));
         let body: Arc<[u8]> = encode_body(&sections, &self.biomes_of(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &sections)).into();
         // If the chunk was edited while it was being made, this is out of date.
@@ -1629,7 +1627,7 @@ fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP
 }
 
 /// Everything in a chunk packet after the chunk's X and Z.
-fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, edges: &Edges, entities: &[crate::blockentity::Entry]) -> Vec<u8> {
+fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, around: &[Near; 8], entities: &[crate::blockentity::Entry]) -> Vec<u8> {
     let heights = column_heights(sections, blocks);
     let mut out = Vec::with_capacity(8 * 1024);
 
@@ -1657,7 +1655,7 @@ fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, 
         out.write_bytes(nbt);
     }
 
-    write_light(&mut out, sections, &heights, blocks, edges);
+    write_light(&mut out, sections, &heights, blocks, around);
     out
 }
 
@@ -1742,22 +1740,104 @@ fn write_block_palette(out: &mut Vec<u8>, states: &[u16; SECTION_VOLUME], state_
 
 /// How each cell of a chunk affects light, laid out as the light engine expects.
 /// How far a chunk and its four neighbours have been edited in ways that change light.
-fn light_versions(chunks: &ChunkMap, key: (i32, i32)) -> [Option<u64>; 5] {
-    [key, (key.0 - 1, key.1), (key.0 + 1, key.1), (key.0, key.1 - 1), (key.0, key.1 + 1)].map(|k| chunks.get(&k).map(|c| c.light_version))
+fn light_versions(chunks: &ChunkMap, key: (i32, i32)) -> [Option<u64>; 9] {
+    std::array::from_fn(|i| {
+        let (dx, dz) = if i == 8 { (0, 0) } else { AROUND[i] };
+        chunks.get(&(key.0 + dx, key.1 + dz)).map(|c| c.light_version)
+    })
 }
 
-fn light_inputs(sections: &[Section], blocks: &WorldBlocks) -> (Vec<u8>, Vec<u8>) {
-    let (mut dampening, mut emission) = (vec![0u8; CELLS], vec![0u8; CELLS]);
-    let mut states = [0u16; SECTION_VOLUME];
-    for (s, section) in sections.iter().enumerate() {
-        let base = (s + 1) * CELLS_PER_SECTION;
-        section.read_into(&mut states);
-        for (i, state) in states.iter().enumerate() {
-            dampening[base + i] = blocks.dampening(*state);
-            emission[base + i] = blocks.emission(*state);
-        }
+/// The eight chunks round one, west to east, north to south.
+const AROUND: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
+
+/// A chunk round one being lit (see [`World::around`]): its blocks, or where they are not at
+/// hand, the first free layer of each column from the bottom of the world (solid below, air above).
+enum Near {
+    Blocks(Arc<Vec<Section>>),
+    Heights(Box<[u16; 256]>),
+}
+
+/// The blocks of a chunk and of the 14 columns of each chunk round it, as light sees them.
+fn light_region(sections: &[Section], around: &[Near; 8], blocks: &WorldBlocks) -> light::Region {
+    // Only up to 15 layers above the highest block of any of them.
+    let top_of = |sections: &[Section]| sections.iter().rposition(|s| s.may_hold_any(|st| !blocks.is_air(st))).map_or(0, |i| (i + 2) * 16);
+    let mut top = top_of(sections);
+    for near in around {
+        top = top.max(match near {
+            Near::Blocks(s) => top_of(s),
+            Near::Heights(tops) => tops.iter().map(|&t| usize::from(t) + light::BELOW_WORLD).max().unwrap_or(0),
+        });
     }
-    (dampening, emission)
+    let mut region = light::Region::new(light::MARGIN, top + 16);
+    let m = light::MARGIN as i32;
+    let mut states = [0u16; SECTION_VOLUME];
+    let mut fill = |region: &mut light::Region, (dx, dz): (i32, i32), near: Option<&Near>| {
+        // The chunk's columns that fall in the region.
+        let xs = (0..16).filter(|lx| (0..16 + 2 * m).contains(&(m + dx * 16 + lx)));
+        let zs: Vec<i32> = (0..16).filter(|lz| (0..16 + 2 * m).contains(&(m + dz * 16 + lz))).collect();
+        let xs: Vec<i32> = xs.collect();
+        let column = |lx: i32, lz: i32| ((m + dx * 16 + lx) as usize, (m + dz * 16 + lz) as usize);
+        let set = |region: &mut light::Region, i: usize, state: u16| {
+            region.dampening[i] = blocks.dampening(state);
+            region.emission[i] = blocks.emission(state);
+            region.shape[i] = light::shape_of(state);
+        };
+        let sections: &[Section] = match near {
+            None => sections,
+            Some(Near::Blocks(s)) => s,
+            Some(Near::Heights(tops)) => {
+                for &lz in &zs {
+                    for &lx in &xs {
+                        let (rx, rz) = column(lx, lz);
+                        let first_free = usize::from(tops[(lz * 16 + lx) as usize]) + light::BELOW_WORLD;
+                        for layer in light::BELOW_WORLD..first_free.min(region.layers) {
+                            let i = region.index(rx, layer, rz);
+                            region.dampening[i] = 15;
+                        }
+                    }
+                }
+                return;
+            }
+        };
+        for (s, section) in sections.iter().enumerate() {
+            let base = (s + 1) * 16;
+            if base >= region.layers {
+                break;
+            }
+            let first = section.get(0);
+            if !section.may_hold_any(|st| st != first) {
+                // One block all through (most often air): no need to look at each.
+                if blocks.dampening(first) == 0 && blocks.emission(first) == 0 && light::shape_of(first) == 0 {
+                    continue;
+                }
+                for ly in 0..16 {
+                    for &lz in &zs {
+                        for &lx in &xs {
+                            let (rx, rz) = column(lx, lz);
+                            let i = region.index(rx, base + ly, rz);
+                            set(region, i, first);
+                        }
+                    }
+                }
+                continue;
+            }
+            section.read_into(&mut states);
+            for ly in 0..16usize {
+                for &lz in &zs {
+                    for &lx in &xs {
+                        let (rx, rz) = column(lx, lz);
+                        let i = region.index(rx, base + ly, rz);
+                        set(region, i, states[(ly * 16 + lz as usize) * 16 + lx as usize]);
+                    }
+                }
+            }
+        }
+    };
+    fill(&mut region, (0, 0), None);
+    for (near, &offset) in around.iter().zip(AROUND.iter()) {
+        fill(&mut region, offset, Some(near));
+    }
+    region
 }
 
 /// Sky and block light, computed from the chunk's blocks (see [`light`]).
@@ -1771,10 +1851,9 @@ fn write_light(
     sections: &[Section],
     heights: &[u64; HEIGHTMAP_ENTRIES],
     blocks: &WorldBlocks,
-    edges: &Edges,
+    around: &[Near; 8],
 ) {
-    let (dampening, emission) = light_inputs(sections, blocks);
-    let light = light::compute(&dampening, &emission, edges);
+    let light = light::compute(&light_region(sections, around, blocks));
 
     let tallest = heights.iter().copied().max().unwrap_or(0) as usize;
     let top_section = tallest.saturating_sub(1) / 16; // highest section holding a block
@@ -2271,7 +2350,8 @@ mod tests {
         let d = chunk(&w, 0, 0);
         // Layer 7 is y=-57, directly under the roof.
         assert_eq!(lit(&d, 0, 7, 7, 4), 15, "full daylight under glass, even far from the edge");
-        assert_eq!(lit(&d, 0, 7, 7, 11), 14, "one level less under a layer of leaves");
+        // Leaves end open sky: one level less in the leaves, one more for the step under them.
+        assert_eq!(lit(&d, 0, 7, 7, 11), 13, "two levels less under a layer of leaves");
     }
 
     #[test]
@@ -2563,9 +2643,11 @@ mod tests {
     #[test]
     fn caches_can_be_trimmed_and_rebuild_identically() {
         let w = world();
+        // Changes first: a change of light makes the chunks round it be encoded again.
         for chunk_x in 0..10 {
-            // An interior block: edits on a chunk's border also refresh its neighbour.
             w.set_block((chunk_x * 16 + 5, -60, 5), 1, |_| {}).unwrap();
+        }
+        for chunk_x in 0..10 {
             w.chunk_body(chunk_x, 0);
         }
         let (blocks, cached) = w.memory_use();
@@ -2646,5 +2728,74 @@ mod timing {
             assert!(!out.is_empty());
         }
         println!("encoding an edited chunk with light: {:?} each", start.elapsed() / runs);
+    }
+
+    /// Compares light with the game's own light engine, from a scene it lit: `LIGHT_CHECK`
+    /// names the blocks file (`x y z state` a line) and the light file (sky and block level,
+    /// a hex digit each, for chunks -1 to 1 each way, layers y -64 to -11).
+    #[test]
+    #[ignore = "needs files made with the game"]
+    fn light_matches_the_game() {
+        let Ok(files) = std::env::var("LIGHT_CHECK") else { return };
+        let (blocks_file, light_file) = files.split_once(',').unwrap();
+        let w = World::new(5, WorldBlocks::load());
+        for line in std::fs::read_to_string(blocks_file).unwrap().lines() {
+            let p: Vec<i32> = line.split(' ').map(|v| v.parse().unwrap()).collect();
+            w.set_block((p[0], p[1], p[2]), p[3] as u16, |_| {}).unwrap();
+        }
+        let expected = std::fs::read(light_file).unwrap();
+        let (mut at, mut wrong, mut shown) = (0, 0, 0);
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                let chunks = w.read();
+                let sections = chunks.get(&(cx, cz)).map_or_else(|| (*w.generated((cx, cz))).clone(), |c| c.sections.clone());
+                let light = light::compute(&light_region(&sections, &w.around(&chunks, cx, cz), &w.blocks));
+                drop(chunks);
+                for y in -64..-10 {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            let cell = light::cell(x, (y - MIN_Y) as usize + light::BELOW_WORLD, z);
+                            let digit = |i: usize| u8::from_str_radix(std::str::from_utf8(&expected[i..i + 1]).unwrap(), 16).unwrap();
+                            let (sky, block) = (digit(at), digit(at + 1));
+                            at += 2;
+                            if (light.sky[cell], light.block[cell]) != (sky, block) {
+                                wrong += 1;
+                                if shown < 15 {
+                                    shown += 1;
+                                    let state = w.block_at(cx * 16 + x as i32, y, cz * 16 + z as i32).unwrap();
+                                    println!("({}, {y}, {}) {}: game sky {sky} block {block}, Titan {} {}", cx * 16 + x as i32, cz * 16 + z as i32, w.blocks.name_of(state), light.sky[cell], light.block[cell]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("{wrong} of {} cells differ", at / 2);
+        assert_eq!(wrong, 0);
+    }
+
+    /// How long lighting a chunk of the game's own terrain takes, its neighbours made.
+    /// Run with `cargo test --release -p titan-server lighting_vanilla -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn lighting_vanilla_terrain_timing() {
+        let w = World::with_generator(5, WorldBlocks::load(), Kind::Vanilla, 1234);
+        for x in -1..=4 {
+            for z in -1..=4 {
+                w.generated((x, z));
+            }
+        }
+        let start = std::time::Instant::now();
+        let mut n = 0;
+        for x in 0..4 {
+            for z in 0..4 {
+                let sections = w.generated((x, z));
+                let around = w.around(&w.read(), x, z);
+                let light = light::compute(&light_region(&sections, &around, &w.blocks));
+                n += light.sky.len();
+            }
+        }
+        println!("lighting a vanilla chunk: {:?} each ({n})", start.elapsed() / 16);
     }
 }

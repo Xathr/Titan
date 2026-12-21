@@ -15,7 +15,7 @@ Most of the game is there and checked against the game's own code:
   and large biome world types. Each part was checked chunk by chunk against the
   game's generator.
 * **Play.** Mining, building, crafting, smelting, brewing, enchanting, farming,
-  redstone, fluids, light, weather, sleeping, hunger, status effects, portals
+  redstone, fluids, light (the game's light engine, cell for cell), weather, sleeping, hunger, status effects, portals
   and the ender dragon.
 * **Creatures.** Animals, monsters, villagers with every trade of the game,
   raids, golems, breeding, taming and riding.
@@ -38,15 +38,11 @@ Roughly in this order:
    going into blocks and for hovering, but not replayed against the server's
    own physics, so a client that slides along walls or walks on water isn't
    caught yet.
-2. **Light across chunk borders.** Light spreads as the game spreads it inside
-   a chunk, but only daylight crosses into the next one, so a torch beside a
-   border doesn't light the far side. Slabs and stairs don't shade light by
-   their shape yet.
-3. **More of the world shared with Paper.** Blocks and players move between
+2. **More of the world shared with Paper.** Blocks and players move between
    Titan and Paper; creatures, the end, the nether's folder layout and block
    entities other than signs don't yet. Biomes are saved as plains in the
    region files, and the game works the light out again when it loads them.
-4. **Smaller saves.** A save rewrites each changed region file (up to 32 by 32
+3. **Smaller saves.** A save rewrites each changed region file (up to 32 by 32
    chunks) in full, not just the chunks that changed.
 
 ## How registry data works
