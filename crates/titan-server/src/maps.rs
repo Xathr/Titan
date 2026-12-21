@@ -514,4 +514,33 @@ mod tests {
         assert!(id_of(&named.to_raw()).is_some());
         assert!(named.data.windows(24).any(|w| w == &b"filled_map.swamp_camp_map"[..24]));
     }
+
+    /// The game's `(int) (Mth.sin(mz) * 7)` for each row, as the game itself works them out
+    /// (the stripes of an explorer map's water).
+    #[test]
+    fn the_stripes_follow_the_games_sine() {
+        let game: [i32; 128] = [0,5,6,0,-5,-6,-1,4,6,2,-3,-6,-3,2,6,4,-2,-6,-5,1,6,5,0,-5,-6,0,5,6,1,-4,-6,-2,3,6,3,-2,-6,-4,2,6,5,-1,-6,-5,0,5,6,0,-5,-6,-1,4,6,2,-3,-6,-3,3,6,4,-2,-6,-5,1,6,5,0,-5,-6,0,5,6,1,-4,-6,-2,3,6,3,-3,-6,-4,2,6,5,-1,-6,-5,0,6,6,0,-5,-6,-1,4,6,2,-4,-6,-3,3,6,4,-2,-6,-5,1,6,5,0,-6,-6,0,5,6,1,-4,-6,-2,4,6,3,-3,-6,-4,2,6];
+        for (mz, want) in game.iter().enumerate() {
+            assert_eq!((game_sin(mz as f32) * 7.0) as i32, *want, "row {mz}");
+        }
+    }
+
+    /// The sketch looks biomes up one block at a time; that agrees with the biomes of whole
+    /// chunks, which match the game's.
+    #[test]
+    fn the_sketch_sees_the_same_biomes_as_the_chunks() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "vanilla".to_owned(), seed: 1234, online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let finder = shared.world.structure_finder().unwrap();
+        let mut wrong = Vec::new();
+        for i in 0..400 {
+            // On the grid of four the chunk's biomes are read at (as the map's pixels are).
+            let (x, z) = (((i * 37) % 800 - 400) & !3, ((i * 91) % 800 - 400) & !3);
+            let (a, b) = (finder.biome_name_at(x, 60, z), shared.world.biome_at(x, 60, z));
+            if a != b {
+                wrong.push((x, z, a, b));
+            }
+        }
+        assert!(wrong.is_empty(), "{} differ: {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
+    }
 }
