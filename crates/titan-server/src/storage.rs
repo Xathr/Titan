@@ -26,7 +26,7 @@
 
 use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use tracing::warn;
@@ -200,6 +200,9 @@ pub struct Storage {
     dir: PathBuf,
 }
 
+/// A chunk to write into a region file: where it is, and its data (`None` to take it out).
+pub type ChunkWrite = ((i32, i32), Option<Vec<u8>>);
+
 fn file_name((rx, rz): (i32, i32)) -> String {
     format!("r.{rx}.{rz}.mca")
 }
@@ -300,6 +303,61 @@ impl Storage {
         drop(file);
         fs::rename(&tmp, &path)?;
         self.remove_legacy(region)
+    }
+
+    /// Writes only some chunks into a region file that is already there (`data` from
+    /// [`crate::anvil::chunk_data`], or `None` to take a chunk out). Each new chunk goes
+    /// after the end of the file and is flushed to disk before the file's table is pointed
+    /// at it, so a crash leaves every chunk either as it was or as it is now. Returns
+    /// `false`, writing nothing, where there is no such file, where no chunk would be left
+    /// in it, or where so much of it would be space no chunk uses that it is better written
+    /// whole again (which tidies it).
+    pub fn update(&self, region: (i32, i32), chunks: &[ChunkWrite]) -> io::Result<bool> {
+        const SECTOR: usize = 4096;
+        let path = self.dir.join("region").join(file_name(region));
+        let Ok(mut file) = fs::OpenOptions::new().read(true).write(true).open(&path) else { return Ok(false) };
+        let length = file.metadata()?.len() as usize;
+        if length < 2 * SECTOR {
+            return Ok(false);
+        }
+        let mut header = vec![0u8; 2 * SECTOR];
+        file.read_exact(&mut header)?;
+        let end = length.div_ceil(SECTOR);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
+        let mut body = Vec::new();
+        for ((x, z), data) in chunks {
+            let slot = ((x & 31) + (z & 31) * 32) as usize * 4;
+            match data {
+                Some(data) => {
+                    let sectors = (5 + data.len()).div_ceil(SECTOR);
+                    if sectors > 255 {
+                        return Ok(false);
+                    }
+                    let sector = end + body.len() / SECTOR;
+                    body.extend_from_slice(&(data.len() as u32 + 1).to_be_bytes());
+                    body.push(2); // zlib
+                    body.extend_from_slice(data);
+                    body.resize(body.len().div_ceil(SECTOR) * SECTOR, 0);
+                    header[slot..slot + 3].copy_from_slice(&(sector as u32).to_be_bytes()[1..]);
+                    header[slot + 3] = sectors as u8;
+                }
+                None => header[slot..slot + 4].fill(0),
+            }
+            header[SECTOR + slot..SECTOR + slot + 4].copy_from_slice(&now.to_be_bytes());
+        }
+        // Half or more of the file would be left over from chunks written before: write it whole.
+        // No chunk left: the file goes (as the whole region is written).
+        let used = 2 + (0..1024).map(|s| usize::from(header[s * 4 + 3])).sum::<usize>();
+        if used == 2 || end + body.len() / SECTOR > 2 * used + 8 {
+            return Ok(false);
+        }
+        file.seek(SeekFrom::Start((end * SECTOR) as u64))?;
+        file.write_all(&body)?;
+        file.sync_data()?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&header)?;
+        file.sync_data()?;
+        Ok(true)
     }
 
     /// Deletes a region file, if it exists.

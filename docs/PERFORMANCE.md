@@ -52,7 +52,7 @@ Measured against the first version of each:
 Only chunks that players have changed are saved. Each is stored as packed
 palettes (the same form as in memory), typically 1 to 2 KB per edited chunk for
 ordinary building, and a chunk edited back to its original state is not stored.
-Writes are limited to the regions that changed.
+Writes are limited to the chunks that changed.
 
 ## Known costs
 

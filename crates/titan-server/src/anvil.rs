@@ -297,7 +297,7 @@ pub fn encode_region(chunks: &[ChunkOut]) -> Vec<u8> {
     let mut header = vec![0u8; SECTOR * 2];
     let mut body = Vec::new();
     for (x, z, sections, biomes) in chunks {
-        let data = nbt::zlib(&nbt::write_root(&chunk_to_nbt(*x, *z, sections, biomes)));
+        let data = chunk_data(*x, *z, sections, biomes);
         let sector = 2 + body.len() / SECTOR;
         let length = data.len() as u32 + 1;
         body.extend_from_slice(&length.to_be_bytes());
@@ -312,6 +312,11 @@ pub fn encode_region(chunks: &[ChunkOut]) -> Vec<u8> {
     }
     header.extend_from_slice(&body);
     header
+}
+
+/// One chunk as a region file keeps it: its NBT, compressed with zlib.
+pub fn chunk_data(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>]) -> Vec<u8> {
+    nbt::zlib(&nbt::write_root(&chunk_to_nbt(x, z, sections, biomes)))
 }
 
 /// Reads every finished chunk of a `.mca` file. Chunks that cannot be read are skipped.

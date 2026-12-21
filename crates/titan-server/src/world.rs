@@ -480,8 +480,8 @@ pub struct World {
     storage: Option<Storage>,
     /// Chunks the generator made, kept on disk so they are made only once.
     gen_store: Option<crate::genstore::GenStore>,
-    /// Regions with changes not yet written to disk.
-    dirty: Mutex<HashSet<(i32, i32)>>,
+    /// Chunks with changes not yet written to disk, by region.
+    dirty: Mutex<HashMap<(i32, i32), ChunkKeys>>,
     /// Regions saved on disk whose chunks are not in memory: they are read the first time
     /// something in them is needed, and let go again when nobody is near (see `unload_far`).
     unloaded: RwLock<HashSet<(i32, i32)>>,
@@ -699,7 +699,7 @@ impl World {
         let mut unloaded = self.unloaded.write().unwrap_or_else(|e| e.into_inner());
         let mut chunks = self.write();
         // Read under the chunks' lock, which edits mark regions dirty under: none slips in between.
-        let dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        let dirty: HashSet<(i32, i32)> = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
         let regions: HashSet<(i32, i32)> = chunks.keys().map(|k| region_of(k.0, k.1)).collect();
         let gone: HashSet<(i32, i32)> = regions.into_iter().filter(|r| !dirty.contains(r) && !near(*r)).collect();
         if gone.is_empty() {
@@ -929,12 +929,34 @@ impl World {
                 tracing::warn!(%err, "could not save the signs");
             }
         }
-        let regions: Vec<_> = {
+        let regions: Vec<((i32, i32), ChunkKeys)> = {
             let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *dirty).into_iter().collect()
         };
         let (mut stats, mut first_error) = (SaveStats::default(), None);
-        for region in regions {
+        for (region, changed) in regions {
+            // Where the region's file is there already, only the chunks that changed are
+            // written into it; a chunk edited back to how it started is taken out.
+            let mut partial = Vec::with_capacity(changed.len());
+            for &key in &changed {
+                let ground = self.generated(key);
+                let copied = self.read().get(&key).map(|c| c.sections.clone());
+                let data = copied.filter(|sections| !Chunk::from_sections(sections.clone()).matches(&ground)).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1)));
+                partial.push((key, data));
+            }
+            match storage.update(region, &partial) {
+                Ok(true) => {
+                    stats.chunks += partial.iter().filter(|(_, d)| d.is_some()).count();
+                    stats.regions += 1;
+                    continue;
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    self.dirty.lock().unwrap_or_else(|e| e.into_inner()).entry(region).or_default().extend(changed);
+                    first_error.get_or_insert(err);
+                    continue;
+                }
+            }
             // Serialise while holding the lock (CPU only), write after letting go of it.
             // Make the unedited versions first, without the lock: that can take a while.
             let keys: Vec<(i32, i32)> = self.read().keys().filter(|key| region_of(key.0, key.1) == region).copied().collect();
@@ -963,7 +985,7 @@ impl World {
                     stats.regions += 1;
                 }
                 Err(err) => {
-                    self.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(region);
+                    self.dirty.lock().unwrap_or_else(|e| e.into_inner()).entry(region).or_default().extend(changed);
                     first_error.get_or_insert(err);
                 }
             }
@@ -1063,7 +1085,7 @@ impl World {
             }
         }
         if self.storage.is_some() {
-            self.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(region_of(key.0, key.1));
+            self.dirty.lock().unwrap_or_else(|e| e.into_inner()).entry(region_of(key.0, key.1)).or_default().insert(key);
         }
         // Light reaches 14 blocks into the chunks round it, and their column heights are
         // ours at the border, so a change in light makes their kept encodings out of date too.
@@ -1747,6 +1769,9 @@ fn light_versions(chunks: &ChunkMap, key: (i32, i32)) -> [Option<u64>; 9] {
     })
 }
 
+/// Some chunks, by where they are.
+type ChunkKeys = HashSet<(i32, i32)>;
+
 /// The eight chunks round one, west to east, north to south.
 const AROUND: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
 
@@ -2426,6 +2451,42 @@ mod tests {
         // The reloaded chunk encodes exactly as before: same blocks, light and heights.
         let again = chunk(&w, 0, 0);
         assert_eq!(again.sections[0][block_index(3, -60, 3)], 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_writes_only_the_chunks_that_changed_and_tidies_the_file_now_and_then() {
+        let dir = temp_dir("partial");
+        let w = open(&dir);
+        // Twenty chunks of one region.
+        for i in 0..20 {
+            w.set_block((i * 16 + 3, -60, 3), 1, |_| {}).unwrap();
+        }
+        assert_eq!(w.save().unwrap(), SaveStats { chunks: 20, regions: 1 });
+        let file = dir.join("region").join("r.0.0.mca");
+        let whole = std::fs::read(&file).unwrap();
+        // One more change: one chunk written, onto the end; the rest of the file as it was.
+        w.set_block((5 * 16 + 4, -60, 3), 2, |_| {}).unwrap();
+        assert_eq!(w.save().unwrap(), SaveStats { chunks: 1, regions: 1 });
+        let after = std::fs::read(&file).unwrap();
+        assert_eq!(after.len(), whole.len() + 4096, "one more sector");
+        assert_eq!(after[8192..whole.len()], whole[8192..], "the chunks already there are not touched");
+        // Changing the same chunk over and over: the file is written whole again before it doubles.
+        for n in 0..60 {
+            w.set_block((5 * 16 + 4, -60, 3), if n % 2 == 0 { 1 } else { 2 }, |_| {}).unwrap();
+            w.save().unwrap();
+        }
+        assert!(std::fs::metadata(&file).unwrap().len() < 2 * whole.len() as u64 + 16 * 4096);
+        // A chunk changed back to how it was made (air there again) is taken out of the file.
+        w.set_block((7 * 16 + 3, -60, 3), 0, |_| {}).unwrap();
+        w.save().unwrap();
+        drop(w);
+        let w = open(&dir);
+        for i in 0..20 {
+            assert_eq!(w.block_at(i * 16 + 3, -60, 3), Some(if i == 7 { 0 } else { 1 }), "chunk {i}");
+        }
+        assert_eq!(w.edited_chunks(), 19, "the chunk changed back is not kept");
+        assert_eq!(w.block_at(5 * 16 + 4, -60, 3), Some(2));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -39,8 +39,6 @@ Roughly in this order:
    Titan and Paper; creatures, the end, the nether's folder layout and block
    entities other than signs don't yet. Biomes are saved as plains in the
    region files, and the game works the light out again when it loads them.
-2. **Smaller saves.** A save rewrites each changed region file (up to 32 by 32
-   chunks) in full, not just the chunks that changed.
 
 ## How registry data works
 
@@ -56,7 +54,6 @@ a data refresh rather than a code change.
 
 * An idle server uses a few MB of RAM and next to no CPU.
 * Chunks are kept compactly (paletted sections) and only the ones near players
-  are in memory; only changed chunks are saved, and only their regions are
-  rewritten.
+  are in memory; only changed chunks are saved, and only they are written.
 * Work is done off the tick thread where it can be; there are no per-player
   threads.

@@ -124,9 +124,11 @@ as plains, and the game recalculates light and height maps when it loads them.
 Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too (items keep their extra data in a Titan-only field; Paper ignores it, so enchantments and names are lost if Paper saves the player). Not yet shared with Paper: entities, the end,
 the nether (kept in `DIM-1` inside the world folder, as the game keeps it; Paper keeps it in `world_nether`) and block entities other than signs.
 
-A region file covers 32 by 32 chunks. Each save rewrites only the regions that
-changed, and a region that has been edited back to the generated world is
-deleted.
+A region file covers 32 by 32 chunks. Each save writes only the chunks that
+changed, onto the end of their region's file, and then points the file's table at
+them, so a crash leaves each chunk either as it was or as it is now. A file that has
+grown to twice what its chunks need is written whole again, and a region that has
+been edited back to the generated world is deleted.
 
 ## Safety
 
