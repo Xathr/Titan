@@ -1142,6 +1142,13 @@ impl PlayerSlot<'_> {
         self.players.members().get(&self.uuid).map_or(1, |m| m.game_mode)
     }
 
+    /// Whether what the player uses is used up, worn or tiring: in survival and adventure,
+    /// not in creative or spectator (the game's `hasInfiniteMaterials`, and for tiring, its
+    /// invulnerable players).
+    pub fn spends(&self) -> bool {
+        matches!(self.game_mode(), 0 | 2)
+    }
+
     /// Sets the skin textures other players will see.
     /// Notes the protocol of the player's own game.
     pub fn set_game_protocol(&self, protocol: i32) {

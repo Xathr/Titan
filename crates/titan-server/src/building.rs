@@ -313,7 +313,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     // The stick a pig or strider follows, used while riding it, gives it a burst of speed.
     if matches!(slot.held_item().and_then(crate::drops::item_name), Some("carrot_on_a_stick" | "warped_fungus_on_a_stick")) && shared.mobs.boost(shared, slot.uuid()) {
         // A carrot on a stick wears by seven uses each time, a warped fungus on a stick by one.
-        if slot.game_mode() == 0 {
+        if slot.spends() {
             wear_held_tool(shared, slot, |name| if name == "carrot_on_a_stick" { 7 } else { 1 });
         }
         return;
@@ -324,7 +324,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
         let found = crate::fluid::cast((x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s)));
         let water = found.is_some_and(|ray| shared.world.block_at(ray.hit.0, ray.hit.1, ray.hit.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water));
         if water && let Some(full) = crate::effects::potion_stack("potion", "water", 1) {
-            if slot.game_mode() == 0 {
+            if slot.spends() {
                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                 if crate::container::item_of(&left).is_none() {
                     slot.record_stack(36 + i16::from(slot.selected_hotbar()), &full);
@@ -349,7 +349,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
         if let Some(ray) = found
             && shared.world.block_at(ray.hit.0, ray.hit.1, ray.hit.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)
             && shared.vehicles.place_on_water(shared, boat, ray.hit, packet.yaw)
-            && slot.game_mode() == 0
+            && slot.spends()
         {
             let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
             shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
@@ -371,7 +371,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                     && state_at(ray.hit).and_then(|s| blocks.fluid_of(s)).is_some_and(|(_, l)| l == 0)
                 {
                     let scooped = state_at(ray.hit).and_then(|s| blocks.fluid_of(s)).map(|(kind, _)| kind);
-                    if shared.edit_block(ray.hit, AIR).is_ok() && slot.game_mode() == 0 {
+                    if shared.edit_block(ray.hit, AIR).is_ok() && slot.spends() {
                         // The empty bucket becomes a full one.
                         let full = match scooped {
                             Some(crate::fluid::Fluid::Lava) => "lava_bucket",
@@ -396,12 +396,12 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                         let at = (f64::from(target.0) + 0.5, f64::from(target.1) + 0.5, f64::from(target.2) + 0.5);
                         shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 0.5, pitch: 2.6 }), target.0, target.2);
                     }
-                    if slot.game_mode() == 0 {
+                    if slot.spends() {
                         swap_held(shared, slot, "bucket");
                     }
                 } else if let Some(target) = before {
                     let source = blocks.fluid_state(kind, 0);
-                    if state_at(target).is_some_and(|s| s != source) && shared.edit_block(target, source).is_ok() && slot.game_mode() == 0 {
+                    if state_at(target).is_some_and(|s| s != source) && shared.edit_block(target, source).is_ok() && slot.spends() {
                         swap_held(shared, slot, "bucket");
                     }
                 }
@@ -447,8 +447,8 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    if placed.is_some() && slot.game_mode() == 0 {
-        // Survival uses the block up; the client has already taken one off its own count.
+    if placed.is_some() && slot.spends() {
+        // Outside creative the block is used up; the client has already taken one off its own count.
         let _ = slot.use_one(slot.selected_hotbar());
     }
     // The last block of a wither or an iron golem brings it to life; a dried ghast starts soaking.
@@ -465,7 +465,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         let (x, y, z) = click.pos;
         resync(shared, slot, (x + dx, y + dy, z + dz));
     }
-    if placed.is_none() && !click.off_hand && slot.game_mode() == 0 {
+    if placed.is_none() && !click.off_hand && slot.spends() {
         // The client may have taken one off its count for a block that was refused.
         let hand = slot.selected_hotbar();
         let stack = slot.inventory().map_or_else(|| vec![0], |inv| inv[36 + usize::from(hand)].clone());
@@ -483,7 +483,7 @@ fn use_vehicle(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> boo
     if !within_reach(slot.position(), click.pos) || !shared.vehicles.place(shared, held, click.pos, beside, slot.rotation().0) {
         return false;
     }
-    if slot.game_mode() == 0 {
+    if slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
         shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
     }
@@ -496,7 +496,7 @@ fn use_key(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
     if !within_reach(slot.position(), click.pos) || !shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "vault") {
         return false;
     }
-    if shared.vaults.open(shared, click.pos, slot.uuid(), key) && slot.game_mode() == 0 {
+    if shared.vaults.open(shared, click.pos, slot.uuid(), key) && slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
         shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
     }
@@ -508,7 +508,7 @@ fn use_crystal(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> boo
     if slot.held_item().and_then(crate::drops::item_name) != Some("end_crystal") || !within_reach(slot.position(), click.pos) || !shared.fight.place_crystal(shared, click.pos) {
         return false;
     }
-    if slot.game_mode() == 0 {
+    if slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
         shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
     }
@@ -523,7 +523,7 @@ fn use_frame(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool 
     if !within_reach(slot.position(), click.pos) || !shared.frames.place(shared, held, beside, click.face) {
         return false;
     }
-    if slot.game_mode() == 0 {
+    if slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
         shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
     }
@@ -539,7 +539,7 @@ fn use_spawn_egg(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> b
     if !shared.mobs.use_egg(shared, held, click.pos, beside) {
         return false;
     }
-    if slot.game_mode() == 0 {
+    if slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
         shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
     }

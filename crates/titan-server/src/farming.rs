@@ -230,20 +230,20 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
     }
     let Some(held) = slot.held_item().and_then(crate::drops::item_name) else { return false };
     if crate::explosion::ignite(shared, held, click.pos) {
-        if slot.game_mode() == 0 {
+        if slot.spends() {
             crate::building::wear_held_tool(shared, slot, |_| 1);
         }
         return true;
     }
     if crate::portal::insert_eye(shared, held, click.pos) {
-        if slot.game_mode() == 0 {
+        if slot.spends() {
             let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
             shared.players.send_to(slot.entity_id(), crate::players::frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
         }
         return true;
     }
     if crate::fire::ignite(shared, held, click.pos, click.face) {
-        if slot.game_mode() == 0 {
+        if slot.spends() {
             crate::building::wear_held_tool(shared, slot, |_| 1);
         }
         return true;
@@ -281,7 +281,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
                     if event != 0 {
                         shared.players.broadcast(frame(&LevelEvent { event, pos: click.pos, data: 0 }));
                     }
-                    if slot.game_mode() == 0 {
+                    if slot.spends() {
                         crate::building::wear_held_tool(shared, slot, |_| 1);
                     }
                 }
@@ -294,7 +294,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         if let Some(path) = blocks.state_of("dirt_path") {
             if shared.edit_block(click.pos, path).is_ok() {
                 play(shared, "item.shovel.flatten", click.pos);
-                if slot.game_mode() == 0 {
+                if slot.spends() {
                     crate::building::wear_held_tool(shared, slot, |_| 1);
                 }
             }
@@ -313,12 +313,12 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5), crate::drops::stack_of(comb, 3));
             }
             play(shared, "block.beehive.shear", click.pos);
-            if slot.game_mode() == 0 {
+            if slot.spends() {
                 crate::building::wear_held_tool(shared, slot, |_| 1);
             }
         } else if let Some(honey) = crate::drops::item_named("honey_bottle").map(|h| crate::drops::stack_of(h, 1)) {
             play(shared, "item.bottle.fill", click.pos);
-            if slot.game_mode() == 0 {
+            if slot.spends() {
                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                 if crate::container::item_of(&left).is_none() {
                     slot.record_stack(36 + i16::from(slot.selected_hotbar()), &honey);
@@ -348,7 +348,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
                     let at = (f64::from(x) + 0.5 + f64::from(face.0) * 0.65, f64::from(y) + 0.1, f64::from(z) + 0.5 + f64::from(face.2) * 0.65);
                     shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(seeds, 4));
                 }
-                if slot.game_mode() == 0 {
+                if slot.spends() {
                     crate::building::wear_held_tool(shared, slot, |_| 1);
                 }
             }
@@ -367,7 +367,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         if let Some(tilled) = tilled {
             if shared.edit_block(click.pos, tilled).is_ok() {
                 play(shared, "item.hoe.till", click.pos);
-                if slot.game_mode() == 0 {
+                if slot.spends() {
                     crate::building::wear_held_tool(shared, slot, |_| 1);
                 }
             }
@@ -380,7 +380,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
                 if shared.edit_block(above, planted).is_ok() {
                     shared.world.entities().add_crop(above);
                     play(shared, "item.crop.plant", above);
-                    if slot.game_mode() == 0 {
+                    if slot.spends() {
                         let _ = slot.use_one(slot.selected_hotbar());
                     }
                 }
@@ -394,7 +394,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
             crate::nature::advance_sapling(shared, click.pos);
         }
         shared.players.broadcast(frame(&LevelEvent { event: 1505, pos: click.pos, data: 15 }));
-        if slot.game_mode() == 0 {
+        if slot.spends() {
             let _ = slot.use_one(slot.selected_hotbar());
         }
         return true;
@@ -402,7 +402,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
     if held == "bone_meal" && full_age(name).is_some() {
         if grow(shared, click.pos, 2 + (roll(shared, click.pos, 7) % 4) as u32) {
             shared.players.broadcast(frame(&LevelEvent { event: 1505, pos: click.pos, data: 15 }));
-            if slot.game_mode() == 0 {
+            if slot.spends() {
                 let _ = slot.use_one(slot.selected_hotbar());
             }
         }
