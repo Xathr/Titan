@@ -203,9 +203,10 @@ async fn save_world(shared: &Arc<Shared>) {
     shared.maps.save();
     shared.statistics.save();
     shared.advancements.save();
-    if !shared.config.world_dir.as_os_str().is_empty() {
-        let mobs = shared.clone();
-        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || mobs.mobs.save(&mobs.config.world_dir).and_then(|()| mobs.mobs.save_for_the_game(&mobs.config.world_dir))).await {
+    // The creatures each dimension keeps, in its own folder.
+    for dim in shared.dimensions() {
+        let Some(folder) = dim.folder() else { continue };
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.mobs.save(&folder).and_then(|()| dim.mobs.save_for_the_game(&folder))).await {
             error!(%err, "could not save the creatures of structures");
         }
     }

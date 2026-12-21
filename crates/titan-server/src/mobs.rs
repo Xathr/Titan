@@ -10849,4 +10849,25 @@ mod tests {
         assert!(state.to_text().contains("C 18 18 pig"), "and saved");
     }
 
+
+    #[test]
+    fn the_creatures_of_the_nether_are_saved_in_its_folder_and_come_back() {
+        let dir = std::env::temp_dir().join(format!("titan-nether-mobs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = crate::config::Config { world_dir: dir.clone(), world_type: "flat".to_owned(), online_mode: false, plugins: false, ..Default::default() };
+        let overworld = Shared::new(config.clone(), Default::default()).unwrap().with_nether().unwrap();
+        let nether = overworld.other().unwrap();
+        let strider = Kept { kind: Kind::Strider, pos: (20.5, 40.0, 20.5), health: 15.0, look: 2, trader: None, saddled: true, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0 };
+        nether.mobs.state().away.entry((1, 1)).or_default().push(strider);
+        let folder = nether.folder().unwrap();
+        assert_eq!(folder, dir.join("DIM-1"));
+        nether.mobs.save(&folder).unwrap();
+        drop((nether, overworld));
+        let overworld = Shared::new(config, Default::default()).unwrap().with_nether().unwrap();
+        let nether = overworld.other().unwrap();
+        assert!(nether.mobs.state().away.values().flatten().any(|k| k.kind == Kind::Strider && k.saddled), "the saddled strider is back");
+        assert!(overworld.mobs.state().away.is_empty(), "and only in the nether");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

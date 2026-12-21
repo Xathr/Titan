@@ -360,7 +360,14 @@ impl Shared {
             portals: crate::portal::Portals::load(saved.then(|| dimension_dir(&self.config.world_dir, folder))),
             players: self.players.in_dim(dim),
             drops: crate::drops::Drops::default(),
-            mobs: crate::mobs::Mobs::default(),
+            mobs: {
+                // The creatures of fortresses, bastions and end cities, as they were left.
+                let mobs = crate::mobs::Mobs::default();
+                if saved {
+                    mobs.load(&dimension_dir(&self.config.world_dir, folder));
+                }
+                mobs
+            },
             config: self.config.clone(),
             config_data: self.config_data.clone(),
             world,
@@ -651,6 +658,20 @@ impl Shared {
         for f in self.weather_frames() {
             self.players.broadcast_everywhere(f);
         }
+    }
+}
+
+impl Shared {
+    /// This dimension's folder, if the world is saved: the world folder for the overworld.
+    pub fn folder(&self) -> Option<std::path::PathBuf> {
+        if self.config.world_dir.as_os_str().is_empty() {
+            return None;
+        }
+        Some(match self.dim {
+            0 => self.config.world_dir.clone(),
+            1 => dimension_dir(&self.config.world_dir, "DIM-1"),
+            _ => dimension_dir(&self.config.world_dir, "DIM1"),
+        })
     }
 }
 
