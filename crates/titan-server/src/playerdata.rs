@@ -3,9 +3,11 @@
 //!
 //! One file per player in `<world>/playerdata/<uuid>.dat`, in the game's NBT
 //! format, so Paper and the game read it too. Items are saved by name and
-//! count; the bytes the client wrote for a stack (enchantments, names and the
-//! like) are kept alongside in a `titan_stack` field, so they come back as they
-//! were without the server having to understand them.
+//! count, with the data Titan understands (enchantments, damage, a name, the
+//! anvil's repair cost) in the game's `components`; the bytes the client wrote
+//! for a stack are kept alongside in a `titan_stack` field, so the rest comes
+//! back as it was too. A file without that field (saved by Paper or the game)
+//! has its items made from the components.
 //!
 //! Files from older Titan versions (`<uuid>` without an extension) are still read.
 
@@ -186,23 +188,83 @@ pub fn dimension_name(dim: u8) -> &'static str {
 }
 
 /// A stack (as the client writes stacks) in a slot, as the game saves one in a list of
-/// items: slot, name and count, with the stack itself kept whole in `titan_stack` for
-/// what the game's fields do not carry here (enchantments, names and the like).
+/// items: slot, name, count and the components Titan understands, with the stack itself
+/// kept whole in `titan_stack` for whatever else it carries.
 pub fn item_tag(slot: i8, stack: &[u8]) -> Option<Tag> {
     let (id, count) = parse_stack(stack)?;
     let name = item_names().get(id as usize)?;
-    Some(compound([("Slot", Tag::Byte(slot)), ("id", Tag::String(format!("minecraft:{name}"))), ("count", Tag::Int(count)), ("titan_stack", Tag::ByteArray(stack.to_vec()))]))
+    let mut tag = vec![("Slot".to_owned(), Tag::Byte(slot)), ("id".to_owned(), Tag::String(format!("minecraft:{name}"))), ("count".to_owned(), Tag::Int(count))];
+    let components = components_for_game(&crate::menu::Stack::from_raw(stack), name);
+    if !components.is_empty() {
+        tag.push(("components".to_owned(), Tag::Compound(components)));
+    }
+    tag.push(("titan_stack".to_owned(), Tag::ByteArray(stack.to_vec())));
+    Some(Tag::Compound(tag))
+}
+
+/// The components of a stack the way the game saves them, for those Titan understands.
+fn components_for_game(stack: &crate::menu::Stack, name: &str) -> Vec<(String, Tag)> {
+    let mut out = Vec::new();
+    let damage = crate::enchant::damage(stack);
+    if damage > 0 {
+        out.push(("minecraft:damage".to_owned(), Tag::Int(damage as i32)));
+    }
+    let enchantments: Vec<(String, Tag)> = crate::enchant::of(stack)
+        .into_iter()
+        .filter_map(|(id, level)| Some((format!("minecraft:{}", crate::enchant::get(id)?.name.trim_start_matches("minecraft:")), Tag::Int(level))))
+        .collect();
+    if !enchantments.is_empty() {
+        // A book keeps them stored, to be put on something else.
+        let key = if name == "enchanted_book" { "minecraft:stored_enchantments" } else { "minecraft:enchantments" };
+        out.push((key.to_owned(), Tag::Compound(enchantments)));
+    }
+    if let Some(called) = crate::enchant::name(stack) {
+        out.push(("minecraft:custom_name".to_owned(), Tag::String(called)));
+    }
+    let cost = crate::enchant::repair_cost(stack);
+    if cost > 0 {
+        out.push(("minecraft:repair_cost".to_owned(), Tag::Int(cost)));
+    }
+    out
 }
 
 /// A stack (as the client writes stacks) from an item the game saved: Titan's own whole,
-/// else from its name and count.
+/// else from its name, count and the components Titan understands.
 pub fn item_from_tag(item: &Tag) -> Option<Vec<u8>> {
     if let Some(Tag::ByteArray(raw)) = item.get("titan_stack") {
         return Some(raw.clone());
     }
     let name = item.get("id").and_then(Tag::as_str)?;
     let id = item_names().iter().position(|n| name.strip_prefix("minecraft:").unwrap_or(name) == *n)?;
-    Some(build_stack(id as u32, item.get("count").and_then(Tag::as_int).unwrap_or(1)))
+    let plain = build_stack(id as u32, item.get("count").and_then(Tag::as_int).unwrap_or(1));
+    let Some(components) = item.get("components") else { return Some(plain) };
+    let mut stack = crate::menu::Stack::from_raw(&plain);
+    let enchantments: Vec<(i32, i32)> = ["minecraft:enchantments", "minecraft:stored_enchantments"]
+        .iter()
+        .filter_map(|key| match components.get(key) {
+            Some(Tag::Compound(list)) => Some(list),
+            _ => None,
+        })
+        .flatten()
+        .filter_map(|(name, level)| Some((crate::enchant::named(name)?.id, level.as_int()?)))
+        .collect();
+    stack = crate::enchant::apply(&stack, &enchantments);
+    if let Some(damage) = components.get("minecraft:damage").and_then(Tag::as_int).filter(|d| *d > 0) {
+        stack = crate::enchant::with_damage(&stack, damage as u32);
+    }
+    // A name may be plain text or a text component; only its text is kept.
+    let called = match components.get("minecraft:custom_name") {
+        Some(Tag::String(s)) => Some(s.clone()),
+        Some(t) => t.get("text").and_then(Tag::as_str).map(str::to_owned),
+        None => None,
+    };
+    if let Some(called) = called {
+        stack = crate::enchant::with_name(&stack, Some(&called));
+    }
+    if let Some(cost) = components.get("minecraft:repair_cost").and_then(Tag::as_int).filter(|c| *c > 0) {
+        stack = crate::enchant::with_repair_cost(&stack, cost);
+    }
+    Some(stack.to_raw())
 }
 
 fn item_names() -> &'static [&'static str] {
@@ -344,6 +406,33 @@ mod tests {
         let rebuilt = PlayerData::from_nbt(&plain).unwrap();
         assert_eq!(rebuilt.slots[0], (36, build_stack(1, 1)));
         assert_eq!(rebuilt.slots[3], (45, build_stack(2, 7)));
+    }
+
+    #[test]
+    fn enchantments_damage_and_names_are_written_for_the_game_and_read_back_without_titans_copy() {
+        use crate::menu::Stack;
+        let item = |name: &str| crate::drops::item_named(name).unwrap();
+        let ench = |name: &str| crate::enchant::named(name).unwrap().id;
+        let sword = crate::enchant::apply(&Stack::new(item("diamond_sword"), 1), &[(ench("sharpness"), 5), (ench("unbreaking"), 3)]);
+        let sword = crate::enchant::with_repair_cost(&crate::enchant::with_name(&crate::enchant::with_damage(&sword, 10), Some("Edge")), 3);
+        let book = crate::enchant::apply(&Stack::new(item("book"), 1), &[(ench("mending"), 1)]);
+        let mut written = Vec::new();
+        for (slot, stack) in [(0, &sword), (1, &book)] {
+            let Some(Tag::Compound(mut fields)) = item_tag(slot, &stack.to_raw()) else { panic!() };
+            // As Paper or the game would save it: Titan's own copy gone.
+            fields.retain(|(k, _)| k != "titan_stack");
+            let tag = Tag::Compound(fields);
+            let back = Stack::from_raw(&item_from_tag(&tag).unwrap());
+            assert_eq!(back.item, stack.item);
+            assert_eq!(crate::enchant::of(&back), crate::enchant::of(stack));
+            assert_eq!((crate::enchant::damage(&back), crate::enchant::name(&back), crate::enchant::repair_cost(&back)), (crate::enchant::damage(stack), crate::enchant::name(stack), crate::enchant::repair_cost(stack)));
+            written.push(tag);
+        }
+        assert!(written[1].get("components").and_then(|c| c.get("minecraft:stored_enchantments")).is_some(), "a book's are stored");
+        // For checking with the game's own reader.
+        if let Ok(path) = std::env::var("TITAN_ITEMS_OUT") {
+            std::fs::write(path, nbt::write_root(&Tag::Compound(vec![("Items".to_owned(), Tag::List(written))]))).unwrap();
+        }
     }
 
     #[test]

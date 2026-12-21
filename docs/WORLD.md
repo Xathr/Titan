@@ -137,7 +137,7 @@ and offers. A world with no
 The nether and the end are kept in `DIM-1` and `DIM1` inside the world folder, as
 the game keeps them. A world from Paper, which keeps them beside it
 (`world_nether/DIM-1`, `world_the_end/DIM1`), has them read and saved there.
-Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too (items keep their extra data in a Titan-only field; Paper ignores it, so enchantments and names are lost if Paper saves the player).
+Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too. Items carry their enchantments, damage, name and repair cost in the game's own `components`, so they survive Paper or the game saving the player (or a chest); anything else an item has is kept in a Titan-only field, which they drop.
 
 A region file covers 32 by 32 chunks. Each save writes only the chunks that
 changed, onto the end of their region's file, and then points the file's table at

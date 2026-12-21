@@ -1,6 +1,7 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Enchanted items survive a trip through Paper.** Items in player files, chests and villager offers now carry their enchantments (and a book's stored ones), damage, anvil name and repair cost in the game's own `components`, which the game reads with its own codec. Before, they were only in a field of Titan's own that Paper drops, so a player saved by Paper lost them.
 - **Owners hear when their pets die.** When a tamed wolf, cat or parrot dies, its owner gets the game's own death message in chat ("Rex was slain by Zombie", "Wolf fell from a high place"), by the pet's name if it has one, as long as `show_death_messages` is on. Creatures now know what hurt them (lava, fire, a fall, a blow, an arrow, an explosion) and who did.
 - **Lambs and puppies mix their parents' colours.** A lamb's wool is what crafting its parents' two dyes together makes (red and yellow give orange, white and blue light blue), or one parent's colour where no dye is made, as in the game. A tamed pair's pup or kitten mixes their collar colours the same way.
 - **Redstone skips changes that can't touch it.** Water flowing, leaves falling, vines growing and grass spreading no longer have the 25 blocks round them looked over for redstone parts; observers and sculk sensors still notice them. In a fresh jungle that was most of redstone's work.
