@@ -448,6 +448,60 @@ impl Trader {
         Some(Self { profession, level, xp, offers, cured_by })
     }
 
+    /// The offers as the game saves a villager's (`Offers`): what each costs and gives, how
+    /// often it was taken and may be. What is given keeps Titan's own stack whole too.
+    pub fn offers_to_game(&self) -> crate::nbt::Tag {
+        use crate::nbt::{Tag, compound};
+        let cost = |(item, count): (i32, i32)| compound([("id", Tag::String(format!("minecraft:{}", crate::drops::item_name(item).unwrap_or("air")))), ("count", Tag::Int(count))]);
+        let recipes = self
+            .offers
+            .iter()
+            .map(|o| {
+                let mut fields = vec![("buy".to_owned(), cost(o.price()))];
+                if let Some(b) = o.trade.also {
+                    fields.push(("buyB".to_owned(), cost(b)));
+                }
+                if let Some(Tag::Compound(mut sell)) = crate::playerdata::item_tag(0, &o.result.to_raw()) {
+                    sell.retain(|(k, _)| k != "Slot");
+                    fields.push(("sell".to_owned(), Tag::Compound(sell)));
+                }
+                fields.extend([
+                    ("uses".to_owned(), Tag::Int(o.uses)),
+                    ("maxUses".to_owned(), Tag::Int(o.trade.max_uses)),
+                    ("rewardExp".to_owned(), Tag::Byte(1)),
+                    ("xp".to_owned(), Tag::Int(o.trade.xp)),
+                    ("priceMultiplier".to_owned(), Tag::Float(o.trade.discount)),
+                    ("specialPrice".to_owned(), Tag::Int(0)),
+                    ("demand".to_owned(), Tag::Int(0)),
+                ]);
+                Tag::Compound(fields)
+            })
+            .collect();
+        compound([("Recipes", Tag::List(recipes))])
+    }
+
+    /// A villager's offers as the game saved them, each matched to the trade of its job that
+    /// costs and gives the same; `None` if any cannot be (then they are made afresh).
+    pub fn from_game_offers(profession: u8, level: u8, xp: u32, offers: &crate::nbt::Tag) -> Option<Self> {
+        use crate::nbt::Tag;
+        let item = |t: &Tag| -> Option<(i32, i32)> {
+            let id = crate::drops::item_named(t.get("id")?.as_str()?.trim_start_matches("minecraft:"))?;
+            Some((id, t.get("count").and_then(Tag::as_int).unwrap_or(1)))
+        };
+        let pool: Vec<&Trade> = table().levels.get(usize::from(profession))?.iter().flat_map(|(_, trades)| trades).collect();
+        let mut made = Vec::new();
+        for recipe in offers.get("Recipes")?.as_list()? {
+            let buy = item(recipe.get("buy")?)?;
+            let also = recipe.get("buyB").and_then(item);
+            let sell = recipe.get("sell")?;
+            let gives = item(sell)?;
+            let trade = pool.iter().find(|t| t.wants.0 == buy.0 && t.gives.0 == gives.0 && t.also.map(|a| a.0) == also.map(|a| a.0) && !made.iter().any(|o: &Offer| o.trade.name == t.name))?;
+            let result = crate::playerdata::item_from_tag(sell).map_or_else(|| Stack::new(gives.0, gives.1), |raw| Stack::from_raw(&raw));
+            made.push(Offer { trade: (*trade).clone(), uses: recipe.get("uses").and_then(Tag::as_int).unwrap_or(0), result, extra: buy.1 - trade.wants.1 });
+        }
+        Some(Self { profession, level: level.clamp(1, 5), xp, offers: made, cured_by: Vec::new() })
+    }
+
     /// The level bar: progress toward the next level is shown until the last.
     pub fn shows_progress(&self) -> bool {
         self.level < 5 && self.profession != WANDERING
