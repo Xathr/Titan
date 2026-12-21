@@ -194,14 +194,14 @@ impl Maps {
                 taken.1 |= taken.0.insert(here);
             }
             let found = finder.for_map(spec.structures, from.0, from.2, spec.rings, &|c| taken.0.contains(&c))?;
-            taken.0.insert(found);
+            taken.0.insert(found.0);
             taken.1 = true;
             found
         } else {
             finder.for_map(spec.structures, from.0, from.2, spec.rings, &|_| false)?
         };
-        // Where the game locates a structure: the corner of the chunk it starts in.
-        let (x, z) = (found.0 * 16, found.1 * 16);
+        // Where the game locates a structure: the corner of the chunk it starts in, moved by its set's offset.
+        let (x, z) = found.1;
         let mut map = MapData::fresh(f64::from(x), f64::from(z), spec.zoom.min(4), shared.dim);
         sketch(&finder, &mut map);
         map.targets.push((kind, x, z));
@@ -560,5 +560,32 @@ mod tests {
         let map = id_of(&shared.maps.explorer(&shared, inside, &spec).unwrap().to_raw()).unwrap();
         let target = shared.maps.maps.lock().unwrap()[&map].targets[0];
         assert_ne!((target.1, target.2), (800, -480), "not the village it was drawn in");
+    }
+
+    /// Compares where explorer maps lead with the game's own search (`ChunkGenerator`'s
+    /// ring search, run on starts made by the game's code): lines of
+    /// `kind x z rings => MAPFOUND bx bz kind` (or `MAPFOUND none`), for seed 1234, from
+    /// `tests/map_searches.txt` or the file `MAP_CHECK` names. Slow: some search thousands
+    /// of blocks out. `cargo test --release -p titan-server explorer_maps_lead -- --ignored`
+    #[test]
+    #[ignore = "slow: searches far, making many structures"]
+    fn explorer_maps_lead_where_the_games_do() {
+        let file = std::env::var("MAP_CHECK").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/tests/map_searches.txt").to_owned());
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "vanilla".to_owned(), seed: 1234, online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let finder = shared.world.structure_finder().unwrap();
+        let (mut checked, mut wrong) = (0, Vec::new());
+        for line in std::fs::read_to_string(file).unwrap().lines() {
+            let Some((case, game)) = line.split_once(" => ") else { continue };
+            let p: Vec<&str> = case.split(' ').collect();
+            let (kind, x, z, rings) = (p[0], p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
+            let ours = finder.for_map(&[kind], x, z, rings, &|_| false).map(|(_, at)| format!("MAPFOUND {} {} {kind}", at.0, at.1)).unwrap_or_else(|| "MAPFOUND none".to_owned());
+            if ours != game.trim() {
+                wrong.push(format!("{case}: game {}, Titan {ours}", game.trim()));
+            }
+            checked += 1;
+        }
+        println!("{} of {checked} searches as the game's", checked - wrong.len());
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

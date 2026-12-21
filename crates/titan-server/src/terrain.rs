@@ -197,10 +197,11 @@ impl Finder {
         self.0.overworld.biome_name_at(x, y, z).trim_start_matches("minecraft:").to_owned()
     }
 
-    /// The chunk an explorer map of one of `names` drawn at block `(x, z)` leads to: the
-    /// first structure not `taken` already, ring by ring, out to `rings` cells of its grid.
-    pub fn for_map(&self, names: &[&str], x: i32, z: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool) -> Option<(i32, i32)> {
-        self.0.overworld.structure_for_map(names, x >> 4, z >> 4, rings, taken)
+    /// Where an explorer map of one of `names` drawn at block `(x, z)` leads: the first
+    /// structure not `taken` already, ring by ring, out to `rings` cells of its grid. The
+    /// chunk it starts in, and the block the game says it is at.
+    pub fn for_map(&self, names: &[&str], x: i32, z: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool) -> Option<((i32, i32), (i32, i32))> {
+        self.0.overworld.structure_for_map(names, x, z, rings, taken)
     }
 }
 

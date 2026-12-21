@@ -709,8 +709,8 @@ impl Overworld {
     }
 
     /// The chunk an explorer map of one of `names` leads to (see [`crate::structure`]'s `nearest_for_map`).
-    pub fn structure_for_map(&self, names: &[&str], cx: i32, cz: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool) -> Option<(i32, i32)> {
-        self.structures.nearest_for_map(names, cx, cz, rings, taken, self)
+    pub fn structure_for_map(&self, names: &[&str], x: i32, z: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool) -> Option<((i32, i32), (i32, i32))> {
+        self.structures.nearest_for_map(names, x, z, rings, taken, self)
     }
 
     /// The structures that start in a chunk.
@@ -1985,5 +1985,19 @@ mod thread_safety {
     fn the_overworld_can_be_shared_between_threads() {
         fn needs_send_sync<T: Send + Sync>() {}
         needs_send_sync::<super::Overworld>();
+    }
+}
+
+#[cfg(test)]
+mod shaping_tests {
+    /// A shipwreck's height comes from the shaped land round it; shaping that land once asked
+    /// for every structure starting nearby, the shipwreck among them, which asked again,
+    /// without end (seed 1234, chunk 375, -383).
+    #[test]
+    fn a_shipwreck_beside_a_village_does_not_ask_for_itself() {
+        let data = crate::density::Data::load();
+        let world = super::Overworld::new(&data, 1234);
+        let starts = std::thread::Builder::new().stack_size(8 << 20).spawn(move || world.structures_starting_in(375, -383).len()).unwrap().join().unwrap();
+        assert!(starts >= 1);
     }
 }

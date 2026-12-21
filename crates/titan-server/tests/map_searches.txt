@@ -1,0 +1,16 @@
+buried_treasure 0 0 50 => MAPFOUND -359 -151 buried_treasure
+buried_treasure 3000 -2000 50 => MAPFOUND 3257 -1975 buried_treasure
+jungle_pyramid 0 0 100 => MAPFOUND 2096 -864 jungle_pyramid
+jungle_pyramid 3000 -2000 100 => MAPFOUND 2096 -864 jungle_pyramid
+mansion 0 0 100 => MAPFOUND 128 -2032 mansion
+mansion 3000 -2000 100 => MAPFOUND 128 -2032 mansion
+monument 0 0 100 => MAPFOUND 208 208 monument
+monument 3000 -2000 100 => MAPFOUND 544 320 monument
+swamp_hut 0 0 100 => MAPFOUND -496 1904 swamp_hut
+swamp_hut 3000 -2000 100 => MAPFOUND -512 -2832 swamp_hut
+trial_chambers 0 0 100 => MAPFOUND 208 336 trial_chambers
+trial_chambers 3000 -2000 100 => MAPFOUND 2832 -2000 trial_chambers
+village_desert 0 0 100 => MAPFOUND -6144 4512 village_desert
+village_desert 3000 -2000 100 => MAPFOUND 9824 -7056 village_desert
+village_plains 0 0 100 => MAPFOUND 800 -480 village_plains
+village_plains 3000 -2000 100 => MAPFOUND 2528 -2496 village_plains
