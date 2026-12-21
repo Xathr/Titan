@@ -178,6 +178,16 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
                 world.world.block_at(cx * 16, 64, cz * 16);
             });
         }
+        // Owners hear of their pets' deaths, as players hear of each other's.
+        for (owner, called, cause, killer) in shared.mobs.take_obituaries() {
+            if !shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
+                continue;
+            }
+            if let Some(id) = shared.players.entity_id_of(owner) {
+                let (key, args) = crate::play::death_message_of(shared, called, cause, killer);
+                shared.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::SystemChatTranslated { key, args }));
+            }
+        }
         lap.mark("creatures");
         // The light and biomes creatures asked about, likewise.
         crate::mobs::Mobs::work_out_wanted(shared);

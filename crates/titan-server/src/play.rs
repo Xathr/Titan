@@ -2224,8 +2224,13 @@ fn death_message_id(cause: &str) -> &'static str {
 /// whoever killed them (a player by name, a creature by its kind, in the reader's
 /// language). A fall is "fell from a high place".
 fn death_message(shared: &Shared, victim: &str, cause: &str, killer: Option<i32>) -> (String, Vec<titan_protocol::text::TextPart>) {
+    death_message_of(shared, titan_protocol::text::TextPart::Plain(victim.to_owned()), cause, killer)
+}
+
+/// The same for any that dies: a tamed animal (by its name, or its kind), say.
+pub(crate) fn death_message_of(shared: &Shared, victim: titan_protocol::text::TextPart, cause: &str, killer: Option<i32>) -> (String, Vec<titan_protocol::text::TextPart>) {
     use titan_protocol::text::TextPart;
-    let mut args = vec![TextPart::Plain(victim.to_owned())];
+    let mut args = vec![victim];
     if matches!(cause, "fall" | "ender_pearl") {
         return ("death.fell.accident.generic".to_owned(), args);
     }

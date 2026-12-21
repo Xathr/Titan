@@ -1854,6 +1854,8 @@ struct State {
     lovers: std::collections::HashMap<i32, Uuid>,
     /// Advancements earned while the creatures were locked: who, the trigger, the creature and its variety.
     earned: Vec<Earned>,
+    /// Tamed animals that died this tick, for their owners to hear of.
+    obituaries: Vec<Obituary>,
     /// The creature each player last fought (hit, or was hit by): what their wolves go for.
     foes: std::collections::HashMap<Uuid, i32>,
     /// Dried ghasts placed, and the tick each next takes in water.
@@ -1883,6 +1885,27 @@ struct Fang {
 
 /// An advancement a creature earned a player: who, the trigger, the creature, and its variety if it has them.
 pub type Earned = (Uuid, &'static str, &'static str, Option<String>);
+
+/// What harmed a creature: the kind of harm (the game's damage type) and the creature
+/// or player (by entity id) that dealt it, if any.
+type Cause = (&'static str, Option<i32>);
+
+/// A blow one creature takes in a tick: whom, how hard, from where, and its cause.
+type Blow = (i32, f32, (f64, f64, f64), Cause);
+
+/// A tamed animal that died: its owner, what to call it, and what killed it.
+pub type Obituary = (Uuid, titan_protocol::text::TextPart, &'static str, Option<i32>);
+
+/// The obituary of a creature that just died, if it was someone's pet (the game's
+/// `TamableAnimal.die`): wolves, cats and parrots tell their owner.
+fn obituary(m: &Mob, (cause, by): Cause) -> Option<Obituary> {
+    use titan_protocol::text::TextPart;
+    if !m.tamed || !matches!(m.kind, Kind::Wolf | Kind::Cat | Kind::Parrot) {
+        return None;
+    }
+    let called = m.name.clone().map_or_else(|| TextPart::Key(format!("entity.minecraft.{}", m.kind.name())), TextPart::Plain);
+    Some((m.owner?, called, cause, by))
+}
 
 /// A structure creature put away while nobody is near.
 #[derive(Clone, Debug, PartialEq)]
@@ -2277,7 +2300,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), game_files: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), game_files: Default::default() }
     }
 }
 
@@ -2580,7 +2603,7 @@ impl Mobs {
             let scale = (1.0 - distance / reach) as f32;
             let damage = if undead { heal } else { harm } * scale;
             if damage > 0.0 {
-                self.hurt(shared, at, None, id, damage, f64::MAX);
+                self.hurt(shared, at, (None, "indirect_magic"), id, damage, f64::MAX);
             }
         }
     }
@@ -2678,6 +2701,11 @@ impl Mobs {
     /// Advancements creatures earned players since last asked: who, the trigger, the creature and its variety.
     pub fn take_earned(&self) -> Vec<Earned> {
         std::mem::take(&mut self.state().earned)
+    }
+
+    /// The tamed animals that died since last asked, for their owners to be told.
+    pub fn take_obituaries(&self) -> Vec<Obituary> {
+        std::mem::take(&mut self.state().obituaries)
     }
 
     pub fn tame_or_sit(&self, shared: &Shared, entity_id: i32, player: Uuid, held: Option<&str>) -> Option<bool> {
@@ -3129,7 +3157,7 @@ impl Mobs {
             }
         }
         let ghast = self.state().list.iter().any(|m| m.id == entity_id && m.kind == Kind::Ghast);
-        self.hurt(shared, at, by, entity_id, if ghast && by.is_some() { 1000.0 } else { damage }, f64::MAX);
+        self.hurt(shared, at, (by, "arrow"), entity_id, if ghast && by.is_some() { 1000.0 } else { damage }, f64::MAX);
     }
 
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
@@ -3270,7 +3298,7 @@ impl Mobs {
         let alive_before = self.alive(entity_id);
         // A guardian lying still has its spikes out: whoever strikes it is hurt for two.
         let spiked = self.state().list.iter().any(|m| m.id == entity_id && matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) && !m.view.moving && m.dead == 0);
-        let landed = self.hurt(shared, from, Some(by), entity_id, damage + bonus, ATTACK_REACH);
+        let landed = self.hurt(shared, from, (Some(by), "player_attack"), entity_id, damage + bonus, ATTACK_REACH);
         if landed && spiked {
             shared.players.harm_player(by.0, 2.0, "thorns");
         }
@@ -3345,14 +3373,14 @@ impl Mobs {
             })
             .collect();
         for (id, damage) in caught {
-            self.hurt(shared, center, None, id, damage, reach);
+            self.hurt(shared, center, (None, "explosion"), id, damage, reach);
         }
     }
 
     /// Hurts one creature from `from`, by a player if `by` is given.
-    fn hurt(&self, shared: &Shared, from: (f64, f64, f64), by: Option<(Uuid, i32)>, entity_id: i32, damage: f32, reach: f64) -> bool {
+    fn hurt(&self, shared: &Shared, from: (f64, f64, f64), (by, cause): (Option<(Uuid, i32)>, &'static str), entity_id: i32, damage: f32, reach: f64) -> bool {
         let mut state = self.state();
-        let State { list, rng, .. } = &mut *state;
+        let State { list, rng, obituaries, .. } = &mut *state;
         let mut drops: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
         // Slimes to make from one that split: kind, where, size, how many.
         let mut splits: Vec<Split> = Vec::new();
@@ -3436,6 +3464,7 @@ impl Mobs {
         if m.health <= 0.0 {
             m.dead = 1;
             m.target = None;
+            obituaries.extend(obituary(m, (cause, by.map(|b| b.1))));
             m.passengers.clear();
             if m.rider.take().is_some() {
                 shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: Vec::new() }));
@@ -3630,7 +3659,7 @@ impl Mobs {
         if ticks % PEOPLE_EVERY == 0 {
             people_structures(shared, &players, &mut state);
         }
-        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, dried, fangs, hived, .. } = &mut *state;
+        let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, dried, fangs, hived, obituaries, .. } = &mut *state;
         if ticks % 20 == 0 && !dried.is_empty() {
             soak_dried_ghasts(shared, dried, list, ticks, rng);
         }
@@ -3652,7 +3681,7 @@ impl Mobs {
         }
         // Two fed animals of a kind that meet have a baby, which takes after one of them.
         // Young to come: what, where, which look, and whose (a tamed pair's).
-        type Young = (Kind, (f64, f64, f64), i32, Option<Uuid>);
+        type Young = (Kind, (f64, f64, f64), i32, Option<Uuid>, u8);
         let mut born: Vec<Young> = Vec::new();
         for i in 0..list.len() {
             if list[i].love == 0 || list[i].dead > 0 {
@@ -3673,10 +3702,17 @@ impl Mobs {
                     earned.push((who, "bred_animals", kind.name(), None));
                 }
                 let owner = list[i].owner.filter(|_| matches!(kind, Kind::Wolf | Kind::Cat));
-                born.push((kind, at, list[if rng.next() % 2 == 0 { i } else { j }].look, owner));
+                // A lamb's wool, and a tamed pair's young's collar, are their parents' colours mixed.
+                let look = if kind == Kind::Sheep {
+                    i32::from(mixed_colour((list[i].look & 15) as u8, (list[j].look & 15) as u8, rng))
+                } else {
+                    list[if rng.next() % 2 == 0 { i } else { j }].look
+                };
+                let collar = if owner.is_some() { mixed_colour(list[i].collar, list[j].collar, rng) } else { RED };
+                born.push((kind, at, look, owner, collar));
             }
         }
-        for (kind, at, look, owner) in born {
+        for (kind, at, look, owner, collar) in born {
             // Frogs have tadpoles, a few at a time, which grow into frogs of wherever they grow up.
             if kind == Kind::Frog {
                 for _ in 0..2 + rng.next() % 4 {
@@ -3688,7 +3724,7 @@ impl Mobs {
             let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), name: None, collar: RED };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
-            let mut m = Mob { look, ..m };
+            let mut m = Mob { look, collar, ..m };
             show_variety(shared, &m);
             // A tamed pair's young is their owner's too.
             if let Some(owner) = owner {
@@ -3728,7 +3764,8 @@ impl Mobs {
         let grown: Vec<((f64, f64, f64), Kind)> = list.iter().filter(|m| m.dead == 0 && m.baby == 0 && !m.kind.hostile()).map(|m| (m.pos, m.kind)).collect();
         let small: std::collections::HashSet<i32> = list.iter().filter(|m| m.size == 1).map(|m| m.id).collect();
         // Blows creatures dealt other creatures this tick: whom, how hard, from where.
-        let mut blows: Vec<(i32, f32, (f64, f64, f64))> = Vec::new();
+        // Who is struck, how hard, from where, and by what (the kind of harm, and which creature dealt it).
+        let mut blows: Vec<Blow> = Vec::new();
         // Those an iron golem struck, which it throws up as well.
         let mut lifted: Vec<i32> = Vec::new();
         // Creatures called up this tick (an evoker's vexes): what, and where.
@@ -3855,15 +3892,15 @@ impl Mobs {
                     if lava_at(shared, x, y, z) {
                         set_alight(shared, m, 300);
                         if ticks % 10 == 0 {
-                            blows.push((m.id, 4.0, m.pos));
+                            blows.push((m.id, 4.0, m.pos, ("lava", None)));
                         }
                     } else if matches!(block_here(shared, x, y, z), "fire" | "soul_fire") {
                         set_alight(shared, m, 160);
                         if ticks % 10 == 0 {
-                            blows.push((m.id, 1.0, m.pos));
+                            blows.push((m.id, 1.0, m.pos, ("in_fire", None)));
                         }
                     } else if block_here(shared, x, y - 1, z) == "magma_block" && ticks % 10 == 0 && m.on_ground {
-                        blows.push((m.id, 1.0, m.pos));
+                        blows.push((m.id, 1.0, m.pos, ("hot_floor", None)));
                     }
                 }
                 if m.burning > 0 {
@@ -3872,11 +3909,11 @@ impl Mobs {
                     if m.burning == 0 {
                         shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, 0)] }), x, z);
                     } else if m.burning % 20 == 0 {
-                        blows.push((m.id, 1.0, m.pos));
+                        blows.push((m.id, 1.0, m.pos, ("on_fire", None)));
                     }
                 }
                 if m.harm > 0.0 {
-                    blows.push((m.id, std::mem::take(&mut m.harm), m.pos));
+                    blows.push((m.id, std::mem::take(&mut m.harm), m.pos, ("fall", None)));
                 }
             }
             if m.kind == Kind::Witch && m.dead == 0 {
@@ -4016,7 +4053,7 @@ impl Mobs {
                         }
                         if wet || sunlit {
                             if wet && ticks % 10 == 0 {
-                                blows.push((m.id, 1.0, m.pos));
+                                blows.push((m.id, 1.0, m.pos, ("drown", None)));
                             }
                             blink(shared, m, None, rng);
                         }
@@ -4086,7 +4123,7 @@ impl Mobs {
                             let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
                             if let Some(foe) = bodies.iter().filter(|b| b.2.hostile() && d2(b.1) < 100.0).min_by(|a, b| d2(a.1).total_cmp(&d2(b.1))) {
                                 // A snowball only stings a blaze, but it knocks anything back.
-                                blows.push((foe.0, if foe.2 == Kind::Blaze { 3.0 } else { 0.0 }, m.pos));
+                                blows.push((foe.0, if foe.2 == Kind::Blaze { 3.0 } else { 0.0 }, m.pos, ("thrown", Some(m.id))));
                                 m.yaw = (-(foe.1 .0 - m.pos.0)).atan2(foe.1 .2 - m.pos.2).to_degrees() as f32;
                                 m.dirty = true;
                                 if let Some(sound) = crate::sounds::id("entity.snow_golem.shoot") {
@@ -4242,7 +4279,7 @@ impl Mobs {
                         m.cooldown = 20;
                         // A golem's blow is 7.5 and 0 to 14 more, and throws its foe up; a wolf bites for 4.
                         let damage = if m.kind == Kind::IronGolem { 7.5 + (rng.next() % 15) as f32 } else { 4.0 };
-                        blows.push((foe_id, damage, m.pos));
+                        blows.push((foe_id, damage, m.pos, ("mob_attack", Some(m.id))));
                         if m.kind == Kind::IronGolem {
                             lifted.push(foe_id);
                         }
@@ -4614,7 +4651,7 @@ impl Mobs {
                                 Style::Spell(d, ..) => d,
                                 _ => 4.0,
                             };
-                            blows.push((victim, shared.rules.monster_damage(damage), m.pos));
+                            blows.push((victim, shared.rules.monster_damage(damage), m.pos, ("mob_attack", Some(m.id))));
                             if m.kind == Kind::Ravager {
                                 ravager_bites(shared, m);
                             }
@@ -4678,7 +4715,7 @@ impl Mobs {
                     continue;
                 }
                 if !matches!(o.kind, Kind::Pillager | Kind::Vindicator | Kind::Evoker | Kind::Illusioner) {
-                    blows.push((o.id, shared.rules.monster_damage(6.0), at));
+                    blows.push((o.id, shared.rules.monster_damage(6.0), at, ("mob_attack", None)));
                 }
                 let dd = (dx * dx + dz * dz).max(0.001);
                 o.vel = (o.vel.0 + dx / dd * 4.0, o.vel.1 + 0.2, o.vel.2 + dz / dd * 4.0);
@@ -4737,7 +4774,7 @@ impl Mobs {
         // Creatures struck by creatures: hurt, thrown back, and (killed) dropping what they drop.
         let mut fallen: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
         let mut turned: Vec<Infected> = Vec::new();
-        for (id, damage, from) in blows {
+        for (id, damage, from, cause) in blows {
             let Some(m) = list.iter_mut().find(|m| m.id == id && m.dead == 0) else { continue };
             if m.hurt > 0 || m.charge > 0 {
                 continue;
@@ -4780,6 +4817,7 @@ impl Mobs {
             if m.health <= 0.0 {
                 m.dead = 1;
                 m.target = None;
+                obituaries.extend(obituary(m, cause));
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id: id, event: 3 }), cell(m.pos.0), cell(m.pos.2));
                 if (m.baby == 0 || m.baby == ALWAYS_A_BABY) && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
                     for (item, count) in crate::mob_drops::roll(m.kind.name(), 0, false, m.size, &mut || rng.unit()) {
@@ -5352,7 +5390,7 @@ fn quarry_of(m: &Mob) -> Option<Quarry> {
 /// things: run from what it dreads, go to its mate, hunt, follow the food a
 /// player holds out, keep by its parents. Otherwise it is left to wander.
 #[allow(clippy::too_many_arguments)]
-fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Vec<(i32, f32, (f64, f64, f64))>, ticks: i64, rng: &mut Rng) {
+fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Vec<Blow>, ticks: i64, rng: &mut Rng) {
     let was_going = std::mem::take(&mut m.hunting);
     m.view.speed_mod = None;
     if m.panic > 0 {
@@ -5395,7 +5433,7 @@ fn animal_mind(shared: &Shared, m: &mut Mob, around: &Around<'_>, blows: &mut Ve
             let reach = if frog { 3.0 } else { reach_of(m) + 0.4 };
             if d2(at) < reach * reach && m.cooldown == 0 {
                 m.cooldown = 20;
-                blows.push((id, bite, pos));
+                blows.push((id, bite, pos, ("mob_attack", Some(m.id))));
                 m.yaw = (-(at.0 - pos.0)).atan2(at.2 - pos.2).to_degrees() as f32;
                 let sound = match m.kind {
                     Kind::Frog => "entity.frog.eat",
@@ -8628,6 +8666,19 @@ fn variety_only(m: &Mob) -> Vec<DataEntry> {
     }
 }
 
+/// Two dye colours mixed, as the game mixes a lamb's wool or a pup's collar
+/// (`DyeColor.getMixedColor`): what crafting the two dyes together makes, else one of them.
+fn mixed_colour(a: u8, b: u8, rng: &mut Rng) -> u8 {
+    let dye = |c: u8| COLOURS.get(usize::from(c)).and_then(|name| crate::drops::item_named(&format!("{name}_dye")));
+    let crafted = dye(a).zip(dye(b)).and_then(|(x, y)| crate::crafting::craft(&[Some(x), Some(y)], 2, 1));
+    let made = crafted.and_then(|(item, _)| crate::drops::item_name(item)?.strip_suffix("_dye").and_then(|n| COLOURS.iter().position(|c| *c == n)));
+    match made {
+        Some(c) => c as u8,
+        None if rng.next() % 2 == 0 => a,
+        None => b,
+    }
+}
+
 /// The name of a creature's variety, for what asks by name (advancements).
 fn variety_name(m: &Mob) -> Option<String> {
     let list = match m.kind {
@@ -9052,12 +9103,12 @@ mod tests {
 
     #[test]
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
-        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() };
+        let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default() };
         state.settled.insert((3, -4));
         state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
         assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED }]);
@@ -11056,6 +11107,45 @@ mod tests {
     }
 
     #[test]
+    fn a_pets_owner_hears_how_it_died() {
+        use titan_protocol::text::TextPart;
+        let shared = flat_with_a_player();
+        let mut rng = Rng(3);
+        let owner = Uuid::from_u128(1);
+        let mut wolf = make(&shared, Kind::Wolf, (12.5, -60.0, 14.5), None, &mut rng);
+        (wolf.tamed, wolf.owner, wolf.name, wolf.health, wolf.harm) = (true, Some(owner), Some("Rex".to_owned()), 1.0, 5.0);
+        let mut cat = make(&shared, Kind::Cat, (14.5, -60.0, 12.5), None, &mut rng);
+        (cat.tamed, cat.owner, cat.health) = (true, Some(owner), 1.0);
+        let stray = make(&shared, Kind::Wolf, (10.5, -60.0, 12.5), None, &mut rng);
+        let (cat_id, stray_id) = (cat.id, stray.id);
+        shared.mobs.state().list.extend([wolf, cat, stray]);
+        // A fall for the wolf, a player's blow for the cat, and one for the wolf nobody owns.
+        shared.mobs.tick(&shared, 1);
+        let by = (Uuid::from_u128(1), 99);
+        let stick = crate::menu::Stack::new(crate::drops::item_named("stick").unwrap(), 1);
+        shared.mobs.attack_with(&shared, (13.5, -60.0, 12.5), by, cat_id, 5.0, &stick, 1.0, 0);
+        shared.mobs.state().list.iter_mut().find(|m| m.id == stray_id).unwrap().health = 1.0;
+        shared.mobs.attack_with(&shared, (11.0, -60.0, 12.5), by, stray_id, 5.0, &stick, 1.0, 0);
+        let told = shared.mobs.take_obituaries();
+        assert_eq!(told, vec![(owner, TextPart::Plain("Rex".to_owned()), "fall", None), (owner, TextPart::Key("entity.minecraft.cat".to_owned()), "player_attack", Some(99))]);
+        let (key, args) = crate::play::death_message_of(&shared, told[0].1.clone(), told[0].2, told[0].3);
+        assert_eq!((key.as_str(), args), ("death.fell.accident.generic", vec![TextPart::Plain("Rex".to_owned())]));
+        assert_eq!(crate::play::death_message_of(&shared, told[1].1.clone(), told[1].2, told[1].3).1[1], TextPart::Plain("Near".to_owned()), "killed by the player, by name");
+    }
+
+    #[test]
+    fn young_get_their_parents_colours_mixed_as_the_game_mixes_them() {
+        let mut rng = Rng(5);
+        let colour = |name: &str| COLOURS.iter().position(|c| *c == name).unwrap() as u8;
+        assert_eq!(mixed_colour(colour("red"), colour("yellow"), &mut rng), colour("orange"));
+        assert_eq!(mixed_colour(colour("white"), colour("blue"), &mut rng), colour("light_blue"));
+        assert_eq!(mixed_colour(colour("pink"), colour("purple"), &mut rng), colour("magenta"));
+        // No dye is crafted from these two: one or the other, as it falls.
+        let picks: std::collections::BTreeSet<u8> = (0..40).map(|_| mixed_colour(colour("red"), colour("blue") + 1, &mut rng)).collect();
+        assert_eq!(picks, [colour("red"), colour("brown")].into_iter().collect());
+    }
+
+    #[test]
     fn named_creatures_and_dyed_collars_are_shown_kept_and_saved() {
         let shared = flat_with_a_player();
         let mut rng = Rng(3);
@@ -11086,7 +11176,7 @@ mod tests {
             assert_eq!(kept.name.as_deref(), Some("Old Bones"));
             state.to_text()
         };
-        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() };
+        let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default() };
         back.read_text(&text);
         let zombie = back.away.values().flatten().find(|k| k.kind == Kind::Zombie).unwrap().clone();
         assert_eq!(zombie.name.as_deref(), Some("Old Bones"), "the name, spaces and all, read back");
