@@ -147,7 +147,7 @@ impl Default for Config {
             forwarding_secret: String::new(),
             whitelist: false,
             pvp: true,
-            default_gamemode: "creative".to_owned(),
+            default_gamemode: "survival".to_owned(),
             difficulty: "normal".to_owned(),
             hunger: true,
             fall_damage: true,

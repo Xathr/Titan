@@ -243,6 +243,8 @@ mod tests {
             autosave_seconds: 0,
             online_mode: false,
             world_type: "flat".to_owned(),
+            // The players of these tests build and fly freely unless a test says otherwise.
+            default_gamemode: "creative".to_owned(),
             plugins: false,
             // The players of these tests may use every command.
             public_commands: crate::commands::NAMES.iter().map(|c| (*c).to_owned()).collect(),

@@ -9636,7 +9636,7 @@ mod tests {
     }
 
     fn flat_with_a_player() -> std::sync::Arc<Shared> {
-        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, default_gamemode: "creative".to_owned(), ..Default::default() };
         let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
         shared.set_day_time(6000);
         let slot = shared.players.reserve(Uuid::from_u128(1), "Near", 99).unwrap();

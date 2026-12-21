@@ -119,7 +119,7 @@ they're added to your file without touching what you've set.
 | `view_distance` | `8` | Chunks sent around each player, 2 to 32. Lower is lighter. |
 | `online_mode` | `true` | Check accounts with Mojang. See below. |
 | `whitelist` | `false` | Only names in `whitelist.txt` may join. |
-| `default_gamemode` | `creative` | What new players start in. The game's own default is `survival`. |
+| `default_gamemode` | `survival` | What new players start in. |
 | `difficulty` | `normal` | `peaceful`, `easy`, `normal` or `hard`. |
 | `pvp` | `true` | Whether players can hurt each other. |
 | `allow_flight` | `false` | Let survival players hover in the air without being disconnected. |
