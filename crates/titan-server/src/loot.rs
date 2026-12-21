@@ -92,7 +92,10 @@ impl crate::enchant::Dice for Roll {
     }
 }
 
-fn roll_table(name: &str, roll: &mut Roll, out: &mut Vec<crate::menu::Stack>, depth: u8) {
+/// What draws the maps loot gives (shipwrecks' treasure maps, camps' maps).
+pub type Draw<'a> = &'a mut dyn FnMut(&crate::trades::MapSpec<'_>) -> Option<crate::menu::Stack>;
+
+fn roll_table(name: &str, roll: &mut Roll, out: &mut Vec<crate::menu::Stack>, depth: u8, draw: Draw<'_>) {
     let Some(pools) = tables().get(name) else { return };
     for pool in pools.iter().filter(|p| p.total > 0) {
         for _ in 0..roll.between(pool.rolls.0, pool.rolls.1.max(pool.rolls.0)) {
@@ -108,6 +111,12 @@ fn roll_table(name: &str, roll: &mut Roll, out: &mut Vec<crate::menu::Stack>, de
                 continue;
             };
             match entry {
+                // A map of a structure, if there is one to draw; with none, no map (as the game discards it).
+                Entry::Item { item, enchant: Some(spec), .. } if spec.starts_with("map:") => {
+                    if let Some(map) = crate::trades::draw_map(spec, *item, draw) {
+                        out.push(map);
+                    }
+                }
                 Entry::Item { item, min, max, enchant } => {
                     let stack = crate::menu::Stack::new(*item, roll.between(*min, *max) as i32);
                     out.push(match enchant {
@@ -115,7 +124,7 @@ fn roll_table(name: &str, roll: &mut Roll, out: &mut Vec<crate::menu::Stack>, de
                         None => stack,
                     });
                 }
-                Entry::Table(other) if depth < 4 => roll_table(other, roll, out, depth + 1),
+                Entry::Table(other) if depth < 4 => roll_table(other, roll, out, depth + 1, draw),
                 _ => {}
             }
         }
@@ -130,10 +139,10 @@ pub fn known(table: &str) -> bool {
 
 /// The stacks of a container of `slots` slots filled from a loot table, each
 /// as the client writes it: the table's items scattered over the slots.
-pub fn fill(table: &str, seed: u64, pos: (i32, i32, i32), slots: usize) -> Vec<Vec<u8>> {
+pub fn fill(table: &str, seed: u64, pos: (i32, i32, i32), slots: usize, draw: Draw<'_>) -> Vec<Vec<u8>> {
     let mut roll = Roll(seed ^ (pos.0 as u64).wrapping_mul(0x9E37_79B9) ^ ((pos.1 as u64) << 40) ^ (pos.2 as u64).wrapping_mul(0xC2B2_AE3D_27D4_EB4F));
     let mut items = Vec::new();
-    roll_table(table, &mut roll, &mut items, 0);
+    roll_table(table, &mut roll, &mut items, 0, draw);
     let mut stacks = vec![crate::blockentity::EMPTY.to_vec(); slots];
     let mut free: Vec<usize> = (0..slots).collect();
     for stack in items {
@@ -151,7 +160,7 @@ pub fn fill(table: &str, seed: u64, pos: (i32, i32, i32), slots: usize) -> Vec<V
 pub fn roll(table: &str, seed: u64) -> Vec<Vec<u8>> {
     let mut roll = Roll(seed | 1);
     let mut items = Vec::new();
-    roll_table(table, &mut roll, &mut items, 0);
+    roll_table(table, &mut roll, &mut items, 0, &mut |_| None);
     items.into_iter().filter(|s| s.count > 0).map(|s| crate::menu::Stack { count: s.count.min(64), ..s }.to_raw()).collect()
 }
 
@@ -161,19 +170,19 @@ mod tests {
 
     #[test]
     fn a_desert_pyramid_chest_holds_loot_and_the_same_every_time() {
-        let first = fill("chests/desert_pyramid", 42, (10, 50, -3), 27);
+        let first = fill("chests/desert_pyramid", 42, (10, 50, -3), 27, &mut |_| None);
         assert_eq!(first.len(), 27);
         let filled = first.iter().filter(|s| s.as_slice() != crate::blockentity::EMPTY).count();
         // Two to four rolls of one pool, a fixed four of another and three of a third; some rolls give nothing.
         assert!((2..=12).contains(&filled), "{filled} stacks");
-        assert_eq!(first, fill("chests/desert_pyramid", 42, (10, 50, -3), 27));
-        assert_ne!(first, fill("chests/desert_pyramid", 42, (11, 50, -3), 27));
+        assert_eq!(first, fill("chests/desert_pyramid", 42, (10, 50, -3), 27, &mut |_| None));
+        assert_ne!(first, fill("chests/desert_pyramid", 42, (11, 50, -3), 27, &mut |_| None));
     }
 
     #[test]
     fn chests_hold_enchanted_books_and_gear() {
         let book = crate::drops::item_named("enchanted_book").unwrap();
-        let found = (0..200).flat_map(|i| fill("chests/simple_dungeon", 7, (i, 30, 0), 27)).map(|raw| crate::menu::Stack::from_raw(&raw)).filter(|s| s.item == book).collect::<Vec<_>>();
+        let found = (0..200).flat_map(|i| fill("chests/simple_dungeon", 7, (i, 30, 0), 27, &mut |_| None)).map(|raw| crate::menu::Stack::from_raw(&raw)).filter(|s| s.item == book).collect::<Vec<_>>();
         assert!(!found.is_empty() && found.iter().all(|s| crate::enchant::of(s).len() == 1));
     }
 
@@ -191,5 +200,29 @@ mod tests {
         // The game's item names all resolve: none was turned into nothing by a wrong name.
         let named = include_str!("../data/loot.txt").lines().filter(|l| l.starts_with("I ")).filter(|l| crate::drops::item_named(l.split(' ').nth(2).unwrap_or("")).is_none()).count();
         assert_eq!(named, 0);
+    }
+
+    #[test]
+    fn treasure_and_camp_maps_are_drawn_and_left_out_with_nothing_to_draw() {
+        let mut asked = Vec::new();
+        let filled = fill("chests/shipwreck_map", 1, (0, 0, 0), 27, &mut |map| {
+            asked.push((map.decoration.to_owned(), map.structures.join("+"), map.zoom, map.skip, map.name.map(str::to_owned)));
+            Some(crate::menu::Stack::new(map.item, 1))
+        });
+        assert_eq!(asked, [("red_x".to_owned(), "buried_treasure".to_owned(), 1, false, None)]);
+        let treasure = crate::drops::item_named("buried_treasure_map").unwrap();
+        assert!(filled.iter().any(|s| crate::container::item_of(s) == Some(treasure)));
+        // With nothing to draw, the chest has no map at all.
+        let empty = fill("chests/shipwreck_map", 1, (0, 0, 0), 27, &mut |_| None);
+        assert!(!empty.iter().any(|s| crate::container::item_of(s) == Some(treasure)));
+        // A camp's map is named for the camp it leads to.
+        let mut names = Vec::new();
+        for seed in 0..200 {
+            fill("chests/abandoned_camp_common_chest", seed, (0, 0, 0), 27, &mut |map| {
+                names.push(map.name.unwrap_or("").to_owned());
+                None
+            });
+        }
+        assert!(names.iter().any(|n| n == "filled_map.swamp_camp_map"), "{names:?}");
     }
 }

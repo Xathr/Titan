@@ -52,8 +52,9 @@ pub fn level_tag(name: &str, game_type: i32, spawn: (i32, i32, i32)) -> Tag {
     )])
 }
 
-/// The world generation settings: the seed and the three standard dimensions.
-pub fn settings_tag(seed: i64) -> Tag {
+/// The world generation settings: the seed and the three standard dimensions, the
+/// overworld made with the named noise settings (`overworld`, `amplified` or `large_biomes`).
+pub fn settings_tag(seed: i64, overworld: &str) -> Tag {
     compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         (
@@ -65,7 +66,7 @@ pub fn settings_tag(seed: i64) -> Tag {
                 (
                     "dimensions",
                     compound([
-                        ("minecraft:overworld", dimension("overworld", "overworld", preset("overworld"))),
+                        ("minecraft:overworld", dimension("overworld", overworld, preset("overworld"))),
                         ("minecraft:the_nether", dimension("the_nether", "nether", preset("nether"))),
                         ("minecraft:the_end", dimension("the_end", "end", compound([("type", Tag::String("minecraft:the_end".into()))]))),
                     ]),
@@ -86,9 +87,9 @@ fn write_new(path: &Path, tag: &Tag) -> io::Result<()> {
 }
 
 /// Writes whichever of the two files is missing.
-pub fn write_missing(dir: &Path, seed: u64, spawn: (i32, i32, i32)) -> io::Result<()> {
+pub fn write_missing(dir: &Path, seed: u64, spawn: (i32, i32, i32), overworld: &str) -> io::Result<()> {
     write_new(&dir.join("level.dat"), &level_tag("Titan", 1, spawn))?;
-    write_new(&dir.join(SETTINGS), &settings_tag(seed as i64))
+    write_new(&dir.join(SETTINGS), &settings_tag(seed as i64, overworld))
 }
 
 /// Records a new spawn point in `level.dat`, keeping everything else in it.
@@ -134,6 +135,15 @@ pub fn read_seed(dir: &Path) -> Option<u64> {
     }
 }
 
+/// The noise settings the game made a world's overworld with (`overworld`, `amplified`,
+/// `large_biomes`, ...), if its settings file says.
+pub fn read_overworld_settings(dir: &Path) -> Option<String> {
+    let bytes = std::fs::read(dir.join(SETTINGS)).ok()?;
+    let tag = nbt::read_root(&nbt::ungzip(&bytes).ok()?).ok()?;
+    let name = tag.get("data")?.get("dimensions")?.get("minecraft:overworld")?.get("generator")?.get("settings")?.as_str()?.to_owned();
+    Some(name.strip_prefix("minecraft:").unwrap_or(&name).to_owned())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -142,10 +152,11 @@ mod tests {
     fn the_seed_survives_a_round_trip_and_existing_files_are_kept() {
         let dir = std::env::temp_dir().join(format!("titan-level-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        write_missing(&dir, (-5i64) as u64, (0, 70, 0)).unwrap();
+        write_missing(&dir, (-5i64) as u64, (0, 70, 0), "amplified").unwrap();
         assert_eq!(read_spawn(&dir), Some((0, 70, 0)));
         assert_eq!(read_seed(&dir), Some((-5i64) as u64));
-        write_missing(&dir, 9, (0, 70, 0)).unwrap();
+        assert_eq!(read_overworld_settings(&dir).as_deref(), Some("amplified"));
+        write_missing(&dir, 9, (0, 70, 0), "overworld").unwrap();
         assert_eq!(read_seed(&dir), Some((-5i64) as u64), "an existing file is not overwritten");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -156,6 +167,6 @@ mod tests {
     fn write_sample_for_the_game() {
         let dir = std::path::Path::new("/tmp/mca/lvl");
         let _ = std::fs::remove_dir_all(dir);
-        write_missing(dir, 1234, (0, 70, 0)).unwrap();
+        write_missing(dir, 1234, (0, 70, 0), "overworld").unwrap();
     }
 }

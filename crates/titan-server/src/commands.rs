@@ -1054,6 +1054,7 @@ fn memory(ctx: &Context<'_>) -> Vec<String> {
     let (blocks, encoded) = ctx.world.memory_use();
     let (lit, light) = ctx.world.looked_size();
     lines.push(format!("§7Changed chunks:§r {} §8({} of blocks, {} ready to send)", ctx.world.edited_chunks(), format_bytes(blocks as u64), format_bytes(encoded as u64)));
+    lines.push(format!("§7Saved regions on disk only:§r {} §8(read when someone comes near)", ctx.world.unloaded_regions()));
     lines.push(format!("§7Light kept for creatures:§r {lit} chunks §8({})", format_bytes(light as u64)));
     lines
 }

@@ -28,14 +28,14 @@ I 1 copper_sword 1 1
 I 1 spyglass 1 1
 I 1 shears 1 1
 P 1 1
-I 1 abandoned_camp_map 1 1
-I 1 abandoned_camp_map 1 1
-I 1 abandoned_camp_map 1 1
-I 1 abandoned_camp_map 1 1
-I 1 abandoned_camp_map 1 1
-I 1 abandoned_camp_map 1 1
-I 1 abandoned_camp_map 1 1
-I 1 abandoned_camp_map 1 1
+I 1 abandoned_camp_map 1 1 map:abandoned_camp:abandoned_camp_bamboo_jungle:2:50:1:filled_map.bamboo_camp_map
+I 1 abandoned_camp_map 1 1 map:abandoned_camp:abandoned_camp_cherry_grove:2:50:1:filled_map.cherry_grove_camp_map
+I 1 abandoned_camp_map 1 1 map:abandoned_camp:abandoned_camp_birch_forest:2:50:1:filled_map.birch_forest_camp_map
+I 1 abandoned_camp_map 1 1 map:abandoned_camp:abandoned_camp_dappled_forest:2:50:1:filled_map.dappled_forest_camp_map
+I 1 abandoned_camp_map 1 1 map:abandoned_camp:abandoned_camp_flower_forest:2:50:1:filled_map.flower_forest_camp_map
+I 1 abandoned_camp_map 1 1 map:abandoned_camp:abandoned_camp_pale_garden:2:50:1:filled_map.pale_garden_camp_map
+I 1 abandoned_camp_map 1 1 map:abandoned_camp:abandoned_camp_swamp:2:50:1:filled_map.swamp_camp_map
+I 1 abandoned_camp_map 1 1 map:abandoned_camp:abandoned_camp_windswept_forest:2:50:1:filled_map.windswept_forest_camp_map
 T chests/abandoned_camp_secret_chest
 P 2 2
 I 1 diamond 1 1
@@ -54,13 +54,13 @@ I 1 iron_boots 1 1
 I 1 iron_leggings 1 1
 I 1 iron_spear 1 1
 P 1 1
-I 1 buried_ancient_city_map 1 1
-I 1 buried_trial_chambers_map 1 1
-I 1 buried_mineshaft_map 1 1
-I 1 desert_pyramid_map 1 1
-I 1 jungle_pyramid_map 1 1
-I 1 warm_ocean_ruins_map 1 1
-I 1 woodland_mansion_map 1 1
+I 1 buried_ancient_city_map 1 1 map:ancient_city:ancient_city:2:50:1
+I 1 buried_trial_chambers_map 1 1 map:trial_chambers:trial_chambers:2:50:1
+I 1 buried_mineshaft_map 1 1 map:mineshaft:mineshaft:2:50:1
+I 1 desert_pyramid_map 1 1 map:desert_pyramid:desert_pyramid:2:50:1
+I 1 jungle_pyramid_map 1 1 map:jungle_temple:jungle_pyramid:2:50:1
+I 1 warm_ocean_ruins_map 1 1 map:ocean_ruin_warm:ocean_ruin_warm:2:50:1
+I 1 woodland_mansion_map 1 1 map:mansion:mansion:2:50:1
 T chests/abandoned_mineshaft
 P 1 1
 I 20 golden_apple 1 1
@@ -458,7 +458,7 @@ N 1
 I 2 lodestone 1 2
 T chests/shipwreck_map
 P 1 1
-I 1 buried_treasure_map 1 1
+I 1 buried_treasure_map 1 1 map:red_x:buried_treasure:1:50:0
 P 3 3
 I 1 compass 1 1
 I 1 map 1 1
@@ -761,7 +761,7 @@ I 5 book 1 1 R:#on_random_loot
 I 1 leather_chestplate 1 1
 I 1 golden_helmet 1 1
 I 5 fishing_rod 1 1 R:#on_random_loot
-I 10 buried_treasure_map 1 1
+I 10 buried_treasure_map 1 1 map:red_x:buried_treasure:1:50:0
 P 1 1
 N 148
 I 20 copper_nautilus_armor 1 1
@@ -780,7 +780,7 @@ P 1 1
 I 1 leather_chestplate 1 1
 I 1 golden_helmet 1 1
 I 5 fishing_rod 1 1 R:#on_random_loot
-I 5 buried_treasure_map 1 1
+I 5 buried_treasure_map 1 1 map:red_x:buried_treasure:1:50:0
 P 1 1
 N 148
 I 20 copper_nautilus_armor 1 1

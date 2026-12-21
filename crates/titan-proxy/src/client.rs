@@ -45,10 +45,12 @@ fn bad(what: &'static str) -> io::Error {
 
 /// Sees a new connection through to the end of login. `None` if it was only
 /// asking for the server list, or was turned away.
-pub async fn accept(stream: TcpStream, peer: SocketAddr, proxy: &Arc<Proxy>) -> io::Result<Option<Client>> {
+/// `header_read`: the PROXY header was already taken off the connection (and `peer` is the
+/// address it gave), so it is not looked for again.
+pub async fn accept(stream: TcpStream, peer: SocketAddr, proxy: &Arc<Proxy>, header_read: bool) -> io::Result<Option<Client>> {
     let _ = stream.set_nodelay(true);
     let (read, write) = stream.into_split();
-    let conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, proxy.config().compression_level), peer, slot: None, trusted: None, translated_from: None };
+    let conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, proxy.config().compression_level), peer, slot: None, trusted: None, translated_from: None, header_read };
     conn.finish(proxy).await
 }
 
@@ -58,7 +60,7 @@ pub async fn accept(stream: TcpStream, peer: SocketAddr, proxy: &Arc<Proxy>) -> 
 /// compression. `profile` is `None` when it only asks for the server list.
 pub async fn accept_piped(pipe: tokio::io::DuplexStream, peer: SocketAddr, profile: Option<Trusted>, from: i32, slot: Slot, proxy: &Arc<Proxy>) -> io::Result<Option<Client>> {
     let (read, write) = tokio::io::split(pipe);
-    let conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, 1), peer, slot: Some(slot), trusted: Some(profile), translated_from: Some(from) };
+    let conn = Connection { inbound: Inbound::new(read), outbound: Outbound::new(write, 1), peer, slot: Some(slot), trusted: Some(profile), translated_from: Some(from), header_read: true };
     conn.finish(proxy).await
 }
 
@@ -88,6 +90,8 @@ struct Connection {
     /// Through the translator: who it vouches for, if anyone, and the player's own version.
     trusted: Option<Option<Trusted>>,
     translated_from: Option<i32>,
+    /// The PROXY header was read before this (see `take_proxy_header`).
+    header_read: bool,
 }
 
 impl Connection {
@@ -95,7 +99,7 @@ impl Connection {
         if self.trusted.is_some() {
             return self.handshake(proxy).await;
         }
-        if proxy.config().proxy_protocol {
+        if proxy.config().proxy_protocol && !self.header_read {
             if let Some(real) = self.proxy_header().await? {
                 self.peer = real;
             }
@@ -352,6 +356,30 @@ fn is_local(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || v4.is_link_local(),
         IpAddr::V6(v6) => v6.is_loopback() || v6.to_ipv4_mapped().is_some_and(|v4| v4.is_loopback() || v4.is_private() || v4.is_link_local()) || (v6.segments()[0] & 0xfe00) == 0xfc00 || (v6.segments()[0] & 0xffc0) == 0xfe80,
+    }
+}
+
+/// Takes the PROXY header off a new connection, leaving the game's first packet unread (so it
+/// can still be looked at): the real address it gives, if any.
+pub async fn take_proxy_header(stream: &mut TcpStream) -> io::Result<Option<SocketAddr>> {
+    use tokio::io::AsyncReadExt;
+    // a header is at most 232 bytes (v2 with IPv6) or 107 (v1)
+    let mut buf = [0u8; 256];
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let n = tokio::time::timeout_at(deadline, stream.peek(&mut buf)).await.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+        if n == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        match parse_proxy_header(&buf[..n])? {
+            Some((used, addr)) => {
+                let mut skip = vec![0u8; used];
+                stream.read_exact(&mut skip).await?;
+                return Ok(addr);
+            }
+            None if n == buf.len() => return Err(bad("a PROXY header that is too long")),
+            None => tokio::time::sleep(std::time::Duration::from_millis(5)).await,
+        }
     }
 }
 

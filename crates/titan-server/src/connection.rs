@@ -41,7 +41,14 @@ pub enum ConnectionError {
 }
 
 /// A profile already checked by the version translator, for a connection it opened itself.
-pub type Trusted = Arc<std::sync::Mutex<Option<crate::login::Verified>>>;
+pub type Trusted = Arc<std::sync::Mutex<Handover>>;
+
+/// What the translator hands the server about a player it has let through: who they are
+/// (if it checked), and which version their game is.
+pub struct Handover {
+    pub profile: Option<crate::login::Verified>,
+    pub game_protocol: i32,
+}
 
 pub async fn handle(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
     // Packets are small and latency-sensitive; do not wait for Nagle.
@@ -169,7 +176,8 @@ where
     // The translator has already checked a player on another version.
     // The translator's own link to the server is in memory: never compressed.
     let internal = trusted.is_some();
-    let handed_over = trusted.as_ref().map(|t| t.lock().unwrap_or_else(|e| e.into_inner()).take());
+    let mut game_protocol = trusted.as_ref().map(|t| t.lock().unwrap_or_else(|e| e.into_inner()).game_protocol);
+    let handed_over = trusted.as_ref().map(|t| t.lock().unwrap_or_else(|e| e.into_inner()).profile.take());
     // Behind a proxy, the proxy has checked the player and says who they are.
     let mut peer = peer;
     let handed_over = match handed_over {
@@ -187,7 +195,7 @@ where
         },
         other => other,
     };
-    let (uuid, name, properties) = match handed_over {
+    let (uuid, name, mut properties) = match handed_over {
         Some(profile) => {
             let p = profile.unwrap_or(crate::login::Verified { uuid: start.uuid, name: start.name.clone(), properties: Vec::new() });
             (p.uuid, p.name, p.properties)
@@ -223,6 +231,14 @@ where
         }
     };
     slot.set_address(peer);
+    // A translator (Titan's own, or Titan Proxy's) says which version the player's game is.
+    if let Some(protocol) = properties.iter().find(|p| p.name == crate::multiversion::GAME_PROTOCOL).and_then(|p| p.value.parse().ok()) {
+        game_protocol = Some(protocol);
+    }
+    if let Some(protocol) = game_protocol {
+        slot.set_game_protocol(protocol);
+    }
+    properties.retain(|p| p.name != crate::multiversion::GAME_PROTOCOL);
     slot.set_properties(properties.clone());
     debug!(%name, %uuid, "player logging in");
     // The threshold is announced now but only takes effect once the player has

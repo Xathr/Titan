@@ -19,6 +19,10 @@ use tokio::net::TcpStream;
 use tracing::{debug, info};
 
 use crate::connection::Trusted;
+
+/// The profile property in which Titan Proxy says which version a player's game is (taken
+/// off before anyone else sees the profile).
+pub const GAME_PROTOCOL: &str = "titan:protocol";
 use crate::login::Verified;
 use crate::state::Shared;
 
@@ -156,7 +160,7 @@ pub async fn serve(stream: TcpStream, peer: SocketAddr, shared: Arc<Shared>) {
                         name: p.name.clone(),
                         properties: p.properties.iter().map(|x| titan_protocol::packets::login::Property { name: x.name.clone(), value: x.value.clone(), signature: x.signature.clone() }).collect(),
                     });
-                    let trusted: Trusted = Arc::new(Mutex::new(profile));
+                    let trusted: Trusted = Arc::new(Mutex::new(crate::connection::Handover { profile, game_protocol: conn.client_version.protocol }));
                     let (ours, theirs) = tokio::io::duplex(256 * 1024);
                     let (read, write) = tokio::io::split(theirs);
                     // Behind a proxy, the player's own address is the one the proxy vouched for.

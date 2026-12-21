@@ -5,7 +5,13 @@
 Titan's world is endless and generated on demand from a **seed**. Only the
 chunks players have **edited** are written to disk; everything else is
 generated again when needed, so a world stays tiny however far you explore.
-Player data (position, inventory) is not saved yet.
+Players' position, game mode and inventory are saved in `playerdata/`.
+
+Saved chunks are not read when the server starts. A region file is read the
+first time something in it is needed (a player comes near, a command or a
+creature looks there), and its chunks are let go of again once nobody has been
+near it for a few seconds and its changes are saved. Memory stays about the same
+however much has been built.
 
 ## Vanilla terrain
 
@@ -30,7 +36,7 @@ and trees, thicker in forests. It is all derived from the seed, so the same
 seed gives the same world on any machine.
 
 ```toml
-world_type = "terrain"    # or "flat" for an endless flat grass plain
+world_type = "vanilla"    # or "amplified", "large_biomes", "terrain", or "flat" for an endless flat grass plain
 seed = 0                  # 0 = pick one when the world is created
 ```
 
@@ -111,22 +117,43 @@ by name and properties. The format is checked against the game's own region
 reader. Worlds from older Titan versions (`r.X.Z.titan` in the world folder)
 are read and converted when their region is next saved.
 
-What works today: a Paper or vanilla `region` folder placed in the world folder
-loads (finished chunks only; blocks Titan does not know become air). Titan saves
-its changed chunks back in the same format, with blocks only: biomes are saved
-as plains, and the game recalculates light and height maps when it loads them.
-Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too (items keep their extra data in a Titan-only field; Paper ignores it, so enchantments and names are lost if Paper saves the player). Not yet shared with Paper: entities, the end,
-the nether (kept in `DIM-1` inside the world folder, as the game keeps it; Paper keeps it in `world_nether`) and block entities other than signs.
+A world folder from the game or Paper loads as it is: point `world_dir` at it
+(finished chunks only; blocks Titan does not know become air). Titan saves its
+changed chunks back in the same format, with their blocks, their biomes and their
+block entities: signs, chests, barrels, hoppers, dispensers, droppers, shulker
+boxes, furnaces, spawners and banners (items keep their extra data in a
+Titan-only field as well, which the game passes over). Block entities saved by
+the game or Paper are read back too. The game recalculates light and height
+maps when it loads the chunks.
 
-A region file covers 32 by 32 chunks. Each save rewrites only the regions that
-changed, and a region that has been edited back to the generated world is
-deleted.
+The creatures Titan keeps (those of villages and other structures, tamed
+animals, every animal the game keeps however far players go: pigs, cows,
+sheep, horses and the rest, but not untamed cats and ocelots, fish or squid,
+and any creature given a name with a name tag) are written to the game's `entities` files as well as Titan's own
+`creatures.txt`, with what kind they are, where, their health, how far a baby
+has to grow, their owner, name and collar colour, and a villager's kind, job, level
+and offers. A world with no
+`creatures.txt` (one from the game or Paper) has its creatures read from the
+`entities` files instead.
+
+The nether and the end are kept in `DIM-1` and `DIM1` inside the world folder, as
+the game keeps them. A world from Paper, which keeps them beside it
+(`world_nether/DIM-1`, `world_the_end/DIM1`), has them read and saved there.
+Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too (items keep their extra data in a Titan-only field; Paper ignores it, so enchantments and names are lost if Paper saves the player).
+
+A region file covers 32 by 32 chunks. Each save writes only the chunks that
+changed, onto the end of their region's file, and then points the file's table at
+them, so a crash leaves each chunk either as it was or as it is now. A file that has
+grown to twice what its chunks need is written whole again, and a region that has
+been edited back to the generated world is deleted.
 
 ## Safety
 
-* **Atomic writes.** A region is written to a temporary file, flushed to disk
-  and then renamed into place, so a crash leaves either the old file or the new
-  one, never half of each. Leftover temporary files are removed at startup.
+* **Safe writes.** Changed chunks are written after the end of their region file
+  and flushed to disk before the file's table points at them, so a crash leaves
+  each chunk either as it was or as it is now, never half of each. A new region
+  file, or one written whole to tidy it, goes to a temporary file, is flushed and
+  then renamed into place. Leftover temporary files are removed at startup.
 * **Unreadable files.** A file that is truncated or is not a region file is renamed to `*.corrupt` and
   ignored: the server still starts, that area reverts to the generated world,
   and the bad file is never overwritten.

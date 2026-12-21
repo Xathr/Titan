@@ -16,7 +16,7 @@ use titan_protocol::{WriteExt, varint};
 
 use crate::blockdef::BlockDef;
 use crate::section::{SECTION_VOLUME, Section};
-use crate::light::{self, CELLS, CELLS_PER_SECTION, Edges, LIGHT_SECTIONS};
+use crate::light::{self, CELLS_PER_SECTION, LIGHT_SECTIONS};
 use crate::anvil::encode_region;
 use crate::storage::{Storage, region_of};
 use crate::terrain::{Generator, Kind};
@@ -382,6 +382,12 @@ fn evict<V>(map: &mut Recent<V>, limit: usize) {
 }
 
 impl GenCache {
+    /// Forgets everything kept for the chunks of one region.
+    fn forget_region(&mut self, region: (i32, i32)) {
+        self.bodies.retain(|k, _| region_of(k.0, k.1) != region);
+        self.sections.retain(|k, _| region_of(k.0, k.1) != region);
+    }
+
     fn body(&mut self, key: (i32, i32)) -> Option<Arc<[u8]>> {
         self.tick += 1;
         let tick = self.tick;
@@ -474,8 +480,13 @@ pub struct World {
     storage: Option<Storage>,
     /// Chunks the generator made, kept on disk so they are made only once.
     gen_store: Option<crate::genstore::GenStore>,
-    /// Regions with changes not yet written to disk.
-    dirty: Mutex<HashSet<(i32, i32)>>,
+    /// Chunks with changes not yet written to disk, by region.
+    dirty: Mutex<HashMap<(i32, i32), ChunkKeys>>,
+    /// Regions saved on disk whose chunks are not in memory: they are read the first time
+    /// something in them is needed, and let go again when nobody is near (see `unload_far`).
+    unloaded: RwLock<HashSet<(i32, i32)>>,
+    /// Held while saving, so regions are not let go of while they are being written.
+    saving: Mutex<()>,
     /// Signs and the like.
     entities: crate::blockentity::BlockEntities,
     entities_path: Option<std::path::PathBuf>,
@@ -544,8 +555,10 @@ impl World {
         let (mut flat_body, mut flat_sections) = (None, None);
         if kind == Kind::Flat {
             let sections = generator.chunk(0, 0);
-            flat_body = Some(encode_body(&sections, &generator.biomes(0, 0), &blocks, &Edges::uniform(4), &[]).into());
-            flat_sections = Some(Arc::new(sections));
+            let sections = Arc::new(sections);
+            let around: [Near; 8] = std::array::from_fn(|_| Near::Blocks(sections.clone()));
+            flat_body = Some(encode_body(&sections, &generator.biomes(0, 0), &blocks, &around, &[]).into());
+            flat_sections = Some(sections);
         }
         Self {
             blocks,
@@ -557,6 +570,8 @@ impl World {
             storage: None,
             gen_store: None,
             dirty: Mutex::default(),
+            unloaded: RwLock::default(),
+            saving: Mutex::default(),
             entities: crate::blockentity::BlockEntities::default(),
             entities_path: None,
             looked: Mutex::default(),
@@ -570,7 +585,7 @@ impl World {
         Self::open_with(biome, blocks, dir, Kind::Flat, 0)
     }
 
-    /// A world saved in `dir`, loading whatever was saved there before.
+    /// A world saved in `dir`, with whatever was saved there before (read as it is needed).
     ///
     /// The kind and seed are remembered in the folder, so a world keeps the
     /// terrain it was made with. A folder that has saved chunks but no record
@@ -578,15 +593,17 @@ impl World {
     pub fn open_with(biome: i32, blocks: WorldBlocks, dir: &Path, wanted: Kind, seed: u64) -> io::Result<Self> {
         set_aside_old_world(dir)?;
         let storage = Storage::open(dir)?;
-        let loaded = storage.load_all(blocks.state_count)?;
+        // Only which regions are saved is read now; their chunks are read when needed.
+        let saved = storage.regions_on_disk()?;
         let meta = dir.join("titan.world");
         let (kind, seed) = match std::fs::read_to_string(&meta).ok().and_then(|t| parse_meta(&t)) {
             Some(found) => found,
             None => {
                 // A world from the game or Paper carries its seed; use it.
                 let chosen = match crate::leveldat::read_seed(dir) {
-                    Some(found) => (Kind::Vanilla, found),
-                    None if loaded.is_empty() => (wanted, seed),
+                    // the game's world type too: amplified and large biomes are made the same way here
+                    Some(found) => (crate::leveldat::read_overworld_settings(dir).and_then(|s| Kind::parse(&s)).filter(|k| k.is_vanilla_overworld()).unwrap_or(Kind::Vanilla), found),
+                    None if saved.is_empty() => (wanted, seed),
                     None => (Kind::Flat, 0),
                 };
                 std::fs::write(&meta, format!("generator = {}\nseed = {}\n", chosen.0.name(), chosen.1))?;
@@ -594,19 +611,19 @@ impl World {
             }
         };
         let mut world = Self::with_generator(biome, blocks, kind, seed);
-        world.chunks = RwLock::new(loaded.into_iter().map(|(key, sections)| (key, Chunk::from_sections(sections))).collect());
+        world.unloaded = RwLock::new(saved);
         world.storage = Some(storage);
-        if matches!(kind, Kind::Vanilla | Kind::Nether | Kind::End) {
+        if kind.is_generated() {
             world.gen_store = crate::genstore::GenStore::open(dir, kind.name(), seed);
         }
-        if kind == Kind::Vanilla {
+        if kind.is_vanilla_overworld() {
             // A world made before already knows its spawn: the generator is not
             // needed (nor built) until a chunk has to be made.
             if let Some(spawn) = crate::leveldat::read_spawn(dir) {
                 world.generator.set_spawn(spawn);
             }
             let (x, y, z) = world.spawn();
-            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32)) {
+            if let Err(err) = crate::leveldat::write_missing(dir, world.seed(), (x as i32, y as i32, z as i32), kind.overworld_settings()) {
                 tracing::warn!(%err, "could not write level.dat");
             }
         }
@@ -614,6 +631,101 @@ impl World {
         world.entities = crate::blockentity::BlockEntities::load(&path);
         world.entities_path = Some(path);
         Ok(world)
+    }
+
+    /// Makes sure the saved chunks of the region holding `key` are in memory (reading its
+    /// file the first time anything in it is needed). Must not be called with the chunk map
+    /// locked.
+    fn touch(&self, key: (i32, i32)) {
+        let region = region_of(key.0, key.1);
+        {
+            let unloaded = self.unloaded.read().unwrap_or_else(|e| e.into_inner());
+            if unloaded.is_empty() || !unloaded.contains(&region) {
+                return;
+            }
+        }
+        let mut unloaded = self.unloaded.write().unwrap_or_else(|e| e.into_inner());
+        if !unloaded.remove(&region) {
+            return;
+        }
+        let Some(storage) = &self.storage else { return };
+        let mut block_entities = Vec::new();
+        match storage.load_region(region, self.blocks.state_count, &mut block_entities) {
+            Ok(found) => {
+                let mut chunks = self.write();
+                for (key, sections) in found {
+                    // a chunk already in memory is newer than the file
+                    chunks.entry(key).or_insert_with(|| Chunk::from_sections(sections));
+                }
+                drop(chunks);
+                // Chests, signs and the like saved with the chunks (by the game or Paper,
+                // or by Titan), where they are not known already.
+                self.entities.take_in_from_game(&block_entities);
+            }
+            Err(err) => tracing::warn!(?region, %err, "could not read a saved region"),
+        }
+        drop(unloaded);
+        // what was made of these chunks before they were read is out of date
+        self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_region(region);
+        // and light worked out beside it, from what the generator would have put there
+        self.looked.lock().unwrap_or_else(|e| e.into_inner()).light.retain(|k, _| {
+            let (rx, rz) = region_of(k.0, k.1);
+            (rx - region.0).abs() > 1 || (rz - region.1).abs() > 1
+        });
+    }
+
+    /// `touch` for a chunk and the four next to it, whose borders light its edges.
+    fn touch_around(&self, (x, z): (i32, i32)) {
+        for key in [(x, z), (x - 1, z), (x + 1, z), (x, z - 1), (x, z + 1)] {
+            self.touch(key);
+        }
+    }
+
+    /// Whether the saved chunks of the region holding `key` are in memory (or it has none).
+    fn region_in_memory(&self, key: (i32, i32)) -> bool {
+        let unloaded = self.unloaded.read().unwrap_or_else(|e| e.into_inner());
+        unloaded.is_empty() || !unloaded.contains(&region_of(key.0, key.1))
+    }
+
+    /// Lets go of the saved regions that no one is near: those with no player within
+    /// `radius` chunks of `players` (block positions) and no unsaved changes. They are
+    /// read again when needed. Returns how many chunks were let go of.
+    pub fn unload_far(&self, players: &[(f64, f64, f64)], radius: i32) -> usize {
+        if self.storage.is_none() {
+            return 0;
+        }
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        let near = |(rx, rz): (i32, i32)| {
+            players.iter().any(|&(x, _, z)| {
+                let (cx, cz) = ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4);
+                cx >= rx * 32 - radius && cx < rx * 32 + 32 + radius && cz >= rz * 32 - radius && cz < rz * 32 + 32 + radius
+            })
+        };
+        let mut unloaded = self.unloaded.write().unwrap_or_else(|e| e.into_inner());
+        let mut chunks = self.write();
+        // Read under the chunks' lock, which edits mark regions dirty under: none slips in between.
+        let dirty: HashSet<(i32, i32)> = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+        let regions: HashSet<(i32, i32)> = chunks.keys().map(|k| region_of(k.0, k.1)).collect();
+        let gone: HashSet<(i32, i32)> = regions.into_iter().filter(|r| !dirty.contains(r) && !near(*r)).collect();
+        if gone.is_empty() {
+            return 0;
+        }
+        let before = chunks.len();
+        chunks.retain(|k, _| !gone.contains(&region_of(k.0, k.1)));
+        let count = before - chunks.len();
+        drop(chunks);
+        unloaded.extend(gone.iter().copied());
+        drop(unloaded);
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        for region in gone {
+            cache.forget_region(region);
+        }
+        count
+    }
+
+    /// Saved regions whose chunks are on disk only.
+    pub fn unloaded_regions(&self) -> usize {
+        self.unloaded.read().unwrap_or_else(|e| e.into_inner()).len()
     }
 
     pub fn kind(&self) -> Kind {
@@ -682,7 +794,10 @@ impl World {
     /// looking at them costs nothing.
     pub fn is_resident(&self, cx: i32, cz: i32) -> bool {
         // Only the game's own generator is slow enough for this to matter.
-        !matches!(self.generator.kind(), Kind::Vanilla | Kind::Nether | Kind::End) || self.read().contains_key(&(cx, cz)) || self.cache.lock().unwrap_or_else(|e| e.into_inner()).section((cx, cz)).is_some()
+        if !self.region_in_memory((cx, cz)) {
+            return false;
+        }
+        !self.generator.kind().is_generated() || self.read().contains_key(&(cx, cz)) || self.cache.lock().unwrap_or_else(|e| e.into_inner()).section((cx, cz)).is_some()
     }
 
     /// The block at a place if its chunk is in memory; `None` otherwise (the
@@ -697,10 +812,13 @@ impl World {
         if let Some(state) = self.read().get(&key).map(|chunk| chunk.sections[section].get(index)) {
             return Some(state);
         }
+        if !self.region_in_memory(key) {
+            return None;
+        }
         if let Some(flat) = &self.flat_sections {
             return Some(flat[section].get(index));
         }
-        if !matches!(self.generator.kind(), Kind::Vanilla | Kind::Nether | Kind::End) {
+        if !self.generator.kind().is_generated() {
             return self.block_at(x, y, z);
         }
         let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
@@ -810,22 +928,57 @@ impl World {
     /// time; changes made while it runs are picked up by the next save.
     pub fn save(&self) -> io::Result<SaveStats> {
         let Some(storage) = &self.storage else { return Ok(SaveStats::default()) };
+        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(path) = &self.entities_path {
             if let Err(err) = self.entities.save(path) {
                 tracing::warn!(%err, "could not save the signs");
             }
         }
-        let regions: Vec<_> = {
+        // Chunks whose chests, signs and the like changed are saved too, with the blocks
+        // they were made with where nothing else in them changed.
+        for key in self.entities.take_touched() {
+            self.touch(key);
+            if !self.read().contains_key(&key) {
+                let made = self.generated(key);
+                self.write().entry(key).or_insert_with(|| Chunk::from_sections((*made).clone()));
+            }
+            self.dirty.lock().unwrap_or_else(|e| e.into_inner()).entry(region_of(key.0, key.1)).or_default().insert(key);
+        }
+        let regions: Vec<((i32, i32), ChunkKeys)> = {
             let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *dirty).into_iter().collect()
         };
         let (mut stats, mut first_error) = (SaveStats::default(), None);
-        for region in regions {
+        for (region, changed) in regions {
+            // Where the region's file is there already, only the chunks that changed are
+            // written into it; a chunk edited back to how it started is taken out.
+            let mut partial = Vec::with_capacity(changed.len());
+            for &key in &changed {
+                let ground = self.generated(key);
+                let copied = self.read().get(&key).map(|c| c.sections.clone());
+                let block_entities = self.block_entities_of(key);
+                let data = copied.filter(|sections| !block_entities.is_empty() || !Chunk::from_sections(sections.clone()).matches(&ground)).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities));
+                partial.push((key, data));
+            }
+            match storage.update(region, &partial) {
+                Ok(true) => {
+                    stats.chunks += partial.iter().filter(|(_, d)| d.is_some()).count();
+                    stats.regions += 1;
+                    continue;
+                }
+                Ok(false) => {}
+                Err(err) => {
+                    self.dirty.lock().unwrap_or_else(|e| e.into_inner()).entry(region).or_default().extend(changed);
+                    first_error.get_or_insert(err);
+                    continue;
+                }
+            }
             // Serialise while holding the lock (CPU only), write after letting go of it.
             // Make the unedited versions first, without the lock: that can take a while.
             let keys: Vec<(i32, i32)> = self.read().keys().filter(|key| region_of(key.0, key.1) == region).copied().collect();
             let grounds: HashMap<(i32, i32), Arc<Vec<Section>>> = keys.iter().map(|&key| (key, self.generated(key))).collect();
             let biomes: HashMap<(i32, i32), Vec<Vec<i32>>> = keys.iter().map(|&(x, z)| ((x, z), self.biomes_of(x, z))).collect();
+            let block_entities: HashMap<(i32, i32), Vec<crate::nbt::Tag>> = keys.iter().map(|&key| (key, self.block_entities_of(key))).collect();
             // Only copied under the lock (quick); compared and encoded after, so a save
             // does not hold up edits, and the tick with them, while it works.
             let copied: Vec<((i32, i32), Chunk)> = {
@@ -835,11 +988,12 @@ impl World {
             let (bytes, count) = {
                 let mut selected: Vec<crate::anvil::ChunkOut> = copied
                     .iter()
-                    // A chunk that was edited back to how it started needs no space.
-                    .filter(|(key, chunk)| grounds.get(key).is_none_or(|ground| !chunk.matches(ground)))
-                    .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice(), biomes.get(key).map_or(&[][..], |b| b.as_slice())))
+                    // A chunk that was edited back to how it started needs no space (unless it
+                    // holds a chest, a sign or the like).
+                    .filter(|(key, chunk)| block_entities.get(key).is_some_and(|b| !b.is_empty()) || grounds.get(key).is_none_or(|ground| !chunk.matches(ground)))
+                    .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice(), biomes.get(key).map_or(&[][..], |b| b.as_slice()), block_entities.get(key).map_or(&[][..], |b| b.as_slice())))
                     .collect();
-                selected.sort_unstable_by_key(|(x, z, _, _)| (*x, *z));
+                selected.sort_unstable_by_key(|(x, z, _, _, _)| (*x, *z));
                 (encode_region(&selected), selected.len())
             };
             let written = if count == 0 { storage.remove(region) } else { storage.write(region, &bytes) };
@@ -849,12 +1003,17 @@ impl World {
                     stats.regions += 1;
                 }
                 Err(err) => {
-                    self.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(region);
+                    self.dirty.lock().unwrap_or_else(|e| e.into_inner()).entry(region).or_default().extend(changed);
                     first_error.get_or_insert(err);
                 }
             }
         }
         first_error.map_or(Ok(stats), Err)
+    }
+
+    /// The chests, signs and the like of a chunk, as the game saves them with it.
+    fn block_entities_of(&self, key: (i32, i32)) -> Vec<crate::nbt::Tag> {
+        self.entities.to_game(key, &|(x, y, z)| self.block_at(x, y, z).map(|s| self.blocks.name_of(s)))
     }
 
     pub fn blocks(&self) -> &WorldBlocks {
@@ -880,6 +1039,7 @@ impl World {
         if !Self::in_bounds(x, y, z) {
             return None;
         }
+        self.touch((x >> 4, z >> 4));
         // Look at the edited chunks only briefly: making a chunk must not happen under the lock.
         let edited = self.read().get(&(x >> 4, z >> 4)).map(|chunk| chunk.sections[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)));
         Some(match edited {
@@ -903,8 +1063,21 @@ impl World {
         if u32::from(state) >= self.blocks.state_count {
             return Err(EditError::UnknownState);
         }
-        let mut chunks = self.write();
         let key = (x >> 4, z >> 4);
+        // Its region may be let go of between reading it and locking: then read it again, so an
+        // edit never lands in a region whose other chunks are on disk only.
+        let mut chunks = loop {
+            self.touch(key);
+            let chunks = self.write();
+            let loaded = match self.unloaded.try_read() {
+                Ok(unloaded) => !unloaded.contains(&region_of(key.0, key.1)),
+                Err(std::sync::TryLockError::Poisoned(p)) => !p.into_inner().contains(&region_of(key.0, key.1)),
+                Err(std::sync::TryLockError::WouldBlock) => false,
+            };
+            if loaded {
+                break chunks;
+            }
+        };
         // Do not create storage for a chunk just to record "nothing changed".
         if !chunks.contains_key(&key) {
             let ground = self.generated(key);
@@ -925,26 +1098,23 @@ impl World {
         // Its light has changed, and its neighbours' may have along the border; unless the
         // two blocks let light through and give it off alike (water rising or falling, a crop
         // growing, grass spreading onto dirt), when no light can have changed.
-        if self.blocks.dampening(old) != self.blocks.dampening(state) || self.blocks.emission(old) != self.blocks.emission(state) {
+        let light_changed = self.blocks.dampening(old) != self.blocks.dampening(state) || self.blocks.emission(old) != self.blocks.emission(state) || light::shape_of(old) != light::shape_of(state);
+        if light_changed {
             chunk.light_version += 1;
             let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
-            for near in [key, (key.0 - 1, key.1), (key.0 + 1, key.1), (key.0, key.1 - 1), (key.0, key.1 + 1)] {
-                looked.light.remove(&near);
+            looked.light.remove(&key);
+            for (dx, dz) in AROUND {
+                looked.light.remove(&(key.0 + dx, key.1 + dz));
             }
         }
         if self.storage.is_some() {
-            self.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(region_of(key.0, key.1));
+            self.dirty.lock().unwrap_or_else(|e| e.into_inner()).entry(region_of(key.0, key.1)).or_default().insert(key);
         }
-        // A neighbour lights its edge using our border columns, so an edit on
-        // the border makes its cached encoding out of date too.
-        let (lx, lz) = (x & 15, z & 15);
-        for (on_border, neighbour) in [
-            (lx == 0, (key.0 - 1, key.1)),
-            (lx == 15, (key.0 + 1, key.1)),
-            (lz == 0, (key.0, key.1 - 1)),
-            (lz == 15, (key.0, key.1 + 1)),
-        ] {
-            if on_border {
+        // Light reaches 14 blocks into the chunks round it, and their column heights are
+        // ours at the border, so a change in light makes their kept encodings out of date too.
+        if light_changed {
+            for (dx, dz) in AROUND {
+                let neighbour = (key.0 + dx, key.1 + dz);
                 if let Some(other) = chunks.get_mut(&neighbour) {
                     other.invalidate();
                 }
@@ -965,6 +1135,7 @@ impl World {
             return None;
         }
         let key = (x >> 4, z >> 4);
+        self.touch_around(key);
         // Making a chunk must not happen under the lock.
         let made = if self.read().contains_key(&key) { None } else { Some(self.generated(key)) };
         let chunks = self.read();
@@ -976,27 +1147,30 @@ impl World {
                 &late[..]
             }
         };
-        let (dampening, emission) = light_inputs(sections, &self.blocks);
-        let light = light::compute(&dampening, &emission, &self.edges(&chunks, key.0, key.1));
+        let light = light::compute(&light_region(sections, &self.around(&chunks, key.0, key.1), &self.blocks));
         let cell = light::cell((x & 15) as usize, (y - MIN_Y) as usize + 16, (z & 15) as usize);
         Some((light.sky[cell], light.block[cell]))
     }
 
-    /// The column heights just outside a chunk, for lighting its edges.
-    fn edges(&self, chunks: &ChunkMap, x: i32, z: i32) -> Edges {
-        let height = |wx: i32, wz: i32| -> u16 {
-            match chunks.get(&(wx >> 4, wz >> 4)) {
-                Some(chunk) => column_height(&chunk.sections, &self.blocks, (wx & 15) as usize, (wz & 15) as usize) as u16,
-                None => self.generator.column_top(wx, wz),
+    /// The eight chunks round one, for lighting it (light reaches into it from them): their
+    /// blocks where they are at hand (changed, or made and kept), else how high their
+    /// columns reach (a chunk is not made only to light another).
+    fn around(&self, chunks: &ChunkMap, x: i32, z: i32) -> [Near; 8] {
+        let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+        AROUND.map(|(dx, dz)| {
+            let key = (x + dx, z + dz);
+            if let Some(chunk) = chunks.get(&key) {
+                return Near::Blocks(Arc::new(chunk.sections.clone()));
             }
-        };
-        let (bx, bz) = (x * 16, z * 16);
-        Edges {
-            west: std::array::from_fn(|k| height(bx - 1, bz + k as i32)),
-            east: std::array::from_fn(|k| height(bx + 16, bz + k as i32)),
-            north: std::array::from_fn(|k| height(bx + k as i32, bz - 1)),
-            south: std::array::from_fn(|k| height(bx + k as i32, bz + 16)),
-        }
+            if let Some(flat) = &self.flat_sections {
+                return Near::Blocks(flat.clone());
+            }
+            if let Some(made) = cache.section(key) {
+                return Near::Blocks(made);
+            }
+            let (bx, bz) = (key.0 * 16, key.1 * 16);
+            Near::Heights(Box::new(std::array::from_fn(|i| self.generator.column_top(bx + (i & 15) as i32, bz + (i >> 4) as i32))))
+        })
     }
 
     /// Signs and other blocks with data.
@@ -1017,6 +1191,9 @@ impl World {
             }
             None
         };
+        if !self.region_in_memory(key) {
+            return None;
+        }
         if let Some(chunk) = self.read().get(&key) {
             return look(&chunk.sections);
         }
@@ -1043,6 +1220,9 @@ impl World {
                 }
             }
         };
+        if !self.region_in_memory((cx, cz)) {
+            return found;
+        }
         if let Some(chunk) = self.read().get(&(cx, cz)) {
             look(&chunk.sections);
             return found;
@@ -1135,24 +1315,21 @@ impl World {
     /// after a block in the chunk changes.
     pub fn work_out_light(&self, cx: i32, cz: i32) {
         let key = (cx, cz);
+        self.touch_around(key);
         let light = {
             // What it needs is gathered under the lock; the lighting itself is done after,
             // so it does not hold up edits.
             let made = if self.read().contains_key(&key) { None } else { Some(self.generated(key)) };
-            let (inputs, edges, version) = {
+            let (sections, around, version) = {
                 let chunks = self.read();
                 let version = light_versions(&chunks, key);
-                let late;
                 let sections = match chunks.get(&key) {
-                    Some(chunk) => &chunk.sections,
-                    None => {
-                        late = made.unwrap_or_else(|| self.generated(key));
-                        &late[..]
-                    }
+                    Some(chunk) => Arc::new(chunk.sections.clone()),
+                    None => made.unwrap_or_else(|| self.generated(key)),
                 };
-                (light_inputs(sections, &self.blocks), self.edges(&chunks, cx, cz), version)
+                (sections, self.around(&chunks, cx, cz), version)
             };
-            (light::compute(&inputs.0, &inputs.1, &edges), version)
+            (light::compute(&light_region(&sections, &around, &self.blocks)), version)
         };
         let (light, version) = light;
         let slices: Vec<LightSlice> = light.sky.chunks(CELLS_PER_SECTION).chain(light.block.chunks(CELLS_PER_SECTION)).map(LightSlice::of).collect();
@@ -1264,13 +1441,14 @@ impl World {
 
     /// Fills the chest, barrel or dispenser at a spot with its loot, if a
     /// generated structure put it there and nobody has looked inside yet.
-    pub fn fill_loot(&self, pos: (i32, i32, i32), slots: usize) {
+    /// `draw` draws the maps the loot holds.
+    pub fn fill_loot(&self, pos: (i32, i32, i32), slots: usize, draw: crate::loot::Draw<'_>) {
         if self.entities.chest(pos).is_some() {
             return;
         }
         let Some(table) = self.generator.loot_table_at(pos) else { return };
         self.entities.create_box(pos, slots);
-        self.entities.set_chest(pos, crate::loot::fill(&table, self.generator.seed(), pos, slots));
+        self.entities.set_chest(pos, crate::loot::fill(&table, self.generator.seed(), pos, slots, draw));
     }
 
     pub fn entities(&self) -> &crate::blockentity::BlockEntities {
@@ -1319,6 +1497,7 @@ impl World {
         // The lock on the edited chunks is only held for quick looks: making or
         // encoding a chunk takes long enough that holding it would stall every edit
         // (and with it the tick). An edited chunk is copied out and encoded after.
+        self.touch_around((x, z));
         let edited = {
             let chunks = self.read();
             match chunks.get(&(x, z)) {
@@ -1326,7 +1505,7 @@ impl World {
                     if let Some(done) = chunk.encoded.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
                         return done.clone();
                     }
-                    Some((chunk.sections.clone(), self.edges(&chunks, x, z), chunk.version))
+                    Some((chunk.sections.clone(), self.around(&chunks, x, z), chunk.version))
                 }
                 None => None,
             }
@@ -1352,7 +1531,7 @@ impl World {
         if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).body((x, z)) {
             return found;
         }
-        let edges = self.edges(&self.read(), x, z);
+        let edges = self.around(&self.read(), x, z);
         let sections = self.generated((x, z));
         let body: Arc<[u8]> = encode_body(&sections, &self.biomes_of(x, z), &self.blocks, &edges, &self.chunk_entities(x, z, &sections)).into();
         // If the chunk was edited while it was being made, this is out of date.
@@ -1367,8 +1546,11 @@ impl World {
     /// generated one after another, using every core. Does nothing for the
     /// worlds that generate quickly.
     pub fn generate_missing(&self, keys: &[(i32, i32)]) {
-        if !matches!(self.generator.kind(), Kind::Vanilla | Kind::Nether | Kind::End) {
+        if !self.generator.kind().is_generated() {
             return;
+        }
+        for &key in keys {
+            self.touch(key);
         }
         let missing: Vec<(i32, i32)> = {
             let chunks = self.read();
@@ -1490,7 +1672,7 @@ fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP
 }
 
 /// Everything in a chunk packet after the chunk's X and Z.
-fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, edges: &Edges, entities: &[crate::blockentity::Entry]) -> Vec<u8> {
+fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, around: &[Near; 8], entities: &[crate::blockentity::Entry]) -> Vec<u8> {
     let heights = column_heights(sections, blocks);
     let mut out = Vec::with_capacity(8 * 1024);
 
@@ -1518,7 +1700,7 @@ fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, 
         out.write_bytes(nbt);
     }
 
-    write_light(&mut out, sections, &heights, blocks, edges);
+    write_light(&mut out, sections, &heights, blocks, around);
     out
 }
 
@@ -1603,22 +1785,107 @@ fn write_block_palette(out: &mut Vec<u8>, states: &[u16; SECTION_VOLUME], state_
 
 /// How each cell of a chunk affects light, laid out as the light engine expects.
 /// How far a chunk and its four neighbours have been edited in ways that change light.
-fn light_versions(chunks: &ChunkMap, key: (i32, i32)) -> [Option<u64>; 5] {
-    [key, (key.0 - 1, key.1), (key.0 + 1, key.1), (key.0, key.1 - 1), (key.0, key.1 + 1)].map(|k| chunks.get(&k).map(|c| c.light_version))
+fn light_versions(chunks: &ChunkMap, key: (i32, i32)) -> [Option<u64>; 9] {
+    std::array::from_fn(|i| {
+        let (dx, dz) = if i == 8 { (0, 0) } else { AROUND[i] };
+        chunks.get(&(key.0 + dx, key.1 + dz)).map(|c| c.light_version)
+    })
 }
 
-fn light_inputs(sections: &[Section], blocks: &WorldBlocks) -> (Vec<u8>, Vec<u8>) {
-    let (mut dampening, mut emission) = (vec![0u8; CELLS], vec![0u8; CELLS]);
-    let mut states = [0u16; SECTION_VOLUME];
-    for (s, section) in sections.iter().enumerate() {
-        let base = (s + 1) * CELLS_PER_SECTION;
-        section.read_into(&mut states);
-        for (i, state) in states.iter().enumerate() {
-            dampening[base + i] = blocks.dampening(*state);
-            emission[base + i] = blocks.emission(*state);
-        }
+/// Some chunks, by where they are.
+type ChunkKeys = HashSet<(i32, i32)>;
+
+/// The eight chunks round one, west to east, north to south.
+const AROUND: [(i32, i32); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
+
+/// A chunk round one being lit (see [`World::around`]): its blocks, or where they are not at
+/// hand, the first free layer of each column from the bottom of the world (solid below, air above).
+enum Near {
+    Blocks(Arc<Vec<Section>>),
+    Heights(Box<[u16; 256]>),
+}
+
+/// The blocks of a chunk and of the 14 columns of each chunk round it, as light sees them.
+fn light_region(sections: &[Section], around: &[Near; 8], blocks: &WorldBlocks) -> light::Region {
+    // Only up to 15 layers above the highest block of any of them.
+    let top_of = |sections: &[Section]| sections.iter().rposition(|s| s.may_hold_any(|st| !blocks.is_air(st))).map_or(0, |i| (i + 2) * 16);
+    let mut top = top_of(sections);
+    for near in around {
+        top = top.max(match near {
+            Near::Blocks(s) => top_of(s),
+            Near::Heights(tops) => tops.iter().map(|&t| usize::from(t) + light::BELOW_WORLD).max().unwrap_or(0),
+        });
     }
-    (dampening, emission)
+    let mut region = light::Region::new(light::MARGIN, top + 16);
+    let m = light::MARGIN as i32;
+    let mut states = [0u16; SECTION_VOLUME];
+    let mut fill = |region: &mut light::Region, (dx, dz): (i32, i32), near: Option<&Near>| {
+        // The chunk's columns that fall in the region.
+        let xs = (0..16).filter(|lx| (0..16 + 2 * m).contains(&(m + dx * 16 + lx)));
+        let zs: Vec<i32> = (0..16).filter(|lz| (0..16 + 2 * m).contains(&(m + dz * 16 + lz))).collect();
+        let xs: Vec<i32> = xs.collect();
+        let column = |lx: i32, lz: i32| ((m + dx * 16 + lx) as usize, (m + dz * 16 + lz) as usize);
+        let set = |region: &mut light::Region, i: usize, state: u16| {
+            region.dampening[i] = blocks.dampening(state);
+            region.emission[i] = blocks.emission(state);
+            region.shape[i] = light::shape_of(state);
+        };
+        let sections: &[Section] = match near {
+            None => sections,
+            Some(Near::Blocks(s)) => s,
+            Some(Near::Heights(tops)) => {
+                for &lz in &zs {
+                    for &lx in &xs {
+                        let (rx, rz) = column(lx, lz);
+                        let first_free = usize::from(tops[(lz * 16 + lx) as usize]) + light::BELOW_WORLD;
+                        for layer in light::BELOW_WORLD..first_free.min(region.layers) {
+                            let i = region.index(rx, layer, rz);
+                            region.dampening[i] = 15;
+                        }
+                    }
+                }
+                return;
+            }
+        };
+        for (s, section) in sections.iter().enumerate() {
+            let base = (s + 1) * 16;
+            if base >= region.layers {
+                break;
+            }
+            let first = section.get(0);
+            if !section.may_hold_any(|st| st != first) {
+                // One block all through (most often air): no need to look at each.
+                if blocks.dampening(first) == 0 && blocks.emission(first) == 0 && light::shape_of(first) == 0 {
+                    continue;
+                }
+                for ly in 0..16 {
+                    for &lz in &zs {
+                        for &lx in &xs {
+                            let (rx, rz) = column(lx, lz);
+                            let i = region.index(rx, base + ly, rz);
+                            set(region, i, first);
+                        }
+                    }
+                }
+                continue;
+            }
+            section.read_into(&mut states);
+            for ly in 0..16usize {
+                for &lz in &zs {
+                    for &lx in &xs {
+                        let (rx, rz) = column(lx, lz);
+                        let i = region.index(rx, base + ly, rz);
+                        set(region, i, states[(ly * 16 + lz as usize) * 16 + lx as usize]);
+                    }
+                }
+            }
+        }
+    };
+    fill(&mut region, (0, 0), None);
+    for (near, &offset) in around.iter().zip(AROUND.iter()) {
+        fill(&mut region, offset, Some(near));
+    }
+    region
 }
 
 /// Sky and block light, computed from the chunk's blocks (see [`light`]).
@@ -1632,10 +1899,9 @@ fn write_light(
     sections: &[Section],
     heights: &[u64; HEIGHTMAP_ENTRIES],
     blocks: &WorldBlocks,
-    edges: &Edges,
+    around: &[Near; 8],
 ) {
-    let (dampening, emission) = light_inputs(sections, blocks);
-    let light = light::compute(&dampening, &emission, edges);
+    let light = light::compute(&light_region(sections, around, blocks));
 
     let tallest = heights.iter().copied().max().unwrap_or(0) as usize;
     let top_section = tallest.saturating_sub(1) / 16; // highest section holding a block
@@ -1682,7 +1948,10 @@ fn set_aside_old_world(dir: &Path) -> io::Result<()> {
     let marker = dir.join("titan.game");
     let current = titan_protocol::GAME_VERSION;
     let has_content = std::fs::read_dir(dir).map(|mut entries| entries.next().is_some()).unwrap_or(false);
-    if has_content {
+    // A world the game or Paper made (it keeps blocks by name, which any version reads)
+    // is kept as it is; only Titan's own old files, which keep them by number, are not.
+    let from_the_game = !marker.exists() && (dir.join("level.dat").exists() || dir.join("region").read_dir().is_ok_and(|mut d| d.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".mca")))));
+    if has_content && !from_the_game {
         let found = std::fs::read_to_string(&marker).unwrap_or_default();
         // Versions with the very same block numbers as this one: their worlds are kept.
         const SAME_BLOCKS: [&str; 2] = ["26.4", "26.4.1"];
@@ -1706,6 +1975,19 @@ fn set_aside_old_world(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod version_tests {
     use super::*;
+
+    #[test]
+    fn a_world_from_the_game_or_paper_is_kept() {
+        let base = std::env::temp_dir().join(format!("titan-ver-game-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("world");
+        std::fs::create_dir_all(dir.join("region")).unwrap();
+        std::fs::write(dir.join("level.dat"), "x").unwrap();
+        std::fs::write(dir.join("region").join("r.0.0.mca"), "x").unwrap();
+        set_aside_old_world(&dir).unwrap();
+        assert!(dir.join("region").join("r.0.0.mca").exists(), "the world stays where it is");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn a_world_from_26_4_is_kept() {
@@ -2132,7 +2414,8 @@ mod tests {
         let d = chunk(&w, 0, 0);
         // Layer 7 is y=-57, directly under the roof.
         assert_eq!(lit(&d, 0, 7, 7, 4), 15, "full daylight under glass, even far from the edge");
-        assert_eq!(lit(&d, 0, 7, 7, 11), 14, "one level less under a layer of leaves");
+        // Leaves end open sky: one level less in the leaves, one more for the step under them.
+        assert_eq!(lit(&d, 0, 7, 7, 11), 13, "two levels less under a layer of leaves");
     }
 
     #[test]
@@ -2196,15 +2479,125 @@ mod tests {
         drop(w);
 
         let w = open(&dir);
-        assert_eq!(w.edited_chunks(), 3);
+        assert_eq!(w.edited_chunks(), 0, "nothing is read until it is needed");
+        assert_eq!(w.unloaded_regions(), 3);
         for (pos, state) in edits {
             assert_eq!(w.block_at(pos.0, pos.1, pos.2), Some(state), "{pos:?}");
         }
+        assert_eq!(w.edited_chunks(), 3);
         assert_eq!(w.block_at(3, -61, 3), Some(0), "the dug block stays dug");
         assert_eq!(w.block_at(4, -61, 3), Some(9), "its neighbour is still grass");
         // The reloaded chunk encodes exactly as before: same blocks, light and heights.
         let again = chunk(&w, 0, 0);
         assert_eq!(again.sections[0][block_index(3, -60, 3)], 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_save_writes_only_the_chunks_that_changed_and_tidies_the_file_now_and_then() {
+        let dir = temp_dir("partial");
+        let w = open(&dir);
+        // Twenty chunks of one region.
+        for i in 0..20 {
+            w.set_block((i * 16 + 3, -60, 3), 1, |_| {}).unwrap();
+        }
+        assert_eq!(w.save().unwrap(), SaveStats { chunks: 20, regions: 1 });
+        let file = dir.join("region").join("r.0.0.mca");
+        let whole = std::fs::read(&file).unwrap();
+        // One more change: one chunk written, onto the end; the rest of the file as it was.
+        w.set_block((5 * 16 + 4, -60, 3), 2, |_| {}).unwrap();
+        assert_eq!(w.save().unwrap(), SaveStats { chunks: 1, regions: 1 });
+        let after = std::fs::read(&file).unwrap();
+        assert_eq!(after.len(), whole.len() + 4096, "one more sector");
+        assert_eq!(after[8192..whole.len()], whole[8192..], "the chunks already there are not touched");
+        // Changing the same chunk over and over: the file is written whole again before it doubles.
+        for n in 0..60 {
+            w.set_block((5 * 16 + 4, -60, 3), if n % 2 == 0 { 1 } else { 2 }, |_| {}).unwrap();
+            w.save().unwrap();
+        }
+        assert!(std::fs::metadata(&file).unwrap().len() < 2 * whole.len() as u64 + 16 * 4096);
+        // A chunk changed back to how it was made (air there again) is taken out of the file.
+        w.set_block((7 * 16 + 3, -60, 3), 0, |_| {}).unwrap();
+        w.save().unwrap();
+        drop(w);
+        let w = open(&dir);
+        for i in 0..20 {
+            assert_eq!(w.block_at(i * 16 + 3, -60, 3), Some(if i == 7 { 0 } else { 1 }), "chunk {i}");
+        }
+        assert_eq!(w.edited_chunks(), 19, "the chunk changed back is not kept");
+        assert_eq!(w.block_at(5 * 16 + 4, -60, 3), Some(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn chests_and_signs_are_saved_in_the_chunks_as_the_game_keeps_them() {
+        let dir = temp_dir("block_entities");
+        let w = open(&dir);
+        let chest = w.blocks.state_of("chest").unwrap();
+        w.set_block((3, -60, 3), chest, |_| {}).unwrap();
+        w.entities().create_chest((3, -60, 3));
+        let stone = crate::drops::stack_of(crate::drops::item_named("stone").unwrap(), 12);
+        let mut items = vec![crate::blockentity::EMPTY.to_vec(); crate::blockentity::CHEST_SLOTS];
+        items[4] = stone.clone();
+        w.entities().set_chest((3, -60, 3), items);
+        // A sign in a chunk whose blocks are otherwise as they were made.
+        w.entities().create((40, -60, 40), false);
+        w.entities().edit((40, -60, 40), true, ["Hello".into(), String::new(), String::new(), "there".into()]);
+        w.save().unwrap();
+        drop(w);
+        // As if the world came from the game or Paper: without Titan's own file.
+        std::fs::remove_file(dir.join("blockentities.json")).unwrap();
+        let w = open(&dir);
+        assert_eq!(w.block_at(3, -60, 3), Some(chest));
+        assert_eq!(w.block_at(40, -60, 40), Some(0), "the sign's chunk read back too");
+        assert_eq!(w.entities().chest((3, -60, 3)).unwrap()[4], stone);
+        assert_eq!(w.entities().get((40, -60, 40)).unwrap().front[3], "there");
+        // Kept for the game's own reader to look at, when asked.
+        if let Ok(keep) = std::env::var("KEEP_REGION") {
+            std::fs::copy(dir.join("region").join("r.0.0.mca"), keep).unwrap();
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn saved_chunks_are_let_go_of_and_read_again() {
+        let dir = temp_dir("unload");
+        let w = open(&dir);
+        w.set_block((3, -60, 3), 1, |_| {}).unwrap();
+        w.set_block((16 * 40, -60, 0), 2, |_| {}).unwrap();
+        let sent = chunk(&w, 0, 0).sections[0][block_index(3, -60, 3)];
+        assert_eq!(w.unload_far(&[], 0), 0, "unsaved changes are kept");
+        w.save().unwrap();
+        // Someone stands in region (0, 0): only the other region goes.
+        assert_eq!(w.unload_far(&[(5.0, -60.0, 5.0)], 10), 1);
+        assert_eq!((w.edited_chunks(), w.unloaded_regions()), (1, 1));
+        assert!(!w.is_resident(40, 0), "a chunk on disk only is not made up from the generator");
+        assert_eq!(w.block_at_resident(16 * 40, -60, 0), None);
+        assert_eq!(w.block_at(16 * 40, -60, 0), Some(2), "read back when asked for");
+        assert_eq!(w.unload_far(&[], 0), 2);
+        assert_eq!(chunk(&w, 0, 0).sections[0][block_index(3, -60, 3)], sent, "and sent the same");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_edit_in_a_region_on_disk_keeps_its_other_chunks() {
+        let dir = temp_dir("unload_edit");
+        let w = open(&dir);
+        w.set_block((3, -60, 3), 1, |_| {}).unwrap();
+        w.set_block((40, -60, 40), 2, |_| {}).unwrap();
+        w.save().unwrap();
+        w.unload_far(&[], 0);
+        drop(w);
+        let w = open(&dir);
+        // An edit in a chunk of the region that was never asked about...
+        w.set_block((100, -60, 100), 3, |_| {}).unwrap();
+        w.save().unwrap();
+        drop(w);
+        // ...and the chunks saved before are all still there.
+        let w = open(&dir);
+        assert_eq!(w.block_at(3, -60, 3), Some(1));
+        assert_eq!(w.block_at(40, -60, 40), Some(2));
+        assert_eq!(w.block_at(100, -60, 100), Some(3));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2274,9 +2667,9 @@ mod tests {
         std::fs::write(&file, b"cut short").unwrap();
 
         let w = open(&dir);
+        assert_eq!(w.block_at(0, 10, 0), Some(0), "that area is back to the flat world");
         assert_eq!(w.edited_chunks(), 0, "the unreadable region is not loaded");
         assert!(dir.join("region").join("r.0.0.mca.corrupt").exists());
-        assert_eq!(w.block_at(0, 10, 0), Some(0), "that area is back to the flat world");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2380,9 +2773,11 @@ mod tests {
     #[test]
     fn caches_can_be_trimmed_and_rebuild_identically() {
         let w = world();
+        // Changes first: a change of light makes the chunks round it be encoded again.
         for chunk_x in 0..10 {
-            // An interior block: edits on a chunk's border also refresh its neighbour.
             w.set_block((chunk_x * 16 + 5, -60, 5), 1, |_| {}).unwrap();
+        }
+        for chunk_x in 0..10 {
             w.chunk_body(chunk_x, 0);
         }
         let (blocks, cached) = w.memory_use();
@@ -2463,5 +2858,74 @@ mod timing {
             assert!(!out.is_empty());
         }
         println!("encoding an edited chunk with light: {:?} each", start.elapsed() / runs);
+    }
+
+    /// Compares light with the game's own light engine, from a scene it lit: `LIGHT_CHECK`
+    /// names the blocks file (`x y z state` a line) and the light file (sky and block level,
+    /// a hex digit each, for chunks -1 to 1 each way, layers y -64 to -11).
+    #[test]
+    #[ignore = "needs files made with the game"]
+    fn light_matches_the_game() {
+        let Ok(files) = std::env::var("LIGHT_CHECK") else { return };
+        let (blocks_file, light_file) = files.split_once(',').unwrap();
+        let w = World::new(5, WorldBlocks::load());
+        for line in std::fs::read_to_string(blocks_file).unwrap().lines() {
+            let p: Vec<i32> = line.split(' ').map(|v| v.parse().unwrap()).collect();
+            w.set_block((p[0], p[1], p[2]), p[3] as u16, |_| {}).unwrap();
+        }
+        let expected = std::fs::read(light_file).unwrap();
+        let (mut at, mut wrong, mut shown) = (0, 0, 0);
+        for cx in -1..=1 {
+            for cz in -1..=1 {
+                let chunks = w.read();
+                let sections = chunks.get(&(cx, cz)).map_or_else(|| (*w.generated((cx, cz))).clone(), |c| c.sections.clone());
+                let light = light::compute(&light_region(&sections, &w.around(&chunks, cx, cz), &w.blocks));
+                drop(chunks);
+                for y in -64..-10 {
+                    for z in 0..16 {
+                        for x in 0..16 {
+                            let cell = light::cell(x, (y - MIN_Y) as usize + light::BELOW_WORLD, z);
+                            let digit = |i: usize| u8::from_str_radix(std::str::from_utf8(&expected[i..i + 1]).unwrap(), 16).unwrap();
+                            let (sky, block) = (digit(at), digit(at + 1));
+                            at += 2;
+                            if (light.sky[cell], light.block[cell]) != (sky, block) {
+                                wrong += 1;
+                                if shown < 15 {
+                                    shown += 1;
+                                    let state = w.block_at(cx * 16 + x as i32, y, cz * 16 + z as i32).unwrap();
+                                    println!("({}, {y}, {}) {}: game sky {sky} block {block}, Titan {} {}", cx * 16 + x as i32, cz * 16 + z as i32, w.blocks.name_of(state), light.sky[cell], light.block[cell]);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        println!("{wrong} of {} cells differ", at / 2);
+        assert_eq!(wrong, 0);
+    }
+
+    /// How long lighting a chunk of the game's own terrain takes, its neighbours made.
+    /// Run with `cargo test --release -p titan-server lighting_vanilla -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a measurement"]
+    fn lighting_vanilla_terrain_timing() {
+        let w = World::with_generator(5, WorldBlocks::load(), Kind::Vanilla, 1234);
+        for x in -1..=4 {
+            for z in -1..=4 {
+                w.generated((x, z));
+            }
+        }
+        let start = std::time::Instant::now();
+        let mut n = 0;
+        for x in 0..4 {
+            for z in 0..4 {
+                let sections = w.generated((x, z));
+                let around = w.around(&w.read(), x, z);
+                let light = light::compute(&light_region(&sections, &around, &w.blocks));
+                n += light.sky.len();
+            }
+        }
+        println!("lighting a vanilla chunk: {:?} each ({n})", start.elapsed() / 16);
     }
 }

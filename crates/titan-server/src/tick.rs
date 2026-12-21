@@ -30,6 +30,8 @@ pub async fn run(shared: Arc<Shared>) {
         if shared.players.is_empty() {
             // Nobody to send chunks to: let go of the cached encodings.
             for dim in shared.dimensions() {
+                // Saved chunks too: read again when someone comes near them.
+                dim.world.unload_far(&[], 0);
                 dim.world.trim_caches();
             }
             if shared.plugins.networked() {
@@ -197,6 +199,11 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         lap.mark("fights");
         if ticks % IDLE_CHECK_TICKS == 0 {
             shared.world.trim_idle_generation();
+            // Saved chunks nobody is near are let go of; they are read again when needed.
+            let radius = i32::from(shared.config.view_distance) + 2;
+            for dim in shared.dimensions() {
+                dim.world.unload_far(&dim.players.positions(), radius);
+            }
         }
         lap.mark("generator caches");
     }

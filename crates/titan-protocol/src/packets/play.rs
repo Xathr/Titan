@@ -27,6 +27,8 @@ pub fn pack_angle(degrees: f32) -> u8 {
 pub mod serverbound {
     pub const ACCEPT_TELEPORTATION: i32 = 0x00;
     pub const CHAT_COMMAND: i32 = 0x07;
+    /// A command sent with signed arguments; Titan reads only the command.
+    pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
     pub const KEEP_ALIVE: i32 = 0x1C;
     pub const MOVE_PLAYER_POS: i32 = 0x1E;
@@ -1271,6 +1273,26 @@ impl Decode for ChatCommand {
     }
 }
 
+/// Serverbound, Play state, ID 0x08 (Signed Chat Command): a command with its arguments signed.
+/// Titan does not check the signatures, so only the command is kept; what follows it (the time,
+/// the salt, the signatures and which messages were seen) is passed over.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SignedChatCommand {
+    pub command: String,
+}
+
+impl Packet for SignedChatCommand {
+    const ID: i32 = serverbound::CHAT_COMMAND_SIGNED;
+}
+
+impl Decode for SignedChatCommand {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let command = r.read_string(32767)?;
+        r.read_bytes(r.remaining())?;
+        Ok(Self { command })
+    }
+}
+
 /// Serverbound, Play state, ID 0x2B (Player Input): which keys are held.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PlayerInput {
@@ -1405,19 +1427,24 @@ pub mod entity_data {
     pub const ON_FIRE: u8 = 1;
     pub const SNEAKING: u8 = 1 << 1;
     pub const SPRINTING: u8 = 1 << 3;
+    /// Swimming (sprinting under water).
+    pub const SWIMMING: u8 = 1 << 4;
     pub const INVISIBLE: u8 = 1 << 5;
     /// Gliding with an elytra.
     pub const FALL_FLYING: u8 = 1 << 7;
 
     pub const POSE_STANDING: i32 = 0;
+    pub const POSE_FALL_FLYING: i32 = 1;
     pub const POSE_SLEEPING: i32 = 2;
+    /// Swimming, or crawling where nothing taller fits.
+    pub const POSE_SWIMMING: i32 = 3;
     pub const POSE_CROUCHING: i32 = 5;
     /// Where a living entity sleeps (an optional block position).
     pub const SLEEPING_POS: u8 = 14;
 }
 
 /// One value of an entity's synchronised data.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum DataEntry {
     Flags(u8),
     Pose(i32),
@@ -1444,6 +1471,8 @@ pub enum DataEntry {
     /// One of a list the game keeps (a cat's or a wolf's variety): the place, the
     /// number of the kind of list in the game's data types, and which of the list.
     Listed(u8, i32, i32),
+    /// The name a creature was given with a name tag, if any.
+    Name(Option<String>),
 }
 
 impl DataEntry {
@@ -1593,6 +1622,14 @@ impl Encode for SetEntityData {
                     out.write_varint(kind);
                     out.write_varint(which);
                 }
+                DataEntry::Name(ref name) => {
+                    out.write_u8(2);
+                    out.write_varint(6);
+                    out.write_bool(name.is_some());
+                    if let Some(name) = name {
+                        text::write_component_nbt(out, name, None);
+                    }
+                }
                 DataEntry::OptionalBlock(index, v) => {
                     out.write_u8(index);
                     out.write_varint(15);
@@ -1645,6 +1682,17 @@ pub fn read_move_xz(body: &[u8]) -> Result<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_signed_command_keeps_only_the_command() {
+        // "list", then a time, a salt, no signed arguments and what was seen
+        let mut body = vec![4, b'l', b'i', b's', b't'];
+        body.extend_from_slice(&[0; 16]);
+        body.extend_from_slice(&[0, 0, 0, 0, 0, 0]);
+        let mut r = Reader::new(&body);
+        assert_eq!(SignedChatCommand::decode(&mut r).unwrap().command, "list");
+        assert!(r.is_empty());
+    }
 
     #[test]
     fn positions_pack_like_vanilla() {
@@ -2137,6 +2185,9 @@ impl Decode for ContainerCloseRequest {
 pub struct MerchantOffer {
     /// Item id and count of the first price.
     pub cost_a: (i32, i32),
+    /// What the first price's item must carry, as the game writes an exact component match
+    /// (how many, then each); empty for anything.
+    pub cost_a_components: Vec<u8>,
     /// The item stack given, as the client writes stacks.
     pub result: Vec<u8>,
     pub cost_b: Option<(i32, i32)>,
@@ -2164,19 +2215,23 @@ impl Packet for MerchantOffers {
 
 impl Encode for MerchantOffers {
     fn encode(&self, out: &mut Vec<u8>) {
-        let cost = |out: &mut Vec<u8>, (item, count): (i32, i32)| {
+        let cost = |out: &mut Vec<u8>, (item, count): (i32, i32), components: &[u8]| {
             out.write_varint(item);
             out.write_varint(count);
-            out.write_varint(0); // no components asked for
+            if components.is_empty() {
+                out.write_varint(0); // no components asked for
+            } else {
+                out.extend_from_slice(components);
+            }
         };
         out.write_varint(self.window);
         out.write_varint(self.offers.len() as i32);
         for o in &self.offers {
-            cost(out, o.cost_a);
+            cost(out, o.cost_a, &o.cost_a_components);
             out.extend_from_slice(&o.result);
             out.write_bool(o.cost_b.is_some());
             if let Some(b) = o.cost_b {
-                cost(out, b);
+                cost(out, b, &[]);
             }
             out.write_bool(o.out_of_stock);
             out.write_i32(o.uses);

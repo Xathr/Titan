@@ -153,3 +153,35 @@ fn block_positions_are_packed_the_1_13_way() {
     r.varint().unwrap();
     assert_eq!(r.i64().unwrap(), new);
 }
+
+#[test]
+fn lore_is_plain_text_for_1_13_and_back() {
+    use crate::proto::nbt::Tag;
+    let lore = |line: &str| {
+        let display = Tag::Compound(vec![("Lore".into(), Tag::List(vec![Tag::String(line.into())]))]);
+        Tag::Compound(vec![("display".into(), display)])
+    };
+    let line_of = |payload: &[u8], skip: usize| {
+        let mut r = Reader::new(payload);
+        r.bytes(skip).unwrap();
+        assert!(r.bool().unwrap());
+        r.varint().unwrap();
+        r.i8().unwrap();
+        let tag = crate::proto::nbt::read_named_optional(&mut r).unwrap().unwrap();
+        tag.get("display").unwrap().get("Lore").unwrap().as_list().unwrap()[0].as_str().unwrap().to_owned()
+    };
+    // The server's JSON line, shown as 1.13 shows lore: plain text with its colour.
+    let mut w = Writer::new();
+    w.i8(0).i16(36).bool(true).varint(1).i8(1);
+    crate::proto::nbt::write_named(&mut w, &lore(r#"{"text":"Sharp","color":"red"}"#));
+    let out = clientbound(&mut V1_14To1_13_2::new(), CONTAINER_SET_SLOT, w.into_inner());
+    assert_eq!(line_of(&out[0].payload, 3), "§cSharp");
+    // A 1.13 player's line in creative mode comes back as JSON.
+    let mut w = Writer::new();
+    w.i16(36).bool(true).varint(1).i8(1);
+    crate::proto::nbt::write_named(&mut w, &lore("§cSharp"));
+    let mut out = Vec::new();
+    V1_14To1_13_2::new().serverbound(State::Play, &mut Packet::new(OLD_SET_CREATIVE_MODE_SLOT, w.into_inner()), &mut out).unwrap();
+    let back = line_of(&out[0].payload, 2);
+    assert_eq!(super::super::v1_12::legacy_text(&back), "§cSharp", "{back}");
+}

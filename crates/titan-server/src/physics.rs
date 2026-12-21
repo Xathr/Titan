@@ -24,12 +24,12 @@ impl Aabb {
         Aabb { min: [pos.0 - r, pos.1, pos.2 - r], max: [pos.0 + r, pos.1 + height, pos.2 + r] }
     }
 
-    fn moved(&self, d: [f64; 3]) -> Self {
+    pub fn moved(&self, d: [f64; 3]) -> Self {
         Aabb { min: [self.min[0] + d[0], self.min[1] + d[1], self.min[2] + d[2]], max: [self.max[0] + d[0], self.max[1] + d[1], self.max[2] + d[2]] }
     }
 
     /// Grown towards `d` (the room a move sweeps through).
-    fn swept(&self, d: [f64; 3]) -> Self {
+    pub fn swept(&self, d: [f64; 3]) -> Self {
         let mut out = *self;
         for (a, &v) in d.iter().enumerate() {
             if v < 0.0 {
@@ -191,6 +191,87 @@ impl World<'_> {
             }
         }
         out
+    }
+
+    /// Whether a body moved from `old` to `new` would be inside a block it was not inside
+    /// before (`ServerGamePacketListenerImpl.isEntityCollidingWithAnythingNew`): each block
+    /// counts by its whole shape, and both boxes are taken a hair smaller. `None` where the
+    /// blocks are not in memory.
+    pub fn meets_something_new(&self, old: &Aabb, new: &Aabb) -> Option<bool> {
+        let shrink = |b: &Aabb| Aabb { min: b.min.map(|v| v + 1e-5), max: b.max.map(|v| v - 1e-5) };
+        let (old, new) = (shrink(old), shrink(new));
+        // A shape reaches at most into the next cell up, east or south (see `colliders`).
+        let (from, to) = (new.min.map(|v| v.floor() as i32 - 1), new.max.map(|v| v.floor() as i32));
+        let mut states = Vec::new();
+        self.shared.world.region_resident((from[0], from[1], from[2]), (to[0], to[1], to[2]), &mut states);
+        let blocks = self.shared.world.blocks();
+        let mut states = states.into_iter();
+        for x in from[0]..=to[0] {
+            for z in from[2]..=to[2] {
+                for y in from[1]..=to[1] {
+                    let state = match states.next().flatten() {
+                        Some(state) => state,
+                        // Above or below the world nothing is in the way.
+                        None if !crate::world::World::in_bounds(x, y, z) => continue,
+                        None => return None,
+                    };
+                    // Their shapes depend on who is standing where.
+                    if matches!(blocks.name_of(state), "scaffolding" | "powder_snow") {
+                        continue;
+                    }
+                    let (mut in_new, mut in_old) = (false, false);
+                    for b in boxes_of(state) {
+                        let block = Aabb {
+                            min: [f64::from(x) + f64::from(b[0]) / 64.0, f64::from(y) + f64::from(b[1]) / 64.0, f64::from(z) + f64::from(b[2]) / 64.0],
+                            max: [f64::from(x) + f64::from(b[3]) / 64.0, f64::from(y) + f64::from(b[4]) / 64.0, f64::from(z) + f64::from(b[5]) / 64.0],
+                        };
+                        in_new |= overlaps(&block, &new);
+                        in_old |= overlaps(&block, &old);
+                    }
+                    if in_new && !in_old {
+                        return Some(true);
+                    }
+                }
+            }
+        }
+        Some(false)
+    }
+
+    /// Whether every block a box touches is air (`ServerGamePacketListenerImpl.noBlocksAround`
+    /// looks round a player grown by a sixteenth and reaching 0.55 lower). `None` where the
+    /// blocks are not in memory.
+    pub fn only_air_in(&self, area: &Aabb) -> Option<bool> {
+        let blocks = self.shared.world.blocks();
+        for x in area.min[0].floor() as i32..=area.max[0].floor() as i32 {
+            for z in area.min[2].floor() as i32..=area.max[2].floor() as i32 {
+                for y in area.min[1].floor() as i32..=area.max[1].floor() as i32 {
+                    if !crate::world::World::in_bounds(x, y, z) {
+                        continue;
+                    }
+                    if !blocks.is_air(self.shared.world.block_at_resident(x, y, z)?) {
+                        return Some(false);
+                    }
+                }
+            }
+        }
+        Some(true)
+    }
+
+    /// How far a player trying to go `movement` really goes, as the server's own replay of
+    /// a client's move (`Player.move`): slid against blocks, and from the ground stepped up
+    /// 0.6 onto what is low enough.
+    pub fn player_move(&self, area: &Aabb, movement: [f64; 3], on_ground: bool) -> [f64; 3] {
+        collide(self, area, movement, on_ground, 0.6)
+    }
+
+    /// Whether any block in the box is one of `names` (blocks whose collision depends on who
+    /// is where, which a replay cannot judge).
+    pub fn holds_any(&self, area: &Aabb, names: &[&str]) -> bool {
+        let (from, to) = (area.min.map(|v| v.floor() as i32), area.max.map(|v| v.floor() as i32));
+        let mut states = Vec::new();
+        self.shared.world.region_resident((from[0], from[1], from[2]), (to[0], to[1], to[2]), &mut states);
+        let blocks = self.shared.world.blocks();
+        states.into_iter().flatten().any(|s| names.contains(&blocks.name_of(s)))
     }
 
     /// Whether anything solid overlaps the box.

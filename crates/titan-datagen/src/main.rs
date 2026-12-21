@@ -269,8 +269,19 @@ fn loot_tables(dir: &Path) -> Result<String> {
                     let weight = entry["weight"].as_i64().unwrap_or(1);
                     match entry["type"].as_str().unwrap_or("").trim_start_matches("minecraft:") {
                         "item" => {
-                            let (min, max) = entry.get("modifier").or_else(|| entry.get("functions")).and_then(count_of).unwrap_or((1, 1));
-                            let enchant = entry.get("modifier").or_else(|| entry.get("functions")).and_then(enchant_of).map(|e| format!(" {e}")).unwrap_or_default();
+                            let functions = entry.get("modifier").or_else(|| entry.get("functions"));
+                            let (min, max) = functions.and_then(count_of).unwrap_or((1, 1));
+                            let list = match functions {
+                                Some(Value::Array(list)) => list.clone(),
+                                Some(other) => vec![other.clone()],
+                                None => Vec::new(),
+                            };
+                            // A map drawn of a structure, or the item's enchanting.
+                            let special = match map_spec(&list, dir.parent().unwrap_or(dir))? {
+                                Some(map) => Some(map),
+                                None => functions.and_then(enchant_of),
+                            };
+                            let enchant = special.map(|e| format!(" {e}")).unwrap_or_default();
                             let _ = writeln!(out, "I {weight} {} {min} {max}{enchant}", entry["name"].as_str().unwrap_or("").trim_start_matches("minecraft:"));
                         }
                         "loot_table" => {
@@ -285,6 +296,24 @@ fn loot_tables(dir: &Path) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// An explorer map a loot entry or trade draws (`exploration_map`), as one word:
+/// `map:<decoration>:<structures joined by +>:<zoom>:<rings>:<1 to lead past mapped ones, 0 not>`,
+/// then `:<translation key>` of a name it is given. `data` is the `minecraft` data folder.
+fn map_spec(list: &[Value], data: &Path) -> Result<Option<String>> {
+    let bare = |s: &str| s.trim_start_matches("minecraft:").to_owned();
+    let Some(map) = list.iter().find(|m| m["type"] == "minecraft:exploration_map") else { return Ok(None) };
+    let tag = map["destination"].as_str().unwrap_or("").trim_start_matches('#');
+    let path = data.join(format!("tags/worldgen/structure/{}.json", bare(tag)));
+    let tagged: Value = serde_json::from_str(&std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?).map_err(|e| e.to_string())?;
+    let structures: Vec<String> = tagged["values"].as_array().into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
+    let decoration = bare(map["decoration"].as_str().unwrap_or("mansion"));
+    let zoom = map["zoom"].as_i64().unwrap_or(2);
+    let rings = map["search_radius"].as_i64().unwrap_or(50);
+    let skip = map["skip_existing_chunks"].as_bool().unwrap_or(true);
+    let name = list.iter().find(|m| m["type"] == "minecraft:set_name").and_then(|m| m["name"]["translate"].as_str()).map(|k| format!(":{k}")).unwrap_or_default();
+    Ok(Some(format!("map:{decoration}:{}:{zoom}:{rings}:{}{name}", structures.join("+"), u8::from(skip))))
 }
 
 /// How a loot entry's functions enchant its item, as one word: `R:<options>`
@@ -1398,10 +1427,20 @@ fn villager_trades(data: &Path) -> Result<String> {
             }
             for name in names {
                 let trade = read(&data.join(format!("villager_trade/{name}.json")))?;
-                if trade.get("merchant_predicate").is_some() || trade["wants"].get("components").is_some() {
-                    continue;
-                }
-                // Of what is done to the item given, only enchanting is made; the rest are left out.
+                // Only for villagers of some kinds (by the biome they come from): the kinds, or `-` for all.
+                let when = match trade.get("merchant_predicate") {
+                    None => "-".to_owned(),
+                    Some(predicate) => {
+                        let kinds = &predicate["predicate"]["minecraft:predicates"]["minecraft:villager/variant"];
+                        let kinds: Vec<String> = match kinds {
+                            Value::String(one) => vec![bare(one)],
+                            Value::Array(list) => list.iter().filter_map(Value::as_str).map(bare).collect(),
+                            _ => return Err(format!("{name}: a condition other than the villager's kind")),
+                        };
+                        kinds.join(",")
+                    }
+                };
+                // What is done to the item given: enchanted, dyed, a potion or stew effect, or made a map.
                 let enchant = match trade.get("given_item_modifier") {
                     None => "-".to_owned(),
                     Some(modifier) => {
@@ -1410,24 +1449,49 @@ fn villager_trades(data: &Path) -> Result<String> {
                             other => vec![other.clone()],
                         };
                         let kinds: Vec<&str> = list.iter().filter_map(|m| m.get("type").and_then(Value::as_str)).map(|t| t.trim_start_matches("minecraft:")).collect();
-                        if kinds.iter().any(|k| !matches!(*k, "enchant_randomly" | "enchant_with_levels" | "filtered")) {
-                            continue;
+                        if let Some(spec) = enchant_of(modifier) {
+                            let costs = list.iter().any(|m| m["include_additional_cost_component"].as_bool() == Some(true));
+                            let any = list.iter().any(|m| m["only_compatible"].as_bool() == Some(false));
+                            let double = trade.get("double_trade_price_enchantments").is_some();
+                            format!("{spec}{}{}{}", if costs { ":cost" } else { "" }, if any { ":any" } else { "" }, if double { ":double" } else { "" })
+                        } else if kinds.contains(&"set_random_dyes") {
+                            "dye".to_owned()
+                        } else if let Some(stew) = list.iter().find(|m| m["type"] == "minecraft:set_stew_effect") {
+                            // Durations are in seconds but for the effects that act at once (in ticks then).
+                            let effects: Vec<String> = stew["effects"].as_array().into_iter().flatten().map(|e| {
+                                let effect = bare(e["type"].as_str().unwrap_or(""));
+                                let seconds = e["duration"].as_i64().unwrap_or(0);
+                                let ticks = if matches!(effect.as_str(), "saturation" | "instant_health" | "instant_damage") { seconds } else { seconds * 20 };
+                                format!("{effect}/{ticks}")
+                            }).collect();
+                            format!("stew:{}", effects.join(","))
+                        } else if let Some(potion) = list.iter().find(|m| m["type"] == "minecraft:set_potion") {
+                            format!("potion:{}", bare(potion["id"].as_str().unwrap_or("water")))
+                        } else if let Some(random) = list.iter().find(|m| m["type"] == "minecraft:set_random_potion") {
+                            let tag = random["options"].as_str().unwrap_or("").trim_start_matches('#');
+                            let potions: Vec<String> = read(&data.join(format!("tags/potion/{}.json", bare(tag))))?["values"].as_array().into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
+                            format!("potions:{}", potions.join("+"))
+                        } else if let Some(map) = map_spec(&list, data)? {
+                            map
+                        } else {
+                            return Err(format!("{name}: an item modifier Titan does not make ({kinds:?})"));
                         }
-                        let Some(spec) = enchant_of(modifier) else { continue };
-                        let costs = list.iter().any(|m| m["include_additional_cost_component"].as_bool() == Some(true));
-                        let any = list.iter().any(|m| m["only_compatible"].as_bool() == Some(false));
-                        let double = trade.get("double_trade_price_enchantments").is_some();
-                        format!("{spec}{}{}{}", if costs { ":cost" } else { "" }, if any { ":any" } else { "" }, if double { ":double" } else { "" })
                     }
                 };
                 let stack = |v: &Value| (bare(v["id"].as_str().unwrap_or("air")), v["count"].as_i64().unwrap_or(1));
-                let (wants, wants_count) = stack(&trade["wants"]);
+                let (mut wants, wants_count) = stack(&trade["wants"]);
+                // A potion wanted is a potion of one kind (a water bottle): `potion@water`.
+                if let Some(potion) = trade["wants"]["components"]["minecraft:potion_contents"]["potion"].as_str() {
+                    wants = format!("{wants}@{}", bare(potion));
+                } else if trade["wants"].get("components").is_some() {
+                    return Err(format!("{name}: wants an item with components Titan does not read"));
+                }
                 let (also, also_count) = trade.get("additional_wants").map_or(("-".to_owned(), 0), stack);
                 let (gives, gives_count) = stack(&trade["gives"]);
                 let max_uses = trade["max_uses"].as_i64().unwrap_or(4);
                 let xp = trade["xp"].as_i64().unwrap_or(1);
                 let discount = trade["reputation_discount"].as_f64().unwrap_or(0.0);
-                out.push_str(&format!("T {profession} {level} {name} {wants} {wants_count} {also} {also_count} {gives} {gives_count} {max_uses} {xp} {discount} {enchant}\n"));
+                out.push_str(&format!("T {profession} {level} {name} {wants} {wants_count} {also} {also_count} {gives} {gives_count} {max_uses} {xp} {discount} {enchant} {when}\n"));
             }
         }
     }

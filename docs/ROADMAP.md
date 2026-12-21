@@ -1,41 +1,39 @@
 # Roadmap
 
-Each milestone is one tagged release.
+Titan is a Minecraft Java Edition 26.4.1 server written in Rust. The goal is a
+server that plays exactly like the game's own while using as little memory, CPU
+and disk as possible. What changed in each release is in
+[CHANGELOG.md](CHANGELOG.md); this page is about where things stand and what
+comes next.
 
-| Tag | Milestone | State |
-|---|---|---|
-| v0.1.0 | Workspace, config, logging, TCP listener | done |
-| v0.2.0 | Protocol codec: VarInt, strings, framing | done |
-| v0.3.0 | Handshake and server list ping | done |
-| v0.4.0 | Offline login and configuration state | done |
-| v0.5.0 | Install guides and a systemd unit | done |
-| v0.6.0 | Registry and tag data, known packs, configuration completion | done |
-| v0.7.0 | Play state: join, flat world, chunk streaming, keep-alive | done |
-| v0.8.0 | Tick loop, world clock, chat, join/leave messages, tab list | done |
-| v0.9.0 | Players visible in the world: entities, movement and rotation sync | done |
-| v0.10.0 | Breaking and placing blocks | done |
-| v0.11.0 | World saving: edited chunks persisted to disk, autosave | done |
-| v0.12.0 | Player poses and animations: sneaking, sprinting, arm swing, skin layers | done |
-| v0.13.0 | Block placement that follows the way you face: logs, stairs, slabs, trapdoors, furnaces, torches and more | done |
-| v0.13.1 | Doors, beds and tall plants place fully; doors, trapdoors, gates and levers can be used | done |
-| v0.14.0 | Fences, glass panes, iron bars and walls join their neighbours | done |
-| v0.15.0 | Stairs that curve into corners; buttons that pop back out | done |
-| v0.16.0 | Packet compression (off by default; `compression_threshold`) | done |
-| v0.17.0 | Quick building (`/setblock`, `/fill`), a nicer `/help`, more console detail | done |
-| v0.18.0 | Online-mode login: account checks with Mojang, encrypted connections, player skins | done |
-| v0.19.0 | Terrain generation: hills, seas, caves, trees, seeds | done |
-| v0.20.0 | Biomes (desert, snow, hills, seas), ores, deepslate | done |
-| v0.21.0 | Flowing water and lava, buckets | done |
-| v0.22.0 | Vanilla world generation, stage 0: random numbers and noise that match the game exactly | done |
-| v0.23.0 | Vanilla world generation, stage 1a: climate and biomes match the game exactly | done |
-| v0.24.0 | Vanilla world generation, stage 1b: terrain shape (final density) matches the game exactly | done |
-| v0.25.0 | Vanilla world generation, stage 1c: blocks from density, sea level and aquifers match the game exactly | done |
-| v0.26.0 | Vanilla world generation, stage 2a: the biome of a single block matches the game exactly | done |
-| v0.27.0 | Vanilla world generation, stage 2b: surface layers, bedrock, deepslate, ore veins, icebergs match the game exactly | done |
-| v0.28.0 | Vanilla world generation in the server (`world_type = "vanilla"`, the new default) | done |
-| v0.29.0 | Vanilla caves and canyons, then trees and other features | next |
-| later | Chests, signs and other block data; pressure plates | planned |
-| later | Entities and mobs, held items and armour on other players, plugins | planned |
+## Where it stands
+
+Most of the game is there and checked against the game's own code:
+
+* **World generation.** The overworld, the nether and the end match the game
+  block for block, caves, features and structures included, as do the amplified
+  and large biome world types. Each part was checked chunk by chunk against the
+  game's generator.
+* **Play.** Mining, building, crafting, smelting, brewing, enchanting, farming,
+  redstone, fluids, light (the game's light engine, cell for cell), weather, sleeping, hunger, status effects, portals
+  and the ender dragon.
+* **Creatures.** Animals, monsters, villagers with every trade of the game,
+  raids, golems, breeding, taming and riding.
+* **Moves.** Checked the way the game checks them: too far at once, into a
+  block, through one (the server replays each move against its own
+  collisions), or hovering.
+* **Saving.** In the game's own Anvil format, so a world moves between Titan
+  and vanilla or Paper. Saved chunks are read only when someone comes near.
+* **Other versions.** With `multiversion = true`, every version from 1.8 to
+  26.4.1 can join, on Titan or through Titan Proxy, which links servers
+  together. `old_combat` gives 1.8 players the combat their game expects.
+* **Plugins.** WebAssembly files dropped into the `plugins` folder, run
+  sandboxed so a broken one can't take the server down (see
+  [PLUGINS.md](PLUGINS.md)).
+
+## Next
+
+The list from the last round is done, and nothing is waiting on it right now.
 
 ## How registry data works
 
@@ -44,42 +42,13 @@ A client only enters the play state after the server has sent every
 mob variants, ...) and all tags. Rather than hard-coding them, Titan generates
 the data from the vanilla server jar (see [DATAGEN.md](DATAGEN.md)) and
 negotiates the `minecraft:core` pack through Known Packs, so only entry names
-(not their data) cross the wire. Upgrading to a new Minecraft version is a data
-refresh rather than a code change.
-
-## Known gaps in the play state
-
-* Movement is not validated beyond rejecting non-finite or out-of-range
-  coordinates.
-
-## Known gaps in building
-
-* Light spreads like vanilla within a chunk: sky light falls through clear
-  blocks and spreads sideways, leaves and water dim it, and torches, glowstone
-  and other glowing blocks light their surroundings. Across chunk borders only
-  daylight is carried over (from the neighbour's column heights), so a torch
-  next to a border does not light the chunk on the other side, and partial
-  blocks such as slabs and stairs do not shade light by their shape.
-* Every player receives every block change, however far away. Fine for a small
-  server; it will be limited to players who can see the chunk.
-
-## Known gaps in poses
-
-* Only sneaking and sprinting are shown. Swimming, gliding, sleeping and
-  riding are not, so other players stay upright in water.
-* Status effects (potions) are not modelled; burning is.
-
-## Known gaps in saving
-
-* Everything saved is loaded into memory when the server starts, so memory
-  grows with the number of edited chunks. Chunks nobody has touched cost nothing.
-* A save rewrites each changed region file (up to 32 by 32 chunks) in full.
-* The blocks are saved in region files; each player's position, game mode and
-  inventory are saved in `playerdata/` when they leave and at every autosave.
+(not their data) cross the wire. Upgrading to a new Minecraft version is mostly
+a data refresh rather than a code change.
 
 ## Resource goals
 
-* Idle server: a few MB of RAM, near-zero CPU.
-* Chunks stored compactly (paletted sections) and saved in region files so
-  disk usage and write amplification stay low.
-* Work done off the tick thread where possible; no per-player threads.
+* An idle server uses a few MB of RAM and next to no CPU.
+* Chunks are kept compactly (paletted sections) and only the ones near players
+  are in memory; only changed chunks are saved, and only they are written.
+* Work is done off the tick thread where it can be; there are no per-player
+  threads.

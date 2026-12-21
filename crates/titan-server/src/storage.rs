@@ -24,8 +24,9 @@
 //!
 //! Block order inside a section is `y << 8 | z << 4 | x`.
 
+use std::collections::HashSet;
 use std::fs;
-use std::io::{self, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 
 use tracing::warn;
@@ -199,6 +200,9 @@ pub struct Storage {
     dir: PathBuf,
 }
 
+/// A chunk to write into a region file: where it is, and its data (`None` to take it out).
+pub type ChunkWrite = ((i32, i32), Option<Vec<u8>>);
+
 fn file_name((rx, rz): (i32, i32)) -> String {
     format!("r.{rx}.{rz}.mca")
 }
@@ -218,59 +222,71 @@ impl Storage {
         Ok(Self { dir: dir.to_owned() })
     }
 
-    /// Loads every saved chunk, including those in Titan's older region files
-    /// (`r.X.Z.titan` in the world folder), which are replaced by `.mca`
-    /// files the next time their region is saved.
-    ///
-    /// A region file that cannot be read is renamed with a `.corrupt` suffix
-    /// and skipped, so that one bad file never stops the server or gets
-    /// overwritten by the next save.
-    pub fn load_all(&self, state_count: u32) -> io::Result<Vec<LoadedChunk>> {
-        let mut chunks = Vec::new();
-        for entry in fs::read_dir(&self.dir)? {
-            let path = entry?.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-            if name.ends_with(".tmp") {
-                let _ = fs::remove_file(&path);
-                continue;
-            }
-            let Some((rx, rz)) = parse_name(name, ".titan") else { continue };
-            // A newer `.mca` for the same region wins over the old file.
-            if self.dir.join("region").join(file_name((rx, rz))).exists() {
-                continue;
-            }
-            let loaded = fs::read(&path).map_err(|e| FormatError(e.to_string())).and_then(|bytes| {
-                let chunks = decode_region(&bytes, state_count)?;
-                match chunks.iter().find(|((x, z), _)| region_of(*x, *z) != (rx, rz)) {
-                    Some(((x, z), _)) => Err(FormatError(format!("chunk {x},{z} is in the wrong region"))),
-                    None => Ok(chunks),
+    /// The regions that have a saved file: the game's `.mca` files and Titan's older
+    /// `r.X.Z.titan` ones (left-over temporary files are cleared away on the way).
+    pub fn regions_on_disk(&self) -> io::Result<HashSet<(i32, i32)>> {
+        let mut regions = HashSet::new();
+        for (dir, extension) in [(self.dir.clone(), ".titan"), (self.dir.join("region"), ".mca")] {
+            for entry in fs::read_dir(&dir)? {
+                let path = entry?.path();
+                let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
+                if name.ends_with(".tmp") {
+                    let _ = fs::remove_file(&path);
+                    continue;
                 }
-            });
-            match loaded {
-                Ok(found) => chunks.extend(found),
-                Err(err) => {
-                    let aside = path.with_extension("titan.corrupt");
-                    warn!(file = %path.display(), %err, aside = %aside.display(), "cannot read region file; setting it aside");
-                    fs::rename(&path, &aside)?;
-                }
+                regions.extend(parse_name(name, extension));
             }
         }
-        for entry in fs::read_dir(self.dir.join("region"))? {
-            let path = entry?.path();
-            let Some(name) = path.file_name().and_then(|n| n.to_str()) else { continue };
-            if name.ends_with(".tmp") {
-                let _ = fs::remove_file(&path);
-                continue;
-            }
-            let Some((rx, rz)) = parse_name(name, ".mca") else { continue };
-            match fs::read(&path).map_err(|e| FormatError(e.to_string())).and_then(|bytes| crate::anvil::decode_region(&bytes)) {
-                Ok(found) => chunks.extend(found.into_iter().filter(|((x, z), _)| region_of(*x, *z) == (rx, rz))),
+        Ok(regions)
+    }
+
+    /// The chunks saved in one region: from its `.mca` file, or from Titan's older file if
+    /// there is no `.mca` yet.
+    ///
+    /// A region file that cannot be read is renamed with a `.corrupt` suffix and treated as
+    /// empty, so that one bad file never stops the server or gets overwritten by the next save.
+    /// The block entities saved with the chunks are put in `entities`.
+    pub fn load_region(&self, (rx, rz): (i32, i32), state_count: u32, entities: &mut Vec<crate::nbt::Tag>) -> io::Result<Vec<LoadedChunk>> {
+        let mca = self.dir.join("region").join(file_name((rx, rz)));
+        if mca.exists() {
+            return match fs::read(&mca).map_err(|e| FormatError(e.to_string())).and_then(|bytes| crate::anvil::decode_region_with(&bytes, entities)) {
+                Ok(found) => Ok(found.into_iter().filter(|((x, z), _)| region_of(*x, *z) == (rx, rz)).collect()),
                 Err(err) => {
-                    let aside = path.with_extension("mca.corrupt");
-                    warn!(file = %path.display(), %err, aside = %aside.display(), "cannot read region file; setting it aside");
-                    fs::rename(&path, &aside)?;
+                    let aside = mca.with_extension("mca.corrupt");
+                    warn!(file = %mca.display(), %err, aside = %aside.display(), "cannot read region file; setting it aside");
+                    fs::rename(&mca, &aside)?;
+                    Ok(Vec::new())
                 }
+            };
+        }
+        let legacy = self.dir.join(format!("r.{rx}.{rz}.titan"));
+        if !legacy.exists() {
+            return Ok(Vec::new());
+        }
+        let loaded = fs::read(&legacy).map_err(|e| FormatError(e.to_string())).and_then(|bytes| {
+            let chunks = decode_region(&bytes, state_count)?;
+            match chunks.iter().find(|((x, z), _)| region_of(*x, *z) != (rx, rz)) {
+                Some(((x, z), _)) => Err(FormatError(format!("chunk {x},{z} is in the wrong region"))),
+                None => Ok(chunks),
             }
+        });
+        match loaded {
+            Ok(found) => Ok(found),
+            Err(err) => {
+                let aside = legacy.with_extension("titan.corrupt");
+                warn!(file = %legacy.display(), %err, aside = %aside.display(), "cannot read region file; setting it aside");
+                fs::rename(&legacy, &aside)?;
+                Ok(Vec::new())
+            }
+        }
+    }
+
+    /// Loads every saved chunk (see [`load_region`](Self::load_region)).
+    #[cfg(test)]
+    pub fn load_all(&self, state_count: u32) -> io::Result<Vec<LoadedChunk>> {
+        let mut chunks = Vec::new();
+        for region in self.regions_on_disk()? {
+            chunks.extend(self.load_region(region, state_count, &mut Vec::new())?);
         }
         Ok(chunks)
     }
@@ -288,6 +304,61 @@ impl Storage {
         drop(file);
         fs::rename(&tmp, &path)?;
         self.remove_legacy(region)
+    }
+
+    /// Writes only some chunks into a region file that is already there (`data` from
+    /// [`crate::anvil::chunk_data`], or `None` to take a chunk out). Each new chunk goes
+    /// after the end of the file and is flushed to disk before the file's table is pointed
+    /// at it, so a crash leaves every chunk either as it was or as it is now. Returns
+    /// `false`, writing nothing, where there is no such file, where no chunk would be left
+    /// in it, or where so much of it would be space no chunk uses that it is better written
+    /// whole again (which tidies it).
+    pub fn update(&self, region: (i32, i32), chunks: &[ChunkWrite]) -> io::Result<bool> {
+        const SECTOR: usize = 4096;
+        let path = self.dir.join("region").join(file_name(region));
+        let Ok(mut file) = fs::OpenOptions::new().read(true).write(true).open(&path) else { return Ok(false) };
+        let length = file.metadata()?.len() as usize;
+        if length < 2 * SECTOR {
+            return Ok(false);
+        }
+        let mut header = vec![0u8; 2 * SECTOR];
+        file.read_exact(&mut header)?;
+        let end = length.div_ceil(SECTOR);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as u32);
+        let mut body = Vec::new();
+        for ((x, z), data) in chunks {
+            let slot = ((x & 31) + (z & 31) * 32) as usize * 4;
+            match data {
+                Some(data) => {
+                    let sectors = (5 + data.len()).div_ceil(SECTOR);
+                    if sectors > 255 {
+                        return Ok(false);
+                    }
+                    let sector = end + body.len() / SECTOR;
+                    body.extend_from_slice(&(data.len() as u32 + 1).to_be_bytes());
+                    body.push(2); // zlib
+                    body.extend_from_slice(data);
+                    body.resize(body.len().div_ceil(SECTOR) * SECTOR, 0);
+                    header[slot..slot + 3].copy_from_slice(&(sector as u32).to_be_bytes()[1..]);
+                    header[slot + 3] = sectors as u8;
+                }
+                None => header[slot..slot + 4].fill(0),
+            }
+            header[SECTOR + slot..SECTOR + slot + 4].copy_from_slice(&now.to_be_bytes());
+        }
+        // Half or more of the file would be left over from chunks written before: write it whole.
+        // No chunk left: the file goes (as the whole region is written).
+        let used = 2 + (0..1024).map(|s| usize::from(header[s * 4 + 3])).sum::<usize>();
+        if used == 2 || end + body.len() / SECTOR > 2 * used + 8 {
+            return Ok(false);
+        }
+        file.seek(SeekFrom::Start((end * SECTOR) as u64))?;
+        file.write_all(&body)?;
+        file.sync_data()?;
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&header)?;
+        file.sync_data()?;
+        Ok(true)
     }
 
     /// Deletes a region file, if it exists.
@@ -425,9 +496,9 @@ mod tests {
         let dir = temp_dir("atomic");
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
-        storage.write((0, 0), &mca(&[(1, 2, &sections, &[])])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[])])).unwrap();
         // Rewriting replaces the file and leaves no temporary behind.
-        storage.write((0, 0), &mca(&[(1, 2, &sections, &[]), (3, 4, &sections, &[])])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[]), (3, 4, &sections, &[], &[])])).unwrap();
         let names: Vec<_> = fs::read_dir(dir.join("region")).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["r.0.0.mca"]);
         // A temporary file from a crashed save is removed on the next load.
@@ -444,7 +515,7 @@ mod tests {
         let dir = temp_dir("corrupt");
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
-        storage.write((0, 0), &mca(&[(1, 2, &sections, &[])])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[])])).unwrap();
         fs::write(dir.join("region").join("r.1.0.mca"), b"not a region file").unwrap();
         let chunks = storage.load_all(37_840).unwrap();
         assert_eq!(chunks.len(), 1, "only the intact region loads");
@@ -461,7 +532,7 @@ mod tests {
         let sections = sample_sections();
         fs::write(dir.join("r.0.0.titan"), encode_region(&[(1, 2, &sections)])).unwrap();
         assert_eq!(storage.load_all(37_840).unwrap().len(), 1);
-        storage.write((0, 0), &crate::anvil::encode_region(&[(1, 2, &sections, &[])])).unwrap();
+        storage.write((0, 0), &crate::anvil::encode_region(&[(1, 2, &sections, &[], &[])])).unwrap();
         assert!(!dir.join("r.0.0.titan").exists());
         assert_eq!(storage.load_all(37_840).unwrap().len(), 1);
         fs::remove_dir_all(&dir).unwrap();

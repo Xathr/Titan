@@ -310,10 +310,10 @@ impl Shared {
         let biome = registry_entry_id("worldgen/biome", biome).unwrap_or(0);
         let seed = self.world.seed();
         let saved = !self.config.world_dir.as_os_str().is_empty();
-        let world = if saved { World::open_with(biome, blocks, &self.config.world_dir.join(folder), kind, seed)? } else { World::with_generator(biome, blocks, kind, seed) };
+        let world = if saved { World::open_with(biome, blocks, &dimension_dir(&self.config.world_dir, folder), kind, seed)? } else { World::with_generator(biome, blocks, kind, seed) };
         let fight = crate::dragon::Fight::default();
         if saved {
-            fight.set_folder(self.config.world_dir.join(folder));
+            fight.set_folder(dimension_dir(&self.config.world_dir, folder));
         }
         Ok(Self {
             fight,
@@ -327,14 +327,14 @@ impl Shared {
             vehicles: {
                 let vehicles = crate::vehicles::Vehicles::default();
                 if saved {
-                    vehicles.set_folder(&self.config.world_dir.join(folder));
+                    vehicles.set_folder(&dimension_dir(&self.config.world_dir, folder));
                 }
                 vehicles
             },
             frames: {
                 let frames = crate::frames::Frames::default();
                 if saved {
-                    frames.set_folder(&self.config.world_dir.join(folder));
+                    frames.set_folder(&dimension_dir(&self.config.world_dir, folder));
                 }
                 frames
             },
@@ -344,7 +344,7 @@ impl Shared {
             vaults: {
                 let vaults = crate::archaeology::Vaults::default();
                 if saved {
-                    vaults.set_folder(&self.config.world_dir.join(folder));
+                    vaults.set_folder(&dimension_dir(&self.config.world_dir, folder));
                 }
                 vaults
             },
@@ -357,10 +357,17 @@ impl Shared {
             dim,
             all: OnceLock::new(),
             kept: OnceLock::new(),
-            portals: crate::portal::Portals::load(saved.then(|| self.config.world_dir.join(folder))),
+            portals: crate::portal::Portals::load(saved.then(|| dimension_dir(&self.config.world_dir, folder))),
             players: self.players.in_dim(dim),
             drops: crate::drops::Drops::default(),
-            mobs: crate::mobs::Mobs::default(),
+            mobs: {
+                // The creatures of fortresses, bastions and end cities, as they were left.
+                let mobs = crate::mobs::Mobs::default();
+                if saved {
+                    mobs.load(&dimension_dir(&self.config.world_dir, folder));
+                }
+                mobs
+            },
             config: self.config.clone(),
             config_data: self.config_data.clone(),
             world,
@@ -651,5 +658,50 @@ impl Shared {
         for f in self.weather_frames() {
             self.players.broadcast_everywhere(f);
         }
+    }
+}
+
+impl Shared {
+    /// This dimension's folder, if the world is saved: the world folder for the overworld.
+    pub fn folder(&self) -> Option<std::path::PathBuf> {
+        if self.config.world_dir.as_os_str().is_empty() {
+            return None;
+        }
+        Some(match self.dim {
+            0 => self.config.world_dir.clone(),
+            1 => dimension_dir(&self.config.world_dir, "DIM-1"),
+            _ => dimension_dir(&self.config.world_dir, "DIM1"),
+        })
+    }
+}
+
+/// Where a dimension's folder is: inside the world folder (`DIM-1` for the nether, `DIM1`
+/// for the end), as the game keeps them; or, for a world that came from Paper, which keeps
+/// them in folders beside it (`world_nether/DIM-1`, `world_the_end/DIM1`), there.
+pub fn dimension_dir(world: &std::path::Path, folder: &str) -> std::path::PathBuf {
+    let ours = world.join(folder);
+    let name = world.file_name().map_or_else(|| "world".to_owned(), |n| n.to_string_lossy().into_owned());
+    let paper = world.with_file_name(format!("{name}_{}", if folder == "DIM-1" { "nether" } else { "the_end" })).join(folder);
+    if !ours.join("region").exists() && paper.join("region").exists() { paper } else { ours }
+}
+
+#[cfg(test)]
+mod dimension_tests {
+    use super::*;
+
+    #[test]
+    fn a_papers_nether_and_end_are_found_beside_the_world() {
+        let base = std::env::temp_dir().join(format!("titan-dims-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let world = base.join("world");
+        assert_eq!(dimension_dir(&world, "DIM-1"), world.join("DIM-1"), "a new world keeps them inside, as the game does");
+        std::fs::create_dir_all(base.join("world_nether").join("DIM-1").join("region")).unwrap();
+        std::fs::create_dir_all(base.join("world_the_end").join("DIM1").join("region")).unwrap();
+        assert_eq!(dimension_dir(&world, "DIM-1"), base.join("world_nether").join("DIM-1"));
+        assert_eq!(dimension_dir(&world, "DIM1"), base.join("world_the_end").join("DIM1"));
+        // Once the game's own layout has regions, that is the one used.
+        std::fs::create_dir_all(world.join("DIM-1").join("region")).unwrap();
+        assert_eq!(dimension_dir(&world, "DIM-1"), world.join("DIM-1"));
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

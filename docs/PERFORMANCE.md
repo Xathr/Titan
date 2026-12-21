@@ -52,15 +52,17 @@ Measured against the first version of each:
 Only chunks that players have changed are saved. Each is stored as packed
 palettes (the same form as in memory), typically 1 to 2 KB per edited chunk for
 ordinary building, and a chunk edited back to its original state is not stored.
-Writes are limited to the regions that changed.
+Writes are limited to the chunks that changed.
 
 ## Known costs
 
 * A joining player is sent about 2 MB of chunk data (view distance 8). It is
   cheap for the server, but it is bandwidth; lowering `view_distance` reduces
   it quickly (distance 4 is about a quarter).
-* Everything saved is loaded into memory at startup, so memory grows with the
-  amount built (about 2 KB per edited chunk of ordinary building).
+* Saved chunks are read a region at a time when someone comes near and let go
+  of when nobody is, so only what is built near players takes memory (about
+  2 KB per edited chunk of ordinary building). 6,400 saved chunks took 80 MB
+  when all were read at startup; the server now starts in 15 MB either way.
 
 ## Measuring it yourself
 

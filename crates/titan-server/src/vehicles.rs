@@ -207,7 +207,7 @@ impl Vehicles {
         let store = self.list().last().and_then(|v| v.store);
         if let Some(n) = store {
             let seed = shared.world.seed() ^ (at.0 as u64).wrapping_mul(31) ^ (at.2 as u64).wrapping_mul(17);
-            shared.world.entities().set_chest(store_pos(n), crate::loot::fill(loot, seed, at, 27));
+            shared.world.entities().set_chest(store_pos(n), crate::loot::fill(loot, seed, at, 27, &mut |_| None));
         }
     }
 
@@ -258,6 +258,11 @@ impl Vehicles {
     }
 
     /// Where the vehicle a player rides is, if they ride one.
+    /// Whether a boat (something a player can stand on) is within `reach` of a spot.
+    pub fn boat_near(&self, at: (f64, f64, f64), reach: f64) -> bool {
+        self.list().iter().any(|v| !v.on_rails() && (v.pos.0 - at.0).powi(2) + (v.pos.1 - at.1).powi(2) + (v.pos.2 - at.2).powi(2) <= reach * reach)
+    }
+
     pub fn ridden_by(&self, rider: Uuid) -> Option<(f64, f64, f64)> {
         self.list().iter().find(|v| v.rider.is_some_and(|r| r.0 == rider)).map(|v| v.pos)
     }

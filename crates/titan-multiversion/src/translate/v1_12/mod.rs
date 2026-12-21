@@ -19,7 +19,7 @@ mod world;
 #[cfg(test)]
 mod tests;
 
-pub use items::{item_down, item_up, legacy_text};
+pub use items::{item_down, item_up, legacy_text, text_from_legacy};
 
 use super::data_1_12 as d;
 use super::v1_13::minor::{advancements, equipment, items as item_list, Ops};

@@ -106,7 +106,7 @@ impl Fight {
             return;
         }
         state.loaded = true;
-        state.rng = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64) | 1;
+        state.rng = if cfg!(test) { 7 } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(7, |d| d.as_nanos() as u64) | 1 };
         let Some(file) = self.file.lock().unwrap_or_else(|e| e.into_inner()).clone() else { return };
         let Ok(text) = std::fs::read_to_string(file) else { return };
         for line in text.lines() {

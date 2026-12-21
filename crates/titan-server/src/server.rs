@@ -49,7 +49,7 @@ impl Server {
         let world = if config.world_dir.as_os_str().is_empty() {
             "in memory only".to_owned()
         } else {
-            format!("saved in \"{}\", {} edited chunks", config.world_dir.display(), self.shared.world.edited_chunks())
+            format!("saved in \"{}\", {} saved regions (read when needed)", config.world_dir.display(), self.shared.world.unloaded_regions())
         };
         let world = format!("{} (seed {}), {world}", self.shared.world.kind().name(), self.shared.world.seed() as i64);
         match self.local_addr() {
@@ -203,9 +203,10 @@ async fn save_world(shared: &Arc<Shared>) {
     shared.maps.save();
     shared.statistics.save();
     shared.advancements.save();
-    if !shared.config.world_dir.as_os_str().is_empty() {
-        let mobs = shared.clone();
-        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || mobs.mobs.save(&mobs.config.world_dir)).await {
+    // The creatures each dimension keeps, in its own folder.
+    for dim in shared.dimensions() {
+        let Some(folder) = dim.folder() else { continue };
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.mobs.save(&folder).and_then(|()| dim.mobs.save_for_the_game(&folder))).await {
             error!(%err, "could not save the creatures of structures");
         }
     }
@@ -243,6 +244,8 @@ mod tests {
             autosave_seconds: 0,
             online_mode: false,
             world_type: "flat".to_owned(),
+            // The players of these tests build and fly freely unless a test says otherwise.
+            default_gamemode: "creative".to_owned(),
             plugins: false,
             // The players of these tests may use every command.
             public_commands: crate::commands::NAMES.iter().map(|c| (*c).to_owned()).collect(),
@@ -484,7 +487,8 @@ mod tests {
         use titan_protocol::WriteExt;
         let mut body = Vec::new();
         body.write_f64(x);
-        body.write_f64(64.0);
+        // On the grass of the flat world.
+        body.write_f64(-60.0);
         body.write_f64(z);
         body.write_u8(1);
         (titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, body)
@@ -543,9 +547,12 @@ mod tests {
         let (addr, _shutdown) = start().await;
         let mut s = login_and_join(addr, "Walker").await;
 
-        // One chunk east: the centre moves and a new column of 5 chunks arrives.
-        let (id, body) = move_packet(17.0, 0.5);
-        write_packet(&mut s, id, &body).await.unwrap();
+        // One chunk east (walked, not jumped: too far at once is refused): the centre
+        // moves and a new column of 5 chunks arrives.
+        for x in [6.0, 12.0, 17.0] {
+            let (id, body) = move_packet(x, 0.5);
+            write_packet(&mut s, id, &body).await.unwrap();
+        }
         let raw = loop {
             let raw = read_packet(&mut s).await.unwrap();
             if raw.id == SetCenterChunk::ID {
@@ -1300,6 +1307,77 @@ mod tests {
         assert_eq!(again, there);
     }
 
+    /// The game's checks on moves: a jump too far and a step into a wall put the player
+    /// back, and hovering in the air gets them disconnected.
+    #[tokio::test]
+    async fn moves_too_far_into_walls_or_hovering_are_refused() {
+        use titan_protocol::packets::play::{PlayDisconnect, SyncPlayerPosition};
+        use titan_protocol::{Reader, WriteExt};
+        let config = Config { default_gamemode: "survival".into(), ..test_config() };
+        let timing = PlayTiming { tick_interval: Duration::from_millis(5), ..PlayTiming::default() };
+        let server = Server::bind_with_timing(config, timing).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_tx, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut s = login_and_join(addr, "Cheater").await;
+        async fn step(s: &mut TcpStream, at: (f64, f64, f64)) {
+            let mut body = Vec::new();
+            body.write_f64(at.0);
+            body.write_f64(at.1);
+            body.write_f64(at.2);
+            body.write_u8(0);
+            write_packet(s, titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, &body).await.unwrap();
+        }
+        // Waits to be put back; takes it in, and says where to.
+        async fn put_back(s: &mut TcpStream) -> (f64, f64, f64) {
+            let body = loop {
+                let raw = tokio::time::timeout(Duration::from_secs(5), read_packet(s)).await.expect("put back").unwrap();
+                if raw.id == SyncPlayerPosition::ID {
+                    break raw.body;
+                }
+            };
+            let mut r = Reader::new(&body);
+            let id = r.read_varint().unwrap();
+            let at = (r.read_f64().unwrap(), r.read_f64().unwrap(), r.read_f64().unwrap());
+            let mut accept = Vec::new();
+            accept.write_varint(id);
+            write_packet(s, titan_protocol::packets::play::serverbound::ACCEPT_TELEPORTATION, &accept).await.unwrap();
+            at
+        }
+        let home = (0.5, -60.0, 0.5);
+        step(&mut s, home).await;
+        // Twenty blocks in one move.
+        step(&mut s, (20.5, -60.0, 0.5)).await;
+        assert_eq!(put_back(&mut s).await, home);
+        // Through a wall of stone two blocks high.
+        let stone = shared.world.blocks().state_of("stone").unwrap();
+        shared.edit_many(&[((2, -60, 0), stone), ((2, -59, 0), stone)]);
+        step(&mut s, home).await;
+        step(&mut s, (2.5, -60.0, 0.5)).await;
+        assert_eq!(put_back(&mut s).await, home);
+        // Past it, in one hop: the end is clear, but the way there goes through the wall.
+        step(&mut s, home).await;
+        step(&mut s, (4.5, -60.0, 0.5)).await;
+        assert_eq!(put_back(&mut s).await, home, "moved wrongly");
+        // Up in the air and staying there: after 80 ticks, out.
+        step(&mut s, home).await;
+        let air = (0.5, -55.0, 0.5);
+        let reason = loop {
+            step(&mut s, air).await;
+            let raw = match tokio::time::timeout(Duration::from_millis(5), read_packet(&mut s)).await {
+                Ok(raw) => raw.unwrap(),
+                Err(_) => continue,
+            };
+            if raw.id == PlayDisconnect::ID {
+                break String::from_utf8_lossy(&raw.body).into_owned();
+            }
+        };
+        assert!(reason.contains("Flying is not enabled"), "{reason}");
+    }
+
     /// A client going through portals as a real one does: it keeps sending its
     /// old place for a moment, then takes the new one and stands in the portal
     /// it arrived by. It is not sent back until it steps out and in again, and
@@ -1403,8 +1481,17 @@ mod tests {
             }
         }
         const SYNC_POSITION: i32 = <titan_protocol::packets::play::SyncPlayerPosition as Packet>::ID;
+        // Puts the player somewhere far (a move that long would be refused), as `/tp` does.
+        async fn put(shared: &Shared, s: &mut Out, rx: &mut In, at: (f64, f64, f64)) {
+            shared.players.teleport("Traveller", at).expect("online");
+            let body = expect(s, rx, SYNC_POSITION).await;
+            let mut accept = Vec::new();
+            accept.write_varint(Reader::new(&body).read_varint().unwrap());
+            write_packet(s, titan_protocol::packets::play::serverbound::ACCEPT_TELEPORTATION, &accept).await.unwrap();
+            step(s, at).await;
+        }
         let start = (12.0, -60.0, 20.5);
-        step(&mut s, start).await;
+        put(&shared, &mut s, &mut rx, start).await;
         let there = trip(&mut s, &mut rx, start).await;
         assert!(crate::portal::inside(&nether, there), "{there:?}");
         stay(&mut s, &mut rx, there).await;
@@ -1413,11 +1500,11 @@ mod tests {
         build(&nether, bx, by, bz);
         let second = (f64::from(bx) + 1.0, f64::from(by), f64::from(bz) + 0.5);
         // Out of the first for long enough (half a second, checked four times a second), and into the second.
-        step(&mut s, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
+        put(&shared, &mut s, &mut rx, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
         stay(&mut s, &mut rx, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
         step(&mut s, (there.0, there.1 + 10.0, there.2 + 5.0)).await;
         tokio::time::sleep(Duration::from_millis(100)).await;
-        step(&mut s, second).await;
+        put(&shared, &mut s, &mut rx, second).await;
         let home = trip(&mut s, &mut rx, second).await;
         assert!(crate::portal::inside(&shared, home), "{home:?}");
         stay(&mut s, &mut rx, home).await;
@@ -1736,6 +1823,86 @@ mod tests {
         let (_, body) = next_of(&mut alice, &[DamageEvent::ID]).await;
         assert_eq!(titan_protocol::Reader::new(&body).read_varint().unwrap(), bob_id);
         next_of(&mut bob, &[SetEntityMotion::ID]).await;
+    }
+
+    /// A player who walks under a ceiling one block high crawls, and others see them lying
+    /// down; out again, they stand.
+    #[tokio::test]
+    async fn a_player_under_a_low_ceiling_is_seen_crawling() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{DataEntry, SetEntityData, entity_data};
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut crawler = login_and_join(addr, "Crawler").await;
+        let mut watcher = login_and_join(addr, "Watcher").await;
+        let stone = shared.world.blocks().state_of("stone").unwrap();
+        shared.edit_many(&[((3, -59, 0), stone)]);
+        let step = |x: f64| {
+            let mut body = Vec::new();
+            body.write_f64(x);
+            body.write_f64(-60.0);
+            body.write_f64(0.5);
+            body.write_u8(1);
+            body
+        };
+        // Waits for a Set Entity Data that gives this pose.
+        async fn wait_for(watcher: &mut TcpStream, want: i32) {
+            let mut wanted = Vec::new();
+            titan_protocol::Encode::encode(&SetEntityData { entity_id: 0, entries: vec![DataEntry::Pose(want)] }, &mut wanted);
+            let wanted = &wanted[1..wanted.len() - 1];
+            loop {
+                let (_, body) = next_of(watcher, &[SetEntityData::ID]).await;
+                if body.windows(wanted.len()).any(|w| w == wanted) {
+                    return;
+                }
+            }
+        }
+        write_packet(&mut crawler, titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, &step(1.5)).await.unwrap();
+        write_packet(&mut crawler, titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, &step(3.5)).await.unwrap();
+        wait_for(&mut watcher, entity_data::POSE_SWIMMING).await;
+        write_packet(&mut crawler, titan_protocol::packets::play::serverbound::MOVE_PLAYER_POS, &step(5.5)).await.unwrap();
+        wait_for(&mut watcher, entity_data::POSE_STANDING).await;
+    }
+
+    /// With `old_combat` on, a hit is by 1.8's rules: an iron sword deals 1.8's seven, and
+    /// a second swing straight after hits as hard as the first.
+    #[tokio::test]
+    async fn old_combat_hits_by_1_8_rules() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{SetHealth, SpawnPlayer};
+        let server = Server::bind_with_timing(Config { old_combat: "everyone".into(), ..test_config() }, PlayTiming::default()).await.unwrap();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut alice = login_and_join(addr, "Alice").await;
+        let mut bob = login_and_join(addr, "Bob").await;
+        let (_, body) = next_of(&mut alice, &[SpawnPlayer::ID]).await;
+        let bob_id = titan_protocol::Reader::new(&body).read_varint().unwrap();
+        pick_item(&mut alice, 36, crate::drops::item_named("iron_sword").unwrap()).await;
+        select_slot(&mut alice, 0).await;
+        // Bob heals nothing back meanwhile.
+        command(&mut alice, "gamerule natural_health_regeneration false").await;
+        for s in [&mut alice, &mut bob] {
+            command(s, "gamemode survival").await;
+            wait_for_chat(s, "Survival").await;
+        }
+        let mut body = Vec::new();
+        body.write_varint(bob_id);
+        write_packet(&mut alice, titan_protocol::packets::play::serverbound::ATTACK, &body).await.unwrap();
+        let (_, health) = next_of(&mut bob, &[SetHealth::ID]).await;
+        assert_eq!(titan_protocol::Reader::new(&health).read_f32().unwrap(), 13.0, "seven, not the current game's six");
+        // Once Bob can be hurt again, a swing with no wait at all still hits for seven.
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        write_packet(&mut alice, titan_protocol::packets::play::serverbound::ATTACK, &body).await.unwrap();
+        let (_, health) = next_of(&mut bob, &[SetHealth::ID]).await;
+        assert_eq!(titan_protocol::Reader::new(&health).read_f32().unwrap(), 6.0);
     }
 
     #[tokio::test]
@@ -2394,8 +2561,9 @@ mod tests {
 
         // Second run, same directory: the changes are still there.
         let (addr, shared, stop, finished) = start_saving(&dir, 0).await;
-        assert_eq!(shared.world.edited_chunks(), 1);
+        assert_eq!(shared.world.edited_chunks(), 0, "saved chunks are read when needed, not at startup");
         assert_eq!(shared.world.block_at(3, -60, 0), Some(1), "the placed stone");
+        assert_eq!(shared.world.edited_chunks(), 1);
         assert_eq!(shared.world.block_at(1, -61, 0), Some(0), "the broken grass");
         assert_eq!(shared.world.block_at(5, -61, 5), Some(9), "everything else is the flat world");
 
@@ -2438,7 +2606,8 @@ mod tests {
         std::fs::create_dir_all(dir.join("region")).unwrap();
         std::fs::write(dir.join("region").join("r.0.0.mca"), b"this is not a region file").unwrap();
         let (_addr, shared, stop, finished) = start_saving(&dir, 0).await;
-        assert_eq!(shared.world.edited_chunks(), 0, "the damaged file is ignored");
+        assert_eq!(shared.world.block_at(0, -61, 0), Some(9), "the damaged file is ignored");
+        assert_eq!(shared.world.edited_chunks(), 0);
         assert!(dir.join("region").join("r.0.0.mca.corrupt").exists(), "and kept aside for inspection");
         stop.send(()).unwrap();
         finished.await.unwrap();

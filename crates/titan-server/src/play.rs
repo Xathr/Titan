@@ -4,7 +4,7 @@ use std::time::Instant;
 
 use titan_protocol::packets::configuration::ClientInformation;
 use titan_protocol::packets::play::{
-    ChatCommand, CommandAction, PlayerCommand, PlayerInput, Punch, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
+    ChatCommand, SignedChatCommand, CommandAction, PlayerCommand, PlayerInput, Punch, ChatMessage, ChunkBatchFinished, Commands, PlayerAction, SetCarriedItem,
     SetCreativeModeSlot, UseItem, UseItemOn, ChunkBatchStart, GameEvent, KeepAlive,
     KeepAliveResponse, LoginPlay, PlayDisconnect, PlayerAbilities, PlayerInfoUpdate, PlayerMove,
     SetCenterChunk, SetDefaultSpawnPosition, SyncPlayerPosition, SystemChat, serverbound,
@@ -436,6 +436,9 @@ where
     // After a trip, the client's moves are from where it was until it has
     // taken in the new place, and are passed over as the game does.
     let mut awaiting_teleport = false;
+    // The game's checks on how the player moves, and the number for the next time they are put back.
+    let mut moves = crate::movement::MoveCheck::default();
+    let mut put_back_id = 100;
     // A move to another dimension (or a respawn), to make after this turn:
     // the dimension, where (or `None` to go by a portal), and what the client keeps.
     let mut travel: Option<Trip> = None;
@@ -496,6 +499,7 @@ where
             }
             packet = r.next_packet() => {
                 let mut packet = packet?;
+                let mut steered = false;
                 // A boat steered by its rider moves the rider too: from here on it
                 // is handled as the player moving there (chunks follow them).
                 if packet.id == serverbound::MOVE_VEHICLE {
@@ -509,8 +513,35 @@ where
                         titan_protocol::WriteExt::write_f64(&mut body, z);
                         titan_protocol::WriteExt::write_u8(&mut body, 1);
                         packet = titan_protocol::RawPacket { id: serverbound::MOVE_PLAYER_POS, body };
+                        steered = true;
                     }
                 }
+                // Moved by the server (`/tp`): their moves are from where they were until the game takes that in.
+                if matches!(packet.id, serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY) && slot.take_put() {
+                    awaiting_teleport = true;
+                }
+                // Too far at once, into a block, or hovering: the game's checks (riders are moved by what they ride).
+                let verdict = match packet.id {
+                    serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY if !awaiting_teleport && !steered => match PlayerMove::decode(packet.id, &packet.body) {
+                        Ok(mv) if is_sane(&mv) => {
+                            let mover = crate::movement::Mover {
+                                at: slot.position(),
+                                game_mode: slot.game_mode(),
+                                gliding: slot.is_gliding(),
+                                height: slot.height(),
+                                sleeping: slot.sleeping().is_some(),
+                                levitating: vitals.effects.has(crate::effects::id::LEVITATION),
+                            };
+                            match moves.judge(&shared, &mover, mv.position, mv.on_ground, shared.world_ticks()) {
+                                crate::movement::Verdict::Fine => crate::movement::Verdict::Fine,
+                                _ if shared.vehicles.ridden_by(slot.uuid()).is_some() || shared.mobs.ridden_by(slot.uuid()).is_some() => crate::movement::Verdict::Fine,
+                                refused => refused,
+                            }
+                        }
+                        _ => crate::movement::Verdict::Fine,
+                    },
+                    _ => crate::movement::Verdict::Fine,
+                };
                 slot.note_packet(packet.id);
                 match packet.id {
                     serverbound::KEEP_ALIVE => {
@@ -526,6 +557,27 @@ where
                     | serverbound::MOVE_PLAYER_POS_ROT
                     | serverbound::MOVE_PLAYER_ROT
                     | serverbound::MOVE_PLAYER_STATUS_ONLY
+                        if verdict != crate::movement::Verdict::Fine =>
+                    {
+                        if verdict == crate::movement::Verdict::Floating {
+                            tracing::warn!("{name} was kicked for floating too long!");
+                            return kick(w, name, &crate::lang::tr("kick_flying")).await;
+                        }
+                        let (x, y, z) = slot.position();
+                        match verdict {
+                            crate::movement::Verdict::TooQuick => tracing::warn!("{name} moved too quickly!"),
+                            crate::movement::Verdict::Wrongly => tracing::warn!("{name} moved wrongly!"),
+                            _ => tracing::debug!("{name} moved into a block"),
+                        }
+                        // Put back where the server has them, and their moves passed over until the game has taken that in.
+                        put_back_id += 1;
+                        write_typed(w, &SyncPlayerPosition { teleport_id: put_back_id, x, y, z, yaw: 0.0, pitch: 0.0, keep_look: true }).await?;
+                        awaiting_teleport = true;
+                    }
+                    serverbound::MOVE_PLAYER_POS
+                    | serverbound::MOVE_PLAYER_POS_ROT
+                    | serverbound::MOVE_PLAYER_ROT
+                    | serverbound::MOVE_PLAYER_STATUS_ONLY
                         if awaiting_teleport => {}
                     serverbound::MOVE_PLAYER_POS
                     | serverbound::MOVE_PLAYER_POS_ROT
@@ -536,6 +588,9 @@ where
                             return kick(w, name, &crate::lang::tr("kick_bad_move")).await;
                         }
                         slot.apply_move(&mv);
+                        if let Some(at) = mv.position {
+                            update_pose(&shared, slot, at);
+                        }
                         // Plugins hear of each step into another block.
                         if let Some((x, y, z)) = mv.position.filter(|_| shared.plugins.wants("on_move")) {
                             let block = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
@@ -866,8 +921,14 @@ where
                         let hit: titan_protocol::packets::play::Attack = packet.decode()?;
                         if slot.game_mode() != 3 && !vitals.is_dead() {
                             let item = slot.held_item().and_then(crate::drops::item_name);
+                            // 1.8's rules, for those `old_combat` gives them to: no cooldown, no sweep.
+                            let old = match shared.config.old_combat.as_str() {
+                                "everyone" => true,
+                                "1.8_players" => slot.game_protocol() <= 47,
+                                _ => false,
+                            };
                             // A swing made before the weapon has recovered is weaker (`Player.attack`).
-                            let strength = crate::combat::charge(last_attack.elapsed().as_secs_f32(), crate::combat::attack_cooldown(item));
+                            let strength = if old { 1.0 } else { crate::combat::charge(last_attack.elapsed().as_secs_f32(), crate::combat::attack_cooldown(item)) };
                             last_attack = Instant::now();
                             let full = strength > 0.9;
                             // A full swing while sprinting knocks further.
@@ -875,12 +936,14 @@ where
                             // A full one while falling is a critical hit: not sprinting, not blinded,
                             // and not in water or on a ladder (which end a fall).
                             let falling = last_move.is_some_and(|(_, on_ground)| !on_ground) && vitals.is_falling();
-                            let critical = full && falling && !slot.is_sprinting() && !vitals.effects.has(crate::effects::id::BLINDNESS);
+                            // (1.8 let a sprinting player strike one too.)
+                            let critical = full && falling && (old || !slot.is_sprinting()) && !vitals.effects.has(crate::effects::id::BLINDNESS);
                             // Strength adds to a hit and weakness takes from it.
-                            let base = (crate::combat::attack_damage(item) + vitals.effects.attack_bonus()).max(0.0) * strength * if critical { 1.5 } else { 1.0 };
+                            let damage = if old { crate::combat::old_attack_damage(item) } else { crate::combat::attack_damage(item) };
+                            let base = (damage + vitals.effects.attack_bonus()).max(0.0) * strength * if critical { 1.5 } else { 1.0 };
                             // A full swing of a sword, on the ground and moving no faster than a walk, sweeps.
                             let walking = stride.is_some_and(|(_, at, across, on_ground)| on_ground && (at.elapsed() > std::time::Duration::from_millis(100) || across < 0.25));
-                            let sweep = full && !critical && !sprint_blow && walking && item.is_some_and(|n| n.ends_with("_sword"));
+                            let sweep = !old && full && !critical && !sprint_blow && walking && item.is_some_and(|n| n.ends_with("_sword"));
                             let me = slot.position();
                             let weapon = slot.held_stack();
                             // Half a block of push for each level of knockback, and half for a sprint, in tenths.
@@ -960,6 +1023,8 @@ where
                         vitals.forget_fall();
                         last_move = None;
                         awaiting_teleport = false;
+                        slot.take_put();
+                        moves.reset();
                     }
                     serverbound::CLIENT_COMMAND => {
                         let command: titan_protocol::packets::play::ClientCommand = packet.decode()?;
@@ -998,6 +1063,12 @@ where
                             container::open_cart(&shared, slot, &hotbar, store, kind);
                         } else if hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking() && shared.vehicles.mount(&shared, (slot.uuid(), slot.entity_id()), entity) {
                             // In it now (or it was taken).
+                        } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) == Some("name_tag") && crate::enchant::name(&crate::menu::Stack::from_raw(&held)).is_some_and(|name| shared.mobs.name(&shared, entity, name)) {
+                            // Named: the tag is used up.
+                            if slot.game_mode() == 0 {
+                                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                            }
                         } else if let Some(used) = (hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking()).then(|| shared.mobs.ride(&shared, (slot.uuid(), slot.entity_id()), entity, slot.held_item().and_then(crate::drops::item_name))).flatten() {
                             // Saddled it (the saddle is used up), or got on.
                             if used && slot.game_mode() == 0 {
@@ -1015,7 +1086,7 @@ where
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                 write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
                             }
-                        } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name).is_some_and(|item| item.ends_with("_dye") && shared.mobs.dye(&shared, entity, item)) {
+                        } else if hand == 0 && slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name).is_some_and(|item| item.ends_with("_dye") && shared.mobs.dye(&shared, entity, slot.uuid(), item)) {
                             // The dye is used up.
                             if slot.game_mode() == 0 {
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
@@ -1167,8 +1238,15 @@ where
                             }
                         }
                     }
-                    serverbound::CHAT_COMMAND => {
-                        let command: ChatCommand = packet.decode()?;
+                    // older games' commands come signed (the translator sends them so); only the
+                    // command itself is used
+                    serverbound::CHAT_COMMAND | serverbound::CHAT_COMMAND_SIGNED => {
+                        let command: ChatCommand = if packet.id == serverbound::CHAT_COMMAND {
+                            packet.decode()?
+                        } else {
+                            let signed: SignedChatCommand = packet.decode()?;
+                            ChatCommand { command: signed.command }
+                        };
                         match chat_limit.check(Instant::now()) {
                             ChatVerdict::Allow => {}
                             ChatVerdict::Drop => {
@@ -1548,6 +1626,7 @@ where
                             eating = None;
                             if let Some(food) = crate::iteminfo::food_of(item) {
                                 if vitals.can_eat(food.always) {
+                                    let eaten = slot.held_stack();
                                     if let Some(left) = slot.use_one(hotbar_slot) {
                                         write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hotbar_slot), stack: left }).await?;
                                     }
@@ -1562,6 +1641,10 @@ where
                                         .collect();
                                     if name == "honey_bottle" {
                                         given.push(crate::effects::Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 0 });
+                                    }
+                                    // A suspicious stew gives the effect it was made with.
+                                    if let Some((id, ticks)) = crate::trades::stew_effect(&eaten) {
+                                        given.push(crate::effects::Effect { id, amplifier: 0, ticks });
                                     }
                                     if !given.is_empty() {
                                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
@@ -1924,6 +2007,45 @@ fn player_push((dx, dz): (f64, f64), push: u32) -> (f64, f64) {
     let across = if push > 0 { 0.2 + f64::from(push) / 10.0 } else { 0.4 };
     let scale = across / 0.4 / flat;
     (dx * scale, dz * scale)
+}
+
+/// Whether a player swims, and the pose they are in where the one they want does not fit
+/// (`Player.updateSwimming` and `updatePlayerPose`): a player sprinting with their eyes and
+/// feet in water swims, and keeps swimming while sprinting in water; one standing where only
+/// crouching fits crouches, and where only a body lying down fits, crawls.
+fn update_pose(shared: &Shared, slot: &PlayerSlot<'_>, at: (f64, f64, f64)) {
+    use titan_protocol::packets::play::entity_data::{POSE_CROUCHING, POSE_SWIMMING};
+    let blocks = shared.world.blocks();
+    let water = |y: f64| shared.world.block_at_resident(at.0.floor() as i32, y.floor() as i32, at.2.floor() as i32).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+    let sprinting = slot.is_sprinting() && slot.game_mode() != 3;
+    let swimming = if slot.is_swimming() { sprinting && (water(at.1) || water(at.1 + 0.5)) } else { sprinting && water(at.1) && water(at.1 + 1.62) };
+    if swimming != slot.is_swimming() {
+        slot.set_swimming(swimming);
+    }
+    // Spectators go through everything, and a sleeper lies where the bed is.
+    if slot.game_mode() == 3 || slot.sleeping().is_some() {
+        slot.set_squeezed(None);
+        return;
+    }
+    let world = crate::physics::World { shared, on_lava: false };
+    let fits = |height: f64| {
+        let body = crate::physics::Aabb::of(at, 0.6, height);
+        let shrunk = crate::physics::Aabb { min: body.min.map(|v| v + 1e-7), max: body.max.map(|v| v - 1e-7) };
+        !world.collides(&shrunk)
+    };
+    // Where not even crawling fits (inside a block), the pose is left as it was.
+    if !fits(0.6) {
+        return;
+    }
+    let wanted = if slot.is_gliding() || swimming { 0.6 } else if slot.is_sneaking() { 1.5 } else { 1.8 };
+    let squeezed = if fits(wanted) {
+        None
+    } else if fits(1.5) {
+        Some(POSE_CROUCHING)
+    } else {
+        Some(POSE_SWIMMING)
+    };
+    slot.set_squeezed(squeezed);
 }
 
 /// A sword's sweep (`Player.doSweepAttack`): whatever lives within a block across and a quarter up

@@ -95,16 +95,7 @@ impl PlayerData {
         let inventory = self
             .slots
             .iter()
-            .filter_map(|(slot, stack)| {
-                let (id, count) = parse_stack(stack)?;
-                let name = item_names().get(id as usize)?;
-                Some(compound([
-                    ("Slot", Tag::Byte(inventory_slot(*slot)? as i8)),
-                    ("id", Tag::String(format!("minecraft:{name}"))),
-                    ("count", Tag::Int(count)),
-                    ("titan_stack", Tag::ByteArray(stack.clone())),
-                ]))
-            })
+            .filter_map(|(slot, stack)| item_tag(inventory_slot(*slot)? as i8, stack))
             .collect();
         let (a, b) = (uuid.as_u128() >> 64, uuid.as_u128());
         let mut tag = compound([
@@ -145,12 +136,7 @@ impl PlayerData {
                 // Files from before stacks were kept in one form may hold one from the
                 // creative inventory still in the form the game sent it in: put right.
                 Some(Tag::ByteArray(raw)) if !fixed => titan_protocol::packets::play::trusted_stack(raw).filter(|t| t != raw && t.len() >= 4).unwrap_or_else(|| raw.clone()),
-                Some(Tag::ByteArray(raw)) => raw.clone(),
-                _ => {
-                    let name = item.get("id").and_then(Tag::as_str)?;
-                    let id = item_names().iter().position(|n| name.strip_prefix("minecraft:").unwrap_or(name) == *n)?;
-                    build_stack(id as u32, item.get("count").and_then(Tag::as_int).unwrap_or(1))
-                }
+                _ => item_from_tag(item)?,
             };
             slots.push((slot, stack));
         }
@@ -197,6 +183,26 @@ pub fn dimension_name(dim: u8) -> &'static str {
         2 => "minecraft:the_end",
         _ => "minecraft:overworld",
     }
+}
+
+/// A stack (as the client writes stacks) in a slot, as the game saves one in a list of
+/// items: slot, name and count, with the stack itself kept whole in `titan_stack` for
+/// what the game's fields do not carry here (enchantments, names and the like).
+pub fn item_tag(slot: i8, stack: &[u8]) -> Option<Tag> {
+    let (id, count) = parse_stack(stack)?;
+    let name = item_names().get(id as usize)?;
+    Some(compound([("Slot", Tag::Byte(slot)), ("id", Tag::String(format!("minecraft:{name}"))), ("count", Tag::Int(count)), ("titan_stack", Tag::ByteArray(stack.to_vec()))]))
+}
+
+/// A stack (as the client writes stacks) from an item the game saved: Titan's own whole,
+/// else from its name and count.
+pub fn item_from_tag(item: &Tag) -> Option<Vec<u8>> {
+    if let Some(Tag::ByteArray(raw)) = item.get("titan_stack") {
+        return Some(raw.clone());
+    }
+    let name = item.get("id").and_then(Tag::as_str)?;
+    let id = item_names().iter().position(|n| name.strip_prefix("minecraft:").unwrap_or(name) == *n)?;
+    Some(build_stack(id as u32, item.get("count").and_then(Tag::as_int).unwrap_or(1)))
 }
 
 fn item_names() -> &'static [&'static str] {

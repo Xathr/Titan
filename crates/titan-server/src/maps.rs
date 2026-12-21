@@ -1,12 +1,15 @@
 //! Maps (`MapItem`, `MapItemSavedData`). Using an empty map makes a filled
 //! one of the 128 by 128 blocks round the player, lined up on the game's
 //! grid. A map held in the hand draws the land near its holder a strip at a
-//! time, as the game does, each block in its map colour, lighter or darker
-//! by how the ground rises to the north, water darker the deeper it is; the
-//! holder sees an arrow where they stand. Maps are kept in `maps/` in the
-//! world folder, the same in every dimension.
+//! time, as the game does: each pixel the commonest map colour of the blocks
+//! it covers (one, or more on a zoomed-out map), lighter or darker by how the
+//! ground rises to the north, water darker the deeper it is; the holder sees an
+//! arrow where they stand. A cartographer's explorer map leads to a structure
+//! no other map does: zoomed out four times, its land and water sketched from
+//! the biomes, the structure marked. Maps are kept in `maps/` in the world
+//! folder, the same in every dimension.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering};
 
@@ -18,8 +21,7 @@ use crate::state::Shared;
 /// The `map_id` data component.
 const MAP_ID: i32 = 49;
 const SIZE: usize = 128;
-/// How far round its holder a map is drawn, and how many columns at a time.
-const REACH: i32 = 64;
+/// How many columns are drawn at a time (on a map of one block a pixel; fewer when zoomed out).
 const STRIP: i32 = 16;
 
 /// Each block state's map colour (from the game; see `data/map_colors.bin`).
@@ -28,18 +30,61 @@ fn color_of(state: u16) -> u8 {
     COLORS.get(usize::from(state)).copied().unwrap_or(0)
 }
 
-/// The game's colour number for water, whose shade goes by depth.
+/// The game's colour numbers for water, whose shade goes by depth, and the colours of an
+/// explorer map's sketch (`MapColor.COLOR_ORANGE` for water, `COLOR_BROWN` for its shores),
+/// and of the nether's roof.
 const WATER: u8 = 12;
+const ORANGE: u8 = 15;
+const BROWN: u8 = 26;
+const DIRT: u8 = 10;
+const STONE: u8 = 11;
+
+/// The game's shades: `MapColor.Brightness`.
+const LOW: u8 = 0;
+const NORMAL: u8 = 1;
+const HIGH: u8 = 2;
+const LOWEST: u8 = 3;
+
+/// The kinds of marker (`map_decoration_type`), as the game numbers them.
+const DECORATIONS: [&str; 40] = [
+    "player", "frame", "red_marker", "blue_marker", "target_x", "target_point", "player_off_map", "player_off_limits", "mansion", "monument",
+    "banner_white", "banner_orange", "banner_magenta", "banner_light_blue", "banner_yellow", "banner_lime", "banner_pink", "banner_gray", "banner_light_gray", "banner_cyan",
+    "banner_purple", "banner_blue", "banner_brown", "banner_green", "banner_red", "banner_black", "red_x", "village_desert", "village_plains", "village_savanna",
+    "village_snowy", "village_taiga", "jungle_temple", "swamp_hut", "trial_chambers", "abandoned_camp", "ancient_city", "desert_pyramid", "mineshaft", "ocean_ruin_warm",
+];
 
 struct MapData {
-    /// The block at the map's middle, its scale (0: one block a pixel) and dimension.
+    /// The block at the map's middle, its scale (0: one block a pixel, each more twice as
+    /// many each way) and dimension.
     center: (i32, i32),
     scale: u8,
     dim: u8,
     colors: Vec<u8>,
+    /// Places marked on it for good (an explorer map's structure): the kind of marker, x and z.
+    targets: Vec<(i32, i32, i32)>,
     /// The next strip to draw.
     strip: i32,
     changed: bool,
+}
+
+impl MapData {
+    /// A blank map of the land round `(x, z)`, lined up on the game's grid of maps of its
+    /// scale (`MapItemSavedData.createFresh`).
+    fn fresh(x: f64, z: f64, scale: u8, dim: u8) -> Self {
+        let span = 128 << scale;
+        let on_grid = |v: f64| ((v + 64.0) / f64::from(span)).floor() as i32 * span + span / 2 - 64;
+        MapData { center: (on_grid(x), on_grid(z)), scale, dim, colors: vec![0; SIZE * SIZE], targets: Vec::new(), strip: 0, changed: true }
+    }
+
+    /// Where a block is on it, in half pixels from its middle (as markers are placed), if it is on it.
+    fn marker_at(&self, x: i32, z: i32) -> Option<(i8, i8)> {
+        let scale = (1 << self.scale) as f32;
+        let (dx, dz) = ((x - self.center.0) as f32 / scale, (z - self.center.1) as f32 / scale);
+        if !(-63.0..=63.0).contains(&dx) || !(-63.0..=63.0).contains(&dz) {
+            return None;
+        }
+        Some(((f64::from(dx * 2.0) + 0.5) as i8, (f64::from(dz * 2.0) + 0.5) as i8))
+    }
 }
 
 #[derive(Default)]
@@ -47,6 +92,9 @@ pub struct Maps {
     folder: Mutex<Option<std::path::PathBuf>>,
     next: AtomicI32,
     maps: Mutex<HashMap<i32, MapData>>,
+    /// The structures an explorer map leads to already (the chunk each starts in): the
+    /// next map of the same kind leads to another, as the game's do.
+    taken: Mutex<(HashSet<(i32, i32)>, bool)>,
 }
 
 impl Maps {
@@ -59,14 +107,23 @@ impl Maps {
             let name = entry.file_name().to_string_lossy().into_owned();
             let Some(id) = name.strip_prefix("map_").and_then(|n| n.strip_suffix(".bin")).and_then(|n| n.parse::<i32>().ok()) else { continue };
             let Ok(bytes) = std::fs::read(entry.path()) else { continue };
-            if bytes.len() != 10 + SIZE * SIZE {
+            if bytes.len() < 10 + SIZE * SIZE {
                 continue;
             }
-            let int = |i: usize| i32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]);
-            maps.insert(id, MapData { center: (int(0), int(4)), scale: bytes[8], dim: bytes[9], colors: bytes[10..].to_vec(), strip: 0, changed: false });
+            let int = |i: usize| bytes.get(i..i + 4).map_or(0, |b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+            // After the colours, the places marked on it: how many, then each kind, x and z.
+            let after = 10 + SIZE * SIZE;
+            let count = bytes.get(after).copied().unwrap_or(0) as usize;
+            let targets = (0..count).map(|i| after + 1 + i * 12).filter(|&at| at + 12 <= bytes.len()).map(|at| (int(at), int(at + 4), int(at + 8))).collect();
+            maps.insert(id, MapData { center: (int(0), int(4)), scale: bytes[8], dim: bytes[9], colors: bytes[10..after].to_vec(), targets, strip: 0, changed: false });
             next = next.max(id + 1);
         }
         self.next.store(next, Ordering::Relaxed);
+        let taken = std::fs::read_to_string(dir.join("explored.txt")).unwrap_or_default();
+        self.taken.lock().unwrap_or_else(|e| e.into_inner()).0 = taken.lines().filter_map(|l| {
+            let (x, z) = l.split_once(' ')?;
+            Some((x.parse().ok()?, z.parse().ok()?))
+        }).collect();
         *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(dir);
     }
 
@@ -78,14 +135,31 @@ impl Maps {
             let _ = std::fs::create_dir_all(&dir);
         }
         for (id, m) in maps.iter_mut().filter(|(_, m)| m.changed) {
-            let mut bytes = Vec::with_capacity(10 + SIZE * SIZE);
+            let mut bytes = Vec::with_capacity(11 + SIZE * SIZE + m.targets.len() * 12);
             bytes.extend_from_slice(&m.center.0.to_le_bytes());
             bytes.extend_from_slice(&m.center.1.to_le_bytes());
             bytes.push(m.scale);
             bytes.push(m.dim);
             bytes.extend_from_slice(&m.colors);
+            if !m.targets.is_empty() {
+                bytes.push(m.targets.len().min(255) as u8);
+                for (kind, x, z) in m.targets.iter().take(255) {
+                    for v in [kind, x, z] {
+                        bytes.extend_from_slice(&v.to_le_bytes());
+                    }
+                }
+            }
             if std::fs::write(dir.join(format!("map_{id}.bin")), bytes).is_ok() {
                 m.changed = false;
+            }
+        }
+        drop(maps);
+        let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
+        if taken.1 {
+            let _ = std::fs::create_dir_all(&dir);
+            let text: String = taken.0.iter().map(|(x, z)| format!("{x} {z}\n")).collect();
+            if std::fs::write(dir.join("explored.txt"), text).is_ok() {
+                taken.1 = false;
             }
         }
     }
@@ -94,98 +168,243 @@ impl Maps {
     /// once. Returns its number.
     pub fn create(&self, shared: &Shared, x: f64, z: f64) -> i32 {
         let id = self.next.fetch_add(1, Ordering::Relaxed);
-        // Lined up on the game's grid of maps: 128 blocks wide, offset by 64.
-        let span = 128;
-        let center = ((((x + 64.0) / f64::from(span)).floor() as i32) * span + span / 2 - 64, (((z + 64.0) / f64::from(span)).floor() as i32) * span + span / 2 - 64);
-        let mut map = MapData { center, scale: 0, dim: shared.dim, colors: vec![0; SIZE * SIZE], strip: 0, changed: true };
+        let mut map = MapData::fresh(x, z, 0, shared.dim);
+        let mut scratch = Vec::new();
         for column in 0..SIZE as i32 {
-            draw_column(shared, &mut map, column, 0, SIZE as i32);
+            // As if held at its middle by someone who sees all of it.
+            draw_near(shared, &mut map, column, (64, 64), 200, &mut scratch);
         }
         self.maps.lock().unwrap_or_else(|e| e.into_inner()).insert(id, map);
         id
     }
 
+    /// An explorer map (`ExplorationMapFunction`): of the nearest structure it names, from
+    /// block `from`, that no map leads to yet, within so many cells of its grid. Zoomed out,
+    /// sketched from the biomes and marked. `None` where there is none (or no generator to
+    /// look with).
+    pub fn explorer(&self, shared: &Shared, from: (i32, i32, i32), spec: &crate::trades::MapSpec<'_>) -> Option<crate::menu::Stack> {
+        let finder = shared.world.structure_finder()?;
+        let kind = DECORATIONS.iter().position(|d| *d == spec.decoration)? as i32;
+        // A map that leads past the structures other maps lead to marks its own as taken.
+        let found = if spec.skip {
+            let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
+            // The structure it is drawn in (a cartographer's own village, a camp holding the
+            // map) is marked taken first, so the map leads to another (`claimStructureAt`).
+            if let Some(here) = finder.start_around(spec.structures, from) {
+                taken.1 |= taken.0.insert(here);
+            }
+            let found = finder.for_map(spec.structures, from.0, from.2, spec.rings, &|c| taken.0.contains(&c))?;
+            taken.0.insert(found.0);
+            taken.1 = true;
+            found
+        } else {
+            finder.for_map(spec.structures, from.0, from.2, spec.rings, &|_| false)?
+        };
+        // Where the game locates a structure: the corner of the chunk it starts in, moved by its set's offset.
+        let (x, z) = found.1;
+        let mut map = MapData::fresh(f64::from(x), f64::from(z), spec.zoom.min(4), shared.dim);
+        sketch(&finder, &mut map);
+        map.targets.push((kind, x, z));
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        self.maps.lock().unwrap_or_else(|e| e.into_inner()).insert(id, map);
+        let mut stack = crate::menu::Stack::from_raw(&map_stack(spec.item, id));
+        if let Some(key) = spec.name {
+            stack = named(stack, key);
+        }
+        Some(stack)
+    }
+
     /// A player holds map `id` at `pos`, looking `yaw`: the next strip of the
-    /// land near them is drawn. Returns what to send them (everything, the
-    /// first time).
+    /// land near them is drawn (`MapItem.update`). Returns what to send them
+    /// (everything, the first time).
     pub fn update(&self, shared: &Shared, id: i32, pos: (f64, f64, f64), yaw: f32, first: bool) -> Option<MapItemData> {
         let mut maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
         let map = maps.get_mut(&id)?;
+        let scale = 1 << map.scale;
         // Where the holder is on it, in pixels from its corner.
-        let (px, pz) = ((pos.0 - f64::from(map.center.0 - 64)).floor() as i32, (pos.2 - f64::from(map.center.1 - 64)).floor() as i32);
+        let (px, pz) = ((pos.0 - f64::from(map.center.0)).floor() as i32 / scale + 64, (pos.2 - f64::from(map.center.1)).floor() as i32 / scale + 64);
         let here = map.dim == shared.dim;
         let mut patch = None;
         if here {
-            let (x0, x1) = ((px - REACH).max(0), (px + REACH).min(SIZE as i32 - 1));
-            let (z0, z1) = ((pz - REACH).max(0), (pz + REACH).min(SIZE as i32));
-            if x0 <= x1 && z0 < z1 {
-                let start = x0 + map.strip * STRIP;
-                let end = (start + STRIP).min(x1 + 1);
+            let mut radius = 128 / scale;
+            if shared.dim == 1 {
+                radius /= 2;
+            }
+            let (x0, x1) = ((px - radius + 1).max(0), (px + radius - 1).min(SIZE as i32 - 1));
+            if x0 <= x1 {
+                let per = (STRIP >> (2 * i32::from(map.scale))).max(1);
+                let start = x0 + map.strip * per;
+                let end = (start + per).min(x1 + 1);
                 if start <= x1 {
                     let before = map.colors.clone();
+                    let mut scratch = Vec::new();
                     for column in start..end {
-                        draw_column(shared, map, column, z0, z1);
+                        draw_near(shared, map, column, (px, pz), radius, &mut scratch);
                     }
-                    if map.colors != before {
+                    // What changed, as one box of pixels.
+                    let changed: Vec<usize> = (0..SIZE * SIZE).filter(|&i| map.colors[i] != before[i]).collect();
+                    if let (Some(lo), Some(hi)) = (changed.iter().map(|i| i / SIZE).min(), changed.iter().map(|i| i / SIZE).max()) {
                         map.changed = true;
-                        let (w, h) = ((end - start) as u8, (z1 - z0) as u8);
-                        let mut colors = Vec::with_capacity(usize::from(w) * usize::from(h));
-                        for z in z0..z1 {
-                            for x in start..end {
-                                colors.push(map.colors[z as usize * SIZE + x as usize]);
-                            }
+                        let (cx0, cx1) = (changed.iter().map(|i| i % SIZE).min().unwrap_or(0), changed.iter().map(|i| i % SIZE).max().unwrap_or(0));
+                        let mut colors = Vec::with_capacity((cx1 - cx0 + 1) * (hi - lo + 1));
+                        for z in lo..=hi {
+                            colors.extend_from_slice(&map.colors[z * SIZE + cx0..=z * SIZE + cx1]);
                         }
-                        patch = Some((w, h, start as u8, z0 as u8, colors));
+                        patch = Some(((cx1 - cx0 + 1) as u8, (hi - lo + 1) as u8, cx0 as u8, lo as u8, colors));
                     }
                 }
-                map.strip = if start + STRIP > x1 { 0 } else { map.strip + 1 };
+                map.strip = if start + per > x1 { 0 } else { map.strip + 1 };
             }
         }
         if first {
             patch = Some((SIZE as u8, SIZE as u8, 0, 0, map.colors.clone()));
         }
-        // The holder's arrow, pointing the way they look (off the edge: none).
-        let markers = (here && (0..SIZE as i32).contains(&px) && (0..SIZE as i32).contains(&pz)).then(|| {
+        // The places marked on it, then the holder's arrow, pointing the way they look (off the edge: none).
+        let mut markers: Vec<(i32, i8, i8, u8)> = map.targets.iter().filter_map(|&(kind, x, z)| map.marker_at(x, z).map(|(mx, mz)| (kind, mx, mz, 8))).collect();
+        if here && (0..SIZE as i32).contains(&px) && (0..SIZE as i32).contains(&pz) {
             let rotation = ((f64::from(yaw).rem_euclid(360.0) * 16.0 / 360.0 + 0.5) as u8) & 15;
-            vec![(0, (px * 2 - 128).clamp(-128, 127) as i8, (pz * 2 - 128).clamp(-128, 127) as i8, rotation)]
-        });
-        Some(MapItemData { map_id: id, scale: map.scale, locked: false, markers: Some(markers.unwrap_or_default()), patch })
+            markers.push((0, (px * 2 - 128).clamp(-128, 127) as i8, (pz * 2 - 128).clamp(-128, 127) as i8, rotation));
+        }
+        Some(MapItemData { map_id: id, scale: map.scale, locked: false, markers: Some(markers), patch })
     }
 }
 
-/// Draws one column of pixels (blocks, at scale 0) from `z0` to `z1`, where the chunks are in memory.
-fn draw_column(shared: &Shared, map: &mut MapData, column: i32, z0: i32, z1: i32) {
-    let x = map.center.0 - 64 + column;
-    let top = |z: i32| shared.world.top_block(x, z);
-    let mut north = top(map.center.1 - 64 + z0 - 1).map(|t| t.0);
-    for row in z0..z1 {
-        let z = map.center.1 - 64 + row;
-        let Some((y, state)) = top(z) else {
-            north = None;
+/// Draws one column of pixels of a map near its holder, who is at pixel `holder`
+/// (`MapItem.update`): within `radius` pixels of them, a little ragged at the edge.
+/// Where the chunks are not in memory nothing is drawn.
+fn draw_near(shared: &Shared, map: &mut MapData, column: i32, holder: (i32, i32), radius: i32, scratch: &mut Vec<(u8, u32)>) {
+    let scale = 1 << map.scale;
+    let nether = shared.dim == 1;
+    let mut previous = 0.0f64;
+    for row in (holder.1 - radius - 1)..(holder.1 + radius) {
+        if !(-1..SIZE as i32).contains(&row) {
             continue;
-        };
-        let mut color = color_of(state);
-        let mut shade = 1;
-        if color == WATER {
-            // Deeper water is darker, in a light checker.
-            let depth = (1..=16).take_while(|d| shared.world.block_at_resident(x, y - d, z).is_some_and(|s| color_of(s) == WATER)).count() + 1;
-            let f = depth as f64 * 0.1 + f64::from((column + row) & 1) * 0.2;
-            shade = if f < 0.5 { 2 } else if f > 0.9 { 0 } else { 1 };
-        } else if color != 0 {
-            // Ground rising to the north is lit, falling away is shaded.
-            let e = f64::from(y - north.unwrap_or(y)) + (f64::from((column + row) & 1) - 0.5) * 0.4;
-            shade = if e > 0.6 { 2 } else if e < -0.6 { 0 } else { 1 };
-        } else {
-            color = 0;
         }
-        map.colors[row as usize * SIZE + column as usize] = if color == 0 { 0 } else { color * 4 + shade };
-        north = Some(y);
+        let distance = (column - holder.0).pow(2) + (row - holder.1).pow(2);
+        let ragged = distance > (radius - 2) * (radius - 2);
+        let (x0, z0) = ((map.center.0 / scale + column - 64) * scale, (map.center.1 / scale + row - 64) * scale);
+        scratch.clear();
+        let (mut depth, mut height) = (0i32, 0.0f64);
+        let mut empty = false;
+        if nether {
+            // Under the nether's roof: dirt or stone in a speckle.
+            let noise = x0.wrapping_add(z0.wrapping_mul(231_871));
+            let noise = noise.wrapping_mul(noise).wrapping_mul(31_287_121).wrapping_add(noise.wrapping_mul(11));
+            if (noise >> 20) & 1 == 0 {
+                scratch.push((DIRT, 10));
+            } else {
+                scratch.push((STONE, 100));
+            }
+            height = 100.0;
+        } else {
+            'area: for dx in 0..scale {
+                for dz in 0..scale {
+                    let (x, z) = (x0 + dx, z0 + dz);
+                    let Some((mut y, mut state)) = shared.world.top_block(x, z) else {
+                        empty = true;
+                        break 'area;
+                    };
+                    // Down past what draws as nothing (glass and the like).
+                    while color_of(state) == 0 && y > crate::world::MIN_Y {
+                        y -= 1;
+                        match shared.world.block_at_resident(x, y, z) {
+                            Some(s) => state = s,
+                            None => break,
+                        }
+                    }
+                    if color_of(state) == WATER {
+                        depth += 1 + (1..).take_while(|d| y - d > crate::world::MIN_Y && shared.world.block_at_resident(x, y - d, z).is_some_and(|s| color_of(s) == WATER)).count() as i32;
+                    }
+                    height += f64::from(y) / f64::from(scale * scale);
+                    let color = color_of(state);
+                    match scratch.iter_mut().find(|(c, _)| *c == color) {
+                        Some((_, n)) => *n += 1,
+                        None => scratch.push((color, 1)),
+                    }
+                }
+            }
+        }
+        if empty {
+            continue;
+        }
+        // The commonest colour, the first seen of those as common.
+        let color = scratch.iter().fold((0u8, 0u32), |best, &(c, n)| if n > best.1 { (c, n) } else { best }).0;
+        let checker = f64::from((column + row) & 1);
+        let shade = if color == WATER {
+            let diff = f64::from(depth / (scale * scale)) * 0.1 + checker * 0.2;
+            if diff < 0.5 { HIGH } else if diff > 0.9 { LOW } else { NORMAL }
+        } else {
+            let diff = (height - previous) * 4.0 / f64::from(scale + 4) + (checker - 0.5) * 0.4;
+            if diff > 0.6 { HIGH } else if diff < -0.6 { LOW } else { NORMAL }
+        };
+        previous = height;
+        if row < 0 || distance >= radius * radius || ragged && (column + row) & 1 == 0 {
+            continue;
+        }
+        if (0..SIZE as i32).contains(&column) {
+            map.colors[row as usize * SIZE + column as usize] = color * 4 + shade;
+        }
     }
+}
+
+/// Sketches an explorer map from the biomes (`MapItem.renderBiomePreviewMap`): water (seas,
+/// rivers and swamps) in orange stripes, edged where it meets land, the land blank but
+/// its shores in brown.
+fn sketch(finder: &crate::terrain::Finder, map: &mut MapData) {
+    let scale = 1 << map.scale;
+    let (start_x, start_z) = (map.center.0 / scale - 64, map.center.1 / scale - 64);
+    let mut watery = vec![false; SIZE * SIZE];
+    for row in 0..SIZE as i32 {
+        for column in 0..SIZE as i32 {
+            let name = finder.biome_name_at((start_x + column) * scale, 63, (start_z + row) * scale);
+            watery[row as usize * SIZE + column as usize] = name.contains("ocean") || name.contains("river") || name == "swamp" || name == "mangrove_swamp";
+        }
+    }
+    let wet = |x: i32, z: i32| watery[z as usize * SIZE + x as usize];
+    for mx in 1..127 {
+        for mz in 1..127 {
+            let near = (-1..2).flat_map(|dx| (-1..2).map(move |dz| (dx, dz))).filter(|&(dx, dz)| (dx, dz) != (0, 0) && wet(mx + dx, mz + dz)).count();
+            let (mut color, mut shade) = (0u8, LOWEST);
+            if wet(mx, mz) {
+                color = ORANGE;
+                if near > 7 && mz % 2 == 0 {
+                    shade = match (mx + (game_sin(mz as f32) * 7.0) as i32) / 8 % 5 {
+                        0 | 4 => LOW,
+                        1 | 3 => NORMAL,
+                        2 => HIGH,
+                        _ => LOWEST,
+                    };
+                } else if near > 7 {
+                    color = 0;
+                } else if near > 5 {
+                    shade = NORMAL;
+                } else if near > 1 {
+                    shade = LOW;
+                }
+            } else if near > 0 {
+                color = BROWN;
+                shade = if near > 3 { NORMAL } else { LOWEST };
+            }
+            if color != 0 {
+                map.colors[mz as usize * SIZE + mx as usize] = color * 4 + shade;
+            }
+        }
+    }
+}
+
+/// The game's sine (`Mth.sin`), from its table of 65536 steps.
+fn game_sin(v: f32) -> f32 {
+    let step = ((v * 10_430.378) as i32) & 65_535;
+    (f64::from(step) * std::f64::consts::PI * 2.0 / 65_536.0).sin() as f32
 }
 
 /// A filled map with this number, as the client writes the stack.
 pub fn filled_map(id: i32) -> Option<Vec<u8>> {
-    let item = crate::drops::item_named("filled_map")?;
+    Some(map_stack(crate::drops::item_named("filled_map")?, id))
+}
+
+/// A map item (a filled map, or one of the explorer maps) with this number.
+fn map_stack(item: i32, id: i32) -> Vec<u8> {
     let mut out = Vec::new();
     out.write_varint(1);
     out.write_varint(item);
@@ -193,10 +412,30 @@ pub fn filled_map(id: i32) -> Option<Vec<u8>> {
     out.write_varint(0); // none taken away
     out.write_varint(MAP_ID);
     out.write_varint(id);
-    Some(out)
+    out
 }
 
-/// The number of the map a stack is, if it is a filled map that has one.
+/// The `item_name` component.
+const ITEM_NAME: i32 = 9;
+
+/// A map stack (one with its number only) given a name to translate, as a camp's map is.
+fn named(mut stack: crate::menu::Stack, key: &str) -> crate::menu::Stack {
+    // Two components added now, none taken away: the number, then the name as a text compound.
+    let mut data = vec![2, 0];
+    data.extend_from_slice(&stack.data[2..]);
+    data.write_varint(ITEM_NAME);
+    data.push(10); // a compound
+    data.push(8); // holding a string
+    data.extend_from_slice(&("translate".len() as u16).to_be_bytes());
+    data.extend_from_slice(b"translate");
+    data.extend_from_slice(&(key.len() as u16).to_be_bytes());
+    data.extend_from_slice(key.as_bytes());
+    data.push(0);
+    stack.data = data;
+    stack
+}
+
+/// The number of the map a stack is, if it is a filled map (or an explorer map) that has one.
 pub fn id_of(stack: &[u8]) -> Option<i32> {
     let mut at = 0;
     let mut varint = || {
@@ -213,7 +452,7 @@ pub fn id_of(stack: &[u8]) -> Option<i32> {
     };
     let count = varint()?;
     let item = varint()?;
-    if count == 0 || crate::drops::item_name(item) != Some("filled_map") {
+    if count == 0 || !crate::drops::item_name(item).is_some_and(|n| n.ends_with("_map")) {
         return None;
     }
     let (added, _removed) = (varint()?, varint()?);
@@ -243,5 +482,110 @@ mod tests {
         assert_eq!(shared.maps.maps.lock().unwrap()[&id].center, (0, 0));
         assert_eq!(shared.maps.create(&shared, 70.0, -70.0), id + 1);
         assert_eq!(shared.maps.maps.lock().unwrap()[&(id + 1)].center, (128, -128));
+    }
+
+    #[test]
+    fn explorer_maps_lead_to_a_new_structure_each() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "vanilla".to_owned(), seed: 1234, online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let spec = crate::trades::MapSpec { item: crate::drops::item_named("plains_village_map").unwrap(), decoration: "village_plains", structures: &["village_plains"], zoom: 2, rings: 100, skip: true, name: None };
+        let first = shared.maps.explorer(&shared, (0, 64, 0), &spec).expect("a plains village near spawn");
+        let second = shared.maps.explorer(&shared, (0, 64, 0), &spec).expect("and another");
+        let (a, b) = (id_of(&first.to_raw()).unwrap(), id_of(&second.to_raw()).unwrap());
+        let maps = shared.maps.maps.lock().unwrap();
+        let (ma, mb) = (&maps[&a], &maps[&b]);
+        assert_ne!(ma.targets, mb.targets, "the second leads elsewhere");
+        assert_eq!((ma.scale, ma.targets.len(), ma.targets[0].0), (2, 1, 28));
+        // The village is on its map, and the map on the game's grid of 512-block maps.
+        assert!(ma.marker_at(ma.targets[0].1, ma.targets[0].2).is_some());
+        assert_eq!((ma.center.0 + 64).rem_euclid(512), 256);
+        let (x, z) = (ma.targets[0].1, ma.targets[0].2);
+        drop(maps);
+        // Held, it shows the village's marker and is drawn four blocks a pixel near its holder.
+        let shown = shared.maps.update(&shared, a, (f64::from(x), 80.0, f64::from(z)), 0.0, true).unwrap();
+        assert!(shown.markers.unwrap().iter().any(|m| m.0 == 28));
+        assert_eq!(shown.scale, 2);
+        // A treasure map: the nearest buried treasure, every time, zoomed in once, marked with an X.
+        let treasure = crate::trades::MapSpec { item: crate::drops::item_named("buried_treasure_map").unwrap(), decoration: "red_x", structures: &["buried_treasure"], zoom: 1, rings: 50, skip: false, name: None };
+        let one = id_of(&shared.maps.explorer(&shared, (0, 64, 0), &treasure).expect("buried treasure near spawn").to_raw()).unwrap();
+        let two = id_of(&shared.maps.explorer(&shared, (0, 64, 0), &treasure).unwrap().to_raw()).unwrap();
+        let maps = shared.maps.maps.lock().unwrap();
+        assert_eq!(maps[&one].targets, maps[&two].targets, "the same treasure: these maps do not take it");
+        assert_eq!((maps[&one].scale, maps[&one].targets[0].0), (1, 26));
+        drop(maps);
+        // A named map carries its number and its name.
+        let camp = crate::trades::MapSpec { name: Some("filled_map.swamp_camp_map"), ..treasure };
+        let named = shared.maps.explorer(&shared, (0, 64, 0), &camp).unwrap();
+        assert!(id_of(&named.to_raw()).is_some());
+        assert!(named.data.windows(24).any(|w| w == &b"filled_map.swamp_camp_map"[..24]));
+    }
+
+    /// The game's `(int) (Mth.sin(mz) * 7)` for each row, as the game itself works them out
+    /// (the stripes of an explorer map's water).
+    #[test]
+    fn the_stripes_follow_the_games_sine() {
+        let game: [i32; 128] = [0,5,6,0,-5,-6,-1,4,6,2,-3,-6,-3,2,6,4,-2,-6,-5,1,6,5,0,-5,-6,0,5,6,1,-4,-6,-2,3,6,3,-2,-6,-4,2,6,5,-1,-6,-5,0,5,6,0,-5,-6,-1,4,6,2,-3,-6,-3,3,6,4,-2,-6,-5,1,6,5,0,-5,-6,0,5,6,1,-4,-6,-2,3,6,3,-3,-6,-4,2,6,5,-1,-6,-5,0,6,6,0,-5,-6,-1,4,6,2,-4,-6,-3,3,6,4,-2,-6,-5,1,6,5,0,-6,-6,0,5,6,1,-4,-6,-2,4,6,3,-3,-6,-4,2,6];
+        for (mz, want) in game.iter().enumerate() {
+            assert_eq!((game_sin(mz as f32) * 7.0) as i32, *want, "row {mz}");
+        }
+    }
+
+    /// The sketch looks biomes up one block at a time; that agrees with the biomes of whole
+    /// chunks, which match the game's.
+    #[test]
+    fn the_sketch_sees_the_same_biomes_as_the_chunks() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "vanilla".to_owned(), seed: 1234, online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let finder = shared.world.structure_finder().unwrap();
+        let mut wrong = Vec::new();
+        for i in 0..400 {
+            // On the grid of four the chunk's biomes are read at (as the map's pixels are).
+            let (x, z) = (((i * 37) % 800 - 400) & !3, ((i * 91) % 800 - 400) & !3);
+            let (a, b) = (finder.biome_name_at(x, 60, z), shared.world.biome_at(x, 60, z));
+            if a != b {
+                wrong.push((x, z, a, b));
+            }
+        }
+        assert!(wrong.is_empty(), "{} differ: {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
+    }
+
+    #[test]
+    fn a_map_drawn_in_a_village_leads_to_another() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "vanilla".to_owned(), seed: 1234, online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let finder = shared.world.structure_finder().unwrap();
+        // The plains village nearest spawn starts in chunk (50, -30); a spot inside it.
+        let inside = (60..140).map(|y| (808, y, -472)).find(|&p| finder.start_around(&["village_plains"], p) == Some((50, -30))).expect("a spot in the village");
+        let spec = crate::trades::MapSpec { item: crate::drops::item_named("plains_village_map").unwrap(), decoration: "village_plains", structures: &["village_plains"], zoom: 2, rings: 100, skip: true, name: None };
+        let map = id_of(&shared.maps.explorer(&shared, inside, &spec).unwrap().to_raw()).unwrap();
+        let target = shared.maps.maps.lock().unwrap()[&map].targets[0];
+        assert_ne!((target.1, target.2), (800, -480), "not the village it was drawn in");
+    }
+
+    /// Compares where explorer maps lead with the game's own search (`ChunkGenerator`'s
+    /// ring search, run on starts made by the game's code): lines of
+    /// `kind x z rings => MAPFOUND bx bz kind` (or `MAPFOUND none`), for seed 1234, from
+    /// `tests/map_searches.txt` or the file `MAP_CHECK` names. Slow: some search thousands
+    /// of blocks out. `cargo test --release -p titan-server explorer_maps_lead -- --ignored`
+    #[test]
+    #[ignore = "slow: searches far, making many structures"]
+    fn explorer_maps_lead_where_the_games_do() {
+        let file = std::env::var("MAP_CHECK").unwrap_or_else(|_| concat!(env!("CARGO_MANIFEST_DIR"), "/tests/map_searches.txt").to_owned());
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "vanilla".to_owned(), seed: 1234, online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let finder = shared.world.structure_finder().unwrap();
+        let (mut checked, mut wrong) = (0, Vec::new());
+        for line in std::fs::read_to_string(file).unwrap().lines() {
+            let Some((case, game)) = line.split_once(" => ") else { continue };
+            let p: Vec<&str> = case.split(' ').collect();
+            let (kind, x, z, rings) = (p[0], p[1].parse().unwrap(), p[2].parse().unwrap(), p[3].parse().unwrap());
+            let ours = finder.for_map(&[kind], x, z, rings, &|_| false).map(|(_, at)| format!("MAPFOUND {} {} {kind}", at.0, at.1)).unwrap_or_else(|| "MAPFOUND none".to_owned());
+            if ours != game.trim() {
+                wrong.push(format!("{case}: game {}, Titan {ours}", game.trim()));
+            }
+            checked += 1;
+        }
+        println!("{} of {checked} searches as the game's", checked - wrong.len());
+        assert!(wrong.is_empty(), "{wrong:#?}");
     }
 }

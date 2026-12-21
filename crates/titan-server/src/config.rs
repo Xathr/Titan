@@ -75,6 +75,11 @@ pub struct Config {
     pub hunger: bool,
     /// Whether falling hurts.
     pub fall_damage: bool,
+    /// Whether survival players may float in the air without being disconnected (the game's `allow-flight`).
+    pub allow_flight: bool,
+    /// Who fights by 1.8's rules (no attack cooldown, no sweeping, 1.8's weapon damage):
+    /// "off", "1.8_players" (players whose game is 1.8) or "everyone".
+    pub old_combat: String,
     /// Whether pigs, cows, sheep and chickens appear.
     pub spawn_animals: bool,
     /// Whether zombies appear at night.
@@ -142,10 +147,12 @@ impl Default for Config {
             forwarding_secret: String::new(),
             whitelist: false,
             pvp: true,
-            default_gamemode: "creative".to_owned(),
+            default_gamemode: "survival".to_owned(),
             difficulty: "normal".to_owned(),
             hunger: true,
             fall_damage: true,
+            allow_flight: false,
+            old_combat: "off".to_owned(),
             spawn_animals: true,
             spawn_monsters: true,
             animals_per_player: 10,
@@ -282,6 +289,17 @@ hunger = {hunger}
 # false = falling never hurts.
 fall_damage = {fall_damage}
 
+# true = survival players may hover in the air (with a mod or a flying cheat)
+# without being disconnected after four seconds, as the game's allow-flight.
+allow_flight = {allow_flight}
+
+# Who fights by Minecraft 1.8's rules: every hit at full strength however fast
+# you click, no sweeping, critical hits while sprinting, and 1.8's damage for
+# swords, axes, pickaxes and shovels. "off" (the current game for everyone),
+# "1.8_players" (only players whose game is 1.8; needs multiversion here or on
+# Titan Proxy) or "everyone".
+old_combat = "{old_combat}"
+
 # Seconds before an item lying on the ground disappears (300 = 5 minutes).
 # Lower keeps busy servers lighter.
 item_despawn_seconds = {item_despawn}
@@ -370,12 +388,15 @@ world_dir = {world}
 autosave_seconds = {autosave}
 
 # What a NEW world looks like (an existing world keeps its own):
-#   "vanilla" = Minecraft's own world generator: the same land, seas,
-#               mountains, rivers, biomes, ore and underground water as the
-#               real game makes from the same seed. (Caves are carved and
-#               trees planted only in later versions.)
-#   "terrain" = Titan's own simpler hills, seas, caves and trees
-#   "flat"    = an endless flat grass plain
+#   "vanilla"      = Minecraft's own world generator: the same land, caves,
+#                    structures and everything else as the real game makes
+#                    from the same seed
+#   "amplified"    = the game's amplified world: towering mountains and deep
+#                    valleys (heavier to generate)
+#   "large_biomes" = the game's large biomes world: every biome four times
+#                    as wide
+#   "terrain"      = Titan's own simpler hills, seas, caves and trees
+#   "flat"         = an endless flat grass plain
 world_type = "{world_type}"
 
 # How many threads make new terrain. 0 = three quarters of the cores (at least 1),
@@ -403,6 +424,8 @@ seed = {seed}
             difficulty = self.difficulty,
             hunger = self.hunger,
             fall_damage = self.fall_damage,
+            allow_flight = self.allow_flight,
+            old_combat = self.old_combat,
             item_despawn = self.item_despawn_seconds,
             spawn_animals = self.spawn_animals,
             spawn_monsters = self.spawn_monsters,
@@ -458,7 +481,7 @@ seed = {seed}
             return Err(ConfigError::Invalid("compression_threshold must be -1 (off) or at least 0".into()));
         }
         if crate::terrain::Kind::parse(&self.world_type).is_none() {
-            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"terrain\" or \"flat\"".into()));
+            return Err(ConfigError::Invalid("world_type must be \"vanilla\", \"amplified\", \"large_biomes\", \"terrain\" or \"flat\"".into()));
         }
         if !crate::gamerules::DIFFICULTIES.contains(&self.difficulty.as_str()) {
             return Err(ConfigError::Invalid("difficulty must be \"peaceful\", \"easy\", \"normal\" or \"hard\"".into()));
@@ -468,6 +491,9 @@ seed = {seed}
         }
         if !(2..=32).contains(&self.view_distance) {
             return Err(ConfigError::Invalid("view_distance must be between 2 and 32".into()));
+        }
+        if !matches!(self.old_combat.as_str(), "off" | "1.8_players" | "everyone") {
+            return Err(ConfigError::Invalid("old_combat must be \"off\", \"1.8_players\" or \"everyone\"".into()));
         }
         if self.default_game_mode().is_none() {
             return Err(ConfigError::Invalid("default_gamemode must be \"survival\", \"creative\", \"adventure\" or \"spectator\"".into()));

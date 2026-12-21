@@ -366,6 +366,8 @@ struct Set {
     salt: i32,
     triangular: bool,
     frequency: f32,
+    /// Where in its chunk a structure of the set is said to be (`locate_offset`), from the chunk's corner.
+    locate: (i32, i32),
     /// The structures of the set and their weights.
     entries: Vec<(usize, i32)>,
 }
@@ -421,10 +423,17 @@ pub struct Structures {
     monument_surroundings: HashSet<u16>,
     /// The structures starting in a chunk, once worked out.
     starts: Mutex<HashMap<(i32, i32), Starts>>,
+    /// The start of one set in a chunk (by the set's place in the list), once worked out:
+    /// shaping the land asks only for the sets that shape it, never for the others (a
+    /// shipwreck, whose height comes from the shaped land, would else ask for itself).
+    set_starts: Mutex<HashMap<SetChunk, Option<Arc<Start>>>>,
 }
 
 /// The structures starting in one chunk.
 pub type Starts = Arc<Vec<Arc<Start>>>;
+
+/// A set (by its place in the list) and a chunk.
+type SetChunk = (usize, i32, i32);
 
 /// How many chunks away a structure's pieces may reach.
 const REACH: i32 = 8;
@@ -558,6 +567,7 @@ impl Structures {
                     salt: placement["salt"].as_i64()? as i32,
                     triangular: placement.get("spread_type").is_some_and(|t| t == "triangular"),
                     frequency: placement.get("frequency").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                    locate: placement.get("locate_offset").and_then(Value::as_array).map_or((0, 0), |o| (o.first().and_then(Value::as_i64).unwrap_or(0) as i32, o.get(2).and_then(Value::as_i64).unwrap_or(0) as i32)),
                     entries,
                 })
             })
@@ -589,7 +599,7 @@ impl Structures {
         let rings = Rings::new(data, seed, &definitions, biomes);
         let around: HashSet<&str> = data.structure_biomes("minecraft:tag/required_ocean_monument_surrounding").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
         let monument_surroundings = biomes.iter().enumerate().filter(|(_, b)| around.contains(bare(b))).map(|(i, _)| i as u16).collect();
-        Self { seed, definitions, sets, pools, rings, monument_surroundings, starts: Mutex::new(HashMap::new()) }
+        Self { seed, definitions, sets, pools, rings, monument_surroundings, starts: Mutex::new(HashMap::new()), set_starts: Mutex::new(HashMap::new()) }
     }
 
     /// The structures with a piece in a chunk.
@@ -628,7 +638,7 @@ impl Structures {
     pub fn beard(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Option<Beard> {
         let (min_x, min_z) = (chunk_x * 16, chunk_z * 16);
         let mut beard = Beard { rigid: Vec::new(), junctions: Vec::new(), affected: [i32::MAX, i32::MAX, i32::MAX, i32::MIN, i32::MIN, i32::MIN] };
-        for set in &self.sets {
+        for (index, set) in self.sets.iter().enumerate() {
             if !set.entries.iter().any(|(d, _)| self.definitions[*d].shapes_land) {
                 continue;
             }
@@ -638,8 +648,9 @@ impl Structures {
                     if (x - chunk_x).abs() > REACH || (z - chunk_z).abs() > REACH || !set.kept(self.seed, x, z) {
                         continue;
                     }
-                    for start in self.starting_in(x, z, land).iter().filter(|s| s.shapes_land && s.box_touches(chunk_x, chunk_z)) {
-                        beard.add(start, min_x, min_z);
+                    // This set's start only: another set's in the same chunk may need the shaped land itself.
+                    if let Some(start) = self.set_start(index, x, z, land).filter(|s| s.shapes_land && s.box_touches(chunk_x, chunk_z)) {
+                        beard.add(&start, min_x, min_z);
                     }
                 }
             }
@@ -729,16 +740,46 @@ impl Structures {
         best.filter(|b| far(*b) <= i64::from(most_chunks).pow(2) * 2)
     }
 
+    /// Where an explorer map leads (`ChunkGenerator.findNearestMapStructure`): ring by ring of
+    /// each grid that places one of `names`, out to `rings` cells, the first start in the ring
+    /// that is not `taken` (on a map already); of those a ring finds in different grids, the
+    /// nearest to block `(x, z)`. The chunk it starts in, and the block the game says it is at
+    /// (the chunk's corner, moved by the set's `locate_offset`).
+    pub fn nearest_for_map(&self, names: &[&str], x: i32, z: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool, land: &dyn Land) -> Option<((i32, i32), (i32, i32))> {
+        let (chunk_x, chunk_z) = (x >> 4, z >> 4);
+        let sets: Vec<&Set> = self.sets.iter().filter(|s| s.entries.iter().any(|(d, _)| names.contains(&self.definitions[*d].name.as_str()))).collect();
+        let far = |p: (i32, i32)| i64::from(p.0 - x).pow(2) + i64::from(p.1 - z).pow(2);
+        for ring in 0..=rings {
+            let mut best: Option<((i32, i32), (i32, i32))> = None;
+            for set in &sets {
+                let (cell_x, cell_z) = (chunk_x.div_euclid(set.spacing), chunk_z.div_euclid(set.spacing));
+                let first = (-ring..=ring).flat_map(|dx| (-ring..=ring).map(move |dz| (dx, dz))).filter(|(dx, dz)| dx.abs() == ring || dz.abs() == ring).find_map(|(dx, dz)| {
+                    let (x, z) = set.chunk_of_cell(self.seed, cell_x + dx, cell_z + dz);
+                    let starts = set.kept(self.seed, x, z) && !taken((x, z)) && self.starting_in(x, z, land).iter().any(|s| names.contains(&s.name.as_str()));
+                    starts.then_some((x, z))
+                });
+                if let Some(found) = first {
+                    let at = (found.0 * 16 + set.locate.0, found.1 * 16 + set.locate.1);
+                    if best.is_none_or(|b| far(at) < far(b.1)) {
+                        best = Some((found, at));
+                    }
+                }
+            }
+            if best.is_some() {
+                return best;
+            }
+        }
+        None
+    }
+
     /// The structures that start in a chunk.
     pub fn starting_in(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Starts {
         if let Some(known) = self.starts.lock().unwrap_or_else(|e| e.into_inner()).get(&(chunk_x, chunk_z)) {
             return known.clone();
         }
         let mut starts = Vec::new();
-        for set in &self.sets {
-            if self.is_place(set, chunk_x, chunk_z) {
-                starts.extend(self.start_of_set(set, chunk_x, chunk_z, land).map(Arc::new));
-            }
+        for index in 0..self.sets.len() {
+            starts.extend(self.set_start(index, chunk_x, chunk_z, land));
         }
         if let Some(rings) = &self.rings {
             if self.ring_places_near(chunk_x, chunk_z, land).contains(&(chunk_x, chunk_z)) {
@@ -751,6 +792,21 @@ impl Structures {
             cache.clear();
         }
         cache.insert((chunk_x, chunk_z), made.clone());
+        made
+    }
+
+    /// The start of the set at `index` in a chunk, if the set places one there (kept once worked out).
+    fn set_start(&self, index: usize, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Option<Arc<Start>> {
+        if let Some(known) = self.set_starts.lock().unwrap_or_else(|e| e.into_inner()).get(&(index, chunk_x, chunk_z)) {
+            return known.clone();
+        }
+        let set = &self.sets[index];
+        let made = if self.is_place(set, chunk_x, chunk_z) { self.start_of_set(set, chunk_x, chunk_z, land).map(Arc::new) } else { None };
+        let mut cache = self.set_starts.lock().unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= KEPT_STARTS * 4 {
+            cache.clear();
+        }
+        cache.insert((index, chunk_x, chunk_z), made.clone());
         made
     }
 

@@ -110,7 +110,13 @@ async fn log_in(proxy: &Proxy, who: &Identity, name: &str, address: &str) -> Res
     let (mut inbound, mut outbound) = open(proxy, address).await?;
     let (host, port) = split_address(address);
     let mode = proxy.config().forwarding_for(name);
-    let forwarded = Forwarded { address: who.addr.ip().to_string(), uuid: who.uuid, name: who.name.clone(), properties: who.properties.clone() };
+    let mut properties = who.properties.clone();
+    // A player whose game is translated: the server is told which version it really is
+    // (Titan uses it for `old_combat`, and takes it off the profile).
+    if let Some(game) = who.translated_from {
+        properties.push(titan_protocol::packets::login::Property { name: "titan:protocol".to_owned(), value: game.to_string(), signature: None });
+    }
+    let forwarded = Forwarded { address: who.addr.ip().to_string(), uuid: who.uuid, name: who.name.clone(), properties };
     let host = match mode {
         Forwarding::Legacy => forwarding::legacy_host(host, &forwarded, None),
         Forwarding::Bungeeguard => forwarding::legacy_host(host, &forwarded, Some(&String::from_utf8_lossy(&proxy.config().secret))),

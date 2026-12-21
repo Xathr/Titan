@@ -134,13 +134,20 @@ pub fn potion_stack(item: &str, potion: &str, count: u32) -> Option<Vec<u8>> {
     out.write_varint(item);
     out.write_varint(1); // one component added
     out.write_varint(0); // none taken away
+    out.extend_from_slice(&potion_component(potion));
+    Some(out)
+}
+
+/// The `potion_contents` component of the potion numbered `potion`: its id, then its value.
+pub fn potion_component(potion: u32) -> Vec<u8> {
+    let mut out = Vec::new();
     out.write_varint(POTION_CONTENTS as i32);
     out.write_bool(true);
     out.write_varint(potion as i32);
     out.write_bool(false); // no colour of its own
     out.write_varint(0); // no effects of its own
     out.write_bool(false); // no name of its own
-    Some(out)
+    out
 }
 
 /// The item and potion of a stack, if it carries a potion.

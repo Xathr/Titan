@@ -122,10 +122,12 @@ they're added to your file without touching what you've set.
 | `default_gamemode` | `survival` | What new players start in. |
 | `difficulty` | `normal` | `peaceful`, `easy`, `normal` or `hard`. |
 | `pvp` | `true` | Whether players can hurt each other. |
+| `allow_flight` | `false` | Let survival players hover in the air without being disconnected. |
+| `old_combat` | `off` | Fight by 1.8's rules (no attack cooldown, no sweeping): `1.8_players` or `everyone`. |
 | `spawn_animals`, `spawn_monsters` | `true` | Turn mobs off entirely. |
 | `monsters_per_player`, `animals_per_player` | `70`, `10` | How many are kept round each player. These are the game's own numbers. |
 | `multiversion` | `false` | Let other Minecraft versions join. |
-| `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. |
+| `world_type`, `seed` | `vanilla`, random | Only used when a new world is made. `amplified` and `large_biomes` are the game's other world types. |
 | `autosave_seconds` | `30` | How often changes are written to disk. |
 
 The file has more than this, each with its own explanation.
@@ -265,6 +267,13 @@ cargo build --release
 ```
 
 Then restart the server. Your world and settings are kept.
+
+### Quicker builds
+
+`cargo full` builds Titan and Titan Proxy together, which is quicker than one after the
+other. While trying changes, `cargo quick` rebuilds both in a few seconds after a small
+change, where a release build takes over a minute; those land in `target/quick` and run a
+little slower, so use `cargo full` for a server people play on.
 
 ## When something goes wrong
 

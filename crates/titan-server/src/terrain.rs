@@ -26,6 +26,10 @@ pub enum Kind {
     Nether,
     /// Minecraft's own generator, for the end.
     End,
+    /// Minecraft's own generator with taller mountains and deeper valleys.
+    Amplified,
+    /// Minecraft's own generator with every biome four times as wide.
+    LargeBiomes,
 }
 
 impl Kind {
@@ -36,7 +40,33 @@ impl Kind {
             Self::Vanilla => "vanilla",
             Self::Nether => "nether",
             Self::End => "end",
+            Self::Amplified => "amplified",
+            Self::LargeBiomes => "large_biomes",
         }
+    }
+
+    /// An overworld made by the game's own generator, of any of its world types.
+    pub fn is_vanilla_overworld(self) -> bool {
+        matches!(self, Self::Vanilla | Self::Amplified | Self::LargeBiomes)
+    }
+
+    /// Made by the game's own generator: its overworlds, the nether and the end.
+    pub fn is_generated(self) -> bool {
+        self.is_vanilla_overworld() || matches!(self, Self::Nether | Self::End)
+    }
+
+    /// The game's noise settings for an overworld of this kind.
+    fn settings(self) -> &'static str {
+        match self {
+            Self::Amplified => "minecraft:amplified",
+            Self::LargeBiomes => "minecraft:large_biomes",
+            _ => "minecraft:overworld",
+        }
+    }
+
+    /// The same, as `level.dat` names it (`overworld`, `amplified`, `large_biomes`).
+    pub fn overworld_settings(self) -> &'static str {
+        self.settings().strip_prefix("minecraft:").unwrap_or("overworld")
     }
 
     pub fn parse(text: &str) -> Option<Self> {
@@ -46,6 +76,8 @@ impl Kind {
             "vanilla" => Some(Self::Vanilla),
             "nether" => Some(Self::Nether),
             "end" => Some(Self::End),
+            "amplified" => Some(Self::Amplified),
+            "large_biomes" => Some(Self::LargeBiomes),
             _ => None,
         }
     }
@@ -154,6 +186,23 @@ impl Finder {
     pub fn nearest(&self, name: &str, x: i32, z: i32) -> Option<(i32, i32)> {
         self.0.overworld.nearest_structure(name, x, z, 6400)
     }
+
+    /// The chunk a structure of one of `names` whose bounds hold the block starts in, if any.
+    pub fn start_around(&self, names: &[&str], (x, y, z): (i32, i32, i32)) -> Option<(i32, i32)> {
+        self.0.overworld.structure_start_around(names, x, y, z)
+    }
+
+    /// The name of the biome at a block (without `minecraft:`).
+    pub fn biome_name_at(&self, x: i32, y: i32, z: i32) -> String {
+        self.0.overworld.biome_name_at(x, y, z).trim_start_matches("minecraft:").to_owned()
+    }
+
+    /// Where an explorer map of one of `names` drawn at block `(x, z)` leads: the first
+    /// structure not `taken` already, ring by ring, out to `rings` cells of its grid. The
+    /// chunk it starts in, and the block the game says it is at.
+    pub fn for_map(&self, names: &[&str], x: i32, z: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool) -> Option<((i32, i32), (i32, i32))> {
+        self.0.overworld.structure_for_map(names, x, z, rings, taken)
+    }
 }
 
 struct Vanilla {
@@ -187,7 +236,7 @@ impl Vanilla {
         } else if kind == Kind::End {
             titan_worldgen::overworld::Overworld::end(&data, seed as i64)
         } else {
-            titan_worldgen::overworld::Overworld::new(&data, seed as i64)
+            titan_worldgen::overworld::Overworld::with_settings(&data, seed as i64, std::sync::Arc::new(titan_worldgen::biome::BiomeTable::load()), kind.settings())
         });
         let palette = overworld.palette();
         // Air is not in the table of block names (it cannot be placed), so it
@@ -361,7 +410,7 @@ impl Generator {
 
     /// The game's generator, made now if it was not yet (worlds of the game's kinds only).
     fn vanilla(&self) -> Option<std::sync::Arc<Vanilla>> {
-        if !matches!(self.kind, Kind::Vanilla | Kind::Nether | Kind::End) {
+        if !self.kind.is_generated() {
             return None;
         }
         if let Some(made) = self.vanilla.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
@@ -384,7 +433,7 @@ impl Generator {
 
     /// The nearest stronghold to a block (its middle, by x and z), in worlds of the game's kind.
     pub fn nearest_stronghold(&self, x: i32, z: i32) -> Option<(i32, i32)> {
-        if self.kind != Kind::Vanilla {
+        if !self.kind.is_vanilla_overworld() {
             return None;
         }
         self.vanilla()?.overworld.nearest_stronghold(x, z)
@@ -480,7 +529,7 @@ impl Generator {
         let columns: [i32; 256] = match self.kind {
             Kind::Flat => [self.flat_biome; 256],
             Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4)))),
-            Kind::Vanilla | Kind::Nether | Kind::End => {
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End => {
                 let vanilla = self.vanilla().expect("vanilla generator");
                 return vanilla.overworld.chunk_block_biomes(cx, cz).iter().map(|section| section.iter().map(|&i| vanilla.biome_ids[usize::from(i)]).collect()).collect();
             }
@@ -495,7 +544,7 @@ impl Generator {
             Kind::Flat => 4,
             Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - MIN_Y + 1) as u16,
             Kind::Nether | Kind::End => (128 - MIN_Y) as u16,
-            Kind::Vanilla => {
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes => {
                 let ground = self.vanilla().expect("vanilla generator").overworld.surface_estimate(x, z);
                 (ground.max(SEA_LEVEL) - MIN_Y + 1).clamp(1, HEIGHT) as u16
             }
@@ -537,7 +586,7 @@ impl Generator {
             Kind::Flat => (0.5, f64::from(MIN_Y + 4), 0.5),
             Kind::Nether => (0.5, 64.0, 0.5),
             Kind::End => (100.5, 49.0, 0.5),
-            Kind::Terrain | Kind::Vanilla => {
+            Kind::Terrain | Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes => {
                 if let Some(&(x, y, z)) = self.spawn.get() {
                     return (f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
                 }
@@ -577,7 +626,7 @@ impl Generator {
         match self.kind {
             Kind::Flat => self.flat(),
             Kind::Terrain => self.terrain(cx, cz),
-            Kind::Vanilla | Kind::Nether | Kind::End => self.vanilla().expect("vanilla generator").sections(cx, cz),
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End => self.vanilla().expect("vanilla generator").sections(cx, cz),
         }
     }
 
@@ -1037,6 +1086,27 @@ mod tests {
         assert!(biomes.iter().flatten().all(|id| *id > 0));
         let (x, y, z) = g.spawn_point();
         assert!(y > 0.0 && x.abs() < 1000.0 && z.abs() < 1000.0, "spawn {x} {y} {z}");
+    }
+
+    /// Amplified and large biome worlds are the game's generator with other settings: whole
+    /// chunks, a place to spawn, and land unlike the usual world's from the same seed.
+    #[test]
+    fn amplified_and_large_biome_worlds_are_made() {
+        let blocks = WorldBlocks::load();
+        let usual = Generator::new(Kind::Vanilla, 1234, &blocks, 0);
+        for kind in [Kind::Amplified, Kind::LargeBiomes] {
+            assert_eq!(Kind::parse(kind.name()), Some(kind));
+            assert!(kind.is_vanilla_overworld() && kind.is_generated());
+            let g = Generator::new(kind, 1234, &blocks, 0);
+            let (x, y, z) = g.spawn_point();
+            assert!(y > 0.0 && x.abs() < 3000.0 && z.abs() < 3000.0, "{kind:?} spawn {x} {y} {z}");
+            let differs = (0..6).any(|i| {
+                let (cx, cz) = (i * 7 - 20, 13 - i * 5);
+                let (a, b) = (g.chunk(cx, cz), usual.chunk(cx, cz));
+                (0..SECTIONS).any(|s| (0..SECTION_VOLUME).any(|j| a[s].get(j) != b[s].get(j)))
+            });
+            assert!(differs, "{kind:?} makes the usual land");
+        }
     }
 
     /// Chunks come out the same whatever order, and on however many threads, they are made in.

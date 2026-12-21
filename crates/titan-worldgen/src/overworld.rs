@@ -295,7 +295,14 @@ impl Overworld {
     /// Like [`new`](Self::new), sharing the biome table (and so the game's
     /// habit of remembering its last lookup) with other worlds.
     pub fn with_table(data: &Data, seed: i64, table: std::sync::Arc<BiomeTable>) -> Self {
-        let settings = data.settings("minecraft:overworld").expect("overworld settings");
+        Self::with_settings(data, seed, table, "minecraft:overworld")
+    }
+
+    /// The overworld of one of the game's world types: `minecraft:overworld`, or
+    /// `minecraft:amplified` (taller mountains, deeper valleys) or `minecraft:large_biomes`
+    /// (every biome four times as wide). They differ only in their noise settings.
+    pub fn with_settings(data: &Data, seed: i64, table: std::sync::Arc<BiomeTable>, name: &str) -> Self {
+        let settings = data.settings(name).expect("overworld settings");
         let mut world = World::new(data, seed);
         let router = &settings["noise_router"];
         let final_density = world.function(router["final_density"].as_str().expect("final_density"));
@@ -314,11 +321,11 @@ impl Overworld {
         };
         let sea_level = settings["sea_level"].as_i64().expect("sea_level") as i32;
         let sea_level_for_surface = settings["sea_level"].as_i64().expect("sea_level") as i32;
-        let mut surface = SurfaceBuilder::new(data, &mut world, sea_level_for_surface);
+        let mut surface = SurfaceBuilder::of(data, &mut world, sea_level_for_surface, name, (MIN_Y, crate::surface::MAX_GEN_Y));
         let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
         let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
         let structures = crate::structure::Structures::new(data, seed, &biome_names);
-        let biomes = BiomeSource { climate: Climate::new(data, &mut world), table, zoom_seed: zoom::zoom_seed(seed) };
+        let biomes = BiomeSource { climate: Climate::of(data, &mut world, name), table, zoom_seed: zoom::zoom_seed(seed) };
         Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level, lava_sea: false }, seed, caves: true, nether: false, end: None, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
@@ -631,6 +638,21 @@ impl Overworld {
         self.structures.reaching(cx, cz, self).iter().map(|s| s.name.clone()).collect()
     }
 
+    /// The chunk a structure of one of `names` starts in, whose bounds (all its pieces
+    /// together) hold the block, if one does (the game's `StructureManager.getStructureAt`).
+    pub fn structure_start_around(&self, names: &[&str], x: i32, y: i32, z: i32) -> Option<(i32, i32)> {
+        let starts = self.structures.reaching(x >> 4, z >> 4, self);
+        starts
+            .iter()
+            .filter(|s| names.contains(&s.name.as_str()) && !s.pieces.is_empty())
+            .find(|s| {
+                let low = |i: usize| s.pieces.iter().map(|p| p.bounds[i]).min().unwrap_or(0);
+                let high = |i: usize| s.pieces.iter().map(|p| p.bounds[i]).max().unwrap_or(0);
+                (low(0)..=high(3)).contains(&x) && (low(1)..=high(4)).contains(&y) && (low(2)..=high(5)).contains(&z)
+            })
+            .map(|s| s.chunk)
+    }
+
     pub fn structure_at(&self, x: i32, y: i32, z: i32) -> Option<String> {
         let starts = self.structures.reaching(x >> 4, z >> 4, self);
         starts
@@ -678,6 +700,17 @@ impl Overworld {
     pub fn nearest_structure(&self, name: &str, x: i32, z: i32, most_blocks: i32) -> Option<(i32, i32)> {
         let (cx, cz) = self.structures.nearest(name, x >> 4, z >> 4, most_blocks / 16, self)?;
         Some((cx * 16 + 8, cz * 16 + 8))
+    }
+
+    /// The name of the biome at a block, as the game's `Level.getBiome` gives it, worked out
+    /// on its own (for sketching a map from the biomes).
+    pub fn biome_name_at(&self, x: i32, y: i32, z: i32) -> &str {
+        self.biomes.biome_at(x, y, z)
+    }
+
+    /// The chunk an explorer map of one of `names` leads to (see [`crate::structure`]'s `nearest_for_map`).
+    pub fn structure_for_map(&self, names: &[&str], x: i32, z: i32, rings: i32, taken: &dyn Fn((i32, i32)) -> bool) -> Option<((i32, i32), (i32, i32))> {
+        self.structures.nearest_for_map(names, x, z, rings, taken, self)
     }
 
     /// The structures that start in a chunk.
@@ -1819,10 +1852,27 @@ mod tests {
 
     #[test]
     fn ore_features_match_the_game() {
+        check_fixtures(include_str!("../tests/feature_fixtures.txt"), "minecraft:overworld");
+    }
+
+    /// The amplified world type: terrain, caves and features, block for block as the game makes them.
+    #[test]
+    fn amplified_worlds_match_the_game() {
+        check_fixtures(include_str!("../tests/amplified_fixtures.txt"), "minecraft:amplified");
+    }
+
+    /// The large biomes world type, the same way.
+    #[test]
+    fn large_biome_worlds_match_the_game() {
+        check_fixtures(include_str!("../tests/large_biomes_fixtures.txt"), "minecraft:large_biomes");
+    }
+
+    /// Compares chunks made with the noise settings `settings` with fixture lines from the game
+    /// (`D seed middle-x middle-z dx dz hash counts`, and `S step features...` for the order).
+    fn check_fixtures(text: &str, settings: &str) {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let data = Data::load();
         let table = std::sync::Arc::new(BiomeTable::load());
-        let text = include_str!("../tests/feature_fixtures.txt");
         let mut worlds: std::collections::HashMap<i64, Overworld> = std::collections::HashMap::new();
         // The lines of each region of nine chunks, in the order they appear.
         type Group<'a> = ((i64, i32, i32), Vec<&'a str>);
@@ -1831,7 +1881,7 @@ mod tests {
             let p: Vec<&str> = line.split(' ').collect();
             if p[0] == "S" {
                 let step: usize = p[1].parse().unwrap();
-                let world = worlds.entry(1).or_insert_with(|| Overworld::with_table(&data, 1, table.clone()).without_land_shaping());
+                let world = worlds.entry(1).or_insert_with(|| Overworld::with_settings(&data, 1, table.clone(), settings).without_land_shaping());
                 let got = world.decorator().step_names(step).join(" ");
                 assert_eq!(got, p[2..].join(" "), "order of step {step}");
                 continue;
@@ -1848,7 +1898,7 @@ mod tests {
             }
         }
         for ((seed, _, _), _) in &groups {
-            worlds.entry(*seed).or_insert_with(|| Overworld::with_table(&data, *seed, table.clone()).without_land_shaping());
+            worlds.entry(*seed).or_insert_with(|| Overworld::with_settings(&data, *seed, table.clone(), settings).without_land_shaping());
         }
         let next = AtomicUsize::new(0);
         let results = std::sync::Mutex::new((0usize, Vec::<String>::new()));
@@ -1890,7 +1940,7 @@ mod tests {
                             // Two chunks of the fixtures differ by a few blocks of the terrain itself
                             // (18 packed ice blocks that are snow, and one cave block at a chunk
                             // edge), before any feature runs; they are known and left out.
-                            let known = matches!((*seed, *cx, *cz, dx, dz), (-99, 70, -50, 1, -1) | (4242, -134, 256, -1, 1));
+                            let known = settings == "minecraft:overworld" && matches!((*seed, *cx, *cz, dx, dz), (-99, 70, -50, 1, -1) | (4242, -134, 256, -1, 1));
                             if !known && (got != want || hash != p[6].parse::<u64>().unwrap()) {
                                 wrong.push(format!("seed {seed} middle {cx} {cz} chunk {dx} {dz}: {}", diff_counts(&got, &want)));
                             }
@@ -1935,5 +1985,19 @@ mod thread_safety {
     fn the_overworld_can_be_shared_between_threads() {
         fn needs_send_sync<T: Send + Sync>() {}
         needs_send_sync::<super::Overworld>();
+    }
+}
+
+#[cfg(test)]
+mod shaping_tests {
+    /// A shipwreck's height comes from the shaped land round it; shaping that land once asked
+    /// for every structure starting nearby, the shipwreck among them, which asked again,
+    /// without end (seed 1234, chunk 375, -383).
+    #[test]
+    fn a_shipwreck_beside_a_village_does_not_ask_for_itself() {
+        let data = crate::density::Data::load();
+        let world = super::Overworld::new(&data, 1234);
+        let starts = std::thread::Builder::new().stack_size(8 << 20).spawn(move || world.structures_starting_in(375, -383).len()).unwrap().join().unwrap();
+        assert!(starts >= 1);
     }
 }

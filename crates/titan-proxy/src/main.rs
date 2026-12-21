@@ -200,12 +200,25 @@ async fn report_usage(proxy: Arc<Proxy>) {
 }
 
 /// Serves a new connection, in a task of its own.
-fn connection(stream: tokio::net::TcpStream, peer: std::net::SocketAddr, proxy: Arc<Proxy>) {
+fn connection(mut stream: tokio::net::TcpStream, mut peer: std::net::SocketAddr, proxy: Arc<Proxy>) {
     tokio::spawn(async move {
         proxy.note_connection(1);
-        // A player on another version, if the proxy translates theirs (not behind a front
-        // that sends a PROXY header first: then the handshake cannot be looked at here).
-        if proxy.config().multiversion && !proxy.config().proxy_protocol {
+        // Behind a front that sends a PROXY header, take it off first when players on other
+        // versions are translated, so their handshake can be looked at.
+        let header_read = proxy.config().proxy_protocol && proxy.config().multiversion;
+        if header_read {
+            match client::take_proxy_header(&mut stream).await {
+                Ok(Some(real)) => peer = real,
+                Ok(None) => {}
+                Err(e) => {
+                    debug!("{peer}: {e}");
+                    proxy.note_connection(-1);
+                    return;
+                }
+            }
+        }
+        // A player on another version, if the proxy translates theirs.
+        if proxy.config().multiversion {
             if let Some(protocol) = translated::peek_protocol(&stream).await {
                 if translated::translates(&proxy, protocol) {
                     translated::serve(stream, peer, proxy.clone()).await;
@@ -214,7 +227,7 @@ fn connection(stream: tokio::net::TcpStream, peer: std::net::SocketAddr, proxy: 
                 }
             }
         }
-        match client::accept(stream, peer, &proxy).await {
+        match client::accept(stream, peer, &proxy, header_read).await {
             Ok(Some(client)) => session::run(client, proxy.clone()).await,
             Ok(None) => {}
             Err(e) => debug!("{peer}: {e}"),
