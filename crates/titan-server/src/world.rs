@@ -649,13 +649,18 @@ impl World {
             return;
         }
         let Some(storage) = &self.storage else { return };
-        match storage.load_region(region, self.blocks.state_count) {
+        let mut block_entities = Vec::new();
+        match storage.load_region(region, self.blocks.state_count, &mut block_entities) {
             Ok(found) => {
                 let mut chunks = self.write();
                 for (key, sections) in found {
                     // a chunk already in memory is newer than the file
                     chunks.entry(key).or_insert_with(|| Chunk::from_sections(sections));
                 }
+                drop(chunks);
+                // Chests, signs and the like saved with the chunks (by the game or Paper,
+                // or by Titan), where they are not known already.
+                self.entities.take_in_from_game(&block_entities);
             }
             Err(err) => tracing::warn!(?region, %err, "could not read a saved region"),
         }
@@ -929,6 +934,16 @@ impl World {
                 tracing::warn!(%err, "could not save the signs");
             }
         }
+        // Chunks whose chests, signs and the like changed are saved too, with the blocks
+        // they were made with where nothing else in them changed.
+        for key in self.entities.take_touched() {
+            self.touch(key);
+            if !self.read().contains_key(&key) {
+                let made = self.generated(key);
+                self.write().entry(key).or_insert_with(|| Chunk::from_sections((*made).clone()));
+            }
+            self.dirty.lock().unwrap_or_else(|e| e.into_inner()).entry(region_of(key.0, key.1)).or_default().insert(key);
+        }
         let regions: Vec<((i32, i32), ChunkKeys)> = {
             let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
             std::mem::take(&mut *dirty).into_iter().collect()
@@ -941,7 +956,8 @@ impl World {
             for &key in &changed {
                 let ground = self.generated(key);
                 let copied = self.read().get(&key).map(|c| c.sections.clone());
-                let data = copied.filter(|sections| !Chunk::from_sections(sections.clone()).matches(&ground)).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1)));
+                let block_entities = self.block_entities_of(key);
+                let data = copied.filter(|sections| !block_entities.is_empty() || !Chunk::from_sections(sections.clone()).matches(&ground)).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities));
                 partial.push((key, data));
             }
             match storage.update(region, &partial) {
@@ -962,6 +978,7 @@ impl World {
             let keys: Vec<(i32, i32)> = self.read().keys().filter(|key| region_of(key.0, key.1) == region).copied().collect();
             let grounds: HashMap<(i32, i32), Arc<Vec<Section>>> = keys.iter().map(|&key| (key, self.generated(key))).collect();
             let biomes: HashMap<(i32, i32), Vec<Vec<i32>>> = keys.iter().map(|&(x, z)| ((x, z), self.biomes_of(x, z))).collect();
+            let block_entities: HashMap<(i32, i32), Vec<crate::nbt::Tag>> = keys.iter().map(|&key| (key, self.block_entities_of(key))).collect();
             // Only copied under the lock (quick); compared and encoded after, so a save
             // does not hold up edits, and the tick with them, while it works.
             let copied: Vec<((i32, i32), Chunk)> = {
@@ -971,11 +988,12 @@ impl World {
             let (bytes, count) = {
                 let mut selected: Vec<crate::anvil::ChunkOut> = copied
                     .iter()
-                    // A chunk that was edited back to how it started needs no space.
-                    .filter(|(key, chunk)| grounds.get(key).is_none_or(|ground| !chunk.matches(ground)))
-                    .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice(), biomes.get(key).map_or(&[][..], |b| b.as_slice())))
+                    // A chunk that was edited back to how it started needs no space (unless it
+                    // holds a chest, a sign or the like).
+                    .filter(|(key, chunk)| block_entities.get(key).is_some_and(|b| !b.is_empty()) || grounds.get(key).is_none_or(|ground| !chunk.matches(ground)))
+                    .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice(), biomes.get(key).map_or(&[][..], |b| b.as_slice()), block_entities.get(key).map_or(&[][..], |b| b.as_slice())))
                     .collect();
-                selected.sort_unstable_by_key(|(x, z, _, _)| (*x, *z));
+                selected.sort_unstable_by_key(|(x, z, _, _, _)| (*x, *z));
                 (encode_region(&selected), selected.len())
             };
             let written = if count == 0 { storage.remove(region) } else { storage.write(region, &bytes) };
@@ -991,6 +1009,11 @@ impl World {
             }
         }
         first_error.map_or(Ok(stats), Err)
+    }
+
+    /// The chests, signs and the like of a chunk, as the game saves them with it.
+    fn block_entities_of(&self, key: (i32, i32)) -> Vec<crate::nbt::Tag> {
+        self.entities.to_game(key, &|(x, y, z)| self.block_at(x, y, z).map(|s| self.blocks.name_of(s)))
     }
 
     pub fn blocks(&self) -> &WorldBlocks {
@@ -1925,7 +1948,10 @@ fn set_aside_old_world(dir: &Path) -> io::Result<()> {
     let marker = dir.join("titan.game");
     let current = titan_protocol::GAME_VERSION;
     let has_content = std::fs::read_dir(dir).map(|mut entries| entries.next().is_some()).unwrap_or(false);
-    if has_content {
+    // A world the game or Paper made (it keeps blocks by name, which any version reads)
+    // is kept as it is; only Titan's own old files, which keep them by number, are not.
+    let from_the_game = !marker.exists() && (dir.join("level.dat").exists() || dir.join("region").read_dir().is_ok_and(|mut d| d.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".mca")))));
+    if has_content && !from_the_game {
         let found = std::fs::read_to_string(&marker).unwrap_or_default();
         // Versions with the very same block numbers as this one: their worlds are kept.
         const SAME_BLOCKS: [&str; 2] = ["26.4", "26.4.1"];
@@ -1949,6 +1975,19 @@ fn set_aside_old_world(dir: &Path) -> io::Result<()> {
 #[cfg(test)]
 mod version_tests {
     use super::*;
+
+    #[test]
+    fn a_world_from_the_game_or_paper_is_kept() {
+        let base = std::env::temp_dir().join(format!("titan-ver-game-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let dir = base.join("world");
+        std::fs::create_dir_all(dir.join("region")).unwrap();
+        std::fs::write(dir.join("level.dat"), "x").unwrap();
+        std::fs::write(dir.join("region").join("r.0.0.mca"), "x").unwrap();
+        set_aside_old_world(&dir).unwrap();
+        assert!(dir.join("region").join("r.0.0.mca").exists(), "the world stays where it is");
+        let _ = std::fs::remove_dir_all(&base);
+    }
 
     #[test]
     fn a_world_from_26_4_is_kept() {
@@ -2487,6 +2526,36 @@ mod tests {
         }
         assert_eq!(w.edited_chunks(), 19, "the chunk changed back is not kept");
         assert_eq!(w.block_at(5 * 16 + 4, -60, 3), Some(2));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn chests_and_signs_are_saved_in_the_chunks_as_the_game_keeps_them() {
+        let dir = temp_dir("block_entities");
+        let w = open(&dir);
+        let chest = w.blocks.state_of("chest").unwrap();
+        w.set_block((3, -60, 3), chest, |_| {}).unwrap();
+        w.entities().create_chest((3, -60, 3));
+        let stone = crate::drops::stack_of(crate::drops::item_named("stone").unwrap(), 12);
+        let mut items = vec![crate::blockentity::EMPTY.to_vec(); crate::blockentity::CHEST_SLOTS];
+        items[4] = stone.clone();
+        w.entities().set_chest((3, -60, 3), items);
+        // A sign in a chunk whose blocks are otherwise as they were made.
+        w.entities().create((40, -60, 40), false);
+        w.entities().edit((40, -60, 40), true, ["Hello".into(), String::new(), String::new(), "there".into()]);
+        w.save().unwrap();
+        drop(w);
+        // As if the world came from the game or Paper: without Titan's own file.
+        std::fs::remove_file(dir.join("blockentities.json")).unwrap();
+        let w = open(&dir);
+        assert_eq!(w.block_at(3, -60, 3), Some(chest));
+        assert_eq!(w.block_at(40, -60, 40), Some(0), "the sign's chunk read back too");
+        assert_eq!(w.entities().chest((3, -60, 3)).unwrap()[4], stone);
+        assert_eq!(w.entities().get((40, -60, 40)).unwrap().front[3], "there");
+        // Kept for the game's own reader to look at, when asked.
+        if let Ok(keep) = std::env::var("KEEP_REGION") {
+            std::fs::copy(dir.join("region").join("r.0.0.mca"), keep).unwrap();
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

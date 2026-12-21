@@ -245,10 +245,11 @@ impl Storage {
     ///
     /// A region file that cannot be read is renamed with a `.corrupt` suffix and treated as
     /// empty, so that one bad file never stops the server or gets overwritten by the next save.
-    pub fn load_region(&self, (rx, rz): (i32, i32), state_count: u32) -> io::Result<Vec<LoadedChunk>> {
+    /// The block entities saved with the chunks are put in `entities`.
+    pub fn load_region(&self, (rx, rz): (i32, i32), state_count: u32, entities: &mut Vec<crate::nbt::Tag>) -> io::Result<Vec<LoadedChunk>> {
         let mca = self.dir.join("region").join(file_name((rx, rz)));
         if mca.exists() {
-            return match fs::read(&mca).map_err(|e| FormatError(e.to_string())).and_then(|bytes| crate::anvil::decode_region(&bytes)) {
+            return match fs::read(&mca).map_err(|e| FormatError(e.to_string())).and_then(|bytes| crate::anvil::decode_region_with(&bytes, entities)) {
                 Ok(found) => Ok(found.into_iter().filter(|((x, z), _)| region_of(*x, *z) == (rx, rz)).collect()),
                 Err(err) => {
                     let aside = mca.with_extension("mca.corrupt");
@@ -285,7 +286,7 @@ impl Storage {
     pub fn load_all(&self, state_count: u32) -> io::Result<Vec<LoadedChunk>> {
         let mut chunks = Vec::new();
         for region in self.regions_on_disk()? {
-            chunks.extend(self.load_region(region, state_count)?);
+            chunks.extend(self.load_region(region, state_count, &mut Vec::new())?);
         }
         Ok(chunks)
     }
@@ -495,9 +496,9 @@ mod tests {
         let dir = temp_dir("atomic");
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
-        storage.write((0, 0), &mca(&[(1, 2, &sections, &[])])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[])])).unwrap();
         // Rewriting replaces the file and leaves no temporary behind.
-        storage.write((0, 0), &mca(&[(1, 2, &sections, &[]), (3, 4, &sections, &[])])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[]), (3, 4, &sections, &[], &[])])).unwrap();
         let names: Vec<_> = fs::read_dir(dir.join("region")).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["r.0.0.mca"]);
         // A temporary file from a crashed save is removed on the next load.
@@ -514,7 +515,7 @@ mod tests {
         let dir = temp_dir("corrupt");
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
-        storage.write((0, 0), &mca(&[(1, 2, &sections, &[])])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[])])).unwrap();
         fs::write(dir.join("region").join("r.1.0.mca"), b"not a region file").unwrap();
         let chunks = storage.load_all(37_840).unwrap();
         assert_eq!(chunks.len(), 1, "only the intact region loads");
@@ -531,7 +532,7 @@ mod tests {
         let sections = sample_sections();
         fs::write(dir.join("r.0.0.titan"), encode_region(&[(1, 2, &sections)])).unwrap();
         assert_eq!(storage.load_all(37_840).unwrap().len(), 1);
-        storage.write((0, 0), &crate::anvil::encode_region(&[(1, 2, &sections, &[])])).unwrap();
+        storage.write((0, 0), &crate::anvil::encode_region(&[(1, 2, &sections, &[], &[])])).unwrap();
         assert!(!dir.join("r.0.0.titan").exists());
         assert_eq!(storage.load_all(37_840).unwrap().len(), 1);
         fs::remove_dir_all(&dir).unwrap();

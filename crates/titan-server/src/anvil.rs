@@ -231,7 +231,7 @@ fn block_container(states: &States, section: &Section) -> Tag {
 
 /// One chunk as the game saves it. Chunks are marked fully generated; the
 /// game works out light and height maps again when it loads them.
-pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>]) -> Tag {
+pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag]) -> Tag {
     let states = States::get();
     let list = sections
         .iter()
@@ -253,7 +253,7 @@ pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>]) -
         ("LastUpdate", Tag::Long(0)),
         ("InhabitedTime", Tag::Long(0)),
         ("sections", Tag::List(list)),
-        ("block_entities", Tag::List(vec![])),
+        ("block_entities", Tag::List(block_entities.to_vec())),
     ])
 }
 
@@ -290,14 +290,14 @@ pub fn chunk_from_nbt(root: &Tag) -> Option<LoadedChunk> {
 }
 
 /// A chunk to save: coordinates, blocks, and the biome of every block.
-pub type ChunkOut<'a> = (i32, i32, &'a [Section], &'a [Vec<i32>]);
+pub type ChunkOut<'a> = (i32, i32, &'a [Section], &'a [Vec<i32>], &'a [Tag]);
 
 /// Builds a `.mca` file from chunks given as `(x, z, sections)`.
 pub fn encode_region(chunks: &[ChunkOut]) -> Vec<u8> {
     let mut header = vec![0u8; SECTOR * 2];
     let mut body = Vec::new();
-    for (x, z, sections, biomes) in chunks {
-        let data = chunk_data(*x, *z, sections, biomes);
+    for (x, z, sections, biomes, block_entities) in chunks {
+        let data = chunk_data(*x, *z, sections, biomes, block_entities);
         let sector = 2 + body.len() / SECTOR;
         let length = data.len() as u32 + 1;
         body.extend_from_slice(&length.to_be_bytes());
@@ -315,12 +315,18 @@ pub fn encode_region(chunks: &[ChunkOut]) -> Vec<u8> {
 }
 
 /// One chunk as a region file keeps it: its NBT, compressed with zlib.
-pub fn chunk_data(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>]) -> Vec<u8> {
-    nbt::zlib(&nbt::write_root(&chunk_to_nbt(x, z, sections, biomes)))
+pub fn chunk_data(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag]) -> Vec<u8> {
+    nbt::zlib(&nbt::write_root(&chunk_to_nbt(x, z, sections, biomes, block_entities)))
 }
 
 /// Reads every finished chunk of a `.mca` file. Chunks that cannot be read are skipped.
+#[cfg(test)]
 pub fn decode_region(bytes: &[u8]) -> Result<Vec<LoadedChunk>, FormatError> {
+    decode_region_with(bytes, &mut Vec::new())
+}
+
+/// [`decode_region`], also gathering the block entities of the chunks read into `entities`.
+pub fn decode_region_with(bytes: &[u8], entities: &mut Vec<Tag>) -> Result<Vec<LoadedChunk>, FormatError> {
     if bytes.len() < SECTOR * 2 {
         return Err(FormatError("region file is too short".into()));
     }
@@ -341,8 +347,10 @@ pub fn decode_region(bytes: &[u8]) -> Result<Vec<LoadedChunk>, FormatError> {
             3 => Ok(data.to_vec()),
             _ => continue, // LZ4 and externally stored chunks are not supported
         };
-        if let Some(chunk) = raw.ok().and_then(|r| nbt::read_root(&r).ok()).and_then(|t| chunk_from_nbt(&t)) {
+        let Some(root) = raw.ok().and_then(|r| nbt::read_root(&r).ok()) else { continue };
+        if let Some(chunk) = chunk_from_nbt(&root) {
             chunks.push(chunk);
+            entities.extend(root.get("block_entities").and_then(Tag::as_list).unwrap_or(&[]).iter().cloned());
         }
     }
     Ok(chunks)
@@ -368,7 +376,7 @@ mod tests {
             a[5].set(i * 97 % 4096, (i + 1) as u16 * 13);
         }
         let b = vec![Section::Uniform(9); SECTIONS];
-        let bytes = encode_region(&[(33, -1, &a, &[]), (40, 5, &b, &[])]);
+        let bytes = encode_region(&[(33, -1, &a, &[], &[]), (40, 5, &b, &[], &[])]);
         assert_eq!(bytes.len() % 4096, 0);
         let mut back = decode_region(&bytes).unwrap();
         back.sort_by_key(|c| c.0);
@@ -396,6 +404,6 @@ mod tests {
         for (i, b) in biomes[5].iter_mut().enumerate() {
             *b = [1, 5, 8][i % 3];
         }
-        std::fs::write("/tmp/mca/r.0.0.mca", encode_region(&[(3, 4, &a, &biomes)])).unwrap();
+        std::fs::write("/tmp/mca/r.0.0.mca", encode_region(&[(3, 4, &a, &biomes, &[])])).unwrap();
     }
 }

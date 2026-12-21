@@ -207,9 +207,26 @@ pub struct BlockEntities {
     /// Each player's ender chest, by their id.
     ender: Mutex<BTreeMap<String, Vec<Vec<u8>>>>,
     dirty: std::sync::atomic::AtomicBool,
+    /// The chunks whose block entities changed since the world last saved them.
+    touched: Mutex<std::collections::BTreeSet<(i32, i32)>>,
 }
 
 impl BlockEntities {
+    /// Notes that what is at `pos` changed: the file is written again, and its chunk is
+    /// saved with the world.
+    fn changed(&self, pos: Pos) {
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        // (Carts keep their contents far below the world: no chunk holds those.)
+        if pos.1 > -4096 {
+            self.touched.lock().unwrap_or_else(|e| e.into_inner()).insert((pos.0 >> 4, pos.2 >> 4));
+        }
+    }
+
+    /// The chunks whose block entities changed since this was last asked.
+    pub fn take_touched(&self) -> std::collections::BTreeSet<(i32, i32)> {
+        std::mem::take(&mut *self.touched.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     fn signs(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Sign>> {
         self.signs.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -236,13 +253,13 @@ impl BlockEntities {
     /// A banner was placed: the client draws it from its block entity.
     pub fn add_banner(&self, pos: Pos) {
         self.banners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
-        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.changed(pos);
     }
 
     /// A spawn egg was used on a spawner: it makes `creature` from now on.
     pub fn set_spawner(&self, pos: Pos, creature: &str) {
         self.spawners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos, creature.to_owned());
-        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.changed(pos);
     }
 
     /// The creature a spawn egg gave the spawner at `pos`, if one did.
@@ -274,13 +291,13 @@ impl BlockEntities {
     /// Makes the storage of a block that holds `slots` stacks, if it has none yet.
     pub fn create_box(&self, pos: Pos, slots: usize) {
         self.chests().entry(pos).or_insert_with(|| vec![EMPTY.to_vec(); slots]);
-        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.changed(pos);
     }
 
     /// Makes a furnace (0), blast furnace (1) or smoker (2), if there is none yet.
     pub fn create_furnace_kind(&self, pos: Pos, kind: u8) {
         self.furnaces().entry(pos).or_insert_with(|| Furnace { kind, ..Furnace::default() });
-        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.changed(pos);
     }
 
     pub fn furnace(&self, pos: Pos) -> Option<Furnace> {
@@ -291,7 +308,7 @@ impl BlockEntities {
     pub fn set_furnace_items(&self, pos: Pos, items: [Vec<u8>; 3]) {
         if let Some(f) = self.furnaces().get_mut(&pos) {
             f.items = items;
-            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.changed(pos);
         }
     }
 
@@ -305,7 +322,10 @@ impl BlockEntities {
             if !active || !loaded(*pos) {
                 continue;
             }
-            any |= f.tick();
+            if f.tick() {
+                any = true;
+                self.touched.lock().unwrap_or_else(|e| e.into_inner()).insert((pos.0 >> 4, pos.2 >> 4));
+            }
             if f.lit() != lit {
                 changed.push((*pos, f.lit()));
             }
@@ -319,7 +339,7 @@ impl BlockEntities {
     /// An empty chest where one was just placed.
     pub fn create_chest(&self, pos: Pos) {
         self.chests().entry(pos).or_insert_with(|| vec![EMPTY.to_vec(); CHEST_SLOTS]);
-        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.changed(pos);
     }
 
     /// The 27 stacks of a chest, each as the client writes it.
@@ -331,7 +351,7 @@ impl BlockEntities {
         if let Some(slot) = self.chests().get_mut(&pos) {
             if slot.len() == items.len() {
                 *slot = items;
-                self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.changed(pos);
             }
         }
     }
@@ -343,13 +363,13 @@ impl BlockEntities {
     /// A blank sign where one was just placed.
     pub fn create(&self, pos: Pos, hanging: bool) {
         self.signs().entry(pos).or_insert_with(|| Sign { hanging, ..Sign::default() });
-        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.changed(pos);
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
         let gone = self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.banners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos) | self.spawners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos).is_some();
         if gone {
-            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.changed(pos);
         }
         gone
     }
@@ -363,8 +383,129 @@ impl BlockEntities {
         } else {
             sign.back = lines;
         }
-        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.changed(pos);
         true
+    }
+
+    /// The block entities of a chunk as the game saves them in the chunk (its
+    /// `block_entities`): signs, the things that hold items, furnaces, spawners given a
+    /// creature, and banners. `block_at` names the block at a place, which decides what a
+    /// store of items is to the game (a chest, a barrel, a hopper...).
+    pub fn to_game(&self, chunk: (i32, i32), block_at: &dyn Fn(Pos) -> Option<&'static str>) -> Vec<crate::nbt::Tag> {
+        use crate::nbt::{Tag, compound};
+        let inside = |(x, _, z): &Pos| (x >> 4, z >> 4) == chunk;
+        let head = |id: &str, (x, y, z): Pos| vec![("id".to_owned(), Tag::String(format!("minecraft:{id}"))), ("x".to_owned(), Tag::Int(x)), ("y".to_owned(), Tag::Int(y)), ("z".to_owned(), Tag::Int(z)), ("keepPacked".to_owned(), Tag::Byte(0))];
+        let items = |stacks: &[Vec<u8>]| Tag::List(stacks.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect());
+        let mut out = Vec::new();
+        for (pos, sign) in self.signs().iter().filter(|(p, _)| inside(p)) {
+            let side = |lines: &[String; 4]| compound([("messages", Tag::List(lines.iter().map(|l| Tag::String(l.clone())).collect())), ("color", Tag::String("black".into())), ("has_glowing_text", Tag::Byte(0))]);
+            let mut tag = head(if sign.hanging { "hanging_sign" } else { "sign" }, *pos);
+            tag.extend([("front_text".to_owned(), side(&sign.front)), ("back_text".to_owned(), side(&sign.back)), ("is_waxed".to_owned(), Tag::Byte(i8::from(sign.waxed)))]);
+            out.push(Tag::Compound(tag));
+        }
+        for (pos, stacks) in self.chests().iter().filter(|(p, _)| inside(p)) {
+            let id = match block_at(*pos) {
+                Some(n @ ("chest" | "trapped_chest" | "barrel" | "hopper" | "dispenser" | "dropper" | "crafter")) => n,
+                Some(n) if n.ends_with("shulker_box") => "shulker_box",
+                _ => continue,
+            };
+            let mut tag = head(id, *pos);
+            tag.push(("Items".to_owned(), items(stacks)));
+            out.push(Tag::Compound(tag));
+        }
+        for (pos, f) in self.furnaces().iter().filter(|(p, _)| inside(p)) {
+            let mut tag = head(["furnace", "blast_furnace", "smoker"][usize::from(f.kind.min(2))], *pos);
+            tag.extend([
+                ("cooking_time_spent".to_owned(), Tag::Int(f.cook as i32)),
+                ("cooking_total_time".to_owned(), Tag::Int(f.cook_total as i32)),
+                ("lit_time_remaining".to_owned(), Tag::Int(f.burn as i32)),
+                ("lit_total_time".to_owned(), Tag::Int(f.burn_total as i32)),
+                ("Items".to_owned(), items(&f.items)),
+            ]);
+            out.push(Tag::Compound(tag));
+        }
+        for (pos, creature) in self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(p, _)| inside(p)) {
+            let mut tag = head("mob_spawner", *pos);
+            tag.push(("SpawnData".to_owned(), compound([("entity", compound([("id", Tag::String(format!("minecraft:{creature}")))]))])));
+            out.push(Tag::Compound(tag));
+        }
+        for pos in self.banners.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|p| inside(p)) {
+            out.push(Tag::Compound(head("banner", *pos)));
+        }
+        out
+    }
+
+    /// Takes in block entities the game (or Paper) saved with a chunk, where nothing is
+    /// known at that place already.
+    pub fn take_in_from_game(&self, list: &[crate::nbt::Tag]) {
+        use crate::nbt::Tag;
+        for tag in list {
+            let n = |k: &str| tag.get(k).and_then(Tag::as_int);
+            let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) else { continue };
+            let pos = (x, y, z);
+            let id = tag.get("id").and_then(Tag::as_str).unwrap_or("").trim_start_matches("minecraft:");
+            let stacks = |slots: usize| -> Vec<Vec<u8>> {
+                let mut out = vec![EMPTY.to_vec(); slots];
+                for item in tag.get("Items").and_then(Tag::as_list).unwrap_or(&[]) {
+                    let slot = item.get("Slot").and_then(Tag::as_int).unwrap_or(-1);
+                    if let (Ok(slot), Some(stack)) = (usize::try_from(slot), crate::playerdata::item_from_tag(item)) {
+                        if slot < slots {
+                            out[slot] = stack;
+                        }
+                    }
+                }
+                out
+            };
+            let known = self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos);
+            if known {
+                continue;
+            }
+            match id {
+                "sign" | "hanging_sign" => {
+                    // A line is plain text, or a text component (its text taken).
+                    let lines = |side: &str| -> [String; 4] {
+                        let list = tag.get(side).and_then(|s| s.get("messages")).and_then(Tag::as_list).unwrap_or(&[]);
+                        std::array::from_fn(|i| match list.get(i) {
+                            Some(Tag::String(s)) => s.clone(),
+                            Some(other) => other.get("text").and_then(Tag::as_str).unwrap_or("").to_owned(),
+                            None => String::new(),
+                        })
+                    };
+                    let sign = Sign { front: lines("front_text"), back: lines("back_text"), waxed: matches!(tag.get("is_waxed"), Some(Tag::Byte(1))), hanging: id == "hanging_sign" };
+                    self.signs().insert(pos, sign);
+                }
+                "chest" | "trapped_chest" | "barrel" | "shulker_box" => {
+                    self.chests().insert(pos, stacks(CHEST_SLOTS));
+                }
+                "hopper" => {
+                    self.chests().insert(pos, stacks(5));
+                }
+                "dispenser" | "dropper" | "crafter" => {
+                    self.chests().insert(pos, stacks(9));
+                }
+                "furnace" | "blast_furnace" | "smoker" => {
+                    let s = stacks(3);
+                    let items = [s[0].clone(), s[1].clone(), s[2].clone()];
+                    let u = |k: &str| n(k).unwrap_or(0).max(0) as u32;
+                    let kind = match id {
+                        "blast_furnace" => 1,
+                        "smoker" => 2,
+                        _ => 0,
+                    };
+                    self.furnaces().insert(pos, Furnace { items, burn: u("lit_time_remaining"), burn_total: u("lit_total_time"), cook: u("cooking_time_spent"), cook_total: u("cooking_total_time"), kind });
+                }
+                "mob_spawner" => {
+                    if let Some(creature) = tag.get("SpawnData").and_then(|d| d.get("entity")).and_then(|e| e.get("id")).and_then(Tag::as_str) {
+                        self.spawners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos, creature.trim_start_matches("minecraft:").to_owned());
+                    }
+                }
+                "banner" => {
+                    self.banners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
+                }
+                _ => continue,
+            }
+            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// What goes with the chunk's packet: each entity's position and tag.
