@@ -43,17 +43,17 @@ T cartographer 1 cartographer/1/paper_emerald paper 24 - 0 emerald 1 12 2 0.05 -
 T cartographer 1 cartographer/1/emerald_map emerald 7 - 0 map 1 12 1 0.05 - -
 L cartographer 2 2
 T cartographer 2 cartographer/2/glass_pane_emerald glass_pane 11 - 0 emerald 1 12 10 0.05 - -
-T cartographer 2 cartographer/2/emerald_and_compass_village_taiga_map emerald 8 compass 1 taiga_village_map 1 12 5 0.2 map:village_taiga:village_taiga:2:100 swamp,snow,plains
-T cartographer 2 cartographer/2/emerald_and_compass_explorer_swamp_map emerald 8 compass 1 swamp_hut_map 1 12 5 0.2 map:swamp_hut:swamp_hut:2:100 taiga,snow,jungle
-T cartographer 2 cartographer/2/emerald_and_compass_village_snowy_map emerald 8 compass 1 snowy_village_map 1 12 5 0.2 map:village_snowy:village_snowy:2:100 taiga,swamp
-T cartographer 2 cartographer/2/emerald_and_compass_village_savanna_map emerald 8 compass 1 savanna_village_map 1 12 5 0.2 map:village_savanna:village_savanna:2:100 plains,jungle,desert
-T cartographer 2 cartographer/2/emerald_and_compass_village_plains_map emerald 8 compass 1 plains_village_map 1 12 5 0.2 map:village_plains:village_plains:2:100 taiga,snow,savanna,desert
-T cartographer 2 cartographer/2/emerald_and_compass_explorer_jungle_map emerald 8 compass 1 jungle_pyramid_map 1 12 5 0.2 map:jungle_temple:jungle_pyramid:2:100 swamp,savanna,desert
-T cartographer 2 cartographer/2/emerald_and_compass_village_desert_map emerald 8 compass 1 desert_village_map 1 12 5 0.2 map:village_desert:village_desert:2:100 savanna,jungle
+T cartographer 2 cartographer/2/emerald_and_compass_village_taiga_map emerald 8 compass 1 taiga_village_map 1 12 5 0.2 map:village_taiga:village_taiga:2:100:1 swamp,snow,plains
+T cartographer 2 cartographer/2/emerald_and_compass_explorer_swamp_map emerald 8 compass 1 swamp_hut_map 1 12 5 0.2 map:swamp_hut:swamp_hut:2:100:1 taiga,snow,jungle
+T cartographer 2 cartographer/2/emerald_and_compass_village_snowy_map emerald 8 compass 1 snowy_village_map 1 12 5 0.2 map:village_snowy:village_snowy:2:100:1 taiga,swamp
+T cartographer 2 cartographer/2/emerald_and_compass_village_savanna_map emerald 8 compass 1 savanna_village_map 1 12 5 0.2 map:village_savanna:village_savanna:2:100:1 plains,jungle,desert
+T cartographer 2 cartographer/2/emerald_and_compass_village_plains_map emerald 8 compass 1 plains_village_map 1 12 5 0.2 map:village_plains:village_plains:2:100:1 taiga,snow,savanna,desert
+T cartographer 2 cartographer/2/emerald_and_compass_explorer_jungle_map emerald 8 compass 1 jungle_pyramid_map 1 12 5 0.2 map:jungle_temple:jungle_pyramid:2:100:1 swamp,savanna,desert
+T cartographer 2 cartographer/2/emerald_and_compass_village_desert_map emerald 8 compass 1 desert_village_map 1 12 5 0.2 map:village_desert:village_desert:2:100:1 savanna,jungle
 L cartographer 3 2
 T cartographer 3 cartographer/3/compass_emerald compass 1 - 0 emerald 1 12 20 0.05 - -
-T cartographer 3 cartographer/3/emerald_and_compass_ocean_monument_map emerald 13 compass 1 ocean_monument_map 1 12 10 0.2 map:monument:monument:2:100 -
-T cartographer 3 cartographer/3/emerald_and_compass_buried_trial_chambers_map emerald 12 compass 1 buried_trial_chambers_map 1 12 10 0.2 map:trial_chambers:trial_chambers:2:100 -
+T cartographer 3 cartographer/3/emerald_and_compass_ocean_monument_map emerald 13 compass 1 ocean_monument_map 1 12 10 0.2 map:monument:monument:2:100:1 -
+T cartographer 3 cartographer/3/emerald_and_compass_buried_trial_chambers_map emerald 12 compass 1 buried_trial_chambers_map 1 12 10 0.2 map:trial_chambers:trial_chambers:2:100:1 -
 L cartographer 4 2
 T cartographer 4 cartographer/4/emerald_item_frame emerald 7 - 0 item_frame 1 12 15 0.05 - -
 T cartographer 4 cartographer/4/emerald_white_banner emerald 2 - 0 white_banner 1 12 15 0.05 - snow,plains
@@ -73,7 +73,7 @@ T cartographer 4 cartographer/4/emerald_red_banner emerald 2 - 0 red_banner 1 12
 T cartographer 4 cartographer/4/emerald_black_banner emerald 2 - 0 black_banner 1 12 15 0.05 - swamp
 L cartographer 5 2
 T cartographer 5 cartographer/5/emerald_globe_banner_pattern emerald 8 - 0 globe_banner_pattern 1 12 30 0.05 - -
-T cartographer 5 cartographer/5/emerald_and_compass_woodland_mansion_map emerald 14 compass 1 woodland_mansion_map 1 12 30 0.2 map:mansion:mansion:2:100 -
+T cartographer 5 cartographer/5/emerald_and_compass_woodland_mansion_map emerald 14 compass 1 woodland_mansion_map 1 12 30 0.2 map:mansion:mansion:2:100:1 -
 L cleric 1 2
 T cleric 1 cleric/1/rotten_flesh_emerald rotten_flesh 32 - 0 emerald 1 16 2 0.05 - -
 T cleric 1 cleric/1/emerald_redstone emerald 1 - 0 redstone 2 12 1 0.05 - -

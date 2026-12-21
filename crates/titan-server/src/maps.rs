@@ -185,12 +185,15 @@ impl Maps {
     pub fn explorer(&self, shared: &Shared, from: (i32, i32), spec: &crate::trades::MapSpec<'_>) -> Option<crate::menu::Stack> {
         let finder = shared.world.structure_finder()?;
         let kind = DECORATIONS.iter().position(|d| *d == spec.decoration)? as i32;
-        let found = {
+        // A map that leads past the structures other maps lead to marks its own as taken.
+        let found = if spec.skip {
             let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
             let found = finder.for_map(spec.structures, from.0, from.1, spec.rings, &|c| taken.0.contains(&c))?;
             taken.0.insert(found);
             taken.1 = true;
             found
+        } else {
+            finder.for_map(spec.structures, from.0, from.1, spec.rings, &|_| false)?
         };
         // Where the game locates a structure: the corner of the chunk it starts in.
         let (x, z) = (found.0 * 16, found.1 * 16);
@@ -199,7 +202,11 @@ impl Maps {
         map.targets.push((kind, x, z));
         let id = self.next.fetch_add(1, Ordering::Relaxed);
         self.maps.lock().unwrap_or_else(|e| e.into_inner()).insert(id, map);
-        Some(crate::menu::Stack::from_raw(&map_stack(spec.item, id)))
+        let mut stack = crate::menu::Stack::from_raw(&map_stack(spec.item, id));
+        if let Some(key) = spec.name {
+            stack = named(stack, key);
+        }
+        Some(stack)
     }
 
     /// A player holds map `id` at `pos`, looking `yaw`: the next strip of the
@@ -403,6 +410,26 @@ fn map_stack(item: i32, id: i32) -> Vec<u8> {
     out
 }
 
+/// The `item_name` component.
+const ITEM_NAME: i32 = 9;
+
+/// A map stack (one with its number only) given a name to translate, as a camp's map is.
+fn named(mut stack: crate::menu::Stack, key: &str) -> crate::menu::Stack {
+    // Two components added now, none taken away: the number, then the name as a text compound.
+    let mut data = vec![2, 0];
+    data.extend_from_slice(&stack.data[2..]);
+    data.write_varint(ITEM_NAME);
+    data.push(10); // a compound
+    data.push(8); // holding a string
+    data.extend_from_slice(&("translate".len() as u16).to_be_bytes());
+    data.extend_from_slice(b"translate");
+    data.extend_from_slice(&(key.len() as u16).to_be_bytes());
+    data.extend_from_slice(key.as_bytes());
+    data.push(0);
+    stack.data = data;
+    stack
+}
+
 /// The number of the map a stack is, if it is a filled map (or an explorer map) that has one.
 pub fn id_of(stack: &[u8]) -> Option<i32> {
     let mut at = 0;
@@ -456,7 +483,7 @@ mod tests {
     fn explorer_maps_lead_to_a_new_structure_each() {
         let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "vanilla".to_owned(), seed: 1234, online_mode: false, ..Default::default() };
         let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
-        let spec = crate::trades::MapSpec { item: crate::drops::item_named("plains_village_map").unwrap(), decoration: "village_plains", structures: &["village_plains"], zoom: 2, rings: 100 };
+        let spec = crate::trades::MapSpec { item: crate::drops::item_named("plains_village_map").unwrap(), decoration: "village_plains", structures: &["village_plains"], zoom: 2, rings: 100, skip: true, name: None };
         let first = shared.maps.explorer(&shared, (0, 0), &spec).expect("a plains village near spawn");
         let second = shared.maps.explorer(&shared, (0, 0), &spec).expect("and another");
         let (a, b) = (id_of(&first.to_raw()).unwrap(), id_of(&second.to_raw()).unwrap());
@@ -473,5 +500,18 @@ mod tests {
         let shown = shared.maps.update(&shared, a, (f64::from(x), 80.0, f64::from(z)), 0.0, true).unwrap();
         assert!(shown.markers.unwrap().iter().any(|m| m.0 == 28));
         assert_eq!(shown.scale, 2);
+        // A treasure map: the nearest buried treasure, every time, zoomed in once, marked with an X.
+        let treasure = crate::trades::MapSpec { item: crate::drops::item_named("buried_treasure_map").unwrap(), decoration: "red_x", structures: &["buried_treasure"], zoom: 1, rings: 50, skip: false, name: None };
+        let one = id_of(&shared.maps.explorer(&shared, (0, 0), &treasure).expect("buried treasure near spawn").to_raw()).unwrap();
+        let two = id_of(&shared.maps.explorer(&shared, (0, 0), &treasure).unwrap().to_raw()).unwrap();
+        let maps = shared.maps.maps.lock().unwrap();
+        assert_eq!(maps[&one].targets, maps[&two].targets, "the same treasure: these maps do not take it");
+        assert_eq!((maps[&one].scale, maps[&one].targets[0].0), (1, 26));
+        drop(maps);
+        // A named map carries its number and its name.
+        let camp = crate::trades::MapSpec { name: Some("filled_map.swamp_camp_map"), ..treasure };
+        let named = shared.maps.explorer(&shared, (0, 0), &camp).unwrap();
+        assert!(id_of(&named.to_raw()).is_some());
+        assert!(named.data.windows(24).any(|w| w == &b"filled_map.swamp_camp_map"[..24]));
     }
 }

@@ -269,8 +269,19 @@ fn loot_tables(dir: &Path) -> Result<String> {
                     let weight = entry["weight"].as_i64().unwrap_or(1);
                     match entry["type"].as_str().unwrap_or("").trim_start_matches("minecraft:") {
                         "item" => {
-                            let (min, max) = entry.get("modifier").or_else(|| entry.get("functions")).and_then(count_of).unwrap_or((1, 1));
-                            let enchant = entry.get("modifier").or_else(|| entry.get("functions")).and_then(enchant_of).map(|e| format!(" {e}")).unwrap_or_default();
+                            let functions = entry.get("modifier").or_else(|| entry.get("functions"));
+                            let (min, max) = functions.and_then(count_of).unwrap_or((1, 1));
+                            let list = match functions {
+                                Some(Value::Array(list)) => list.clone(),
+                                Some(other) => vec![other.clone()],
+                                None => Vec::new(),
+                            };
+                            // A map drawn of a structure, or the item's enchanting.
+                            let special = match map_spec(&list, dir.parent().unwrap_or(dir))? {
+                                Some(map) => Some(map),
+                                None => functions.and_then(enchant_of),
+                            };
+                            let enchant = special.map(|e| format!(" {e}")).unwrap_or_default();
                             let _ = writeln!(out, "I {weight} {} {min} {max}{enchant}", entry["name"].as_str().unwrap_or("").trim_start_matches("minecraft:"));
                         }
                         "loot_table" => {
@@ -285,6 +296,24 @@ fn loot_tables(dir: &Path) -> Result<String> {
         }
     }
     Ok(out)
+}
+
+/// An explorer map a loot entry or trade draws (`exploration_map`), as one word:
+/// `map:<decoration>:<structures joined by +>:<zoom>:<rings>:<1 to lead past mapped ones, 0 not>`,
+/// then `:<translation key>` of a name it is given. `data` is the `minecraft` data folder.
+fn map_spec(list: &[Value], data: &Path) -> Result<Option<String>> {
+    let bare = |s: &str| s.trim_start_matches("minecraft:").to_owned();
+    let Some(map) = list.iter().find(|m| m["type"] == "minecraft:exploration_map") else { return Ok(None) };
+    let tag = map["destination"].as_str().unwrap_or("").trim_start_matches('#');
+    let path = data.join(format!("tags/worldgen/structure/{}.json", bare(tag)));
+    let tagged: Value = serde_json::from_str(&std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?).map_err(|e| e.to_string())?;
+    let structures: Vec<String> = tagged["values"].as_array().into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
+    let decoration = bare(map["decoration"].as_str().unwrap_or("mansion"));
+    let zoom = map["zoom"].as_i64().unwrap_or(2);
+    let rings = map["search_radius"].as_i64().unwrap_or(50);
+    let skip = map["skip_existing_chunks"].as_bool().unwrap_or(true);
+    let name = list.iter().find(|m| m["type"] == "minecraft:set_name").and_then(|m| m["name"]["translate"].as_str()).map(|k| format!(":{k}")).unwrap_or_default();
+    Ok(Some(format!("map:{decoration}:{}:{zoom}:{rings}:{}{name}", structures.join("+"), u8::from(skip))))
 }
 
 /// How a loot entry's functions enchant its item, as one word: `R:<options>`
@@ -1442,13 +1471,8 @@ fn villager_trades(data: &Path) -> Result<String> {
                             let tag = random["options"].as_str().unwrap_or("").trim_start_matches('#');
                             let potions: Vec<String> = read(&data.join(format!("tags/potion/{}.json", bare(tag))))?["values"].as_array().into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
                             format!("potions:{}", potions.join("+"))
-                        } else if let Some(map) = list.iter().find(|m| m["type"] == "minecraft:exploration_map") {
-                            let tag = map["destination"].as_str().unwrap_or("").trim_start_matches('#');
-                            let structures: Vec<String> = read(&data.join(format!("tags/worldgen/structure/{}.json", bare(tag))))?["values"].as_array().into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
-                            let decoration = bare(map["decoration"].as_str().unwrap_or("mansion"));
-                            let zoom = map["zoom"].as_i64().unwrap_or(2);
-                            let radius = map["search_radius"].as_i64().unwrap_or(50);
-                            format!("map:{decoration}:{}:{zoom}:{radius}", structures.join("+"))
+                        } else if let Some(map) = map_spec(&list, data)? {
+                            map
                         } else {
                             return Err(format!("{name}: an item modifier Titan does not make ({kinds:?})"));
                         }

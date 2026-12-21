@@ -207,7 +207,7 @@ impl Vehicles {
         let store = self.list().last().and_then(|v| v.store);
         if let Some(n) = store {
             let seed = shared.world.seed() ^ (at.0 as u64).wrapping_mul(31) ^ (at.2 as u64).wrapping_mul(17);
-            shared.world.entities().set_chest(store_pos(n), crate::loot::fill(loot, seed, at, 27));
+            shared.world.entities().set_chest(store_pos(n), crate::loot::fill(loot, seed, at, 27, &mut |_| None));
         }
     }
 

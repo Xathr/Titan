@@ -176,7 +176,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
             if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
                 let slots = if matches!(name, "chest" | "trapped_chest") { Some(crate::blockentity::CHEST_SLOTS) } else { crate::container::box_of(name).map(|b| b.0) };
                 if let Some(slots) = slots {
-                    shared.world.fill_loot(pos, slots);
+                    shared.world.fill_loot(pos, slots, &mut |map| shared.maps.explorer(shared, (pos.0, pos.2), map));
                 }
             }
             let mut chest = shared.world.entities().chest(pos);
@@ -624,7 +624,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
             n if crate::container::box_of(n).is_some() => crate::container::open_box(shared, slot, hotbar, click.pos, n),
             n if crate::container::bench_of(n).is_some() => crate::container::open_bench(shared, slot, hotbar, n, click.pos),
             "chest" | "trapped_chest" => {
-                shared.world.fill_loot(click.pos, crate::blockentity::CHEST_SLOTS);
+                shared.world.fill_loot(click.pos, crate::blockentity::CHEST_SLOTS, &mut |map| shared.maps.explorer(shared, (click.pos.0, click.pos.2), map));
                 shared.world.entities().create_chest(click.pos);
                 crate::container::open_chest(shared, slot, hotbar, click.pos);
             }

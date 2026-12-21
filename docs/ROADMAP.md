@@ -38,19 +38,17 @@ Roughly in this order:
    going into blocks and for hovering, but not replayed against the server's
    own physics, so a client that slides along walls or walks on water isn't
    caught yet.
-2. **Treasure maps in chests.** Cartographers draw explorer maps, but the
-   buried treasure maps in shipwreck, ruin and camp chests are still blank.
-3. **Swimming shown to others.** Sneaking, sprinting, gliding, sleeping and
+2. **Swimming shown to others.** Sneaking, sprinting, gliding, sleeping and
    riding are shown; swimming players still look upright to everyone else.
-4. **Light across chunk borders.** Light spreads as the game spreads it inside
+3. **Light across chunk borders.** Light spreads as the game spreads it inside
    a chunk, but only daylight crosses into the next one, so a torch beside a
    border doesn't light the far side. Slabs and stairs don't shade light by
    their shape yet.
-5. **More of the world shared with Paper.** Blocks and players move between
+4. **More of the world shared with Paper.** Blocks and players move between
    Titan and Paper; creatures, the end, the nether's folder layout and block
    entities other than signs don't yet. Biomes are saved as plains in the
    region files, and the game works the light out again when it loads them.
-6. **Smaller saves.** A save rewrites each changed region file (up to 32 by 32
+5. **Smaller saves.** A save rewrites each changed region file (up to 32 by 32
    chunks) in full, not just the chunks that changed.
 
 ## How registry data works

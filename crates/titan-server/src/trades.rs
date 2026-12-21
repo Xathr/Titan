@@ -72,7 +72,8 @@ pub trait Origin {
 }
 
 /// An explorer map to draw: the item it is, the marker it shows, the structures it may lead
-/// to, how far it is zoomed out, and how many rings of their grid are looked through.
+/// to, how far it is zoomed out, how many rings of their grid are looked through, whether
+/// it leads past structures other maps lead to, and the name it is given (a translation key).
 #[derive(Debug)]
 pub struct MapSpec<'a> {
     pub item: i32,
@@ -80,6 +81,21 @@ pub struct MapSpec<'a> {
     pub structures: &'a [&'a str],
     pub zoom: u8,
     pub rings: i32,
+    pub skip: bool,
+    pub name: Option<&'a str>,
+}
+
+/// Reads a `map:` spec (`map:<decoration>:<structures>:<zoom>:<rings>:<skip>[:<name>]`, as
+/// `titan-datagen` writes them) for a stack of `item`, and has `draw` draw it.
+pub fn draw_map(spec: &str, item: i32, draw: &mut dyn FnMut(&MapSpec<'_>) -> Option<Stack>) -> Option<Stack> {
+    let mut parts = spec.strip_prefix("map:")?.split(':');
+    let (decoration, structures) = (parts.next()?, parts.next()?);
+    let zoom = parts.next().and_then(|z| z.parse().ok()).unwrap_or(2);
+    let rings = parts.next().and_then(|r| r.parse().ok()).unwrap_or(50);
+    let skip = parts.next().is_none_or(|s| s != "0");
+    let name = parts.next();
+    let structures: Vec<&str> = structures.split('+').collect();
+    draw(&MapSpec { item, decoration, structures: &structures, zoom, rings, skip, name })
 }
 
 /// A villager of the plains that draws no maps (for the wandering trader, and tests).
@@ -207,13 +223,8 @@ impl Offer {
         } else if let Some(potions) = spec.strip_prefix("potions:") {
             let potions: Vec<&str> = potions.split('+').collect();
             (potion_of(&plain, potions[roll(potions.len())])?, 0)
-        } else if let Some(map) = spec.strip_prefix("map:") {
-            let mut parts = map.split(':');
-            let (decoration, structures) = (parts.next()?, parts.next()?);
-            let zoom = parts.next().and_then(|z| z.parse().ok()).unwrap_or(2);
-            let rings = parts.next().and_then(|r| r.parse().ok()).unwrap_or(50);
-            let structures: Vec<&str> = structures.split('+').collect();
-            (origin.explorer_map(&MapSpec { item: trade.gives.0, decoration, structures: &structures, zoom, rings })?, 0)
+        } else if spec.starts_with("map:") {
+            (draw_map(spec, trade.gives.0, &mut |map| origin.explorer_map(map))?, 0)
         } else {
             crate::enchant::for_trade(&mut RollDice(roll), &plain, spec)
         };
