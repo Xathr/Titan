@@ -132,9 +132,11 @@ been edited back to the generated world is deleted.
 
 ## Safety
 
-* **Atomic writes.** A region is written to a temporary file, flushed to disk
-  and then renamed into place, so a crash leaves either the old file or the new
-  one, never half of each. Leftover temporary files are removed at startup.
+* **Safe writes.** Changed chunks are written after the end of their region file
+  and flushed to disk before the file's table points at them, so a crash leaves
+  each chunk either as it was or as it is now, never half of each. A new region
+  file, or one written whole to tidy it, goes to a temporary file, is flushed and
+  then renamed into place. Leftover temporary files are removed at startup.
 * **Unreadable files.** A file that is truncated or is not a region file is renamed to `*.corrupt` and
   ignored: the server still starts, that area reverts to the generated world,
   and the bad file is never overwritten.
