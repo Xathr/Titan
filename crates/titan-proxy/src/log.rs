@@ -42,11 +42,10 @@ pub enum Level {
 
 /// The logo printed once at start-up.
 pub fn banner() {
-    let (on, off) = if console().1 { ("\x1b[36;1m", "\x1b[0m") } else { ("", "") };
-    println!("{on}  _____ _ _              {off}");
-    println!("{on} |_   _(_) |_ __ _ _ _    {off}  Minecraft {} to {} proxy", crate::ids::version_name(crate::ids::OLDEST), crate::ids::version_name(crate::ids::NEWEST));
-    println!("{on}   | | | |  _/ _` | ' \\   {off}  version {}", crate::updates::VERSION);
-    println!("{on}   |_| |_|\\__\\__,_|_||_|  {off}");
+    let info = [format!("Minecraft {} to {} proxy", crate::ids::version_name(crate::ids::OLDEST), crate::ids::version_name(crate::ids::NEWEST)), format!("version {}", crate::updates::VERSION)];
+    for line in titan_protocol::banner::lines(true, console().1, [&info[0], &info[1]]) {
+        println!("{line}");
+    }
     println!();
 }
 

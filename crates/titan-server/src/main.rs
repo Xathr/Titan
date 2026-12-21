@@ -163,11 +163,10 @@ fn main() -> ExitCode {
 
 /// The logo printed once at start-up.
 fn banner(colour: bool) {
-    let (on, off) = if colour { ("\x1b[36;1m", "\x1b[0m") } else { ("", "") };
-    println!("{on}  _____ _ _              {off}");
-    println!("{on} |_   _(_) |_ __ _ _ _    {off}  Minecraft {} server", titan_protocol::GAME_VERSION);
-    println!("{on}   | | | |  _/ _` | ' \\   {off}  version {}", updates::VERSION);
-    println!("{on}   |_| |_|\\__\\__,_|_||_|  {off}");
+    let info = [format!("Minecraft {} server", titan_protocol::GAME_VERSION), format!("version {}", updates::VERSION)];
+    for line in titan_protocol::banner::lines(false, colour, [&info[0], &info[1]]) {
+        println!("{line}");
+    }
     println!();
 }
 
