@@ -187,6 +187,11 @@ impl Finder {
         self.0.overworld.nearest_structure(name, x, z, 6400)
     }
 
+    /// The chunk a structure of one of `names` whose bounds hold the block starts in, if any.
+    pub fn start_around(&self, names: &[&str], (x, y, z): (i32, i32, i32)) -> Option<(i32, i32)> {
+        self.0.overworld.structure_start_around(names, x, y, z)
+    }
+
     /// The name of the biome at a block (without `minecraft:`).
     pub fn biome_name_at(&self, x: i32, y: i32, z: i32) -> String {
         self.0.overworld.biome_name_at(x, y, z).trim_start_matches("minecraft:").to_owned()

@@ -638,6 +638,21 @@ impl Overworld {
         self.structures.reaching(cx, cz, self).iter().map(|s| s.name.clone()).collect()
     }
 
+    /// The chunk a structure of one of `names` starts in, whose bounds (all its pieces
+    /// together) hold the block, if one does (the game's `StructureManager.getStructureAt`).
+    pub fn structure_start_around(&self, names: &[&str], x: i32, y: i32, z: i32) -> Option<(i32, i32)> {
+        let starts = self.structures.reaching(x >> 4, z >> 4, self);
+        starts
+            .iter()
+            .filter(|s| names.contains(&s.name.as_str()) && !s.pieces.is_empty())
+            .find(|s| {
+                let low = |i: usize| s.pieces.iter().map(|p| p.bounds[i]).min().unwrap_or(0);
+                let high = |i: usize| s.pieces.iter().map(|p| p.bounds[i]).max().unwrap_or(0);
+                (low(0)..=high(3)).contains(&x) && (low(1)..=high(4)).contains(&y) && (low(2)..=high(5)).contains(&z)
+            })
+            .map(|s| s.chunk)
+    }
+
     pub fn structure_at(&self, x: i32, y: i32, z: i32) -> Option<String> {
         let starts = self.structures.reaching(x >> 4, z >> 4, self);
         starts

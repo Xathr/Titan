@@ -182,18 +182,23 @@ impl Maps {
     /// block `from`, that no map leads to yet, within so many cells of its grid. Zoomed out,
     /// sketched from the biomes and marked. `None` where there is none (or no generator to
     /// look with).
-    pub fn explorer(&self, shared: &Shared, from: (i32, i32), spec: &crate::trades::MapSpec<'_>) -> Option<crate::menu::Stack> {
+    pub fn explorer(&self, shared: &Shared, from: (i32, i32, i32), spec: &crate::trades::MapSpec<'_>) -> Option<crate::menu::Stack> {
         let finder = shared.world.structure_finder()?;
         let kind = DECORATIONS.iter().position(|d| *d == spec.decoration)? as i32;
         // A map that leads past the structures other maps lead to marks its own as taken.
         let found = if spec.skip {
             let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
-            let found = finder.for_map(spec.structures, from.0, from.1, spec.rings, &|c| taken.0.contains(&c))?;
+            // The structure it is drawn in (a cartographer's own village, a camp holding the
+            // map) is marked taken first, so the map leads to another (`claimStructureAt`).
+            if let Some(here) = finder.start_around(spec.structures, from) {
+                taken.1 |= taken.0.insert(here);
+            }
+            let found = finder.for_map(spec.structures, from.0, from.2, spec.rings, &|c| taken.0.contains(&c))?;
             taken.0.insert(found);
             taken.1 = true;
             found
         } else {
-            finder.for_map(spec.structures, from.0, from.1, spec.rings, &|_| false)?
+            finder.for_map(spec.structures, from.0, from.2, spec.rings, &|_| false)?
         };
         // Where the game locates a structure: the corner of the chunk it starts in.
         let (x, z) = (found.0 * 16, found.1 * 16);
@@ -484,8 +489,8 @@ mod tests {
         let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "vanilla".to_owned(), seed: 1234, online_mode: false, ..Default::default() };
         let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
         let spec = crate::trades::MapSpec { item: crate::drops::item_named("plains_village_map").unwrap(), decoration: "village_plains", structures: &["village_plains"], zoom: 2, rings: 100, skip: true, name: None };
-        let first = shared.maps.explorer(&shared, (0, 0), &spec).expect("a plains village near spawn");
-        let second = shared.maps.explorer(&shared, (0, 0), &spec).expect("and another");
+        let first = shared.maps.explorer(&shared, (0, 64, 0), &spec).expect("a plains village near spawn");
+        let second = shared.maps.explorer(&shared, (0, 64, 0), &spec).expect("and another");
         let (a, b) = (id_of(&first.to_raw()).unwrap(), id_of(&second.to_raw()).unwrap());
         let maps = shared.maps.maps.lock().unwrap();
         let (ma, mb) = (&maps[&a], &maps[&b]);
@@ -502,15 +507,15 @@ mod tests {
         assert_eq!(shown.scale, 2);
         // A treasure map: the nearest buried treasure, every time, zoomed in once, marked with an X.
         let treasure = crate::trades::MapSpec { item: crate::drops::item_named("buried_treasure_map").unwrap(), decoration: "red_x", structures: &["buried_treasure"], zoom: 1, rings: 50, skip: false, name: None };
-        let one = id_of(&shared.maps.explorer(&shared, (0, 0), &treasure).expect("buried treasure near spawn").to_raw()).unwrap();
-        let two = id_of(&shared.maps.explorer(&shared, (0, 0), &treasure).unwrap().to_raw()).unwrap();
+        let one = id_of(&shared.maps.explorer(&shared, (0, 64, 0), &treasure).expect("buried treasure near spawn").to_raw()).unwrap();
+        let two = id_of(&shared.maps.explorer(&shared, (0, 64, 0), &treasure).unwrap().to_raw()).unwrap();
         let maps = shared.maps.maps.lock().unwrap();
         assert_eq!(maps[&one].targets, maps[&two].targets, "the same treasure: these maps do not take it");
         assert_eq!((maps[&one].scale, maps[&one].targets[0].0), (1, 26));
         drop(maps);
         // A named map carries its number and its name.
         let camp = crate::trades::MapSpec { name: Some("filled_map.swamp_camp_map"), ..treasure };
-        let named = shared.maps.explorer(&shared, (0, 0), &camp).unwrap();
+        let named = shared.maps.explorer(&shared, (0, 64, 0), &camp).unwrap();
         assert!(id_of(&named.to_raw()).is_some());
         assert!(named.data.windows(24).any(|w| w == &b"filled_map.swamp_camp_map"[..24]));
     }
@@ -542,5 +547,18 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} differ: {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
+    }
+
+    #[test]
+    fn a_map_drawn_in_a_village_leads_to_another() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "vanilla".to_owned(), seed: 1234, online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let finder = shared.world.structure_finder().unwrap();
+        // The plains village nearest spawn starts in chunk (50, -30); a spot inside it.
+        let inside = (60..140).map(|y| (808, y, -472)).find(|&p| finder.start_around(&["village_plains"], p) == Some((50, -30))).expect("a spot in the village");
+        let spec = crate::trades::MapSpec { item: crate::drops::item_named("plains_village_map").unwrap(), decoration: "village_plains", structures: &["village_plains"], zoom: 2, rings: 100, skip: true, name: None };
+        let map = id_of(&shared.maps.explorer(&shared, inside, &spec).unwrap().to_raw()).unwrap();
+        let target = shared.maps.maps.lock().unwrap()[&map].targets[0];
+        assert_ne!((target.1, target.2), (800, -480), "not the village it was drawn in");
     }
 }

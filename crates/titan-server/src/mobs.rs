@@ -8362,7 +8362,7 @@ impl crate::trades::Origin for Homeland<'_> {
     }
 
     fn explorer_map(&mut self, map: &crate::trades::MapSpec<'_>) -> Option<crate::menu::Stack> {
-        self.shared.maps.explorer(self.shared, (cell(self.at.0), cell(self.at.2)), map)
+        self.shared.maps.explorer(self.shared, (cell(self.at.0), cell(self.at.1), cell(self.at.2)), map)
     }
 }
 

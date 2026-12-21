@@ -172,7 +172,7 @@ fn open_plain(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, mut stack
 /// Opens a barrel, shulker box, hopper or other block that keeps items.
 pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos, name: &str) {
     let Some((slots, menu, title)) = box_of(name) else { return };
-    shared.world.fill_loot(pos, slots, &mut |map| shared.maps.explorer(shared, (pos.0, pos.2), map));
+    shared.world.fill_loot(pos, slots, &mut |map| shared.maps.explorer(shared, pos, map));
     shared.world.entities().create_box(pos, slots);
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
     let id = open_plain(shared, slot, hotbar, stacks, menu, title);
