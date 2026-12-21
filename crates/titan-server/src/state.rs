@@ -463,12 +463,17 @@ impl Shared {
         let changed: Vec<_> = edits
             .iter()
             .copied()
-            .filter(|&(pos, state)| matches!(self.world.set_block(pos, state, |_| {}), Ok(true)))
+            .filter_map(|(pos, state)| {
+                let mut old = state;
+                matches!(self.world.set_block(pos, state, |was| old = was), Ok(true)).then_some((pos, state, old))
+            })
             .collect();
+        let olds: Vec<u16> = changed.iter().map(|c| c.2).collect();
+        let changed: Vec<_> = changed.into_iter().map(|(pos, state, _)| (pos, state)).collect();
         self.announce(&changed);
-        for (pos, _) in &changed {
-            crate::fluid::touch(self, *pos);
-            self.redstone.changed(*pos);
+        for (&(pos, state), &old) in changed.iter().zip(&olds) {
+            crate::fluid::touch(self, pos);
+            self.redstone.changed_from(self, pos, old, state);
         }
         changed.len()
     }
@@ -568,12 +573,14 @@ impl Shared {
     pub fn edit_block(&self, pos: (i32, i32, i32), state: u16) -> Result<bool, EditError> {
         // Whether a log is being taken away (leaves may then have nothing to hang on).
         let log_before = self.world.is_resident(pos.0 >> 4, pos.2 >> 4) && self.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| crate::leaves::is_log(self.world.blocks().name_of(s)));
-        let changed = self.world.set_block(pos, state, |_| {
+        let mut old = state;
+        let changed = self.world.set_block(pos, state, |was| {
+            old = was;
             self.players.broadcast_near(frame(&BlockUpdate { pos, state: i32::from(state) }), pos.0, pos.2);
         })?;
         if changed {
             crate::fluid::touch(self, pos);
-            self.redstone.changed(pos);
+            self.redstone.changed_from(self, pos, old, state);
             crate::portal::neighbour_changed(self, pos);
             if log_before && !crate::leaves::is_log(self.world.blocks().name_of(state)) {
                 crate::leaves::log_removed(self, pos);

@@ -10001,6 +10001,46 @@ mod tests {
         eprintln!("{alive} creatures: {:.3} ms a tick", started.elapsed().as_secs_f64() * 1000.0 / 500.0);
     }
 
+    /// The same in the game's own jungle, where trees, water and slopes make finding a way
+    /// harder: `cargo test --release bench_creature_ticks_in_a_jungle -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn bench_creature_ticks_in_a_jungle() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "vanilla".to_owned(), seed: 12345, online_mode: false, spawn_monsters: false, spawn_animals: false, default_gamemode: "creative".to_owned(), ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        shared.set_day_time(18000);
+        let (px, pz) = (-1512, 40);
+        for cx in (px >> 4) - 6..=(px >> 4) + 6 {
+            for cz in (pz >> 4) - 6..=(pz >> 4) + 6 {
+                shared.world.block_at(cx * 16, 64, cz * 16);
+            }
+        }
+        let ground = |x: i32, z: i32| f64::from(shared.world.top_block(x, z).map_or(64, |t| t.0) + 1);
+        let slot = shared.players.reserve(Uuid::from_u128(1), "Near", 99).unwrap();
+        let _ = slot.announce();
+        slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some((f64::from(px), ground(px, pz), f64::from(pz))), rotation: None, on_ground: true });
+        std::mem::forget(slot);
+        shared.players.set_game_mode("Near", 1);
+        let kinds = ["spider", "skeleton", "creeper", "zombie", "cow", "chicken", "sheep", "pig", "parrot", "ocelot"];
+        for i in 0..160 {
+            let (a, r) = (f64::from(i) * 2.4, 16.0 + f64::from(i % 40));
+            let (x, z) = (f64::from(px) + a.cos() * r, f64::from(pz) + a.sin() * r);
+            shared.mobs.summon(&shared, kinds[i as usize % kinds.len()], (x, ground(x.floor() as i32, z.floor() as i32), z));
+        }
+        for t in 1..=100 {
+            shared.mobs.tick(&shared, t);
+        }
+        let started = std::time::Instant::now();
+        let mut worst = std::time::Duration::ZERO;
+        for t in 101..=600 {
+            let one = std::time::Instant::now();
+            shared.mobs.tick(&shared, t);
+            worst = worst.max(one.elapsed());
+        }
+        let alive = shared.mobs.state().list.iter().filter(|m| m.dead == 0).count();
+        eprintln!("{alive} creatures in a jungle: {:.3} ms a tick, worst {worst:?}", started.elapsed().as_secs_f64() * 1000.0 / 500.0);
+    }
+
     #[test]
     fn creatures_go_at_the_games_speeds_and_have_its_sizes() {
         let shared = flat_with_a_player();

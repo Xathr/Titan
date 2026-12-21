@@ -155,6 +155,11 @@ pub struct Redstone {
     dirty: Mutex<Vec<Pos>>,
     /// Each block state's role, worked out once.
     roles: OnceLock<Vec<Role>>,
+    /// Changes that cannot alter any power (water flowing, leaves, grass spreading):
+    /// only observers and sculk sensors near them are told.
+    quiet: Mutex<Vec<Pos>>,
+    /// Which block states are plain to redstone: no part, and nothing a comparator reads.
+    plain: OnceLock<Vec<bool>>,
     /// What each comparator gives out (0 to 15).
     outputs: Mutex<HashMap<Pos, u8>>,
     /// Daylight detectors, which follow the sun.
@@ -171,12 +176,38 @@ impl Redstone {
         self.dirty.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
     }
 
+    /// A block changed at `pos` from `old` to `new`. Where both are plain to redstone in
+    /// the same way (air to water, leaves to air, dirt to grass), no power can have changed,
+    /// so the parts round it are not looked over; observers and sensors still notice.
+    pub fn changed_from(&self, shared: &Shared, pos: Pos, old: u16, new: u16) {
+        let roles = self.role_table(shared);
+        let plain = self.plain.get_or_init(|| {
+            let blocks = shared.world.blocks();
+            (0..blocks.states()).map(|s| plain_to_redstone(blocks.name_of(s as u16), roles.get(s as usize).copied().unwrap_or(Role::None))).collect()
+        });
+        let at = |s: u16| usize::from(s);
+        let quiet = plain.get(at(old)).copied().unwrap_or(false) && plain.get(at(new)).copied().unwrap_or(false) && roles.get(at(old)) == roles.get(at(new));
+        if quiet {
+            self.quiet.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
+        } else {
+            self.changed(pos);
+        }
+    }
+
     fn role_table(&self, shared: &Shared) -> &[Role] {
         self.roles.get_or_init(|| {
             let blocks = shared.world.blocks();
             (0..blocks.states()).map(|s| Role::of(blocks, s as u16)).collect()
         })
     }
+}
+
+/// Whether a block, with its role, can change no power by coming or going: it is no part
+/// (or only a whole block carrying power on, like the one it replaces), and no comparator
+/// reads it (containers, and the blocks `state_signal` knows).
+fn plain_to_redstone(name: &str, role: Role) -> bool {
+    const READ: [&str; 17] = ["chest", "barrel", "shulker_box", "furnace", "smoker", "brewing_stand", "lectern", "jukebox", "bookshelf", "pot", "cake", "composter", "cauldron", "portal_frame", "hive", "nest", "anchor"];
+    matches!(role, Role::None | Role::Conductor) && !READ.iter().any(|r| name.contains(r))
 }
 
 /// The view of the world redstone works from.
@@ -397,6 +428,12 @@ impl<'a> View<'a> {
 /// Looks at the redstone round every block changed since the last tick.
 pub fn tick(shared: &Shared, ticks: i64) {
     let view = View::new(shared);
+    // Changes no power can come of: only what watches or listens near them notices.
+    let quiet = std::mem::take(&mut *shared.redstone.quiet.lock().unwrap_or_else(|e| e.into_inner()));
+    for pos in quiet {
+        vibration(&view, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
+        observed(&view, pos);
+    }
     let mut done = 0;
     loop {
         let batch: Vec<Pos> = std::mem::take(&mut *shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()));
@@ -414,13 +451,7 @@ pub fn tick(shared: &Shared, ticks: i64) {
             if matches!(view.role(pos), Role::None | Role::Conductor) {
                 vibration(&view, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
             }
-            // An observer watching this block sees it change.
-            for &d in &ALL {
-                let o = add(pos, d);
-                if view.role(o) == Role::Observer && view.facing(o) == Some(neg(d)) && !view.is(o, "powered", "true") {
-                    shared.schedule(2, o);
-                }
-            }
+            observed(&view, pos);
             // Everything within two steps may be powered through what changed.
             for dx in -2i32..=2 {
                 for dy in -2i32..=2 {
@@ -449,6 +480,16 @@ pub fn tick(shared: &Shared, ticks: i64) {
         daylight(&view);
     }
     plates(&view);
+}
+
+/// An observer watching the block at `pos` sees it change.
+fn observed(view: &View<'_>, pos: Pos) {
+    for &d in &ALL {
+        let o = add(pos, d);
+        if view.role(o) == Role::Observer && view.facing(o) == Some(neg(d)) && !view.is(o, "powered", "true") {
+            view.shared.schedule(2, o);
+        }
+    }
 }
 
 /// A part's surroundings changed: it does what it should now.
@@ -657,6 +698,9 @@ pub fn add_sensor(shared: &Shared, pos: Pos) {
 /// Something moved or changed at `at`: sculk sensors within eight blocks that
 /// are listening go off, stronger the nearer (`SculkSensorBlock`).
 fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
+    if v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        return;
+    }
     let sensors: Vec<Pos> = v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
     for s in sensors {
         let distance = ((f64::from(s.0) + 0.5 - at.0).powi(2) + (f64::from(s.1) + 0.5 - at.1).powi(2) + (f64::from(s.2) + 0.5 - at.2).powi(2)).sqrt();
