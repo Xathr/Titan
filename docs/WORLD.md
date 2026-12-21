@@ -117,12 +117,26 @@ by name and properties. The format is checked against the game's own region
 reader. Worlds from older Titan versions (`r.X.Z.titan` in the world folder)
 are read and converted when their region is next saved.
 
-What works today: a Paper or vanilla `region` folder placed in the world folder
-loads (finished chunks only; blocks Titan does not know become air). Titan saves
-its changed chunks back in the same format, with blocks only: biomes are saved
-as plains, and the game recalculates light and height maps when it loads them.
-Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too (items keep their extra data in a Titan-only field; Paper ignores it, so enchantments and names are lost if Paper saves the player). Not yet shared with Paper: entities, the end,
-the nether (kept in `DIM-1` inside the world folder, as the game keeps it; Paper keeps it in `world_nether`) and block entities other than signs.
+A world folder from the game or Paper loads as it is: point `world_dir` at it
+(finished chunks only; blocks Titan does not know become air). Titan saves its
+changed chunks back in the same format, with their blocks, their biomes and their
+block entities: signs, chests, barrels, hoppers, dispensers, droppers, shulker
+boxes, furnaces, spawners and banners (items keep their extra data in a
+Titan-only field as well, which the game passes over). Block entities saved by
+the game or Paper are read back too. The game recalculates light and height
+maps when it loads the chunks.
+
+The creatures Titan keeps (those of villages and other structures, and tamed
+animals) are written to the game's `entities` files as well as Titan's own
+`creatures.txt`, with what kind they are, where, their health, how far a baby
+has to grow, their owner, and a villager's kind, job and level. A world with no
+`creatures.txt` (one from the game or Paper) has its creatures read from the
+`entities` files instead; a villager's offers are made afresh for its job and level.
+
+The nether and the end are kept in `DIM-1` and `DIM1` inside the world folder, as
+the game keeps them. A world from Paper, which keeps them beside it
+(`world_nether/DIM-1`, `world_the_end/DIM1`), has them read and saved there.
+Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too (items keep their extra data in a Titan-only field; Paper ignores it, so enchantments and names are lost if Paper saves the player).
 
 A region file covers 32 by 32 chunks. Each save writes only the chunks that
 changed, onto the end of their region's file, and then points the file's table at

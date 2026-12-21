@@ -33,12 +33,13 @@ Most of the game is there and checked against the game's own code:
 
 ## Next
 
-Roughly in this order:
+The list from the last round is done. What would come next:
 
-1. **More of the world shared with Paper.** Blocks and players move between
-   Titan and Paper; creatures, the end, the nether's folder layout and block
-   entities other than signs don't yet. Biomes are saved as plains in the
-   region files, and the game works the light out again when it loads them.
+1. **Wild creatures saved.** Animals and monsters that belong nowhere come and go
+   as players move about, as they do in Titan now; the game keeps the animals
+   it spawned with a chunk for good.
+2. **More of each creature in the game's files.** Gear, names, collars,
+   variants (a cat's coat, a horse's markings) and villagers' own offers.
 
 ## How registry data works
 

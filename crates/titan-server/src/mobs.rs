@@ -1895,6 +1895,78 @@ impl Kept {
         Self { kind: m.kind, pos: m.pos, health: m.health, look: m.look, trader: m.trader.clone(), saddled: m.saddled, tamed: m.tamed, owner: m.owner, bed: m.bed, work: m.work, gear: m.gear.clone(), carry: m.carry.clone(), baby: m.baby }
     }
 
+    /// The creature as the game saves an entity.
+    fn to_game(&self) -> crate::nbt::Tag {
+        use crate::nbt::Tag;
+        let int_uuid = |u: Uuid| {
+            let v = u.as_u128();
+            Tag::IntArray(vec![(v >> 96) as i32, (v >> 64) as i32, (v >> 32) as i32, v as i32])
+        };
+        // A steady id for the same creature in the same place, so a file with nothing new is not written again.
+        let bits = (self.pos.0.to_bits() ^ self.pos.1.to_bits().rotate_left(21) ^ self.pos.2.to_bits().rotate_left(42)) as u128;
+        let uuid = Uuid::from_u128((bits << 64 | u128::from(self.kind as u32)) & !(0xF000u128 << 64) | (0x4000u128 << 64));
+        let mut tag = vec![
+            ("id".to_owned(), Tag::String(format!("minecraft:{}", self.kind.name()))),
+            ("Pos".to_owned(), Tag::List(vec![Tag::Double(self.pos.0), Tag::Double(self.pos.1), Tag::Double(self.pos.2)])),
+            ("Motion".to_owned(), Tag::List(vec![Tag::Double(0.0); 3])),
+            ("Rotation".to_owned(), Tag::List(vec![Tag::Float(0.0), Tag::Float(0.0)])),
+            ("UUID".to_owned(), int_uuid(uuid)),
+            ("Health".to_owned(), Tag::Float(self.health)),
+            ("PersistenceRequired".to_owned(), Tag::Byte(1)),
+        ];
+        if self.baby == ALWAYS_A_BABY {
+            tag.push(("IsBaby".to_owned(), Tag::Byte(1)));
+        } else if self.baby > 0 {
+            tag.push(("Age".to_owned(), Tag::Int(-(self.baby.min(i32::MAX as u32) as i32))));
+        }
+        if let Some(owner) = self.owner.filter(|_| self.tamed) {
+            tag.push(("Owner".to_owned(), int_uuid(owner)));
+        }
+        if self.kind == Kind::Villager {
+            let (profession, level) = self.trader.as_ref().map_or((0, 1), |t| (t.profession, t.level));
+            let name = |list: &[&str], i: usize| format!("minecraft:{}", list.get(i).copied().unwrap_or("none"));
+            tag.push(("VillagerData".to_owned(), crate::nbt::compound([("type", Tag::String(name(&crate::trades::KINDS, self.look.max(0) as usize))), ("profession", Tag::String(name(&crate::trades::PROFESSIONS, usize::from(profession)))), ("level", Tag::Int(i32::from(level)))])));
+        }
+        Tag::Compound(tag)
+    }
+
+    /// A creature from an entity the game (or Paper) saved, if it is one Titan has.
+    fn from_game(tag: &crate::nbt::Tag, rng: &mut Rng) -> Option<Self> {
+        use crate::nbt::Tag;
+        let kind = Kind::of_structure(tag.get("id").and_then(Tag::as_str)?.trim_start_matches("minecraft:"))?;
+        let pos: Vec<f64> = tag.get("Pos")?.as_list()?.iter().filter_map(|t| if let Tag::Double(v) = t { Some(*v) } else { None }).collect();
+        let &[x, y, z] = pos.as_slice() else { return None };
+        if ![x, y, z].iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let uuid_of = |t: &Tag| match t {
+            Tag::IntArray(v) if v.len() == 4 => Some(Uuid::from_u128(v.iter().fold(0u128, |a, &p| (a << 32) | u128::from(p as u32)))),
+            _ => None,
+        };
+        let health = match tag.get("Health") {
+            Some(Tag::Float(h)) => *h,
+            _ => kind.health(),
+        };
+        let baby = if matches!(tag.get("IsBaby"), Some(Tag::Byte(1))) {
+            ALWAYS_A_BABY
+        } else {
+            tag.get("Age").and_then(Tag::as_int).filter(|a| *a < 0).map_or(0, |a| a.unsigned_abs())
+        };
+        let owner = tag.get("Owner").and_then(uuid_of);
+        let data = tag.get("VillagerData");
+        let named = |key: &str, list: &[&str]| data.and_then(|d| d.get(key)).and_then(Tag::as_str).and_then(|n| list.iter().position(|x| *x == n.trim_start_matches("minecraft:")));
+        let look = named("type", &crate::trades::KINDS).map_or(2, |i| i as i32);
+        let trader = if kind == Kind::Villager {
+            named("profession", &crate::trades::PROFESSIONS).filter(|p| *p != 0).map(|profession| {
+                let level = data.and_then(|d| d.get("level")).and_then(Tag::as_int).unwrap_or(1).clamp(1, 5) as u8;
+                Box::new(crate::trades::Trader::at_level(profession as u8, level, &mut |n| (rng.next() % n.max(1) as u64) as usize, &mut crate::trades::Plains))
+            })
+        } else {
+            None
+        };
+        Some(Kept { kind, pos: (x, y, z), health, look, trader, saddled: false, tamed: owner.is_some(), owner, bed: None, work: None, gear: Vec::new(), carry: None, baby })
+    }
+
     /// The fields after the owner in `creatures.txt`: bed, workstation, gear, what is carried, baby time.
     fn extra_text(&self) -> String {
         let spot = |p: Option<(i32, i32, i32)>| p.map_or_else(|| "-".to_owned(), |(x, y, z)| format!("{x},{y},{z}"));
@@ -2025,8 +2097,13 @@ const SPAWNER_DELAY: (f64, f64) = (200.0, 800.0);
 /// A spawner starts a second after a player comes near, as in the game.
 const SPAWNER_FIRST: u32 = 20;
 
+/// The creatures of each chunk of a region, as the game's entity files keep them.
+type EntityChunks = std::collections::BTreeMap<(i32, i32), Vec<crate::nbt::Tag>>;
+
 pub struct Mobs {
     state: Mutex<State>,
+    /// The game's `entities` files this server wrote, each with a check of what it holds.
+    game_files: Mutex<std::collections::HashMap<(i32, i32), u64>>,
     /// Chunks whose light, biomes and structures spawning or wandering asked about before they were
     /// worked out. That is slow (milliseconds a chunk, many times that on a small server),
     /// so it is never done in the tick: they are worked out in the background, and the
@@ -2062,7 +2139,7 @@ fn clock() -> u64 {
 impl Default for Mobs {
     fn default() -> Self {
         let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1;
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), fangs: Vec::new(), hived: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), game_files: Default::default() }
     }
 }
 
@@ -2209,11 +2286,75 @@ impl Mobs {
         std::fs::rename(temporary, path)
     }
 
-    /// Reads them back, when the server starts.
+    /// Reads them back, when the server starts. A world from the game or Paper, which has no
+    /// `creatures.txt`, has its creatures read from the game's own `entities` files instead.
     pub fn load(&self, dir: &std::path::Path) {
         if let Ok(text) = std::fs::read_to_string(dir.join("creatures.txt")) {
             self.state().read_text(&text);
+            return;
         }
+        let mut state = self.state();
+        for entry in std::fs::read_dir(dir.join("entities")).into_iter().flatten().flatten() {
+            if !entry.file_name().to_string_lossy().ends_with(".mca") {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(entry.path()) else { continue };
+            for chunk in crate::anvil::decode_tag_region(&bytes) {
+                for entity in chunk.get("Entities").and_then(crate::nbt::Tag::as_list).unwrap_or(&[]) {
+                    if let Some(kept) = Kept::from_game(entity, &mut state.rng) {
+                        let home = (cell(kept.pos.0) >> 4, cell(kept.pos.2) >> 4);
+                        state.settled.insert(home);
+                        state.peopled.insert(home);
+                        state.away.entry(home).or_default().push(kept);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Writes the creatures that are kept (those of `creatures.txt`) as the game keeps
+    /// creatures too, in `entities/r.X.Z.mca` in `dir`, so a world taken to the game or Paper
+    /// has its villagers, golems and pets. Only files whose creatures changed are written.
+    pub fn save_for_the_game(&self, dir: &std::path::Path) -> std::io::Result<()> {
+        let mut regions: std::collections::BTreeMap<(i32, i32), EntityChunks> = Default::default();
+        {
+            let state = self.state();
+            let living = state.list.iter().filter(|m| m.dead == 0 && m.home.is_some()).map(Kept::of);
+            let kept = state.away.values().flatten().cloned();
+            for k in living.chain(kept) {
+                let chunk = (cell(k.pos.0) >> 4, cell(k.pos.2) >> 4);
+                regions.entry((chunk.0 >> 5, chunk.1 >> 5)).or_default().entry(chunk).or_default().push(k.to_game());
+            }
+        }
+        let mut written = self.game_files.lock().unwrap_or_else(|e| e.into_inner());
+        let folder = dir.join("entities");
+        // Regions whose creatures have all gone since they were written: written empty.
+        let gone: Vec<(i32, i32)> = written.keys().filter(|r| !regions.contains_key(r)).copied().collect();
+        for region in gone {
+            regions.insert(region, Default::default());
+        }
+        for ((rx, rz), chunks) in regions {
+            let tags: Vec<(i32, i32, crate::nbt::Tag)> = chunks
+                .into_iter()
+                .map(|((x, z), entities)| (x, z, crate::nbt::compound([("DataVersion", crate::nbt::Tag::Int(crate::anvil::DATA_VERSION)), ("Position", crate::nbt::Tag::IntArray(vec![x, z])), ("Entities", crate::nbt::Tag::List(entities))])))
+                .collect();
+            let bytes = crate::anvil::encode_tag_region(&tags);
+            let hash = bytes.iter().fold(0xcbf2_9ce4_8422_2325u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x100_0000_01b3));
+            if written.get(&(rx, rz)) == Some(&hash) {
+                continue;
+            }
+            std::fs::create_dir_all(&folder)?;
+            let path = folder.join(format!("r.{rx}.{rz}.mca"));
+            let temporary = path.with_extension("mca.tmp");
+            std::fs::write(&temporary, &bytes)?;
+            std::fs::rename(&temporary, &path)?;
+            if tags.is_empty() {
+                written.remove(&(rx, rz));
+            } else {
+                written.insert((rx, rz), hash);
+            }
+        }
+        Ok(())
     }
 
     /// A villager's job and offers, if this is a villager; `None` inside for one with nothing to trade.
@@ -10620,4 +10761,46 @@ mod tests {
         let (path, reached) = pathfind::find(&shared, &pathfind::Walker { on_ground: true, ..walker((10.5, -60.0, 10.5)) }, (14, -60, 10), 0).unwrap();
         assert!(!reached && path == [(10, -60, 10)], "{path:?}");
     }
+
+    #[test]
+    fn kept_creatures_go_into_the_games_entity_files_and_come_back_from_them() {
+        let dir = std::env::temp_dir().join(format!("titan-entities-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let farmer = crate::trades::PROFESSIONS.iter().position(|p| *p == "farmer").unwrap() as u8;
+        let owner = Uuid::from_u128(77);
+        let mobs = Mobs::default();
+        {
+            let mut state = mobs.state();
+            let trader = crate::trades::Trader::at_level(farmer, 3, &mut |n| n - 1, &mut crate::trades::Plains);
+            let villager = Kept { kind: Kind::Villager, pos: (40.5, 70.0, 50.5), health: 18.0, look: 3, trader: Some(Box::new(trader)), saddled: false, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0 };
+            let wolf = Kept { kind: Kind::Wolf, pos: (-600.5, 64.0, 9.5), health: 8.0, look: 2, trader: None, saddled: false, tamed: true, owner: Some(owner), bed: None, work: None, gear: Vec::new(), carry: None, baby: 1200 };
+            state.away.entry((2, 3)).or_default().push(villager);
+            state.away.entry((-38, 0)).or_default().push(wolf);
+        }
+        mobs.save_for_the_game(&dir).unwrap();
+        assert!(dir.join("entities").join("r.0.0.mca").exists() && dir.join("entities").join("r.-2.0.mca").exists());
+        if let Ok(keep) = std::env::var("KEEP_ENTITIES") {
+            std::fs::copy(dir.join("entities").join("r.0.0.mca"), keep).unwrap();
+        }
+        // A world from the game or Paper: no creatures.txt, only the game's files.
+        let back = Mobs::default();
+        back.load(&dir);
+        let state = back.state();
+        let all: Vec<&Kept> = state.away.values().flatten().collect();
+        let villager = all.iter().find(|k| k.kind == Kind::Villager).unwrap();
+        assert_eq!((villager.pos, villager.look, villager.health), ((40.5, 70.0, 50.5), 3, 18.0));
+        let trader = villager.trader.as_ref().unwrap();
+        assert_eq!((trader.profession, trader.level), (farmer, 3));
+        let wolf = all.iter().find(|k| k.kind == Kind::Wolf).unwrap();
+        assert_eq!((wolf.owner, wolf.tamed, wolf.baby), (Some(owner), true, 1200));
+        drop(state);
+        // Writing again with nothing changed leaves the files alone.
+        let before = std::fs::metadata(dir.join("entities").join("r.0.0.mca")).unwrap().modified().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        mobs.save_for_the_game(&dir).unwrap();
+        assert_eq!(std::fs::metadata(dir.join("entities").join("r.0.0.mca")).unwrap().modified().unwrap(), before);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

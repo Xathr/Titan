@@ -314,6 +314,55 @@ pub fn encode_region(chunks: &[ChunkOut]) -> Vec<u8> {
     header
 }
 
+/// A region file of whole chunk tags (the game's `entities` files keep each chunk's
+/// creatures so): `(x, z, tag)` for each chunk.
+pub fn encode_tag_region(chunks: &[(i32, i32, Tag)]) -> Vec<u8> {
+    let mut header = vec![0u8; SECTOR * 2];
+    let mut body = Vec::new();
+    for (x, z, tag) in chunks {
+        let data = nbt::zlib(&nbt::write_root(tag));
+        let sector = 2 + body.len() / SECTOR;
+        body.extend_from_slice(&(data.len() as u32 + 1).to_be_bytes());
+        body.push(2);
+        body.extend_from_slice(&data);
+        body.resize(body.len().div_ceil(SECTOR) * SECTOR, 0);
+        let slot = ((x & 31) + (z & 31) * 32) as usize * 4;
+        header[slot..slot + 3].copy_from_slice(&(sector as u32).to_be_bytes()[1..]);
+        header[slot + 3] = (5 + data.len()).div_ceil(SECTOR).min(255) as u8;
+        header[SECTOR + slot..SECTOR + slot + 4].copy_from_slice(&1u32.to_be_bytes());
+    }
+    header.extend_from_slice(&body);
+    header
+}
+
+/// Every chunk tag of a region file, as it is.
+pub fn decode_tag_region(bytes: &[u8]) -> Vec<Tag> {
+    let mut out = Vec::new();
+    if bytes.len() < SECTOR * 2 {
+        return out;
+    }
+    for slot in 0..1024 {
+        let e = &bytes[slot * 4..slot * 4 + 4];
+        let sector = u32::from_be_bytes([0, e[0], e[1], e[2]]) as usize;
+        if sector < 2 || e[3] == 0 {
+            continue;
+        }
+        let Some(start) = sector.checked_mul(SECTOR).filter(|s| s + 5 <= bytes.len()) else { continue };
+        let length = u32::from_be_bytes(bytes[start..start + 4].try_into().expect("four")) as usize;
+        let Some(data) = (start + 5).checked_add(length.saturating_sub(1)).and_then(|end| bytes.get(start + 5..end)) else { continue };
+        let raw = match bytes[start + 4] {
+            1 => nbt::ungzip(data),
+            2 => nbt::unzlib(data),
+            3 => Ok(data.to_vec()),
+            _ => continue,
+        };
+        if let Some(tag) = raw.ok().and_then(|r| nbt::read_root(&r).ok()) {
+            out.push(tag);
+        }
+    }
+    out
+}
+
 /// One chunk as a region file keeps it: its NBT, compressed with zlib.
 pub fn chunk_data(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag]) -> Vec<u8> {
     nbt::zlib(&nbt::write_root(&chunk_to_nbt(x, z, sections, biomes, block_entities)))

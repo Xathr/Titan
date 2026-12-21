@@ -322,6 +322,18 @@ impl Trader {
         trader
     }
 
+    /// A villager already at `level`, with the offers of each level up to it (one the game
+    /// or Paper saved, whose own offers are not read).
+    pub fn at_level(profession: u8, level: u8, roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) -> Self {
+        let mut trader = Self::new(profession, roll, origin);
+        while trader.level < level.clamp(1, 5) {
+            trader.level += 1;
+            trader.add_offers(roll, origin);
+        }
+        trader.xp = LEVEL_XP.get(usize::from(trader.level) - 2).copied().unwrap_or(0);
+        trader
+    }
+
     /// A wandering trader: two things it buys, five common wares and two rarer ones, for good.
     pub fn wandering(roll: &mut dyn FnMut(usize) -> usize) -> Self {
         let mut trader = Self { profession: WANDERING, level: 1, xp: 0, offers: Vec::new(), cured_by: Vec::new() };

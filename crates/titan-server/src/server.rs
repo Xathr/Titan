@@ -205,7 +205,7 @@ async fn save_world(shared: &Arc<Shared>) {
     shared.advancements.save();
     if !shared.config.world_dir.as_os_str().is_empty() {
         let mobs = shared.clone();
-        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || mobs.mobs.save(&mobs.config.world_dir)).await {
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || mobs.mobs.save(&mobs.config.world_dir).and_then(|()| mobs.mobs.save_for_the_game(&mobs.config.world_dir))).await {
             error!(%err, "could not save the creatures of structures");
         }
     }
