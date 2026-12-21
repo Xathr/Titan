@@ -35,10 +35,7 @@ Most of the game is there and checked against the game's own code:
 
 The list from the last round is done. What would come next:
 
-1. **Wild creatures saved.** Animals and monsters that belong nowhere come and go
-   as players move about, as they do in Titan now; the game keeps the animals
-   it spawned with a chunk for good.
-2. **More of each creature in the game's files.** Gear, names, collars,
+1. **More of each creature in the game's files.** Gear, names, collars,
    variants (a cat's coat, a horse's markings) and villagers' own offers.
 
 ## How registry data works

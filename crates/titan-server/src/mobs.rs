@@ -821,6 +821,15 @@ impl Kind {
     const ANIMALS: [Kind; 4] = [Kind::Pig, Kind::Cow, Kind::Sheep, Kind::Chicken];
 
     /// Whether it belongs to a structure (and so does not count against the wild animals).
+    /// The game keeps it however far players go (`Animal.removeWhenFarAway` is false): every
+    /// animal but cats and ocelots, which wander off untamed, and fish and squid.
+    fn kept_when_far(self) -> bool {
+        matches!(
+            self,
+            Kind::Pig | Kind::Cow | Kind::Sheep | Kind::Chicken | Kind::Wolf | Kind::PolarBear | Kind::Rabbit | Kind::Fox | Kind::Horse | Kind::Donkey | Kind::Mule | Kind::SkeletonHorse | Kind::ZombieHorse | Kind::Llama | Kind::Goat | Kind::Parrot | Kind::Panda | Kind::Frog | Kind::Turtle | Kind::Mooshroom | Kind::Camel | Kind::Armadillo | Kind::Bee | Kind::Sniffer | Kind::Strider | Kind::Hoglin | Kind::Axolotl | Kind::HappyGhast
+        )
+    }
+
     fn resident(self) -> bool {
         matches!(self, Kind::Villager | Kind::IronGolem | Kind::Cat | Kind::Horse | Kind::Allay | Kind::SnowGolem | Kind::CopperGolem | Kind::WanderingTrader | Kind::TraderLlama | Kind::HappyGhast | Kind::Sniffer)
     }
@@ -1953,6 +1962,12 @@ impl Kept {
             tag.get("Age").and_then(Tag::as_int).filter(|a| *a < 0).map_or(0, |a| a.unsigned_abs())
         };
         let owner = tag.get("Owner").and_then(uuid_of);
+        // Only what the game keeps: animals, the creatures of villages, tamed ones and any told
+        // to stay. A wild monster in the file is passed over, as it would have wandered off.
+        let stays = matches!(tag.get("PersistenceRequired"), Some(Tag::Byte(1)));
+        if !(kind.kept_when_far() || kind.resident() || owner.is_some() || stays) {
+            return None;
+        }
         let data = tag.get("VillagerData");
         let named = |key: &str, list: &[&str]| data.and_then(|d| d.get(key)).and_then(Tag::as_str).and_then(|n| list.iter().position(|x| *x == n.trim_start_matches("minecraft:")));
         let look = named("type", &crate::trades::KINDS).map_or(2, |i| i as i32);
@@ -1996,7 +2011,7 @@ impl Kept {
 impl State {
     /// Keeps a structure's creature until a player comes back; others are let go.
     fn put_away(&mut self, m: &Mob) {
-        if let (Some(home), 0) = (m.home, m.dead) {
+        if let (Some(home), 0) = (m.kept_home(), m.dead) {
             self.away.entry(home).or_default().push(Kept::of(m));
         }
     }
@@ -2011,7 +2026,7 @@ impl State {
         for (cx, cz) in settled {
             let _ = writeln!(out, "S {cx} {cz}");
         }
-        let living = self.list.iter().filter(|m| m.dead == 0).filter_map(|m| Some((m.home?, Kept::of(m))));
+        let living = self.list.iter().filter(|m| m.dead == 0).filter_map(|m| Some((m.kept_home()?, Kept::of(m))));
         let kept = self.away.iter().flat_map(|(home, list)| list.iter().map(move |k| (*home, k.clone())));
         for ((cx, cz), k) in living.chain(kept) {
             let trader = k.trader.as_ref().map_or_else(|| "-".to_owned(), |t| t.to_token());
@@ -2321,7 +2336,7 @@ impl Mobs {
         let mut regions: std::collections::BTreeMap<(i32, i32), EntityChunks> = Default::default();
         {
             let state = self.state();
-            let living = state.list.iter().filter(|m| m.dead == 0 && m.home.is_some()).map(Kept::of);
+            let living = state.list.iter().filter(|m| m.dead == 0 && m.kept_home().is_some()).map(Kept::of);
             let kept = state.away.values().flatten().cloned();
             for k in living.chain(kept) {
                 let chunk = (cell(k.pos.0) >> 4, cell(k.pos.2) >> 4);
@@ -3664,7 +3679,7 @@ impl Mobs {
                 if let (true, Some(bed)) = (m.asleep, m.bed) {
                     crate::farming::leave_bed(shared, bed);
                 }
-                if let (Some(home), true) = (m.home, m.dead == 0) {
+                if let (Some(home), true) = (m.kept_home(), m.dead == 0) {
                     away.entry(home).or_default().push(Kept::of(m));
                 }
                 gone.push(m.id);
@@ -8259,6 +8274,18 @@ impl crate::trades::Origin for Homeland<'_> {
     }
 }
 
+impl Mob {
+    /// Where it is kept while no player is near, if it is kept at all: a creature of a
+    /// structure, or a tamed or saddled one, where it belongs; an animal the game keeps
+    /// (see `Kind::kept_when_far`; a chicken carrying a jockey is not), where it is.
+    fn kept_home(&self) -> Option<(i32, i32)> {
+        self.home.or_else(|| {
+            let jockey = self.kind == Kind::Chicken && !self.passengers.is_empty();
+            (self.kind.kept_when_far() && !jockey).then(|| (cell(self.pos.0) >> 4, cell(self.pos.2) >> 4))
+        })
+    }
+}
+
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
     let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default() };
@@ -10803,6 +10830,23 @@ mod tests {
         mobs.save_for_the_game(&dir).unwrap();
         assert_eq!(std::fs::metadata(dir.join("entities").join("r.0.0.mca")).unwrap().modified().unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+
+    #[test]
+    fn wild_animals_are_kept_where_they_are_left_and_monsters_are_not() {
+        let shared = flat_with_a_player();
+        let mut rng = Rng(3);
+        let pig = make(&shared, Kind::Pig, (300.5, -60.0, 300.5), None, &mut rng);
+        let zombie = make(&shared, Kind::Zombie, (-300.5, -60.0, 300.5), None, &mut rng);
+        shared.mobs.state().list.extend([pig, zombie]);
+        shared.mobs.tick(&shared, 1);
+        let state = shared.mobs.state();
+        assert!(state.list.is_empty(), "both too far from the player to stay");
+        let kept: Vec<Kind> = state.away.values().flatten().map(|k| k.kind).collect();
+        assert_eq!(kept, [Kind::Pig], "the pig is kept where it was, as the game keeps animals");
+        assert!(state.away.contains_key(&(18, 18)));
+        assert!(state.to_text().contains("C 18 18 pig"), "and saved");
     }
 
 }

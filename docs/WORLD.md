@@ -126,8 +126,9 @@ Titan-only field as well, which the game passes over). Block entities saved by
 the game or Paper are read back too. The game recalculates light and height
 maps when it loads the chunks.
 
-The creatures Titan keeps (those of villages and other structures, and tamed
-animals) are written to the game's `entities` files as well as Titan's own
+The creatures Titan keeps (those of villages and other structures, tamed
+animals, and every animal the game keeps however far players go: pigs, cows,
+sheep, horses and the rest, but not untamed cats and ocelots, fish or squid) are written to the game's `entities` files as well as Titan's own
 `creatures.txt`, with what kind they are, where, their health, how far a baby
 has to grow, their owner, and a villager's kind, job and level. A world with no
 `creatures.txt` (one from the game or Paper) has its creatures read from the
