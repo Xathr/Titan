@@ -26,6 +26,8 @@ pub enum Verdict {
     TooQuick,
     /// Into a block: put back.
     IntoBlock,
+    /// Somewhere the server's own replay of the move does not reach (through a wall): put back.
+    Wrongly,
     /// Hovering too long: disconnected.
     Floating,
 }
@@ -52,13 +54,15 @@ pub struct MoveCheck {
     first_good: (f64, f64, f64),
     /// Moves sent this tick.
     packets: i32,
+    /// Whether the player stood on the ground after their last move.
+    on_ground: bool,
     /// The tick since which they have hovered.
     floating_since: Option<i64>,
 }
 
 impl Default for MoveCheck {
     fn default() -> Self {
-        MoveCheck { tick: None, first_good: (0.0, 0.0, 0.0), packets: 0, floating_since: None }
+        MoveCheck { tick: None, first_good: (0.0, 0.0, 0.0), packets: 0, on_ground: true, floating_since: None }
     }
 }
 
@@ -68,8 +72,17 @@ impl MoveCheck {
         *self = MoveCheck::default();
     }
 
-    /// Judges a move to `to` (or one that only turns, with `None`) at tick `now`.
-    pub fn judge(&mut self, shared: &Shared, mover: &Mover, to: Option<(f64, f64, f64)>, now: i64) -> Verdict {
+    /// Judges a move to `to` (or one that only turns, with `None`) at tick `now`, after
+    /// which the player says they are `on_ground` or not.
+    pub fn judge(&mut self, shared: &Shared, mover: &Mover, to: Option<(f64, f64, f64)>, on_ground: bool, now: i64) -> Verdict {
+        let verdict = self.judge_move(shared, mover, to, now);
+        if verdict == Verdict::Fine && to.is_some() {
+            self.on_ground = on_ground;
+        }
+        verdict
+    }
+
+    fn judge_move(&mut self, shared: &Shared, mover: &Mover, to: Option<(f64, f64, f64)>, now: i64) -> Verdict {
         if self.tick != Some(now) {
             self.tick = Some(now);
             self.first_good = mover.at;
@@ -92,6 +105,10 @@ impl MoveCheck {
         // Spectators go through everything.
         if mover.game_mode != 3 && into_block(&world, mover, to) {
             return Verdict::IntoBlock;
+        }
+        // Creative and spectator players are not held to the replay, as in the game.
+        if !matches!(mover.game_mode, 1 | 3) && moved_wrongly(&world, mover, to, self.on_ground) {
+            return Verdict::Wrongly;
         }
         let floating = to.1 - mover.at.1 >= -0.03125
             && !matches!(mover.game_mode, 1 | 3)
@@ -135,6 +152,24 @@ pub fn too_quick(first_good: (f64, f64, f64), to: (f64, f64, f64), gliding: bool
 fn into_block(world: &World<'_>, mover: &Mover, to: (f64, f64, f64)) -> bool {
     let meets = |h: f64| world.meets_something_new(&Aabb::of(mover.at, 0.6, h), &Aabb::of(to, 0.6, h)) == Some(true);
     meets(height(mover)) && meets(0.6)
+}
+
+/// Whether a move lands somewhere the server's own replay of it does not (the game's "moved
+/// wrongly"): the move is slid against the blocks from where the server has the player, and
+/// it is wrong if that ends more than a quarter of a block across from where the player says.
+/// Up and down are not compared, as the game does not. A player who is inside a block
+/// already is let go (they are being pushed out), and so is one among blocks whose shape
+/// depends on who is where (scaffolding, powder snow).
+fn moved_wrongly(world: &World<'_>, mover: &Mover, to: (f64, f64, f64), on_ground: bool) -> bool {
+    let body = Aabb::of(mover.at, 0.6, height(mover));
+    let movement = [to.0 - mover.at.0, to.1 - mover.at.1, to.2 - mover.at.2];
+    let done = world.player_move(&body, movement, on_ground);
+    let (dx, dz) = (movement[0] - done[0], movement[2] - done[2]);
+    if dx * dx + dz * dz <= 0.0625 {
+        return false;
+    }
+    let shrunk = Aabb { min: body.min.map(|v| v + 1e-7), max: body.max.map(|v| v - 1e-7) };
+    !world.collides(&shrunk) && !world.holds_any(&body.swept(movement), &["scaffolding", "powder_snow"])
 }
 
 /// The room round a player looked through for anything but air.

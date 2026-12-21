@@ -1357,6 +1357,10 @@ mod tests {
         step(&mut s, home).await;
         step(&mut s, (2.5, -60.0, 0.5)).await;
         assert_eq!(put_back(&mut s).await, home);
+        // Past it, in one hop: the end is clear, but the way there goes through the wall.
+        step(&mut s, home).await;
+        step(&mut s, (4.5, -60.0, 0.5)).await;
+        assert_eq!(put_back(&mut s).await, home, "moved wrongly");
         // Up in the air and staying there: after 80 ticks, out.
         step(&mut s, home).await;
         let air = (0.5, -55.0, 0.5);

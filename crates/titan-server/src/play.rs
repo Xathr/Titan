@@ -532,7 +532,7 @@ where
                                 sleeping: slot.sleeping().is_some(),
                                 levitating: vitals.effects.has(crate::effects::id::LEVITATION),
                             };
-                            match moves.judge(&shared, &mover, mv.position, shared.world_ticks()) {
+                            match moves.judge(&shared, &mover, mv.position, mv.on_ground, shared.world_ticks()) {
                                 crate::movement::Verdict::Fine => crate::movement::Verdict::Fine,
                                 _ if shared.vehicles.ridden_by(slot.uuid()).is_some() || shared.mobs.ridden_by(slot.uuid()).is_some() => crate::movement::Verdict::Fine,
                                 refused => refused,
@@ -564,10 +564,10 @@ where
                             return kick(w, name, &crate::lang::tr("kick_flying")).await;
                         }
                         let (x, y, z) = slot.position();
-                        if verdict == crate::movement::Verdict::TooQuick {
-                            tracing::warn!("{name} moved too quickly!");
-                        } else {
-                            tracing::warn!("{name} moved wrongly!");
+                        match verdict {
+                            crate::movement::Verdict::TooQuick => tracing::warn!("{name} moved too quickly!"),
+                            crate::movement::Verdict::Wrongly => tracing::warn!("{name} moved wrongly!"),
+                            _ => tracing::debug!("{name} moved into a block"),
                         }
                         // Put back where the server has them, and their moves passed over until the game has taken that in.
                         put_back_id += 1;

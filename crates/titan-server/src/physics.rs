@@ -24,12 +24,12 @@ impl Aabb {
         Aabb { min: [pos.0 - r, pos.1, pos.2 - r], max: [pos.0 + r, pos.1 + height, pos.2 + r] }
     }
 
-    fn moved(&self, d: [f64; 3]) -> Self {
+    pub fn moved(&self, d: [f64; 3]) -> Self {
         Aabb { min: [self.min[0] + d[0], self.min[1] + d[1], self.min[2] + d[2]], max: [self.max[0] + d[0], self.max[1] + d[1], self.max[2] + d[2]] }
     }
 
     /// Grown towards `d` (the room a move sweeps through).
-    fn swept(&self, d: [f64; 3]) -> Self {
+    pub fn swept(&self, d: [f64; 3]) -> Self {
         let mut out = *self;
         for (a, &v) in d.iter().enumerate() {
             if v < 0.0 {
@@ -255,6 +255,23 @@ impl World<'_> {
             }
         }
         Some(true)
+    }
+
+    /// How far a player trying to go `movement` really goes, as the server's own replay of
+    /// a client's move (`Player.move`): slid against blocks, and from the ground stepped up
+    /// 0.6 onto what is low enough.
+    pub fn player_move(&self, area: &Aabb, movement: [f64; 3], on_ground: bool) -> [f64; 3] {
+        collide(self, area, movement, on_ground, 0.6)
+    }
+
+    /// Whether any block in the box is one of `names` (blocks whose collision depends on who
+    /// is where, which a replay cannot judge).
+    pub fn holds_any(&self, area: &Aabb, names: &[&str]) -> bool {
+        let (from, to) = (area.min.map(|v| v.floor() as i32), area.max.map(|v| v.floor() as i32));
+        let mut states = Vec::new();
+        self.shared.world.region_resident((from[0], from[1], from[2]), (to[0], to[1], to[2]), &mut states);
+        let blocks = self.shared.world.blocks();
+        states.into_iter().flatten().any(|s| names.contains(&blocks.name_of(s)))
     }
 
     /// Whether anything solid overlaps the box.

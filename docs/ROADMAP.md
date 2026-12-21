@@ -20,7 +20,8 @@ Most of the game is there and checked against the game's own code:
 * **Creatures.** Animals, monsters, villagers with every trade of the game,
   raids, golems, breeding, taming and riding.
 * **Moves.** Checked the way the game checks them: too far at once, into a
-  block, or hovering.
+  block, through one (the server replays each move against its own
+  collisions), or hovering.
 * **Saving.** In the game's own Anvil format, so a world moves between Titan
   and vanilla or Paper. Saved chunks are read only when someone comes near.
 * **Other versions.** With `multiversion = true`, every version from 1.8 to
@@ -34,15 +35,11 @@ Most of the game is there and checked against the game's own code:
 
 Roughly in this order:
 
-1. **The game's "moved wrongly" check.** Moves are checked for distance, for
-   going into blocks and for hovering, but not replayed against the server's
-   own physics, so a client that slides along walls or walks on water isn't
-   caught yet.
-2. **More of the world shared with Paper.** Blocks and players move between
+1. **More of the world shared with Paper.** Blocks and players move between
    Titan and Paper; creatures, the end, the nether's folder layout and block
    entities other than signs don't yet. Biomes are saved as plains in the
    region files, and the game works the light out again when it loads them.
-3. **Smaller saves.** A save rewrites each changed region file (up to 32 by 32
+2. **Smaller saves.** A save rewrites each changed region file (up to 32 by 32
    chunks) in full, not just the chunks that changed.
 
 ## How registry data works
