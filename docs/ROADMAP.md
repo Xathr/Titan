@@ -35,8 +35,8 @@ Most of the game is there and checked against the game's own code:
 
 The list from the last round is done. What would come next:
 
-1. **More of each creature in the game's files.** Gear, names, collars,
-   variants (a cat's coat, a horse's markings) and villagers' own offers.
+1. **Names and collars on creatures.** Name tags and a tamed animal's collar colour
+   are not kept on creatures yet, so they are not saved either.
 
 ## How registry data works
 
