@@ -119,6 +119,8 @@ pub enum Kind {
     Bench { station: crate::station::Station, slots: usize, pick: i32, rename: Option<String>, at: Pos },
     /// A book on a lectern.
     Lectern(Pos),
+    /// What a mount (its entity id) wears and carries.
+    Mount(i32),
     /// Trading with a villager (its entity id): the offer picked, and the two payments and the result.
     Merchant { villager: i32, pick: i32 },
 }
@@ -214,6 +216,24 @@ pub fn open_cart(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: P
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
     let id = open_plain(shared, slot, hotbar, stacks, menu, title);
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+}
+
+/// Opens the window of a horse, donkey, llama, camel or nautilus: its saddle, what it wears and its chest.
+pub fn open_mount(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, entity: i32) {
+    let Some(mount) = shared.mobs.mount_store(entity).filter(|m| m.rider.is_none_or(|r| r == slot.uuid())) else { return };
+    let id = hotbar.next_window();
+    let at = player_stacks(slot);
+    let mut stacks = mount.stacks;
+    stacks.extend((9..=44).map(&at));
+    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::OpenMountScreen { window: id, columns: mount.columns as i32, entity }));
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Mount(entity), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+}
+
+/// Whether a player is near enough to a mount to go on looking into it.
+fn by_mount(slot: &PlayerSlot<'_>, at: (f64, f64, f64)) -> bool {
+    let p = slot.position();
+    (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 64.0
 }
 
 /// Opens the player's ender chest.
@@ -533,6 +553,7 @@ fn stored(shared: &Shared, kind: &Kind, owner: uuid::Uuid) -> Option<Vec<Vec<u8>
         Kind::Chest(parts) => parts.iter().map(|p| kept.chest(*p)).collect::<Option<Vec<_>>>().map(|all| all.concat()),
         Kind::Box(pos) => kept.chest(*pos),
         Kind::Ender(_) => Some(kept.ender(&owner.to_string())),
+        Kind::Mount(entity) => shared.mobs.mount_store(*entity).map(|m| m.stacks),
         _ => None,
     }
 }
@@ -638,8 +659,15 @@ pub fn poll(shared: &Shared, hotbar: &Hotbar, owner: uuid::Uuid) -> Vec<u8> {
         return out;
     }
     // What others, hoppers and jukeboxes put in or take out of an open chest shows at once.
-    if matches!(window.kind, Kind::Chest(_) | Kind::Box(_) | Kind::Ender(_)) {
-        let Some(items) = stored(shared, &window.kind, owner) else { return out };
+    if matches!(window.kind, Kind::Chest(_) | Kind::Box(_) | Kind::Ender(_) | Kind::Mount(_)) {
+        let Some(items) = stored(shared, &window.kind, owner) else {
+            // A mount that died or went.
+            if matches!(window.kind, Kind::Mount(_)) {
+                let _ = titan_protocol::encode_typed(&mut out, &ContainerClose { window: window.id });
+                *guard = None;
+            }
+            return out;
+        };
         let song = if let Kind::Chest(parts) = &window.kind { playlist_at(shared, parts) } else { None };
         let (shown_items, shown_data) = window.stand.get_or_insert_with(|| (items.clone(), [-2, -1]));
         for (i, stack) in items.iter().enumerate() {
@@ -720,6 +748,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     };
     let inventory = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
     let own = |range: std::ops::RangeInclusive<usize>| range.map(|i| Stack::from_raw(&inventory[i])).collect::<Vec<_>>();
+    let mut mounted = None;
     // Lay the window's slots out as the game numbers them.
     let (kind, mut slots) = match guard.as_ref().map(|w| &w.kind) {
         None => {
@@ -742,6 +771,13 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             _ => return close(&mut guard),
         },
         Some(Kind::Lectern(_)) => return,
+        Some(Kind::Mount(entity)) => match shared.mobs.mount_store(*entity) {
+            Some(mount) if by_mount(slot, mount.pos) => {
+                mounted = Some(crate::menu::Rules::Mount { saddle: mount.saddle, body: mount.body });
+                (MenuKind::Chest(mount.stacks.len()), mount.stacks.iter().map(|s| Stack::from_raw(s)).collect())
+            }
+            _ => return close(&mut guard),
+        },
         Some(Kind::Ender(_)) => (MenuKind::Chest(CHEST_SLOTS), shared.world.entities().ender(&slot.uuid().to_string()).iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Bench { station, slots, pick, .. }) => (MenuKind::Station(*station, *slots, *pick), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
         Some(Kind::Merchant { pick, .. }) => (MenuKind::Station(crate::station::Station::Merchant, 3, *pick), guard.as_ref().map(|w| w.grid.clone()).unwrap_or_default().iter().map(|s| Stack::from_raw(s)).collect()),
@@ -765,6 +801,9 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     let mut menu = Menu::new(kind, slots, carried, offhand.clone(), slot.game_mode() == 1, hotbar.drag.borrow().clone());
     crafting_rules(shared, slot, &mut menu);
     menu.chosen = hotbar.bundle.take();
+    if let Some(rules) = mounted {
+        menu.rules = rules;
+    }
     if let Some(Kind::Box(pos)) = guard.as_ref().map(|w| &w.kind) {
         menu.rules = match shared.world.block_at_resident(pos.0, pos.1, pos.2).map_or("", |s| shared.world.blocks().name_of(s)) {
             "brewing_stand" => crate::menu::Rules::Brewing,
@@ -900,6 +939,10 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
                         }
                     }
                     w.grid = grid;
+                }
+                Kind::Mount(entity) => {
+                    let MenuKind::Chest(n) = menu.kind else { return };
+                    shared.mobs.store_mount(shared, *entity, &raw(0..n));
                 }
                 Kind::Ender(_) => shared.world.entities().set_ender(&slot.uuid().to_string(), raw(0..CHEST_SLOTS)),
                 Kind::Box(pos) => {

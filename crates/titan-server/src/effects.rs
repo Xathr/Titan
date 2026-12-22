@@ -144,6 +144,11 @@ fn read_varint(bytes: &[u8], at: &mut usize) -> Option<u32> {
 
 /// A stack of one potion-like item (`potion`, `splash_potion`, `lingering_potion`
 /// or `tipped_arrow`) of the potion `potion`, as the client writes stacks.
+pub fn is_water(stack: &crate::menu::Stack) -> bool {
+    potion_of(&stack.to_raw()).and_then(|(_, p)| POTIONS.get(p as usize)).is_some_and(|p| p.0 == "water")
+}
+
+/// A potion of some kind.
 pub fn potion_stack(item: &str, potion: &str, count: u32) -> Option<Vec<u8>> {
     let item = crate::drops::item_named(item)?;
     let potion = potion_id(potion)?;

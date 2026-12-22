@@ -50,7 +50,7 @@ pub(super) fn wait_from_game(tag: &crate::nbt::Tag) -> (bool, Option<(i32, i32, 
     (next == -2, (next >= 0).then_some((next as i32, (next >> 32) as i32, 0)))
 }
 
-fn heard(shared: &Shared, m: &Mob, name: &str) {
+pub(super) fn heard(shared: &Shared, m: &Mob, name: &str) {
     if let Some(sound) = crate::sounds::id(name) {
         shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
     }

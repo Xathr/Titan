@@ -1405,6 +1405,16 @@ impl Props {
         true
     }
 
+    /// A dispenser dresses an armor stand in front of it, where it has nothing on yet.
+    pub fn dress(&self, shared: &Shared, front: Pos, key: u8, stack: &[u8]) -> bool {
+        self.load(shared);
+        let slot = if key == 45 { 1 } else { usize::from(10 - key) };
+        let cell = Aabb { min: [f64::from(front.0), f64::from(front.1), f64::from(front.2)], max: [f64::from(front.0) + 1.0, f64::from(front.1) + 1.0, f64::from(front.2) + 1.0] };
+        let bare = |p: &&Prop| p.kind == Kind::Stand && overlap(&p.bounds(), &cell) && crate::container::item_of(&p.worn(slot)).is_none() && !p.shut(slot);
+        let found = self.list().near(&cell).find(bare).map(|p| p.id);
+        found.is_some_and(|id| self.set_stack(shared, id, slot, stack))
+    }
+
     /// An armor stand from a dispenser, facing the way it does.
     pub fn dispense(&self, shared: &Shared, stack: &[u8], front: Pos, yaw: f32) -> bool {
         let Some(at) = room(front) else { return false };

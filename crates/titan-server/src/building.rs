@@ -474,7 +474,19 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
         }
         return;
     }
-    let bucket = slot.held_item().and_then(|item| blocks.bucket(item));
+    let animal = slot.held_item().and_then(crate::drops::item_name).filter(|n| crate::mobs::touch::in_bucket(n).is_some());
+    // (A sulfur cube's bucket has no water in it.)
+    if animal == Some("sulfur_cube_bucket") {
+        let (x, y, z) = slot.position();
+        let found = fluid::cast((x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none()));
+        if let Some(at) = found.and_then(|r| r.before) {
+            if shared.mobs.out_of_bucket(shared, at, &slot.held_stack()) && slot.spends() {
+                swap_held(shared, slot, "bucket");
+            }
+        }
+        return acknowledge(shared, slot, packet.sequence);
+    }
+    let bucket = slot.held_item().and_then(|item| blocks.bucket(item)).or(animal.map(|_| Some(crate::fluid::Fluid::Water)));
     if let Some(held) = bucket {
         let (x, y, z) = slot.position();
         let eyes = (x, y + EYE_HEIGHT, z);
@@ -485,23 +497,17 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 let found = fluid::cast(eyes, packet.yaw, packet.pitch, REACH, |c| {
                     state_at(c).is_none_or(|s| !blocks.is_air(s) && !matches!(blocks.liquid_of(s), Some((_, l)) if l != 0))
                 });
-                let scoop = found.and_then(|ray| state_at(ray.hit).map(|s| (ray, s)));
-                if let Some((ray, state)) = scoop
-                    && let Some(left) = scooped_out(blocks, state)
+                let hit = found.and_then(|ray| state_at(ray.hit).map(|s| (ray, s)));
+                if let Some((ray, state)) = hit
+                    && let Some((left, full)) = scoop(blocks, state)
+                    && shared.edit_block(ray.hit, left).is_ok()
                 {
-                    let scooped = blocks.fluid_of(state).map(|(kind, _)| kind);
-                    if shared.edit_block(ray.hit, left).is_ok() {
-                        others_hear(shared, slot, if scooped == Some(crate::fluid::Fluid::Lava) { "item.bucket.fill_lava" } else { "item.bucket.fill" }, ray.hit);
-                        settle(shared, ray.hit);
-                        shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
-                        if slot.spends() {
-                            // The empty bucket becomes a full one.
-                            let full = match scooped {
-                                Some(crate::fluid::Fluid::Lava) => "lava_bucket",
-                                _ => "water_bucket",
-                            };
-                            swap_held(shared, slot, full);
-                        }
+                    others_hear(shared, slot, fill_sound(full), ray.hit);
+                    settle(shared, ray.hit);
+                    shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
+                    if slot.spends() {
+                        // The empty bucket becomes a full one.
+                        swap_held(shared, slot, full);
                     }
                 }
             }
@@ -522,13 +528,20 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                         let at = (f64::from(target.0) + 0.5, f64::from(target.1) + 0.5, f64::from(target.2) + 0.5);
                         shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 0.5, pitch: 2.6 }), target.0, target.2);
                     }
+                    if animal.is_some() {
+                        shared.mobs.out_of_bucket(shared, target, &slot.held_stack());
+                    }
                     if slot.spends() {
                         swap_held(shared, slot, "bucket");
                     }
                 } else if let Some(target) = before {
                     let there = state_at(target).unwrap_or(0);
                     if pour(shared, target, there, kind) {
-                        others_hear(shared, slot, if kind == crate::fluid::Fluid::Lava { "item.bucket.empty_lava" } else { "item.bucket.empty" }, target);
+                        if animal.is_some() {
+                            shared.mobs.out_of_bucket(shared, target, &slot.held_stack());
+                        } else {
+                            others_hear(shared, slot, if kind == crate::fluid::Fluid::Lava { "item.bucket.empty_lava" } else { "item.bucket.empty" }, target);
+                        }
                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                         if slot.spends() {
                             swap_held(shared, slot, "bucket");
@@ -556,6 +569,24 @@ pub fn scooped_out(blocks: &crate::world::WorldBlocks, state: u16) -> Option<u16
         Some(_) => None,
         None if blocks.name_of(state) == "bubble_column" => Some(0),
         None => (blocks.property(state, "waterlogged") == Some("true")).then(|| blocks.changed(state, &[("waterlogged", "false")])),
+    }
+}
+
+/// What an empty bucket takes from a block: what is left there, and the bucket it makes.
+pub fn scoop(blocks: &crate::world::WorldBlocks, state: u16) -> Option<(u16, &'static str)> {
+    if blocks.name_of(state) == "powder_snow" {
+        return Some((0, "powder_snow_bucket"));
+    }
+    let left = scooped_out(blocks, state)?;
+    Some((left, if blocks.fluid_of(state).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava) { "lava_bucket" } else { "water_bucket" }))
+}
+
+/// How filling a bucket sounds.
+pub fn fill_sound(full: &str) -> &'static str {
+    match full {
+        "lava_bucket" => "item.bucket.fill_lava",
+        "powder_snow_bucket" => "item.bucket.fill_powder_snow",
+        _ => "item.bucket.fill",
     }
 }
 
@@ -634,6 +665,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         return;
     }
     let used = served || (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_key(shared, slot, click));
+    let held_name = slot.held_item().and_then(crate::drops::item_name);
     let placed = (!used).then(|| try_place(shared, slot, click)).flatten();
     if (used && !opened && !clicked.ends_with("cake") && !clicked.ends_with("_bed") && clicked != "respawn_anchor") || placed.is_some() {
         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, held, 1);
@@ -642,7 +674,12 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    if placed.is_some() && slot.spends() {
+    if placed.is_some() && held_name == Some("powder_snow_bucket") {
+        others_hear(shared, slot, "item.bucket.empty_powder_snow", click.pos);
+        if slot.spends() {
+            swap_held(shared, slot, "bucket");
+        }
+    } else if placed.is_some() && slot.spends() {
         // Outside creative the block is used up; the client has already taken one off its own count.
         let _ = slot.use_one(slot.selected_hotbar());
     }
@@ -1067,7 +1104,9 @@ fn try_place(
     click: &UseItemOn,
 ) -> Option<(i32, i32, i32)> {
     let blocks = shared.world.blocks();
-    let held = blocks.state_for_item(slot.held_item()?)?;
+    let item = slot.held_item()?;
+    let snow = || blocks.state_of("powder_snow").filter(|_| crate::drops::item_name(item) == Some("powder_snow_bucket"));
+    let held = blocks.state_for_item(item).or_else(snow)?;
     let (cx, cy, cz) = click.pos;
     let clicked = shared.world.block_at(cx, cy, cz)?;
     if blocks.is_air(clicked) || !slot.reaches(click.pos) {

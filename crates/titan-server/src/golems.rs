@@ -85,6 +85,34 @@ fn try_build(shared: &Shared, head_pos: Pos) -> bool {
     false
 }
 
+/// Puts a head where one is all that a golem or a wither still wants, and brings it to life
+/// (a dispenser does this). False, and nothing put down, where it wants more than that.
+pub fn finish(shared: &Shared, at: Pos, head: &str) -> bool {
+    let blocks = shared.world.blocks();
+    let name_at = |p: Pos| shared.world.block_at(p.0, p.1, p.2).map_or("", |s| blocks.name_of(s));
+    let below = name_at((at.0, at.1 - 1, at.2));
+    let could = if head == "carved_pumpkin" { matches!(below, "snow_block" | "iron_block") || copper_chest_of(below).is_some_and(|c| blocks.state_of(&c).is_some()) } else { matches!(below, "soul_sand" | "soul_soil") };
+    let Some(state) = blocks.state_of(head).filter(|_| could) else { return false };
+    if shared.edit_block(at, state).is_err() {
+        return false;
+    }
+    if head == "carved_pumpkin" {
+        built(shared, at);
+        if name_at(at) != head {
+            return true;
+        }
+        let _ = shared.edit_block(at, 0);
+        return false;
+    }
+    // A skull goes down wherever it stands on a body with room for it, the last or not.
+    built(shared, at);
+    if name_at(at) != head {
+        return true;
+    }
+    let _ = shared.edit_block(at, 0);
+    false
+}
+
 /// The chest a block of copper becomes, as weathered and as waxed as the block was.
 fn copper_chest_of(block: &str) -> Option<String> {
     let plain = block.strip_suffix("_block").unwrap_or(block);

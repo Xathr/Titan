@@ -1233,6 +1233,20 @@ where
                                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                 write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }).await?;
                             }
+                        } else if let Some(took) = (has && slot.game_mode() != 3).then(|| shared.mobs.touch(&shared, &crate::mobs::touch::Reach { who: slot.uuid(), held: &slot.held_stack(), sneaking: slot.is_sneaking(), creative: slot.game_mode() == 1 }, entity)).flatten() {
+                            // Fed, brushed, shorn, put in a bucket, given a chest, or its window opened.
+                            match took {
+                                crate::mobs::touch::Took::One => drop(crate::books::take_one(&shared, slot)),
+                                crate::mobs::touch::Took::Swapped(stack) => {
+                                    if slot.spends() {
+                                        drop(crate::books::take_one(&shared, slot));
+                                    }
+                                    crate::books::hand_over(&shared, slot, &stack);
+                                }
+                                crate::mobs::touch::Took::Wear(n) if slot.spends() => drop(crate::wear::change(&shared, slot.uuid(), 36 + slot.selected_hotbar(), n)),
+                                crate::mobs::touch::Took::Opened => container::open_mount(&shared, slot, &hotbar, entity),
+                                _ => {}
+                            }
                         } else if let Some(used) = (hand == 0 && slot.game_mode() != 3 && !slot.is_sneaking()).then(|| shared.mobs.ride(&shared, (slot.uuid(), slot.entity_id()), entity, slot.held_item().and_then(crate::drops::item_name))).flatten() {
                             // Saddled it (the saddle is used up), or got on.
                             if used && slot.spends() {
@@ -1378,6 +1392,14 @@ where
                             match command.action {
                                 CommandAction::StartSprinting => slot.set_sprinting(true),
                                 CommandAction::StopSprinting => slot.set_sprinting(false),
+                                // The key that opens their own inventory, pressed while riding.
+                                CommandAction::Other(5) => {
+                                    if let Some((mount, _)) = shared.mobs.mount_id(slot.uuid()) {
+                                        container::open_mount(&shared, slot, &hotbar, mount);
+                                    } else if let Some((store, kind, title)) = shared.vehicles.mount_id(slot.uuid()).and_then(|id| shared.vehicles.opens(id, true)) {
+                                        container::open_cart(&shared, slot, &hotbar, store, kind, &title);
+                                    }
+                                }
                                 // Starting to glide: only with an elytra on (not worn out), and in the air.
                                 CommandAction::Other(6) => {
                                     let chest = slot.inventory().map(|inv| inv[6].clone()).unwrap_or_else(|| vec![0]);

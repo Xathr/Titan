@@ -844,6 +844,12 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), m.look.sneaking)).collect()
     }
 
+    /// Everyone about, with where they are and how far their last step took them.
+    pub fn strides(&self) -> Vec<(Uuid, crate::things::V3, crate::things::V3)> {
+        let step = |m: &Motion| m.moved.filter(|s| s.1.elapsed() < std::time::Duration::from_millis(100)).map_or((0.0, 0.0, 0.0), |s| s.0);
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), step(&m.motion))).collect()
+    }
+
     /// The way a player looks, from side to side.
     pub fn yaw_of(&self, who: Uuid) -> f32 {
         self.members().get(&who).map_or(0.0, |m| m.motion.yaw)

@@ -488,6 +488,25 @@ fn holder_id(state: &State, players: &crate::players::Players, boats: &[(i32, Uu
 }
 
 impl Mobs {
+    /// A dispenser's shears cut the leads of whatever is in front of it.
+    pub fn cut_leads(&self, shared: &Shared, at: Pos) -> bool {
+        let mut state = self.state();
+        let inside = |p: V3, half: f64, tall: f64| p.0 + half > f64::from(at.0) && p.0 - half < f64::from(at.0) + 1.0 && p.2 + half > f64::from(at.2) && p.2 - half < f64::from(at.2) + 1.0 && p.1 + tall > f64::from(at.1) && p.1 < f64::from(at.1) + 1.0;
+        let held: Vec<(End, V3)> = state.list.iter().filter(|m| m.dead == 0 && inside(m.pos, m.kind.attr().width / 2.0, m.kind.attr().height)).map(|m| (End::Being(m.uuid), m.pos)).collect();
+        let mut cut = None;
+        for m in state.list.iter_mut().filter(|m| m.dead == 0) {
+            let of = held.iter().any(|h| h.0 == End::Being(m.uuid) || on_lead_of(m, h.0));
+            if of && m.view.lead.is_some() {
+                take_off(shared, m, true);
+                cut = Some(m.pos);
+            }
+        }
+        if let Some(pos) = cut {
+            shears(shared, pos);
+        }
+        cut.is_some()
+    }
+
     /// Who or what holds a creature's lead, by entity id.
     pub fn leasher(&self, shared: &Shared, id: i32) -> Option<i32> {
         let state = self.state();

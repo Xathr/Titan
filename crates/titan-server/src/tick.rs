@@ -258,6 +258,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             });
         }
         shared.mobs.crowd(shared);
+        shared.mobs.push_cubes(shared);
         // Owners hear of their pets' deaths, as players hear of each other's.
         for (owner, called, cause, killer) in shared.mobs.take_obituaries() {
             if !shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {

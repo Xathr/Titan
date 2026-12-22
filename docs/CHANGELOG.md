@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Dispensers do everything they do in the game**: shear, brush, bottle honey and water, wax, charge respawn anchors, light candles and TNT, put down shulker boxes, finish golems, empty and fill every bucket, and dress players, armor stands and animals.
+- **Fish, axolotls, tadpoles and sulfur cubes go into buckets** and come out just as they were.
+- **Donkeys, mules and llamas carry chests**, and horses, llamas, camels and nautiluses open their own window for saddles, armour and what they carry.
+- **Sulfur cubes swallow blocks** and roll, bounce or slide by what is in them. TNT in one goes off.
+- **More to do to creatures**: wolf armour that protects, wears and can be mended, brushing armadillos, mending iron golems, setting creepers alight, shearing snow golems and bogged, stew from brown mooshrooms, taming parrots and nautiluses, and golden dandelions that keep a baby small.
 - **Books work.** Write in a book and quill and sign it, read it from either hand, and put books on lecterns (with their pages and comparator signal), in chiseled bookshelves and on shelves.
 - **Bundles work.** Put things in and take them out in any window, pick what comes out by scrolling, and shake one out by holding use.
 - **Items work from the off hand**, and sneaking with something in hand uses that instead of the block, as in the game. Adventure mode players can use blocks again but not change them.

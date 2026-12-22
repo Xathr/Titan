@@ -545,6 +545,49 @@ pub struct Intent {
     pub drifts: bool,
     /// Circling: sideways and forwards (the game's `xxa` and `zza`) instead of straight ahead at its speed.
     pub strafe: Option<(f64, f64)>,
+    /// A sulfur cube with a block in it.
+    pub ball: Option<Ball>,
+}
+
+/// How a sulfur cube with a block in it goes: how much of its speed it keeps bouncing off
+/// things, what friction and air drag are multiplied by, and whether it floats.
+#[derive(Clone, Copy, Debug)]
+pub struct Ball {
+    pub bounce: f64,
+    pub friction: f64,
+    pub drag: f64,
+    pub floats: bool,
+}
+
+impl Ball {
+    /// The game's `computeModifiedFriction`.
+    fn slowed(friction: f64, by: f64) -> f64 {
+        (1.0 - (1.0 - friction) * by).clamp(0.0, 1.0)
+    }
+
+    /// Off what it ran into (the game's `restituteMovementAfterCollisions`).
+    fn bounced(&self, world: &World<'_>, body: &mut Body, gravity: f64, (pos, vel): ((f64, f64, f64), (f64, f64, f64))) {
+        let went = (body.pos.0 - pos.0, body.pos.1 - pos.1, body.pos.2 - pos.2);
+        if (vel.0 - went.0).abs() > 1e-5 {
+            body.vel.0 = -vel.0 * self.bounce;
+        }
+        if (vel.2 - went.2).abs() > 1e-5 {
+            body.vel.2 = -vel.2 * self.bounce;
+        }
+        if vel.1 == 0.0 || (vel.1 - went.1).abs() <= 1e-9 {
+            return;
+        }
+        let below = world.name(body.pos.0.floor() as i32, (body.pos.1 - 0.5).floor() as i32, body.pos.2.floor() as i32);
+        let keeps = match below {
+            _ if vel.1 > 0.0 => self.bounce,
+            _ if -vel.1 <= gravity || crate::script::packs::in_tag("block", "suppresses_bounce", below) => 0.0,
+            "slime_block" => 1.0,
+            _ => self.bounce,
+        };
+        let part = went.1 / vel.1;
+        let drag = 1.0 + part * (Self::slowed(0.91, self.drag) - 1.0);
+        body.vel.1 = if keeps > 0.0 { (part * gravity - vel.1) * drag * keeps } else { 0.0 };
+    }
 }
 
 /// Moves a body by what it has in hand, as the game's `Entity.move` does: collides,
@@ -653,7 +696,11 @@ pub fn tick_among(world: &World<'_>, body: &mut Body, build: &Build, intent: Int
     if in_water || in_lava {
         let drag = if in_water { 0.8 } else { 0.5 };
         push(body, 0.02, intent.strafe.unwrap_or((0.0, intent.speed)), intent.yaw);
+        let before = (body.pos, body.vel);
         landed = move_among(world, body, build, others);
+        if let Some(ball) = &intent.ball {
+            ball.bounced(world, body, build.gravity, before);
+        }
         if in_water {
             body.vel = (body.vel.0 * drag, body.vel.1 * 0.8, body.vel.2 * drag);
         } else {
@@ -666,6 +713,11 @@ pub fn tick_among(world: &World<'_>, body: &mut Body, build: &Build, intent: Int
         }
         if in_lava && g != 0.0 {
             body.vel.1 -= g / 4.0;
+        }
+        // One that floats bobs up.
+        if intent.ball.is_some_and(|b| b.floats) {
+            let deep = if in_water { water } else { lava } - build.height * 0.2 + 0.2 * (world.shared.world_ticks() as f64 * 0.4).sin();
+            body.vel.1 += deep.clamp(0.0, 1.0) * 0.04;
         }
         // Climbing out over the edge.
         if intent.jump && body.horizontal_collision {
@@ -689,7 +741,15 @@ pub fn tick_among(world: &World<'_>, body: &mut Body, build: &Build, intent: Int
             body.vel.2 = body.vel.2.clamp(-0.15, 0.15);
             body.vel.1 = body.vel.1.max(-0.15);
         }
+        let before = (body.pos, body.vel);
         landed = move_among(world, body, build, others);
+        if let Some(ball) = &intent.ball {
+            ball.bounced(world, body, build.gravity, before);
+            let air = Ball::slowed(0.91, ball.drag);
+            let across = if block_friction < 1.0 { Ball::slowed(block_friction, ball.friction) } else { 1.0 } * air;
+            body.vel = (body.vel.0 * across, (body.vel.1 - build.gravity) * air, body.vel.2 * across);
+            return landed;
+        }
         if intent.climbs && body.horizontal_collision {
             body.vel.1 = 0.2;
             body.fall = 0.0;

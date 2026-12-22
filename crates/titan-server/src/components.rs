@@ -26,6 +26,8 @@ enum Shape {
     /// One of a list, by its place in it; a name of the game's (`minecraft:...`) or a plain word.
     Name(&'static dyn Fn() -> &'static [String]),
     Word(&'static [&'static str]),
+    /// One of some words, each with a number of its own.
+    Coded(&'static [(&'static str, i32)]),
     /// One of a registry, its number counted from one (0 stands for one written out in full).
     Holder(&'static str),
     List(&'static Shape),
@@ -62,7 +64,7 @@ enum Missing {
 }
 
 use Missing::{Empty, Marked, Never, Usual};
-use Shape::{Bool, Double, Entity, Fields, Filtered, Float, Holder, Int, Item, Levels, List, Name, Nbt, Place, Profile, Slots, Small, Str, Unit, Var, Word, Words};
+use Shape::{Coded, Bool, Double, Entity, Fields, Filtered, Float, Holder, Int, Item, Levels, List, Name, Nbt, Place, Profile, Slots, Small, Str, Unit, Var, Word, Words};
 
 /// The game's names of the kinds of data, by number.
 pub fn names() -> &'static [&'static str] {
@@ -96,6 +98,8 @@ fn kinds() -> &'static [String] {
 
 /// The sixteen colours, by number.
 pub const DYES: [&str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
+/// The patterns of tropical fish, with the game's numbers (the shape, then the pattern of it).
+pub const FISH_PATTERNS: [(&str, i32); 12] = [("kob", 0), ("sunstreak", 256), ("snooper", 512), ("dasher", 768), ("brinely", 1024), ("spotty", 1280), ("flopper", 1), ("stripey", 257), ("glitter", 513), ("blockfish", 769), ("betty", 1025), ("clayfish", 1281)];
 const COLOURS: Shape = Word(&DYES);
 const EFFECT: Shape = Fields(&[Field("id", Name(&effects), Never), Field("amplifier", Small, Usual(0)), Field("duration", Var, Usual(0)), Field("ambient", Bool, Usual(0)), Field("show_particles", Bool, Usual(1)), Field("show_icon", Bool, Usual(1)), Field("hidden_effect", Nbt, Marked)]);
 const EXPLOSION: Shape = Fields(&[Field("shape", Word(&["small_ball", "large_ball", "star", "creeper", "burst"]), Never), Field("colors", List(&Int), Empty), Field("fade_colors", List(&Int), Empty), Field("has_trail", Bool, Usual(0)), Field("has_twinkle", Bool, Usual(0))]);
@@ -133,6 +137,15 @@ fn shape(kind: &str) -> Option<&'static Shape> {
         "base_color" | "dye" | "wolf/collar" | "cat/collar" | "sheep/color" | "shulker/color" => &COLOURS,
         "pot_decorations" => &Fields(&[Field("back", Item, Marked), Field("left", Item, Marked), Field("right", Item, Marked), Field("front", Item, Marked)]),
         "container" => &Slots,
+        "axolotl/variant" => &Word(&["lucy", "wild", "gold", "cyan", "blue"]),
+        "salmon/size" => &Word(&["small", "medium", "large"]),
+        "parrot/variant" => &Word(&["red_blue", "blue", "green", "yellow_blue", "gray"]),
+        "fox/variant" => &Word(&["red", "snow"]),
+        "mooshroom/variant" => &Word(&["red", "brown"]),
+        "horse/variant" => &Word(&["white", "creamy", "chestnut", "brown", "black", "gray", "dark_brown"]),
+        "llama/variant" => &Word(&["creamy", "white", "brown", "gray"]),
+        "tropical_fish/base_color" | "tropical_fish/pattern_color" => &COLOURS,
+        "tropical_fish/pattern" => &Coded(&FISH_PATTERNS),
         "block_state" => &Words,
         _ => return None,
     })
@@ -236,6 +249,10 @@ impl Shape {
             Str => Tag::String(r.str()?),
             Nbt => r.nbt()?,
             Name(list) => Tag::String(list().get(usize::try_from(r.var()?).ok()?)?.clone()),
+            Coded(list) => {
+                let number = r.var()?;
+                Tag::String(list.iter().find(|w| w.1 == number)?.0.to_owned())
+            }
             Word(list) => Tag::String((*list.get(usize::try_from(r.var()?).ok()?)?).to_owned()),
             Holder(list) => Tag::String(listed(list, r.var()?.checked_sub(1).filter(|i| *i >= 0)?)?),
             List(of) => {
@@ -347,6 +364,7 @@ impl Shape {
             Str => put_str(out, tag.as_str()?),
             Nbt => out.extend(crate::nbt::write_network(tag)),
             Name(list) => put_var(out, index(list(), tag.as_str()?)?),
+            Coded(list) => put_var(out, list.iter().find(|w| Some(w.0) == tag.as_str())?.1),
             Word(list) => put_var(out, list.iter().position(|w| Some(*w) == tag.as_str())? as i32),
             Holder(list) => put_var(out, place_of(list, tag.as_str()?)? + 1),
             List(of) => {

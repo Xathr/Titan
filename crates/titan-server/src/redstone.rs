@@ -51,7 +51,7 @@ fn dir_of(name: &str) -> Option<Dir> {
     })
 }
 
-fn side_name(d: Dir) -> &'static str {
+pub fn side_name(d: Dir) -> &'static str {
     match d {
         (0, 0, -1) => "north",
         (0, 0, 1) => "south",
@@ -1421,7 +1421,7 @@ fn craft(v: &View<'_>, p: Pos) {
 }
 
 /// The side of a container that something pushed this way comes in by.
-fn into_side(face: Pos) -> crate::store::Side {
+pub fn into_side(face: Pos) -> crate::store::Side {
     match face.1 {
         -1 => crate::store::Side::Top,
         1 => crate::store::Side::Bottom,
@@ -1431,102 +1431,12 @@ fn into_side(face: Pos) -> crate::store::Side {
 
 /// A dispenser or dropper was set off: out goes one of the things in it.
 fn dispense(v: &View<'_>, p: Pos) {
-    let shared = v.shared;
     let Some(face) = v.facing(p) else { return };
-    let Some(mut items) = shared.world.entities().chest(p) else {
-        sound(shared, "block.dispenser.fail", p, 1.0, 1.2);
-        return;
-    };
-    let filled: Vec<usize> = (0..items.len()).filter(|&i| crate::container::item_of(&items[i]).is_some()).collect();
-    if filled.is_empty() {
-        sound(shared, "block.dispenser.fail", p, 1.0, 1.2);
-        return;
-    }
-    let slot = filled[(shared.world_ticks() as usize).wrapping_mul(2_654_435_761) % filled.len()];
-    let stack = items[slot].clone();
-    let item = crate::container::item_of(&stack).unwrap_or(0);
-    let name = crate::drops::item_name(item).unwrap_or("");
-    let front = add(p, face);
-    let centre = (f64::from(p.0) + 0.5 + f64::from(face.0) * 0.7, f64::from(p.1) + 0.5 + f64::from(face.1) * 0.7, f64::from(p.2) + 0.5 + f64::from(face.2) * 0.7);
-    let dispenser = v.role(p) == Role::Dispenser;
-    let blocks = shared.world.blocks();
-    let front_air = v.state(front).is_some_and(|s| blocks.is_air(s) || blocks.liquid_of(s).is_some());
-    let mut used_up = true;
-    let mut replaced: Option<Vec<u8>> = None;
-    if let Some(how) = crate::dispenser::flight(name).filter(|_| dispenser) {
-        let (out, up) = how.from;
-        let from = (f64::from(p.0) + 0.5 + f64::from(face.0) * out, f64::from(p.1) + 0.5 + f64::from(face.1) * out + up, f64::from(p.2) + 0.5 + f64::from(face.2) * out);
-        crate::dispenser::launch(shared, &stack, from, (f64::from(face.0), f64::from(face.1), f64::from(face.2)));
-        let (name, volume, (low, high)) = how.sound.unwrap_or(("block.dispenser.launch", 1.0, (1.2, 1.2)));
-        sound(shared, name, p, volume, (low + shared.drops.roll() * (high - low)) as f32);
-    } else if dispenser && name == "armor_stand" && front_air {
-        let yaw = match face {
-            (1, _, _) => -90.0,
-            (-1, _, _) => 90.0,
-            (_, _, -1) => 180.0,
-            _ => 0.0,
-        };
-        used_up = shared.props.dispense(shared, &stack, front, yaw);
-    } else if dispenser && crate::vehicles::is_vehicle(name) && shared.vehicles.dispense(shared, name, &stack, p, face).is_some() {
-        sound(shared, "block.dispenser.dispense", p, 1.0, 1.0);
-    } else if dispenser && name == "tnt" && front_air {
-        crate::explosion::prime(shared, front, 80);
-    } else if dispenser && matches!(name, "water_bucket" | "lava_bucket") && v.state(front).is_some_and(|s| front_air || !crate::physics::boxes_of(s).contains(&[0, 0, 0, 64, 64, 64])) {
-        let fluid = if name == "water_bucket" { crate::fluid::Fluid::Water } else { crate::fluid::Fluid::Lava };
-        if !crate::building::pour(shared, front, v.state(front).unwrap_or(0), fluid) {
-            used_up = false;
-        }
-        replaced = crate::drops::item_named("bucket").filter(|_| used_up).map(|b| crate::drops::stack_of(b, 1));
-    } else if dispenser && name == "bucket" && v.state(front).is_some_and(|s| crate::building::scooped_out(blocks, s).is_some()) {
-        let state = v.state(front).unwrap_or(0);
-        let fluid = blocks.fluid_of(state).map(|f| f.0);
-        let _ = shared.edit_block(front, crate::building::scooped_out(blocks, state).unwrap_or(0));
-        let full = if fluid == Some(crate::fluid::Fluid::Lava) { "lava_bucket" } else { "water_bucket" };
-        replaced = crate::drops::item_named(full).map(|b| crate::drops::stack_of(b, 1));
-    } else if dispenser && name == "flint_and_steel" && front_air {
-        if let Some(fire) = blocks.state_of("fire") {
-            let _ = shared.edit_block(front, fire);
-        }
-        used_up = false;
-    } else if dispenser && name.ends_with("_spawn_egg") {
-        shared.mobs.use_egg(shared, name, add(front, DOWN), front);
-    } else if dispenser && name == "bone_meal" {
-        crate::farming::bone_meal_at(shared, front);
-    } else if let (false, Some(mut store)) = (dispenser, crate::store::Store::at(shared, front)) {
-        // A dropper facing a container puts the item into it (or keeps it, if it is full).
-        let Some(one) = crate::drops::with_count_one(&stack) else { return };
-        if store.put(&one, Some(into_side(face))) {
-            store.save();
-            sound(shared, "block.dispenser.dispense", p, 1.0, 1.0);
-        } else {
-            used_up = false;
-            sound(shared, "block.dispenser.fail", p, 1.0, 1.2);
-        }
-    } else {
-        // Anything else is thrown out as an item.
-        let Some(one) = crate::drops::with_count_one(&stack) else { return };
-        let speed = 0.2;
-        let vel = (f64::from(face.0) * speed, f64::from(face.1) * speed + 0.1, f64::from(face.2) * speed);
-        shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), (centre.0, centre.1 - 0.15, centre.2), vel, one, 10);
-        sound(shared, "block.dispenser.dispense", p, 1.0, 1.0);
-    }
-    if used_up {
-        items[slot] = match replaced {
-            Some(r) if crate::drops::count_of(&stack) <= 1 => r,
-            Some(r) => {
-                // A full bucket left over goes out beside it.
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), centre, r);
-                crate::drops::one_less(&stack).flatten().unwrap_or_else(|| vec![0])
-            }
-            None => crate::drops::one_less(&stack).flatten().unwrap_or_else(|| vec![0]),
-        };
-        shared.world.entities().set_chest(p, items);
-    }
-    shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2000, pos: p, data: face_index(face) }), p.0, p.2);
+    crate::dispenser::fire(v.shared, p, face, v.role(p) == Role::Dispenser);
 }
 
 /// The game's number for a direction (down, up, north, south, west, east).
-fn face_index(d: Dir) -> i32 {
+pub fn face_index(d: Dir) -> i32 {
     match d {
         (0, -1, 0) => 0,
         (0, 1, 0) => 1,

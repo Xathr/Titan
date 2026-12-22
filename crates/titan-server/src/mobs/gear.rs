@@ -8,7 +8,7 @@ use crate::menu::Stack;
 /// How likely a creature's things are to fall, unless it says otherwise.
 const USUAL: f32 = 0.085;
 /// What it picked up falls for certain, whoever killed it, as it is.
-const KEPT: f32 = 2.0;
+pub(super) const KEPT: f32 = 2.0;
 
 pub(super) const MAIN: u8 = 0;
 const OFF: u8 = 1;
@@ -308,6 +308,18 @@ fn slot_for(stack: &Stack) -> Option<u8> {
         return None;
     }
     Some(if name == "shield" { OFF } else { crate::menu::Menu::armor_slot(stack.item).map_or(MAIN, |s| 10 - s as u8) })
+}
+
+/// A dispenser puts something on a creature that picks things up, where it has nothing yet.
+pub(super) fn dressed_by_dispenser(shared: &Shared, m: &mut Mob, stack: &Stack) -> bool {
+    if !m.marks.has(PICKS_UP) || matches!(m.kind, Kind::Allay | Kind::Fox | Kind::Dolphin) {
+        return false;
+    }
+    let Some(slot) = slot_for(stack).filter(|s| *s != MAIN && !m.gear.iter().any(|g| g.0 == *s)) else { return false };
+    m.gear.extend(Piece::of(slot, stack.clone(), KEPT));
+    m.marks.set |= STAYS;
+    super::script::show_gear(shared, m, &[]);
+    true
 }
 
 /// The armour points (and toughness) of what a creature wears.

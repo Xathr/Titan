@@ -2304,6 +2304,27 @@ impl Encode for MerchantOffers {
     }
 }
 
+/// Clientbound, Play state, ID 0x2B (Open Mount Screen): opens the window of a horse or the like.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenMountScreen {
+    pub window: i32,
+    /// Columns of three in its chest, 0 without one.
+    pub columns: i32,
+    pub entity: i32,
+}
+
+impl Packet for OpenMountScreen {
+    const ID: i32 = 0x2B;
+}
+
+impl Encode for OpenMountScreen {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.window);
+        out.write_varint(self.columns);
+        out.write_i32(self.entity);
+    }
+}
+
 /// Clientbound, Play state, ID 0x3D (Open Screen): opens a container window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenScreen {

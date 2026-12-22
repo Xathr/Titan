@@ -130,6 +130,8 @@ pub enum Rules {
     ShulkerBox,
     /// Any slot not switched off (by bit).
     Crafter(u32),
+    /// A saddle, if it takes one, what goes on the body (how its name ends), and its chest.
+    Mount { saddle: bool, body: Option<&'static str> },
 }
 
 #[derive(Debug, Default)]
@@ -271,6 +273,8 @@ impl Menu {
             (Rules::Brewing, 3) => return crate::brewing::is_ingredient(stack.item),
             (Rules::Brewing, 4) => return name() == "blaze_powder",
             (Rules::ShulkerBox, 0..27) => return !name().ends_with("shulker_box"),
+            (Rules::Mount { saddle, .. }, 0) => return saddle && name() == "saddle",
+            (Rules::Mount { body, .. }, 1) => return body.is_some_and(|end| name().ends_with(end)),
             (Rules::Crafter(off), 0..9) => return off & 1 << i == 0,
             _ => {}
         }
@@ -286,7 +290,7 @@ impl Menu {
 
     fn slot_max(&self, i: usize, stack: &Stack) -> i32 {
         let enchanting = matches!(self.kind, MenuKind::Station(crate::station::Station::Enchanting, ..)) && i == 0;
-        if (self.kind == MenuKind::Inventory && (5..9).contains(&i)) || enchanting || self.rules == Rules::Brewing && i < 3 { 1 } else { stack.max() }
+        if (self.kind == MenuKind::Inventory && (5..9).contains(&i)) || enchanting || self.rules == Rules::Brewing && i < 3 || matches!(self.rules, Rules::Mount { .. }) && i < 2 { 1 } else { stack.max() }
     }
 
     /// Sets the result slot from what is in the grid.
@@ -526,6 +530,17 @@ impl Menu {
                     self.move_to(&mut moving, 3, 4, false)
                 } else if self.may_place(0, &moving) {
                     self.move_to(&mut moving, 0, 3, false)
+                } else if i < n + 27 {
+                    self.move_to(&mut moving, n + 27, n + 36, false)
+                } else {
+                    self.move_to(&mut moving, n, n + 27, false)
+                }
+            }
+            MenuKind::Chest(n) if matches!(self.rules, Rules::Mount { .. }) && i >= n => {
+                if let Some(own) = [1, 0].into_iter().find(|s| self.may_place(*s, &moving) && self.slots[*s].is_empty()) {
+                    self.move_to(&mut moving, own, own + 1, false)
+                } else if n > 2 && self.move_to(&mut moving, 2, n, false) {
+                    true
                 } else if i < n + 27 {
                     self.move_to(&mut moving, n + 27, n + 36, false)
                 } else {
@@ -887,6 +902,24 @@ mod tests {
 
     fn item(name: &str) -> i32 {
         crate::drops::item_named(name).unwrap()
+    }
+
+    #[test]
+    fn a_mount_wears_only_what_fits_it() {
+        let mut slots = vec![Stack::EMPTY; 17 + 36];
+        slots[17] = Stack::new(item("saddle"), 1);
+        slots[18] = Stack::new(item("white_carpet"), 5);
+        slots[19] = Stack::new(item("stone"), 64);
+        let mut menu = Menu::new(MenuKind::Chest(17), slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());
+        menu.rules = Rules::Mount { saddle: false, body: Some("_carpet") };
+        for from in 17..20 {
+            menu.click(from, 0, 1);
+        }
+        // The saddle goes in the chest (a llama wears none), one carpet on it, the rest after.
+        assert!(menu.slots[0].is_empty());
+        assert_eq!((menu.slots[1].count, menu.slots[2].item, menu.slots[3].count, menu.slots[4].item), (1, item("saddle"), 4, item("stone")));
+        menu.click(1, 0, 1);
+        assert!(menu.slots[1].is_empty());
     }
 
     #[test]
