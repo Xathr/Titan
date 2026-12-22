@@ -14,15 +14,10 @@ fn crop_of(item: &str) -> Option<&'static str> {
         "carrot" => Some("carrots"),
         "potato" => Some("potatoes"),
         "beetroot_seeds" => Some("beetroots"),
-        _ => None,
-    }
-}
-
-/// The last growth stage of a crop block, if it is one.
-pub fn full_age(block: &str) -> Option<u32> {
-    match block {
-        "wheat" | "carrots" | "potatoes" => Some(7),
-        "beetroots" => Some(3),
+        "pumpkin_seeds" => Some("pumpkin_stem"),
+        "melon_seeds" => Some("melon_stem"),
+        "torchflower_seeds" => Some("torchflower_crop"),
+        "pitcher_pod" => Some("pitcher_crop"),
         _ => None,
     }
 }
@@ -46,20 +41,7 @@ fn roll(shared: &Shared, pos: Pos, salt: u64) -> u64 {
 /// Whether there is water within four blocks of farmland at `pos` (level with it or one above).
 pub fn water_near(shared: &Shared, pos: Pos) -> bool {
     let blocks = shared.world.blocks();
-    (-4..=4).any(|dx| (-4..=4).any(|dz| (0..=1).any(|dy| shared.world.block_at(pos.0 + dx, pos.1 + dy, pos.2 + dz).is_some_and(|s| blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)))))
-}
-
-/// Moves a crop on by `stages` (not past fully grown). True if it grew.
-fn grow(shared: &Shared, pos: Pos, stages: u32) -> bool {
-    let blocks = shared.world.blocks();
-    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return false };
-    let Some(full) = full_age(blocks.name_of(state)) else { return false };
-    let age: u32 = blocks.property(state, "age").and_then(|a| a.parse().ok()).unwrap_or(0);
-    if age >= full {
-        return false;
-    }
-    let next = (age + stages).min(full).to_string();
-    shared.edit_block(pos, blocks.changed(state, &[("age", &next)])).is_ok()
+    (-4..=4).any(|dx| (-4..=4).any(|dz| (0..=1).any(|dy| shared.world.block_at_resident(pos.0 + dx, pos.1 + dy, pos.2 + dz).is_some_and(|s| blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)))))
 }
 
 /// The chance something put in a composter raises its level (`ComposterBlock.COMPOSTABLES`).
@@ -387,9 +369,8 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
     }
     if let Some(crop) = crop_of(held) {
         if name == "farmland" && click.face == 1 && air_above {
-            if let Some(planted) = blocks.state_of(crop) {
+            if let Ok(planted) = blocks.parse_state(if crop == "pitcher_crop" { "pitcher_crop[half=lower]" } else { crop }) {
                 if shared.edit_block(above, planted).is_ok() {
-                    shared.world.entities().add_crop(above);
                     play(shared, "item.crop.plant", above);
                     if slot.spends() {
                         let _ = slot.use_one(slot.selected_hotbar());
@@ -399,42 +380,32 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
             return true;
         }
     }
-    if held == "bone_meal" && name.ends_with("_sapling") {
-        // Bone meal moves a sapling on a little under half the time.
-        if roll(shared, click.pos, 11) % 100 < 45 {
-            crate::nature::advance_sapling(shared, click.pos);
-        }
-        shared.players.broadcast(frame(&LevelEvent { event: 1505, pos: click.pos, data: 15 }));
+    if held == "bone_meal" {
+        let on = match crate::nature::feed(shared, click.pos) {
+            Some(true) => click.pos,
+            _ if crate::nature::feed_water(shared, click.pos, click.face) => beside(click),
+            // (What takes bone meal but cannot grow now lets it be.)
+            other => return other.is_some(),
+        };
+        shared.players.broadcast_near(frame(&LevelEvent { event: 1505, pos: on, data: 15 }), on.0, on.2);
         if slot.spends() {
             let _ = slot.use_one(slot.selected_hotbar());
-        }
-        return true;
-    }
-    if held == "bone_meal" && full_age(name).is_some() {
-        if grow(shared, click.pos, 2 + (roll(shared, click.pos, 7) % 4) as u32) {
-            shared.players.broadcast(frame(&LevelEvent { event: 1505, pos: click.pos, data: 15 }));
-            if slot.spends() {
-                let _ = slot.use_one(slot.selected_hotbar());
-            }
         }
         return true;
     }
     false
 }
 
+/// The spot before the clicked face of a block.
+fn beside(click: &UseItemOn) -> Pos {
+    let d = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][usize::from(click.face).min(5)];
+    (click.pos.0 + d.0, click.pos.1 + d.1, click.pos.2 + d.2)
+}
+
 /// Bone meal from a dispenser: grows the crop or sapling at `pos`. Returns
 /// whether it did anything.
 pub fn bone_meal_at(shared: &Shared, pos: Pos) -> bool {
-    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return false };
-    let name = shared.world.blocks().name_of(state);
-    let grew = if name.ends_with("_sapling") {
-        if roll(shared, pos, 11) % 100 < 45 {
-            crate::nature::advance_sapling(shared, pos);
-        }
-        true
-    } else {
-        full_age(name).is_some() && grow(shared, pos, 2 + (roll(shared, pos, 7) % 4) as u32)
-    };
+    let grew = crate::nature::feed(shared, pos) == Some(true) || crate::nature::feed_water(shared, (pos.0, pos.1 - 1, pos.2), 1);
     if grew {
         shared.players.broadcast(frame(&LevelEvent { event: 1505, pos, data: 15 }));
     }
@@ -446,7 +417,7 @@ pub fn trample(shared: &Shared, feet: Pos) {
     let blocks = shared.world.blocks();
     let Some(pos) = [feet, (feet.0, feet.1 - 1, feet.2)].into_iter().find(|p| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.name_of(s) == "farmland")) else { return };
     let above = (pos.0, pos.1 + 1, pos.2);
-    if let Some(crop) = shared.world.block_at(above.0, above.1, above.2).filter(|s| full_age(blocks.name_of(*s)).is_some()) {
+    if let Some(crop) = shared.world.block_at(above.0, above.1, above.2).filter(|s| crate::script::packs::in_tag("block", "maintains_farmland", blocks.name_of(*s)) && !blocks.name_of(*s).contains("_gate")) {
         if shared.take_block(above).is_ok() {
             crate::building::let_fall(shared, above, crop);
         }
@@ -547,33 +518,6 @@ pub fn pass_night(shared: &Shared) {
     }
 }
 
-/// Once a second: each planted crop has a small chance to grow a stage.
-pub fn tick(shared: &Shared) {
-    let crops = shared.world.entities().crops();
-    for (i, pos) in crops.into_iter().enumerate() {
-        if !shared.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
-            continue;
-        }
-        let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { continue };
-        let name = shared.world.blocks().name_of(state);
-        let Some(full) = full_age(name) else {
-            shared.world.entities().remove_crop(pos);
-            continue;
-        };
-        // About one stage every minute and a half; beetroots have fewer stages, so they take longer over each.
-        // Faster or slower with the random_tick_speed rule (3 is the game's own), and not at all at 0.
-        let speed = shared.rules.number(crate::gamerules::rule::RANDOM_TICK_SPEED).max(0) as u64;
-        if speed == 0 {
-            return;
-        }
-        let chance = (if full == 3 { 200 } else { 90 } * 3 / speed).max(1);
-        if roll(shared, pos, i as u64) % chance == 0 && !grow(shared, pos, 1) {
-            // Fully grown: nothing more to do until it is replanted.
-            shared.world.entities().remove_crop(pos);
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,6 +527,5 @@ mod tests {
         assert_eq!(crop_of("wheat_seeds"), Some("wheat"));
         assert_eq!(crop_of("potato"), Some("potatoes"));
         assert_eq!(crop_of("stone"), None);
-        assert_eq!((full_age("wheat"), full_age("beetroots"), full_age("dirt")), (Some(7), Some(3), None));
     }
 }

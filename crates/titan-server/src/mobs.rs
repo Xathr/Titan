@@ -5679,7 +5679,7 @@ fn spot_away(shared: &Shared, m: &Mob, h: i32, v: i32, from: (f64, f64, f64), rn
         }
         let yt = (rng.next() % (2 * v as u64 + 1)) as i32 - v;
         let at = ((m.pos.0 + xt).floor() as i32, (m.pos.1 + f64::from(yt)).floor() as i32, (m.pos.2 + zt).floor() as i32);
-        if !full(at.0, at.1 - 1, at.2) || malus[usize::from(pathfind::type_at(shared, at.0, at.1, at.2))] != 0.0 {
+        if !full(at.0, at.1 - 1, at.2) || malus[usize::from(pathfind::type_at(&shared.world.sight(), at.0, at.1, at.2))] != 0.0 {
             continue;
         }
         let value = walk_value(shared, m, at.0, at.1, at.2);
@@ -5733,8 +5733,10 @@ fn dread_of(m: &Mob, bodies: &[(i32, (f64, f64, f64), Kind)], targets: &[(Uuid, 
     let near = |p: (f64, f64, f64), r: f64| (p.1 - m.pos.1).abs() <= 3.0 && (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) <= r * r;
     let d2 = |p: (f64, f64, f64)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2);
     let mut found: Vec<Dread> = Vec::new();
-    for &(which, r, walk, sprint) in creatures {
-        found.extend(bodies.iter().filter(|b| b.0 != m.id && which(b.2) && near(b.1, r)).map(|b| Dread { from: b.1, walk, sprint }));
+    // (How near the furthest-seen of them may be: nearly all of the others are further.)
+    let widest = creatures.iter().fold(0.0f64, |a, c| a.max(c.1));
+    for b in bodies.iter().filter(|b| !creatures.is_empty() && near(b.1, widest) && b.0 != m.id) {
+        found.extend(creatures.iter().filter(|(which, r, ..)| which(b.2) && near(b.1, *r)).map(|&(_, _, walk, sprint)| Dread { from: b.1, walk, sprint }));
     }
     if let Some((r, walk, sprint)) = players {
         // A fox pays no heed to a player creeping up.
@@ -7691,7 +7693,7 @@ fn random_spot(shared: &Shared, m: &Mob, h: i32, v: i32, land: bool, rng: &mut R
                 continue;
             }
         }
-        if malus[usize::from(pathfind::type_at(shared, at.0, at.1, at.2))] != 0.0 {
+        if malus[usize::from(pathfind::type_at(&shared.world.sight(), at.0, at.1, at.2))] != 0.0 {
             continue;
         }
         let value = walk_value(shared, m, at.0, at.1, at.2);

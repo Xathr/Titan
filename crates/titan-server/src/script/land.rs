@@ -301,6 +301,13 @@ pub fn place(src: &Source, r: &mut Reader<'_>) -> Deed {
     if made.blocks.is_empty() {
         return Err(format!("! Failed to place the {what}"));
     }
+    set_down(src, &made, seed);
+    Ok((1, format!("Placed {what} \"{name}\" at {}, {}, {}", at.0, at.1, at.2)))
+}
+
+/// Puts what the generator made for a spot into the world: blocks, loot and creatures.
+pub fn set_down(src: &Source, made: &crate::terrain::Made, seed: i64) {
+    let world = &src.shared.world;
     put(src, &made.blocks, &|_| None);
     for (pos, table) in &made.loot {
         if let Some(items) = world.entities().chest(*pos) {
@@ -317,5 +324,4 @@ pub fn place(src: &Source, r: &mut Reader<'_>) -> Deed {
             src.shared.mobs.summon(&src.shared, kind, super::state::middle(*pos));
         }
     }
-    Ok((1, format!("Placed {what} \"{name}\" at {}, {}, {}", at.0, at.1, at.2)))
 }

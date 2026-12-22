@@ -68,7 +68,13 @@ impl Server {
             info!("§7Press Ctrl+C to stop and save");
         }
         self.shared.plugins.start(&self.shared);
-        let ticker = tokio::spawn(tick::run(self.shared.clone()));
+        let ticker = match tick::Ticker::start(self.shared.clone()) {
+            Ok(ticker) => ticker,
+            Err(err) => {
+                tracing::error!(%err, "could not start the tick's thread");
+                return;
+            }
+        };
         let autosave = match self.shared.config.autosave_seconds {
             0 => None,
             seconds => Some(tokio::spawn(autosave(self.shared.clone(), Duration::from_secs(seconds)))),
@@ -80,7 +86,7 @@ impl Server {
                 () = self.shared.stop_requested.notified() => break,
                 () = self.shared.save_requested.notified() => {
                     info!("Saving the game...");
-                    save_world(&self.shared).await;
+                    save_world(&self.shared, true).await;
                     info!("Saved the game");
                 }
                 line = async { match console.as_mut() { Some(lines) => lines.recv().await, None => std::future::pending().await } } => match line {
@@ -96,7 +102,7 @@ impl Server {
                 },
             }
         }
-        ticker.abort();
+        ticker.stop().await;
         if let Some(autosave) = autosave {
             autosave.abort();
         }
@@ -107,7 +113,7 @@ impl Server {
             self.shared.players.kick(&name, "Server closed");
         }
         info!("Saving players and worlds");
-        save_world(&self.shared).await;
+        save_world(&self.shared, true).await;
         info!("Shutting down...");
     }
 }
@@ -166,12 +172,13 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
     ticker.tick().await; // the first tick is immediate
     loop {
         ticker.tick().await;
-        save_world(&shared).await;
+        save_world(&shared, false).await;
     }
 }
 
-/// Writes changed chunks to disk without holding up the async threads.
-async fn save_world(shared: &Arc<Shared>) {
+/// Writes changed chunks to disk without holding up the async threads: `all` of them, or those
+/// that need it now.
+async fn save_world(shared: &Arc<Shared>, all: bool) {
     for dim in shared.dimensions() {
         if let Err(err) = dim.portals.save() {
             error!(%err, "could not save the list of portals");
@@ -181,7 +188,7 @@ async fn save_world(shared: &Arc<Shared>) {
         let world = dim.clone();
         match tokio::task::spawn_blocking(move || {
             crate::stats::background_thread();
-            world.world.save()
+            if all { world.world.save() } else { world.world.save_now_and_then() }
         })
         .await
         {
@@ -214,7 +221,7 @@ async fn save_world(shared: &Arc<Shared>) {
         }
     }
     let world = shared.clone();
-    match tokio::task::spawn_blocking(move || world.world.save()).await {
+    match tokio::task::spawn_blocking(move || if all { world.world.save() } else { world.world.save_now_and_then() }).await {
         Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
             info!("World saved ({} chunks in {} regions)", stats.chunks, stats.regions);
         }

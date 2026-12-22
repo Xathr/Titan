@@ -304,17 +304,25 @@ pub fn ground_suits(plant: &str, ground: &str) -> bool {
         plant,
         "short_grass" | "fern" | "tall_grass" | "large_fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "torchflower" | "sunflower" | "lilac" | "rose_bush" | "peony" | "pitcher_plant" | "sweet_berry_bush" | "bush" | "firefly_bush" | "wildflowers" | "pink_petals" | "closed_eyeblossom" | "open_eyeblossom"
     ) || plant.ends_with("_tulip")
-        || plant.ends_with("_sapling");
+        || plant.ends_with("_sapling") && plant != "bamboo_sapling";
     if dry {
         SOIL.contains(&ground) || matches!(ground, "sand" | "red_sand" | "suspicious_sand") || ground.ends_with("terracotta") && !ground.contains("glazed")
     } else if green {
         SOIL.contains(&ground)
     } else if matches!(plant, "wheat" | "carrots" | "potatoes" | "beetroots" | "melon_stem" | "pumpkin_stem" | "attached_melon_stem" | "attached_pumpkin_stem" | "torchflower_crop" | "pitcher_crop") {
         ground == "farmland"
-    } else if plant == "nether_wart" {
-        ground == "soul_sand"
     } else {
-        true
+        let on = |tag: &str| crate::script::packs::in_tag("block", tag, ground);
+        match plant {
+            "nether_wart" => on("supports_nether_wart"),
+            "sugar_cane" => ground == "sugar_cane" || on("supports_sugar_cane"),
+            "cactus" => ground == "cactus" || on("supports_cactus"),
+            "bamboo" | "bamboo_sapling" => on("supports_bamboo"),
+            "sweet_berry_bush" => on("supports_vegetation"),
+            // (Its ground is the log it hangs on.)
+            "cocoa" => on("supports_cocoa"),
+            _ => true,
+        }
     }
 }
 
@@ -342,7 +350,9 @@ pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
         let name = blocks.name_of(state);
         return if picky_plant(name) {
             vec![Need::Ground((0, -1, 0))]
-        } else if rests_on_floor(name) {
+        } else if name == "weeping_vines_plant" {
+            vec![Need::Solid((0, 1, 0))]
+        } else if matches!(name, "kelp_plant" | "twisting_vines_plant") || rests_on_floor(name) {
             vec![Need::Solid((0, -1, 0))]
         } else {
             Vec::new()
@@ -370,6 +380,8 @@ pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
     if def.has("half") && def.values("half").is_some_and(|v| v.iter().any(|x| x == "upper")) {
         return match def.get(state, "half") {
             Some("upper") => vec![Need::Part((0, -1, 0))],
+            // (A young pitcher plant is one block high.)
+            _ if name == "pitcher_crop" && !matches!(def.get(state, "age"), Some("3" | "4")) => vec![Need::Ground((0, -1, 0))],
             _ if picky_plant(name) => vec![Need::Ground((0, -1, 0)), Need::Part((0, 1, 0))],
             _ if def.has("hinge") => vec![Need::Solid((0, -1, 0)), Need::Part((0, 1, 0))],
             _ => vec![Need::Solid((0, -1, 0)), Need::Part((0, 1, 0))],
@@ -398,6 +410,15 @@ pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
     }
     if name.ends_with("lantern") {
         return vec![Need::Solid((0, 1, 0))];
+    }
+    if name == "cocoa" {
+        return vec![Need::Ground(step(facing.unwrap_or("north")))];
+    }
+    if matches!(name, "weeping_vines" | "cave_vines" | "cave_vines_plant") {
+        return vec![Need::Solid((0, 1, 0))];
+    }
+    if matches!(name, "kelp" | "twisting_vines") {
+        return vec![Need::Solid((0, -1, 0))];
     }
     if picky_plant(name) {
         return vec![Need::Ground((0, -1, 0))];

@@ -1841,6 +1841,11 @@ fn read_modifier(data: &Data, m: &Value) -> Option<Modifier> {
     })
 }
 
+/// A list, or one thing on its own in place of it.
+fn one_or_more(v: &Value) -> std::slice::Iter<'_, Value> {
+    v.as_array().map_or(std::slice::from_ref(v), Vec::as_slice).iter()
+}
+
 fn read_feature(data: &Data, configured: &Value, palette: &mut Palette) -> Option<Feature> {
     Some(match type_of(configured) {
         "ore" => Feature::Ore(parse_ore(data, configured, palette)?),
@@ -1936,7 +1941,7 @@ fn read_feature(data: &Data, configured: &Value, palette: &mut Palette) -> Optio
         "fossil" => Feature::Fossil(Box::new(template::parse_fossil(data, configured, palette)?)),
         "block_pile" => Feature::Pile(pile::parse(configured, palette)?),
         "crevasse" => Feature::Crevasse(Box::new(crevasse::parse(data, configured, palette)?)),
-        "overlay" => Feature::Overlay(configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?),
+        "overlay" => Feature::Overlay(one_or_more(&configured["features"]).map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?),
         "no_op" => Feature::NoOp,
         "single_block_pillar" => Feature::Pillar(Box::new(nether::parse_pillar(data, configured, palette)?)),
         "projected_random_patchy_square" => Feature::PatchySquare(Box::new(nether::parse_patchy(data, configured, palette)?)),
@@ -1954,7 +1959,7 @@ fn read_feature(data: &Data, configured: &Value, palette: &mut Palette) -> Optio
         "coral_tree" => Feature::CoralTree(Box::new(parse_reference(data, &configured["feature"], palette)?)),
         "coral_claw" => Feature::CoralClaw(Box::new(parse_reference(data, &configured["feature"], palette)?)),
         "sequence" => {
-            let list = configured["features"].as_array()?.iter().map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?;
+            let list = one_or_more(&configured["features"]).map(|e| parse_reference(data, e, palette)).collect::<Option<Vec<_>>>()?;
             Feature::Sequence(list)
         }
         _ => return None,
@@ -2031,10 +2036,20 @@ pub struct Decorator {
     piece_templates: template::PieceTemplates,
     processor_lists: HashMap<String, Vec<template::Processor>>,
     pool_features: HashMap<String, Placed>,
+    /// What saplings, mushrooms and bone meal bring forth, beside what the land is made with.
+    grown: Vec<Placed>,
     /// Features outside any biome's list, made only for the comparison tests.
     #[cfg(test)]
     extra: Vec<(String, Option<Placed>)>,
 }
+
+/// The features that things grow into, which may be in no biome's list.
+const GROWN: [&str; 29] = [
+    "oak", "oak_bees_005", "fancy_oak", "fancy_oak_bees_005", "spruce", "mega_spruce", "mega_pine", "mangrove", "tall_mangrove", "azalea_tree",
+    "birch", "birch_bees_005", "jungle_tree_no_vine", "mega_jungle_tree", "acacia", "cherry", "cherry_bees_005", "dark_oak", "pale_oak_bonemeal",
+    "red_poplar", "orange_poplar", "yellow_poplar", "huge_red_mushroom", "huge_brown_mushroom", "crimson_fungus_planted", "warped_fungus_planted",
+    "moss_patch_bonemeal", "pale_moss_patch_bonemeal", "nylium_bonemeal",
+];
 
 impl Decorator {
     /// `biomes` are the biome names in the order of the biome table. Features
@@ -2177,6 +2192,13 @@ impl Decorator {
                 }
             }
         }
+        let grown = GROWN
+            .iter()
+            .filter_map(|name| {
+                let feature = read_feature(data, data.configured_feature(name)?, palette)?;
+                Some(Placed { name: (*name).to_owned(), configured: (*name).to_owned(), modifiers: Vec::new(), feature })
+            })
+            .collect();
         let leaf_bases: BTreeSet<String> = (0..palette.len()).filter_map(|i| palette.name(i as u16).split_once("[distance=").map(|(base, _)| base.to_owned())).collect();
         for base in leaf_bases {
             if let Some(leaves) = tree::Leaves::register(&Value::String(base), palette) {
@@ -2222,7 +2244,7 @@ impl Decorator {
             freeze_blocks,
         };
         let info_noise = crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(2345));
-        Self { seed, steps, biome_steps, biome_features, zoom_seed, ctx, info_noise, piece_templates: template::PieceTemplates::default(), processor_lists, pool_features, #[cfg(test)] extra }
+        Self { seed, steps, biome_steps, biome_features, zoom_seed, ctx, info_noise, piece_templates: template::PieceTemplates::default(), processor_lists, pool_features, grown, #[cfg(test)] extra }
     }
 
     pub fn zoom_seed(&self) -> i64 {
@@ -2289,6 +2311,12 @@ impl Decorator {
         }
     }
 
+    /// Whether all that things can grow into is known.
+    #[cfg(test)]
+    pub fn knows_all_that_grows(&self) -> bool {
+        self.grown.len() == GROWN.len()
+    }
+
     /// The features pieces of assembled structures can be, by name.
     pub fn pool_feature_names(&self) -> Vec<&str> {
         let mut names: Vec<&str> = self.pool_features.keys().map(String::as_str).collect();
@@ -2320,7 +2348,7 @@ impl Decorator {
             }
             placed.feature.within().into_iter().find_map(|p| find(name, p))
         }
-        let all = self.steps.iter().flatten().filter_map(|(_, p)| p.as_ref()).chain(self.pool_features.values());
+        let all = self.steps.iter().flatten().filter_map(|(_, p)| p.as_ref()).chain(self.pool_features.values()).chain(&self.grown);
         // One that is the feature itself, before one that only goes by its name.
         let found = all.filter_map(|p| find(name, p)).min_by_key(|p| p.configured != name)?;
         Some(self.run(found, found.modifiers.len(), region, &mut Wg::seeded(seed), at))
@@ -2329,7 +2357,7 @@ impl Decorator {
     /// The names of the features [`place_one`](Self::place_one) knows.
     pub fn feature_names(&self) -> BTreeSet<&str> {
         let mut names = BTreeSet::new();
-        let mut left: Vec<&Placed> = self.steps.iter().flatten().filter_map(|(_, p)| p.as_ref()).chain(self.pool_features.values()).collect();
+        let mut left: Vec<&Placed> = self.steps.iter().flatten().filter_map(|(_, p)| p.as_ref()).chain(self.pool_features.values()).chain(&self.grown).collect();
         while let Some(p) = left.pop() {
             names.extend([p.configured.as_str()].into_iter().filter(|n| !n.is_empty()));
             left.extend(p.feature.within());

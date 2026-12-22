@@ -93,6 +93,7 @@ mod feature_tests {
         let supported = decorator.supported();
         let missing: Vec<String> = (0..decorator.step_count()).flat_map(|s| decorator.step_names(s).into_iter().map(move |n| (s, n))).filter(|(_, n)| !supported.contains(n)).map(|(s, n)| format!("{s}:{n}")).collect();
         assert!(missing.is_empty(), "not made: {missing:?}");
+        assert!(decorator.knows_all_that_grows());
     }
 }
 
@@ -121,6 +122,7 @@ mod end_feature_tests {
         let supported = decorator.supported();
         let missing: Vec<String> = (0..decorator.step_count()).flat_map(|s| decorator.step_names(s).into_iter().map(move |n| (s, n))).filter(|(_, n)| !supported.contains(n)).map(|(s, n)| format!("{s}:{n}")).collect();
         assert!(missing.is_empty(), "not made: {missing:?}");
+        assert!(decorator.knows_all_that_grows());
     }
 }
 
@@ -135,6 +137,7 @@ mod overworld_feature_tests {
         let supported = decorator.supported();
         let missing: Vec<String> = (0..decorator.step_count()).flat_map(|s| decorator.step_names(s).into_iter().map(move |n| (s, n))).filter(|(_, n)| !supported.contains(n)).map(|(s, n)| format!("{s}:{n}")).collect();
         assert!(missing.is_empty(), "not made: {missing:?}");
+        assert!(decorator.knows_all_that_grows());
     }
 }
 

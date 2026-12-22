@@ -135,6 +135,12 @@ impl WorldBlocks {
         if dampening.len() != state_count as usize || emission.len() != state_count as usize {
             return Err("world_blocks.txt: light tables must have one digit per block state".into());
         }
+        // Things put in the ground as another block than their name says.
+        for (item, block) in [("cocoa_beans", "cocoa"), ("sweet_berries", "sweet_berry_bush"), ("glow_berries", "cave_vines")] {
+            if let (Some(item), Some(&(_, state))) = (crate::drops::item_named(item), names.iter().find(|n| n.0 == block)) {
+                items.push((item, state));
+            }
+        }
         items.sort_unstable();
         defs.sort_by_key(|d: &BlockDef| d.default_state());
         names.sort_unstable();
@@ -296,8 +302,27 @@ fn flat_state(y: i32) -> u16 {
     }
 }
 
+/// How many blocks of each section random looks matter to.
+type Living = [u16; SECTIONS];
+/// The same, with the chunk it was counted in.
+type CountedLiving = (std::sync::Weak<Vec<Section>>, Arc<Living>);
+
+fn lives(state: u16) -> bool {
+    crate::nature::living_states()[usize::from(state) / 64] & (1 << (state % 64)) != 0
+}
+
+fn count_living(sections: &[Section]) -> Living {
+    let mut living = [0; SECTIONS];
+    for (many, section) in living.iter_mut().zip(sections).filter(|s| s.1.may_hold(crate::nature::living_states())) {
+        *many = (0..SECTION_VOLUME).filter(|i| lives(section.get(*i))).count() as u16;
+    }
+    living
+}
+
 struct Chunk {
     sections: Vec<Section>,
+    /// Counted the first time it is needed, and kept right by each edit.
+    living: std::sync::OnceLock<Box<Living>>,
     /// The encoded chunk (everything after its coordinates), until the next edit.
     encoded: Mutex<Option<Arc<[u8]>>>,
     /// Counts its edits, so an encoding made without the lock held can tell if it is out of date.
@@ -308,7 +333,7 @@ struct Chunk {
 
 impl Chunk {
     fn from_sections(sections: Vec<Section>) -> Self {
-        Self { sections, encoded: Mutex::new(None), version: 0, light_version: 0 }
+        Self { sections, living: std::sync::OnceLock::new(), encoded: Mutex::new(None), version: 0, light_version: 0 }
     }
 
     /// Whether every block equals the generated ones.
@@ -359,6 +384,9 @@ impl std::hash::Hasher for ChunkHasher {
             self.add(u64::from(b));
         }
     }
+    fn write_u16(&mut self, i: u16) {
+        self.add(u64::from(i));
+    }
     fn write_i32(&mut self, i: i32) {
         self.add(u64::from(i as u32));
     }
@@ -369,6 +397,61 @@ impl std::hash::Hasher for ChunkHasher {
         self.add(i as u64);
     }
 }
+
+/// A look at the world that keeps the sections it has just looked in, so that the next block
+/// there costs next to nothing. Only for a moment: it does not see them edited.
+pub struct Sight<'a> {
+    world: &'a World,
+    kept: std::cell::RefCell<[Option<Seen>; 8]>,
+}
+
+enum Kept {
+    /// A section of a chunk nobody has edited.
+    Made(Arc<Vec<Section>>),
+    /// A copy of an edited one.
+    Copy(Section),
+    Missing,
+}
+
+impl Sight<'_> {
+    /// As `World::block_at_resident`.
+    pub fn block(&self, x: i32, y: i32, z: i32) -> Option<u16> {
+        if !World::in_bounds(x, y, z) {
+            return None;
+        }
+        let (cx, cz, section) = (x >> 4, z >> 4, ((y - MIN_Y) >> 4) as usize);
+        let slot = &mut self.kept.borrow_mut()[(cx & 1 | (cz & 1) << 1) as usize | (section & 1) << 2];
+        if slot.as_ref().is_none_or(|(k, _)| *k != (cx, cz, section)) {
+            *slot = Some(((cx, cz, section), self.fetch((cx, cz), section)));
+        }
+        let index = block_index(x, y, z);
+        match slot {
+            Some((_, Kept::Made(sections))) => Some(sections[section].get(index)),
+            Some((_, Kept::Copy(section))) => Some(section.get(index)),
+            _ => None,
+        }
+    }
+
+    fn fetch(&self, key: (i32, i32), section: usize) -> Kept {
+        let world = self.world;
+        if let Some(copy) = world.read().get(&key).map(|chunk| chunk.sections[section].clone()) {
+            return Kept::Copy(copy);
+        }
+        if !world.region_in_memory(key) {
+            return Kept::Missing;
+        }
+        if let Some(flat) = &world.flat_sections {
+            return Kept::Made(flat.clone());
+        }
+        if !world.generator.kind().is_generated() {
+            return Kept::Made(world.generated(key));
+        }
+        world.cache.lock().unwrap_or_else(|e| e.into_inner()).section(key).map_or(Kept::Missing, Kept::Made)
+    }
+}
+
+/// A section looked in, and which one it is.
+type Seen = ((i32, i32, usize), Kept);
 
 /// The edited chunks, by position.
 type ChunkMap = HashMap<(i32, i32), Chunk, ChunkHash>;
@@ -381,6 +464,21 @@ struct GenCache {
     /// The chunks round the players, whose blocks are kept however many others are looked at.
     near: std::collections::HashSet<(i32, i32), ChunkHash>,
 }
+
+thread_local! {
+    /// Whether what this thread changes now is only the land growing by itself.
+    static GROWING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Does something to the land that may wait longer to be saved than what players do.
+pub fn as_growth(work: impl FnOnce()) {
+    GROWING.set(true);
+    work();
+    GROWING.set(false);
+}
+
+/// How long land that only grew by itself waits to be saved (as often as the game saves).
+const GROWN_WAITS: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// How many encoded chunks and block lists are kept.
 const BODY_CACHE: usize = 384;
@@ -500,6 +598,10 @@ pub struct World {
     gen_store: Option<crate::genstore::GenStore>,
     /// Chunks with changes not yet written to disk, by region.
     dirty: Mutex<HashMap<(i32, i32), ChunkKeys>>,
+    /// The same for chunks where only something grew by itself since: they wait for a save
+    /// that writes everything, or for [`GROWN_WAITS`], so that growing land is not written over and over.
+    grown: Mutex<HashMap<(i32, i32), ChunkKeys>>,
+    grown_saved: Mutex<std::time::Instant>,
     /// Regions saved on disk whose chunks are not in memory: they are read the first time
     /// something in them is needed, and let go again when nobody is near (see `unload_far`).
     unloaded: RwLock<HashSet<(i32, i32)>>,
@@ -515,6 +617,8 @@ pub struct World {
     entities_path: Option<std::path::PathBuf>,
     /// Light and biomes worked out for chunks creatures may appear in.
     looked: Mutex<Looked>,
+    /// How many blocks random looks matter to there are in chunks as they were made.
+    living: Mutex<HashMap<(i32, i32), CountedLiving, ChunkHash>>,
     /// Where new players appear, if `/setworldspawn` moved it.
     spawn_moved: Mutex<Option<(f64, f64, f64)>>,
 }
@@ -561,6 +665,8 @@ struct Looked {
     haunts: HashMap<(i32, i32), bool>,
     /// Counts up as the server runs, so what has not been asked for in a while can go.
     now: u64,
+    /// Chunks whose kept light is a little out of date, let go of once a minute.
+    stale: std::collections::HashSet<(i32, i32), ChunkHash>,
 }
 
 /// Chunks whose light or biomes nobody has asked about for this long are forgotten.
@@ -594,6 +700,8 @@ impl World {
             storage: None,
             gen_store: None,
             dirty: Mutex::default(),
+            grown: Mutex::default(),
+            grown_saved: Mutex::new(std::time::Instant::now()),
             unloaded: RwLock::default(),
             saving: Mutex::default(),
             reading: Mutex::default(),
@@ -602,6 +710,7 @@ impl World {
             entities: crate::blockentity::BlockEntities::default(),
             entities_path: None,
             looked: Mutex::default(),
+            living: Mutex::default(),
             spawn_moved: Mutex::default(),
         }
     }
@@ -734,7 +843,12 @@ impl World {
         if self.storage.is_none() {
             return 0;
         }
-        let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        // (Never waiting for a save that is going on: the tick calls this, and does again soon.)
+        let _saving = match self.saving.try_lock() {
+            Ok(saving) => saving,
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return 0,
+        };
         let near = |(rx, rz): (i32, i32)| {
             players.iter().any(|&(x, _, z)| {
                 let (cx, cz) = ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4);
@@ -744,7 +858,8 @@ impl World {
         let mut unloaded = self.unloaded.write().unwrap_or_else(|e| e.into_inner());
         let mut chunks = self.write();
         // Read under the chunks' lock, which edits mark regions dirty under: none slips in between.
-        let dirty: HashSet<(i32, i32)> = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+        let mut dirty: HashSet<(i32, i32)> = self.dirty.lock().unwrap_or_else(|e| e.into_inner()).keys().copied().collect();
+        dirty.extend(self.grown.lock().unwrap_or_else(|e| e.into_inner()).keys());
         let regions: HashSet<(i32, i32)> = chunks.keys().map(|k| region_of(k.0, k.1)).collect();
         let gone: HashSet<(i32, i32)> = regions.into_iter().filter(|r| !dirty.contains(r) && !near(*r)).collect();
         if gone.is_empty() {
@@ -916,6 +1031,81 @@ impl World {
         })
     }
 
+    /// Whether the game's trees can be made here.
+    pub fn grows_trees(&self) -> bool {
+        self.generator.kind().is_generated()
+    }
+
+    /// `speed` random blocks of each section of these chunks (those in memory): the ones random
+    /// looks matter to. How many such blocks each section has is counted once and kept, so
+    /// next to no blocks are looked at but those.
+    pub fn random_blocks(&self, keys: &[(i32, i32)], speed: u32, out: &mut Vec<((i32, i32, i32), u16)>) {
+        let mut seed = u64::from(crate::enchant::chance(u32::MAX)) << 32 | u64::from(crate::enchant::chance(u32::MAX)) | 1;
+        let mut roll = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 40) as usize % SECTION_VOLUME
+        };
+        let mut look = |key: (i32, i32), sections: &[Section], living: &Living| {
+            for (i, &many) in living.iter().enumerate().filter(|m| *m.1 > 0) {
+                for _ in 0..speed {
+                    // As likely as a look anywhere in the section would find one, and any of them alike.
+                    let nth = roll();
+                    if nth >= usize::from(many) {
+                        continue;
+                    }
+                    let section = &sections[i];
+                    let found = if many >= 64 {
+                        (0..SECTION_VOLUME).find_map(|_| Some(roll()).filter(|n| lives(section.get(*n))))
+                    } else {
+                        (0..SECTION_VOLUME).filter(|n| lives(section.get(*n))).nth(nth)
+                    };
+                    if let Some(index) = found {
+                        out.push(((key.0 * 16 + (index & 15) as i32, MIN_Y + (i * 16 + (index >> 8)) as i32, key.1 * 16 + (index >> 4 & 15) as i32), section.get(index)));
+                    }
+                }
+            }
+        };
+        let mut made = Vec::new();
+        {
+            let chunks = self.read();
+            for &key in keys {
+                match chunks.get(&key) {
+                    Some(chunk) => look(key, &chunk.sections, chunk.living.get_or_init(|| Box::new(count_living(&chunk.sections)))),
+                    None => made.push(key),
+                }
+            }
+        }
+        if let Some(flat) = &self.flat_sections {
+            let living = count_living(flat);
+            made.iter().filter(|k| self.region_in_memory(**k)).for_each(|k| look(*k, flat, &living));
+            return;
+        }
+        let there: Vec<_> = {
+            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            made.iter().filter_map(|k| cache.sections.get(k).map(|s| (*k, s.1.clone()))).collect()
+        };
+        let mut kept = self.living.lock().unwrap_or_else(|e| e.into_inner());
+        if kept.len() > there.len() * 2 + 64 {
+            kept.retain(|_, (of, _)| of.strong_count() > 0);
+        }
+        for (key, sections) in there.iter().filter(|c| self.region_in_memory(c.0)) {
+            let known = kept.get(key).filter(|k| std::ptr::eq(k.0.as_ptr(), Arc::as_ptr(sections))).map(|k| k.1.clone());
+            let living = known.unwrap_or_else(|| {
+                let living: Arc<Living> = Arc::new(count_living(sections));
+                kept.insert(*key, (Arc::downgrade(sections), living.clone()));
+                living
+            });
+            look(*key, sections, &living);
+        }
+    }
+
+    /// For looking at many blocks near each other, one by one.
+    pub fn sight(&self) -> Sight<'_> {
+        Sight { world: self, kept: Default::default() }
+    }
+
     /// What `block_at_resident` gives for every block of the box from `lo` to `hi` (inclusive),
     /// into `out`, x slowest and y fastest, looking at the chunks once rather than once a block.
     pub fn region_resident(&self, lo: (i32, i32, i32), hi: (i32, i32, i32), out: &mut Vec<Option<u16>>) {
@@ -950,8 +1140,9 @@ impl World {
             }
         }
         // Chunks not in memory: the slower way, without the chunks held.
+        let sight = self.sight();
         for (i, (x, y, z)) in missing {
-            out[i] = self.block_at_resident(x, y, z);
+            out[i] = sight.block(x, y, z);
         }
     }
 
@@ -1014,8 +1205,26 @@ impl World {
     /// Writes every region changed since the last save. Safe to call at any
     /// time; changes made while it runs are picked up by the next save.
     pub fn save(&self) -> io::Result<SaveStats> {
+        self.save_what(true)
+    }
+
+    /// Like [`save`](Self::save), but what only grew by itself may wait for some minutes.
+    pub fn save_now_and_then(&self) -> io::Result<SaveStats> {
+        let due = self.grown_saved.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= GROWN_WAITS;
+        self.save_what(due)
+    }
+
+    fn save_what(&self, grown_too: bool) -> io::Result<SaveStats> {
         let Some(storage) = &self.storage else { return Ok(SaveStats::default()) };
         let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        if grown_too {
+            // (Into the one before out of the other: at no moment does a chunk seem saved that is not.)
+            let mut dirty = self.dirty.lock().unwrap_or_else(|e| e.into_inner());
+            for (region, keys) in std::mem::take(&mut *self.grown.lock().unwrap_or_else(|e| e.into_inner())) {
+                dirty.entry(region).or_default().extend(keys);
+            }
+            *self.grown_saved.lock().unwrap_or_else(|e| e.into_inner()) = std::time::Instant::now();
+        }
         if let Err(err) = self.save_biome_changes() {
             self.biomes_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
             tracing::error!(%err, "could not save the changed biomes; will try again");
@@ -1193,6 +1402,10 @@ impl World {
             return Ok(false);
         }
         section.set(index, state);
+        if let Some(living) = chunk.living.get_mut() {
+            let many = &mut living[((y - MIN_Y) >> 4) as usize];
+            *many = *many + u16::from(lives(state)) - u16::from(lives(old));
+        }
         chunk.invalidate();
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_body(key);
         // Its light has changed, and its neighbours' may have along the border; unless the
@@ -1202,13 +1415,20 @@ impl World {
         if light_changed {
             chunk.light_version += 1;
             let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
-            looked.light.remove(&key);
-            for (dx, dz) in AROUND {
-                looked.light.remove(&(key.0 + dx, key.1 + dz));
+            for (dx, dz) in AROUND.into_iter().chain([(0, 0)]) {
+                let around = (key.0 + dx, key.1 + dz);
+                // Something that grew (berries that glow, say) shows a little later: only creatures
+                // and plants ask for this light, and working it out each time is a lot for that.
+                if !GROWING.get() {
+                    looked.light.remove(&around);
+                } else if looked.light.contains_key(&around) {
+                    looked.stale.insert(around);
+                }
             }
         }
         if self.storage.is_some() {
-            self.dirty.lock().unwrap_or_else(|e| e.into_inner()).entry(region_of(key.0, key.1)).or_default().insert(key);
+            let list = if GROWING.get() { &self.grown } else { &self.dirty };
+            list.lock().unwrap_or_else(|e| e.into_inner()).entry(region_of(key.0, key.1)).or_default().insert(key);
         }
         // Light reaches 14 blocks into the chunks round it, and their column heights are
         // ours at the border, so a change in light makes their kept encodings out of date too.
@@ -1560,8 +1780,16 @@ impl World {
     pub fn tick_looked(&self) {
         let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
         looked.now += 1;
+        if looked.now % LOOKED_KEPT_FOR == 0 {
+            for key in std::mem::take(&mut looked.stale) {
+                looked.light.remove(&key);
+            }
+        }
         if looked.now % 200 == 0 {
-            let oldest = looked.now.saturating_sub(LOOKED_KEPT_FOR);
+            // While there are only as many as round a player or two, they are kept for longer: working
+            // out the same light again and again costs more than holding on to it.
+            let few = looked.light.len() <= SECTION_CACHE;
+            let oldest = looked.now.saturating_sub(if few { LOOKED_KEPT_FOR * 10 } else { LOOKED_KEPT_FOR });
             looked.light.retain(|_, (asked, _)| *asked >= oldest);
             looked.biomes.retain(|_, (asked, _)| *asked >= oldest);
             if looked.haunts.len() > 8192 {
@@ -1822,6 +2050,9 @@ impl World {
             let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
             keys.iter().copied().filter(|k| !chunks.contains_key(k) && cache.body(*k).is_none()).collect()
         };
+        if let [(x, z)] = missing[..] {
+            self.chunk_body(x, z);
+        }
         if missing.len() < 2 {
             return;
         }
@@ -1839,6 +2070,21 @@ impl World {
                 });
             }
         });
+    }
+
+    /// The encoded chunk, or `made`, an earlier one, if it would have to be made all over again.
+    pub fn chunk_body_or(&self, key: (i32, i32), made: Option<Arc<[u8]>>) -> Arc<[u8]> {
+        if let Some(made) = made {
+            let edited = self.read().contains_key(&key);
+            let gone = !edited && {
+                let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+                !cache.sections.contains_key(&key) && !cache.bodies.contains_key(&key)
+            };
+            if gone && self.region_in_memory(key) {
+                return made;
+            }
+        }
+        self.chunk_body(key.0, key.1)
     }
 
     /// Appends a complete Chunk Data and Update Light frame for `(x, z)`.
@@ -2894,6 +3140,22 @@ mod tests {
         assert_eq!(w.save().unwrap(), SaveStats { chunks: 1, regions: 1 });
         assert_eq!(std::fs::metadata(dir.join("region").join("r.0.0.mca")).unwrap().modified().unwrap(), first, "untouched");
         assert_eq!(w.save().unwrap(), SaveStats::default(), "and now there is nothing to do again");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn land_that_only_grew_waits_to_be_saved_but_is_not_lost() {
+        let dir = temp_dir("grown");
+        let w = open(&dir);
+        as_growth(|| {
+            w.set_block((0, 10, 0), 1, |_| {}).unwrap();
+        });
+        assert_eq!(w.save_now_and_then().unwrap(), SaveStats::default(), "that can wait");
+        assert_eq!(w.unload_far(&[], 0), 0, "and stays in memory until then");
+        w.set_block((16 * 40, 10, 0), 1, |_| {}).unwrap(); // (in another region)
+        assert_eq!(w.save_now_and_then().unwrap().chunks, 1, "what a player did cannot");
+        assert_eq!(w.save().unwrap().chunks, 1, "a full save has it all");
+        assert_eq!(open(&dir).block_at(0, 10, 0), Some(1));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

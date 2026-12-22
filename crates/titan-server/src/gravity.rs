@@ -66,7 +66,7 @@ fn gives_way(shared: &Shared, state: u16) -> bool {
 
 /// Whether a block falls into this one (`FallingBlock.isFree`).
 fn open(shared: &Shared, pos: Pos) -> bool {
-    shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| gives_way(shared, s))
+    shared.world.block_at_resident(pos.0, pos.1, pos.2).is_some_and(|s| gives_way(shared, s))
 }
 
 /// The concrete a powder becomes, if there is water at it.
@@ -100,18 +100,18 @@ pub fn hangs(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
 
 /// Lets the block at `pos` fall if it is one that does and nothing is under it.
 pub fn check(shared: &Shared, pos: Pos) {
-    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return };
+    let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { return };
     let blocks = shared.world.blocks();
     let name = blocks.name_of(state);
     if spike(name) {
         // One hanging down falls with nothing left holding it up, and all that hangs from it too.
         let hangs = |s: u16| hangs(blocks, s);
-        let held = shared.world.block_at(pos.0, pos.1 + 1, pos.2).is_none_or(|s| hangs(s) || crate::physics::face_full(s, (0, -1, 0)));
+        let held = shared.world.block_at_resident(pos.0, pos.1 + 1, pos.2).is_none_or(|s| hangs(s) || crate::physics::face_full(s, (0, -1, 0)));
         if !hangs(state) || held {
             return;
         }
         let mut at = pos;
-        while let Some(s) = shared.world.block_at(at.0, at.1, at.2).filter(|s| hangs(*s)) {
+        while let Some(s) = shared.world.block_at_resident(at.0, at.1, at.2).filter(|s| hangs(*s)) {
             let tip = blocks.property(s, "thickness").is_some_and(|t| t.starts_with("tip"));
             let size = (1 + pos.1 - at.1).max(6) as f32;
             start(shared, at, s, tip.then_some((size, 40)), false);
@@ -218,7 +218,7 @@ impl Fall {
             return self.shatters(shared, pos);
         }
         let name = blocks.name_of(self.block);
-        let there = shared.world.block_at(pos.0, pos.1, pos.2);
+        let there = shared.world.block_at_resident(pos.0, pos.1, pos.2);
         let hard = hardened(shared, pos, self.block);
         let falls_on = hard.is_none() && open(shared, (pos.0, pos.1 - 1, pos.2)) && pos.1 > MIN_Y;
         if spike(name) || falls_on || !there.is_some_and(|s| gives_way(shared, s)) {

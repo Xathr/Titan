@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::time::interval;
 use tracing::warn;
 
 use crate::state::Shared;
@@ -20,10 +20,42 @@ const IDLE_CHECK_TICKS: i64 = 200;
 /// How long the fluids of newly made chunks may take to look over a tick.
 const NEW_FLUIDS_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
-pub async fn run(shared: Arc<Shared>) {
-    let mut ticker = interval(shared.timing.tick_interval);
-    // If the server falls behind, skip ticks instead of bursting to catch up.
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+/// The tick's own thread, so that no connection's work and no land being made can keep it waiting.
+pub struct Ticker {
+    halt: tokio::sync::oneshot::Sender<()>,
+    halted: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl Ticker {
+    /// Starts it, from within the runtime.
+    pub fn start(shared: Arc<Shared>) -> std::io::Result<Self> {
+        let (halt, mut stop) = tokio::sync::oneshot::channel();
+        let (over, halted) = tokio::sync::oneshot::channel();
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::Builder::new().name("tick".to_owned()).spawn(move || {
+            runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = &mut stop => {}
+                    () = run(shared) => {}
+                }
+            });
+            let _ = over.send(());
+        })?;
+        Ok(Self { halt, halted })
+    }
+
+    /// Stops it, once the tick it is at is done.
+    pub async fn stop(self) {
+        drop(self.halt);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.halted).await;
+    }
+}
+
+/// Runs the world. This waits by putting its thread to sleep, so it needs one of its own.
+async fn run(shared: Arc<Shared>) {
+    let mut period = shared.timing.tick_interval;
+    let mut due = Instant::now();
     // When the last tick began, and when the server last said it was falling behind.
     let (mut last_tick, mut last_warning): (Option<Instant>, Option<Instant>) = (None, None);
     loop {
@@ -48,7 +80,7 @@ pub async fn run(shared: Arc<Shared>) {
             }
             // What `/forceload` holds is wanted at once.
             shared.dimensions().iter().for_each(crate::script::keep_forced);
-            ticker.reset();
+            due = Instant::now() + period;
             last_tick = None;
         }
         // `/tick rate` and `/tick sprint`: another pace, or none.
@@ -57,16 +89,24 @@ pub async fn run(shared: Arc<Shared>) {
             tokio::task::yield_now().await;
         } else {
             let pace = if rate.rate() == 20.0 { shared.timing.tick_interval } else { std::time::Duration::from_secs_f32(1.0 / rate.rate()) };
-            if pace != ticker.period() {
-                ticker = interval(pace);
-                ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+            if pace != period {
+                period = pace;
+                due = Instant::now();
                 last_tick = None;
             }
-            ticker.tick().await;
+            // (Stopping the server is noticed here.)
+            tokio::task::yield_now().await;
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            due += period;
+            // If the server falls behind, ticks are skipped instead of run in a burst to catch up.
+            let late = Instant::now().saturating_duration_since(due);
+            if !late.is_zero() {
+                due += period * (late.as_nanos() / period.as_nanos().max(1) + 1) as u32;
+            }
         }
         let now = Instant::now();
         if let Some(previous) = last_tick.replace(now) {
-            let behind = now.duration_since(previous).saturating_sub(ticker.period());
+            let behind = now.duration_since(previous).saturating_sub(period);
             let limit = shared.config.slow_tick_warning_ms;
             if limit > 0 && behind.as_millis() >= u128::from(limit) && last_warning.is_none_or(|w| now.duration_since(w).as_secs() >= 15) {
                 last_warning = Some(now);
@@ -142,8 +182,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
                     continue;
                 }
                 let open = [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)].iter().any(|d| {
-                    let (x, y, z) = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
-                    shared.world.is_resident(x >> 4, z >> 4) && shared.world.block_at(x, y, z).is_some_and(|s| blocks.is_air(s))
+                    shared.world.block_at_resident(pos.0 + d.0, pos.1 + d.1, pos.2 + d.2).is_some_and(|s| blocks.is_air(s))
                 });
                 if open {
                     crate::fluid::touch(shared, pos);
@@ -198,7 +237,6 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         }
         lap.mark("hoppers");
         if ticks % 20 == 0 {
-            crate::farming::tick(shared);
             crate::farming::pass_night(shared);
         }
         lap.mark("farming");

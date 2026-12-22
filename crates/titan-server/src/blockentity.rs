@@ -337,8 +337,6 @@ pub struct BlockEntities {
     signs: Mutex<BTreeMap<Pos, Sign>>,
     chests: Mutex<BTreeMap<Pos, Vec<Vec<u8>>>>,
     furnaces: Mutex<BTreeMap<Pos, Furnace>>,
-    /// Where crops that are still growing stand.
-    crops: Mutex<std::collections::BTreeSet<Pos>>,
     /// Banners, heads and decorated pots.
     shown: Mutex<BTreeMap<Pos, Shown>>,
     campfires: Mutex<BTreeMap<Pos, Campfire>>,
@@ -416,17 +414,6 @@ impl BlockEntities {
 
     fn furnaces(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Furnace>> {
         self.furnaces.lock().unwrap_or_else(|e| e.into_inner())
-    }
-
-    pub fn add_crop(&self, pos: Pos) {
-        self.crops.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
-        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    pub fn remove_crop(&self, pos: Pos) {
-        if self.crops.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos) {
-            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
-        }
     }
 
     fn shown_all(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Shown>> {
@@ -544,10 +531,6 @@ impl BlockEntities {
     /// The creature a spawn egg gave the spawner at `pos`, if one did.
     pub fn spawner(&self, pos: Pos) -> Option<String> {
         self.spawners.lock().unwrap_or_else(|e| e.into_inner()).get(&pos).cloned()
-    }
-
-    pub fn crops(&self) -> Vec<Pos> {
-        self.crops.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect()
     }
 
     /// The 27 stacks of a player's ender chest.
@@ -934,11 +917,6 @@ impl BlockEntities {
                 this.jukeboxes().insert(pos, Jukebox { since: entry[3].as_i64(), playlist: entry[4].as_i64().map(|p| p as i32) });
             }
         }
-        for entry in root.get("crops").and_then(Value::as_array).into_iter().flatten() {
-            if let (Some(x), Some(y), Some(z)) = (entry[0].as_i64(), entry[1].as_i64(), entry[2].as_i64()) {
-                this.crops.lock().unwrap_or_else(|e| e.into_inner()).insert((x as i32, y as i32, z as i32));
-            }
-        }
         for entry in root.get("spawners").and_then(Value::as_array).into_iter().flatten() {
             if let (Some(x), Some(y), Some(z), Some(c)) = (entry[0].as_i64(), entry[1].as_i64(), entry[2].as_i64(), entry[3].as_str()) {
                 this.spawners.lock().unwrap_or_else(|e| e.into_inner()).insert((x as i32, y as i32, z as i32), c.to_owned());
@@ -965,7 +943,7 @@ impl BlockEntities {
         let shown: Vec<Value> = self.shown_all().iter().map(|((x, y, z), s)| json!([x, y, z, s.kind, to_hex(&crate::nbt::write_network(&Tag::Compound(s.data.clone())))])).collect();
         let campfires: Vec<Value> = self.campfires().iter().map(|((x, y, z), f)| json!([x, y, z, f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), f.cooked, f.takes])).collect();
         let jukeboxes: Vec<Value> = self.jukeboxes().iter().map(|((x, y, z), j)| json!([x, y, z, j.since, j.playlist])).collect();
-        let text = serde_json::to_string(&json!({ "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "crops": self.crops().iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|((x, y, z), c)| json!([x, y, z, c])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
+        let text = serde_json::to_string(&json!({ "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|((x, y, z), c)| json!([x, y, z, c])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)

@@ -767,12 +767,44 @@ fn solid(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
     !open
 }
 
+/// How a plant is put in the ground: cocoa on the side of a log, bamboo as a shoot first, and
+/// long plants at an age that says how far they still grow. `None` where it does not go.
+fn planted(shared: &Shared, pos: (i32, i32, i32), state: u16, face: u8) -> Option<u16> {
+    let blocks = shared.world.blocks();
+    Some(match blocks.name_of(state) {
+        "cocoa" => blocks.changed(state, &[("facing", ["", "", "south", "north", "east", "west"].get(usize::from(face)).filter(|f| !f.is_empty())?)]),
+        "bamboo" => match shared.world.block_at(pos.0, pos.1 - 1, pos.2).map_or("", |s| blocks.name_of(s)) {
+            "bamboo" | "bamboo_sapling" => state,
+            _ => blocks.state_of("bamboo_sapling")?,
+        },
+        "kelp" | "twisting_vines" | "weeping_vines" | "cave_vines" => blocks.changed(state, &[("age", &crate::enchant::chance(25).to_string())]),
+        _ => state,
+    })
+}
+
+/// Whether sugar cane has water by its foot, a cactus room on all sides and a chorus plant
+/// something to hold on to; true for every other block.
+fn thrives(shared: &Shared, pos: (i32, i32, i32), state: u16) -> bool {
+    let blocks = shared.world.blocks();
+    let at = |d: (i32, i32, i32)| shared.world.block_at(pos.0 + d.0, pos.1 + d.1, pos.2 + d.2).unwrap_or(0);
+    let name = |d: (i32, i32, i32)| blocks.name_of(at(d));
+    const SIDES: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
+    let holds = |d: (i32, i32, i32)| matches!(name(d), "chorus_plant" | "end_stone");
+    match blocks.name_of(state) {
+        "sugar_cane" => name((0, -1, 0)) == "sugar_cane" || SIDES.iter().any(|s| name((s.0, -1, s.1)) == "frosted_ice" || blocks.fluid_of(at((s.0, -1, s.1))).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)),
+        "cactus" => SIDES.iter().all(|s| name((s.0, 0, s.1)) != "lava" && crate::physics::boxes_of(at((s.0, 0, s.1))).is_empty()) && blocks.liquid_of(at((0, 1, 0))).is_none(),
+        "chorus_flower" => holds((0, -1, 0)) || blocks.is_air(at((0, -1, 0))) && SIDES.iter().filter(|s| name((s.0, 0, s.1)) == "chorus_plant").count() == 1 && SIDES.iter().all(|s| name((s.0, 0, s.1)) == "chorus_plant" || blocks.is_air(at((s.0, 0, s.1)))),
+        "chorus_plant" => holds((0, -1, 0)) || SIDES.iter().any(|s| name((s.0, 0, s.1)) == "chorus_plant" && holds((s.0, -1, s.1))),
+        _ => true,
+    }
+}
+
 /// Whether the block `state` at `pos` still has what it needs. Two-part blocks
 /// are checked for their other half only when `parts` is set, since the second
 /// half is placed after the first.
 fn supported(shared: &Shared, pos: (i32, i32, i32), state: u16, parts: bool) -> bool {
     let blocks = shared.world.blocks();
-    placement::needs(blocks, state).into_iter().all(|need| {
+    thrives(shared, pos, state) && placement::needs(blocks, state).into_iter().all(|need| {
         let (offset, part, ground) = match need {
             Need::Solid(o) => (o, false, false),
             Need::Part(o) => (o, true, false),
@@ -996,9 +1028,9 @@ fn try_place(
         return None;
     }
     placement.state = in_water(blocks, placement.state, existing);
+    placement.state = planted(shared, placement.pos, placement.state, click.face)?;
     if !ok
         || !supported(shared, placement.pos, placement.state, false)
-        || !shared.world.block_at(x, y - 1, z).is_none_or(|below| placement::ground_suits(blocks.name_of(placement.state), blocks.name_of(below)))
         || (crate::script::blocks::is_command_block(blocks.name_of(placement.state)) && !crate::script::blocks::may(slot))
         || (solid(blocks, placement.state) && shared.players.occupies(placement.pos))
         || shared.plugins.on_block_place(shared, slot.name(), placement.pos, blocks.name_of(placement.state))
@@ -1038,6 +1070,7 @@ fn try_place(
                 }
             }
         }
+        crate::nature::joined(shared, placement.pos, placement.state);
         connect::refresh(shared, placement.pos);
         if crate::container::is_chest(blocks.name_of(placement.state)) {
             shared.world.entities().create_chest(placement.pos);

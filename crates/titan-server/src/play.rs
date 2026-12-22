@@ -125,14 +125,23 @@ fn in_square(center: (i32, i32), radius: i32, chunk: (i32, i32)) -> bool {
     (chunk.0 - center.0).abs() <= radius && (chunk.1 - center.1).abs() <= radius
 }
 
-/// Generates the chunks of a group side by side, without holding up the
-/// connections that share this thread.
-fn prepare(world: &World, group: &[(i32, i32)]) {
-    use tokio::runtime::{Handle, RuntimeFlavor};
-    match Handle::try_current().map(|h| h.runtime_flavor()) {
-        Ok(RuntimeFlavor::MultiThread) => tokio::task::block_in_place(|| world.generate_missing(group)),
-        _ => world.generate_missing(group),
-    }
+/// Chunks made for a player and not sent yet. (With many players the world's own cache may let
+/// go of them before their turn comes.)
+type Made = std::collections::HashMap<(i32, i32), std::sync::Arc<[u8]>>;
+
+/// Makes what is missing of these chunks, on a thread for such work: never on one that serves
+/// connections. No more than two groups are made at once (each on several cores); the others
+/// wait in line.
+async fn make(shared: std::sync::Arc<Shared>, group: Vec<(i32, i32)>) -> Vec<((i32, i32), std::sync::Arc<[u8]>)> {
+    static AT_ONCE: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
+    let _turn = AT_ONCE.acquire().await;
+    tokio::task::spawn_blocking(move || {
+        crate::stats::background_thread();
+        shared.world.generate_missing(&group);
+        group.into_iter().map(|c| (c, shared.world.chunk_body(c.0, c.1))).collect()
+    })
+    .await
+    .unwrap_or_default()
 }
 
 /// Sends `chunks` as one chunk batch.
@@ -144,6 +153,7 @@ async fn send_batch<W: AsyncWrite + Unpin>(
     w: &mut W,
     world: &World,
     chunks: &[(i32, i32)],
+    made: &mut Made,
 ) -> Result<(), ConnectionError> {
     let mut start = Vec::new();
     encode_typed(&mut start, &ChunkBatchStart)?;
@@ -158,8 +168,7 @@ async fn send_batch<W: AsyncWrite + Unpin>(
         return Ok(());
     }
     for (i, group) in groups.enumerate() {
-        prepare(world, group);
-        let bodies: Vec<_> = group.iter().map(|&(x, z)| world.chunk_body(x, z)).collect();
+        let bodies: Vec<_> = group.iter().map(|&c| world.chunk_body_or(c, made.remove(&c))).collect();
         let headers: Vec<_> = group
             .iter()
             .zip(&bodies)
@@ -395,7 +404,8 @@ where
     // Generation runs in the background, ahead of sending: `ready` counts the
     // chunks at the front of `to_send` that are made, `ahead` is the group being made.
     let mut ready = 0usize;
-    let mut ahead: Option<(usize, tokio::task::JoinHandle<()>)> = None;
+    let mut ahead: Option<(usize, tokio::task::JoinHandle<Vec<_>>)> = None;
+    let mut made = Made::new();
     // Chunks a spectator goes without, where the rules keep them from having new ones made.
     let mut withheld: Vec<(i32, i32)> = Vec::new();
     let mut hotbar = Hotbar::default();
@@ -476,33 +486,29 @@ where
             () = std::future::ready(()), if ahead.is_none() && ready < to_send.len() => {
                 if slot.game_mode() == 3 && !shared.rules.on(crate::gamerules::rule::SPECTATORS_GENERATE) {
                     // Only what others have brought into memory; the rest is looked at again later.
-                    let made = to_send.drain(..ready).collect::<Vec<_>>();
+                    let front = to_send.drain(..ready).collect::<Vec<_>>();
                     let (there, not): (Vec<_>, Vec<_>) = to_send.drain(..).partition(|c| shared.world.is_resident(c.0, c.1));
                     withheld.extend(not);
-                    to_send = made.into_iter().chain(there).collect();
+                    to_send = front.into_iter().chain(there).collect();
                     if ready == to_send.len() {
                         continue;
                     }
                 }
                 let group: Vec<(i32, i32)> = to_send.iter().skip(ready).take(GENERATE_AHEAD).copied().collect();
-                let world = std::sync::Arc::clone(&shared);
-                let count = group.len();
-                ahead = Some((count, tokio::task::spawn_blocking(move || {
-                    crate::stats::background_thread();
-                    world.world.generate_missing(&group);
-                })));
+                ahead = Some((group.len(), tokio::spawn(make(shared.clone(), group))));
             }
-            done = async { (&mut ahead.as_mut().expect("guarded").1).await }, if ahead.is_some() => {
+            list = async { (&mut ahead.as_mut().expect("guarded").1).await }, if ahead.is_some() => {
                 let (count, _) = ahead.take().expect("guarded");
-                if done.is_ok() {
+                if let Ok(list) = list {
                     ready += count;
+                    made.extend(list);
                 }
             }
             () = std::future::ready(()), if ready > 0 => {
                 let take = ready.min(CHUNKS_PER_BATCH);
                 let group: Vec<(i32, i32)> = to_send.drain(..take).collect();
                 ready -= take;
-                send_batch(w, &shared.world, &group).await?;
+                send_batch(w, &shared.world, &group, &mut made).await?;
                 // What stands and hangs in those chunks: armor stands, frames, displays.
                 let mut placed = Vec::new();
                 shared.props.chunk_packets(&shared, &group, &mut placed);
@@ -795,6 +801,7 @@ where
                                 w.write_all(&out).await.map_err(ProtocolError::from)?;
                                 // What the player moved away from is no longer needed.
                                 to_send.retain(|&c| in_square(center, radius, c));
+                                made.retain(|&c, _| in_square(center, radius, c));
                                 withheld.retain(|&c| in_square(center, radius, c));
                                 to_send.extend(fresh);
                                 // Whatever was made stays cached; start counting again.
@@ -1440,6 +1447,7 @@ where
                     }
                     to_send.retain(|&c| in_square(center, radius, c));
                     withheld.retain(|&c| in_square(center, radius, c));
+                    made.retain(|&c, _| in_square(center, radius, c));
                     to_send.extend(fresh);
                     ready = 0;
                     ahead = None;
@@ -1966,6 +1974,7 @@ where
                 let _ = task.await;
             }
             to_send = square(center, radius).into();
+            made.clear();
             withheld.clear();
             ready = 0;
             hotbar.window.borrow_mut().take();
@@ -2650,12 +2659,12 @@ mod tests {
 
         for limit in [3, 4096, usize::MAX] {
             let mut w = Dribble { out: Vec::new(), limit, calls: 0 };
-            send_batch(&mut w, &world, &chunks).await.unwrap();
+            send_batch(&mut w, &world, &chunks, &mut Made::new()).await.unwrap();
             assert_eq!(w.out, expected, "limit {limit}");
         }
         // And an empty batch is just the two markers.
         let mut w = Dribble { out: Vec::new(), limit: usize::MAX, calls: 0 };
-        send_batch(&mut w, &world, &[]).await.unwrap();
+        send_batch(&mut w, &world, &[], &mut Made::new()).await.unwrap();
         let mut markers = Vec::new();
         encode_typed(&mut markers, &ChunkBatchStart).unwrap();
         encode_typed(&mut markers, &ChunkBatchFinished { batch_size: 0 }).unwrap();

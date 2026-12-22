@@ -11,7 +11,7 @@ pub mod data;
 pub mod deeds;
 mod execute;
 pub mod function;
-mod land;
+pub mod land;
 pub mod loot;
 pub mod packs;
 pub mod rich;

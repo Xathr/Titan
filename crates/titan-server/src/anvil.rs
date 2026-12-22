@@ -29,6 +29,8 @@ struct Block {
 pub struct States {
     blocks: Vec<Block>,
     by_name: HashMap<String, usize>,
+    /// Which of the blocks each state belongs to.
+    of_state: Vec<u16>,
 }
 
 impl States {
@@ -48,7 +50,13 @@ impl States {
         }
         blocks.sort_by_key(|b| b.first);
         let by_name = blocks.iter().enumerate().map(|(i, b)| (b.name.clone(), i)).collect();
-        Self { blocks, by_name }
+        let mut of_state = Vec::new();
+        for (i, b) in blocks.iter().enumerate() {
+            let states: usize = b.props.iter().map(|p: &(String, Vec<String>)| p.1.len()).product();
+            of_state.resize(b.first as usize, (i as u16).saturating_sub(1));
+            of_state.resize(b.first as usize + states, i as u16);
+        }
+        Self { blocks, by_name, of_state }
     }
 
     /// The shared table, built from the embedded data on first use.
@@ -59,14 +67,11 @@ impl States {
 
     /// The name of the block a state belongs to (without `minecraft:`).
     pub fn name(&self, state: u16) -> &str {
-        let id = u32::from(state);
-        let index = self.blocks.partition_point(|b| b.first <= id).saturating_sub(1);
-        self.blocks.get(index).map_or("air", |b| b.name.as_str())
+        self.block_of(state).map_or("air", |b| b.name.as_str())
     }
 
     fn block_of(&self, state: u16) -> Option<&Block> {
-        let id = u32::from(state);
-        self.blocks.get(self.blocks.partition_point(|b| b.first <= id).saturating_sub(1))
+        self.blocks.get(self.of_state.get(usize::from(state)).map_or(self.blocks.len().saturating_sub(1), |i| usize::from(*i)))
     }
 
     /// The state a block is in when nothing has been set on it.
@@ -210,35 +215,39 @@ fn biome_names() -> &'static [String] {
     NAMES.get_or_init(|| crate::config_data::registry_names("worldgen/biome").iter().map(|n| crate::script::full(n)).collect())
 }
 
-fn biome_container(ids: &[i32]) -> Tag {
-    let names = biome_names();
-    let mut palette: Vec<&str> = Vec::new();
-    let mut seen: HashMap<i32, u32> = HashMap::new();
-    let indices: Vec<u32> = ids
+/// The different values there are, in the order they come, and for each value which it is.
+fn sorted_out<T: Copy + Eq + std::hash::Hash>(values: &[T]) -> (Vec<T>, Vec<u32>) {
+    let Some(&first) = values.first() else { return (Vec::new(), Vec::new()) };
+    let mut palette = vec![first];
+    // Mostly a value is the same as the one before it.
+    let mut last = (first, 0u32);
+    let mut lookup: HashMap<T, u32, crate::world::ChunkHash> = HashMap::default();
+    lookup.insert(first, 0);
+    let indices = values
         .iter()
-        .map(|id| {
-            *seen.entry(*id).or_insert_with(|| {
-                palette.push(names.get(*id as usize).map_or("minecraft:plains", |n| n.as_str()));
-                palette.len() as u32 - 1
-            })
+        .map(|v| {
+            if *v != last.0 {
+                let next = palette.len() as u32;
+                let index = *lookup.entry(*v).or_insert(next);
+                if index == next {
+                    palette.push(*v);
+                }
+                last = (*v, index);
+            }
+            last.1
         })
         .collect();
-    container(palette.into_iter().map(|n| Tag::String(n.to_owned())).collect(), &indices, 1)
+    (palette, indices)
+}
+
+fn biome_container(ids: &[i32]) -> Tag {
+    let names = biome_names();
+    let (palette, indices) = sorted_out(ids);
+    container(palette.into_iter().map(|id| Tag::String(names.get(id as usize).map_or("minecraft:plains", |n| n.as_str()).to_owned())).collect(), &indices, 1)
 }
 
 fn block_container(states: &States, section: &Section) -> Tag {
-    let dense = section.to_dense();
-    let mut palette: Vec<u16> = Vec::new();
-    let mut lookup: HashMap<u16, u32> = HashMap::new();
-    let indices: Vec<u32> = dense
-        .iter()
-        .map(|s| {
-            *lookup.entry(*s).or_insert_with(|| {
-                palette.push(*s);
-                palette.len() as u32 - 1
-            })
-        })
-        .collect();
+    let (palette, indices) = sorted_out(&section.to_dense()[..]);
     container(palette.into_iter().map(|s| states.entry(s)).collect(), &indices, 4)
 }
 

@@ -1149,7 +1149,7 @@ fn door_sound(v: &View<'_>, p: Pos, open: bool) {
     sound(v.shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), p, 1.0, 1.0);
 }
 
-fn sound(shared: &Shared, name: &str, p: Pos, volume: f32, pitch: f32) {
+pub fn sound(shared: &Shared, name: &str, p: Pos, volume: f32, pitch: f32) {
     if let Some(sound) = crate::sounds::id(name) {
         let at = (f64::from(p.0) + 0.5, f64::from(p.1) + 0.5, f64::from(p.2) + 0.5);
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume, pitch }), p.0, p.2);
@@ -1240,15 +1240,21 @@ fn plates(v: &View<'_>) {
     }
     spots.extend(v.shared.vehicles.positions());
     // String stepped on pulls its hooks.
+    let mut plated = false;
     for at in &spots {
         let p = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
-        if v.role(p) == Role::Tripwire && !v.is(p, "powered", "true") {
+        let role = v.role(p);
+        plated |= matches!(role, Role::Plate | Role::WeightedPlate);
+        if role == Role::Tripwire && !v.is(p, "powered", "true") {
             v.set(p, &[("powered", "true")]);
             v.shared.schedule(10, p);
             for hook in hooks_of(v, p) {
                 hook_update(v, hook);
             }
         }
+    }
+    if !plated {
+        return;
     }
     for at in spots {
         let p = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
