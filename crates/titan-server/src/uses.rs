@@ -155,7 +155,7 @@ pub fn leave_behind(shared: &Shared, slot: &PlayerSlot<'_>, key: u8, used: &Stac
 }
 
 /// An item's NBT with its count, which one alone may leave out.
-fn whole(mut item: Tag) -> Tag {
+pub fn whole(mut item: Tag) -> Tag {
     if let Tag::Compound(fields) = &mut item {
         if !fields.iter().any(|(k, _)| k == "count") {
             fields.push(("count".to_owned(), Tag::Int(1)));
@@ -191,10 +191,28 @@ pub fn does(shared: &Shared, slot: &PlayerSlot<'_>, what: Option<&Tag>) -> Vec<E
     given
 }
 
-/// Puts a player somewhere near where they can stand, as chorus fruit does. Sixteen tries.
+/// Puts a player somewhere near where they can stand, as chorus fruit does.
 fn whisk_away(shared: &Shared, slot: &PlayerSlot<'_>, across: f64) -> bool {
-    let (low, high) = shared.limits();
     let from = slot.position();
+    let Some(to) = landing(shared, from, across) else { return false };
+    shared.vehicles.dismount(shared, slot.uuid());
+    shared.mobs.dismount(shared, slot.uuid());
+    shared.players.teleport(slot.name(), to);
+    whisked(shared, "item.chorus_fruit.teleport", titan_protocol::packets::play::sound_source::PLAYERS, from, to);
+    true
+}
+
+/// The sound and sparkle of something whisked from one place to another.
+pub fn whisked(shared: &Shared, sound: &str, source: i32, from: (f64, f64, f64), to: (f64, f64, f64)) {
+    crate::sounds::play(shared, sound, source, to, 1.0, 1.0);
+    for at in [from, to] {
+        crate::particles::show(shared, "portal", (at.0, at.1 + 1.0, at.2), (0.3, 0.9, 0.3), 0.5, 32);
+    }
+}
+
+/// Somewhere within `across` round a place where one can stand. Sixteen tries.
+pub fn landing(shared: &Shared, from: (f64, f64, f64), across: f64) -> Option<(f64, f64, f64)> {
+    let (low, high) = shared.limits();
     let blocks = shared.world.blocks();
     let named = |x: i32, y: i32, z: i32| shared.world.block_at_resident(x, y, z).map(|s| blocks.name_of(s));
     for _ in 0..16 {
@@ -216,16 +234,34 @@ fn whisk_away(shared: &Shared, slot: &PlayerSlot<'_>, across: f64) -> bool {
         if crate::script::packs::in_tag("block", "consumable_does_not_teleport_to", under) || !clear(foot) || !clear(foot + 1) || shared.border.harm_at((x, z), shared.world_ticks()) > 0.0 {
             continue;
         }
-        shared.vehicles.dismount(shared, slot.uuid());
-        shared.mobs.dismount(shared, slot.uuid());
-        shared.players.teleport(slot.name(), (x, y, z));
-        crate::sounds::play(shared, "item.chorus_fruit.teleport", titan_protocol::packets::play::sound_source::PLAYERS, (x, y, z), 1.0, 1.0);
-        for at in [from, (x, y, z)] {
-            crate::particles::show(shared, "portal", (at.0, at.1 + 1.0, at.2), (0.3, 0.9, 0.3), 0.5, 32);
-        }
-        return true;
+        return Some((x, y, z));
     }
-    false
+    None
+}
+
+/// What eating something does to a creature, or a totem that saves it: the effects it is left
+/// with, and where it is whisked off to, if anywhere.
+pub fn does_to_one(shared: &Shared, pos: (f64, f64, f64), what: Option<&Tag>, under: &mut Vec<Effect>, kind: &str) -> Option<(f64, f64, f64)> {
+    let mut whisked = None;
+    for one in what.map(entries).unwrap_or_default() {
+        match one.get("type").and_then(Tag::as_str).unwrap_or("").trim_start_matches("minecraft:") {
+            "apply_effects" if shared.drops.roll() < f64::from(float(&one, "probability", 1.0)) => {
+                for e in one.get("effects").map(entries).unwrap_or_default().iter().filter_map(Effect::from_nbt).filter(|e| crate::effects::takes(kind, e.id)) {
+                    under.retain(|u| u.id != e.id);
+                    under.push(e);
+                }
+            }
+            "remove_effects" => {
+                if let Some(set) = one.get("effects") {
+                    under.retain(|u| !crate::effects::EFFECTS.get(usize::from(u.id)).is_some_and(|n| among(set, "mob_effect", n)));
+                }
+            }
+            "clear_all_effects" => under.clear(),
+            "teleport_randomly" => whisked = landing(shared, pos, f64::from(float(&one, "diameter", 16.0))),
+            _ => {}
+        }
+    }
+    whisked
 }
 
 /// What saves a player from death, if they hold it (a totem of undying): it is used up, and

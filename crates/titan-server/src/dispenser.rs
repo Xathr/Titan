@@ -183,7 +183,11 @@ impl Going<'_> {
     fn honey(&self) -> bool {
         let (shared, there) = (self.shared, self.there());
         let blocks = shared.world.blocks();
-        matches!(blocks.name_of(there), "bee_nest" | "beehive") && blocks.property(there, "honey_level") == Some("5") && shared.edit_block(self.front, blocks.changed(there, &[("honey_level", "0")])).is_ok()
+        matches!(blocks.name_of(there), "bee_nest" | "beehive") && blocks.property(there, "honey_level") == Some("5") && {
+            let done = shared.edit_block(self.front, blocks.changed(there, &[("honey_level", "0")])).is_ok();
+            shared.mobs.hive_milked(shared, self.front, there);
+            done
+        }
     }
 
     /// Dresses whoever stands in front: a player, an armor stand or a creature.

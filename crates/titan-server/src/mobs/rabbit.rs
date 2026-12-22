@@ -2,7 +2,7 @@
 //! ground they stand still, and between hops they rest ten ticks, or three when fleeing.
 
 use super::*;
-use titan_protocol::packets::play::{EntityEvent, EntitySound};
+use titan_protocol::packets::play::{EntityEvent, EntitySound, LevelEvent};
 
 /// How fast one goes in water, times its speed.
 const PADDLES: f64 = 1.5;
@@ -61,6 +61,66 @@ fn hurry(m: &Mob, speed: f64) -> f64 {
     speed / m.speed().max(1e-6)
 }
 
+/// What a rabbit remembers of the carrots it goes for (the game's `RaidGardenGoal`).
+#[derive(Clone, Debug, Default)]
+pub(super) struct Raid {
+    /// Ticks till it looks about for carrots again.
+    look: u32,
+    /// It has just had one, and wants no more till this is down to nothing.
+    full: u32,
+    /// It is on its way to some.
+    going: bool,
+}
+
+/// Now and then a hungry one looks for ripe carrots within sixteen blocks and heads for them;
+/// if it is among them already it has a bite, and they are a step younger.
+pub(super) fn raid(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
+    m.view.raid.full = m.view.raid.full.saturating_sub((rng.next() % 3) as u32);
+    m.view.raid.going &= m.target.is_some();
+    if m.view.raid.going {
+        m.view.speed_mod = Some(0.7);
+    }
+    if m.view.raid.look > 0 {
+        m.view.raid.look -= 1;
+        return;
+    }
+    if !shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
+        return;
+    }
+    m.view.raid.look = 200 + (rng.next() % 200) as u32;
+    if m.view.raid.full > 0 {
+        return;
+    }
+    let blocks = shared.world.blocks();
+    let feet = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
+    let ripe = |at: (i32, i32, i32)| {
+        let state = shared.world.block_at_resident(at.0, at.1, at.2)?;
+        let under = shared.world.block_at_resident(at.0, at.1 - 1, at.2)?;
+        (blocks.name_of(state) == "carrots" && blocks.property(state, "age") == Some("7") && crate::script::packs::in_tag("block", "supports_crops", blocks.name_of(under))).then_some(state)
+    };
+    // The nearest on its own level, or else a block up or down.
+    let found = [0, 1, -1].into_iter().find_map(|dy| {
+        (-15..=15)
+            .flat_map(|dx| (-15..=15).map(move |dz| (feet.0 + dx, feet.1 + dy, feet.2 + dz)))
+            .filter_map(|at| ripe(at).map(|state| (at, state)))
+            .min_by_key(|(at, _)| (at.0 - feet.0).abs().max((at.2 - feet.2).abs()))
+    });
+    let Some((at, state)) = found else { return };
+    let middle = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
+    if (middle.0 - m.pos.0).powi(2) + (middle.1 - m.pos.1).powi(2) + (middle.2 - m.pos.2).powi(2) < 1.0 {
+        if shared.edit_block(at, blocks.changed(state, &[("age", "6")])).is_ok() {
+            shared.players.broadcast_near(frame(&LevelEvent { event: LevelEvent::BLOCK_BROKEN, pos: at, data: i32::from(state) }), at.0, at.2);
+        }
+        m.view.raid.full = 40;
+        m.view.raid.look = 20;
+    } else {
+        m.target = Some((middle.0, middle.2));
+        m.view.goal = Some((middle.0, f64::from(at.1), middle.2));
+        m.repath = 0;
+        m.view.raid.going = true;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +140,30 @@ mod tests {
             aloft += usize::from(!m.on_ground);
         }
         (m.pos.0 - 0.5, aloft)
+    }
+
+    #[test]
+    fn a_rabbit_finds_carrots_and_eats_them() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let blocks = shared.world.blocks();
+        for x in 4..7 {
+            shared.edit_block((x, -61, 4), blocks.state_of("farmland").unwrap()).unwrap();
+            let carrots = blocks.state_of("carrots").unwrap();
+            shared.edit_block((x, -60, 4), blocks.changed(carrots, &[("age", "7")])).unwrap();
+        }
+        let mut rng = Rng(5);
+        let mut m = make(&shared, Kind::Rabbit, (0.5, -60.0, 0.5), Some((0, 0)), &mut rng);
+        m.on_ground = true;
+        let bitten = || (4..7).any(|x| shared.world.block_at(x, -60, 4).is_some_and(|s| blocks.property(s, "age") == Some("6")));
+        for _ in 0..6000 {
+            m.view.speed_mod = None;
+            raid(&shared, &mut m, &mut rng);
+            step(&shared, &mut m, &mut rng);
+            if bitten() {
+                return;
+            }
+        }
+        panic!("it never got to the carrots: {:?}", m.pos);
     }
 
     #[test]

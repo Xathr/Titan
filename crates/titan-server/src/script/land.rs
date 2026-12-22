@@ -309,6 +309,10 @@ pub fn place(src: &Source, r: &mut Reader<'_>) -> Deed {
 pub fn set_down(src: &Source, made: &crate::terrain::Made, seed: i64) {
     let world = &src.shared.world;
     put(src, &made.blocks, &|_| None);
+    // The nest on a tree has its bees.
+    for (pos, _) in made.blocks.iter().filter(|(_, s)| world.blocks().name_of(*s) == "bee_nest") {
+        crate::mobs::hive::fill(&src.shared, *pos, &mut || (src.shared.drops.roll() * f64::from(u32::MAX)) as u32);
+    }
     for (pos, table) in &made.loot {
         if let Some(items) = world.entities().chest(*pos) {
             world.entities().set_chest(*pos, super::loot::chest(&src.shared, table, seed as u64, *pos, items.len()));

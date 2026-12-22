@@ -35,6 +35,16 @@ fn d2(a: V3, b: V3) -> f64 {
     (a.0 - b.0).powi(2) + (a.1 - b.1).powi(2) + (a.2 - b.2).powi(2)
 }
 
+impl Allay {
+    pub fn note(&self) -> Option<(Pos, u16)> {
+        self.note
+    }
+
+    pub fn set_note(&mut self, note: Option<(Pos, u16)>) {
+        self.note = note;
+    }
+}
+
 /// Whether it can be doubled now.
 fn can_double(shared: &Shared, m: &Mob) -> bool {
     copper::when(m).is_none_or(|t| shared.world_ticks() >= t)

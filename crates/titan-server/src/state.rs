@@ -752,7 +752,8 @@ impl Shared {
             if entities.jukebox(pos).is_some_and(|j| j.since.is_some()) && kind != Some("jukebox") {
                 self.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1011, pos, data: 0 }), pos.0, pos.2);
             }
-            if sign_gone || chest_gone || furnace_gone || shown_gone || fire_gone {
+            let bees_gone = !matches!(kind, Some("bee_nest" | "beehive")) && entities.bees_in(pos) > 0;
+            if bees_gone || sign_gone || chest_gone || furnace_gone || shown_gone || fire_gone {
                 self.world.entities().remove(pos);
                 self.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));
             }

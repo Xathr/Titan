@@ -293,10 +293,7 @@ pub fn use_block(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> b
                 }
             }
         }
-        let smoked = (1..=5).any(|d| shared.world.block_at(x, y - d, z).is_some_and(|s| blocks.name_of(s).ends_with("campfire") && blocks.property(s, "lit") == Some("true")));
-        if !smoked && slot.game_mode() != 1 {
-            shared.mobs.anger_hive(shared, click.pos, slot.position());
-        }
+        shared.mobs.hive_robbed(shared, click.pos, state, slot.uuid());
         return true;
     }
     // Shears carve a face into a pumpkin, and four seeds fall out.

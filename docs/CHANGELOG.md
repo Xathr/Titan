@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Bees belong to their hive.** Bees inside a hive or nest used to be forgotten when the server stopped. They are now kept with the hive, go along in its item when it is taken with silk touch, and come back out when it is put down. Nests start with their bees inside, bees without a hive look for one, robbing or breaking a hive sends its bees after you (not over a campfire), and fire drives them out.
+- **Creatures move as they do in the game.** Swimming and flying speeds were checked against the game for fish, guardians, axolotls, drowned, nautiluses, vexes, bats, ghasts and bees. Levitation lifts creatures and slow falling lets them down gently, and rabbits raid carrot fields.
+- **Totems and fox snacks.** A creature holding a totem of undying is saved by it. Foxes get the effects of what they eat, and chorus fruit whisks them away.
+- **Creatures remember more after a restart.** Effects, the note block an allay listens to, fed dolphins, and a bee's nectar, sting and hive are all kept.
+- **Lecterns with a book.** A lectern item that holds a book shows it when it is put down.
 - **Flames stay on your screen.** While you burn, your own game now shows the fire for as long as it lasts. The same goes for being invisible or glowing.
 - **Rabbits hop.** They ran flat out at several times the game's speed; now they hop and rest as they should. Frogs, axolotls and turtles on land, wardens, cats, camels, slimes and others also go at the game's own speeds.
 - **No more falling through trampled farmland.** Whoever stands on farmland that turns to dirt is lifted with it. As in the game, a short fall only sometimes tramples it, and heavier creatures can do it too.

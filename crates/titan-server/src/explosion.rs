@@ -256,9 +256,14 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
             continue;
         }
         let kept = crate::building::kept_by(shared, *pos, Some(state));
+        let bees = shared.world.entities().bees(*pos);
         let contents = shared.world.entities().contents(*pos);
         if shared.edit_block(*pos, 0).is_err() {
             continue;
+        }
+        if crate::mobs::hive::is_hive(name) {
+            shared.mobs.empty_hive(shared, *pos, state, bees, None);
+            shared.mobs.anger_near_hive(shared, *pos);
         }
         let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
         crate::nature::creeping::broken_open(shared, *pos, shared.world.blocks().name_of(state), None);

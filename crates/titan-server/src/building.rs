@@ -258,6 +258,21 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 if mode != 0 {
                     spill(shared, pos, chest.take());
                 }
+                // A hive's bees come out over it, unless a silky touch took it with them in it. In
+                // creative one with bees or honey falls as it is.
+                if let Some(state) = old.filter(|s| crate::mobs::hive::is_hive(shared.world.blocks().name_of(*s))) {
+                    let bees = kept.as_ref().and_then(|k| k.get("bees")).map(crate::blockentity::Occupant::list).unwrap_or_default();
+                    let silky = crate::enchant::level(&slot.held_stack(), "silk_touch") > 0;
+                    if mode == 0 && !silky {
+                        shared.mobs.empty_hive(shared, pos, state, bees, Some(slot.uuid()));
+                        shared.mobs.anger_near_hive(shared, pos);
+                    } else if mode == 1 && shared.rules.on(crate::gamerules::rule::BLOCK_DROPS) && (!bees.is_empty() || shared.world.blocks().property(state, "honey_level") != Some("0")) {
+                        let silk = crate::enchant::named("silk_touch").map(|e| crate::enchant::replace(&crate::menu::Stack::new(crate::drops::item_named("shears").unwrap_or(1), 1), &[(e.id, 1)]));
+                        for stack in crate::script::loot::block(shared, pos, state, silk.as_ref(), kept.clone(), None) {
+                            shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(pos.0), f64::from(pos.1), f64::from(pos.2)), stack);
+                        }
+                    }
+                }
                 if mode == 0 {
                     drop_for_break(shared, old, pos, (chest, kept), Some(&slot.held_stack()));
                     if crate::wear::cost_of_breaking(&slot.held_stack()) > 0 {
@@ -1269,6 +1284,10 @@ fn try_place(
                 let mut now = crate::script::data::block_nbt(shared, placement.pos).unwrap_or_else(|| crate::nbt::Tag::Compound(Vec::new()));
                 crate::script::snbt::merge(&mut now, &said);
                 crate::script::data::set_block_nbt(shared, placement.pos, &now);
+                // (A lectern shows the book it came with.)
+                if kind == Some("lectern") && said.get("Book").is_some() {
+                    let _ = shared.edit_block(placement.pos, blocks.changed(placement.state, &[("has_book", "true")]));
+                }
             }
         }
         // A new sign gets its (blank) text and the player writes on it.
@@ -1291,6 +1310,11 @@ pub fn settle_in(shared: &Shared, pos: (i32, i32, i32), name: &str, item: &crate
         let labels = crate::blockuse::data_of_item(name, item);
         if !labels.is_empty() {
             kept.set_labels(pos, labels);
+        }
+    }
+    if crate::mobs::hive::is_hive(name) {
+        if let Some(Some(bees)) = crate::components::own(&item.data, "bees") {
+            kept.set_bees(pos, crate::blockentity::Occupant::list(&bees));
         }
     }
     if !matches!(crate::components::own(&item.data, "container"), Some(Some(_))) {
