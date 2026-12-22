@@ -26,6 +26,7 @@ pub mod serial {
     pub const STACK: i32 = 7;
     pub const POSITION: i32 = 10;
     pub const BLOCK: i32 = 14;
+    pub const PARTICLE: i32 = 16;
     pub const TEXT: i32 = 4;
 }
 
@@ -336,8 +337,8 @@ pub fn type_id(kind: &str) -> i32 {
 
 /// Every kind there is, as the game names them, and its number among entity types.
 const KINDS: &[(&str, i32)] = &[
-    ("item", 74), ("experience_orb", 50), ("tnt", 138), ("falling_block", 52), ("arrow", 6), ("spectral_arrow", 128), ("trident", 141), ("snowball", 125), ("egg", 40), ("ender_pearl", 45),
-    ("experience_bottle", 49), ("splash_potion", 110), ("lingering_potion", 111), ("fireball", 53), ("small_fireball", 123), ("shulker_bullet", 118), ("breeze_wind_charge", 18), ("wind_charge", 149),
+    ("item", 74), ("experience_orb", 50), ("tnt", 138), ("falling_block", 52), ("arrow", 6), ("spectral_arrow", 128), ("trident", 141), ("snowball", 125), ("ice_ball", 70), ("egg", 40), ("ender_pearl", 45),
+    ("experience_bottle", 49), ("splash_potion", 110), ("lingering_potion", 111), ("area_effect_cloud", 3), ("dragon_fireball", 38), ("fireball", 53), ("small_fireball", 123), ("shulker_bullet", 118), ("breeze_wind_charge", 18), ("wind_charge", 149),
     ("wither_skull", 153), ("firework_rocket", 54), ("minecart", 88), ("chest_minecart", 25), ("hopper_minecart", 67), ("furnace_minecart", 58), ("tnt_minecart", 139), ("spawner_minecart", 127),
     ("command_block_minecart", 29), ("oak_boat", 92), ("spruce_boat", 130), ("birch_boat", 12), ("jungle_boat", 77), ("acacia_boat", 0), ("cherry_boat", 23), ("dark_oak_boat", 34),
     ("pale_oak_boat", 97), ("mangrove_boat", 84), ("poplar_boat", 108), ("bamboo_raft", 9), ("oak_chest_boat", 93), ("spruce_chest_boat", 131), ("birch_chest_boat", 13), ("jungle_chest_boat", 78),
@@ -348,8 +349,8 @@ pub fn named(kind: &str) -> Option<&'static str> {
     KINDS.iter().find(|k| k.0 == kind).map(|k| k.0)
 }
 
-fn keepers(shared: &Shared) -> [&dyn Keeper; 10] {
-    [&shared.drops, &shared.orbs, &shared.primed, &shared.falling, &shared.arrows, &shared.throws, &shared.splashes, &shared.shots, &shared.rockets, &shared.vehicles]
+fn keepers(shared: &Shared) -> [&dyn Keeper; 11] {
+    [&shared.drops, &shared.orbs, &shared.primed, &shared.falling, &shared.arrows, &shared.throws, &shared.splashes, &shared.clouds, &shared.shots, &shared.rockets, &shared.vehicles]
 }
 
 /// Runs `f` on the one with this entity id.
@@ -823,6 +824,7 @@ mod tests {
             ("firework_rocket", "{LifeTime:60,Life:3}"),
             ("chest_minecart", "{Items:[{Slot:4b,id:\"minecraft:apple\",count:9}]}"),
             ("snowball", "{}"),
+            ("ice_ball", "{}"),
         ];
         for (kind, nbt) in made {
             summon(&shared, named(kind).unwrap(), (4.5, -40.0, 4.5), &parse(nbt)).unwrap();

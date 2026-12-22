@@ -227,5 +227,10 @@ impl Rocket {
                 shared.mobs.harm(shared, id, amount, "fireworks", self.by, Some(self.pos));
             }
         }
+        for (id, p, _, height) in shared.fight.boxes() {
+            if let Some(amount) = hurts(p, height) {
+                shared.fight.shot(shared, id, self.by, amount, false);
+            }
+        }
     }
 }

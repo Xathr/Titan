@@ -55,14 +55,14 @@ fn creatures_come_armed_as_the_game_has_them() {
 fn the_world_grows_harder() {
     let shared = flat(None);
     shared.rules.set_difficulty("normal").unwrap();
-    assert_eq!(hardness(&shared), 0.0);
+    assert_eq!(hardness(&shared, (0.0, 0.0, 0.0)), 0.0);
     shared.rules.set_difficulty("hard").unwrap();
-    assert!((hardness(&shared) - 0.125).abs() < 1e-9);
+    assert!((hardness(&shared, (0.0, 0.0, 0.0)) - 0.125).abs() < 1e-9);
     // (An old world under a full moon.)
     shared.age_for_tests(24_000 * 80);
-    assert!((hardness(&shared) - 0.875).abs() < 1e-9);
+    assert!((hardness(&shared, (0.0, 0.0, 0.0)) - 0.875).abs() < 1e-9);
     shared.rules.set_difficulty("easy").unwrap();
-    assert_eq!(hardness(&shared), 0.0);
+    assert_eq!(hardness(&shared, (0.0, 0.0, 0.0)), 0.0);
 }
 
 #[test]

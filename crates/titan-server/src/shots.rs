@@ -28,6 +28,8 @@ pub enum Kind {
     WindCharge,
     /// One a player threw.
     PlayerWind,
+    /// The dragon's: it leaves a cloud of its breath where it lands.
+    Breath,
     /// The wither's: it bursts where it lands and withers whoever it hits.
     WitherSkull,
 }
@@ -41,12 +43,13 @@ impl Kind {
             Kind::Bullet => ("mob_projectile", "shulker_bullet"),
             Kind::WindCharge => ("wind_charge", "breeze_wind_charge"),
             Kind::PlayerWind => ("wind_charge", "wind_charge"),
+            Kind::Breath => ("indirect_magic", "dragon_fireball"),
             Kind::WitherSkull => ("wither_skull", "wither_skull"),
         }
     }
 
     fn named(name: &str) -> Option<Self> {
-        [Kind::Fireball, Kind::Small, Kind::Bullet, Kind::WindCharge, Kind::PlayerWind, Kind::WitherSkull].into_iter().find(|k| k.harm().1 == name)
+        [Kind::Fireball, Kind::Small, Kind::Bullet, Kind::WindCharge, Kind::PlayerWind, Kind::Breath, Kind::WitherSkull].into_iter().find(|k| k.harm().1 == name)
     }
 }
 
@@ -88,7 +91,7 @@ impl Shot {
     }
 
     fn side(&self) -> f64 {
-        if self.kind == Kind::Fireball { 1.0 } else { 0.3125 }
+        if matches!(self.kind, Kind::Fireball | Kind::Breath) { 1.0 } else { 0.3125 }
     }
 
     /// A bullet goes along one axis at a time, turning towards whoever it is after
@@ -306,6 +309,10 @@ impl Shots {
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![s.id] }));
             return true;
         }
+        // (Only a ghast's and the gusts can be turned back.)
+        if matches!(s.kind, Kind::Small | Kind::Breath | Kind::WitherSkull) {
+            return true;
+        }
         let speed = (s.vel.0 * s.vel.0 + s.vel.1 * s.vel.1 + s.vel.2 * s.vel.2).sqrt().max(1.0);
         let dir = norm((s.pos.0 - eye.0, s.pos.1 - eye.1, s.pos.2 - eye.2));
         s.vel = (dir.0 * speed, dir.1 * speed, dir.2 * speed);
@@ -351,7 +358,7 @@ impl Shots {
             for _ in 0..steps {
                 s.pos = (s.pos.0 + s.vel.0 / f64::from(steps), s.pos.1 + s.vel.1 / f64::from(steps), s.pos.2 + s.vel.2 / f64::from(steps));
                 let cell = (s.pos.0.floor() as i32, s.pos.1.floor() as i32, s.pos.2.floor() as i32);
-                let size = if s.kind == Kind::Fireball { 0.8 } else { 0.5 };
+                let size = if matches!(s.kind, Kind::Fireball | Kind::Breath) { 0.8 } else { 0.5 };
                 let player = targets.iter().find(|(id, p)| Some(*id) != s.returned.map(|r| r.0) && (p.0 - s.pos.0).abs() < size && (p.2 - s.pos.2).abs() < size && s.pos.1 >= p.1 - size * 0.5 && s.pos.1 <= p.1 + 1.8 + size * 0.5).map(|(id, _)| *id);
                 // Creatures stand in the way of what a player turned back (and of other creatures' shots, but not their own).
                 let creature = creatures.iter().find(|(id, p, h)| *id != s.owner && (p.0 - s.pos.0).abs() < size + 0.3 && (p.2 - s.pos.2).abs() < size + 0.3 && s.pos.1 >= p.1 - 0.3 && s.pos.1 <= p.1 + h).map(|(id, _, _)| *id);
@@ -422,6 +429,7 @@ impl Shots {
                         let _ = [(0, 1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1), (0, -1, 0)].iter().any(|d| crate::fire::light(shared, (c.0 + d.0, c.1 + d.1, c.2 + d.2)));
                     }
                 }
+                Kind::Breath => shared.clouds.burst(shared, at, owner),
                 Kind::WitherSkull => {
                     if let Some(p) = player {
                         hit(p, 8.0);

@@ -369,6 +369,9 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm
         }
         shared.mobs.fling(m.id, thrown);
     }
+    if harm.is_some() {
+        shared.fight.blast(shared, &|at, eye, width, height| caught(at, eye, width, height).map(|c| c.0), by);
+    }
     things::blown(shared, &|at, eye, width, height| caught(at, eye, width, height), harm.is_some());
 }
 

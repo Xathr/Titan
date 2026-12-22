@@ -239,7 +239,7 @@ struct Body {
     pos: Vec3,
     width: f64,
     height: f64,
-    /// A boat or minecart.
+    /// A boat, a minecart, or part of the dragon's fight.
     thing: bool,
 }
 
@@ -266,7 +266,7 @@ pub fn tick(shared: &Shared) {
         let players = shared.players.targets().into_iter().filter_map(|(uuid, pos)| Some(Body { id: shared.players.entity_id_of(uuid)?, player: Some(uuid), pos, width: 0.6, height: 1.8, thing: false }));
         let players: Vec<Body> = if pvp || arrows.iter().any(|a| a.what.by.is_none()) { players.collect() } else { Vec::new() };
         let body = |thing: bool| move |(id, pos, width, height)| Body { id, player: None, pos, width, height, thing };
-        players.into_iter().chain(shared.mobs.boxes().into_iter().map(body(false))).chain(shared.vehicles.boxes().into_iter().map(body(true))).collect()
+        players.into_iter().chain(shared.mobs.boxes().into_iter().map(body(false))).chain(shared.vehicles.boxes().into_iter().chain(shared.fight.boxes()).map(body(true))).collect()
     } else {
         Vec::new()
     };
@@ -539,7 +539,9 @@ impl Arrow {
             // Up to half as much again, and a little more.
             damage += (shared.drops.roll() * (damage / 2.0).floor() + shared.drops.roll() * 2.0).floor().min((damage / 2.0).floor() + 1.0);
         }
-        if body.thing {
+        // (The dragon and its crystals, or a boat or minecart.)
+        let dragon = if body.thing { shared.fight.shot(shared, body.id, self.what.by, damage as f32, true) } else { None };
+        if body.thing && dragon.is_none() {
             shared.vehicles.hurt(shared, body.id, damage as f32, crate::vehicles::Hurt::Shot { burning: self.lit > 0, speed, by: self.what.by });
         }
         let push = strike.as_ref().map_or(0.0, |s| s.weigh(shared, "knockback", 0.0)) * 0.6;
@@ -578,7 +580,7 @@ impl Arrow {
             }
             true
         } else if body.thing {
-            true
+            dragon.unwrap_or(true)
         } else {
             let from = (self.pos.0 - away.0, self.pos.1, self.pos.2 - away.1);
             let hurt = !shared.mobs.arrow_proof(body.id) && shared.mobs.struck(shared, body.id, &Wound { from, by: self.what.by, cause, damage: damage as f32, reach: f64::MAX, push: 0.0, weapon: Some(&weapon), direct: Some(me), other: (self.owner != 0 && self.what.by.is_none()).then_some(self.owner) }) == Hurt::Yes;

@@ -1457,7 +1457,7 @@ where
                 let mut harm = Harm::default();
                 let hung = shared.props.maps_near(center, radius);
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
-                    surroundings(&shared, slot, &mut harm, &mut frozen, &mut stood);
+                    surroundings(&shared, slot, &mut harm, &mut frozen, &mut stood, vitals.effects.has(crate::effects::id::FREEZING));
                 }
                 // Standing in fire or lava burns, every other time round (twice a second).
                 scorch = !scorch;
@@ -1482,11 +1482,11 @@ where
                     burn_beat = !burn_beat;
                     // A blaze's fireball sets you alight.
                     let lit = slot.take_ignite();
-                    if lit > 0 && fire_hurts && !wet {
+                    if lit > 0 && lit != crate::players::DOUSE && fire_hurts && !wet {
                         let until = now + std::time::Duration::from_secs_f64(f64::from(lit) * slot.attribute("burning_time"));
                         burning_until = Some(burning_until.map_or(until, |t| t.max(until)));
                     }
-                    if wet {
+                    if wet || lit == crate::players::DOUSE {
                         burning_until = None;
                     }
                 }
@@ -2303,7 +2303,7 @@ fn wear_armour(shared: &Shared, slot: &PlayerSlot<'_>, cause: &str, amount: f32)
 /// What the blocks round a player do to them each round (a quarter second):
 /// cactus pricks, a magma block burns feet (unless they sneak), a lit campfire burns, a berry bush scratches those who move through
 /// it, and powder snow freezes those who stay in it (unless they wear leather).
-fn surroundings(shared: &Shared, slot: &PlayerSlot<'_>, harm: &mut Harm, frozen: &mut i32, stood: &mut Option<(f64, f64, f64)>) {
+fn surroundings(shared: &Shared, slot: &PlayerSlot<'_>, harm: &mut Harm, frozen: &mut i32, stood: &mut Option<(f64, f64, f64)>, chilled: bool) {
     let (x, y, z) = slot.position();
     let blocks = shared.world.blocks();
     let name_at = |bx: i32, by: i32, bz: i32| shared.world.block_at(bx, by, bz).map_or("", |s| blocks.name_of(s));
@@ -2350,17 +2350,22 @@ fn surroundings(shared: &Shared, slot: &PlayerSlot<'_>, harm: &mut Harm, frozen:
     let in_snow = name_at(fx, fy, fz) == "powder_snow" || name_at(fx, cell(y + 1.62), fz) == "powder_snow";
     let leather = worn.iter().any(|w| w.starts_with("leather_"));
     let before = *frozen;
-    // Past seven seconds the count runs on to 180 and starts again from 140: a beat every two seconds.
-    *frozen = if in_snow && !leather { *frozen + 5 } else { (*frozen - 10).clamp(0, 140) };
+    // Past seven seconds the count runs on to 180 and starts again from 140: a beat every two
+    // seconds. (The freezing effect freezes as snow does, and both at once twice as fast.)
+    let cold = in_snow || chilled;
+    let more = if *frozen < 140 && in_snow && chilled { 10 } else { 5 };
+    *frozen = if cold && !leather { *frozen + more } else { (*frozen - 10).clamp(0, 140) };
     if *frozen >= 180 {
         *frozen = 140;
         if shared.rules.on(crate::gamerules::rule::FREEZE_DAMAGE) {
-            harm.feel(1.0, "freeze");
+            harm.feel(if chilled { 1.5 } else { 1.0 }, "freeze");
         }
     }
-    // Others see the frost on them (their own game works it out for itself).
-    if (before == 0) != (*frozen == 0) || (before < 140) != (*frozen < 140) || (in_snow && *frozen < 140 && *frozen % 20 == 0) {
-        shared.players.broadcast_except(crate::players::frame(&titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Int(7, (*frozen).min(140))] }), slot.entity_id());
+    // Everyone sees the frost on them, and they go slower for it.
+    if (before == 0) != (*frozen == 0) || (before < 140) != (*frozen < 140) || (cold && *frozen < 140 && *frozen % 20 == 0) {
+        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Int(7, (*frozen).min(140))] }));
+        slot.set_frozen(f64::from((*frozen).min(140)) / 140.0);
+        crate::attributes::refresh(shared, slot.uuid());
     }
 }
 
@@ -2608,7 +2613,7 @@ mod tests {
         let go = |x: f64, y: f64, z: f64| slot.apply_move(&PlayerMove { position: Some((x, y, z)), rotation: None, on_ground: true });
         let round = |frozen: &mut i32, stood: &mut Option<(f64, f64, f64)>| {
             let mut harm = Harm::default();
-            surroundings(&shared, &slot, &mut harm, frozen, stood);
+            surroundings(&shared, &slot, &mut harm, frozen, stood, false);
             harm.worst.map(|b| (b.amount, b.cause))
         };
         let (mut frozen, mut stood) = (0, None);

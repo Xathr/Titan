@@ -90,6 +90,8 @@ pub struct Shared {
     pub vehicles: crate::vehicles::Vehicles,
     pub brewing: crate::brewing::Brewing,
     pub splashes: crate::effects::Splashes,
+    /// The clouds of effects lying about.
+    pub clouds: crate::clouds::Clouds,
     /// Snowballs, eggs, ender pearls and bottles o' enchanting in flight.
     pub throws: crate::throwables::Throwables,
     /// Experience orbs lying about.
@@ -224,6 +226,7 @@ impl Shared {
             redstone: crate::redstone::Redstone::default(),
             brewing: Default::default(),
             splashes: Default::default(),
+            clouds: Default::default(),
             throws: Default::default(),
             orbs: Default::default(),
             fishing: Default::default(),
@@ -352,6 +355,7 @@ impl Shared {
             redstone: crate::redstone::Redstone::default(),
             brewing: Default::default(),
             splashes: Default::default(),
+            clouds: Default::default(),
             throws: Default::default(),
             orbs: Default::default(),
             fishing: Default::default(),

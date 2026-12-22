@@ -2,6 +2,12 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **The dragon fights like it should.** It flies the game's way, spits balls of breath, lands on the portal, breathes on whoever is near and takes off again. Arrows and everything else thrown now hurt it and set off its crystals, beds and other explosions hurt it too, and a glass bottle fills with its breath.
+- **Lingering potions linger.** They leave a cloud on the ground that gives its effects to whoever stands in it. Splash potions reach every creature with every effect, water ones put out fires, and witches throw real bottles.
+- **Freezing.** Creatures freeze in powder snow, skeletons left in it turn into strays and zombies into frostbites. The freezing effect works, and being cold slows you down. Ice balls can be thrown, by you or by a frostbite.
+- **Baby piglins, hoglins and zoglins.** One in five, as in the game. Foxes pick up what they find and eat it.
+- **Dispensers throw more.** Snowballs, eggs, ice balls, bottles o' enchanting and splash and lingering potions fly out instead of just dropping.
+- **Local difficulty.** Titan now counts how long players spend in an area, and monsters there come better armed the longer you stay.
 - **Portals take everything.** Creatures, boats, minecarts and dropped items go through nether portals, end portals and end gateways, with what they hold and whoever rides them. Before, only players did.
 - **Spawners mind the light.** Torches round a spawner stop it, as they should: Titan's used to ignore light. Spawner minecarts spawn as well, with their own settings, and spawners put creatures wherever they fit rather than only on the ground.
 - **Boats and shulkers are solid to creatures.** They bump into them and can stand on them.

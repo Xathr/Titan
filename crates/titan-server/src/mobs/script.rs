@@ -180,8 +180,28 @@ impl Mobs {
         });
     }
 
-    /// Puts a creature under a potion effect: those Titan has creatures feel are the ones that
-    /// hurt, heal, slow, quicken, weaken and outline.
+    /// The effects a creature is under.
+    #[cfg(test)]
+    pub fn effects_on(&self, id: i32) -> Vec<crate::effects::Effect> {
+        self.with(id, |m| m.view.under.clone()).unwrap_or_default()
+    }
+
+    /// Water on a burning creature puts it out.
+    pub fn douse(&self, shared: &Shared, id: i32) {
+        self.with(id, |m| {
+            if m.burning > 0 {
+                m.burning = 0;
+                shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
+            }
+        });
+    }
+
+    /// Heals a creature by so many points.
+    pub fn heal(&self, id: i32, points: f32) {
+        self.with(id, |m| m.health = (m.health + points).min(m.most_health()));
+    }
+
+    /// Puts a creature under a potion effect.
     pub fn give_effect(&self, shared: &Shared, id: i32, effect: crate::effects::Effect) {
         use crate::effects::id as e;
         let undead = self.seen_one(id).is_some_and(|m| crate::script::packs::in_tag("entity_type", "undead", m.kind));
@@ -193,11 +213,11 @@ impl Mobs {
             self.harm(shared, id, amount(6), "magic", None, None);
         } else if effect.ticks != 0 {
             self.with(id, |m| {
-                match effect.id {
-                    e::WEAKNESS => m.weak = m.weak.max(if effect.ticks < 0 { u32::MAX } else { effect.ticks as u32 }),
-                    e::SPEED | e::SLOWNESS | e::WITHER | e::REGENERATION => {}
-                    e::POISON if !undead => {}
-                    _ => return,
+                if !crate::effects::takes(m.kind.name(), effect.id) {
+                    return;
+                }
+                if effect.id == e::WEAKNESS {
+                    m.weak = m.weak.max(if effect.ticks < 0 { u32::MAX } else { effect.ticks as u32 });
                 }
                 // A stronger one takes the place of a weaker, and of two alike the longer stays.
                 if m.view.under.iter().any(|u| u.id == effect.id && (u.amplifier, u.ticks as u32) >= (effect.amplifier, effect.ticks as u32)) {
@@ -205,6 +225,9 @@ impl Mobs {
                 }
                 m.view.under.retain(|u| u.id != effect.id);
                 m.view.under.push(effect);
+                if matches!(effect.id, e::INVISIBILITY | e::GLOWING) {
+                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, flags(m))] }), cell(m.pos.0), cell(m.pos.2));
+                }
             });
         }
     }
@@ -516,7 +539,7 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
     // Shown whole: what was switched off is said too.
     let mut entries = variety_data(m);
     if was_baby != (m.baby > 0) {
-        entries.push(DataEntry::Bool(BABY, m.baby > 0));
+        entries.push(baby_data(m));
     }
     if m.name.is_none() {
         entries.push(DataEntry::Name(None));
@@ -526,9 +549,7 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
             entries.push(DataEntry::Bool(place, false));
         }
     }
-    if !m.marks.has(GLOWING) {
-        entries.push(DataEntry::Byte(0, 0));
-    }
+    entries.push(DataEntry::Byte(0, flags(m)));
     shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries }));
     show_gear(shared, m, &before);
     show_villager(shared, m);

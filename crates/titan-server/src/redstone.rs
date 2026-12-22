@@ -1392,6 +1392,18 @@ fn dispense(v: &View<'_>, p: Pos) {
         let vel = crate::arrows::scattered(shared, (f64::from(face.0), f64::from(face.1), f64::from(face.2)), 1.0, 6.666);
         shared.shots.throw(shared, (uuid::Uuid::nil(), 0), centre, vel);
         sound(shared, "entity.wind_charge.throw", p, 0.5, 0.4);
+    } else if let Some(kind) = crate::throwables::Kind::of_item(name).filter(|k| dispenser && *k != crate::throwables::Kind::Pearl) {
+        // (A bottle goes further and straighter.)
+        let (power, off) = if kind == crate::throwables::Kind::Bottle { (1.375, 3.0) } else { (1.1, 6.0) };
+        let vel = crate::arrows::scattered(shared, (f64::from(face.0), f64::from(face.1) + 0.1, f64::from(face.2)), power, off);
+        let Some(one) = crate::drops::with_count_one(&stack) else { return };
+        shared.throws.hurl(shared, kind, 0, centre, vel, one);
+        sound(shared, "block.dispenser.launch", p, 1.0, 1.2);
+    } else if dispenser && matches!(name, "splash_potion" | "lingering_potion") {
+        let vel = crate::arrows::scattered(shared, (f64::from(face.0), f64::from(face.1) + 0.1, f64::from(face.2)), 1.375, 3.0);
+        let Some(one) = crate::drops::with_count_one(&stack) else { return };
+        shared.splashes.hurl(shared, (0, None), centre, vel, one);
+        sound(shared, "block.dispenser.launch", p, 1.0, 1.2);
     } else if dispenser && name == "armor_stand" && front_air {
         let yaw = match face {
             (1, _, _) => -90.0,

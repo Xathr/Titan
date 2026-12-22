@@ -193,6 +193,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         if ticks % 20 == 0 {
             crate::script::blocks::wake(shared);
         }
+        crate::dwell::tick(shared, ticks);
         crate::weather::tick(shared, ticks);
         lap.mark("weather");
         shared.run_scheduled(ticks);
@@ -204,6 +205,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         crate::crossing::tick(shared);
         lap.mark("vehicles");
         shared.splashes.tick(shared);
+        shared.clouds.tick(shared);
         shared.throws.tick(shared);
         shared.orbs.tick(shared, ticks);
         shared.fishing.tick(shared);

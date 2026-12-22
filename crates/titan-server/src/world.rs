@@ -621,6 +621,8 @@ pub struct World {
     entities_path: Option<std::path::PathBuf>,
     /// Light and biomes worked out for chunks creatures may appear in.
     looked: Mutex<Looked>,
+    /// How long players have been about where.
+    dwell: crate::dwell::Dwell,
     /// How many blocks random looks matter to there are in chunks as they were made.
     living: Mutex<HashMap<(i32, i32), CountedLiving, ChunkHash>>,
     /// Where new players appear, if `/setworldspawn` moved it.
@@ -715,6 +717,7 @@ impl World {
             entities: crate::blockentity::BlockEntities::default(),
             entities_path: None,
             looked: Mutex::default(),
+            dwell: Default::default(),
             living: Mutex::default(),
             spawn_moved: Mutex::default(),
         }
@@ -774,6 +777,7 @@ impl World {
         world.entities = crate::blockentity::BlockEntities::load(&path);
         world.entities_path = Some(path);
         world.biome_changes = Mutex::new(Self::load_biome_changes(dir));
+        world.dwell = crate::dwell::Dwell::open(dir.join("dwell.dat"));
         Ok(world)
     }
 
@@ -796,8 +800,11 @@ impl World {
             return; // read by another thread meanwhile
         }
         let Some(storage) = &self.storage else { return };
-        let mut block_entities = Vec::new();
-        let found = storage.load_region(region, self.blocks.state_count, &mut block_entities);
+        let mut besides = crate::anvil::Besides::default();
+        let found = storage.load_region(region, self.blocks.state_count, &mut besides);
+        for (chunk, ticks) in std::mem::take(&mut besides.inhabited) {
+            self.dwell.told(chunk, ticks);
+        }
         {
             // Put in and marked as in memory together, under the lock that letting go of
             // regions takes, so it cannot be let go of halfway.
@@ -818,7 +825,7 @@ impl World {
         }
         // Chests, signs and the like saved with the chunks (by the game or Paper,
         // or by Titan), where they are not known already.
-        self.entities.take_in_from_game(&block_entities);
+        self.entities.take_in_from_game(&besides.entities);
         // what was made of these chunks before they were read is out of date
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).forget_region(region);
         // and light worked out beside it, from what the generator would have put there
@@ -1243,6 +1250,11 @@ impl World {
         (blocks, cached)
     }
 
+    /// How long players have been about where.
+    pub fn dwell(&self) -> &crate::dwell::Dwell {
+        &self.dwell
+    }
+
     /// How many chunks differ from the generated world.
     pub fn edited_chunks(&self) -> usize {
         self.read().len()
@@ -1275,6 +1287,9 @@ impl World {
             self.biomes_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
             tracing::error!(%err, "could not save the changed biomes; will try again");
         }
+        if let Err(err) = self.dwell.save() {
+            tracing::warn!(%err, "could not save how long players have been where");
+        }
         if let Some(path) = &self.entities_path {
             if let Err(err) = self.entities.save(path) {
                 tracing::warn!(%err, "could not save the signs");
@@ -1305,7 +1320,7 @@ impl World {
                 let ground = self.made_before(key, false);
                 let copied = self.read().get(&key).map(|c| c.sections.clone());
                 let block_entities = self.block_entities_of(key);
-                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || ground.as_ref().is_none_or(|g| !Chunk::from_sections(sections.clone()).matches(g))).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities));
+                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || ground.as_ref().is_none_or(|g| !Chunk::from_sections(sections.clone()).matches(g))).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities, self.dwell.ticks(key)));
                 partial.push((key, data));
             }
             match storage.update(region, &partial) {
@@ -1339,9 +1354,9 @@ impl World {
                     // A chunk that was edited back to how it started needs no space (unless it
                     // holds a chest, a sign or the like).
                     .filter(|(key, chunk)| block_entities.get(key).is_some_and(|b| !b.is_empty()) || self.biomes_changed(*key) || grounds.get(key).is_none_or(|ground| !chunk.matches(ground)))
-                    .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice(), biomes.get(key).map_or(&[][..], |b| b.as_slice()), block_entities.get(key).map_or(&[][..], |b| b.as_slice())))
+                    .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice(), biomes.get(key).map_or(&[][..], |b| b.as_slice()), block_entities.get(key).map_or(&[][..], |b| b.as_slice()), self.dwell.ticks(*key)))
                     .collect();
-                selected.sort_unstable_by_key(|(x, z, _, _, _)| (*x, *z));
+                selected.sort_unstable_by_key(|(x, z, ..)| (*x, *z));
                 (encode_region(&selected), selected.len())
             };
             let written = if count == 0 { storage.remove(region) } else { storage.write(region, &bytes) };

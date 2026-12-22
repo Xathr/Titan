@@ -394,12 +394,14 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
         }
         return;
     }
-    // A glass bottle dipped in water fills.
+    // A glass bottle dipped in water fills, as it does in the dragon's breath.
     if !packet.off_hand && slot.held_item().and_then(crate::drops::item_name) == Some("glass_bottle") {
         let (x, y, z) = slot.position();
+        let breath = shared.clouds.bottle(shared, (x, y, z));
         let found = crate::fluid::cast((x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s)));
         let water = found.is_some_and(|ray| shared.world.block_at(ray.hit.0, ray.hit.1, ray.hit.2).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water));
-        if water && let Some(full) = crate::effects::potion_stack("potion", "water", 1) {
+        let full = if breath { crate::drops::item_named("dragon_breath").map(|i| crate::drops::stack_of(i, 1)) } else { crate::effects::potion_stack("potion", "water", 1).filter(|_| water) };
+        if let Some(full) = full {
             shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
             if slot.spends() {
                 let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
@@ -413,7 +415,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
             }
             let stack = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).unwrap_or_else(|| vec![0]);
             shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
-            if let Some(sound) = crate::sounds::id("item.bottle.fill") {
+            if let Some(sound) = crate::sounds::id(if breath { "item.bottle.fill_dragonbreath" } else { "item.bottle.fill" }) {
                 shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: (x, y, z), volume: 1.0, pitch: 1.0 }), x.floor() as i32, z.floor() as i32);
             }
         }

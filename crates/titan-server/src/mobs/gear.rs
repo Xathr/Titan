@@ -121,18 +121,9 @@ pub(super) fn from_game(tag: &crate::nbt::Tag) -> (Vec<Piece>, bool) {
     (gear, saddled)
 }
 
-/// How hard the world is on players just now, from 0 to 1 (`DifficultyInstance.getSpecialMultiplier`):
-/// nothing on easy, and more on normal and hard as the world ages and the moon grows full. (How long
-/// players have spent in a chunk is not kept, so it does not count.)
-pub(super) fn hardness(shared: &Shared) -> f64 {
-    let difficulty = shared.rules.difficulty();
-    if difficulty == 0 {
-        return 0.0;
-    }
-    let ticks = shared.world_ticks();
-    let age = ((ticks as f64 - 72_000.0) / 1_440_000.0).clamp(0.0, 1.0) * 0.25;
-    let moon = (moon_light(ticks) * 0.25).clamp(0.0, age) * if difficulty == 1 { 0.5 } else { 1.0 };
-    ((f64::from(difficulty) * (0.75 + age + moon) - 2.0) / 2.0).clamp(0.0, 1.0)
+/// How hard the world is on players at a spot, from 0 to 1 (`DifficultyInstance.getSpecialMultiplier`).
+pub(super) fn hardness(shared: &Shared, at: (f64, f64, f64)) -> f64 {
+    ((crate::dwell::hard_at(shared, at.0, at.2) - 2.0) / 2.0).clamp(0.0, 1.0)
 }
 
 impl crate::enchant::Dice for Rng {
@@ -446,6 +437,60 @@ pub(super) fn puts_on(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     }
 }
 
+/// What a fox does about its mouth (`Fox.aiStep`, `FoxSearchForItemsGoal`): goes to what lies
+/// near when it has nothing in it, takes up what it comes on (food rather than anything else),
+/// and eats food half a minute later. `idle` where it is after nobody and running from nothing.
+pub(super) fn fox_mouth(shared: &Shared, m: &mut Mob, idle: bool, rng: &mut Rng) {
+    m.view.eaten = m.view.eaten.saturating_add(1);
+    let food = |s: &Stack| crate::iteminfo::food_of(s.item).is_some();
+    let held = m.gear.iter().find(|p| p.0 == MAIN).map(Piece::stack);
+    if held.as_ref().is_some_and(food) && idle && m.on_ground {
+        if m.view.eaten > 600 {
+            m.gear.retain(|p| p.0 != MAIN);
+            m.view.eaten = 0;
+            script::show_gear(shared, m, &[MAIN]);
+        } else if m.view.eaten > 560 && rng.unit() < 0.1 {
+            if let Some(sound) = crate::sounds::id("entity.fox.eat") {
+                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
+            shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 45 }), cell(m.pos.0), cell(m.pos.2));
+        }
+    }
+    if !shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
+        return;
+    }
+    for (id, raw) in shared.drops.lying(m.pos, m.kind.attr().width / 2.0 + 1.0, m.kind.attr().height) {
+        let stack = Stack::from_raw(&raw);
+        let held = m.gear.iter().find(|p| p.0 == MAIN).map(Piece::stack);
+        if held.as_ref().is_some_and(|h| m.view.eaten == 0 || !food(&stack) || food(h)) {
+            continue;
+        }
+        shared.drops.taken_by(&shared.players, id, m.id, true);
+        if let Some(old) = held {
+            // What it had it spits out ahead of it.
+            let (sin, cos) = f64::from(m.yaw).to_radians().sin_cos();
+            shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), (m.pos.0 - sin, m.pos.1 + 1.0, m.pos.2 + cos), (0.0, 0.0, 0.0), old.to_raw(), 40);
+            if let Some(sound) = crate::sounds::id("entity.fox.spit") {
+                shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
+            }
+        }
+        m.gear.retain(|p| p.0 != MAIN);
+        m.gear.extend(Piece::of(MAIN, Stack { count: 1, ..stack }, KEPT));
+        m.view.eaten = 0;
+        script::show_gear(shared, m, &[MAIN]);
+        return;
+    }
+    if idle && m.gear.iter().all(|p| p.0 != MAIN) && (m.view.fetching || rng.next() % 10 == 0) {
+        let found = shared.drops.nearest_wanted(m.pos, 8.0, |_| true);
+        m.view.fetching = found.is_some();
+        if let Some((_, at)) = found {
+            (m.target, m.view.goal, m.view.speed_mod) = (Some((at.0, at.2)), Some(at), Some(1.2));
+        }
+    } else {
+        m.view.fetching = false;
+    }
+}
+
 /// Everyone sees, and hears, it put something on.
 fn shown_on(shared: &Shared, m: &Mob, slot: u8) {
     shared.players.broadcast_near(frame(&gear_packet(m)), cell(m.pos.0), cell(m.pos.2));
@@ -574,6 +619,17 @@ pub(super) fn loose(shared: &Shared, s: Shot) {
     let name = crate::drops::item_name(s.weapon.item).filter(|_| !s.weapon.is_empty()).unwrap_or_default();
     let Some(arrow) = crate::drops::item_named("arrow") else { return };
     let straight = aim(s.from, s.at, 1.0);
+    // A frostbite's ice ball, a snow golem's snowball.
+    if let Some(kind) = crate::throwables::Kind::of_item(name) {
+        let off = if name == "snowball" { 12.0 } else { 14.0 - 4.0 * f64::from(shared.rules.difficulty()) };
+        return shared.throws.hurl(shared, kind, s.by, s.from, scattered(shared, straight, 1.6, off), Stack { count: 1, ..s.weapon }.to_raw());
+    }
+    // A witch's potion.
+    if name == "splash_potion" {
+        let far = (s.at.0 - s.from.0).hypot(s.at.2 - s.from.2);
+        let vel = scattered(shared, straight, if far <= 2.0 { 0.45 } else { 0.75 }, 8.0);
+        return shared.splashes.hurl(shared, (s.by, None), s.from, vel, s.weapon.to_raw());
+    }
     let off = 14.0 - 4.0 * f64::from(shared.rules.difficulty());
     if name == "trident" {
         return send(shared, Launch { owner: s.by, ..Launch::of(s.weapon, s.from, scattered(shared, straight, 1.6, off)) });

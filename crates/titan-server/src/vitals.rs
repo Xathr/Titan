@@ -286,7 +286,7 @@ pub struct Body {
 impl Body {
     /// The fields the game keeps them in.
     pub fn to_nbt(&self) -> Vec<(String, Tag)> {
-        let effects = self.effects.iter().filter_map(|e| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{}", crate::effects::effect_name(e.id)?))), ("amplifier", Tag::Byte(e.amplifier as i8)), ("duration", Tag::Int(e.ticks)), ("show_icon", Tag::Byte(1))]))).collect();
+        let effects = self.effects.iter().copied().filter_map(crate::effects::Effect::to_nbt).collect();
         [
             ("Health", Tag::Float(self.health)),
             ("foodLevel", Tag::Int(self.food)),
@@ -301,10 +301,7 @@ impl Body {
 
     pub fn from_nbt(tag: &Tag) -> Option<Self> {
         let number = |key: &str| tag.get(key).and_then(crate::script::snbt::number).filter(|n| n.is_finite());
-        let effects = tag.get("active_effects").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|e| {
-            let whole = |key: &str| e.get(key).and_then(crate::script::snbt::number).unwrap_or(0.0) as i32;
-            Some(crate::effects::Effect { id: crate::effects::effect_id(e.get("id")?.as_str()?)?, amplifier: whole("amplifier") as u8, ticks: whole("duration") })
-        });
+        let effects = tag.get("active_effects").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(crate::effects::Effect::from_nbt);
         Some(Self { health: number("Health")? as f32, food: number("foodLevel").unwrap_or(20.0) as i32, saturation: number("foodSaturationLevel").unwrap_or(5.0) as f32, exhaustion: number("foodExhaustionLevel").unwrap_or(0.0) as f32, absorption: number("AbsorptionAmount").unwrap_or(0.0) as f32, effects: effects.collect() })
     }
 }

@@ -45,6 +45,11 @@ pub fn id(name: &str) -> Option<i32> {
     NAMES.iter().position(|n| *n == name).map(|i| i as i32)
 }
 
+/// Whether a particle is told by its id alone.
+pub fn plain(name: &str) -> bool {
+    id(name).is_some() && !matches!(name, "block" | "block_marker" | "falling_dust" | "dust_pillar" | "block_crumble" | "dust" | "dust_color_transition" | "entity_effect" | "tinted_leaves" | "flash" | "effect" | "instant_effect" | "dragon_breath" | "sculk_charge" | "shriek" | "item" | "vibration" | "trail" | "geyser" | "geyser_base" | "geyser_poof" | "geyser_plume" | "current_down" | "bubble_column_up")
+}
+
 /// What a particle carries after its id, made from the words after its name
 /// in `/particle` (or sensible defaults). `None` for the few types whose
 /// details cannot be given that way (vibrations, trails and the like).

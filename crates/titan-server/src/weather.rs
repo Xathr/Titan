@@ -446,7 +446,7 @@ fn thunderclap(shared: &Shared, x: i32, z: i32, now: i64) {
     let spot = (f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5);
     let on_rod = shared.world.block_at_resident(at.0, at.1 - 1, at.2).is_some_and(|s| shared.world.blocks().name_of(s).ends_with("lightning_rod"));
     // Now and then it brings a skeleton horse, waiting for someone to come near.
-    let trap = shared.rules.on(rule::SPAWN_MOBS) && !on_rod && f64::from(chance(1 << 24)) / f64::from(1 << 24) < f64::from(shared.rules.difficulty()) * 0.75 * 0.01;
+    let trap = shared.rules.on(rule::SPAWN_MOBS) && !on_rod && f64::from(chance(1 << 24)) / f64::from(1 << 24) < crate::dwell::hard_at(shared, spot.0, spot.2) * 0.01;
     if trap {
         if let Some(id) = shared.mobs.summon_with(shared, "skeleton_horse", spot, None) {
             locked(&shared.skies.traps).push((id, now + 18_000));

@@ -1,4 +1,4 @@
-//! Things players throw by hand (`ThrowableItemProjectile`): snowballs, eggs,
+//! Things players throw by hand (`ThrowableItemProjectile`): snowballs, ice balls, eggs,
 //! ender pearls and bottles o' enchanting. Each flies from the thrower's eyes
 //! the way they look, falls a little each tick, and does its work where it
 //! lands: a snowball knocks back (and stings a blaze), an egg may hatch a
@@ -18,6 +18,7 @@ use crate::things::{self, Core, Fields, Keeper, Names, Thing};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
     Snowball,
+    Ice,
     Egg,
     Pearl,
     Bottle,
@@ -28,6 +29,7 @@ impl Kind {
     pub fn of_item(name: &str) -> Option<Self> {
         Some(match name {
             "snowball" => Kind::Snowball,
+            "ice_ball" => Kind::Ice,
             "egg" | "blue_egg" | "brown_egg" => Kind::Egg,
             "ender_pearl" => Kind::Pearl,
             "experience_bottle" => Kind::Bottle,
@@ -39,6 +41,7 @@ impl Kind {
     fn name(self) -> &'static str {
         match self {
             Kind::Snowball => "snowball",
+            Kind::Ice => "ice_ball",
             Kind::Egg => "egg",
             Kind::Pearl => "ender_pearl",
             Kind::Bottle => "experience_bottle",
@@ -48,6 +51,7 @@ impl Kind {
     fn sound(self) -> &'static str {
         match self {
             Kind::Snowball => "entity.snowball.throw",
+            Kind::Ice => "entity.ice_ball.throw",
             Kind::Egg => "entity.egg.throw",
             Kind::Pearl => "entity.ender_pearl.throw",
             Kind::Bottle => "entity.experience_bottle.throw",
@@ -134,11 +138,20 @@ impl Throwables {
     /// A player throws one of `stack` from `eyes`.
     pub fn throw(&self, shared: &Shared, kind: Kind, thrower: (Uuid, i32), eyes: (f64, f64, f64), (yaw, pitch): (f32, f32), stack: Vec<u8>) {
         let core = Core::new(shared, (eyes.0, eyes.1 - 0.1, eyes.2), launch(kind, yaw, pitch)).facing((yaw, pitch));
-        let mut thrown = Thrown { core, kind, thrower, stack, age: 0 };
-        things::born(shared, &mut thrown);
+        self.send(shared, core, kind, thrower, stack);
         if let Some(sound) = crate::sounds::id(kind.sound()) {
             shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::NEUTRAL, pos: eyes, volume: 0.5, pitch: 0.4 }), eyes.0.floor() as i32, eyes.2.floor() as i32);
         }
+    }
+
+    /// A creature (by its entity id, 0 for a dispenser) lets one fly.
+    pub fn hurl(&self, shared: &Shared, kind: Kind, by: i32, from: (f64, f64, f64), vel: (f64, f64, f64), stack: Vec<u8>) {
+        self.send(shared, Core::new(shared, from, vel), kind, (Uuid::nil(), by), stack);
+    }
+
+    fn send(&self, shared: &Shared, core: Core, kind: Kind, thrower: (Uuid, i32), stack: Vec<u8>) {
+        let mut thrown = Thrown { core, kind, thrower, stack, age: 0 };
+        things::born(shared, &mut thrown);
         self.list.lock().unwrap_or_else(|e| e.into_inner()).push(thrown);
     }
 
@@ -150,7 +163,8 @@ impl Throwables {
         }
         let blocks = shared.world.blocks();
         let players = shared.players.targets_all();
-        let bodies = shared.mobs.bodies();
+        let mut bodies = shared.mobs.bodies();
+        bodies.extend(shared.fight.boxes().into_iter().map(|b| (b.0, b.1, b.3)));
         let mut landed = Vec::new();
         // Pearls go with whoever threw them.
         if shared.rules.on(crate::gamerules::rule::PEARLS_VANISH) {
@@ -185,7 +199,7 @@ impl Throwables {
                 let nobodys = t.thrower.1 == 0;
                 if let Some((uuid, _)) = players.iter().find(|(uuid, p)| (nobodys || *uuid != t.thrower.0 || t.age > 4) && inside(*p, 0.3, 1.8)) {
                     hit = Some((Landed::Player(*uuid), at));
-                } else if let Some(b) = bodies.iter().find(|b| inside(b.1, (b.2 / 2.0).clamp(0.2, 2.0), b.2)) {
+                } else if let Some(b) = bodies.iter().find(|b| (b.0 != t.thrower.1 || t.age > 4) && inside(b.1, (b.2 / 2.0).clamp(0.2, 2.0), b.2)) {
                     hit = Some((Landed::Creature(b.0), at));
                 } else if solid {
                     // It stops just short of the block.
@@ -234,7 +248,7 @@ impl Keeper for Throwables {
     }
 
     fn make(&self, _: &Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
-        let Some(kind) = [Kind::Snowball, Kind::Egg, Kind::Pearl, Kind::Bottle].into_iter().find(|k| k.name() == kind) else { return false };
+        let Some(kind) = [Kind::Snowball, Kind::Ice, Kind::Egg, Kind::Pearl, Kind::Bottle].into_iter().find(|k| k.name() == kind) else { return false };
         let mut t = Thrown { core, kind, thrower: (Uuid::nil(), 0), stack: vec![0], age: 0 };
         if set(&mut t) {
             self.list.lock().unwrap_or_else(|e| e.into_inner()).push(t);
@@ -248,7 +262,7 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
     use titan_protocol::packets::play::{EntityEvent, RemoveEntities};
     let (x, z) = (t.pos.0.floor() as i32, t.pos.2.floor() as i32);
     // The bits it breaks into (the client knows them by kind).
-    if matches!(t.kind, Kind::Snowball | Kind::Egg) {
+    if matches!(t.kind, Kind::Snowball | Kind::Ice | Kind::Egg) {
         shared.players.broadcast_near(frame(&EntityEvent { entity_id: t.id, event: 3 }), x, z);
     }
     shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![t.id] }));
@@ -256,19 +270,28 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
     let far = push.0.hypot(push.1).max(0.01);
     let push = (push.0 / far, push.1 / far);
     match t.kind {
-        Kind::Snowball | Kind::Egg => match what {
-            // A snowball or egg does no harm (but to a blaze, which a snowball stings for 3); it knocks back.
-            Landed::Player(uuid) => shared.players.strike(*uuid, crate::players::Blow { cause: "thrown", by: t.thrower.1, direct: Some(if t.kind == Kind::Snowball { "snowball" } else { "egg" }), push: Some(push), ..Default::default() }),
-            Landed::Creature(id) => {
-                let blaze = shared.mobs.type_of(*id) == Some(14);
-                let damage = if t.kind == Kind::Snowball && blaze { 3.0 } else { 0.0 };
-                shared.mobs.shot(shared, *id, t.pos, Some(t.thrower).filter(|b| b.1 != 0), damage, ("thrown", if t.kind == Kind::Snowball { "snowball" } else { "egg" }));
+        Kind::Snowball | Kind::Ice | Kind::Egg => {
+            // A snowball or egg does no harm (but to a blaze, which a snowball stings for 3); it knocks
+            // back. An ice ball hurts the more the faster it goes.
+            let ice = if t.kind == Kind::Ice { ((t.vel.0.powi(2) + t.vel.1.powi(2) + t.vel.2.powi(2)).sqrt() * 1.3).ceil() as f32 } else { 0.0 };
+            match what {
+                Landed::Player(uuid) => shared.players.strike(*uuid, crate::players::Blow { amount: ice, cause: "thrown", by: t.thrower.1, direct: Some(t.kind.name()), push: Some(push), ..Default::default() }),
+                Landed::Creature(id) if shared.fight.shot(shared, *id, Some(t.thrower).filter(|b| !b.0.is_nil()), ice, false).is_some() => {}
+                Landed::Creature(id) => {
+                    let damage = if t.kind == Kind::Snowball && shared.mobs.type_of(*id) == Some(14) { 3.0 } else { ice };
+                    let what = ("thrown", t.kind.name());
+                    if t.thrower.0.is_nil() {
+                        shared.mobs.shot_by(shared, *id, t.pos, (t.thrower.1 != 0).then_some(t.thrower.1), damage, what);
+                    } else {
+                        shared.mobs.shot(shared, *id, t.pos, Some(t.thrower), damage, what);
+                    }
+                }
+                Landed::Block => {}
             }
-            _ => {}
-        },
+        }
         _ => {}
     }
-    if matches!((t.kind, what), (Kind::Snowball | Kind::Egg, Landed::Block)) {
+    if matches!((t.kind, what), (Kind::Snowball | Kind::Ice | Kind::Egg, Landed::Block)) {
         // (It stopped just short of what it hit.)
         let speed = (t.vel.0.powi(2) + t.vel.1.powi(2) + t.vel.2.powi(2)).sqrt().max(0.01);
         let on = |v: f64, d: f64| (v + d / speed * 0.3).floor() as i32;
@@ -292,6 +315,11 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
             let roll = rand_u32(t.id);
             let xp = 3 + roll % 5 + (roll / 5) % 5;
             shared.orbs.drop_xp(shared, t.pos, xp);
+        }
+        Kind::Ice => {
+            if let Some(sound) = crate::sounds::id("entity.ice_ball.break") {
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::NEUTRAL, pos: t.pos, volume: 0.5, pitch: 0.4 }), x, z);
+            }
         }
         Kind::Snowball => {}
     }

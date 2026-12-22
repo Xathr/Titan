@@ -519,6 +519,12 @@ pub struct Players {
     dim: Option<u8>,
 }
 
+/// Instead of seconds to burn for: out goes the fire.
+pub const DOUSE: u32 = u32::MAX;
+
+/// What the cold lays on a player's speed.
+const COLD: &str = "minecraft:powder_snow";
+
 /// A player with what is in their hands: who, where, and the names of the items in the main hand and the other.
 pub type Holding = (Uuid, (f64, f64, f64), [Option<&'static str>; 2]);
 
@@ -1594,7 +1600,20 @@ impl PlayerSlot<'_> {
     /// Takes on what their effects lay on their attributes.
     pub fn lay_effects(&self, laid: Vec<(&'static str, crate::attributes::Laid)>) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            let cold = m.laid.iter().find(|l| l.1.0 == COLD).cloned();
             m.laid = laid;
+            m.laid.extend(cold);
+            m.worked_from = 0;
+        }
+    }
+
+    /// How far they are frozen through (0 to 1), which slows them.
+    pub fn set_frozen(&self, part: f64) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.laid.retain(|l| l.1.0 != COLD);
+            if part > 0.0 {
+                m.laid.push(("movement_speed", (COLD.to_owned(), -0.05 * part, 0)));
+            }
             m.worked_from = 0;
         }
     }
