@@ -19,6 +19,7 @@ use crate::state::Shared;
 mod gear;
 pub mod leads;
 pub mod script;
+mod spawner;
 use gear::{Piece, gear_packet, weapon_bonus};
 pub use leads::Used;
 
@@ -2310,6 +2311,8 @@ pub struct Mobs {
     state: Mutex<State>,
     /// The game's `entities` files this server wrote, each with a check of what it holds.
     game_files: Mutex<std::collections::HashMap<(i32, i32), u64>>,
+    /// The bodies that are in a creature's way as blocks are: boats and shulkers, this tick.
+    solid: Mutex<Vec<physics::Aabb>>,
     /// Chunks whose light, biomes and structures spawning or wandering asked about before they were
     /// worked out. That is slow (milliseconds a chunk, many times that on a small server),
     /// so it is never done in the tick: they are worked out in the background, and the
@@ -2351,7 +2354,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default() }
     }
 }
 
@@ -3428,46 +3431,7 @@ impl Mobs {
     /// The packets that show every animal to a new arrival.
     pub fn join_packets(&self, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
         for m in self.state().list.iter().filter(|m| m.dead == 0) {
-            titan_protocol::encode_typed(out, &SpawnMob { entity_id: m.id, uuid: m.uuid, kind: m.kind.entity_type(), x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw })?;
-            if m.baby > 0 {
-                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] })?;
-            }
-            if matches!(m.kind, Kind::Villager | Kind::ZombieVillager) {
-                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![villager_data(m)] })?;
-            }
-            if m.size > 0 {
-                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(SLIME_SIZE, i32::from(m.size))] })?;
-            }
-            if !m.gear.is_empty() {
-                titan_protocol::encode_typed(out, &gear_packet(m))?;
-            }
-            if m.saddled {
-                titan_protocol::encode_typed(out, &saddle_packet(m))?;
-            }
-            if m.carried.is_some() {
-                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried)] })?;
-            }
-            if m.kind.boss() {
-                titan_protocol::encode_typed(out, &boss_bar(m))?;
-            }
-            if m.tamed {
-                titan_protocol::encode_typed(out, &tame_data(m))?;
-            }
-            if let Some(scale) = m.marks.scale {
-                out.extend(crate::effects::attribute_packet(m.id, &[(30, scale, Vec::new())]));
-            }
-            // Its variety: a sheep's colour (and whether it is shorn), a cat's coat and so on.
-            let variety = variety_data(m);
-            if !variety.is_empty() {
-                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: variety })?;
-            }
-            if m.sheared && m.kind == Kind::Bee {
-                // A bee carrying nectar.
-                titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, BEE_NECTAR)] })?;
-            }
-            if m.rider.is_some() || !m.props.is_empty() {
-                titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: riders_of(m) })?;
-            }
+            shown(m, out)?;
         }
         // Creatures that ride other creatures, once both have been shown.
         let state = self.state();
@@ -3963,18 +3927,28 @@ impl Mobs {
         }
         let State { list, rng, away, spawners, trials, awake, foes, hearts, lovers, earned, visits, patrol, beds, claimed, dried, fangs, hived, obituaries, knots, .. } = &mut *state;
         leads::tick(shared, list, knots, ticks);
+        {
+            let mut solid = self.solid.lock().unwrap_or_else(|e| e.into_inner());
+            solid.clear();
+            shared.vehicles.hulls(&mut solid);
+            solid.extend(list.iter().filter(|m| m.kind == Kind::Shulker && m.dead == 0).map(|m| physics::Aabb::of(m.pos, m.kind.attr().width, m.kind.attr().height)));
+        }
         if ticks % 20 == 0 && !dried.is_empty() {
             soak_dried_ghasts(shared, dried, list, ticks, rng);
         }
-        if shared.rules.on(crate::gamerules::rule::SPAWNERS) && shared.rules.difficulty() > 0 {
-            run_spawners(shared, &players, list, rng, spawners);
+        if shared.rules.on(crate::gamerules::rule::SPAWNERS) {
+            let light = Light::now(shared, ticks);
+            spawner::run_blocks(shared, &players, &light, list, rng, spawners);
+            spawner::run_carts(shared, &players, &light, list, rng);
             // Trial spawners found among the spawners (from before they were told apart).
             let trial: Vec<_> = spawners.iter().filter(|(p, _)| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| shared.world.blocks().name_of(s) == "trial_spawner")).map(|(p, (k, _))| (*p, *k)).collect();
             for (p, kind) in trial {
                 spawners.remove(&p);
                 trials.entry(p).or_insert_with(|| Trial::new(kind));
             }
-            run_trials(shared, &players, list, rng, trials, ticks);
+            if shared.rules.difficulty() > 0 {
+                run_trials(shared, &players, list, rng, trials, ticks);
+            }
         }
         part("spawners and breeding");
         let mut gone = Vec::new();
@@ -5574,7 +5548,11 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         }
     }
     let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, horizontal_collision: m.view.bumped, fall: f64::from(m.fall), jump_delay: m.view.jump_delay };
-    let landed = physics::tick(&world, &mut body, &build, intent);
+    let landed = {
+        // Boats and shulkers are in the way as blocks are.
+        let solid = shared.mobs.solid.lock().unwrap_or_else(|e| e.into_inner());
+        physics::tick_among(&world, &mut body, &build, intent, &solid)
+    };
     (m.pos, m.vel, m.on_ground, m.fall) = (body.pos, body.vel, body.on_ground, body.fall as f32);
     (m.view.bumped, m.view.jump_delay) = (body.horizontal_collision, body.jump_delay);
     if let Some(fall) = landed {
@@ -8181,16 +8159,7 @@ fn block_here(shared: &Shared, x: i32, y: i32, z: i32) -> &'static str {
 fn natural_spawns(shared: &Shared, players: &[(f64, f64, f64)], monsters: bool, ticks: i64, list: &mut Vec<Mob>, rng: &mut Rng) {
     let chunk_of = |p: &(f64, f64, f64)| (cell(p.0) >> 4, cell(p.2) >> 4);
     // The chunks in memory within eight of a player.
-    let mut near: std::collections::HashSet<(i32, i32)> = std::collections::HashSet::with_capacity(SPAWN_CHUNKS * players.len().min(8));
-    for p in players {
-        let (cx, cz) = chunk_of(p);
-        for dx in -8..=8 {
-            for dz in -8..=8 {
-                near.insert((cx + dx, cz + dz));
-            }
-        }
-    }
-    let loaded: Vec<(i32, i32)> = near.into_iter().filter(|c| shared.world.is_resident(c.0, c.1)).collect();
+    let loaded = shared.world.residents(&shared.world.chunks_near(players, 8));
     if loaded.is_empty() {
         return;
     }
@@ -8237,11 +8206,12 @@ fn natural_spawns(shared: &Shared, players: &[(f64, f64, f64)], monsters: bool, 
     }
     let light = Light::now(shared, ticks);
     shared.world.tick_looked();
-    // A few milliseconds a tick at most: past that the chunks left (they come in no
-    // set order) wait for the next tick, so a slow machine spawns a little slower
+    // A few milliseconds a tick at most: past that the chunks left (it starts anywhere
+    // among them) wait for the next tick, so a slow machine spawns a little slower
     // rather than falling behind.
     let until = clock() + SPAWN_NANOS_A_TICK;
-    for &(cx, cz) in &loaded {
+    let first = (rng.next() % loaded.len() as u64) as usize;
+    for &(cx, cz) in loaded[first..].iter().chain(&loaded[..first]) {
         if clock() > until {
             break;
         }
@@ -8401,6 +8371,23 @@ fn most_together(kind: Kind) -> u32 {
 /// (the game's `SpawnPlacements`).
 fn may_come(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), light: &Light, rng: &mut Rng) -> bool {
     use crate::fluid::Fluid;
+    let right_place = if kind == Kind::Strider {
+        fluid_here(shared, x, y, z) == Some(Fluid::Lava)
+    } else if in_water_spawner(kind) {
+        // In water, with no solid block right over it.
+        let over = cell_flags(shared, x, y + 1, z);
+        fluid_here(shared, x, y, z) == Some(Fluid::Water) && (over & FIRM == 0 || over & PASS != 0)
+    } else {
+        // On the ground: something firm underfoot and two clear blocks, out of any fluid.
+        standable(shared, x, y, z) && fluid_here(shared, x, y, z).is_none() && fluid_here(shared, x, y + 1, z).is_none()
+    };
+    right_place && own_rules(shared, kind, (x, y, z), light, false, rng)
+}
+
+/// A creature's own rules for where it comes into being, which hold for what a spawner
+/// (`spawner`) makes as well, some of them more easily.
+fn own_rules(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), light: &Light, spawner: bool, rng: &mut Rng) -> bool {
+    use crate::fluid::Fluid;
     let below = block_here(shared, x, y - 1, z);
     let water = |y: i32| fluid_here(shared, x, y, z) == Some(Fluid::Water);
     // Near the sea's surface, with water under and over.
@@ -8408,14 +8395,9 @@ fn may_come(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), light: &Lig
     if kind == Kind::Strider {
         // In lava that has air over it.
         let top = (y..y + 64).find(|&h| fluid_here(shared, x, h, z) != Some(Fluid::Lava));
-        return fluid_here(shared, x, y, z) == Some(Fluid::Lava) && top.is_some_and(|h| passable(shared, x, h, z));
+        return top.is_some_and(|h| passable(shared, x, h, z));
     }
     if in_water_spawner(kind) {
-        // In water, with no solid block right over it.
-        let over = cell_flags(shared, x, y + 1, z);
-        if !water(y) || (over & FIRM != 0 && over & PASS == 0) {
-            return false;
-        }
         return match kind {
             Kind::Drowned => {
                 let Some(biome) = light.biome(shared, x, y, z) else { return false };
@@ -8431,13 +8413,10 @@ fn may_come(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), light: &Lig
             _ => surface_water(y),
         };
     }
-    // On the ground: something firm underfoot and two clear blocks, out of any fluid.
-    if !standable(shared, x, y, z) || fluid_here(shared, x, y, z).is_some() || fluid_here(shared, x, y + 1, z).is_some() {
-        return false;
-    }
     // The light an animal needs, whatever the hour: the sky's counts in full.
     let bright = |shared: &Shared| light.seen(shared, x, y, z, 0).is_some_and(|seen| seen > 8);
     match kind {
+        Kind::Slime | Kind::Villager | Kind::IronGolem | Kind::SnowGolem | Kind::Shulker | Kind::Phantom | Kind::WanderingTrader if spawner => true,
         Kind::Bat => {
             // Under the surface, in near darkness, on plain stone.
             let under = shared.world.top_block(x, z).is_some_and(|(top, _)| y < top);
@@ -8453,7 +8432,10 @@ fn may_come(shared: &Shared, kind: Kind, (x, y, z): (i32, i32, i32), light: &Lig
         }
         Kind::Ghast => rng.next() % 20 == 0 && (2..5).all(|d| passable(shared, x, y + d, z)),
         Kind::ZombifiedPiglin | Kind::Piglin | Kind::Hoglin => below != "nether_wart_block",
-        Kind::MagmaCube | Kind::Blaze | Kind::WitherSkeleton => true,
+        Kind::MagmaCube => true,
+        // In any light but the brightest.
+        Kind::Blaze | Kind::Breeze | Kind::Zoglin | Kind::Silverfish | Kind::Endermite => light.seen(shared, x, y, z, light.darken).is_some_and(|seen| seen < 12),
+        Kind::Husk | Kind::Parched | Kind::Stray | Kind::Frostbite if spawner => light.dark(shared, x, y, z, rng),
         // Under the open sky only.
         Kind::Husk | Kind::Stray => light.dark(shared, x, y, z, rng) && open_sky(shared, x, y, z),
         // Three blocks tall.
@@ -9114,6 +9096,51 @@ fn variety_name(m: &Mob) -> Option<String> {
     crate::config_data::registry_entry_name(list, m.look)
 }
 
+/// The packets that show one creature, whatever there is to see of it.
+fn shown(m: &Mob, out: &mut Vec<u8>) -> Result<(), titan_protocol::ProtocolError> {
+    titan_protocol::encode_typed(out, &SpawnMob { entity_id: m.id, uuid: m.uuid, kind: m.kind.entity_type(), x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw })?;
+    if m.baby > 0 {
+        titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] })?;
+    }
+    if matches!(m.kind, Kind::Villager | Kind::ZombieVillager) {
+        titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![villager_data(m)] })?;
+    }
+    if m.size > 0 {
+        titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(SLIME_SIZE, i32::from(m.size))] })?;
+    }
+    if !m.gear.is_empty() {
+        titan_protocol::encode_typed(out, &gear_packet(m))?;
+    }
+    if m.saddled {
+        titan_protocol::encode_typed(out, &saddle_packet(m))?;
+    }
+    if m.carried.is_some() {
+        titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::OptionalBlock(ENDERMAN_CARRIED, m.carried)] })?;
+    }
+    if m.kind.boss() {
+        titan_protocol::encode_typed(out, &boss_bar(m))?;
+    }
+    if m.tamed {
+        titan_protocol::encode_typed(out, &tame_data(m))?;
+    }
+    if let Some(scale) = m.marks.scale {
+        out.extend(crate::effects::attribute_packet(m.id, &[(30, scale, Vec::new())]));
+    }
+    // Its variety: a sheep's colour (and whether it is shorn), a cat's coat and so on.
+    let variety = variety_data(m);
+    if !variety.is_empty() {
+        titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: variety })?;
+    }
+    if m.sheared && m.kind == Kind::Bee {
+        // A bee carrying nectar.
+        titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, BEE_NECTAR)] })?;
+    }
+    if m.rider.is_some() || !m.props.is_empty() {
+        titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: riders_of(m) })?;
+    }
+    Ok(())
+}
+
 /// Tells everyone near which variety a creature is.
 fn show_variety(shared: &Shared, m: &Mob) {
     let entries = variety_data(m);
@@ -9372,50 +9399,6 @@ fn run_trials(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>,
     }
 }
 
-/// `BaseSpawner`: with a player near, now and then a spawner makes from one
-/// to four of its creature round it, unless six are about already.
-fn run_spawners(shared: &Shared, players: &[(f64, f64, f64)], list: &mut Vec<Mob>, rng: &mut Rng, spawners: &mut std::collections::HashMap<(i32, i32, i32), (Kind, u32)>) {
-    for (&(x, y, z), (kind, delay)) in spawners.iter_mut() {
-        let centre = (f64::from(x) + 0.5, f64::from(y) + 0.5, f64::from(z) + 0.5);
-        let near = players.iter().any(|p| (p.0 - centre.0).powi(2) + (p.1 - centre.1).powi(2) + (p.2 - centre.2).powi(2) < SPAWNER_REACH * SPAWNER_REACH);
-        if !near || !shared.world.is_resident(x >> 4, z >> 4) {
-            continue;
-        }
-        if *delay > 0 {
-            *delay -= 1;
-            continue;
-        }
-        // The spawner is gone (broken): it makes nothing more.
-        if shared.world.block_at_resident(x, y, z).is_none_or(|s| !matches!(shared.world.blocks().name_of(s), "spawner" | "trial_spawner")) {
-            *delay = u32::MAX;
-            continue;
-        }
-        let about = list.iter().filter(|m| m.kind == *kind && m.dead == 0 && (m.pos.0 - centre.0).abs() < 9.0 && (m.pos.1 - centre.1).abs() < 5.0 && (m.pos.2 - centre.2).abs() < 9.0).count();
-        if about >= 6 {
-            continue;
-        }
-        let mut made = false;
-        for _ in 0..4 {
-            // Up to four blocks off sideways, nearer more often, and a level up or down.
-            let (sx, sy, sz) = ((f64::from(x) + 0.5 + (rng.unit() - rng.unit()) * 4.0).floor() as i32, y + (rng.next() % 3) as i32 - 1, (f64::from(z) + 0.5 + (rng.unit() - rng.unit()) * 4.0).floor() as i32);
-            if passable(shared, sx, sy, sz) && passable(shared, sx, sy + 1, sz) && firm(shared, sx, sy - 1, sz) {
-                let m = make(shared, *kind, (f64::from(sx) + 0.5, f64::from(sy), f64::from(sz) + 0.5), None, rng);
-                // The puff of smoke round what was made.
-                shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 20 }), sx, sz);
-                list.push(m);
-                made = true;
-            }
-        }
-        // It waits again only once it has made something; failing, it tries next tick.
-        if made {
-            *delay = rng.range(SPAWNER_DELAY.0, SPAWNER_DELAY.1) as u32;
-            // The spawner's burst of flame and smoke.
-            shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2004, pos: (x, y, z), data: 0 }), x, z);
-        }
-    }
-    spawners.retain(|_, (_, delay)| *delay != u32::MAX);
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -9538,10 +9521,18 @@ mod tests {
         assert!(!shared.mobs.use_egg(&shared, "stone", (0, -61, 0), (0, -60, 0)));
         // With a player near, it makes skeletons round it in time.
         let players = [(3.5, -60.0, 6.5)];
+        let (day, night) = (Light { darken: 0, thunder: false, moon: 0.0 }, Light { darken: 11, thunder: false, moon: 0.0 });
+        for c in [(0, 0), (-1, 0), (0, -1), (-1, -1)] {
+            shared.world.work_out_light(c.0, c.1);
+        }
         let mut state = shared.mobs.state();
         let State { list, rng, spawners, .. } = &mut *state;
         for _ in 0..900 {
-            run_spawners(&shared, &players, list, rng, spawners);
+            spawner::run_blocks(&shared, &players, &day, list, rng, spawners);
+        }
+        assert!(!list.iter().any(|m| m.kind == Kind::Skeleton), "in broad daylight");
+        for _ in 0..900 {
+            spawner::run_blocks(&shared, &players, &night, list, rng, spawners);
         }
         assert!(list.iter().any(|m| m.kind == Kind::Skeleton), "the spawner made nothing");
     }
@@ -10144,9 +10135,10 @@ mod tests {
             people_structures(&shared, &players, &mut state);
         }
         eprintln!("spawners known: {:?}", state.spawners);
+        let night = Light { darken: 11, thunder: false, moon: 0.0 };
         let State { list, rng, spawners, .. } = &mut *state;
         for _ in 0..900 {
-            run_spawners(&shared, &players, list, rng, spawners);
+            spawner::run_blocks(&shared, &players, &night, list, rng, spawners);
         }
         eprintln!("made: {:?}", list.iter().map(|m| (m.kind, m.pos)).collect::<Vec<_>>());
         assert!(!list.is_empty());

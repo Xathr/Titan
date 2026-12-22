@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Portals take everything.** Creatures, boats, minecarts and dropped items go through nether portals, end portals and end gateways, with what they hold and whoever rides them. Before, only players did.
+- **Spawners mind the light.** Torches round a spawner stop it, as they should: Titan's used to ignore light. Spawner minecarts spawn as well, with their own settings, and spawners put creatures wherever they fit rather than only on the ground.
+- **Boats and shulkers are solid to creatures.** They bump into them and can stand on them.
+- **Growth checked against the game.** Everything that grows was run side by side with the game's own code. Fixed on the way: grass dies under slabs, stairs and farmland that shut out the light, chorus plants show their joints, and trees grow through leaves and come out whole at the edge of the loaded land.
+- **Quicker saves and stops.** After an update the server made the land again just to compare it while saving, so a stop could take half a minute. It takes about a second now, and spawning costs less with many players on.
 - **Things grow as they do in the game.** Random ticks now follow the game's own rules: each loaded chunk near players is looked at once a tick however many players are there, and every block that should do something does. Sugar cane, cactus (with its flowers), bamboo, kelp, cave, twisting and weeping vines, nether wart, cocoa, sweet berries, pumpkins and melons, torchflowers, pitcher plants, chorus, mushrooms, mangrove propagules and amethyst all grow. Crops grow faster on wet farmland and slower when crowded.
 - **Copper weathers, dripstone drips.** Copper turns green at the game's pace, held back by fresher copper near it, doors and chests in one piece. Stalactites grow, fill cauldrons and dry mud into clay. Eyeblossoms open at night, turtle eggs crack and hatch, and portals let the odd zombified piglin through.
 - **Saplings grow the game's own trees,** four spruce, jungle, dark oak or pale oak saplings a big one, some with a bee nest when flowers are near.

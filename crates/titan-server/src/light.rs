@@ -102,6 +102,11 @@ fn occludes(from: u8, to: u8, direction: usize) -> bool {
     (0..16).all(|r| fa[r] | fb[r] == 0xFFFF)
 }
 
+/// Whether the block over another keeps all light from its top (`getLightDampeningInto`).
+pub fn closed_above(state: u16, above: u16, dampening: u8) -> bool {
+    dampening >= 15 || occludes(shape_of(state), shape_of(above), 1)
+}
+
 /// What a chunk and the blocks round it are made of, for lighting: each cell's dampening,
 /// emission and shape, over a square of `width` columns with the chunk in its middle.
 pub struct Region {

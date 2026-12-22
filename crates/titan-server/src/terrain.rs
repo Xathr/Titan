@@ -233,14 +233,28 @@ impl Vanilla {
         let decorator = made.decorator();
         let flags = decorator.flags();
         let palette = made.palette();
-        // The generator's number for each state; what it never makes counts as stone, or air
-        // where it is nothing solid.
+        // The generator's number for each state. What it never makes counts as the same block
+        // set another way (leaves a player put down, flowing water), else as other leaves for
+        // leaves, stone for what is solid and air for what is not.
         let mut numbers: std::collections::HashMap<u16, u16> = std::collections::HashMap::new();
         for (i, state) in self.states.iter().enumerate() {
             numbers.entry(*state).or_insert(i as u16);
         }
+        let names = crate::anvil::States::get();
+        let mut named: std::collections::HashMap<&str, u16> = std::collections::HashMap::new();
+        for (i, state) in self.states.iter().enumerate().filter(|(_, s)| **s != 0) {
+            named.entry(names.name(*state)).or_insert(i as u16);
+        }
         let stone = (0..palette.len()).find(|i| palette.name(*i as u16) == "stone").unwrap_or(0) as u16;
-        let number = |state: u16| numbers.get(&state).copied().unwrap_or_else(|| if crate::physics::boxes_of(state).is_empty() { 0 } else { stone });
+        let leaves = named.get("oak_leaves").copied().unwrap_or(stone);
+        let number = |state: u16| {
+            numbers.get(&state).copied().unwrap_or_else(|| match names.name(state) {
+                name if named.contains_key(name) => named[name],
+                name if name.ends_with("_leaves") => leaves,
+                _ if crate::physics::boxes_of(state).is_empty() => 0,
+                _ => stone,
+            })
+        };
         let mut land: std::collections::HashMap<(i32, i32), Land> = std::collections::HashMap::new();
         let read = |c: (i32, i32), land: &mut std::collections::HashMap<(i32, i32), Land>| {
             land.entry(c).or_insert_with(|| {

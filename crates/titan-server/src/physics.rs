@@ -611,6 +611,11 @@ fn push(body: &mut Body, speed: f64, input: (f64, f64), yaw: f32) {
 /// tiny movement dropped, a jump if it wants one (or a kick up in water), then
 /// moved through air, water or lava. Returns how far it fell if it landed.
 pub fn tick(world: &World<'_>, body: &mut Body, build: &Build, intent: Intent) -> Option<f64> {
+    tick_among(world, body, build, intent, &[])
+}
+
+/// The same with other bodies in the way.
+pub fn tick_among(world: &World<'_>, body: &mut Body, build: &Build, intent: Intent, others: &[Aabb]) -> Option<f64> {
     for v in [&mut body.vel.0, &mut body.vel.2, &mut body.vel.1] {
         if v.abs() < 0.003 {
             *v = 0.0;
@@ -648,7 +653,7 @@ pub fn tick(world: &World<'_>, body: &mut Body, build: &Build, intent: Intent) -
     if in_water || in_lava {
         let drag = if in_water { 0.8 } else { 0.5 };
         push(body, 0.02, intent.strafe.unwrap_or((0.0, intent.speed)), intent.yaw);
-        landed = move_body(world, body, build);
+        landed = move_among(world, body, build, others);
         if in_water {
             body.vel = (body.vel.0 * drag, body.vel.1 * 0.8, body.vel.2 * drag);
         } else {
@@ -684,7 +689,7 @@ pub fn tick(world: &World<'_>, body: &mut Body, build: &Build, intent: Intent) -
             body.vel.2 = body.vel.2.clamp(-0.15, 0.15);
             body.vel.1 = body.vel.1.max(-0.15);
         }
-        landed = move_body(world, body, build);
+        landed = move_among(world, body, build, others);
         if intent.climbs && body.horizontal_collision {
             body.vel.1 = 0.2;
             body.fall = 0.0;

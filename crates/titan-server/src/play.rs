@@ -1853,11 +1853,19 @@ where
                     w.write_all(&updates).await.map_err(ProtocolError::from)?;
                 }
                 // Standing in a portal: at once in creative and spectator, after four seconds otherwise.
-                let in_any = !vitals.is_dead() && (crate::portal::inside(&shared, slot.position()) || crate::portal::in_end_portal(&shared, slot.position()) || (shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position())));
+                // (Whoever rides goes when what they ride does.)
+                let in_any = !vitals.is_dead() && !rides(&shared, slot.uuid()) && (crate::portal::inside(&shared, slot.position()) || crate::portal::in_end_portal(&shared, slot.position()) || (shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position())));
                 if in_any {
                     clear_since = None;
                 }
-                if crate::portal::inside(&shared, slot.position()) && !vitals.is_dead() {
+                if !in_any {
+                    in_portal_since = None;
+                    // Out of the portal they came by once clear of it for half a second.
+                    if !out_of_portal && !awaiting_teleport {
+                        let since = *clear_since.get_or_insert(now);
+                        out_of_portal = now.duration_since(since) >= std::time::Duration::from_millis(500);
+                    }
+                } else if crate::portal::inside(&shared, slot.position()) {
                     let since = *in_portal_since.get_or_insert(now);
                     let delay = shared.rules.number(if matches!(slot.game_mode(), 1 | 3) { crate::gamerules::rule::PORTAL_CREATIVE_DELAY } else { crate::gamerules::rule::PORTAL_DELAY });
                     let wait = std::time::Duration::from_millis(50 * delay.max(0) as u64);
@@ -1865,23 +1873,14 @@ where
                     if out_of_portal && allowed && shared.other().is_some() && now.duration_since(since) >= wait {
                         travel = Some((1 - shared.dim.min(1), None, 3));
                     }
-                } else if shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position()) && !vitals.is_dead() {
+                } else if shared.dim == 2 && crate::portal::in_gateway(&shared, slot.position()) {
                     // An end gateway: out to the far islands, or back.
                     if out_of_portal {
                         travel = Some((2, None, 3));
                     }
-                } else if crate::portal::in_end_portal(&shared, slot.position()) && !vitals.is_dead() {
+                } else if out_of_portal {
                     // An end portal takes you at once: into the end, or out of it home.
-                    if out_of_portal {
-                        travel = Some((if shared.dim == 2 { 0 } else { 2 }, None, if shared.dim == 2 { 0 } else { 3 }));
-                    }
-                } else {
-                    in_portal_since = None;
-                    // Out of the portal they came by once clear of it for half a second.
-                    if !out_of_portal && !awaiting_teleport {
-                        let since = *clear_since.get_or_insert(now);
-                        out_of_portal = now.duration_since(since) >= std::time::Duration::from_millis(500);
-                    }
+                    travel = Some((if shared.dim == 2 { 0 } else { 2 }, None, if shared.dim == 2 { 0 } else { 3 }));
                 }
             }
             _ = ticker.tick() => {
@@ -1953,7 +1952,8 @@ where
                 slot.apply_move(&PlayerMove { position: Some(to), rotation: Some((0.0, 0.0)), on_ground: true });
             }
             in_portal_since = None;
-            out_of_portal = !by_portal;
+            // (On what they ride they come out in the portal too.)
+            out_of_portal = !by_portal && !crate::portal::inside(&shared, to);
             clear_since = None;
             awaiting_teleport = true;
             center = ((to.0.floor() as i32) >> 4, (to.2.floor() as i32) >> 4);
@@ -1982,6 +1982,11 @@ where
             vitals.forget_fall();
         }
     }
+}
+
+/// Whether a player rides anything.
+fn rides(shared: &Shared, who: uuid::Uuid) -> bool {
+    shared.vehicles.mount_id(who).is_some() || shared.mobs.mount_id(who).is_some()
 }
 
 /// Where a player comes back to: their bed, or beside their respawn anchor (which it takes a

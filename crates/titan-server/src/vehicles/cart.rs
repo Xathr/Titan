@@ -43,7 +43,7 @@ pub struct Running {
     pub success: i32,
     ran: i64,
     /// What a spawner or command block has besides, as it was given.
-    own: Fields,
+    pub(super) own: Fields,
 }
 
 impl Default for Running {

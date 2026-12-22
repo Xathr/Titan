@@ -304,6 +304,8 @@ fn flat_state(y: i32) -> u16 {
 
 /// How many blocks of each section random looks matter to.
 type Living = [u16; SECTIONS];
+/// How far, the chunks players were in, and the chunks that near to them.
+type NearPlayers = (i32, Vec<(i32, i32)>, Arc<Vec<(i32, i32)>>);
 /// The same, with the chunk it was counted in.
 type CountedLiving = (std::sync::Weak<Vec<Section>>, Arc<Living>);
 
@@ -604,7 +606,9 @@ pub struct World {
     grown_saved: Mutex<std::time::Instant>,
     /// Regions saved on disk whose chunks are not in memory: they are read the first time
     /// something in them is needed, and let go again when nobody is near (see `unload_far`).
-    unloaded: RwLock<HashSet<(i32, i32)>>,
+    unloaded: RwLock<HashSet<(i32, i32), ChunkHash>>,
+    /// The chunks near players when last asked for, by how far (see [`World::chunks_near`]).
+    near_players: Mutex<Vec<NearPlayers>>,
     /// Held while saving, so regions are not let go of while they are being written.
     saving: Mutex<()>,
     /// Held while a region is read from disk, so two threads do not both read the same one.
@@ -703,6 +707,7 @@ impl World {
             grown: Mutex::default(),
             grown_saved: Mutex::new(std::time::Instant::now()),
             unloaded: RwLock::default(),
+            near_players: Default::default(),
             saving: Mutex::default(),
             reading: Mutex::default(),
             biome_changes: Mutex::default(),
@@ -749,7 +754,7 @@ impl World {
             }
         };
         let mut world = Self::with_generator(biome, blocks, kind, seed);
-        world.unloaded = RwLock::new(saved);
+        world.unloaded = RwLock::new(saved.into_iter().collect());
         world.storage = Some(storage);
         if kind.is_generated() {
             world.gen_store = crate::genstore::GenStore::open(dir, &crate::land::store_name(kind), seed);
@@ -930,17 +935,8 @@ impl World {
 
     /// The blocks of an unedited chunk, from the cache when it is there.
     fn generated(&self, key: (i32, i32)) -> Arc<Vec<Section>> {
-        if let Some(flat) = &self.flat_sections {
-            return flat.clone();
-        }
-        if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).section(key) {
+        if let Some(found) = self.made_before(key, true) {
             return found;
-        }
-        // Made before and kept on disk: read back instead of made again.
-        if let Some(kept) = self.gen_store.as_ref().and_then(|s| s.get(key, self.blocks.state_count)) {
-            let kept = Arc::new(kept);
-            self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, kept.clone());
-            return kept;
         }
         let made = Arc::new(self.generator.chunk(key.0, key.1));
         if let Some(store) = &self.gen_store {
@@ -948,6 +944,22 @@ impl World {
         }
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, made.clone());
         made
+    }
+
+    /// A chunk as it was made, if it need not be made for that: from memory, or from the disk
+    /// (and then `keep`t in memory or not).
+    fn made_before(&self, key: (i32, i32), keep: bool) -> Option<Arc<Vec<Section>>> {
+        if let Some(flat) = &self.flat_sections {
+            return Some(flat.clone());
+        }
+        if let Some(found) = self.cache.lock().unwrap_or_else(|e| e.into_inner()).section(key) {
+            return Some(found);
+        }
+        let kept = Arc::new(self.gen_store.as_ref()?.get(key, self.blocks.state_count)?);
+        if keep {
+            self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, kept.clone());
+        }
+        Some(kept)
     }
 
     /// Keeps the land round the players (their block positions) in memory. Returns the chunks
@@ -989,6 +1001,40 @@ impl World {
     /// Says that a [`World::fetch`] is about to run (or that it could not).
     pub fn fetching(&self, now: bool) {
         self.fetching.store(now, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// The chunks within `reach` of any of the players, each once and in order. Worked out
+    /// anew only when one of them has come into another chunk.
+    pub fn chunks_near(&self, players: &[(f64, f64, f64)], reach: i32) -> Arc<Vec<(i32, i32)>> {
+        let mut homes: Vec<(i32, i32)> = players.iter().map(|p| (p.0.floor() as i32 >> 4, p.2.floor() as i32 >> 4)).collect();
+        homes.sort_unstable();
+        homes.dedup();
+        let mut known = self.near_players.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(list) = known.iter().find(|k| k.0 == reach && k.1 == homes) {
+            return list.2.clone();
+        }
+        let mut chunks: Vec<(i32, i32)> = homes.iter().flat_map(|h| (-reach..=reach).flat_map(move |x| (-reach..=reach).map(move |z| (h.0 + x, h.1 + z)))).collect();
+        chunks.sort_unstable();
+        chunks.dedup();
+        chunks.shrink_to_fit();
+        let list = Arc::new(chunks);
+        known.retain(|k| k.0 != reach);
+        known.push((reach, homes, list.clone()));
+        list
+    }
+
+    /// Those of the chunks whose blocks are in memory (see [`World::is_resident`]).
+    pub fn residents(&self, keys: &[(i32, i32)]) -> Vec<(i32, i32)> {
+        let made = self.generator.kind().is_generated();
+        let unloaded = self.unloaded.read().unwrap_or_else(|e| e.into_inner());
+        let mut out: Vec<(i32, i32)> = keys.iter().filter(|k| unloaded.is_empty() || !unloaded.contains(&region_of(k.0, k.1))).copied().collect();
+        drop(unloaded);
+        if made {
+            let edited = self.read();
+            let cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            out.retain(|k| edited.contains_key(k) || cache.sections.contains_key(k));
+        }
+        out
     }
 
     /// Whether a chunk's blocks are in memory (edited, or recently made), so
@@ -1056,7 +1102,7 @@ impl World {
                         continue;
                     }
                     let section = &sections[i];
-                    let found = if many >= 64 {
+                    let found = if many >= 8 {
                         (0..SECTION_VOLUME).find_map(|_| Some(roll()).filter(|n| lives(section.get(*n))))
                     } else {
                         (0..SECTION_VOLUME).filter(|n| lives(section.get(*n))).nth(nth)
@@ -1254,10 +1300,12 @@ impl World {
             // written into it; a chunk edited back to how it started is taken out.
             let mut partial = Vec::with_capacity(changed.len());
             for &key in &changed {
-                let ground = self.generated(key);
+                // Making the land again only to see whether it is back as it was costs far more
+                // than writing it.
+                let ground = self.made_before(key, false);
                 let copied = self.read().get(&key).map(|c| c.sections.clone());
                 let block_entities = self.block_entities_of(key);
-                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || !Chunk::from_sections(sections.clone()).matches(&ground)).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities));
+                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || ground.as_ref().is_none_or(|g| !Chunk::from_sections(sections.clone()).matches(g))).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities));
                 partial.push((key, data));
             }
             match storage.update(region, &partial) {
@@ -1274,9 +1322,9 @@ impl World {
                 }
             }
             // Serialise while holding the lock (CPU only), write after letting go of it.
-            // Make the unedited versions first, without the lock: that can take a while.
+            // Get the unedited versions first, without the lock: that can take a while.
             let keys: Vec<(i32, i32)> = self.read().keys().filter(|key| region_of(key.0, key.1) == region).copied().collect();
-            let grounds: HashMap<(i32, i32), Arc<Vec<Section>>> = keys.iter().map(|&key| (key, self.generated(key))).collect();
+            let grounds: HashMap<(i32, i32), Arc<Vec<Section>>> = keys.iter().filter_map(|&key| Some((key, self.made_before(key, false)?))).collect();
             let biomes: HashMap<(i32, i32), Vec<Vec<i32>>> = keys.iter().map(|&(x, z)| ((x, z), self.biomes_of(x, z))).collect();
             let block_entities: HashMap<(i32, i32), Vec<crate::nbt::Tag>> = keys.iter().map(|&key| (key, self.block_entities_of(key))).collect();
             // Only copied under the lock (quick); compared and encoded after, so a save

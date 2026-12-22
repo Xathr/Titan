@@ -109,6 +109,10 @@ fn raise(shared: &Shared, feature: &'static str, from: Pos, before: Vec<(Pos, u1
     let Some(here) = shared.arc().filter(|_| shared.world.grows_trees()) else { return false };
     let work = move || {
         let world = &here.world;
+        // A tree by the edge of the land in memory reaches into the land beside it.
+        for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
+            let _ = world.block_at(from.0 + x * 16, from.1, from.2 + z * 16);
+        }
         for (p, _) in &before {
             let _ = here.take_block(*p);
         }
@@ -338,16 +342,18 @@ pub fn frost_gone(shared: &Shared, pos: (i32, i32, i32)) {
 }
 
 /// The chunks near players, where the land lives: each once, however many are near it.
-fn living(shared: &Shared) -> Vec<(i32, i32)> {
+fn living(shared: &Shared) -> std::sync::Arc<Vec<(i32, i32)>> {
     let reach = i32::from(shared.config.view_distance).min(REACH);
-    let mut homes: Vec<(i32, i32)> = shared.players.positions().iter().map(|p| (p.0.floor() as i32 >> 4, p.2.floor() as i32 >> 4)).collect();
-    homes.sort_unstable();
-    homes.dedup();
-    let mut chunks: Vec<(i32, i32)> = homes.iter().flat_map(|h| (-reach..=reach).flat_map(move |x| (-reach..=reach).map(move |z| (h.0 + x, h.1 + z)))).collect();
-    chunks.extend(shared.script.forced(shared.dim));
-    chunks.sort_unstable();
-    chunks.dedup();
-    chunks
+    let chunks = shared.world.chunks_near(&shared.players.positions(), reach);
+    let forced = shared.script.forced(shared.dim);
+    if forced.is_empty() {
+        return chunks;
+    }
+    let mut all = (*chunks).clone();
+    all.extend(forced);
+    all.sort_unstable();
+    all.dedup();
+    std::sync::Arc::new(all)
 }
 
 /// Every tick: looks at a few random blocks of the land near players.
@@ -377,5 +383,30 @@ mod tests {
             assert!(log.starts_with(name) && leaves.starts_with(name) && least >= 4);
         }
         assert!(species("mangrove_propagule").is_none() && species("stone").is_none());
+    }
+
+    /// A tree at the corner of a chunk whose neighbours are not in memory comes out whole, and
+    /// leaves a player put in its way (a state the generator never makes) do not stop it.
+    #[test]
+    #[ignore = "makes real land: 40 s unless built for release"]
+    fn a_tree_grows_over_the_edge_of_what_is_in_memory() {
+        let config = crate::config::Config { world_dir: Default::default(), world_type: "vanilla".to_owned(), online_mode: false, plugins: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap().with_nether().unwrap();
+        let world = &shared.world;
+        let at = (1600, 250, 1600);
+        let put = |p: Pos, block: &str| shared.edit_block(p, world.blocks().parse_state(block).unwrap()).unwrap();
+        put((at.0, at.1 - 1, at.2), "dirt");
+        put(at, "oak_sapling");
+        for y in 2..5 {
+            put((at.0, at.1 + y, at.2), "oak_leaves[persistent=true,distance=7]");
+        }
+        assert!(!world.is_resident(99, 99));
+        assert!(raise(&shared, "oak", at, vec![(at, world.blocks().state_of("oak_sapling").unwrap())]));
+        let name = |p: Pos| world.blocks().name_of(world.block_at(p.0, p.1, p.2).unwrap());
+        assert_eq!(name((at.0, at.1 + 2, at.2)), "oak_log", "up through the leaves");
+        let leaves = |x: i32, z: i32| (0..3).flat_map(|a| (0..3).flat_map(move |b| (0..10).map(move |y| (a, y, b)))).filter(|(a, y, b)| name((at.0 + a * x, at.1 + y, at.2 + b * z)) == "oak_leaves").count();
+        for (x, z) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            assert!(leaves(x, z) > 8, "leaves on every side");
+        }
     }
 }

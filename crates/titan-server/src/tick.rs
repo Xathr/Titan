@@ -201,6 +201,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         lap.mark("redstone");
         shared.keep.load(shared);
         shared.vehicles.tick(shared);
+        crate::crossing::tick(shared);
         lap.mark("vehicles");
         shared.splashes.tick(shared);
         shared.throws.tick(shared);

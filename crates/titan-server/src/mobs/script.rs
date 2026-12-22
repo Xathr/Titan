@@ -301,6 +301,56 @@ impl Mobs {
         .unwrap_or(false)
     }
 
+    /// Every living creature that can go through a portal by itself: not one that rides
+    /// something, nor a wither.
+    pub fn travellers(&self) -> Vec<Frame> {
+        let grown = |m: &Mob| if m.baby > 0 { 0.5 } else { 1.0 };
+        self.state().list.iter().filter(|m| m.dead == 0 && m.mount.is_none() && !m.kind.boss()).map(|m| (m.id, m.pos, m.kind.attr().width * grown(m), m.kind.attr().height * grown(m))).collect()
+    }
+
+    /// The creatures that ride one with this entity id.
+    pub fn riding(&self, on: i32) -> Vec<i32> {
+        self.state().list.iter().filter(|m| m.dead == 0 && m.mount == Some(on)).map(|m| m.id).collect()
+    }
+
+    /// The players that ride a creature.
+    pub fn players_on(&self, id: i32) -> Vec<Uuid> {
+        self.with(id, |m| m.rider.iter().chain(&m.passengers).map(|r| r.0).collect()).unwrap_or_default()
+    }
+
+    /// Moves a creature into another world as it is, under the same entity id. `None` if it is
+    /// not here.
+    pub fn hand_over(&self, here: &Shared, there: &Shared, id: i32, to: (f64, f64, f64), turned: bool) -> Option<i32> {
+        let mut m = {
+            let mut state = self.state();
+            let i = state.list.iter().position(|m| m.id == id && m.dead == 0)?;
+            state.list.remove(i)
+        };
+        here.players.broadcast(frame(&RemoveEntities { entity_ids: vec![id] }));
+        if m.view.lead.take().is_some()
+            && let Some(item) = crate::drops::item_named("lead")
+        {
+            here.drops.spawn(&here.players, here.next_entity_id(), m.pos, crate::drops::stack_of(item, 1));
+        }
+        (m.pos, m.sent, m.fall) = (to, to, 0.0);
+        if turned {
+            (m.vel, m.yaw) = ((-m.vel.2, m.vel.1, m.vel.0), m.yaw + 90.0);
+        }
+        m.sent_yaw = m.yaw;
+        // What it knew of the world it left means nothing here.
+        (m.target, m.door, m.hive, m.bed, m.work, m.meet, m.chest) = (None, None, None, None, None, None, None);
+        (m.mount, m.rider, m.hunting, m.prey, m.asleep) = (None, None, false, None, false);
+        m.path.clear();
+        m.passengers.clear();
+        m.props.clear();
+        m.home = m.home.map(|_| (cell(to.0) >> 4, cell(to.2) >> 4));
+        let mut out = Vec::new();
+        let _ = shown(&m, &mut out);
+        there.players.broadcast(out.into());
+        there.mobs.state().list.push(m);
+        Some(id)
+    }
+
     /// Which of these creatures still ride the vehicles they are said to.
     pub fn mounted(&self, pairs: &[(i32, i32)]) -> Vec<i32> {
         let state = self.state();
@@ -395,6 +445,16 @@ pub(super) fn show_gear(shared: &Shared, m: &Mob, emptied: &[u8]) {
     if !packet.entries.is_empty() {
         shared.players.broadcast(frame(&packet));
     }
+}
+
+/// Gives a creature what this NBT has over what it came with, where it is.
+pub(super) fn dress_over(shared: &Shared, m: &mut Mob, tag: &Tag) {
+    let mut all = whole(m);
+    crate::script::snbt::merge(&mut all, tag);
+    if let Tag::Compound(fields) = &mut all {
+        fields.retain(|(k, _)| k != "Pos");
+    }
+    dress(shared, m, &all);
 }
 
 /// Changes a creature to what its NBT says and shows it.

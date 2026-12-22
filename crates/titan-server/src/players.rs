@@ -1151,6 +1151,11 @@ impl Players {
         }
     }
 
+    /// Whether a player is in this dimension, as others see them.
+    pub fn is_here(&self, uuid: Uuid) -> bool {
+        self.members().get(&uuid).is_some_and(|m| m.announced && self.sees(m))
+    }
+
     /// Sends a player to a dimension (0 overworld, 1 nether, 2 end) and a spot; their connection makes the move.
     pub fn send_to_dimension(&self, uuid: Uuid, dim: u8, at: (f64, f64, f64)) -> bool {
         self.members().get_mut(&uuid).map(|m| m.travel = Some((dim, at))).is_some()

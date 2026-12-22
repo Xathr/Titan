@@ -428,9 +428,14 @@ pub fn summon(shared: &Shared, kind: &'static str, at: V3, tag: &Tag) -> Option<
 }
 
 fn make(shared: &Shared, kind: &'static str, at: V3, tag: &Tag) -> Option<i32> {
+    make_as(shared, kind, shared.next_entity_id(), at, tag)
+}
+
+/// Makes one with a given entity id.
+fn make_as(shared: &Shared, kind: &'static str, id: i32, at: V3, tag: &Tag) -> Option<i32> {
     let who = Names::now(shared);
-    let core = Core::new(shared, at, (0.0, 0.0, 0.0));
-    let (id, mut made) = (core.id, false);
+    let core = Core { id, ..Core::new(shared, at, (0.0, 0.0, 0.0)) };
+    let mut made = false;
     for keeper in keepers(shared) {
         let took = keeper.make(shared, kind, core.clone(), &mut |t| {
             t.core_mut().read(tag);
@@ -503,6 +508,34 @@ pub fn move_to(shared: &Shared, id: i32, to: V3, rot: Option<(f32, f32)>) -> boo
         shared.players.broadcast(frame(&EntityPositionSync { entity_id: id, x: to.0, y: to.1, z: to.2, yaw: c.rot.0, pitch: c.rot.1, head_yaw: 0.0, on_ground: false }));
     })
     .is_some()
+}
+
+/// Runs `f` on every one of them.
+pub fn each(shared: &Shared, f: &mut dyn FnMut(&mut dyn Thing)) {
+    for keeper in keepers(shared) {
+        keeper.each(&mut |t| {
+            f(t);
+            true
+        });
+    }
+}
+
+/// Moves one into another world with all it holds, under the same entity id. `None` if it is
+/// not here.
+pub fn hand_over(here: &Shared, there: &Shared, id: i32, to: V3, turned: bool) -> Option<i32> {
+    let mut tag = nbt_of(here, id)?;
+    let (kind, (vx, vy, vz), rot) = with(here, id, |t| (t.kind(), t.core().vel, t.core().rot))?;
+    here.vehicles.clear_out(here, id);
+    remove(here, id);
+    if let Tag::Compound(f) = &mut tag {
+        f.retain(|(k, _)| !matches!(k.as_str(), "Pos" | "Motion" | "Rotation" | "leash" | "OnGround" | "fall_distance"));
+        let doubles = |(x, y, z): V3| Tag::List(vec![Tag::Double(x), Tag::Double(y), Tag::Double(z)]);
+        f.push(("Pos".to_owned(), doubles(to)));
+        f.push(("Motion".to_owned(), doubles(if turned { (-vz, vy, vx) } else { (vx, vy, vz) })));
+        f.push(("Rotation".to_owned(), Tag::List(vec![Tag::Float(rot.0 + if turned { 90.0 } else { 0.0 }), Tag::Float(rot.1)])));
+    }
+    there.keep.load(there);
+    make_as(there, kind, id, to, &tag)
 }
 
 /// Takes one away.

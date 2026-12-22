@@ -230,6 +230,16 @@ pub struct Vehicles {
     list: Mutex<Vec<Vehicle>>,
     /// Creatures let out lately, and until when they are not taken in again.
     let_be: Mutex<Vec<(i32, i64)>>,
+    expected: Mutex<Vec<Expected>>,
+}
+
+/// A player on their way through a portal, what they are to ride again, and until when it
+/// waits for them; for how many ticks they have been here.
+struct Expected {
+    who: Uuid,
+    on: i32,
+    until: i64,
+    here: u8,
 }
 
 impl Vehicles {
@@ -735,6 +745,81 @@ impl Vehicles {
             meet_boat(list, i, &round, let_be, after);
         } else {
             meet_cart(list, i, &round, let_be, after);
+        }
+    }
+
+    /// The bodies of the boats, which are in everyone's way.
+    pub fn hulls(&self, out: &mut Vec<Aabb>) {
+        out.extend(self.list().iter().filter(|v| v.is_boat()).map(|v| v.area(v.size())));
+    }
+
+    /// The minecarts with a spawner that is to make something now, with where they are and
+    /// what they know, among those `near` says a player is near enough to. The others wait on.
+    pub fn spawners_due(&self, near: impl Fn((i32, i32, i32), f64) -> bool) -> Vec<(i32, (i32, i32, i32), Fields)> {
+        let mut due = Vec::new();
+        for v in self.list().iter_mut().filter(|v| v.kind == "spawner_minecart") {
+            let own = &v.cart.own;
+            let number = |k: &str, usual: f64| own.iter().find(|f| f.0 == k).and_then(|f| crate::script::snbt::number(&f.1)).unwrap_or(usual);
+            let (reach, delay, at) = (number("RequiredPlayerRange", 16.0), number("Delay", 20.0), v.core.cell());
+            if !near(at, reach) {
+                continue;
+            }
+            if delay > 0.0 {
+                crate::script::snbt::put(&mut v.cart.own, "Delay", Tag::Short(delay as i16 - 1));
+            } else {
+                due.push((v.core.id, at, v.cart.own.clone()));
+            }
+        }
+        due
+    }
+
+    /// What a minecart's spawner does next.
+    pub fn set_spawner(&self, id: i32, own: Fields) {
+        if let Some(v) = self.list().iter_mut().find(|v| v.id == id) {
+            v.cart.own = own;
+        }
+    }
+
+    /// The players in one.
+    pub fn players_in(&self, id: i32) -> Vec<Uuid> {
+        self.list().iter().find(|v| v.id == id).map(|v| v.riders.iter().filter_map(|r| r.1).collect()).unwrap_or_default()
+    }
+
+    /// Forgets who and what is in one (they have been taken along), so that nothing falls out
+    /// when it is taken away.
+    pub fn clear_out(&self, shared: &Shared, id: i32) {
+        let store = self.list().iter_mut().find(|v| v.id == id).and_then(|v| {
+            v.riders.clear();
+            v.props.clear();
+            v.store.take()
+        });
+        if let Some(n) = store {
+            shared.world.entities().remove(store_pos(n));
+        }
+    }
+
+    /// A player who came through a portal in one, or on a creature, gets back on once they are
+    /// here (or not, if that takes too long).
+    pub fn expect(&self, who: Uuid, on: i32, until: i64) {
+        self.expected.lock().unwrap_or_else(|e| e.into_inner()).push(Expected { who, on, until, here: 0 });
+    }
+
+    pub fn seat_expected(&self, shared: &Shared, now: i64) {
+        let mut arrived = Vec::new();
+        self.expected.lock().unwrap_or_else(|e| e.into_inner()).retain_mut(|e| {
+            // (Their game is given a moment to have the world, and what they ride in it.)
+            e.here += u8::from(shared.players.is_here(e.who));
+            if e.here < 10 {
+                return e.until > now;
+            }
+            arrived.push((e.who, e.on));
+            false
+        });
+        for (who, on) in arrived {
+            let Some(id) = shared.players.entity_id_of(who) else { continue };
+            if !self.seat(shared, (id, Some(who)), on) {
+                shared.mobs.seat(shared, Some((who, id)), None, on);
+            }
         }
     }
 

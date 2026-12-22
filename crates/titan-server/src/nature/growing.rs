@@ -166,8 +166,7 @@ impl Here<'_> {
 
     /// Whether a block's top is dark however bright it is above it (`getLightDampeningInto`).
     fn smothered(&self, p: Pos) -> bool {
-        let blocks = self.shared.world.blocks();
-        self.state(up(p)).is_some_and(|s| blocks.dampening(s) >= 15 || (crate::physics::face_full(s, (0, -1, 0)) && !blocks.is_air(s) && blocks.dampening(s) > 0 && !blocks.name_of(s).ends_with("_leaves") && blocks.liquid_of(s).is_none()))
+        self.state(up(p)).is_some_and(|s| crate::light::closed_above(self.state(p).unwrap_or(0), s, self.shared.world.blocks().dampening(s)))
     }
 
     /// Whether grass can stay (`SpreadingSnowyBlock.canStayAlive`).
@@ -362,7 +361,10 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
             if shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MONSTERS) && chance(2000) < level {
                 let floor = (0..32).map(|n| down(pos, n)).find(|p| here.name(*p) != name);
                 if let Some(p) = floor.filter(|p| here.state(*p).is_some_and(|s| crate::physics::face_full(s, (0, 1, 0)))) {
-                    shared.mobs.summon(shared, "zombified_piglin", (f64::from(p.0) + 0.5, f64::from(p.1) + 1.0, f64::from(p.2) + 0.5));
+                    // (It does not go back in at once.)
+                    if let Some(id) = shared.mobs.summon_with(shared, "zombified_piglin", (f64::from(p.0) + 0.5, f64::from(p.1) + 1.0, f64::from(p.2) + 0.5), None) {
+                        shared.crossings.rest(id, shared.world_ticks() + 300);
+                    }
                 }
             }
         }
@@ -894,6 +896,17 @@ mod tests {
     }
 
     #[test]
+    fn grass_dies_where_no_light_comes_in_from_above() {
+        let shared = flat(None);
+        for (over, stays) in [("stone_slab[type=bottom]", false), ("stone_slab[type=top]", true), ("oak_stairs[half=bottom]", false), ("dirt_path", false), ("glass", true), ("oak_leaves", true), ("snow[layers=1]", true)] {
+            put(&shared, (0, -61, 0), "grass_block");
+            put(&shared, (0, -60, 0), over);
+            visit(&shared, (0, -61, 0), shared.world.block_at(0, -61, 0).unwrap());
+            assert_eq!(name(&shared, (0, -61, 0)) == "grass_block", stays, "under {over}");
+        }
+    }
+
+    #[test]
     fn tall_things_grow_to_their_height() {
         let shared = flat(None);
         put(&shared, (4, -61, 4), "sand");
@@ -1001,6 +1014,10 @@ mod tests {
     #[test]
     fn mushrooms_and_chorus_spread_and_turtles_hatch() {
         let shared = flat(None);
+        put(&shared, (8, -61, 8), "end_stone");
+        put(&shared, (8, -60, 8), "chorus_flower");
+        visit(&shared, (8, -60, 8), shared.world.block_at(8, -60, 8).unwrap());
+        assert_eq!(["down", "up", "north"].map(|side| prop(&shared, (8, -60, 8), side)), ["true", "true", "false"], "the stalk joins what is over and under it");
         for x in -4..=4 {
             for z in -4..=4 {
                 put(&shared, (x, -61, z), "mycelium");
