@@ -35,6 +35,8 @@ pub enum Took {
     Swapped(Stack),
     /// A tool wears by this much.
     Wear(i32),
+    /// It hands this over, for an empty hand.
+    Given(Stack),
     /// The creature's own window opens.
     Opened,
 }
@@ -71,6 +73,40 @@ pub(super) fn food_tag(kind: Kind) -> Option<&'static str> {
         Kind::SulfurCube => "sulfur_cube_food",
         _ => return None,
     })
+}
+
+/// Whether there are babies of a kind (those a spawn egg used on one gives).
+fn has_young(kind: Kind) -> bool {
+    use Kind::{Drowned, Frog, Hoglin, Husk, Piglin, Tadpole, Villager, Zoglin, Zombie, ZombieVillager, ZombifiedPiglin};
+    kind.grows() && kind != Tadpole && kind != Frog || matches!(kind, Villager | Zombie | Husk | Drowned | ZombieVillager | ZombifiedPiglin | Piglin | Zoglin | Hoglin)
+}
+
+/// A baby out of a spawn egg, taking after the one the egg was used on.
+#[allow(clippy::too_many_arguments)]
+fn offspring(shared: &Shared, kind: Kind, at: (f64, f64, f64), look: i32, collar: u8, owner: Option<Uuid>, egg: &Stack, rng: &mut Rng) -> Mob {
+    let mut young = make(shared, kind, at, None, rng);
+    let grows = !matches!(kind, Kind::Zombie | Kind::Husk | Kind::Drowned | Kind::ZombieVillager | Kind::ZombifiedPiglin | Kind::Piglin | Kind::Zoglin);
+    young.baby = if grows { GROW_TICKS } else { ALWAYS_A_BABY };
+    young.name = crate::enchant::name(egg).or(young.name);
+    if young.name.is_some() {
+        young.marks.set |= STAYS;
+    }
+    if grows && kind != Kind::Villager {
+        (young.look, young.collar) = (look, collar);
+        // Only a grown sheep is ever shorn.
+        young.sheared = false;
+    }
+    if let Some(owner) = owner {
+        (young.tamed, young.owner) = (true, Some(owner));
+        young.home = Some((cell(at.0) >> 4, cell(at.2) >> 4));
+        shared.players.broadcast_near(frame(&tame_data(&young)), cell(at.0), cell(at.2));
+    }
+    show(shared, &young, vec![baby_data(&young)]);
+    show_variety(shared, &young);
+    if kind == Kind::Villager {
+        show_villager(shared, &young);
+    }
+    young
 }
 
 /// Whether a kind eats this. (Asked often, of what players hold, so the tags are read once.)
@@ -167,6 +203,8 @@ fn columns(m: &Mob) -> usize {
 /// What players are told of a kind's own ways that these change.
 pub(super) fn look(m: &Mob) -> Vec<DataEntry> {
     let mut out = cube::look(m);
+    out.extend(allay::look(m));
+    out.extend(dolphin::look(m));
     match m.kind {
         Kind::SnowGolem if m.sheared => out.push(DataEntry::Byte(PUMPKIN, 0)),
         Kind::Bogged if m.sheared => out.push(DataEntry::Bool(SHORN, true)),
@@ -408,6 +446,14 @@ impl Mobs {
             crate::particles::show(shared, "happy_villager", (m.pos.0, m.pos.1 + 0.3, m.pos.2), (0.2, 0.2, 0.2), 0.0, 3);
             return Some(Took::One);
         }
+        // An egg of its own kind: a baby beside it.
+        if name.strip_suffix("_spawn_egg") == Some(m.kind.name()) && has_young(m.kind) {
+            let (kind, at, look, collar) = (m.kind, m.pos, m.look, m.collar);
+            let owner = m.owner.filter(|_| m.tamed && matches!(kind, Kind::Wolf | Kind::Cat));
+            let young = offspring(shared, kind, at, look, collar, owner, held, rng);
+            list.push(young);
+            return Some(Took::One);
+        }
         // Into a bucket of water (a sulfur cube, into an empty one).
         if let Some((_, fill, _)) = bucket_of(m.kind.name()).filter(|_| name == if m.kind == Kind::SulfurCube { "bucket" } else { "water_bucket" }) {
             heard(shared, m, fill);
@@ -423,7 +469,23 @@ impl Mobs {
         if nautilus(m.kind) {
             return on_nautilus(shared, m, by, name, one(), rng);
         }
+        if allay::doubles(shared, m, name) {
+            let other = allay::double(shared, m, rng);
+            list.push(other);
+            return Some(Took::One);
+        }
         match m.kind {
+            Kind::Allay => allay::touched(shared, m, by),
+            Kind::Dolphin if crate::script::packs::in_tag("item", "fishes", name) => {
+                heard(shared, m, "entity.dolphin.eat");
+                if grown {
+                    dolphin::set_fed(shared, m, true);
+                } else if !m.marks.has(AGE_LOCKED) {
+                    m.baby = m.baby.saturating_sub((m.baby / 10).max(1)).max(1);
+                    crate::particles::show(shared, "happy_villager", (m.pos.0, m.pos.1 + 0.3, m.pos.2), (0.2, 0.2, 0.2), 0.0, 3);
+                }
+                Some(Took::One)
+            }
             Kind::Armadillo if name == "brush" && grown => {
                 drop_at(shared, m, 0.4, some_of("armadillo_scute", 1));
                 heard(shared, m, "entity.armadillo.brush");
@@ -838,6 +900,22 @@ mod tests {
 
     fn with<R>(shared: &Shared, id: i32, f: impl FnOnce(&mut Mob) -> R) -> R {
         shared.mobs.with(id, f).expect("it is still there")
+    }
+
+    #[test]
+    fn a_spawn_egg_used_on_its_kind_gives_a_baby() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        for name in ["cow", "zombie", "villager", "wolf"] {
+            let id = placed(&shared, name);
+            let egg = format!("{name}_spawn_egg");
+            assert_eq!(touch(&shared, id, &egg, false), Some(Took::One), "{name}");
+            let kind = with(&shared, id, |m| m.kind);
+            let state = shared.mobs.state();
+            assert!(state.list.last().is_some_and(|m| m.kind == kind && m.baby > 0 && m.id != id), "{name}");
+        }
+        let creeper = placed(&shared, "creeper");
+        assert_eq!(touch(&shared, creeper, "creeper_spawn_egg", false), None);
+        assert_eq!(touch(&shared, creeper, "cow_spawn_egg", false), None);
     }
 
     fn tick(shared: &Shared) {

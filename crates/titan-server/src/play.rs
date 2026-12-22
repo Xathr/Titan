@@ -271,6 +271,7 @@ where
             game_mode,
             is_flat: crate::land::is_flat(shared.world.kind()),
             sea_level: sea_level(&shared),
+            last_death: slot.last_death(),
         },
     )?;
     encode_typed(
@@ -1243,6 +1244,7 @@ where
                                     }
                                     crate::books::hand_over(&shared, slot, &stack);
                                 }
+                                crate::mobs::touch::Took::Given(stack) => crate::books::hand_over(&shared, slot, &stack),
                                 crate::mobs::touch::Took::Wear(n) if slot.spends() => drop(crate::wear::change(&shared, slot.uuid(), 36 + slot.selected_hotbar(), n)),
                                 crate::mobs::touch::Took::Opened => container::open_mount(&shared, slot, &hotbar, entity),
                                 _ => {}
@@ -1820,7 +1822,10 @@ where
                     // A bubble column gives air instead of taking it.
                     let bubbles = shared.world.block_at_resident(x.floor() as i32, (y + eye).floor() as i32, z.floor() as i32).is_some_and(|s| shared.world.blocks().name_of(s) == "bubble_column");
                     let under = water(y + eye) && !bubbles;
-                    let breathes = vitals.effects.has(12) || vitals.effects.has(28);
+                    let full = vitals.effects.has(12) || vitals.effects.has(28);
+                    // (On a nautilus no air is used, but none comes back either.)
+                    let holds = vitals.effects.has(crate::effects::id::BREATH_OF_THE_NAUTILUS);
+                    let breathes = full || holds;
                     if under && !breathes {
                         let respiration = slot.attribute("oxygen_bonus");
                         for _ in 0..5 {
@@ -1838,7 +1843,7 @@ where
                                 }
                             }
                         }
-                    } else if air < 300 {
+                    } else if air < 300 && (full || !holds) {
                         air = (air + 4 * 5).min(300);
                     }
                 } else {
@@ -2153,6 +2158,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
         game_mode: slot.game_mode(),
         is_flat: crate::land::is_flat(shared.world.kind()),
         sea_level: sea_level(shared),
+        last_death: slot.last_death(),
         keep,
     })?;
     encode_typed(&mut out, &PlayerAbilities::for_game_mode(slot.game_mode()))?;
@@ -2646,6 +2652,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
     }
     if died {
         let name = slot.name();
+        slot.died_at(shared.dim);
         shared.vehicles.dismount(shared, slot.uuid());
         shared.mobs.dismount(shared, slot.uuid());
         shared.props.dismount(shared, slot.uuid());
@@ -2970,7 +2977,7 @@ mod tests {
         add("SetHeldSlot", &|o| encode_typed(o, &SetHeldSlot { slot: 4 }).unwrap());
         add("SetHealth", &|o| encode_typed(o, &SetHealth { health: 10.0, food: 15, saturation: 2.0 }).unwrap());
         add("PlayerDied", &|o| encode_typed(o, &PlayerDied { entity_id: 5, message: "Zed died".into() }).unwrap());
-        add("Respawn", &|o| encode_typed(o, &Respawn { dimension_type: 0, dimension: "minecraft:overworld".into(), game_mode: 0, is_flat: false, sea_level: 63, keep: 0 }).unwrap());
+        add("Respawn", &|o| encode_typed(o, &Respawn { dimension_type: 0, dimension: "minecraft:overworld".into(), game_mode: 0, is_flat: false, sea_level: 63, last_death: Some(("minecraft:overworld".into(), (1, 60, -2))), keep: 0 }).unwrap());
         add("SpawnMob", &|o| encode_typed(o, &SpawnMob { entity_id: 5, uuid, kind: 103, x: 1.0, y: 70.0, z: 2.0, yaw: 90.0 }).unwrap());
         add("HurtAnimation", &|o| encode_typed(o, &HurtAnimation { entity_id: 5, yaw: 90.0 }).unwrap());
         add("EntityEvent", &|o| encode_typed(o, &EntityEvent { entity_id: 5, event: 3 }).unwrap());

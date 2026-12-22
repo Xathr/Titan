@@ -1174,6 +1174,7 @@ pub fn play_note(shared: &Shared, p: Pos) {
         return;
     }
     let instrument = blocks.property(state, "instrument").unwrap_or("harp");
+    shared.mobs.note_played(p);
     let note: i32 = blocks.property(state, "note").and_then(|n| n.parse().ok()).unwrap_or(0);
     let pitch = 2f32.powf((note - 12) as f32 / 12.0);
     sound(shared, &format!("block.note_block.{instrument}"), p, 3.0, pitch);

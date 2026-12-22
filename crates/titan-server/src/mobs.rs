@@ -23,7 +23,9 @@ pub mod leads;
 pub mod script;
 mod spawner;
 pub(crate) mod touch;
+mod allay;
 mod cube;
+mod dolphin;
 pub(crate) mod trial;
 use gear::{Piece, gear_packet, weapon_bonus};
 pub use leads::Used;
@@ -1533,6 +1535,10 @@ struct View {
     last_blow: f32,
     /// A sulfur cube's fuse and the like.
     cube: cube::Cube,
+    allay: allay::Allay,
+    dolphin: dolphin::Dolphin,
+    /// Ticks a fish has been out of water.
+    dry: u16,
     /// The warden: a pose it holds still in (emerging, roaring, digging) and for how many
     /// ticks more; its sonic boom being charged (ticks left) and the wait before the next;
     /// and the target it last roared at.
@@ -2071,7 +2077,15 @@ impl Kept {
         tag.extend(self.variety_to_game());
         // What it holds and wears, and its saddle.
         tag.extend(gear::to_game(&self.gear, self.saddled));
-        if let Some(pack) = &self.pack {
+        if self.kind == Kind::Allay {
+            // What it has gathered, and whom it brings it to.
+            let items = self.pack.iter().flatten().filter_map(|s| crate::playerdata::item_tag(0, s)).collect();
+            tag.push(("Inventory".to_owned(), Tag::List(items)));
+            if let Some(owner) = self.owner {
+                let liked = crate::nbt::compound([("value", int_uuid(owner))]);
+                tag.push(("Brain".to_owned(), crate::nbt::compound([("memories", crate::nbt::compound([("minecraft:liked_player", liked)]))])));
+            }
+        } else if let Some(pack) = &self.pack {
             tag.push(("ChestedHorse".to_owned(), Tag::Byte(1)));
             tag.push(("Items".to_owned(), Tag::List(pack.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect())));
         }
@@ -2164,7 +2178,8 @@ impl Kept {
         } else {
             tag.get("Age").and_then(Tag::as_int).filter(|a| *a < 0).map_or(0, |a| a.unsigned_abs())
         };
-        let owner = tag.get("Owner").and_then(uuid_of);
+        let liked = || tag.get("Brain")?.get("memories")?.get("minecraft:liked_player")?.get("value").and_then(uuid_of);
+        let owner = if kind == Kind::Allay { liked() } else { tag.get("Owner").and_then(uuid_of) };
         // Only what the game keeps: animals, the creatures of villages, tamed ones and any told
         // to stay. A wild monster in the file is passed over, as it would have wandered off.
         let stays = tag.get("PersistenceRequired").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0);
@@ -2205,8 +2220,9 @@ impl Kept {
             }
             pack
         });
+        let pack = if kind == Kind::Allay { tag.get("Inventory").and_then(Tag::as_list).and_then(|l| l.first()).and_then(crate::playerdata::item_from_tag).map(|s| vec![s]) } else { pack };
         let collar = tag.get("CollarColor").and_then(Tag::as_int).filter(|c| (0..16).contains(c)).map_or(RED, |c| c as u8);
-        Some(Kept { pack, lead: tag.get("leash").and_then(leads::End::from_game), kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some(), owner, bed: None, work: weathers, gear, carry: None, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks: Marks { set: Marks::from_game(tag).set & !STAYS, ..Marks::from_game(tag).beside(kind) } })
+        Some(Kept { pack, lead: tag.get("leash").and_then(leads::End::from_game), kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some() && kind != Kind::Allay, owner, bed: None, work: weathers, gear, carry: None, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks: Marks { set: Marks::from_game(tag).set & !STAYS, ..Marks::from_game(tag).beside(kind) } })
     }
 
     /// The fields after the owner in `creatures.txt`: bed, workstation, gear, what is carried, baby time,
@@ -2378,6 +2394,8 @@ pub struct Mobs {
     pathed: std::sync::atomic::AtomicBool,
     /// The slowest part of the last tick, and how long it took (for the slow tick warning).
     slowest: Mutex<(&'static str, std::time::Duration)>,
+    /// Note blocks that played since the last tick, for allays to hear.
+    notes: Mutex<Vec<(i32, i32, i32)>>,
     /// The creatures in the raid under way, as it was at the start of the tick.
     raiders: Mutex<std::collections::HashSet<i32>>,
     /// What packs' structures come with besides creatures, not yet made.
@@ -2406,7 +2424,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), notes: Default::default() }
     }
 }
 
@@ -2704,6 +2722,14 @@ impl Mobs {
         Some(now)
     }
 
+    /// A note block played (allays hear it in the next tick).
+    pub fn note_played(&self, at: (i32, i32, i32)) {
+        let mut notes = self.notes.lock().unwrap_or_else(|e| e.into_inner());
+        if notes.len() < 64 {
+            notes.push(at);
+        }
+    }
+
     /// A villager's "no" when it has nothing to trade.
     pub fn refuse(&self, shared: &Shared, entity_id: i32) {
         let state = self.state();
@@ -2796,7 +2822,7 @@ impl Mobs {
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id, event: 7 }), cell(m.pos.0), cell(m.pos.2));
                 shared.players.broadcast_near(frame(&SetEntityData { entity_id, entries: vec![DataEntry::Byte(HORSE_FLAGS, HORSE_TAME)] }), cell(m.pos.0), cell(m.pos.2));
             } else {
-                m.temper = m.temper.saturating_add(5).min(100);
+                m.temper = m.temper.saturating_add(5).min(if matches!(m.kind, Kind::Llama | Kind::TraderLlama) { 30 } else { 100 });
                 // It bucks them off in a moment.
                 m.cooldown = 40;
             }
@@ -3751,6 +3777,10 @@ impl Mobs {
                 return done;
             }
         }
+        // An allay is not hurt by whoever it brings things to.
+        if m.kind == Kind::Allay && by.is_some_and(|b| m.owner == Some(b.0)) {
+            return Hurt::No;
+        }
         // A warden climbing out or digging down cannot be hurt.
         if m.kind == Kind::Warden && m.view.pose.is_some_and(|(pose, _)| pose != POSE_ROARING) {
             return Hurt::No;
@@ -4155,6 +4185,7 @@ impl Mobs {
         let mut cured: Vec<CuredVillager> = Vec::new();
         // Where creepers went off this tick; dealt with once the creatures are let go of.
         let mut booms: Vec<(f64, f64, f64)> = Vec::new();
+        let notes = std::mem::take(&mut *self.notes.lock().unwrap_or_else(|e| e.into_inner()));
         // Sulfur cubes that went off with TNT in them.
         let mut cubes: Vec<(f64, f64, f64)> = Vec::new();
         let mut charged: Vec<(f64, f64, f64)> = Vec::new();
@@ -4327,6 +4358,19 @@ impl Mobs {
                     blows.push((m.id, std::mem::take(&mut m.harm), m.pos, ("fall", None)));
                 }
             }
+            // Whoever rides a nautilus needs no air.
+            if ticks % 20 == 0
+                && matches!(m.kind, Kind::Nautilus | Kind::ZombieNautilus)
+                && let Some((rider, _)) = m.rider
+            {
+                shared.players.give_effect(rider, crate::effects::Effect { id: crate::effects::id::BREATH_OF_THE_NAUTILUS, amplifier: 0, ticks: 60 });
+            }
+            if m.kind == Kind::Allay {
+                let at = m.pos;
+                for note in notes.iter().filter(|n| (f64::from(n.0) + 0.5 - at.0).powi(2) + (f64::from(n.1) + 0.5 - at.1).powi(2) + (f64::from(n.2) + 0.5 - at.2).powi(2) <= 256.0) {
+                    allay::hears(m, *note);
+                }
+            }
             if m.kind == Kind::SulfurCube && m.dead == 0 && cube::tick(shared, m) {
                 cubes.push(m.pos);
                 gone.push(m.id);
@@ -4496,19 +4540,14 @@ impl Mobs {
                             }
                         }
                     }
-                    // A pufferfish poisons whoever swims up against it; a dolphin speeds the swimmers near it.
-                    Kind::Pufferfish | Kind::Dolphin if ticks % 20 == i64::from(m.id.rem_euclid(20)) => {
-                        let (reach, effect, time) = if m.kind == Kind::Pufferfish { (2.0, crate::effects::effect_id("poison"), 60) } else { (9.0, crate::effects::effect_id("dolphins_grace"), 100) };
-                        for (uuid, p) in targets.iter().filter(|(_, p)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) < reach * reach) {
-                            if m.kind == Kind::Dolphin && !water_at(shared, cell(p.0), cell(p.1 + 0.5), cell(p.2)) {
-                                continue;
-                            }
+                    // A pufferfish poisons whoever swims up against it.
+                    Kind::Pufferfish if ticks % 20 == i64::from(m.id.rem_euclid(20)) => {
+                        let (reach, effect, time) = (2.0, crate::effects::effect_id("poison"), 60);
+                        for (uuid, _) in targets.iter().filter(|(_, p)| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2) < reach * reach) {
                             if let Some(id) = effect {
                                 shared.players.give_effect(*uuid, crate::effects::Effect { id, amplifier: 0, ticks: time });
                             }
-                            if m.kind == Kind::Pufferfish {
-                                shared.players.hit_player(*uuid, shared.rules.monster_damage(2.0), m.id, (0.0, 0.0));
-                            }
+                            shared.players.hit_player(*uuid, shared.rules.monster_damage(2.0), m.id, (0.0, 0.0));
                         }
                     }
                     // A sniffer digs up an old seed every eight minutes or so, where there is earth to dig.
@@ -5169,7 +5208,8 @@ impl Mobs {
             }
             if m.chatter == 0 && !m.marks.has(SILENT) {
                 m.chatter = rng.range(200.0, 600.0) as u32;
-                if let Some(sound) = crate::sounds::id(m.kind.ambient()) {
+                let ambient = if m.kind == Kind::Allay && m.held().is_some() { "entity.allay.ambient_with_item" } else { m.kind.ambient() };
+                if let Some(sound) = crate::sounds::id(ambient) {
                     let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
                     shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                 }
@@ -5506,6 +5546,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         Kind::Wither if m.hunting => return fly_wither(shared, m),
         Kind::Bat => return fly_bat(shared, m, rng),
         Kind::Bee => return fly_bee(shared, m, rng),
+        Kind::Allay => return allay::fly(shared, m, rng),
         Kind::Vex => return fly_vex(m, rng),
         _ => {}
     }
@@ -7032,9 +7073,6 @@ fn water_at(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
 /// flops and slowly dies.
 fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
     let before = m.pos;
-    if m.hurt > 0 {
-        m.hurt -= 1;
-    }
     if !wet {
         // Stranded: it falls, flops, and (if it cannot live out of water) dries up.
         m.vel.1 = (m.vel.1 - 0.08) * 0.98;
@@ -7058,9 +7096,13 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
         }
         m.vel.0 *= 0.8;
         m.vel.2 *= 0.8;
-        m.panic = m.panic.saturating_add(1);
-        if m.kind.swims() && m.panic % 20 == 0 {
-            m.health -= 1.0;
+        // Three hundred ticks out of water it can bear, a dolphin two minutes (longer in the rain).
+        let dolphin = m.kind == Kind::Dolphin;
+        let rained_on = dolphin && shared.weather() > 0 && open_sky(shared, cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
+        m.view.dry = if rained_on { 0 } else { m.view.dry.saturating_add(1) };
+        let (bears, every, harm) = if dolphin { (2400, 10, 1.0) } else { (300, 20, 2.0) };
+        if m.kind.swims() && m.view.dry > bears && m.view.dry % every == 0 {
+            m.health -= harm;
             if m.health <= 0.0 {
                 m.dead = 1;
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 3 }), cell(m.pos.0), cell(m.pos.2));
@@ -7070,8 +7112,14 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
         return;
     }
     m.panic = 0;
+    m.view.dry = 0;
+    let minded = if m.kind == Kind::Dolphin { dolphin::mind(shared, m, rng) } else { None };
     // Where to: its prey, or now and then somewhere new close by.
     let goal = match m.target {
+        _ if minded.is_some() => {
+            m.target = None;
+            minded.map(|(at, _)| at)
+        }
         Some((tx, tz)) if m.hunting => Some((tx, m.high + 0.5, tz)),
         _ => {
             if m.wait > 0 {
@@ -7091,7 +7139,7 @@ fn swim(shared: &Shared, m: &mut Mob, rng: &mut Rng, wet: bool) {
         return squid_strokes(shared, m, rng, goal, before);
     }
     let speed: f64 = match m.kind {
-        Kind::Dolphin => 0.2,
+        Kind::Dolphin => minded.map_or(0.24, |(_, speed)| speed),
         Kind::Squid | Kind::GlowSquid | Kind::Nautilus | Kind::ZombieNautilus => 0.06,
         Kind::Drowned | Kind::Axolotl | Kind::Turtle | Kind::Frog => 0.08,
         _ => 0.07,
@@ -7199,9 +7247,6 @@ fn bee_grows(name: &str) -> Option<(&'static str, u8)> {
 /// it flies at its target instead; tempted or in love, to where its target is.
 fn fly_bee(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let before = m.pos;
-    if m.hurt > 0 {
-        m.hurt -= 1;
-    }
     m.view.stay_out = m.view.stay_out.saturating_sub(1);
     let led = m.view.tempted || m.love > 0;
     let wants_home = m.angry == 0 && !m.hunting && !led && m.charge == 0 && m.view.stay_out == 0 && (m.sheared || bees_stay_in(shared)) && m.hive.is_some();
@@ -7361,9 +7406,6 @@ fn bees_in_hives(shared: &Shared, list: &mut Vec<Mob>, hived: &mut Hived, rng: &
 /// A vex's flight: straight at its prey, through walls and all; idle, it drifts.
 fn fly_vex(m: &mut Mob, rng: &mut Rng) {
     let before = m.pos;
-    if m.hurt > 0 {
-        m.hurt -= 1;
-    }
     let goal = match m.target {
         Some((x, z)) if m.hunting => (x, m.high + 1.0, z),
         _ => (m.pos.0 + rng.range(-1.0, 1.0), m.pos.1 + rng.range(-0.5, 0.5), m.pos.2 + rng.range(-1.0, 1.0)),

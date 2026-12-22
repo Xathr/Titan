@@ -286,6 +286,39 @@ impl Drops {
             .map(|d| (d.id, d.pos))
     }
 
+    /// The nearest stack `wanted` within `half` across and `tall` up or down of a spot (only one that
+    /// may be picked up now, if `ready`): its id, where it is, and it.
+    pub fn nearest_like(&self, pos: (f64, f64, f64), (half, tall): (f64, f64), ready: bool, wanted: impl Fn(&[u8]) -> bool) -> Option<(i32, crate::things::V3, Vec<u8>)> {
+        let d2 = |p: (f64, f64, f64)| (p.0 - pos.0).powi(2) + (p.1 - pos.1).powi(2) + (p.2 - pos.2).powi(2);
+        let near = |p: (f64, f64, f64)| (p.0 - pos.0).abs() <= half && (p.1 - pos.1).abs() <= tall && (p.2 - pos.2).abs() <= half;
+        self.list()
+            .iter()
+            .filter(|d| (d.delay == 0 || !ready) && near(d.pos) && wanted(&d.stack))
+            .min_by(|a, b| d2(a.pos).total_cmp(&d2(b.pos)))
+            .map(|d| (d.id, d.pos, d.stack.clone()))
+    }
+
+    /// Takes up to `most` of a dropped stack for `collector`, whom everyone sees take it.
+    pub fn take_some(&self, players: &Players, id: i32, collector: i32, most: u32) -> Option<Vec<u8>> {
+        let mut list = self.list();
+        let i = list.iter().position(|d| d.id == id)?;
+        let has = count_of(&list[i].stack);
+        let taken = has.min(most);
+        let got = with_count(&list[i].stack, taken)?;
+        players.broadcast(frame(&TakeItemEntity { item: id, collector, count: taken as i32 }));
+        match with_count(&list[i].stack, has - taken).filter(|_| has > taken) {
+            Some(rest) => {
+                list[i].stack = rest.clone();
+                players.broadcast(frame(&ItemEntityData { entity_id: id, stack: rest }));
+            }
+            None => {
+                list.remove(i);
+                players.broadcast(frame(&RemoveEntities { entity_ids: vec![id] }));
+            }
+        }
+        Some(got)
+    }
+
     /// What lies ready to be picked up beside a creature: within `half` of it across, and from its
     /// feet to `tall` above them.
     pub fn lying(&self, pos: (f64, f64, f64), half: f64, tall: f64) -> Vec<(i32, Vec<u8>)> {

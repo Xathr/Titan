@@ -108,6 +108,8 @@ pub struct LoginPlay {
     pub game_mode: i32,
     pub is_flat: bool,
     pub sea_level: i32,
+    /// Where the player last died: the dimension and the block (a recovery compass points there).
+    pub last_death: Option<(String, (i32, i32, i32))>,
 }
 
 impl Packet for LoginPlay {
@@ -134,11 +136,19 @@ impl Encode for LoginPlay {
         out.write_varint(self.game_mode);
         out.write_varint(0); // previous game mode: none
         out.write_bool(self.is_flat);
-        out.write_bool(false); // no last death location
+        write_last_death(out, self.last_death.as_ref());
         out.write_varint(0); // portal cooldown
         out.write_varint(self.sea_level);
         out.write_bool(false); // online mode
         out.write_bool(false); // enforces secure chat
+    }
+}
+
+fn write_last_death(out: &mut Vec<u8>, last: Option<&(String, (i32, i32, i32))>) {
+    out.write_bool(last.is_some());
+    if let Some((dimension, (x, y, z))) = last {
+        out.write_string(dimension);
+        out.write_i64(pack_position(*x, *y, *z));
     }
 }
 
@@ -2926,6 +2936,8 @@ pub struct Respawn {
     pub game_mode: i32,
     pub is_flat: bool,
     pub sea_level: i32,
+    /// Where the player last died, as in the login.
+    pub last_death: Option<(String, (i32, i32, i32))>,
     /// What the client keeps of the old player: 1 attributes, 2 entity data.
     pub keep: u8,
 }
@@ -2941,7 +2953,7 @@ impl Encode for Respawn {
         out.write_varint(self.game_mode);
         out.write_varint(0); // previous game mode: none
         out.write_bool(self.is_flat);
-        out.write_bool(false); // no last death location
+        write_last_death(out, self.last_death.as_ref());
         out.write_varint(0); // portal cooldown
         out.write_varint(self.sea_level);
         out.write_u8(self.keep);

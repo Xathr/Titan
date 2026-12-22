@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Allays.** Give an allay something and it gathers more of the same and brings it to you, or to a note block it hears. It dances by a jukebox, and an amethyst shard then makes it two.
+- **Dolphins.** A fed dolphin leads you to the nearest shipwreck or ocean ruin, they swim with you only while you swim, and they play with things dropped in the water.
+- **Fish out of water.** Fish now die on land after a while, as they should. Swimming and flying creatures also flinch for as long as others do.
+- **Recovery compass.** It now points to where you last died, also after you leave and come back.
+- **Spawn eggs on creatures.** Using a creature's own egg on it gives a baby. Riding a nautilus holds your breath for you.
 - **Dispensers do everything they do in the game**: shear, brush, bottle honey and water, wax, charge respawn anchors, light candles and TNT, put down shulker boxes, finish golems, empty and fill every bucket, and dress players, armor stands and animals.
 - **Fish, axolotls, tadpoles and sulfur cubes go into buckets** and come out just as they were.
 - **Donkeys, mules and llamas carry chests**, and horses, llamas, camels and nautiluses open their own window for saddles, armour and what they carry.

@@ -18,11 +18,11 @@ const AT_CHEST: u16 = 60;
 const ANTENNA: u8 = SADDLE_SLOT;
 const AGES: [&str; 4] = ["unaffected", "exposed", "weathered", "oxidized"];
 
-fn when(m: &Mob) -> Option<i64> {
+pub(super) fn when(m: &Mob) -> Option<i64> {
     m.work.map(|(low, high, _)| i64::from(high) << 32 | i64::from(low as u32))
 }
 
-fn set_when(m: &mut Mob, tick: i64) {
+pub(super) fn set_when(m: &mut Mob, tick: i64) {
     m.work = Some((tick as i32, (tick >> 32) as i32, 0));
 }
 

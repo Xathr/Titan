@@ -24,6 +24,7 @@ pub const EFFECTS: [&str; 41] = [
 
 pub mod id {
     pub const SPEED: u8 = 0;
+    pub const BREATH_OF_THE_NAUTILUS: u8 = 39;
     pub const SLOWNESS: u8 = 1;
     pub const HASTE: u8 = 2;
     pub const MINING_FATIGUE: u8 = 3;

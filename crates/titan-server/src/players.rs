@@ -326,6 +326,8 @@ struct Member {
     spawn_forced: bool,
     /// The dimension that spot is in.
     bed_dim: u8,
+    /// Where they last died.
+    died: Option<(u8, (i32, i32, i32))>,
     /// The block being dug and when the player started.
     dig: Option<((i32, i32, i32), std::time::Instant)>,
     /// The dimension they are in: 0 the overworld, 1 the nether.
@@ -437,7 +439,7 @@ impl Member {
     }
 
     fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
-        crate::playerdata::PlayerData { position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), body: self.body.clone() }
+        crate::playerdata::PlayerData { died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), body: self.body.clone() }
     }
 
     /// What they hold and wear, if anything.
@@ -1043,6 +1045,16 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
 
+    /// Where a player in survival or creative stands, for a creature that is fond of them.
+    pub fn friend(&self, uuid: Uuid) -> Option<(f64, f64, f64)> {
+        self.members().get(&uuid).filter(|m| m.announced && self.sees(m) && matches!(m.game_mode, 0 | 1)).map(|m| (m.motion.x, m.motion.y, m.motion.z))
+    }
+
+    /// Everyone who is swimming (not just wading), and where.
+    pub fn swimmers(&self) -> Vec<(Uuid, (f64, f64, f64))> {
+        self.members().iter().filter(|(_, m)| m.announced && m.look.swimming && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+    }
+
     pub fn targets(&self) -> Vec<(Uuid, (f64, f64, f64))> {
         self.members().iter().filter(|(_, m)| m.announced && m.health > 0.0 && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
@@ -1373,6 +1385,7 @@ impl Players {
         let mut bed = None;
         let mut spawn_forced = false;
         let mut bed_dim = 0;
+        let mut died = None;
         let mut saved_dim = 0;
         let mut book = crate::recipebook::Book::default();
         let mut body = None;
@@ -1384,6 +1397,7 @@ impl Players {
                 data.position = spawn;
                 fresh = true;
                 data.bed = None;
+                data.died = None;
                 data.dim = 0;
             }
             data
@@ -1400,6 +1414,7 @@ impl Players {
             bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));
             spawn_forced = data.respawn_forced;
             bed_dim = data.bed_dim;
+            died = data.died;
             saved_dim = data.dim;
             book = data.book;
             body = data.body;
@@ -1433,6 +1448,7 @@ impl Players {
                 bed,
                 spawn_forced,
                 bed_dim,
+                died,
                 dig: None,
                 dim: saved_dim,
                 fresh,
@@ -1746,6 +1762,19 @@ impl PlayerSlot<'_> {
 
     pub fn bed(&self) -> Option<(f64, f64, f64)> {
         self.players.members().get(&self.uuid).and_then(|m| m.bed)
+    }
+
+    /// The player died here, in dimension `dim`.
+    pub fn died_at(&self, dim: u8) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.died = Some((dim, (m.motion.x.floor() as i32, m.motion.y.floor() as i32, m.motion.z.floor() as i32)));
+        }
+    }
+
+    /// Where the player last died, as clients are told.
+    pub fn last_death(&self) -> Option<(String, (i32, i32, i32))> {
+        let (dim, at) = self.players.members().get(&self.uuid)?.died?;
+        Some((crate::land::name_of(dim).to_owned(), at))
     }
 
     /// The dimension the place they come back to is in.
