@@ -92,6 +92,8 @@ pub struct Shared {
     pub splashes: crate::effects::Splashes,
     /// The clouds of effects lying about.
     pub clouds: crate::clouds::Clouds,
+    /// What hangs over players in ominous trials.
+    pub omens: crate::omens::Omens,
     /// Snowballs, eggs, ender pearls and bottles o' enchanting in flight.
     pub throws: crate::throwables::Throwables,
     /// Experience orbs lying about.
@@ -227,6 +229,7 @@ impl Shared {
             brewing: Default::default(),
             splashes: Default::default(),
             clouds: Default::default(),
+            omens: Default::default(),
             throws: Default::default(),
             orbs: Default::default(),
             fishing: Default::default(),
@@ -356,6 +359,7 @@ impl Shared {
             brewing: Default::default(),
             splashes: Default::default(),
             clouds: Default::default(),
+            omens: Default::default(),
             throws: Default::default(),
             orbs: Default::default(),
             fishing: Default::default(),

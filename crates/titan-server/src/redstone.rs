@@ -1379,31 +1379,12 @@ fn dispense(v: &View<'_>, p: Pos) {
     let front_air = v.state(front).is_some_and(|s| blocks.is_air(s) || blocks.liquid_of(s).is_some());
     let mut used_up = true;
     let mut replaced: Option<Vec<u8>> = None;
-    if dispenser && matches!(name, "arrow" | "spectral_arrow" | "tipped_arrow") {
-        let vel = (f64::from(face.0) * 1.1, f64::from(face.1) * 1.1 + 0.1, f64::from(face.2) * 1.1);
-        let vel = crate::arrows::scattered(shared, vel, 1.1, 6.0);
-        let one = crate::menu::Stack { count: 1, ..crate::menu::Stack::from_raw(&stack) };
-        crate::arrows::send(shared, crate::arrows::Launch { pickup: crate::arrows::Pickup::Anyone, ..crate::arrows::Launch::of(one, centre, vel) });
-        sound(shared, "block.dispenser.launch", p, 1.0, 1.2);
-    } else if dispenser && name == "firework_rocket" {
-        let vel = crate::arrows::scattered(shared, (f64::from(face.0), f64::from(face.1), f64::from(face.2)), 0.5, 1.0);
-        shared.rockets.shoot(shared, centre, vel, None, &crate::menu::Stack::from_raw(&stack));
-    } else if dispenser && name == "wind_charge" {
-        let vel = crate::arrows::scattered(shared, (f64::from(face.0), f64::from(face.1), f64::from(face.2)), 1.0, 6.666);
-        shared.shots.throw(shared, (uuid::Uuid::nil(), 0), centre, vel);
-        sound(shared, "entity.wind_charge.throw", p, 0.5, 0.4);
-    } else if let Some(kind) = crate::throwables::Kind::of_item(name).filter(|k| dispenser && *k != crate::throwables::Kind::Pearl) {
-        // (A bottle goes further and straighter.)
-        let (power, off) = if kind == crate::throwables::Kind::Bottle { (1.375, 3.0) } else { (1.1, 6.0) };
-        let vel = crate::arrows::scattered(shared, (f64::from(face.0), f64::from(face.1) + 0.1, f64::from(face.2)), power, off);
-        let Some(one) = crate::drops::with_count_one(&stack) else { return };
-        shared.throws.hurl(shared, kind, 0, centre, vel, one);
-        sound(shared, "block.dispenser.launch", p, 1.0, 1.2);
-    } else if dispenser && matches!(name, "splash_potion" | "lingering_potion") {
-        let vel = crate::arrows::scattered(shared, (f64::from(face.0), f64::from(face.1) + 0.1, f64::from(face.2)), 1.375, 3.0);
-        let Some(one) = crate::drops::with_count_one(&stack) else { return };
-        shared.splashes.hurl(shared, (0, None), centre, vel, one);
-        sound(shared, "block.dispenser.launch", p, 1.0, 1.2);
+    if let Some(how) = crate::dispenser::flight(name).filter(|_| dispenser) {
+        let (out, up) = how.from;
+        let from = (f64::from(p.0) + 0.5 + f64::from(face.0) * out, f64::from(p.1) + 0.5 + f64::from(face.1) * out + up, f64::from(p.2) + 0.5 + f64::from(face.2) * out);
+        crate::dispenser::launch(shared, &stack, from, (f64::from(face.0), f64::from(face.1), f64::from(face.2)));
+        let (name, volume, (low, high)) = how.sound.unwrap_or(("block.dispenser.launch", 1.0, (1.2, 1.2)));
+        sound(shared, name, p, volume, (low + shared.drops.roll() * (high - low)) as f32);
     } else if dispenser && name == "armor_stand" && front_air {
         let yaw = match face {
             (1, _, _) => -90.0,

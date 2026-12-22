@@ -206,6 +206,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         lap.mark("vehicles");
         shared.splashes.tick(shared);
         shared.clouds.tick(shared);
+        shared.omens.tick(shared);
         shared.throws.tick(shared);
         shared.orbs.tick(shared, ticks);
         shared.fishing.tick(shared);

@@ -2010,6 +2010,23 @@ impl World {
         self.generator.creatures_in(pos.0 >> 4, pos.2 >> 4).into_iter().find(|(at, name)| *at == pos && name.starts_with('=')).map(|(_, name)| look_of(&name))
     }
 
+    /// What a spawner or trial spawner keeps that is still as a structure or dungeon was
+    /// generated with it, as the game writes it.
+    pub fn generated_cage(&self, pos: (i32, i32, i32)) -> Option<crate::nbt::Tag> {
+        use crate::nbt::Tag;
+        let block = self.block_at(pos.0, pos.1, pos.2).map(|s| self.blocks.name_of(s)).filter(|n| matches!(*n, "spawner" | "trial_spawner"))?;
+        let (_, name) = self.generator.creatures_in(pos.0 >> 4, pos.2 >> 4).into_iter().find(|(at, name)| *at == pos && name.ends_with("_spawner"))?;
+        let name = name.trim_end_matches("_spawner");
+        let mut tag = vec![("id".to_owned(), Tag::String(format!("minecraft:{}", crate::blockentity::id_of(block)?)))];
+        tag.extend([("x", pos.0), ("y", pos.1), ("z", pos.2)].map(|(k, v)| (k.to_owned(), Tag::Int(v))));
+        if block == "spawner" {
+            tag.push(("SpawnData".to_owned(), crate::nbt::compound([("entity", crate::nbt::compound([("id", Tag::String(format!("minecraft:{name}")))]))])));
+        } else {
+            tag.extend(crate::mobs::trial::fields_of(name));
+        }
+        Some(Tag::Compound(tag))
+    }
+
     fn kept_in(&self, x: i32, z: i32, sections: &[Section]) -> Vec<crate::blockentity::Entry> {
         let mut out = self.entities.in_chunk((x, z));
         // Working out a chunk's structures is costly; most chunks have no spawner to look for.
@@ -2037,7 +2054,7 @@ impl World {
             let Some(kind) = name.strip_suffix("_spawner") else { continue };
             match state.map(|s| self.blocks.name_of(s)) {
                 Some("spawner") => out.push((pos, crate::blockentity::SPAWNER_TYPE, crate::blockentity::spawner_nbt(kind))),
-                Some("trial_spawner") => out.push((pos, crate::blockentity::TRIAL_SPAWNER_TYPE, crate::blockentity::trial_spawner_nbt(kind))),
+                Some("trial_spawner") => out.push((pos, crate::blockentity::TRIAL_SPAWNER_TYPE, crate::mobs::trial::shown(kind))),
                 _ => {}
             }
         }

@@ -295,6 +295,13 @@ impl Shots {
         self.list().push(s);
     }
 
+    /// Lets one fly that nobody threw.
+    pub fn shoot(&self, shared: &Shared, kind: Kind, from: Vec3, vel: Vec3, stack: Vec<u8>) {
+        let mut s = Shot { stack, ..Shot::of(Core::new(shared, from, vel), kind, 0) };
+        things::born(shared, &mut s);
+        self.list().push(s);
+    }
+
     /// A player hit something: a fireball goes back the way they look (from
     /// `eye` through it), a bullet breaks. Returns whether it was one of these.
     pub fn attack(&self, shared: &Shared, eye: Vec3, by: (Uuid, i32), entity_id: i32) -> bool {

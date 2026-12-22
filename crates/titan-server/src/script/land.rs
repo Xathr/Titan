@@ -318,7 +318,11 @@ pub fn set_down(src: &Source, made: &crate::terrain::Made, seed: i64) {
         if kind.starts_with(['=', '+']) {
             super::template::left(src, *pos, kind);
         } else if let Some(kind) = kind.strip_suffix("_spawner") {
-            world.entities().set_spawner(*pos, kind);
+            if world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| world.blocks().name_of(s) == "trial_spawner") {
+                world.entities().set_cage(*pos, true, crate::mobs::trial::fields_of(kind), true);
+            } else {
+                world.entities().set_spawner(*pos, kind);
+            }
             super::blocks::show(&src.shared, *pos);
         } else {
             src.shared.mobs.summon(&src.shared, kind, super::state::middle(*pos));

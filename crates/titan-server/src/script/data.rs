@@ -151,7 +151,7 @@ pub fn block_nbt(shared: &crate::state::Shared, at: Cell) -> Option<Tag> {
     let name = |p: Cell| shared.world.block_at(p.0, p.1, p.2).map(|s| shared.world.blocks().name_of(s));
     crate::blockuse::settle(shared, at);
     let int = |t: &Tag, k: &str| t.get(k).and_then(Tag::as_int);
-    let mut tag = shared.world.entities().to_game((at.0 >> 4, at.2 >> 4), &name).into_iter().find(|t| int(t, "x") == Some(at.0) && int(t, "y") == Some(at.1) && int(t, "z") == Some(at.2))?;
+    let mut tag = shared.world.entities().to_game((at.0 >> 4, at.2 >> 4), &name).into_iter().find(|t| int(t, "x") == Some(at.0) && int(t, "y") == Some(at.1) && int(t, "z") == Some(at.2)).or_else(|| shared.world.generated_cage(at))?;
     if let Tag::Compound(f) = &mut tag {
         f.retain(|(k, _)| k != "keepPacked");
         for (_, v) in f.iter_mut().filter(|(k, _)| k == "item" || k == "RecordItem") {
@@ -180,7 +180,8 @@ pub fn set_block_nbt(shared: &crate::state::Shared, at: Cell, tag: &Tag) {
             snbt::put(f, k, Tag::Int(v));
         }
         // What kind it is goes by the block, not by what is said.
-        if let Some(id) = block_nbt(shared, at).and_then(|t| t.get("id").cloned()) {
+        let named = || shared.world.block_at(at.0, at.1, at.2).and_then(|s| crate::blockentity::id_of(shared.world.blocks().name_of(s))).map(|id| Tag::String(format!("minecraft:{id}")));
+        if let Some(id) = block_nbt(shared, at).and_then(|t| t.get("id").cloned()).or_else(named) {
             snbt::put(f, "id", id);
         }
     }

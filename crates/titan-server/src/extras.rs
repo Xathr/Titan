@@ -22,6 +22,8 @@ pub struct Extras {
     entries: BTreeMap<String, BTreeMap<String, Value>>,
     /// The packs as they were at the start, for the tags the entries go by.
     packs: Packs,
+    /// What they have in lists only the server knows: trades and trial spawners.
+    rules: BTreeMap<String, BTreeMap<String, Value>>,
     /// What they have for the world's generator (`worldgen/...` and `dimension`), by kind and full name.
     pub land: BTreeMap<String, BTreeMap<String, Value>>,
 }
@@ -38,7 +40,7 @@ pub fn load(world: &Path) {
     if count > 0 {
         tracing::info!("Data packs add or change {count} thing(s) in the game's lists");
     }
-    if count > 0 || tags > 0 || !extras.land.is_empty() || !extras.templates().is_empty() {
+    if count > 0 || tags > 0 || !extras.land.is_empty() || !extras.rules.is_empty() || !extras.templates().is_empty() {
         let _ = EXTRAS.set(extras);
         crate::land::load(world, get());
     }
@@ -62,12 +64,25 @@ impl Extras {
             if crate::config_data::is_synced(kind) && fits(kind, json) {
                 this.entries.entry(kind.clone()).or_default().insert(bare(name).to_owned(), json.clone());
             }
+            if matches!(kind.as_str(), "villager_trade" | "trade_set" | "trial_spawner") {
+                this.rules.entry(kind.clone()).or_default().insert(name.clone(), json.clone());
+            }
             if kind.starts_with("worldgen/") || kind == "dimension" || kind == "dimension_type" {
                 this.land.entry(kind.trim_start_matches("worldgen/").to_owned()).or_default().insert(name.clone(), json.clone());
             }
         }
         this.packs = packs;
         this
+    }
+
+    /// What packs have in one of the lists only the server knows, by its full name.
+    pub fn rule(&self, kind: &str, name: &str) -> Option<&Value> {
+        self.rules.get(kind)?.get(name)
+    }
+
+    /// Whether packs have a say in one of those lists.
+    pub fn has_rules(&self, kind: &str) -> bool {
+        self.rules.contains_key(kind)
     }
 
     pub fn entries(&self, registry: &str) -> impl Iterator<Item = (&String, &Value)> {

@@ -57,6 +57,8 @@ pub struct Case<'a> {
     pub seed: Option<std::cell::Cell<u64>>,
     /// Whether the other half of a plant of two is still there.
     pub whole: bool,
+    /// What the enchantments put on a trader's ware add to its price.
+    pub price: std::cell::Cell<i32>,
     pub deep: RefCell<u8>,
 }
 
@@ -66,7 +68,7 @@ impl<'a> Case<'a> {
     }
 
     pub fn at(shared: &'a Shared, pos: super::V3) -> Self {
-        Self { shared, src: None, me: None, pos, was: None, killer: None, direct: None, level: 0, active: false, tool: None, state: None, kept: None, blast: None, cause: None, luck: 0.0, seed: None, whole: false, deep: RefCell::new(0) }
+        Self { shared, src: None, me: None, pos, was: None, killer: None, direct: None, level: 0, active: false, tool: None, state: None, kept: None, blast: None, cause: None, luck: 0.0, seed: None, whole: false, price: Default::default(), deep: RefCell::new(0) }
     }
 
     fn shared(&self) -> &'a Shared {
@@ -577,14 +579,14 @@ fn entity(p: &Value, b: &Being, case: &Case<'_>, packs: &Packs) -> bool {
             let have = case.src.map(|src| super::deeds::stacks_of(src, b)).unwrap_or_default();
             v.as_object().into_iter().flatten().all(|(slot, want)| super::deeds::slot_named(slot).is_ok_and(|slots| slots.iter().filter_map(|s| have.get(s)).any(|s| item(want, s, packs))))
         }
-        "components" => v.as_object().into_iter().flatten().all(|(name, want)| {
+        "components" | "predicates" => v.as_object().into_iter().flatten().all(|(name, want)| {
             // (What a creature is of its kind: `sheep/color`, `frog/variant`.)
             match bare(name).split_once('/') {
                 Some((_, "color")) => {
                     let dye = has("Color").or_else(|| has("CollarColor"));
                     want.as_str().zip(dye).is_some_and(|(w, n)| crate::crafting::COLOURS.get(n as usize) == Some(&w))
                 }
-                Some((_, "variant")) => nbt().and_then(|t| t.get("variant").or_else(|| t.get("Type"))).and_then(Tag::as_str).is_some_and(|h| want.as_str().is_some_and(|w| bare(w) == bare(h))),
+                Some((_, "variant")) => nbt().and_then(|t| t.get("variant").or_else(|| t.get("Type")).or_else(|| t.get("VillagerData")?.get("type"))).and_then(Tag::as_str).is_some_and(|h| strings(want).iter().any(|w| bare(w) == bare(h))),
                 _ => nbt().and_then(|t| t.get("components")).and_then(|c| c.get(&full(name))).is_some_and(|h| *h == from_json(want)),
             }
         }),
@@ -786,6 +788,11 @@ pub fn gift(shared: &Shared, name: &str, pos: (f64, f64, f64)) -> Vec<Vec<u8>> {
     named(name, &Case::at(shared, pos)).unwrap_or_default()
 }
 
+/// The same with dice that always fall the same way for a seed.
+pub fn gift_of(shared: &Shared, name: &str, seed: u64, pos: (f64, f64, f64)) -> Vec<Vec<u8>> {
+    named(name, &Case { seed: Some(std::cell::Cell::new(seed)), ..Case::at(shared, pos) }).unwrap_or_default()
+}
+
 /// One that has just died, as it was.
 pub struct Fallen {
     pub seen: crate::mobs::script::Seen,
@@ -983,7 +990,11 @@ fn changed(stack: &[u8], f: &Value, case: &Case<'_>) -> Vec<u8> {
         Some("enchant_with_levels") => {
             let mut dice = case;
             let options = enchantments(&f["options"], case);
-            let chosen = crate::enchant::select(&mut dice, whole().item, number(&f["levels"], case, true) as i32, &options);
+            let levels = number(&f["levels"], case, true) as i32;
+            let chosen = crate::enchant::select(&mut dice, whole().item, levels, &options);
+            if f["include_additional_cost_component"] == true && levels > 0 {
+                case.price.set(levels);
+            }
             crate::enchant::apply(&whole(), &chosen).to_raw()
         }
         Some("enchant_randomly") => {
@@ -994,7 +1005,11 @@ fn changed(stack: &[u8], f: &Value, case: &Case<'_>) -> Vec<u8> {
                 return same();
             }
             let e = options[case.below(options.len())];
-            crate::enchant::apply(&whole(), &[(e.id, 1 + case.below(e.max_level.max(1) as usize) as i32)]).to_raw()
+            let level = 1 + case.below(e.max_level.max(1) as usize) as i32;
+            if f["include_additional_cost_component"] == true {
+                case.price.set(2 + case.below(5 + level as usize * 10) as i32 + 3 * level);
+            }
+            crate::enchant::apply(&whole(), &[(e.id, level)]).to_raw()
         }
         Some("furnace_smelt") => {
             let table = crate::crafting::table();

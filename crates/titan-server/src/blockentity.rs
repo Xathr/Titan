@@ -88,11 +88,6 @@ pub fn spawner_nbt(creature: &str) -> Vec<u8> {
     spawn_data_nbt("SpawnData", creature)
 }
 
-/// A trial spawner's tag: the creature turning inside it.
-pub fn trial_spawner_nbt(creature: &str) -> Vec<u8> {
-    spawn_data_nbt("spawn_data", creature)
-}
-
 fn spawn_data_nbt(key: &str, creature: &str) -> Vec<u8> {
     fn name(out: &mut Vec<u8>, tag: u8, key: &str) {
         out.push(tag);
@@ -256,6 +251,11 @@ const KINDS: [&str; 49] = [
     "vault", "test_block", "test_instance_block", "copper_golem_statue", "potent_sulfur",
 ];
 
+/// The name of the kind of data a block carries, by the block's name.
+pub fn id_of(name: &str) -> Option<&'static str> {
+    kind_of(name).map(|k| KINDS[k as usize])
+}
+
 /// What kind of data a block carries, by its name (its number in the `block_entity_type` registry).
 pub fn kind_of(name: &str) -> Option<i32> {
     let kind = match name {
@@ -330,6 +330,37 @@ fn lone_item(stack: &[u8]) -> Option<Tag> {
     Some(tag)
 }
 
+/// A spawner or a trial spawner with something of its own, as the game writes it.
+#[derive(Debug, Clone, Default)]
+pub struct Cage {
+    pub trial: bool,
+    pub own: Vec<(String, Tag)>,
+    /// Whether it was told what it is since whoever runs it last looked.
+    fresh: bool,
+}
+
+impl Cage {
+    pub fn get(&self, key: &str) -> Option<&Tag> {
+        self.own.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    /// The creature a spawner makes next.
+    #[cfg(test)]
+    pub fn creature(&self) -> Option<&str> {
+        self.get("SpawnData")?.get("entity")?.get("id")?.as_str().map(|n| n.trim_start_matches("minecraft:"))
+    }
+
+    /// What players are told of it: the creature turning inside it, and when the next one is due.
+    fn shown(&self) -> Vec<u8> {
+        let keys = ["SpawnData", "spawn_data", "next_mob_spawns_at"];
+        crate::nbt::write_network(&Tag::Compound(self.own.iter().filter(|(k, _)| keys.contains(&k.as_str())).cloned().collect()))
+    }
+
+    fn kind(&self) -> i32 {
+        if self.trial { TRIAL_SPAWNER_TYPE } else { SPAWNER_TYPE }
+    }
+}
+
 /// Every block entity of the world.
 #[derive(Default)]
 pub struct BlockEntities {
@@ -341,8 +372,10 @@ pub struct BlockEntities {
     shown: Mutex<BTreeMap<Pos, Shown>>,
     campfires: Mutex<BTreeMap<Pos, Campfire>>,
     jukeboxes: Mutex<BTreeMap<Pos, Jukebox>>,
-    /// Spawners given a creature by a spawn egg (generated ones are known from the world).
-    spawners: Mutex<BTreeMap<Pos, String>>,
+    /// Spawners with something of their own (what is as it was generated is known from the world).
+    cages: Mutex<BTreeMap<Pos, Cage>>,
+    /// Whether any of them was told anew.
+    fresh: std::sync::atomic::AtomicBool,
     /// Each player's ender chest, by their id.
     ender: Mutex<BTreeMap<String, Vec<Vec<u8>>>>,
     dirty: std::sync::atomic::AtomicBool,
@@ -430,7 +463,7 @@ impl BlockEntities {
 
     /// Whether anything is kept for the block at `pos`.
     pub fn knows(&self, pos: Pos) -> bool {
-        self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos) || self.commands().contains_key(&pos) || self.shown_all().contains_key(&pos) || self.campfires().contains_key(&pos) || self.jukeboxes().contains_key(&pos)
+        self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos) || self.commands().contains_key(&pos) || self.shown_all().contains_key(&pos) || self.campfires().contains_key(&pos) || self.jukeboxes().contains_key(&pos) || self.cages().contains_key(&pos)
     }
 
     /// Makes what a banner, head, pot, campfire or jukebox put down keeps, from what its
@@ -524,13 +557,59 @@ impl BlockEntities {
 
     /// A spawn egg was used on a spawner: it makes `creature` from now on.
     pub fn set_spawner(&self, pos: Pos, creature: &str) {
-        self.spawners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos, creature.to_owned());
+        {
+            let mut cages = self.cages();
+            let cage = cages.entry(pos).or_default();
+            let mut data = cage.get("SpawnData").cloned().unwrap_or_else(|| Tag::Compound(Vec::new()));
+            crate::script::snbt::merge(&mut data, &crate::nbt::compound([("entity", crate::nbt::compound([("id", Tag::String(format!("minecraft:{creature}")))]))]));
+            crate::script::snbt::put(&mut cage.own, "SpawnData", data);
+        }
         self.changed(pos);
     }
 
-    /// The creature a spawn egg gave the spawner at `pos`, if one did.
-    pub fn spawner(&self, pos: Pos) -> Option<String> {
-        self.spawners.lock().unwrap_or_else(|e| e.into_inner()).get(&pos).cloned()
+    fn cages(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Cage>> {
+        self.cages.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The spawner or trial spawner at `pos`, if it has something of its own.
+    pub fn cage(&self, pos: Pos) -> Option<Cage> {
+        self.cages().get(&pos).cloned()
+    }
+
+    /// What a spawner or trial spawner keeps from now on. `told` if whoever runs it is to take it up.
+    pub fn set_cage(&self, pos: Pos, trial: bool, own: Vec<(String, Tag)>, told: bool) {
+        self.cages().insert(pos, Cage { trial, own, fresh: told });
+        if told {
+            self.fresh.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        self.changed(pos);
+    }
+
+    /// The spawners that are to make something now, among those `near` says a player is near
+    /// enough to. The others wait on.
+    pub fn cages_due(&self, near: impl Fn(Pos, f64) -> bool) -> Vec<(Pos, Vec<(String, Tag)>)> {
+        let mut due = Vec::new();
+        for (pos, cage) in self.cages().iter_mut().filter(|(_, c)| !c.trial) {
+            let number = |k: &str, usual: f64| cage.get(k).and_then(crate::script::snbt::number).unwrap_or(usual);
+            let (reach, delay) = (number("RequiredPlayerRange", 16.0), number("Delay", 20.0));
+            if !near(*pos, reach) {
+                continue;
+            }
+            if delay > 0.0 {
+                crate::script::snbt::put(&mut cage.own, "Delay", Tag::Short(delay as i16 - 1));
+            } else {
+                due.push((*pos, cage.own.clone()));
+            }
+        }
+        due
+    }
+
+    /// The trial spawners told anew since this was last asked.
+    pub fn fresh_trials(&self) -> Vec<(Pos, Cage)> {
+        if !self.fresh.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Vec::new();
+        }
+        self.cages().iter_mut().filter_map(|(p, c)| (std::mem::take(&mut c.fresh) && c.trial).then(|| (*p, c.clone()))).collect()
     }
 
     /// The 27 stacks of a player's ender chest.
@@ -638,7 +717,7 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.spawners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos).is_some();
+        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.cages().remove(&pos).is_some();
         if gone {
             self.changed(pos);
         }
@@ -704,9 +783,9 @@ impl BlockEntities {
             ]);
             out.push(Tag::Compound(tag));
         }
-        for (pos, creature) in self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|(p, _)| inside(p)) {
-            let mut tag = head("mob_spawner", *pos);
-            tag.push(("SpawnData".to_owned(), compound([("entity", compound([("id", Tag::String(format!("minecraft:{creature}")))]))])));
+        for (pos, cage) in self.cages().iter().filter(|(p, _)| inside(p)) {
+            let mut tag = head(KINDS[cage.kind() as usize], *pos);
+            tag.extend(cage.own.iter().cloned());
             out.push(Tag::Compound(tag));
         }
         let lone = |pos: &Pos| self.chests().get(pos).and_then(|s| lone_item(s.first()?));
@@ -767,7 +846,7 @@ impl BlockEntities {
                             None => String::new(),
                         })
                     };
-                    let sign = Sign { front: lines("front_text"), back: lines("back_text"), waxed: matches!(tag.get("is_waxed"), Some(Tag::Byte(1))), hanging: id == "hanging_sign" };
+                    let sign = Sign { front: lines("front_text"), back: lines("back_text"), waxed: tag.get("is_waxed").and_then(Tag::as_int).is_some_and(|n| n != 0), hanging: id == "hanging_sign" };
                     self.signs().insert(pos, sign);
                 }
                 "command_block" => {
@@ -796,10 +875,11 @@ impl BlockEntities {
                         _ => BTreeMap::new(),
                     } });
                 }
-                "mob_spawner" => {
-                    if let Some(creature) = tag.get("SpawnData").and_then(|d| d.get("entity")).and_then(|e| e.get("id")).and_then(Tag::as_str) {
-                        self.spawners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos, creature.trim_start_matches("minecraft:").to_owned());
-                    }
+                "mob_spawner" | "trial_spawner" => {
+                    let Tag::Compound(all) = tag else { continue };
+                    let own = all.iter().filter(|(k, _)| !matches!(k.as_str(), "id" | "x" | "y" | "z" | "keepPacked")).cloned().collect();
+                    self.cages().insert(pos, Cage { trial: id == "trial_spawner", own, fresh: true });
+                    self.fresh.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
                 "brewing_stand" => {
                     self.chests().insert(pos, stacks(5));
@@ -848,7 +928,7 @@ impl BlockEntities {
         out.extend(self.commands().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, _)| (*pos, COMMAND_TYPE, vec![10, 0])));
         out.extend(self.shown_all().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind, crate::nbt::write_network(&Tag::Compound(s.data.clone())))));
         out.extend(self.campfires().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, f)| (*pos, CAMPFIRE_TYPE, crate::nbt::write_network(&crate::nbt::compound([("Items", f.items_tag())])))));
-        out.extend(self.spawners.lock().unwrap_or_else(|e| e.into_inner()).range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, c)| (*pos, SPAWNER_TYPE, spawner_nbt(c))));
+        out.extend(self.cages().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, c)| (*pos, c.kind(), c.shown())));
         out
     }
 
@@ -919,7 +999,13 @@ impl BlockEntities {
         }
         for entry in root.get("spawners").and_then(Value::as_array).into_iter().flatten() {
             if let (Some(x), Some(y), Some(z), Some(c)) = (entry[0].as_i64(), entry[1].as_i64(), entry[2].as_i64(), entry[3].as_str()) {
-                this.spawners.lock().unwrap_or_else(|e| e.into_inner()).insert((x as i32, y as i32, z as i32), c.to_owned());
+                let pos = (x as i32, y as i32, z as i32);
+                // (Once only the creature was kept.)
+                match c.starts_with('{').then(|| crate::script::snbt::parse(c)) {
+                    None => this.set_spawner(pos, c),
+                    Some(Ok(Tag::Compound(own))) => this.set_cage(pos, entry[4] == true, own, true),
+                    Some(_) => {}
+                }
             }
         }
         for (player, items) in root.get("ender").and_then(Value::as_object).into_iter().flatten() {
@@ -943,7 +1029,7 @@ impl BlockEntities {
         let shown: Vec<Value> = self.shown_all().iter().map(|((x, y, z), s)| json!([x, y, z, s.kind, to_hex(&crate::nbt::write_network(&Tag::Compound(s.data.clone())))])).collect();
         let campfires: Vec<Value> = self.campfires().iter().map(|((x, y, z), f)| json!([x, y, z, f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), f.cooked, f.takes])).collect();
         let jukeboxes: Vec<Value> = self.jukeboxes().iter().map(|((x, y, z), j)| json!([x, y, z, j.since, j.playlist])).collect();
-        let text = serde_json::to_string(&json!({ "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|((x, y, z), c)| json!([x, y, z, c])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
+        let text = serde_json::to_string(&json!({ "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.cages().iter().map(|((x, y, z), c)| json!([x, y, z, crate::script::snbt::print(&Tag::Compound(c.own.clone())), c.trial])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)

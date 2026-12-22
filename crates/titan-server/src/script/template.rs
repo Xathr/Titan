@@ -239,9 +239,10 @@ pub fn left(src: &Source, at: Cell, note: &str) {
             "hanging_sign" => there.ends_with("_hanging_sign"),
             "command_block" => super::blocks::is_command_block(there),
             "shulker_box" => there.ends_with("shulker_box"),
+            "mob_spawner" => there == "spawner",
             kind => there == kind,
         };
-        if fits && super::data::block_nbt(&src.shared, at).is_none() {
+        if fits && !src.shared.world.entities().knows(at) {
             super::data::set_block_nbt(&src.shared, at, &tag);
         }
         return;

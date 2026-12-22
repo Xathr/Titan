@@ -82,7 +82,7 @@ impl Being {
         Self::bare(Who::Marker, id, Uuid::nil(), kind, pos, dim)
     }
 
-    fn bare(who: Who, id: i32, uuid: Uuid, kind: &'static str, pos: V3, dim: u8) -> Self {
+    pub fn bare(who: Who, id: i32, uuid: Uuid, kind: &'static str, pos: V3, dim: u8) -> Self {
         Self { who, id, uuid, kind, name: title(kind), pos, rot: (0.0, 0.0), eye: 0.0, size: (0.25, 0.25), dim, tags: Vec::new(), owner: None, riders: Vec::new(), mount: None, prey: None, touched: (None, None), mode: 0, xp: 0, goes: Goes::default() }
     }
 }

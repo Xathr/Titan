@@ -39,7 +39,7 @@ pub struct Packs {
 }
 
 /// The kinds of tag Titan reads.
-const TAGS: [&str; 16] = ["function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event"];
+const TAGS: [&str; 17] = ["function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event", "villager_trade"];
 
 /// Stands first in a tag that takes the place of the game's (`replace`).
 const INSTEAD: &str = "!";
@@ -403,6 +403,9 @@ fn game_tag(kind: &str, name: &str) -> Option<Vec<String>> {
         let line = include_str!("../../data/structure_tags.txt").lines().find(|l| l.split(' ').next() == Some(name))?;
         return Some(line.split(' ').skip(1).map(str::to_owned).collect());
     }
+    if kind == "villager_trade" {
+        return crate::trades::game_tag(name);
+    }
     let ids = all.get(kind)?.get(name)?;
     let named: Box<dyn Fn(usize) -> Option<String>> = match kind {
         "block" => Box::new(|i| crate::anvil::States::get().block_name(i).map(str::to_owned)),
@@ -476,7 +479,7 @@ pub fn from_json(v: &Value) -> crate::nbt::Tag {
     match v {
         Value::Null => Tag::Compound(Vec::new()),
         Value::Bool(b) => Tag::Byte(i8::from(*b)),
-        Value::Number(n) => n.as_i64().map_or_else(|| Tag::Double(n.as_f64().unwrap_or(0.0)), |i| Tag::Int(i as i32)),
+        Value::Number(n) => n.as_i64().map_or_else(|| Tag::Double(n.as_f64().unwrap_or(0.0)), |i| i32::try_from(i).map_or(Tag::Long(i), Tag::Int)),
         Value::String(s) => Tag::String(s.clone()),
         Value::Array(l) => Tag::List(l.iter().map(from_json).collect()),
         Value::Object(o) => Tag::Compound(o.iter().map(|(k, v)| (k.clone(), from_json(v))).collect()),

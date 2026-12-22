@@ -329,7 +329,8 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     let returned: Vec<Vec<u8>> = w.grid.drain(..2).collect();
     w.grid.splice(0..0, [EMPTY.to_vec(), EMPTY.to_vec()]);
     let window = w.id;
-    let wants = [Some(offer.trade.wants), offer.trade.also];
+    let trade = offer.trade.clone();
+    let wants = [Some(trade.wants), trade.also];
     drop(guard);
     return_items(shared, slot, returned);
     let mut inventory = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
@@ -339,7 +340,7 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
         // The bag first, then the hotbar, as the window lists them.
         for (i, raw) in inventory.iter_mut().enumerate().take(45).skip(9) {
             let stack = Stack::from_raw(raw);
-            if stack.is_empty() || stack.item != *item || stack.data != [0, 0] {
+            if stack.is_empty() || stack.item != *item || !trade.takes(k, &stack) || !payments[k].is_empty() && payments[k].data != stack.data {
                 continue;
             }
             let room = crate::iteminfo::max_stack(*item).min(64) as i32 - payments[k].count;
@@ -347,8 +348,8 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
             if n <= 0 {
                 break;
             }
-            payments[k] = Stack::new(*item, payments[k].count + n);
-            let left = Stack::new(*item, stack.count - n);
+            payments[k] = Stack { count: payments[k].count + n, ..stack.clone() };
+            let left = Stack { count: stack.count - n, ..stack };
             *raw = if left.count > 0 { left.to_raw() } else { EMPTY.to_vec() };
             slot.record_stack(i as i16, raw);
         }

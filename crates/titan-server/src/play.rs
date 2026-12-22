@@ -1682,11 +1682,11 @@ where
                         let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }, crate::effects::Effect { id: raid, amplifier: level, ticks: 600 }];
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
                         raid_omen = Some((now + std::time::Duration::from_millis(29_500), slot.position(), level + 1));
-                    } else if vitals.effects.has(bad) && shared.mobs.omen_near(&shared, slot.position()) {
-                        let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }, crate::effects::Effect { id: trial, amplifier: 0, ticks: 18_000 }];
+                    } else if vitals.effects.has(bad) && shared.mobs.omen_near(&shared, slot.uuid(), slot.position()) {
+                        let given = vec![crate::effects::Effect { id: bad, amplifier: 0, ticks: 0 }, crate::effects::Effect { id: trial, amplifier: 0, ticks: 18_000 * (i32::from(vitals.effects.amplifier(bad).unwrap_or(0)) + 1) }];
                         take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
                     } else if vitals.effects.has(trial) {
-                        shared.mobs.omen_near(&shared, slot.position());
+                        shared.mobs.omen_near(&shared, slot.uuid(), slot.position());
                     }
                     // The raid omen ran out (and was not drunk away with milk): the raid.
                     if let Some((when, at, level)) = raid_omen.filter(|(when, ..)| now >= *when) {

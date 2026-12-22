@@ -182,8 +182,8 @@ fn templates(dir: &Path) -> Result<Vec<u8>> {
                         }
                         // A trial spawner: what it makes, as a spawner the template comes with.
                         if let Some(config) = data.and_then(|d| d["normal_config"].as_str()) {
-                            let mob = config.trim_start_matches("minecraft:").split('/').rev().nth(1).unwrap_or("");
-                            let _ = writeln!(out, "E {} {} {} {mob}_spawner", pos[0], pos[1], pos[2]);
+                            let which = config.trim_start_matches("minecraft:trial_chamber/").trim_end_matches("/normal");
+                            let _ = writeln!(out, "E {} {} {} {which}_spawner", pos[0], pos[1], pos[2]);
                         }
                     }
                 }
@@ -565,32 +565,14 @@ fn understood(v: &Value, key: &str) -> bool {
     }
 }
 
-/// The trial spawners' settings, normal and ominous, by the creature they
-/// make: `creature mode total at_once total_per_player at_once_per_player
-/// ticks_between rewards` (rewards as `table:weight,...`), with the game's
-/// defaults where a file leaves a setting out.
+/// The settings of the trial spawners (`TrialSpawnerConfig`), one a line: the name and the
+/// game's own JSON for it without `minecraft:`.
 fn trial_spawners(dir: &Path) -> Result<String> {
     let mut configs = serde_json::Map::new();
     collect_json(dir, "", &mut configs)?;
-    let mut names: Vec<&String> = configs.keys().collect();
-    names.sort();
-    let mut out = String::from("# Trial spawners: creature mode total at_once total_per_player at_once_per_player ticks_between rewards\n");
-    let mut seen = std::collections::HashSet::new();
-    for name in names {
-        let c = &configs[name];
-        let parts: Vec<&str> = name.trim_start_matches("minecraft:").trim_end_matches(".json").split('/').collect();
-        let (Some(mode), Some(mob)) = (parts.last(), parts.iter().rev().nth(1)) else { continue };
-        if !seen.insert((mob.to_string(), mode.to_string())) {
-            continue;
-        }
-        let f = |k: &str, d: f64| c[k].as_f64().unwrap_or(d);
-        let rewards = match c["loot_tables_to_eject"].as_array() {
-            Some(list) => list.iter().map(|e| format!("{}:{}", e["data"].as_str().unwrap_or("").trim_start_matches("minecraft:"), e["weight"].as_u64().unwrap_or(1))).collect::<Vec<_>>().join(","),
-            None => "spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1".to_owned(),
-        };
-        let _ = writeln!(out, "{mob} {mode} {} {} {} {} {} {rewards}", f("total_mobs", 6.0), f("simultaneous_mobs", 2.0), f("total_mobs_added_per_player", 2.0), f("simultaneous_mobs_added_per_player", 1.0), f("ticks_between_spawn", 40.0));
-    }
-    Ok(out)
+    let mut lines: Vec<String> = configs.iter().map(|(name, c)| format!("{} {}\n", name.trim_start_matches("minecraft:").trim_end_matches(".json"), c.to_string().replace("minecraft:", ""))).collect();
+    lines.sort_unstable();
+    Ok(lines.concat())
 }
 
 /// What each biome brings to life: `biome category creature weight fewest most`.
@@ -917,7 +899,7 @@ fn render_registries(synced: &[(&str, Vec<String>)]) -> String {
 /// The tags that have other tags in them, a line each: the kind, the tag, and those.
 fn nested_tags(dir: &Path) -> Result<String> {
     let mut out = String::new();
-    for kind in ["block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event"] {
+    for kind in ["block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event", "villager_trade"] {
         let mut tags = serde_json::Map::new();
         if dir.join(kind).is_dir() {
             collect_json(&dir.join(kind), "", &mut tags)?;

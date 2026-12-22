@@ -281,14 +281,9 @@ fn template(name: &str, raw: &[u8]) -> Option<String> {
             Some((d, id)) => {
                 let table = word(d, "LootTable", "");
                 let _ = if table.is_empty() { writeln!(out, "B {x} {y} {z} {state} n") } else { writeln!(out, "B {x} {y} {z} {state} n {table}") };
-                // What a spawner turns out, and what else is kept in a block.
-                let spawns = d.get("SpawnData").and_then(|d| d.get("entity")).and_then(|e| text(e, "id"));
-                let trial = d.get("normal_config").and_then(Tag::as_str).and_then(|c| c.rsplit('/').nth(1).map(|m| bare(m).to_owned()));
-                if let Some(kind) = spawns.or(trial).filter(|k| !k.contains(char::is_whitespace)) {
-                    let _ = writeln!(out, "E {x} {y} {z} {kind}_spawner");
-                }
+                // What else is kept in a block.
                 let filled = d.get("Items").and_then(Tag::as_list).is_some_and(|l| !l.is_empty());
-                if filled || matches!(id.as_str(), "sign" | "hanging_sign" | "command_block") {
+                if filled || matches!(id.as_str(), "sign" | "hanging_sign" | "command_block" | "mob_spawner" | "trial_spawner") {
                     let _ = writeln!(out, "D {x} {y} {z} {}", line_of(d));
                 }
             }
@@ -546,7 +541,7 @@ mod tests {
             ("entities", Tag::List(vec![compound(vec![("blockPos", ints([1, 0, 0])), ("pos", Tag::List(vec![Tag::Double(1.25), Tag::Double(0.0), Tag::Double(0.5)])), ("nbt", compound(vec![("id", s("minecraft:armor_stand"))]))])])),
         ]);
         let text = template("mine:hut", &crate::nbt::gzip(&crate::nbt::write_root(&root))).unwrap();
-        assert_eq!(text, "T mine:hut 2 1 1\nP oak_log[axis=y]\nP jigsaw[orientation=up_north]\nB 0 0 0 0\nJ 1 0 0 1 - mine:door mine:rooms in 0 0 oak_log[axis=x]\nB 0 0 1 0 n\nE 0 0 1 husk_spawner\nB 0 1 1 0 n\nD 0 1 1 {id: \"minecraft:sign\", is_waxed: 1b}\nC 1 0 0 0.25 0 0.5 {id: \"minecraft:armor_stand\"}\n");
+        assert_eq!(text, "T mine:hut 2 1 1\nP oak_log[axis=y]\nP jigsaw[orientation=up_north]\nB 0 0 0 0\nJ 1 0 0 1 - mine:door mine:rooms in 0 0 oak_log[axis=x]\nB 0 0 1 0 n\nD 0 0 1 {id: \"minecraft:mob_spawner\", SpawnData: {entity: {id: \"minecraft:husk\"}}}\nB 0 1 1 0 n\nD 0 1 1 {id: \"minecraft:sign\", is_waxed: 1b}\nC 1 0 0 0.25 0 0.5 {id: \"minecraft:armor_stand\"}\n");
         assert!(template("mine:hut", b"nonsense").is_none());
     }
 }

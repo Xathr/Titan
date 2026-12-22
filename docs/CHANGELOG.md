@@ -2,6 +2,10 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Trial spawners work as in the game.** They look for players in sight, count who takes part, make their creatures, open to throw out a reward for each player and rest, with everything saved, so a restart no longer begins a trial again. In an ominous trial things now hang over players and fall or fly at them. Data packs can change their settings or add their own.
+- **Spawners keep what they are given.** A spawner from an imported world, a structure in a data pack, `/setblock` or `/data` now works with all its settings: what it makes, how often, how many and in what light.
+- **Data packs can change villager trades.** Packs may add trades, change the game's and say how many a villager offers at each level, and trades can ask for items with a certain name or other data.
+- **Dispensers shoot fire charges**, and arrows, potions and the rest now leave a dispenser exactly as they do in the game.
 - **The dragon fights like it should.** It flies the game's way, spits balls of breath, lands on the portal, breathes on whoever is near and takes off again. Arrows and everything else thrown now hurt it and set off its crystals, beds and other explosions hurt it too, and a glass bottle fills with its breath.
 - **Lingering potions linger.** They leave a cloud on the ground that gives its effects to whoever stands in it. Splash potions reach every creature with every effect, water ones put out fires, and witches throw real bottles.
 - **Freezing.** Creatures freeze in powder snow, skeletons left in it turn into strays and zombies into frostbites. The freezing effect works, and being cold slows you down. Ice balls can be thrown, by you or by a frostbite.

@@ -54,16 +54,7 @@ fn make_some(shared: &Shared, (x, y, z): (i32, i32, i32), order: &Order<'_>, lig
         if about as i32 >= order.most {
             return true;
         }
-        let mut m = make(shared, order.kind, at, None, rng);
-        if let Some(entity) = order.entity {
-            script::dress_over(shared, &mut m, entity);
-        }
-        if let Some((table, chance)) = order.dress {
-            gear::dress_from(shared, &mut m, table, chance);
-            if !m.gear.is_empty() {
-                shared.players.broadcast(frame(&gear_packet(&m)));
-            }
-        }
+        let m = born(shared, order.kind, at, order.entity, order.dress, rng);
         // The spawner's burst of flame and smoke, and the puff round what was made.
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2004, pos: (x, y, z), data: 0 }), x, z);
         shared.players.broadcast_near(frame(&EntityEvent { entity_id: m.id, event: 20 }), spot.0, spot.2);
@@ -71,6 +62,22 @@ fn make_some(shared: &Shared, (x, y, z): (i32, i32, i32), order: &Order<'_>, lig
         made = true;
     }
     made
+}
+
+/// A creature a spawner makes. One that is said more of than its kind comes with only that.
+pub(super) fn born(shared: &Shared, kind: Kind, at: (f64, f64, f64), entity: Option<&Tag>, dress: Option<(&str, f32)>, rng: &mut Rng) -> Mob {
+    let mut m = make(shared, kind, at, None, rng);
+    if let Some(entity) = entity {
+        let had: Vec<u8> = std::mem::take(&mut m.gear).iter().map(|g| g.0).collect();
+        script::dress_over(shared, &mut m, entity);
+        if !had.is_empty() {
+            script::show_gear(shared, &m, &had);
+        }
+    }
+    if let Some((table, chance)) = dress {
+        gear::dress_from(shared, &mut m, table, chance);
+    }
+    m
 }
 
 fn anyone_near(players: &[(f64, f64, f64)], at: (i32, i32, i32), reach: f64) -> bool {
@@ -87,8 +94,8 @@ pub(super) fn run_blocks(shared: &Shared, players: &[(f64, f64, f64)], light: &L
             *delay -= 1;
             continue;
         }
-        // The spawner is gone (broken): it makes nothing more.
-        let Some(state) = shared.world.block_at_resident(x, y, z).filter(|s| matches!(shared.world.blocks().name_of(*s), "spawner" | "trial_spawner")) else {
+        // (One given something of its own is run with those.) The spawner is gone (broken): it makes nothing more.
+        let Some(state) = shared.world.block_at_resident(x, y, z).filter(|s| shared.world.blocks().name_of(*s) == "spawner" && shared.world.entities().cage((x, y, z)).is_none()) else {
             *delay = u32::MAX;
             continue;
         };
@@ -108,44 +115,81 @@ pub(super) fn run_blocks(shared: &Shared, players: &[(f64, f64, f64)], light: &L
 /// The minecarts with a spawner in them.
 pub(super) fn run_carts(shared: &Shared, players: &[(f64, f64, f64)], light: &Light, list: &mut Vec<Mob>, rng: &mut Rng) {
     for (id, at, mut own) in shared.vehicles.spawners_due(|at, reach| anyone_near(players, at, reach)) {
+        if turn(shared, at, &mut own, light, list, rng) {
+            shared.players.broadcast(frame(&EntityEvent { entity_id: id, event: 1 }));
+            shared.vehicles.set_spawner(id, own);
+        }
+    }
+}
+
+/// The spawners that have something of their own.
+pub(super) fn run_cages(shared: &Shared, players: &[(f64, f64, f64)], light: &Light, list: &mut Vec<Mob>, rng: &mut Rng) {
+    for (at, mut own) in shared.world.entities().cages_due(|at, reach| anyone_near(players, at, reach) && shared.world.is_resident(at.0 >> 4, at.2 >> 4)) {
+        let Some(state) = shared.world.block_at_resident(at.0, at.1, at.2).filter(|s| shared.world.blocks().name_of(*s) == "spawner") else { continue };
+        let before = own.iter().find(|f| f.0 == "SpawnData").cloned();
+        if turn(shared, at, &mut own, light, list, rng) {
+            let same = own.iter().find(|f| f.0 == "SpawnData") == before.as_ref();
+            shared.world.entities().set_cage(at, false, own, false);
+            if !same {
+                crate::script::blocks::show(shared, at);
+            }
+            if let Some(block) = crate::statistics::block_id(state) {
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::BlockEvent { pos: at, action: 1, param: 0, block }), at.0, at.2);
+            }
+        }
+    }
+}
+
+/// What a spawner says of the light its creatures come in: from the blocks and from the sky.
+pub(super) fn light_asked(data: &Tag) -> Option<[(i32, i32); 2]> {
+    let rules = data.get("custom_spawn_rules")?;
+    let between = |key: &str| -> (i32, i32) {
+        let n = |t: &Tag| crate::script::snbt::number(t).map(|n| n as i32);
+        match rules.get(key) {
+            Some(Tag::List(l)) if l.len() == 2 => (n(&l[0]).unwrap_or(0), n(&l[1]).unwrap_or(15)),
+            Some(t @ Tag::Compound(_)) => (t.get("min_inclusive").and_then(n).unwrap_or(0), t.get("max_inclusive").and_then(n).unwrap_or(15)),
+            Some(t) => n(t).map_or((0, 15), |v| (v, v)),
+            None => (0, 15),
+        }
+    };
+    Some([between("block_light_limit"), between("sky_light_limit")])
+}
+
+/// The table a spawner dresses its creatures from, and the odds that they drop it.
+pub(super) fn dressed_from(data: &Tag) -> Option<(&str, f32)> {
+    let e = data.get("equipment")?;
+    Some((e.get("loot_table")?.as_str()?.trim_start_matches("minecraft:"), e.get("slot_drop_chances").and_then(crate::script::snbt::number).unwrap_or(0.085) as f32))
+}
+
+/// One go of a spawner by what it keeps (`own`), which is changed for the next. False if it is to
+/// try again next tick.
+fn turn(shared: &Shared, at: (i32, i32, i32), own: &mut Vec<(String, Tag)>, light: &Light, list: &mut Vec<Mob>, rng: &mut Rng) -> bool {
         let int = |own: &[(String, Tag)], k: &str, usual: i32| own.iter().find(|f| f.0 == k).and_then(|f| crate::script::snbt::number(&f.1)).map_or(usual, |n| n as i32);
-        let data = own.iter().find(|f| f.0 == "SpawnData").map(|f| f.1.clone()).or_else(|| choose(&own, rng));
+        let data = own.iter().find(|f| f.0 == "SpawnData").map(|f| f.1.clone()).or_else(|| choose(own, rng));
         let wait = data.is_none_or(|data| {
             let Some(entity) = data.get("entity") else { return true };
             let Some(kind) = entity.get("id").and_then(Tag::as_str).and_then(|n| Kind::of_structure(n.trim_start_matches("minecraft:"))) else { return true };
-            let rules = data.get("custom_spawn_rules");
-            let between = |key: &str| -> (i32, i32) {
-                let n = |t: &Tag| crate::script::snbt::number(t).map(|n| n as i32);
-                match rules.and_then(|r| r.get(key)) {
-                    Some(Tag::List(l)) if l.len() == 2 => (n(&l[0]).unwrap_or(0), n(&l[1]).unwrap_or(15)),
-                    Some(t @ Tag::Compound(_)) => (t.get("min_inclusive").and_then(n).unwrap_or(0), t.get("max_inclusive").and_then(n).unwrap_or(15)),
-                    Some(t) => n(t).map_or((0, 15), |v| (v, v)),
-                    None => (0, 15),
-                }
-            };
             let order = Order {
                 kind,
-                count: int(&own, "SpawnCount", 4).clamp(0, 256),
-                most: int(&own, "MaxNearbyEntities", 6),
-                range: int(&own, "SpawnRange", 4).clamp(0, 128),
+                count: int(own, "SpawnCount", 4).clamp(0, 256),
+                most: int(own, "MaxNearbyEntities", 6),
+                range: int(own, "SpawnRange", 4).clamp(0, 128),
                 entity: matches!(entity, Tag::Compound(f) if f.len() > 1).then_some(entity),
-                lit: rules.map(|_| [between("block_light_limit"), between("sky_light_limit")]),
-                dress: data.get("equipment").and_then(|e| Some((e.get("loot_table")?.as_str()?.trim_start_matches("minecraft:"), e.get("slot_drop_chances").and_then(crate::script::snbt::number).unwrap_or(0.085) as f32))),
+                lit: light_asked(&data),
+                dress: dressed_from(&data),
             };
             make_some(shared, at, &order, light, list, rng)
         });
         if !wait {
-            continue;
+            return false;
         }
-        let (least, most) = (int(&own, "MinSpawnDelay", 200), int(&own, "MaxSpawnDelay", 800));
+        let (least, most) = (int(own, "MinSpawnDelay", 200), int(own, "MaxSpawnDelay", 800));
         let delay = if most <= least { least } else { rng.range(f64::from(least), f64::from(most)) as i32 };
-        crate::script::snbt::put(&mut own, "Delay", Tag::Short(delay.clamp(0, i32::from(i16::MAX)) as i16));
-        if let Some(next) = choose(&own, rng) {
-            crate::script::snbt::put(&mut own, "SpawnData", next);
+        crate::script::snbt::put(own, "Delay", Tag::Short(delay.clamp(0, i32::from(i16::MAX)) as i16));
+        if let Some(next) = choose(own, rng) {
+            crate::script::snbt::put(own, "SpawnData", next);
         }
-        shared.players.broadcast(frame(&EntityEvent { entity_id: id, event: 1 }));
-        shared.vehicles.set_spawner(id, own);
-    }
+        true
 }
 
 /// One of what a spawner may make next, by weight.

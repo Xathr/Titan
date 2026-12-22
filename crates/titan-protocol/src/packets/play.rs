@@ -2224,6 +2224,7 @@ pub struct MerchantOffer {
     /// The item stack given, as the client writes stacks.
     pub result: Vec<u8>,
     pub cost_b: Option<(i32, i32)>,
+    pub cost_b_components: Vec<u8>,
     pub out_of_stock: bool,
     pub uses: i32,
     pub max_uses: i32,
@@ -2264,7 +2265,7 @@ impl Encode for MerchantOffers {
             out.extend_from_slice(&o.result);
             out.write_bool(o.cost_b.is_some());
             if let Some(b) = o.cost_b {
-                cost(out, b, &[]);
+                cost(out, b, &o.cost_b_components);
             }
             out.write_bool(o.out_of_stock);
             out.write_i32(o.uses);
