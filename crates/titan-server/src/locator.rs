@@ -197,7 +197,7 @@ mod tests {
     use super::*;
 
     fn someone(id: u128, pos: (f64, f64, f64)) -> Seen {
-        Seen { uuid: Uuid::from_u128(id), id: id as i32, name: format!("P{id}"), dim: 0, pos, spectator: false, hidden: false, transmits: RANGE, receives: RANGE }
+        Seen { uuid: Uuid::from_u128(id), id: id as i32, name: format!("P{id}"), dim: 0, pos, spectator: false, hidden: false, transmits: 6.0e7, receives: 6.0e7 }
     }
 
     #[test]
