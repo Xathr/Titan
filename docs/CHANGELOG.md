@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Parrots.** A tamed parrot flies after you and rides on your shoulder, one on each side, until you jump, swim, fly, sleep or are hurt. They are saved with you, and all parrots repeat the monsters they hear.
+- **Blocks that hurt.** Cactus, campfires, berry bushes and wither roses hurt creatures too, and wither roses now wither players.
+- **Shots that hit blocks.** Bells ring, big dripleaves tip and amethyst chimes when hit. Snowballs, eggs and ender pearls set off target blocks, and a trident breaks dripstone and icicles.
+- **Small block fixes.** Boats break lily pads, a shulker box stays shut with no room for its lid, a bell only rings when struck on the right side, and shelf mushrooms take bone meal.
+- **F3+I and the spectator menu.** Operators can copy a block's or creature's data with F3+I, and spectators can teleport to players from their menu, in any dimension.
 - **Totem of undying.** Held in either hand it now saves you, with its effects and the burst of particles. It did nothing before.
 - **Food as the game has it.** Chorus fruit takes you somewhere near, stews leave their bowl and honey its bottle, dried kelp is eaten faster, and others hear you eat and drink.
 - **Armour from the hand.** Using a helmet, elytra or boots puts them on, swapping with what you wear, and putting on armour can be heard.

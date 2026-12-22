@@ -229,7 +229,7 @@ pub(super) fn fly(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
 }
 
 /// Somewhere open to fly to, up to `reach` blocks off.
-fn spot(shared: &Shared, from: V3, reach: i32, rng: &mut Rng) -> V3 {
+pub(super) fn spot(shared: &Shared, from: V3, reach: i32, rng: &mut Rng) -> V3 {
     let within = f64::from(reach);
     for _ in 0..10 {
         let (x, z) = (cell(from.0 + rng.range(-within, within)), cell(from.2 + rng.range(-within, within)));

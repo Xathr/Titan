@@ -215,6 +215,10 @@ pub(super) fn feed(here: &Here<'_>, pos: Pos, state: u16) -> Option<bool> {
             true
         }
         "tall_dry_grass" => here.beside(pos, "short_dry_grass"),
+        "shelf_mushroom" if here.number(state, "age") == 0 => {
+            here.set(pos, here.with(state, &[("age", "1")]));
+            true
+        }
         "bush" | "firefly_bush" => here.beside(pos, name),
         "sunflower" | "lilac" | "rose_bush" | "peony" => {
             here.falls(pos, name);

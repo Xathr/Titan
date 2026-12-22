@@ -55,6 +55,12 @@ pub fn being_nbt(src: &Source, b: &Being) -> Option<Tag> {
     }
 }
 
+/// The NBT of the entity with this id, in this dimension.
+pub fn entity_nbt(shared: &std::sync::Arc<crate::state::Shared>, id: i32) -> Option<Tag> {
+    let being = super::select::everyone(shared).into_iter().chain(super::select::others(shared, None)).find(|b| b.id == id)?;
+    being_nbt(&Source::server(shared, "Server"), &being)
+}
+
 /// The fields every entity has.
 fn common(f: &mut Vec<(String, Tag)>, b: &Being) {
     let v = b.uuid.as_u128();

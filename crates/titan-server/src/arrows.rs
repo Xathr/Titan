@@ -628,10 +628,14 @@ impl Arrow {
     /// Lands in a block.
     fn lands(&mut self, shared: &Shared, cell: (i32, i32, i32), state: u16) {
         // A target block gives a signal by how well it was hit; a pot goes to pieces.
-        crate::redstone::hit_target(shared, cell, self.pos);
-        crate::building::hit_by_projectile(shared, cell, self.what.by.map(|b| b.0));
+        crate::building::hit_by_projectile(shared, cell, self.pos, self.what.by.map(|b| b.0));
         let blocks = shared.world.blocks();
         let name = blocks.name_of(state);
+        // A trident thrown hard enough breaks dripstone and icicles.
+        let speed = (self.vel.0.powi(2) + self.vel.1.powi(2) + self.vel.2.powi(2)).sqrt();
+        if matches!(self.kind, Kind::Trident) && speed > 0.6 && matches!(name, "pointed_dripstone" | "icicle") && crate::building::projectile_breaks(shared, self.what.by.map(|b| b.0)) {
+            crate::building::smash(shared, cell, state);
+        }
         if self.lit > 0 {
             // One that burns sets off TNT, and lights campfires and candles.
             if name == "tnt" {

@@ -26,6 +26,9 @@ pub fn pack_angle(degrees: f32) -> u8 {
 /// Serverbound packet IDs the server reacts to, or deliberately ignores.
 pub mod serverbound {
     pub const ACCEPT_TELEPORTATION: i32 = 0x00;
+    pub const BLOCK_ENTITY_TAG_QUERY: i32 = 0x02;
+    pub const ENTITY_TAG_QUERY: i32 = 0x19;
+    pub const TELEPORT_TO_ENTITY: i32 = 0x40;
     pub const CHAT_COMMAND: i32 = 0x07;
     /// A command sent with signed arguments; Titan reads only the command.
     pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
@@ -2396,6 +2399,26 @@ mod container_tests {
         text::write_plain_nbt(&mut title, "Chest");
         OpenScreen { window: 7, menu: 2, title }.encode(&mut out);
         assert_eq!(out, [0x07, 0x02, 0x08, 0x00, 0x05, b'C', b'h', b'e', b's', b't']);
+    }
+}
+
+/// Clientbound, Play state, ID 0x7F (Tag Query): the data of a block or entity a player asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagQueryAnswer {
+    /// The number of the question.
+    pub question: i32,
+    /// The data in network NBT (a lone zero for none).
+    pub nbt: Vec<u8>,
+}
+
+impl Packet for TagQueryAnswer {
+    const ID: i32 = 0x7F;
+}
+
+impl Encode for TagQueryAnswer {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.question);
+        out.extend_from_slice(&self.nbt);
     }
 }
 

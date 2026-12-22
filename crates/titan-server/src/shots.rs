@@ -393,7 +393,7 @@ impl Shots {
         for ((kind, power), at, player, creature, returned, owner) in landed {
             // (A shulker's bullet and a llama's spit break nothing.)
             if player.is_none() && creature.is_none() && kind != Kind::Bullet {
-                crate::building::hit_by_projectile(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32), returned.map(|r| r.0));
+                crate::building::hit_by_projectile(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32), at, returned.map(|r| r.0));
             }
             let (cause, what) = kind.harm();
             // (What a player threw or turned back is as hard whatever the difficulty.)

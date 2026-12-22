@@ -245,10 +245,35 @@ fn open_plain(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, mut stack
     id
 }
 
+/// Whether the lid of a shulker box has the half block it needs to go up (`ShulkerBoxBlock.canOpen`).
+fn lid_has_room(shared: &Shared, pos: Pos) -> bool {
+    let blocks = shared.world.blocks();
+    let facing = shared.world.block_at(pos.0, pos.1, pos.2).and_then(|s| blocks.property(s, "facing"));
+    let way = match facing {
+        Some("down") => (0, -1, 0),
+        Some("north") => (0, 0, -1),
+        Some("south") => (0, 0, 1),
+        Some("west") => (-1, 0, 0),
+        Some("east") => (1, 0, 0),
+        _ => (0, 1, 0),
+    };
+    let side = |b: i32, d: i32| match d {
+        1 => (f64::from(b) + 1.0, f64::from(b) + 1.5),
+        -1 => (f64::from(b) - 0.5, f64::from(b)),
+        _ => (f64::from(b), f64::from(b) + 1.0),
+    };
+    let (x, y, z) = (side(pos.0, way.0), side(pos.1, way.1), side(pos.2, way.2));
+    let room = crate::physics::Aabb { min: [x.0 + 1.0e-6, y.0 + 1.0e-6, z.0 + 1.0e-6], max: [x.1 - 1.0e-6, y.1 - 1.0e-6, z.1 - 1.0e-6] };
+    !(crate::physics::World { shared, on_lava: false }).collides(&room)
+}
+
 /// Opens a barrel, shulker box, hopper or other block that keeps items.
 pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos, name: &str) {
     let Some((slots, menu, title)) = box_of(name) else { return };
     if locked(shared, slot, &[pos], title) {
+        return;
+    }
+    if name.ends_with("shulker_box") && !lid_has_room(shared, pos) {
         return;
     }
     shared.world.fill_loot(shared, pos, slots);
@@ -1344,6 +1369,21 @@ pub fn handle_close(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, win
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shulker_box_opens_only_with_room_for_its_lid() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let blocks = shared.world.blocks();
+        let put = |p: Pos, name: &str| shared.edit_block(p, blocks.parse_state(name).unwrap()).unwrap();
+        put((4, -60, 4), "shulker_box[facing=up]");
+        assert!(lid_has_room(&shared, (4, -60, 4)));
+        put((4, -59, 4), "stone_slab[type=top]");
+        assert!(lid_has_room(&shared, (4, -60, 4)));
+        put((4, -59, 4), "stone");
+        assert!(!lid_has_room(&shared, (4, -60, 4)));
+        put((4, -60, 4), "shulker_box[facing=down]");
+        assert!(!lid_has_room(&shared, (4, -60, 4)), "the ground is in its way");
+    }
 
     #[test]
     fn slots_map_between_each_window_and_the_inventory() {

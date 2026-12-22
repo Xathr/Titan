@@ -370,19 +370,52 @@ pub fn let_fall(shared: &Shared, pos: (i32, i32, i32), state: u16) {
 /// An arrow, snowball, fireball or the like hit a block: a decorated pot goes to pieces
 /// and a chorus flower comes off, while the `projectiles_can_break_blocks` rule is on.
 /// (A player in adventure mode breaks nothing, nor do creatures without `mob_griefing`.)
-pub fn hit_by_projectile(shared: &Shared, pos: (i32, i32, i32), by: Option<uuid::Uuid>) {
+/// Whatever hit it, a target gives its signal, a bell rings, a big dripleaf tips and amethyst chimes.
+pub fn hit_by_projectile(shared: &Shared, pos: (i32, i32, i32), at: (f64, f64, f64), by: Option<uuid::Uuid>) {
     let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { return };
-    let name = shared.world.blocks().name_of(state);
-    if !matches!(name, "decorated_pot" | "chorus_flower") || !shared.rules.on(crate::gamerules::rule::PROJECTILES_BREAK) {
-        return;
+    let blocks = shared.world.blocks();
+    match blocks.name_of(state) {
+        "target" => crate::redstone::hit_target(shared, pos, at),
+        "bell" => {
+            let off = (at.0 - f64::from(pos.0) - 0.5, at.2 - f64::from(pos.2) - 0.5);
+            let face = if off.0.abs() > off.1.abs() { if off.0 < 0.0 { 4 } else { 5 } } else if off.1 < 0.0 { 2 } else { 3 };
+            if rings(blocks, state, face, at.1 - f64::from(pos.1)) {
+                shared.mobs.ring_bell(shared, pos, face);
+                if let Some(who) = by {
+                    shared.statistics.one(who, "bell_ring");
+                }
+            }
+        }
+        "big_dripleaf" => crate::nature::changing::tip(shared, pos, state, "full"),
+        "amethyst_block" | "budding_amethyst" | "amethyst_cluster" | "small_amethyst_bud" | "medium_amethyst_bud" | "large_amethyst_bud" => {
+            let middle = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
+            crate::sounds::play(shared, "block.amethyst_block.chime", titan_protocol::packets::play::sound_source::BLOCKS, middle, 1.0, 0.5 + shared.drops.roll() as f32 * 1.2);
+        }
+        "decorated_pot" | "chorus_flower" if projectile_breaks(shared, by) => smash(shared, pos, blocks.changed(state, &[("cracked", "true")])),
+        _ => {}
     }
-    let may = match by {
-        Some(who) => shared.players.game_mode_of(who).is_some_and(|m| m < 2),
-        None => shared.rules.on(crate::gamerules::rule::MOB_GRIEFING),
-    };
-    if may {
-        smash(shared, pos, shared.world.blocks().changed(state, &[("cracked", "true")]));
-    }
+}
+
+/// Whether what somebody (or something) shot may break a block.
+pub fn projectile_breaks(shared: &Shared, by: Option<uuid::Uuid>) -> bool {
+    shared.rules.on(crate::gamerules::rule::PROJECTILES_BREAK)
+        && match by {
+            Some(who) => shared.players.game_mode_of(who).is_some_and(|m| m < 2),
+            None => shared.rules.on(crate::gamerules::rule::MOB_GRIEFING),
+        }
+}
+
+/// Whether a bell struck on this face, so high up, swings (`BellBlock.isProperHit`): one on the
+/// ground on its front and back, one on a wall on its sides, a hanging one all round.
+fn rings(blocks: &crate::world::WorldBlocks, state: u16, face: i32, up: f64) -> bool {
+    let across = matches!(blocks.property(state, "facing"), Some("east" | "west"));
+    face >= 2
+        && up <= 0.8124
+        && match blocks.property(state, "attachment") {
+            Some("floor") => across == (face >= 4),
+            Some("single_wall" | "double_wall") => across != (face >= 4),
+            _ => true,
+        }
 }
 
 /// Breaks a block as a player would with nothing in hand: its pieces fly, and it drops
@@ -648,7 +681,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         return;
     }
     // A bell rings when struck, and the villages hear it.
-    if !click.off_hand && clicked == "bell" && slot.reaches(click.pos) {
+    if !click.off_hand && clicked == "bell" && slot.reaches(click.pos) && shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| rings(shared.world.blocks(), s, i32::from(click.face), f64::from(click.cursor[1]))) {
         shared.mobs.ring_bell(shared, click.pos, i32::from(click.face));
         shared.statistics.one(slot.uuid(), "bell_ring");
         acknowledge(shared, slot, click.sequence);
@@ -1327,6 +1360,26 @@ fn guarded_by_piglins(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_projectile_does_to_a_block() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let blocks = shared.world.blocks();
+        let at = (4, -60, 4);
+        let hit = |name: &str| {
+            shared.edit_block(at, blocks.parse_state(name).unwrap()).unwrap();
+            hit_by_projectile(&shared, at, (4.0, -59.5, 4.5), None);
+            shared.world.block_at(4, -60, 4).unwrap()
+        };
+        assert_eq!(blocks.property(hit("big_dripleaf"), "tilt"), Some("full"));
+        assert_ne!(blocks.property(hit("target"), "power"), Some("0"));
+        assert_eq!(hit("chorus_flower"), 0);
+        // A bell on the floor swings on its front and back, one on a wall on its sides.
+        let bell = |a: &str| blocks.parse_state(&format!("bell[attachment={a},facing=north]")).unwrap();
+        assert!(rings(blocks, bell("floor"), 2, 0.5) && !rings(blocks, bell("floor"), 4, 0.5) && !rings(blocks, bell("floor"), 2, 0.9));
+        assert!(rings(blocks, bell("single_wall"), 5, 0.5) && !rings(blocks, bell("single_wall"), 3, 0.5));
+        assert!(rings(blocks, bell("ceiling"), 5, 0.5) && !rings(blocks, bell("ceiling"), 1, 0.5));
+    }
 
     #[test]
     fn a_container_keeps_its_name_lock_and_things() {

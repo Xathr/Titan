@@ -1123,6 +1123,33 @@ where
                             }
                         }
                     }
+                    serverbound::BLOCK_ENTITY_TAG_QUERY | serverbound::ENTITY_TAG_QUERY => {
+                        // F3+I: what is known of the block or creature looked at, for operators.
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        let question = r.read_varint()?;
+                        let block = packet.id == serverbound::BLOCK_ENTITY_TAG_QUERY;
+                        let (pos, entity) = if block { (titan_protocol::packets::play::unpack_position(r.read_i64()?), 0) } else { ((0, 0, 0), r.read_varint()?) };
+                        if crate::script::blocks::may(slot) {
+                            let tag = if block { slot.reaches(pos).then(|| crate::script::data::block_nbt(&shared, pos)).flatten() } else { crate::script::data::entity_nbt(&shared, entity) };
+                            if block || tag.is_some() {
+                                let nbt = tag.map_or_else(|| vec![0], |t| crate::nbt::write_network(&t));
+                                write_typed(w, &titan_protocol::packets::play::TagQueryAnswer { question, nbt }).await?;
+                            }
+                        }
+                    }
+                    serverbound::TELEPORT_TO_ENTITY => {
+                        // A spectator picks somebody from their menu, whichever dimension they are in.
+                        let who = titan_protocol::Reader::new(&packet.body).read_uuid()?;
+                        if slot.game_mode() == 3 && who != slot.uuid() {
+                            if let Some((_, _, _, view, at, _)) = shared.players.someone(who) {
+                                if view.dim == slot.dim() {
+                                    shared.players.teleport(slot.name(), at);
+                                } else {
+                                    shared.players.send_to_dimension(slot.uuid(), view.dim, at);
+                                }
+                            }
+                        }
+                    }
                     serverbound::PICK_ITEM_FROM_BLOCK | serverbound::PICK_ITEM_FROM_ENTITY => {
                         // Middle click: the block's own item, or a creature's spawn egg.
                         let mut r = titan_protocol::Reader::new(&packet.body);
@@ -2414,6 +2441,12 @@ fn surroundings(shared: &Shared, slot: &PlayerSlot<'_>, harm: &mut Harm, frozen:
         if name.ends_with("campfire") && blocks.property(state, "lit") == Some("true") && shared.rules.on(crate::gamerules::rule::FIRE_DAMAGE) {
             harm.feel(if name == "soul_campfire" { 2.0 } else { 1.0 }, "campfire");
         }
+        if name == "wither_rose" && shared.rules.difficulty() > 0 && slot.game_mode() != 1 && slot.game_mode() != 3 {
+            harm.feel(1.0, "wither");
+            if shared.world_ticks() % 10 == 0 {
+                shared.players.give_effect(slot.uuid(), crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 0, ticks: 40 });
+            }
+        }
         // A grown berry bush scratches whoever pushes through it (not those standing still).
         if name == "sweet_berry_bush" && blocks.property(state, "age") != Some("0") {
             let moved = stood.is_some_and(|(px, _, pz)| (x - px).hypot(z - pz) > 0.015);
@@ -2560,6 +2593,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
         }
     }
     crate::nature::creeping::hurt(shared, vitals.effects.list(), slot.position(), 1.8, "player");
+    shared.mobs.off_shoulders(shared, slot.uuid());
     if let Some(by) = hit_by {
         shared.script.struck(slot.entity_id(), by, false, shared.world_ticks());
     }

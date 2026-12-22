@@ -863,7 +863,7 @@ fn on_parrot(shared: &Shared, m: &mut Mob, by: &Reach<'_>, name: &str, rng: &mut
     }
     // Biscuits are the death of them.
     if crate::script::packs::in_tag("item", "parrot_poisonous_food", name) {
-        m.harm = m.harm.max(1000.0);
+        parrot::poisoned(shared, m);
         return Some(Took::One);
     }
     if m.tamed && m.on_ground && m.owner == Some(by.who) {

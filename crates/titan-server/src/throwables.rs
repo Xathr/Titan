@@ -291,11 +291,11 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
         }
         _ => {}
     }
-    if matches!((t.kind, what), (Kind::Snowball | Kind::Ice | Kind::Egg, Landed::Block)) {
+    if matches!(what, Landed::Block) {
         // (It stopped just short of what it hit.)
         let speed = (t.vel.0.powi(2) + t.vel.1.powi(2) + t.vel.2.powi(2)).sqrt().max(0.01);
         let on = |v: f64, d: f64| (v + d / speed * 0.3).floor() as i32;
-        crate::building::hit_by_projectile(shared, (on(t.pos.0, t.vel.0), on(t.pos.1, t.vel.1), on(t.pos.2, t.vel.2)), t.owner().1);
+        crate::building::hit_by_projectile(shared, (on(t.pos.0, t.vel.0), on(t.pos.1, t.vel.1), on(t.pos.2, t.vel.2)), t.pos, t.owner().1);
     }
     match t.kind {
         // One egg in eight hatches a chick, and one of those in thirty-two four of them.

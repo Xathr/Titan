@@ -147,6 +147,24 @@ impl Vehicle {
             self.fall = 0.0;
         }
         self.over_bubbles(shared, after);
+        self.breaks_lilies(shared);
+    }
+
+    /// A boat goes through lily pads, which come off (`LilyPadBlock.entityInside`).
+    fn breaks_lilies(&self, shared: &Shared) {
+        let area = self.area(SIZE);
+        let within = |i: usize| (area.min[i] + 1.0e-5).floor() as i32..=(area.max[i] - 1.0e-5).floor() as i32;
+        for x in within(0) {
+            for y in within(1) {
+                for z in within(2) {
+                    // (A pad fills its block but for a sixteenth round it, and is as high as three thirty-seconds.)
+                    let near = |i: usize, b: i32| area.max[i] > f64::from(b) + 0.0625 && area.min[i] < f64::from(b) + 0.9375;
+                    if let Some(state) = shared.world.block_at_resident(x, y, z).filter(|s| shared.world.blocks().name_of(*s) == "lily_pad" && near(0, x) && near(2, z) && area.min[1] < f64::from(y) + 0.09375) {
+                        crate::building::smash(shared, (x, y, z), state);
+                    }
+                }
+            }
+        }
     }
 
     /// Water bears it up and slows it, as land does (`floatBoat`).

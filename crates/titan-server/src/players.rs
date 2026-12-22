@@ -205,11 +205,13 @@ struct Look {
     /// The pose they are pressed into where the one they want does not fit (crouching,
     /// or crawling), as the game's `Player.updatePlayerPose` works it out.
     squeezed: Option<i32>,
+    /// The kinds of parrot on their left and right shoulders.
+    parrots: [Option<i32>; 2],
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { sneaking: false, sprinting: false, invisible: false, veiled: false, glowing: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false, swimming: false, squeezed: None }
+        Self { sneaking: false, sprinting: false, invisible: false, veiled: false, glowing: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false, swimming: false, squeezed: None, parrots: [None, None] }
     }
 }
 
@@ -243,6 +245,11 @@ impl Look {
         self.squeezed.unwrap_or_else(|| self.wanted_pose())
     }
 
+    /// The parrots on their shoulders, where that is not as it was.
+    fn parrot_entries(&self, old: &[Option<i32>; 2]) -> Vec<DataEntry> {
+        (0..2).filter(|i| self.parrots[*i] != old[*i]).map(|i| DataEntry::OptionalUnsigned(19 + i as u8, self.parrots[i])).collect()
+    }
+
     /// Every value, for someone who has not seen this player before.
     fn entries(&self) -> Vec<DataEntry> {
         let mut entries = vec![
@@ -255,6 +262,7 @@ impl Look {
         if self.sleeping.is_some() {
             entries.push(DataEntry::SleepingAt(self.sleeping));
         }
+        entries.extend(self.parrot_entries(&[None, None]));
         entries
     }
 
@@ -276,6 +284,7 @@ impl Look {
         if self.sleeping != old.sleeping {
             changes.push(DataEntry::SleepingAt(self.sleeping));
         }
+        changes.extend(self.parrot_entries(&old.parrots));
         changes
     }
 }
@@ -288,6 +297,9 @@ struct Member {
     announced: bool,
     motion: Motion,
     look: Look,
+    /// The parrots on their left and right shoulders, as the game saves them, and since when.
+    shoulders: [Option<crate::nbt::Tag>; 2],
+    perched: std::time::Instant,
     /// Skin textures from Mojang, empty for offline players.
     properties: Arc<[Property]>,
     /// Milliseconds a keep-alive took to come back, once one has.
@@ -426,6 +438,11 @@ impl Default for Blow {
     }
 }
 
+/// Which parrot one kept as the game saves it is.
+fn variant_of(tag: &crate::nbt::Tag) -> i32 {
+    tag.get("Variant").and_then(crate::nbt::Tag::as_int).unwrap_or(0)
+}
+
 impl Member {
     fn someone(&self, uuid: Uuid) -> Someone {
         (uuid, self.entity_id, self.name.clone(), self.view(uuid), (self.motion.x, self.motion.y, self.motion.z), self.xp)
@@ -439,7 +456,7 @@ impl Member {
     }
 
     fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
-        crate::playerdata::PlayerData { died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), body: self.body.clone() }
+        crate::playerdata::PlayerData { died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), body: self.body.clone() }
     }
 
     /// What they hold and wear, if anything.
@@ -526,6 +543,9 @@ pub const DOUSE: u32 = u32::MAX;
 
 /// What the cold lays on a player's speed.
 const COLD: &str = "minecraft:powder_snow";
+
+/// A player with parrots on their shoulders: who, where, how many, and whether those are to take off.
+pub type Perched = (Uuid, (f64, f64, f64), usize, bool);
 
 /// A player with what is in their hands: who, where, and the names of the items in the main hand and the other.
 pub type Holding = (Uuid, (f64, f64, f64), [Option<&'static str>; 2]);
@@ -1093,6 +1113,66 @@ impl Players {
         self.members().get_mut(&uuid).and_then(|m| m.blow.take()).map(|b| b.cause)
     }
 
+    /// Where a player stands, if a parrot could land on them.
+    pub fn shoulder_free(&self, uuid: Uuid) -> Option<(f64, f64, f64)> {
+        self.members().get(&uuid).filter(|m| m.announced && self.sees(m) && m.game_mode != 3 && !m.flying && m.motion.on_ground && m.health > 0.0 && m.shoulders.iter().any(Option::is_none)).map(|m| (m.motion.x, m.motion.y, m.motion.z))
+    }
+
+    /// A parrot lands on a player's free shoulder, the left one first.
+    pub fn perch(&self, uuid: Uuid, parrot: crate::nbt::Tag, variant: i32) -> bool {
+        self.set_shoulders(uuid, |m| {
+            let Some(i) = m.shoulders.iter().position(Option::is_none) else { return false };
+            m.shoulders[i] = Some(parrot);
+            m.look.parrots[i] = Some(variant);
+            m.perched = std::time::Instant::now();
+            true
+        })
+    }
+
+    /// The players here with parrots on them: where they are, how many, and whether those are to take off.
+    pub fn perched(&self) -> Vec<Perched> {
+        let members = self.members();
+        let with = members.iter().map(|(id, m)| (id, m, m.shoulders.iter().flatten().count()));
+        with.filter(|(_, m, n)| *n > 0 && m.announced && self.sees(m)).map(|(id, m, n)| (*id, (m.motion.x, m.motion.y, m.motion.z), n, m.fell > 0.5 || m.flying || m.look.sleeping.is_some() || m.game_mode == 3)).collect()
+    }
+
+    /// Takes the parrots off a player's shoulders, unless one landed there within the last second.
+    pub fn shake_off(&self, uuid: Uuid) -> Option<((f64, f64, f64), Vec<crate::nbt::Tag>)> {
+        let mut off = None;
+        self.set_shoulders(uuid, |m| {
+            if m.perched.elapsed() < std::time::Duration::from_secs(1) {
+                return false;
+            }
+            off = Some(((m.motion.x, m.motion.y, m.motion.z), std::mem::take(&mut m.shoulders).into_iter().flatten().collect()));
+            m.look.parrots = [None, None];
+            true
+        });
+        off
+    }
+
+    /// Changes what is on a player's shoulders, and shows everyone (them too).
+    fn set_shoulders(&self, uuid: Uuid, change: impl FnOnce(&mut Member) -> bool) -> bool {
+        let (dim, data) = {
+            let mut members = self.members();
+            let Some(m) = members.get_mut(&uuid) else { return false };
+            let old = m.look;
+            if !change(m) {
+                return false;
+            }
+            (m.dim, SetEntityData { entity_id: m.entity_id, entries: m.look.changes_from(&old) })
+        };
+        self.in_dim(dim).broadcast(frame(&data));
+        true
+    }
+
+    #[cfg(test)]
+    pub fn set_game_mode_for_tests(&self, uuid: Uuid, mode: i32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.game_mode = mode;
+            m.motion.on_ground = true;
+        }
+    }
+
     #[cfg(test)]
     pub fn fallen(&self, uuid: Uuid, far: f64) {
         if let Some(m) = self.members().get_mut(&uuid) {
@@ -1389,6 +1469,7 @@ impl Players {
         let mut saved_dim = 0;
         let mut book = crate::recipebook::Book::default();
         let mut body = None;
+        let mut shoulders = [None, None];
         // A place saved in another world (one made again with another seed) would put them anywhere, even underground.
         let mut fresh = saved.is_none();
         let saved = saved.map(|mut data| {
@@ -1418,6 +1499,7 @@ impl Players {
             saved_dim = data.dim;
             book = data.book;
             body = data.body;
+            shoulders = data.shoulders;
         }
         members.insert(
             uuid,
@@ -1427,7 +1509,9 @@ impl Players {
                 entity_id,
                 announced: false,
                 motion,
-                look: Look::default(),
+                look: Look { parrots: [0, 1].map(|i: usize| shoulders[i].as_ref().map(variant_of)), ..Look::default() },
+                shoulders,
+                perched: std::time::Instant::now(),
                 properties: Arc::from([]),
                 latency: None,
                 walk_speed: 1.0,
@@ -2020,7 +2104,8 @@ impl PlayerSlot<'_> {
                 _ => return,
             }
         };
-        let entries = vec![DataEntry::MainHand(look.main_hand), DataEntry::SkinParts(look.skin_parts)];
+        let mut entries = vec![DataEntry::MainHand(look.main_hand), DataEntry::SkinParts(look.skin_parts)];
+        entries.extend(look.parrot_entries(&[None, None]));
         self.players.send_to(self.entity_id, frame(&SetEntityData { entity_id: self.entity_id, entries }));
     }
 

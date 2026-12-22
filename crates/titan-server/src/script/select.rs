@@ -140,7 +140,7 @@ fn thing(t: crate::things::Seen, dim: u8) -> Being {
 }
 
 /// Everything but the players in a dimension, or all of one entity type.
-fn others(shared: &Shared, only: Option<&str>) -> Vec<Being> {
+pub(super) fn others(shared: &Shared, only: Option<&str>) -> Vec<Being> {
     let dim = shared.dim;
     let mut out: Vec<Being> = shared.props.seen(only).into_iter().map(|p| prop(p, dim)).collect();
     if only.is_some_and(|k| crate::props::Kind::named(k).is_some()) {

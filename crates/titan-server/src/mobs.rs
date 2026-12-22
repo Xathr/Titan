@@ -26,6 +26,7 @@ pub(crate) mod touch;
 mod allay;
 mod cube;
 mod dolphin;
+mod parrot;
 pub(crate) mod trial;
 use gear::{Piece, gear_packet, weapon_bonus};
 pub use leads::Used;
@@ -1536,6 +1537,7 @@ struct View {
     /// A sulfur cube's fuse and the like.
     cube: cube::Cube,
     allay: allay::Allay,
+    parrot: parrot::Parrot,
     dolphin: dolphin::Dolphin,
     /// Ticks a fish has been out of water.
     dry: u16,
@@ -4341,6 +4343,9 @@ impl Mobs {
                         blows.push((m.id, 1.0, m.pos, ("hot_floor", None)));
                     }
                 }
+                if (ticks + i64::from(m.id)) % 5 == 0 {
+                    pricked(shared, m, (x, y, z), fireproof, &mut blows);
+                }
                 if m.burning > 0 {
                     let doused = fireproof || water_at(shared, x, y, z) || (shared.like() == 0 && shared.weather() > 0 && ticks % 20 == 0 && open_sky(shared, x, y, z));
                     m.burning = if doused { 0 } else { m.burning - 1 };
@@ -4771,11 +4776,13 @@ impl Mobs {
                         m.path.clear();
                     } else if let Some(&at) = m.owner.and_then(|o| owners.get(&o)).filter(|_| m.tamed) {
                         if d2(at) > 12.0 * 12.0 {
-                            // Left far behind: it comes to its owner's side.
-                            m.pos = (at.0 + 1.0, at.1, at.2);
-                            m.path.clear();
-                            m.target = None;
-                            m.dirty = true;
+                            // Left far behind: it comes to its owner's side, once there is room there.
+                            if let Some(to) = parrot::beside(shared, at, false, rng).filter(|_| m.view.lead.is_none()) {
+                                m.pos = to;
+                                m.path.clear();
+                                m.target = None;
+                                m.dirty = true;
+                            }
                         } else if d2(at) > 9.0 {
                             m.target = Some((at.0, at.2));
                             m.wait = 0;
@@ -5222,6 +5229,7 @@ impl Mobs {
         }
         part("their turns");
         bees_in_hives(shared, list, hived, rng);
+        parrot::tick(shared, list, rng);
         // A ravager's roar: the creatures within four blocks of it (not illagers, and not
         // ravagers) are hurt for six, and thrown back hard (harder the nearer).
         let roars: Vec<(f64, f64, f64)> = list.iter_mut().filter_map(|m| std::mem::take(&mut m.view.roared).then_some(m.pos)).collect();
@@ -5547,6 +5555,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         Kind::Bat => return fly_bat(shared, m, rng),
         Kind::Bee => return fly_bee(shared, m, rng),
         Kind::Allay => return allay::fly(shared, m, rng),
+        Kind::Parrot => return parrot::fly(shared, m, rng),
         Kind::Vex => return fly_vex(m, rng),
         _ => {}
     }
@@ -8764,31 +8773,72 @@ const PEOPLE_REACH: i32 = 3;
 fn wake(shared: &Shared, state: &mut State, (cx, cz): (i32, i32)) -> bool {
     let Some(kept) = state.away.remove(&(cx, cz)) else { return false };
     for k in kept {
-        let m = make(shared, k.kind, k.pos, Some((cx, cz)), &mut state.rng);
-        let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, sheared: k.sheared, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, pack: k.pack, baby: k.baby, name: k.name, collar: k.collar, marks: k.marks, uuid: if k.uuid.is_nil() { m.uuid } else { k.uuid }, ..m };
-        let mut m = m;
-        m.view.lead = k.lead.map(leads::Lead::kept);
-        let made: Vec<u8> = m.gear.iter().map(|p| p.0).collect();
-        m.gear = k.gear;
-        script::show_gear(shared, &m, &made);
-        if m.baby > 0 {
-            shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
-        }
-        if m.carry.is_some() && m.kind == Kind::CopperGolem {
-            shared.players.broadcast(frame(&titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(0, m.carry.clone().unwrap_or_else(|| vec![0]))] }));
-        }
-        show_villager(shared, &m);
-        // The variety it had, not the one it was just made with.
-        show_variety(shared, &m);
-        if m.saddled {
-            shared.players.broadcast(frame(&saddle_packet(&m)));
-        }
-        if m.tamed {
-            shared.players.broadcast(frame(&tame_data(&m)));
-        }
+        let m = back(shared, k, Some((cx, cz)), &mut state.rng);
         state.list.push(m);
     }
     true
+}
+
+/// What the blocks it is among do to a creature: a cactus pricks, a lit campfire burns, a berry
+/// bush scratches one that moves (not foxes and bees), a wither rose withers.
+fn pricked(shared: &Shared, m: &mut Mob, (x, y, z): (i32, i32, i32), fireproof: bool, blows: &mut Vec<Blow>) {
+    let half = m.kind.attr().width * if m.baby > 0 { 0.25 } else { 0.5 };
+    let near = |v: f64, b: i32| v + half > f64::from(b) + 0.0615 && v - half < f64::from(b) + 0.9385;
+    'cactus: for bx in cell(m.pos.0 - half - 0.001)..=cell(m.pos.0 + half + 0.001) {
+        for bz in cell(m.pos.2 - half - 0.001)..=cell(m.pos.2 + half + 0.001) {
+            for by in cell(m.pos.1 - 0.07)..=y {
+                if near(m.pos.0, bx) && near(m.pos.2, bz) && block_here(shared, bx, by, bz) == "cactus" {
+                    blows.push((m.id, 1.0, m.pos, ("cactus", None)));
+                    break 'cactus;
+                }
+            }
+        }
+    }
+    let Some(state) = shared.world.block_at_resident(x, y, z) else { return };
+    let blocks = shared.world.blocks();
+    match blocks.name_of(state) {
+        name @ ("campfire" | "soul_campfire") if !fireproof && blocks.property(state, "lit") == Some("true") => {
+            blows.push((m.id, if name == "campfire" { 1.0 } else { 2.0 }, m.pos, ("campfire", None)));
+        }
+        "sweet_berry_bush" if !matches!(m.kind, Kind::Fox | Kind::Bee) && blocks.property(state, "age") != Some("0") => {
+            if (m.pos.0 - m.view.last.0).abs() >= 0.003 || (m.pos.2 - m.view.last.2).abs() >= 0.003 {
+                blows.push((m.id, 1.0, m.pos, ("sweet_berry_bush", None)));
+            }
+        }
+        "wither_rose" if shared.rules.difficulty() > 0 && !matches!(m.kind, Kind::Wither | Kind::WitherSkeleton) => {
+            blows.push((m.id, 1.0, m.pos, ("wither", None)));
+            m.view.under.retain(|e| e.id != crate::effects::id::WITHER || e.ticks > 40);
+            m.view.under.push(crate::effects::Effect { id: crate::effects::id::WITHER, amplifier: 0, ticks: 40 });
+        }
+        _ => {}
+    }
+}
+
+/// A creature that was put away, among the others again.
+fn back(shared: &Shared, k: Kept, home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
+    let m = make(shared, k.kind, k.pos, home, rng);
+    let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, sheared: k.sheared, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, pack: k.pack, baby: k.baby, name: k.name, collar: k.collar, marks: k.marks, uuid: if k.uuid.is_nil() { m.uuid } else { k.uuid }, ..m };
+    let mut m = m;
+    m.view.lead = k.lead.map(leads::Lead::kept);
+    let made: Vec<u8> = m.gear.iter().map(|p| p.0).collect();
+    m.gear = k.gear;
+    script::show_gear(shared, &m, &made);
+    if m.baby > 0 {
+        shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
+    }
+    if m.carry.is_some() && m.kind == Kind::CopperGolem {
+        shared.players.broadcast(frame(&titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(0, m.carry.clone().unwrap_or_else(|| vec![0]))] }));
+    }
+    show_villager(shared, &m);
+    // The variety it had, not the one it was just made with.
+    show_variety(shared, &m);
+    if m.saddled {
+        shared.players.broadcast(frame(&saddle_packet(&m)));
+    }
+    if m.tamed {
+        shared.players.broadcast(frame(&tame_data(&m)));
+    }
+    m
 }
 
 /// Puts the creatures of the structures near players where they belong: a
