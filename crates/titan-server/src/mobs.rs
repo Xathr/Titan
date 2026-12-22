@@ -27,6 +27,7 @@ mod allay;
 mod cube;
 mod dolphin;
 mod parrot;
+mod rabbit;
 pub(crate) mod trial;
 use gear::{Piece, gear_packet, weapon_bonus};
 pub use leads::Used;
@@ -771,15 +772,18 @@ enum Goal {
 /// The speed modifier each animal's goals use in the game (its `registerGoals`).
 fn goal_speed(kind: Kind, goal: Goal) -> f64 {
     match (goal, kind) {
-        (Goal::Tempt, Kind::Cow | Kind::Mooshroom | Kind::Llama | Kind::TraderLlama | Kind::Bee | Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Camel) => 1.25,
+        (Goal::Tempt | Goal::Parent, Kind::Camel | Kind::CamelHusk) => 2.5,
+        (Goal::Tempt, Kind::Strider) => 1.4,
+        (Goal::Tempt, Kind::Cow | Kind::Mooshroom | Kind::Llama | Kind::TraderLlama | Kind::Bee | Kind::Horse | Kind::Donkey | Kind::Mule | Kind::ZombieHorse | Kind::Goat | Kind::Armadillo | Kind::Frog | Kind::Sniffer | Kind::HappyGhast) => 1.25,
         (Goal::Tempt, Kind::Pig) => 1.2,
         (Goal::Tempt, Kind::Sheep | Kind::Turtle) => 1.1,
         (Goal::Tempt, Kind::Cat | Kind::Ocelot) => 0.6,
         (Goal::Tempt, _) => 1.0,
         (Goal::Breed, Kind::Rabbit | Kind::Cat | Kind::Ocelot) => 0.8,
+        (Goal::Breed | Goal::Parent, Kind::Hoglin) => 0.6,
         (Goal::Breed, _) => 1.0,
-        (Goal::Parent, Kind::Cow | Kind::Mooshroom | Kind::Fox | Kind::Panda | Kind::PolarBear | Kind::Bee) => 1.25,
-        (Goal::Parent, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama | Kind::SkeletonHorse | Kind::ZombieHorse) => 1.0,
+        (Goal::Parent, Kind::Cow | Kind::Mooshroom | Kind::Fox | Kind::Panda | Kind::PolarBear | Kind::Bee | Kind::Goat | Kind::Armadillo) => 1.25,
+        (Goal::Parent, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama | Kind::SkeletonHorse | Kind::ZombieHorse | Kind::Strider) => 1.0,
         (Goal::Parent, _) => 1.1,
     }
 }
@@ -794,6 +798,30 @@ fn look_range(kind: Kind) -> f64 {
     }
 }
 
+/// How fast it goes on land at so many times its speed, by its own way of moving: those
+/// at home in water are slow out of it, and a turtle more so.
+fn afoot(m: &Mob, factor: f64) -> f64 {
+    let speed = match m.kind {
+        Kind::Frog => m.speed() * 0.1,
+        // (On land it does nothing at more than 0.15 of its speed.)
+        Kind::Axolotl => return m.speed() * 0.15 * 0.5,
+        Kind::Slime | Kind::MagmaCube | Kind::SulfurCube => 0.2 + 0.1 * f64::from(m.size.max(1)),
+        // The game halves a turtle's speed each tick (to no less than 0.06) and then takes it
+        // an eighth of the way to the speed it is after: this is where that settles.
+        Kind::Turtle => return (0.0525 + 0.125 * factor * m.speed()).max(factor * m.speed() / 4.5),
+        _ => m.speed(),
+    };
+    // A baby monster is half as fast again.
+    let young = match m.kind {
+        _ if m.baby != ALWAYS_A_BABY => 1.0,
+        Kind::Piglin => 1.2,
+        Kind::Zoglin => 1.0,
+        _ => 1.5,
+    };
+    // Swiftness (a witch's own potion) is a fifth faster.
+    speed * factor * young * if m.view.swift { 1.2 } else { 1.0 }
+}
+
 /// The speed the game's MoveControl gives a creature (`setSpeed`): its movement
 /// speed, times how hurried it is (the factor its goals use).
 fn gait_speed(m: &Mob, gait: Gait) -> f64 {
@@ -805,42 +833,42 @@ fn gait_speed(m: &Mob, gait: Gait) -> f64 {
         (Gait::Stroll, Kind::Ravager | Kind::Hoglin | Kind::Zoglin) => 0.4,
         (Gait::Stroll, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama | Kind::ZombieHorse | Kind::SkeletonHorse) => 0.7,
         (Gait::Stroll, Kind::Camel | Kind::CamelHusk) => 2.0,
-        (Gait::Stroll, Kind::Turtle) => 0.5,
+        (Gait::Stroll, Kind::Warden) => 0.5,
+        (Gait::Stroll, Kind::Creaking) => 0.3,
         (Gait::Stroll, _) => 1.0,
-        (Gait::Chase, Kind::WitherSkeleton | Kind::Fox | Kind::Panda) => 1.2,
+        (Gait::Chase, Kind::WitherSkeleton | Kind::Fox | Kind::Panda | Kind::Warden) => 1.2,
+        (Gait::Chase, Kind::Rabbit) => 1.4,
+        // A cat steals up on its prey, and dashes for the last four blocks.
+        (Gait::Chase, Kind::Cat | Kind::Ocelot) => match m.target.map(|t| (t.0 - m.pos.0).powi(2) + (t.1 - m.pos.2).powi(2)) {
+            Some(d) if d < 16.0 => 1.33,
+            Some(d) if d < 225.0 => 0.6,
+            _ => 0.8,
+        },
         (Gait::Chase, Kind::PolarBear) => 1.25,
         (Gait::Chase, Kind::Villager) => 0.5,
         // A ravager speeds up to 0.35 from its 0.3 with a target.
         (Gait::Chase, Kind::Ravager) => 0.35 / 0.3,
         (Gait::Chase, _) => 1.0,
-        (Gait::Panic, Kind::Cow | Kind::Mooshroom | Kind::Goat | Kind::Panda | Kind::PolarBear | Kind::Armadillo | Kind::Sniffer) => 2.0,
+        (Gait::Panic, Kind::Cow | Kind::Mooshroom | Kind::Goat | Kind::Panda | Kind::PolarBear | Kind::Armadillo | Kind::Sniffer | Kind::Frog | Kind::TraderLlama) => 2.0,
         (Gait::Panic, Kind::Fox) => 2.2,
         (Gait::Panic, Kind::Rabbit) => 2.2,
         (Gait::Panic, Kind::Chicken) => 1.4,
-        (Gait::Panic, Kind::Wolf | Kind::Cat) => 1.5,
+        (Gait::Panic, Kind::Wolf | Kind::Cat | Kind::CopperGolem) => 1.5,
         (Gait::Panic, Kind::Strider) => 1.65,
         (Gait::Panic, Kind::Camel | Kind::CamelHusk) => 4.0,
-        (Gait::Panic, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::TraderLlama | Kind::Turtle) => 1.2,
+        (Gait::Panic, Kind::Horse | Kind::Donkey | Kind::Mule | Kind::Llama | Kind::SkeletonHorse | Kind::ZombieHorse | Kind::Turtle) => 1.2,
         (Gait::Panic, Kind::Villager) => 0.75,
         (Gait::Panic, Kind::WanderingTrader) => 0.5,
         (Gait::Panic, _) => 1.25,
     };
     // Those whose speed is for swimming, flying or hopping go about on land at a plain walk.
     let speed = match m.kind {
-        Kind::Frog | Kind::Axolotl | Kind::Slime | Kind::MagmaCube | Kind::SulfurCube | Kind::Breeze | Kind::Giant | Kind::Guardian | Kind::ElderGuardian | Kind::Wither | Kind::Allay | Kind::Ghast | Kind::HappyGhast | Kind::Blaze | Kind::Shulker => 0.2,
+        Kind::Breeze | Kind::Giant | Kind::Guardian | Kind::ElderGuardian | Kind::Wither | Kind::Allay | Kind::Ghast | Kind::HappyGhast | Kind::Blaze | Kind::Shulker => 0.2,
         // An enderman after someone runs half as fast again.
         Kind::Enderman if gait == Gait::Chase => 0.45,
-        _ => m.speed(),
+        _ => return afoot(m, factor),
     };
-    // A baby monster is half as fast again.
-    // Swiftness (a witch's own potion) is a fifth faster.
-    let young = match m.kind {
-        _ if m.baby != ALWAYS_A_BABY => 1.0,
-        Kind::Piglin => 1.2,
-        Kind::Zoglin => 1.0,
-        _ => 1.5,
-    };
-    speed * factor * young * if m.view.swift { 1.2 } else { 1.0 }
+    speed * factor * if m.view.swift { 1.2 } else { 1.0 }
 }
 
 /// How a monster fights.
@@ -2383,6 +2411,8 @@ pub struct Mobs {
     game_files: Mutex<std::collections::HashMap<(i32, i32), u64>>,
     /// The bodies that are in a creature's way as blocks are: boats and shulkers, this tick.
     solid: Mutex<Vec<physics::Aabb>>,
+    /// Farmland that turned to dirt: what stands on it is lifted on to the higher block next tick.
+    raised: Mutex<Vec<(i32, i32, i32)>>,
     /// Chunks whose light, biomes and structures spawning or wandering asked about before they were
     /// worked out. That is slow (milliseconds a chunk, many times that on a small server),
     /// so it is never done in the tick: they are worked out in the background, and the
@@ -2426,7 +2456,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), notes: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default(), knots: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), left: Default::default(), loosed: Default::default(), game_files: Default::default(), solid: Default::default(), raised: Default::default(), notes: Default::default() }
     }
 }
 
@@ -3495,6 +3525,35 @@ impl Mobs {
         list.push(m);
     }
 
+    /// Farmland turned to dirt here (see `raised`).
+    pub fn note_raised(&self, pos: (i32, i32, i32)) {
+        self.raised.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
+    }
+
+    fn lift_raised(&self, shared: &Shared) {
+        let raised = std::mem::take(&mut *self.raised.lock().unwrap_or_else(|e| e.into_inner()));
+        if raised.is_empty() {
+            return;
+        }
+        // The top it should be on, if it is in the last sixteenth or so of one of the blocks.
+        let top = |at: (f64, f64, f64), half: f64| {
+            raised.iter().find(|p| physics::in_top(at, half, **p)).map(|p| f64::from(p.1 + 1))
+        };
+        for m in &mut self.state().list {
+            if let Some(y) = top(m.pos, m.kind.attr().width / 2.0) {
+                (m.pos.1, m.vel.1) = (y, m.vel.1.max(0.0));
+            }
+        }
+        let mut sunk = Vec::new();
+        crate::things::each(shared, &mut |t| {
+            let c = t.core_mut();
+            sunk.extend(top(c.pos, 0.125).map(|y| (c.id, (c.pos.0, y, c.pos.2))));
+        });
+        for (id, to) in sunk {
+            crate::things::move_to(shared, id, to, None);
+        }
+    }
+
     /// Whether a cat sits on the block at a place.
     pub fn cat_sits(&self, on: (i32, i32, i32)) -> bool {
         self.state().list.iter().any(|m| m.kind == Kind::Cat && m.sitting && (cell(m.pos.0), cell(m.pos.1 + 0.01), cell(m.pos.2)) == (on.0, on.1 + 1, on.2))
@@ -4012,6 +4071,7 @@ impl Mobs {
     /// One tick: animals walk about, new ones appear, far ones go.
     /// Returns a chunk it would like loaded (somewhere it wanted to put a creature).
     pub fn tick(&self, shared: &Shared, ticks: i64) -> Option<(i32, i32)> {
+        self.lift_raised(shared);
         *self.raiders.lock().unwrap_or_else(|e| e.into_inner()) = shared.raids.raider_ids().into_iter().collect();
         // Times its parts, keeping the slowest.
         let mut part_started = std::time::Instant::now();
@@ -5661,7 +5721,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                     m.repath -= 1;
                 }
                 let speed = match m.view.speed_mod {
-                    Some(f) => m.speed() * f,
+                    Some(f) => afoot(m, f),
                     None => gait_speed(m, if m.panic > 0 { Gait::Panic } else if m.hunting { Gait::Chase } else { Gait::Stroll }),
                 };
                 // A point of the path is reached once the body is about over it (the game's
@@ -5751,7 +5811,8 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
         {
             if m.burst == 0 {
                 intent.jump = true;
-                m.burst = 10 + (rng.next() % 20) as u8;
+                // (After someone it rests a third as long.)
+                m.burst = (10 + (rng.next() % 20) as u8) / if m.hunting { 3 } else { 1 };
                 let jump = match m.kind {
                     Kind::MagmaCube => "entity.magma_cube.jump",
                     Kind::Breeze => "entity.breeze.jump",
@@ -5768,13 +5829,14 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
             }
         }
     }
+    let hop = if m.kind == Kind::Rabbit { rabbit::hop(shared, m, &mut intent, wet, rng) } else { None };
     let world = physics::World { shared, on_lava: strider };
     // One that is a ball of something goes only where it is pushed.
     if intent.ball.is_some() {
         (intent.speed, intent.jump, intent.strafe) = (0.0, false, None);
     }
     let small = if m.kind == Kind::SulfurCube && m.baby > 0 { 0.5 } else { 1.0 };
-    let build = physics::Build { width: attr.width * small, height: attr.height * small, step: if intent.ball.is_some() { 0.0 } else { attr.step }, jump: attr.jump, gravity: attr.gravity, on_lava: strider };
+    let build = physics::Build { width: attr.width * small, height: attr.height * small, step: if intent.ball.is_some() { 0.0 } else { attr.step }, jump: hop.unwrap_or(attr.jump), gravity: attr.gravity, on_lava: strider };
     // In water (or lava) deep enough it keeps its head up (the game's FloatGoal);
     // zombies, skeletons and golems sink and walk along the bottom.
     if !strider && floats(m.kind) && intent.ball.is_none() {
@@ -5794,6 +5856,14 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     (m.pos, m.vel, m.on_ground, m.fall) = (body.pos, body.vel, body.on_ground, body.fall as f32);
     (m.view.bumped, m.view.jump_delay) = (body.horizontal_collision, body.jump_delay);
     if let Some(fall) = landed {
+        if m.kind == Kind::Rabbit {
+            rabbit::rest(m, wanted.map_or(0.0, |w| w.3));
+        }
+        // A heavy enough one coming down on farmland may trample it.
+        let young = if m.baby > 0 { 0.125 } else { 1.0 };
+        if rng.unit() < fall - 0.5 && attr.width * attr.width * attr.height * young > 0.512 && shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
+            crate::farming::trample(shared, (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2)));
+        }
         // Landing hurts by a point for every block fallen past three.
         let (cx, cz) = (cell(m.pos.0), cell(m.pos.2));
         if fall > 3.0 && !m.kind.falls_softly() && !cube::full(m) && !matches!(block_here(shared, cx, cell(m.pos.1 - 0.5), cz), "slime_block" | "hay_block" | "honey_block") {

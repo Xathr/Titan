@@ -2,6 +2,9 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Flames stay on your screen.** While you burn, your own game now shows the fire for as long as it lasts. The same goes for being invisible or glowing.
+- **Rabbits hop.** They ran flat out at several times the game's speed; now they hop and rest as they should. Frogs, axolotls and turtles on land, wardens, cats, camels, slimes and others also go at the game's own speeds.
+- **No more falling through trampled farmland.** Whoever stands on farmland that turns to dirt is lifted with it. As in the game, a short fall only sometimes tramples it, and heavier creatures can do it too.
 - **Parrots.** A tamed parrot flies after you and rides on your shoulder, one on each side, until you jump, swim, fly, sleep or are hurt. They are saved with you, and all parrots repeat the monsters they hear.
 - **Blocks that hurt.** Cactus, campfires, berry bushes and wither roses hurt creatures too, and wither roses now wither players.
 - **Shots that hit blocks.** Bells ring, big dripleaves tip and amethyst chimes when hit. Snowballs, eggs and ender pearls set off target blocks, and a trident breaks dripstone and icicles.

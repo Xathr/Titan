@@ -259,6 +259,30 @@ impl Encode for SyncPlayerPosition {
     }
 }
 
+/// The same packet moving a player up from where their own game has them, with their way
+/// of looking and moving kept (every one of its values is added to what is).
+#[derive(Debug, Clone, PartialEq)]
+pub struct NudgePlayer {
+    pub teleport_id: i32,
+    pub up: f64,
+}
+
+impl Packet for NudgePlayer {
+    const ID: i32 = SyncPlayerPosition::ID;
+}
+
+impl Encode for NudgePlayer {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.teleport_id);
+        for v in [0.0, self.up, 0.0, 0.0, 0.0, 0.0] {
+            out.write_f64(v);
+        }
+        out.write_f32(0.0);
+        out.write_f32(0.0);
+        out.write_i32(0x1FF);
+    }
+}
+
 /// Clientbound, Play state (Open Book): the written book in a hand is shown to read.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenBook {

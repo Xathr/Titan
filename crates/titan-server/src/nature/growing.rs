@@ -259,7 +259,7 @@ pub fn visit(shared: &Shared, pos: Pos, state: u16) {
                 here.set(pos, here.with(state, &[("moisture", &(moisture - 1).to_string())]));
             } else if !here.tagged(above, "maintains_farmland") {
                 // Dry and with nothing growing on it: back to dirt.
-                here.set(pos, here.plain("dirt"));
+                crate::farming::back_to_dirt(shared, pos);
             }
         }
         "wheat" | "carrots" | "potatoes" | "beetroots" | "torchflower_crop" => {

@@ -723,12 +723,12 @@ where
                                     }
                                 }
                                 last_move = Some(((x, y, z), mv.on_ground));
-                                // Jumping or falling onto farmland tramples it back to dirt, and what grew on it comes loose.
+                                // Landing on farmland may trample it back to dirt, surer the further the fall, and what grew on it comes loose.
                                 if let Some(from) = slot.take_softened() {
                                     vitals.fall_from_at_most(from);
                                 }
                                 slot.set_fell(vitals.fallen(y));
-                                if mv.on_ground && vitals.fallen(y) > 0.6 {
+                                if mv.on_ground && slot.game_mode() != 3 && f64::from(crate::enchant::chance(1000)) < (vitals.fallen(y) - 0.5) * 1000.0 {
                                     crate::farming::trample(&shared, (bx, by, bz));
                                 }
                                 // Landing ends a glide; gliding itself is no fall.
@@ -1192,6 +1192,7 @@ where
                         }
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
+                            burning_until = None;
                             slot.lay_effects(Vec::new());
                             crate::attributes::refresh(&shared, slot.uuid());
                             vitals.set_most(slot.attribute("max_health") as f32);
@@ -2052,6 +2053,10 @@ where
                 tracing::debug!("{name} travelled from {:?} in {} to {to:?} in {}", slot.position(), shared.dimension_name(), there.dimension_name());
             }
             shared = there;
+            // (Their game's new player is not on fire till told so again.)
+            if std::mem::take(&mut shown_burning) {
+                slot.set_burning(false);
+            }
             let peers = slot.change_dim(shared.dim, to);
             if !changed {
                 slot.apply_move(&PlayerMove { position: Some(to), rotation: Some((0.0, 0.0)), on_ground: true });

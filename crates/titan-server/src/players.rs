@@ -1338,6 +1338,22 @@ impl Players {
         Some(real)
     }
 
+    /// Lifts those sunk in the top of a block that has grown a little on to it, still moving as they were.
+    pub fn lift_onto(&self, block: (i32, i32, i32)) {
+        let mut lifted = Vec::new();
+        for m in self.members().values_mut().filter(|m| self.sees(m) && m.announced && m.game_mode != 3) {
+            if crate::physics::in_top((m.motion.x, m.motion.y, m.motion.z), 0.3, block) {
+                let by = f64::from(block.1 + 1) - m.motion.y;
+                m.motion.y += by;
+                m.put = true;
+                lifted.push((m.entity_id, by));
+            }
+        }
+        for (id, by) in lifted {
+            self.send_to(id, frame(&titan_protocol::packets::play::NudgePlayer { teleport_id: 901, up: by }));
+        }
+    }
+
     pub fn is_empty(&self) -> bool {
         self.members().is_empty()
     }
@@ -2076,13 +2092,22 @@ impl PlayerSlot<'_> {
     /// Sets the player alight (or puts them out), for everyone to see, themselves included.
     pub fn set_burning(&self, burning: bool) {
         self.update_look(|look| look.burning = burning);
-        self.send_own_look();
+        // (Their own game shows the flames over the screen by this.)
+        self.send_own_flags();
+    }
+
+    /// Tells the player's own game whether they burn, are unseen, glow and so on.
+    fn send_own_flags(&self) {
+        let flags = self.players.members().get(&self.uuid).filter(|m| m.announced).map(|m| m.look.flags());
+        if let Some(flags) = flags {
+            self.players.send_to(self.entity_id, frame(&SetEntityData { entity_id: self.entity_id, entries: vec![DataEntry::Flags(flags)] }));
+        }
     }
 
     /// Whether an effect hides the player, or outlines them, for everyone to see.
     pub fn set_veiled(&self, veiled: bool, glowing: bool) {
         self.update_look(|look| (look.veiled, look.glowing) = (veiled, glowing));
-        self.send_own_look();
+        self.send_own_flags();
     }
 
     /// The player's settings say which skin layers to show and which hand is main.
@@ -2381,6 +2406,22 @@ mod tests {
         let spot = players.members().get(&id(1)).map(|m| (m.motion.x, m.motion.y, m.motion.z)).unwrap();
         assert!(players.nearest_taker(spot, 1.0, (-1.0, 2.0)).is_some());
         assert!(players.nearest_taker((spot.0 + 5.0, spot.1, spot.2), 1.0, (-1.0, 2.0)).is_none());
+    }
+
+    #[test]
+    fn a_burning_player_hears_of_it_themselves() {
+        let players = Players::new(2);
+        let a = players.reserve(id(1), "A", 7).unwrap();
+        a.announce();
+        let mut heard = players.subscribe();
+        for (burning, flags) in [(true, entity_data::ON_FIRE), (false, 0)] {
+            a.set_burning(burning);
+            let own = std::iter::from_fn(|| heard.try_recv().ok()).find(|m| m.only == Some(7)).expect("told themselves");
+            assert_eq!(own.frame, frame(&SetEntityData { entity_id: 7, entries: vec![DataEntry::Flags(flags)] }));
+        }
+        a.set_veiled(true, true);
+        let own = std::iter::from_fn(|| heard.try_recv().ok()).find(|m| m.only == Some(7)).expect("told themselves");
+        assert_eq!(own.frame, frame(&SetEntityData { entity_id: 7, entries: vec![DataEntry::Flags(entity_data::INVISIBLE | entity_data::GLOWING)] }));
     }
 
     #[test]

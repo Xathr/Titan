@@ -478,8 +478,17 @@ pub fn trample(shared: &Shared, feet: Pos) {
             crate::building::let_fall(shared, above, crop);
         }
     }
-    if let Some(dirt) = blocks.state_of("dirt") {
-        let _ = shared.edit_block(pos, dirt);
+    back_to_dirt(shared, pos);
+}
+
+/// Farmland turns to dirt, which is a sixteenth higher: whatever stands on it is lifted with it
+/// (the game's `pushEntitiesUp`), or it would sink in and fall through.
+pub fn back_to_dirt(shared: &Shared, pos: Pos) {
+    let Some(dirt) = shared.world.blocks().state_of("dirt") else { return };
+    // (Players before their games hear of the block.)
+    shared.players.in_dim(shared.dim).lift_onto(pos);
+    if shared.edit_block(pos, dirt).is_ok() {
+        shared.mobs.note_raised(pos);
     }
 }
 
@@ -583,5 +592,36 @@ mod tests {
         assert_eq!(crop_of("wheat_seeds"), Some("wheat"));
         assert_eq!(crop_of("potato"), Some("potatoes"));
         assert_eq!(crop_of("stone"), None);
+    }
+    #[test]
+    fn trampled_farmland_lifts_whoever_stands_on_it() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let blocks = shared.world.blocks();
+        let field = (3, -61, 3);
+        shared.edit_block(field, blocks.state_of("farmland").unwrap()).unwrap();
+        shared.edit_block((3, -60, 3), blocks.state_of("wheat").unwrap()).unwrap();
+        let on_it = (3.5, -60.0625, 3.5);
+        shared.players.teleport(&shared.players.names()[0], on_it).unwrap();
+        shared.mobs.summon(&shared, "pig", on_it);
+        let mut told = shared.players.subscribe();
+        trample(&shared, (3, -61, 3));
+        assert_eq!(shared.world.block_at(3, -61, 3).map(|s| blocks.name_of(s)), Some("dirt"));
+        assert_eq!(shared.world.block_at(3, -60, 3), Some(0), "the crop came loose");
+        // Lifted, and told so before they hear of the higher block.
+        let name = shared.players.names()[0].clone();
+        assert_eq!(shared.players.position_of(&name).unwrap().1.1, -60.0);
+        let up = frame(&titan_protocol::packets::play::NudgePlayer { teleport_id: 901, up: 0.0625 });
+        let dirt = frame(&titan_protocol::packets::play::BlockUpdate { pos: field, state: i32::from(blocks.state_of("dirt").unwrap()) });
+        let mut heard = Vec::new();
+        while let Ok(m) = told.try_recv() {
+            heard.push(m.frame);
+        }
+        let place = |f: &crate::players::Frame| heard.iter().position(|h| h == f);
+        assert!(place(&up).unwrap() < place(&dirt).unwrap());
+        // Creatures come up on the next tick, and stay up.
+        for t in 1..=20 {
+            shared.mobs.tick(&shared, t);
+        }
+        assert!(shared.mobs.positions().iter().all(|p| p.1 >= -60.0), "{:?}", shared.mobs.positions());
     }
 }
