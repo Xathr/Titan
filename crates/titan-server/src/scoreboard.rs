@@ -15,7 +15,21 @@ use crate::players::{Frame, Players, frame};
 
 /// What an objective counts. `dummy` is only changed by commands; the rest the game keeps up.
 /// (`trigger` ones players change themselves with `/trigger`, where they have leave to.)
-pub const CRITERIA: [&str; 6] = ["dummy", "trigger", "deathCount", "playerKillCount", "totalKillCount", "health"];
+/// Besides these: `teamkill.<colour>`, `killedByTeam.<colour>`, and every statistic, as
+/// `minecraft.mined:minecraft.stone` or `minecraft.custom:minecraft.jump`.
+pub const CRITERIA: [&str; 11] = ["dummy", "trigger", "deathCount", "playerKillCount", "totalKillCount", "health", "food", "air", "armor", "xp", "level"];
+
+/// Those the game alone sets.
+const READ_ONLY: [&str; 6] = ["health", "food", "air", "armor", "xp", "level"];
+
+/// A criterion as the game writes it, if there is such a one.
+pub fn criterion(name: &str) -> Option<String> {
+    let team = |rest: &str| COLORS.contains(&rest);
+    if CRITERIA.contains(&name) || name.strip_prefix("teamkill.").or_else(|| name.strip_prefix("killedByTeam.")).is_some_and(team) {
+        return Some(name.to_owned());
+    }
+    crate::statistics::stat_named(name).and_then(|(kind, what)| crate::statistics::criterion(kind, what))
+}
 
 /// Where an objective can be shown, by the game's numbers: 0 to 2, then 3 to 18 a team colour's sidebar.
 pub const SLOTS: [&str; 3] = ["list", "sidebar", "below_name"];
@@ -257,6 +271,28 @@ impl Scoreboard {
         })
     }
 
+    /// Whether any objective follows a statistic.
+    pub fn follows(&self) -> bool {
+        self.board().objectives.values().any(|o| o.criteria.starts_with("minecraft."))
+    }
+
+    /// Whether commands may change the scores of an objective.
+    pub fn may_set(&self, name: &str) -> Result<(), String> {
+        match self.board().objectives.get(name) {
+            Some(o) if READ_ONLY.contains(&o.criteria.as_str()) => Err(format!("! Scoreboard objective '{name}' is read-only")),
+            _ => Ok(()),
+        }
+    }
+
+    /// One killed another (by the names scores are kept under): teams' objectives count it.
+    pub fn team_kill(&self, players: &Players, killer: &str, victim: &str) {
+        for (counted, other, what) in [(killer, victim, "teamkill"), (victim, killer, "killedByTeam")] {
+            if let Some(colour) = self.team_of(other).and_then(|t| t.1.color).and_then(|c| COLORS.get(c as usize)) {
+                self.count(players, counted, &format!("{what}.{colour}"), 1, false);
+            }
+        }
+    }
+
     pub fn has_objective(&self, name: &str) -> bool {
         self.board().objectives.contains_key(name)
     }
@@ -418,11 +454,11 @@ pub fn command(command: &str, ctx: &crate::commands::Context<'_>) -> Result<Stri
         }
         (Some("objectives"), Some("add")) => {
             let (Some(name), Some(criteria)) = (words.get(3), words.get(4)) else { return Err("! Usage: /scoreboard objectives add <name> <criteria> [display name]".to_owned()) };
-            if !CRITERIA.contains(criteria) {
-                return Err(format!("! Criteria Titan keeps: {}", CRITERIA.join(", ")));
-            }
+            let Some(criteria) = criterion(criteria) else {
+                return Err(format!("! There is no criterion {criteria}. Use one of {}, teamkill.<colour>, killedByTeam.<colour>, or a statistic such as minecraft.mined:minecraft.stone", CRITERIA.join(", ")));
+            };
             let display = if words.len() > 5 { crate::admin::text_of(&rest(5)) } else { (*name).to_owned() };
-            board.add_objective(players, name, criteria, &display)?;
+            board.add_objective(players, name, &criteria, &display)?;
             Ok(format!("Created new objective {name}"))
         }
         (Some("objectives"), Some("remove")) => {

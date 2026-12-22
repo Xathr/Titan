@@ -34,6 +34,7 @@ mod rooms;
 mod speleothem;
 mod stronghold;
 mod template;
+pub use template::turned_state;
 mod tree;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};

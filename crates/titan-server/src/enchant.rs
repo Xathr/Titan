@@ -106,6 +106,11 @@ pub fn named(name: &str) -> Option<&'static Enchantment> {
     table().list.iter().find(|e| e.name == name)
 }
 
+/// Every enchantment.
+pub fn all() -> Vec<i32> {
+    table().list.iter().map(|e| e.id).collect()
+}
+
 /// The enchantments an option list names: `#tag` or names joined by `+`.
 pub fn options(spec: &str) -> Vec<i32> {
     match spec.strip_prefix('#') {
@@ -183,18 +188,6 @@ pub fn select(dice: &mut dyn Dice, item: i32, cost: i32, options: &[i32]) -> Vec
         cost /= 2;
     }
     chosen
-}
-
-/// `EnchantRandomlyFunction`: one enchantment of the options that suits the
-/// item (any, for a book), at a random level.
-pub fn random_one(dice: &mut dyn Dice, item: i32, options: &[i32]) -> Option<(i32, i32)> {
-    let book = is_book(item);
-    let suitable: Vec<&Enchantment> = options.iter().filter_map(|id| get(*id)).filter(|e| book || e.supports(item)).collect();
-    if suitable.is_empty() {
-        return None;
-    }
-    let e = suitable[dice.below(suitable.len() as u32) as usize];
-    Some((e.id, 1 + dice.below(e.max_level.max(1) as u32) as i32))
 }
 
 fn write_varint(out: &mut Vec<u8>, mut v: u32) {
@@ -392,34 +385,6 @@ pub fn understood(stack: &Stack) -> bool {
     components(stack).is_some()
 }
 
-/// Enchants a stack as a loot table's `R:…`, `L:min:max:…` or `S:name:level` asks.
-pub fn by_spec(dice: &mut dyn Dice, stack: &Stack, spec: &str) -> Stack {
-    let mut parts = spec.split(':');
-    match parts.next() {
-        Some("R") => {
-            let options = options(parts.next().unwrap_or("#on_random_loot"));
-            match random_one(dice, stack.item, &options) {
-                Some(one) => apply(stack, &[one]),
-                None => stack.clone(),
-            }
-        }
-        Some("L") => {
-            let min: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
-            let max: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(min);
-            let options = options(parts.next().unwrap_or("#on_random_loot"));
-            let levels = min + dice.below((max - min + 1).max(1) as u32) as i32;
-            let chosen = select(dice, stack.item, levels, &options);
-            apply(stack, &chosen)
-        }
-        Some("S") => {
-            let e = parts.next().and_then(named);
-            let level: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
-            e.map_or_else(|| stack.clone(), |e| apply(stack, &[(e.id, level)]))
-        }
-        _ => stack.clone(),
-    }
-}
-
 /// Enchants a villager's offer as its trade asks (`R:…` or `L:…`, with
 /// `:cost` if the enchantment raises the price, `:any` if it need not suit
 /// the item, `:double` if some enchantments cost twice as much). Returns the
@@ -574,7 +539,7 @@ mod tests {
     }
 
     #[test]
-    fn a_table_enchants_with_what_suits_and_a_book_stores_it() {
+    fn a_table_enchants_with_what_suits() {
         let sword = crate::drops::item_named("diamond_sword").unwrap();
         let table = options("#in_enchanting_table");
         let mut dice = Fixed(3);
@@ -592,9 +557,5 @@ mod tests {
         }
         let sword_stack = apply(&Stack::new(sword, 1), &[(named("sharpness").unwrap().id, 3)]);
         assert_eq!(level(&sword_stack, "sharpness"), 3);
-        let book = crate::drops::item_named("book").unwrap();
-        let stored = by_spec(&mut dice, &Stack::new(book, 1), "R:#on_random_loot");
-        assert_eq!(crate::drops::item_name(stored.item), Some("enchanted_book"));
-        assert_eq!(of(&stored).len(), 1);
     }
 }

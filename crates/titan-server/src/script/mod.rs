@@ -7,16 +7,18 @@
 //! command blocks go by.
 
 pub mod blocks;
-mod data;
+pub mod data;
 mod deeds;
 mod execute;
 mod function;
 mod land;
+pub mod loot;
 pub mod packs;
 pub mod rich;
 pub mod select;
 pub mod snbt;
 mod state;
+pub mod template;
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};

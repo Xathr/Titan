@@ -18,7 +18,7 @@ fn player(shared: &Arc<Shared>, name: &str, at: V3) {
 }
 
 /// What a command came to for the server: its number, or what went wrong.
-fn say(shared: &Arc<Shared>, line: &str) -> Result<i32, String> {
+pub fn say(shared: &Arc<Shared>, line: &str) -> Result<i32, String> {
     let mut src = Source::server(shared, "Server");
     src.pos = (0.5, -60.0, 0.5);
     let out = run(&src, line);
@@ -208,6 +208,223 @@ fn players_and_creatures_are_moved_marked_and_changed() {
     assert_eq!(say(&shared, "execute as Amy run trigger t set 4"), Ok(4));
     assert!(say(&shared, "execute as Amy run trigger t").is_err(), "used up");
     assert_eq!(say(&shared, "spreadplayers 0 0 3 30 false @e[tag=c]"), Ok(1));
+}
+
+/// What packs say about loot, in the game's words of now and of before: tables that stand in for the
+/// game's, modifiers, conditions and numbers.
+#[test]
+fn packs_loot_modifiers_and_predicates_work_in_both_spellings() {
+    let dir = std::env::temp_dir().join(format!("titan-loot-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let write = |path: &str, text: &str| {
+        let at = dir.join("datapacks/one").join(path);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, text).unwrap();
+    };
+    write("pack.mcmeta", "{}");
+    write("data/minecraft/loot_table/blocks/stone.json", r#"{"type":"minecraft:block","pools":[{"entries":[{"type":"minecraft:alternatives","children":[{"type":"minecraft:item","name":"minecraft:stone","condition":{"type":"minecraft:reference","name":"minecraft:tool/can_silk_touch"}},{"type":"minecraft:item","name":"minecraft:diamond","modifier":{"type":"minecraft:set_count","count":70}}]}],"rolls":1}]}"#);
+    write("data/minecraft/loot_table/entities/pig.json", r##"{"pools":[{"rolls":1,"entries":[{"type":"item","name":"emerald"}],"conditions":[{"condition":"killed_by_player"}]},{"rolls":1,"entries":[{"type":"item","name":"stick"}],"condition":{"type":"entity_properties","entity":"this","predicate":{"entity_type":"#t:farm","entity_tags":{"any_of":["mine"]}}}}]}"##);
+    write("data/minecraft/loot_table/chests/simple_dungeon.json", r##"{"pools":[{"rolls":{"type":"uniform","min":3,"max":3},"entries":[{"type":"tag","items":"#minecraft:planks","expand":true}]}]}"##);
+    write("data/t/tags/entity_type/farm.json", r#"{"values":["pig","cow"]}"#);
+    write("data/t/item_modifier/fine.json", r#"[{"type":"set_enchantments","enchantments":{"sharpness":3}},{"type":"set_name","name":{"text":"Fine","color":"gold"}},{"type":"set_lore","lore":["one","two"],"mode":"append"},{"function":"set_damage","damage":0.5}]"#);
+    write("data/t/predicate/fine.json", r##"{"type":"entity_properties","entity":"this","predicate":{"slots":{"weapon.mainhand":{"items":"#swords","predicates":{"enchantments":[{"enchantments":"sharpness","levels":{"min":3}}],"damage":{"damage":{"min":700}}}}}}}"##);
+    write("data/t/predicate/sum.json", r#"{"type":"int_value_check","value":{"type":"add","inputs":[1,{"type":"mul","inputs":[2,3]},{"type":"storage","storage":"t:s","path":"n","fallback":0}]},"test":{"min":17,"max":17}}"#);
+    write("data/t/predicate/here.json", r#"{"type":"location_check","offsetY":-1,"predicate":{"block":{"blocks":"grass_block"},"dimension":"overworld","position":{"y":{"max":0}}}}"#);
+    let shared = flat(Some(&dir));
+    let lying = || {
+        let mut all: Vec<(String, u32)> = shared.drops.seen().iter().filter_map(|d| shared.drops.stack(d.0)).map(|s| (crate::container::item_of(&s).and_then(crate::drops::item_name).unwrap_or("").to_owned(), crate::drops::count_of(&s))).collect();
+        all.sort();
+        say(&shared, "kill @e[type=item]").unwrap();
+        all
+    };
+    let of = |n: &str, c: u32| (n.to_owned(), c);
+    // A block a command breaks, and one with silk touch.
+    say(&shared, "setblock 0 -50 0 stone").unwrap();
+    say(&shared, "setblock 0 -50 0 air destroy").unwrap();
+    assert_eq!(lying(), [of("diamond", 6), of("diamond", 64)]);
+    player(&shared, "Amy", (0.5, -60.0, 0.5));
+    say(&shared, "item replace entity Amy weapon with diamond_pickaxe[enchantments={silk_touch:1}]").unwrap();
+    say(&shared, "setblock 0 -50 0 stone").unwrap();
+    say(&shared, "execute as Amy run loot spawn 0 -50 0 mine 0 -50 0").unwrap();
+    assert_eq!(lying(), [of("stone", 1)]);
+    // Creatures: killed by nobody, and by a player.
+    say(&shared, "summon pig 3 -60 3 {Tags:[\"mine\"]}").unwrap();
+    say(&shared, "summon pig 5 -60 5").unwrap();
+    say(&shared, "execute as Amy run loot spawn 0 -50 0 kill @e[type=pig,tag=!mine,limit=1]").unwrap();
+    assert_eq!(lying(), [of("emerald", 1)]);
+    say(&shared, "kill @e[type=pig]").unwrap();
+    assert_eq!(lying(), [of("stick", 1)]);
+    // A chest: three kinds of planks, scattered.
+    let chest = loot::chest(&shared, "chests/simple_dungeon", 1, (0, 0, 0), 27);
+    assert_eq!((chest.len(), chest.iter().filter(|s| crate::drops::count_of(s) == 1).count()), (27, 3));
+    // Modifiers and what predicates make of the outcome.
+    say(&shared, "item replace entity Amy weapon with diamond_sword").unwrap();
+    assert!(say(&shared, "execute as Amy if predicate t:fine").is_err());
+    assert_eq!(say(&shared, "item modify entity Amy weapon.mainhand t:fine"), Ok(1));
+    assert_eq!(say(&shared, "execute as Amy if predicate t:fine"), Ok(1));
+    let held = |path: &str| say(&shared, &format!("data get entity Amy SelectedItem.{path}"));
+    assert_eq!((held("components.\"minecraft:damage\""), held("components.\"minecraft:enchantments\".\"minecraft:sharpness\"")), (Ok(780), Ok(3)));
+    assert_eq!(say(&shared, "item modify entity Amy weapon.mainhand {type:\"set_lore\",lore:[\"zero\"],mode:\"insert\",offset:0}"), Ok(1));
+    assert_eq!(held("components.\"minecraft:lore\""), Ok(3));
+    assert_eq!(say(&shared, "item modify entity Amy weapon.mainhand {function:\"set_count\",count:{type:\"uniform\",min:0,max:0}}"), Ok(1));
+    assert!(say(&shared, "item modify entity Amy weapon.mainhand t:fine").is_err(), "nothing there now");
+    assert!(say(&shared, "item modify entity Amy weapon.mainhand t:none").unwrap_err().contains("Unknown item modifier"));
+    say(&shared, "setblock 4 -60 4 chest").unwrap();
+    say(&shared, "item replace block 4 -60 4 container.2 with stone 5").unwrap();
+    assert_eq!(say(&shared, "item modify block 4 -60 4 container.2 {type:\"set_count\",count:-2,add:true}"), Ok(1));
+    assert_eq!(say(&shared, "data get block 4 -60 4 Items[0].count"), Ok(3));
+    // Numbers, and places.
+    assert!(say(&shared, "execute if predicate t:sum").is_err());
+    say(&shared, "data merge storage t:s {n:10}").unwrap();
+    assert_eq!(say(&shared, "execute if predicate t:sum"), Ok(1));
+    assert_eq!(say(&shared, "execute positioned 8 -60 8 if predicate t:here"), Ok(1));
+    assert!(say(&shared, "execute positioned 8 -50 8 if predicate t:here").is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Every table of the game's can be read: nothing it names is missing, and no word of it is unknown.
+#[test]
+fn every_table_of_the_games_is_understood() {
+    let shared = flat(None);
+    let names: std::collections::HashSet<&str> = loot::game_names().collect();
+    assert!(names.len() > 1400 && names.iter().all(|n| loot::named(n, &loot::Case::at(&shared, (0.0, 0.0, 0.0))).is_some()));
+    fn go(v: &serde_json::Value, see: &mut dyn FnMut(&serde_json::Map<String, serde_json::Value>)) {
+        match v {
+            serde_json::Value::Object(o) => {
+                see(o);
+                o.values().for_each(|v| go(v, see));
+            }
+            serde_json::Value::Array(l) => l.iter().for_each(|v| go(v, see)),
+            _ => {}
+        }
+    }
+    for line in include_str!("../../data/loot_tables.txt").lines() {
+        let (name, table) = line.split_once(' ').unwrap();
+        go(&serde_json::from_str(table).unwrap(), &mut |o| {
+            let text = |k: &str| o.get(k).and_then(serde_json::Value::as_str);
+            match text("type") {
+                Some("item") => assert!(crate::drops::item_named(text("name").unwrap()).is_some(), "{name}: {o:?}"),
+                Some("loot_table") => assert!(text("value").is_none_or(|t| names.contains(t)), "{name}: {o:?}"),
+                _ => {}
+            }
+        });
+    }
+    // Every block that is there to be broken has one, or takes another's.
+    let blocks = shared.world.blocks();
+    let missing: Vec<&str> = include_str!("../../data/block_states.txt").lines().filter_map(|l| l.split(' ').nth(1)).filter(|n| {
+        !names.contains(format!("blocks/{n}").as_str()) && !names.contains(format!("blocks/{}", n.replacen("wall_", "", 1)).as_str()) && crate::mining::breakable(n) && blocks.state_of(n).is_some_and(|s| blocks.fluid_of(s).is_none())
+    }).collect();
+    println!("{missing:?}");
+    assert!(missing.len() < 20, "{missing:?}");
+}
+
+/// Blocks, creatures and chests give what their tables say.
+#[test]
+fn blocks_creatures_and_chests_give_what_their_tables_say() {
+    let shared = flat(None);
+    let stack = |n: &str| crate::menu::Stack::new(crate::drops::item_named(n).unwrap(), 1);
+    let with = |n: &str, e: &str, l: i32| crate::enchant::replace(&stack(n), &[(crate::enchant::named(e).unwrap().id, l)]);
+    let sum = |spec: &str, tool: Option<&crate::menu::Stack>, times: u32| {
+        let state = shared.world.blocks().parse_state(spec).unwrap();
+        let mut all: std::collections::BTreeMap<&str, u32> = std::collections::BTreeMap::new();
+        for _ in 0..times {
+            for s in loot::block(&shared, (0, 0, 0), state, tool, None, None) {
+                *all.entry(crate::container::item_of(&s).and_then(crate::drops::item_name).unwrap()).or_default() += crate::drops::count_of(&s);
+            }
+        }
+        all.into_iter().collect::<Vec<_>>()
+    };
+    let pick = stack("diamond_pickaxe");
+    assert_eq!(sum("stone", None, 1), [("cobblestone", 1)]);
+    assert_eq!((sum("bookshelf", None, 1), sum("glass", None, 1), sum("bedrock", None, 1)), (vec![("book", 3)], vec![], vec![]));
+    assert_eq!(sum("glass", Some(&with("diamond_pickaxe", "silk_touch", 1)), 1), [("glass", 1)]);
+    assert_eq!((sum("oak_leaves", Some(&stack("shears")), 1), sum("cobweb", None, 1)), (vec![("oak_leaves", 1)], vec![("string", 1)]));
+    assert_eq!((sum("wall_torch", None, 1), sum("oak_wall_sign", None, 1)), (vec![("torch", 1)], vec![("oak_sign", 1)]));
+    assert_eq!((sum("snow[layers=3]", Some(&stack("iron_shovel")), 1), sum("snow[layers=3]", None, 1)), (vec![("snowball", 3)], vec![]));
+    assert_eq!(sum("oak_slab[type=double]", None, 1), [("oak_slab", 2)]);
+    let near = |got: Vec<(&str, u32)>, what: &str, want: std::ops::Range<u32>| {
+        let n = got.iter().find(|g| g.0 == what).map_or(0, |g| g.1);
+        assert!(want.contains(&n), "{what}: {n} not in {want:?}");
+    };
+    // Fortune: a coal ore gives 2.2 at the third level; and huge mushrooms are mostly empty.
+    near(sum("coal_ore", Some(&pick), 1000), "coal", 1000..1001);
+    near(sum("coal_ore", Some(&with("diamond_pickaxe", "fortune", 3)), 2000), "coal", 4050..4750);
+    near(sum("brown_mushroom_block", None, 3000), "brown_mushroom", 800..1200);
+    near(sum("wheat[age=7]", None, 1000), "wheat_seeds", 2450..2690);
+    near(sum("oak_leaves", None, 4000), "oak_sapling", 140..265);
+    // A creature's go by what it was like: a black sheep's wool, a small slime's ball, a cow on fire.
+    let dead = |line: &str, change: &str| {
+        say(&shared, line).unwrap();
+        if !change.is_empty() {
+            say(&shared, change).unwrap();
+        }
+        say(&shared, "kill @e[type=!player,type=!item]").unwrap();
+        let mut all: Vec<&str> = shared.drops.seen().iter().filter_map(|d| shared.drops.stack(d.0)).filter_map(|s| crate::container::item_of(&s)).filter_map(crate::drops::item_name).collect();
+        all.sort_unstable();
+        let _ = say(&shared, "kill @e[type=item]");
+        all
+    };
+    assert_eq!(dead("summon sheep 0 -60 0 {Color:15b}", ""), ["black_wool", "mutton"]);
+    assert_eq!(dead("summon sheep 0 -60 0 {Color:15b,Sheared:1b}", ""), ["mutton"]);
+    assert!(dead("summon cow 0 -60 0", "data merge entity @e[type=cow,limit=1] {Fire:200s}").contains(&"cooked_beef"));
+    assert!(dead("summon slime 0 -60 0 {Size:3}", "").is_empty());
+    // A chest: the same each time it is looked into, and another elsewhere.
+    let first = loot::chest(&shared, "chests/desert_pyramid", 42, (10, 50, -3), 27);
+    assert!(first.len() == 27 && first == loot::chest(&shared, "chests/desert_pyramid", 42, (10, 50, -3), 27) && first != loot::chest(&shared, "chests/desert_pyramid", 42, (11, 50, -3), 27));
+    let chests: Vec<crate::menu::Stack> = (0..200).flat_map(|i| loot::chest(&shared, "chests/simple_dungeon", 7, (i, 30, 0), 27)).map(|s| crate::menu::Stack::from_raw(&s)).collect();
+    let books: Vec<_> = chests.iter().filter(|s| s.item == stack("enchanted_book").item).collect();
+    assert!(!books.is_empty() && books.iter().all(|b| crate::enchant::of(b).len() == 1));
+    say(&shared, "setblock 3 -58 3 chest{LootTable:\"minecraft:chests/simple_dungeon\"}").unwrap();
+    assert!(shared.world.entities().chest((3, -58, 3)).unwrap().iter().any(|s| crate::drops::count_of(s) > 0));
+    let disc = (0..300).filter(|i| loot::chest(&shared, "chests/igloo_chest", 7, (*i, 30, 0), 27).iter().any(|s| crate::container::item_of(s) == crate::drops::item_named("music_disc_flurry"))).count();
+    assert!((60..125).contains(&disc), "{disc}");
+}
+
+/// Objectives that follow statistics and what a player has, teams' kills, and who struck whom.
+#[test]
+fn objectives_follow_statistics_and_attackers_are_remembered() {
+    let shared = flat(None);
+    let add = |name: &str, what: &str| say(&shared, &format!("scoreboard objectives add {name} {what}"));
+    for (name, what) in [("dug", "minecraft.mined:minecraft.stone"), ("made", "crafted:stick"), ("jumps", "minecraft.custom:minecraft.jump"), ("pigs", "minecraft.killed:minecraft.pig"), ("red", "teamkill.red"), ("food", "food")] {
+        add(name, what).unwrap();
+    }
+    assert!(add("x", "minecraft.mined:minecraft.nothing").is_err() && add("x", "teamkill.pinkish").is_err() && add("x", "rubbish").is_err());
+    player(&shared, "Amy", (0.5, -60.0, 0.5));
+    player(&shared, "Bertha", (2.5, -60.0, 0.5));
+    let (amy, id) = (shared.players.uuid_of("Amy").unwrap().0, shared.players.everyone().iter().find(|p| p.2 == "Amy").unwrap().1);
+    let stats = &shared.statistics;
+    let scored = |o: &str| shared.scoreboard.get("Amy", o);
+    let tell = || stats.tell(&shared.scoreboard, &shared.players);
+    tell();
+    let stone = crate::statistics::stat_named("minecraft.mined:minecraft.stone").unwrap();
+    stats.add(amy, stone.0, stone.1, 2);
+    stats.item(amy, crate::statistics::kind::CRAFTED, crate::drops::item_named("stick"), 4);
+    stats.one(amy, "jump");
+    stats.one(amy, "bell_ring");
+    say(&shared, "team add red").unwrap();
+    say(&shared, "team modify red color red").unwrap();
+    say(&shared, "summon pig 1 -60 1").unwrap();
+    say(&shared, "team join red @e[type=pig]").unwrap();
+    let pig = shared.mobs.seen()[0].id;
+    assert!(shared.mobs.attack_with(&shared, (0.5, -60.0, 0.5), (amy, id), pig, 2.0, &crate::menu::Stack::EMPTY, 1.0, 0));
+    assert_eq!(say(&shared, "execute as @e[type=pig] on attacker if entity @s[name=Amy]"), Ok(1));
+    for _ in 0..30 {
+        shared.advance_world();
+    }
+    assert!(shared.mobs.hurt_for_test(&shared, pig, (amy, id), 50.0));
+    tell();
+    assert_eq!((scored("dug"), scored("made"), scored("jumps"), scored("pigs"), scored("red")), (Some(2), Some(4), Some(1), Some(1), Some(1)));
+    assert!(say(&shared, "scoreboard players set Amy food 3").unwrap_err().contains("read-only"));
+    assert_eq!(stats.named(amy, "minecraft.custom:minecraft.mob_kills"), Some(1));
+    // Forgotten after five seconds.
+    say(&shared, "summon cow 1 -60 1").unwrap();
+    let cow = shared.mobs.seen()[0].id;
+    shared.script.struck(cow, id, true, shared.world_ticks());
+    assert_eq!(say(&shared, "execute as @e[type=cow] on attacker if entity @s"), Ok(1));
+    for _ in 0..101 {
+        shared.advance_world();
+    }
+    assert!(say(&shared, "execute as @e[type=cow] on attacker if entity @s").is_err());
 }
 
 #[test]

@@ -1,9 +1,7 @@
 //! Dropped items: what breaking a block leaves behind, lying where it fell
 //! until a player walks over it or five minutes pass.
 //!
-//! What a block drops comes from the game's loot tables (see `drops.txt`),
-//! reduced to the first plain item: counts, chances and tool bonuses are not
-//! modelled, and silk touch and shears are not needed or recognised.
+//! What a block drops comes from the game's loot tables: see `script/loot.rs`.
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
@@ -19,40 +17,9 @@ const PICKUP_DELAY: u32 = 10;
 const REACH_XZ: f64 = 1.2;
 const REACH_Y: (f64, f64) = (-1.0, 2.0);
 
-fn table() -> &'static HashMap<&'static str, &'static str> {
-    static TABLE: OnceLock<HashMap<&'static str, &'static str>> = OnceLock::new();
-    TABLE.get_or_init(|| include_str!("../data/drops.txt").lines().filter_map(|l| l.split_once('|')).collect())
-}
-
 fn item_ids() -> &'static HashMap<&'static str, i32> {
     static IDS: OnceLock<HashMap<&'static str, i32>> = OnceLock::new();
     IDS.get_or_init(|| include_str!("../data/items.txt").lines().enumerate().map(|(i, n)| (n, i as i32)).collect())
-}
-
-/// What a block drops when broken without silk touch or shears, by the game's
-/// loot tables: `(item id, how many)`. `property` gives the block's state
-/// (crops drop by age, snow by layers) and `roll` a number from 0 to 1 for
-/// each chance (a leaf gives a sapling one time in twenty).
-pub fn drops_for_block(block: &str, property: impl Fn(&str) -> Option<String>, mut roll: impl FnMut() -> f64) -> Vec<(i32, u32)> {
-    let Some(pools) = table().get(block) else { return Vec::new() };
-    let mut out = Vec::new();
-    for pool in pools.split('|').filter(|p| !p.is_empty()) {
-        // The first item of the pool whose state matches and whose chance comes up.
-        for entry in pool.split(';') {
-            let mut parts = entry.split(' ');
-            let (Some(name), Some(least), Some(most), Some(permille)) = (parts.next(), parts.next().and_then(|n| n.parse::<u32>().ok()), parts.next().and_then(|n| n.parse::<u32>().ok()), parts.next().and_then(|n| n.parse::<u32>().ok())) else { continue };
-            let fits = parts.next().is_none_or(|props| props.split(',').all(|p| p.split_once('=').is_some_and(|(k, v)| property(k).as_deref() == Some(v))));
-            if !fits || (permille < 1000 && roll() * 1000.0 >= f64::from(permille)) {
-                continue;
-            }
-            let count = least + ((roll() * f64::from(most.saturating_sub(least) + 1)) as u32).min(most.saturating_sub(least));
-            if let (Some(&item), true) = (item_ids().get(name), count > 0) {
-                out.push((item, count));
-            }
-            break;
-        }
-    }
-    out
 }
 
 fn split(stack: &[u8]) -> Option<(u32, &[u8])> {
@@ -139,18 +106,6 @@ pub fn merged(held: &[u8], added: &[u8]) -> Option<Vec<u8>> {
 }
 
 /// The name of an item by its id.
-/// Whether silk touch keeps a block whole where it would drop something else (or nothing).
-pub fn silk_touch_keeps(block: &str) -> bool {
-    block.ends_with("_ore")
-        || block.ends_with("glass")
-        || block.ends_with("glass_pane")
-        || block.ends_with("leaves")
-        || block.ends_with("_coral")
-        || block.ends_with("_coral_block")
-        || block.ends_with("_coral_fan")
-        || matches!(block, "stone" | "deepslate" | "grass_block" | "mycelium" | "podzol" | "dirt_path" | "ice" | "packed_ice" | "blue_ice" | "glowstone" | "sea_lantern" | "bookshelf" | "clay" | "gravel" | "melon" | "ancient_debris" | "amethyst_cluster" | "snow_block" | "turtle_egg" | "beehive" | "bee_nest" | "sculk" | "sculk_catalyst" | "sculk_shrieker" | "sculk_sensor" | "moss_block" | "crimson_nylium" | "warped_nylium" | "infested_stone" | "budding_amethyst" | "enchanting_table" | "ender_chest" | "large_fern" | "tall_grass" | "short_grass" | "fern" | "dead_bush" | "seagrass" | "nether_sprouts" | "cobweb" | "vine" | "brown_mushroom_block" | "red_mushroom_block" | "mushroom_stem" | "campfire" | "soul_campfire")
-}
-
 pub fn item_name(id: i32) -> Option<&'static str> {
     static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
     NAMES.get_or_init(|| include_str!("../data/items.txt").lines().collect()).get(usize::try_from(id).ok()?).copied()
@@ -211,6 +166,8 @@ struct Drop {
     /// Blocks per tick while it is still moving.
     vel: (f64, f64, f64),
     resting: bool,
+    /// The player who threw it.
+    thrower: Option<Uuid>,
 }
 
 /// Every dropped item in the world.
@@ -232,8 +189,9 @@ impl Drops {
     }
 
     /// Every dropped item: its entity id, uuid and place.
-    pub fn seen(&self) -> Vec<(i32, Uuid, (f64, f64, f64))> {
-        self.list().iter().map(|d| (d.id, d.uuid, d.pos)).collect()
+    #[allow(clippy::type_complexity)]
+    pub fn seen(&self) -> Vec<(i32, Uuid, (f64, f64, f64), Option<Uuid>)> {
+        self.list().iter().map(|d| (d.id, d.uuid, d.pos, d.thrower)).collect()
     }
 
     /// What lies there under an entity id.
@@ -288,17 +246,24 @@ impl Drops {
     }
 
     /// Throws a stack from a player's hands the way they are looking.
-    pub fn throw(&self, players: &Players, id: i32, feet: (f64, f64, f64), yaw: f32, pitch: f32, stack: Vec<u8>) {
+    pub fn throw(&self, shared: &crate::state::Shared, slot: &crate::players::PlayerSlot<'_>, stack: Vec<u8>) {
+        let (feet, (yaw, pitch), id) = (slot.position(), slot.rotation(), shared.next_entity_id());
+        // Statistics: what was dropped, how many, and that something was.
+        shared.statistics.item(slot.uuid(), crate::statistics::kind::DROPPED, crate::container::item_of(&stack), count_of(&stack) as i32);
+        shared.statistics.one(slot.uuid(), "drop");
         let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
         let vel = (-yaw.sin() * pitch.cos() * 0.3, -pitch.sin() * 0.3 + 0.1, yaw.cos() * pitch.cos() * 0.3);
-        self.spawn_moving(players, id, (feet.0, feet.1 + 1.32, feet.2), vel, stack, 40);
+        self.spawn_moving(&shared.players, id, (feet.0, feet.1 + 1.32, feet.2), vel, stack, 40);
+        if let Some(d) = self.list().iter_mut().find(|d| d.id == id) {
+            d.thrower = Some(slot.uuid());
+        }
     }
 
     pub fn spawn_moving(&self, players: &Players, id: i32, pos: (f64, f64, f64), vel: (f64, f64, f64), stack: Vec<u8>, delay: u32) {
         let uuid = Uuid::new_v4();
         players.broadcast(frame(&SpawnItem { entity_id: id, uuid, x: pos.0, y: pos.1, z: pos.2, velocity: vel }));
         players.broadcast(frame(&ItemEntityData { entity_id: id, stack: stack.clone() }));
-        self.list().push(Drop { id, uuid, pos, stack, age: 0, delay, vel, resting: false });
+        self.list().push(Drop { id, uuid, pos, stack, age: 0, delay, vel, resting: false, thrower: None });
     }
 
     /// The nearest item lying within `reach` of `pos` (and ready to be picked up)
@@ -384,6 +349,7 @@ impl Drops {
             let Some((uuid, collector)) = players.nearest_taker(d.pos, REACH_XZ, REACH_Y) else { return true };
             if players.give(uuid, &d.stack) {
                 players.broadcast(frame(&TakeItemEntity { item: d.id, collector, count: 1 }));
+                shared.statistics.item(uuid, crate::statistics::kind::PICKED_UP, crate::container::item_of(&d.stack), count_of(&d.stack) as i32);
                 gone.push(d.id);
                 return false;
             }
@@ -439,34 +405,6 @@ fn fly(shared: &crate::state::Shared, d: &mut Drop) {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn blocks_drop_what_the_loot_tables_say() {
-        let name = |i: i32| include_str!("../data/items.txt").lines().nth(i as usize).unwrap();
-        let always = |b: &str| drops_for_block(b, |_| None, || 0.0).into_iter().map(|(i, n)| (name(i), n)).collect::<Vec<_>>();
-        let never = |b: &str| drops_for_block(b, |_| None, || 0.999).into_iter().map(|(i, n)| (name(i), n)).collect::<Vec<_>>();
-        assert_eq!(always("stone"), [("cobblestone", 1)]);
-        assert_eq!(always("grass_block"), [("dirt", 1)]);
-        assert_eq!(always("bookshelf"), [("book", 3)]);
-        assert!(always("glass").is_empty() && always("bedrock").is_empty(), "glass needs silk touch");
-        // A leaf: a sapling one time in twenty, sticks one in fifty, usually nothing.
-        assert!(never("oak_leaves").is_empty());
-        assert_eq!(always("oak_leaves"), [("oak_sapling", 1), ("stick", 1), ("apple", 1)]);
-        // Gravel: flint one time in ten, otherwise itself.
-        assert_eq!((always("gravel"), never("gravel")), (vec![("flint", 1)], vec![("gravel", 1)]));
-        // Redstone ore gives 4 or 5.
-        assert_eq!((always("redstone_ore"), never("redstone_ore")), (vec![("redstone", 4)], vec![("redstone", 5)]));
-    }
-
-    #[test]
-    fn crops_and_snow_drop_by_their_state() {
-        let name = |i: i32| include_str!("../data/items.txt").lines().nth(i as usize).unwrap();
-        let wheat = |age: &'static str| drops_for_block("wheat", move |p| (p == "age").then(|| age.to_owned()), || 0.5).into_iter().map(|(i, n)| (name(i), n)).collect::<Vec<_>>();
-        assert_eq!(wheat("3"), [("wheat_seeds", 1)]);
-        assert_eq!(wheat("7"), [("wheat", 1), ("wheat_seeds", 1)]);
-        let snow = drops_for_block("snow", |p| (p == "layers").then(|| "3".to_owned()), || 0.5);
-        assert_eq!(snow.iter().map(|(i, n)| (name(*i), *n)).collect::<Vec<_>>(), [("snowball", 3)]);
-    }
 
     #[test]
     fn stacks_merge_only_when_alike_and_under_64() {

@@ -826,16 +826,6 @@ impl Structures {
         Ok(made.map(|(placed, _)| Arc::new(Self::of_pieces(placed, at))))
     }
 
-    /// One template set down at a spot, turned (`/place template`).
-    pub fn template(name: &str, at: (i32, i32, i32), rotation: u8) -> Option<Arc<Start>> {
-        let size = crate::templates::raw(name)?.size;
-        let far = turn_about((size.0 - 1, size.1 - 1, size.2 - 1), rotation, (0, 0));
-        let bounds = [at.0 + far.0.min(0), at.1, at.2 + far.2.min(0), at.0 + far.0.max(0), at.1 + far.1, at.2 + far.2.max(0)];
-        let element = Arc::new(crate::jigsaw::Element::Template { location: bare(name).to_owned(), processors: serde_json::Value::Null, rigid: true, legacy: false });
-        let placed = crate::jigsaw::Placed { element, position: at, rotation, bounds, ground_level_delta: 0, junctions: Vec::new() };
-        Some(Arc::new(Self::of_pieces(vec![placed], at)))
-    }
-
     fn of_pieces(placed: Vec<crate::jigsaw::Placed>, at: (i32, i32, i32)) -> Start {
         let pieces = placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)), shaft: None, hall: None, monument: None, fortress: None }).collect();
         Start { chunk: (at.0 >> 4, at.2 >> 4), pieces, index: 0, step: 4, name: String::new(), ..Default::default() }

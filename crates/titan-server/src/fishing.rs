@@ -75,6 +75,7 @@ impl Fishing {
         let id = shared.next_entity_id();
         shared.players.broadcast(frame(&SpawnObject { entity_id: id, uuid: Uuid::new_v4(), kind: BOBBER, x: pos.0, y: pos.1, z: pos.2, data: owner.1, velocity: vel, yaw: 0.0, pitch: 0.0 }));
         sound(shared, "entity.fishing_bobber.throw", eyes);
+        shared.statistics.item(owner.0, crate::statistics::kind::USED, Some(rod.item), 1);
         let lure = crate::enchant::level(rod, "lure").max(0);
         let luck = crate::enchant::level(rod, "luck_of_the_sea").max(0);
         list.push(Bobber { id, owner: owner.0, pos, vel, wait: -1, biting: 0, lure, luck, age: 0 });
@@ -175,7 +176,8 @@ fn catch(shared: &Shared, b: &Bobber, to: (f64, f64, f64)) -> u32 {
     let (dx, dy, dz) = (to.0 - b.pos.0, to.1 - b.pos.1, to.2 - b.pos.2);
     let far = (dx * dx + dy * dy + dz * dz).sqrt();
     let vel = (dx * 0.1, dy * 0.1 + far.sqrt() * 0.08, dz * 0.1);
-    for stack in crate::loot::roll(table, (roll() * u64::MAX as f64) as u64) {
+    shared.statistics.one(b.owner, "fish_caught");
+    for stack in crate::script::loot::gift(shared, table, b.pos) {
         shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), b.pos, vel, stack, 0);
     }
     1 + (roll() * 6.0) as u32
@@ -191,14 +193,12 @@ fn sound(shared: &Shared, name: &str, at: (f64, f64, f64)) {
 mod tests {
     #[test]
     fn every_kind_of_catch_comes_from_the_game_s_tables() {
+        let shared = crate::script::tests::flat(None);
+        let gift = |table: &str| crate::script::loot::gift(&shared, table, (0.0, -60.0, 0.0));
         for table in ["gameplay/fishing/fish", "gameplay/fishing/junk", "gameplay/fishing/treasure"] {
-            let mut got = 0;
-            for seed in 1..50 {
-                got += crate::loot::roll(table, seed).len();
-            }
-            assert!(got > 0, "{table} gave nothing");
+            assert!((0..50).any(|_| !gift(table).is_empty()), "{table} gave nothing");
         }
-        let fish: Vec<String> = (1..200).flat_map(|s| crate::loot::roll("gameplay/fishing/fish", s)).filter_map(|s| crate::container::item_of(&s)).filter_map(crate::drops::item_name).map(str::to_owned).collect();
-        assert!(fish.iter().any(|f| f == "cod") && fish.iter().any(|f| f == "salmon"), "{fish:?}");
+        let fish: Vec<&str> = (0..200).flat_map(|_| gift("gameplay/fishing/fish")).filter_map(|s| crate::container::item_of(&s)).filter_map(crate::drops::item_name).collect();
+        assert!(fish.contains(&"cod") && fish.contains(&"salmon"), "{fish:?}");
     }
 }

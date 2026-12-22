@@ -214,14 +214,18 @@ fn related(src: &Source, how: &str) -> Res<Vec<Being>> {
     let id = |id: i32| super::select::by_id(src, me.dim, id);
     let ridden = || me.mount.and_then(id).or_else(|| if me.who == Who::Player { me.home(src).mobs.seen().into_iter().find(|m| m.riders.contains(&me.id)).and_then(|m| id(m.id)).or_else(|| me.home(src).props.seen(None).into_iter().find(|p| p.riders.contains(&me.id)).and_then(|p| id(p.id))) } else { None });
     Ok(match how {
-        "owner" => me.owner.and_then(|o| super::select::again(src, o)).into_iter().collect(),
+        "owner" => me.owner.filter(|_| me.who == Who::Creature).and_then(|o| super::select::again(src, o)).into_iter().collect(),
         "vehicle" => ridden().into_iter().collect(),
         "passengers" => me.riders.iter().filter_map(|i| id(*i)).collect(),
         "controller" => me.riders.first().and_then(|i| id(*i)).into_iter().collect(),
-        "target" => me.prey.and_then(|p| super::select::again(src, p)).into_iter().collect(),
-        // Who hit it last, and who shot or lit it, Titan does not keep.
-        "attacker" | "leasher" | "origin" => Vec::new(),
-        other => return Err(format!("! {other}? Use owner, vehicle, passengers, controller or target")),
+        "target" => me.prey.or(me.touched.1).and_then(|p| super::select::again(src, p)).into_iter().collect(),
+        // Who hit it within the last five seconds.
+        "attacker" if me.who == Who::Prop => me.touched.0.and_then(|p| super::select::again(src, p)).into_iter().collect(),
+        "attacker" => src.shared.script.attacker_of(me.id, src.shared.world_ticks()).and_then(id).into_iter().collect(),
+        "origin" => me.owner.filter(|_| me.who == Who::Item).and_then(|o| super::select::again(src, o)).into_iter().collect(),
+        // (There are no leads yet.)
+        "leasher" => Vec::new(),
+        other => return Err(format!("! {other}? Use attacker, controller, leasher, origin, owner, passengers, target or vehicle")),
     })
 }
 
@@ -253,7 +257,12 @@ fn store(src: &Source, r: &mut Reader<'_>) -> Res<Store> {
         return Ok(Store::Data(at, path, kind, number(r, "The scale")?));
     }
     match word(r, "score, bossbar, block, entity or storage")? {
-        "score" => Ok(Store::Score(holders(src, r)?, objective(src, r)?)),
+        "score" => {
+            let who = holders(src, r)?;
+            let what = objective(src, r)?;
+            src.shared.scoreboard.may_set(&what)?;
+            Ok(Store::Score(who, what))
+        }
         "bossbar" => {
             let id = super::full(word(r, "The boss bar")?);
             let id = [id.clone(), super::bare(&id).to_owned()].into_iter().find(|i| src.shared.bossbars.get(i).is_some()).ok_or_else(|| format!("! There is no boss bar {id}"))?;

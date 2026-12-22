@@ -105,11 +105,6 @@ pub enum By {
     Tnt,
 }
 
-/// What always comes out of an explosion whole.
-fn always_survives(name: &str) -> bool {
-    matches!(name, "beacon" | "conduit" | "dragon_egg" | "decorated_pot") || name.ends_with("shulker_box") || name.ends_with("_head") && name != "piston_head" || name.ends_with("_skull")
-}
-
 /// An explosion: blocks go (dropping what they drop), TNT caught in it is
 /// lit, and players and creatures near it are hurt and thrown back.
 pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32, by: By) {
@@ -142,15 +137,15 @@ pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32, by: By) {
         if shared.edit_block(*pos, 0).is_err() {
             continue;
         }
-        let property = |p: &str| blocks.property(state, p).map(str::to_owned);
-        for (item, count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
-            let count = if decays && !always_survives(name) { (0..count).filter(|_| shared.drops.roll() <= 1.0 / f64::from(power)).count() as u32 } else { count };
-            if count == 0 {
-                continue;
-            }
-            *loot.entry(item).or_default() += count;
-        }
         let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
+        for stack in crate::script::loot::block(shared, *pos, state, None, None, decays.then_some(power)) {
+            // What is all alike goes together.
+            if let Some(item) = crate::container::item_of(&stack).filter(|i| stack == crate::drops::stack_of(*i, crate::drops::count_of(&stack))) {
+                *loot.entry(item).or_default() += crate::drops::count_of(&stack);
+            } else {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+            }
+        }
         for stack in contents.into_iter().flatten().filter(|s| s.first().is_some_and(|c| *c != 0)) {
             shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
         }

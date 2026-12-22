@@ -123,6 +123,11 @@ impl Recipe {
         matches!(self.kind, Kind::BannerCopy(_) | Kind::BookCopy { .. } | Kind::Rocket { .. } | Kind::Star { .. } | Kind::Fade { .. } | Kind::MapExtend { .. } | Kind::Repair | Kind::Shield { .. } | Kind::Pot(_))
     }
 
+    /// The item it gives, and how many, if it is a plain one.
+    pub fn cooked_into(&self) -> Option<(i32, i32)> {
+        Some((self.made.item?, self.made.count))
+    }
+
     /// How long it takes to cook, where things cook.
     pub fn cook_ticks(&self) -> u32 {
         match self.kind {
@@ -445,7 +450,7 @@ kinds! {
     trim_kind = "trim";
 }
 
-const COLOURS: [&str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
+pub const COLOURS: [&str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
 /// The colours dyes give leather, and those they give fireworks.
 const TINTS: [u32; 16] = [16_383_998, 16_351_261, 13_061_821, 3_847_130, 16_701_501, 8_439_583, 15_961_002, 4_673_362, 10_329_495, 1_481_884, 8_991_416, 3_949_738, 8_606_770, 6_192_150, 11_546_150, 1_908_001];
 const SPARKS: [i32; 16] = [15_790_320, 15_435_844, 12_801_229, 6_719_955, 14_602_026, 4_312_372, 14_188_952, 4_408_131, 11_250_603, 2_651_799, 8_073_150, 2_437_522, 5_320_730, 3_887_386, 11_743_532, 1_973_019];
@@ -460,6 +465,14 @@ fn colour(item: i32, end: &str) -> Option<usize> {
 fn patterns(stack: &Stack) -> Option<(usize, Option<Vec<u8>>)> {
     let value = Patch::of(&stack.data)?.take(banner_patterns());
     Some((value.as_ref().and_then(|v| v.first()).map_or(0, |n| usize::from(*n)), value))
+}
+
+/// An item dyed with colours by number, on top of the one it has.
+pub fn dyed(stack: &Stack, dyes: &[usize]) -> Option<Stack> {
+    let now = Patch::of(&stack.data)?.take(dyed_color()).and_then(|v| Some(u32::from_be_bytes(v.try_into().ok()?)));
+    let mut data = Patch::of(&stack.data)?;
+    data.set(dyed_color(), mix(now, dyes).to_be_bytes().to_vec());
+    Some(Stack { data: data.to_bytes(), ..stack.clone() })
 }
 
 /// `DyedItemColor.applyDyes`: the middle of the colours, made as strong as they were.

@@ -742,6 +742,7 @@ pub fn scores(src: &Source, r: &mut Reader<'_>) -> Deed {
         how @ ("set" | "add" | "remove") => {
             let who = holders(src, r)?;
             let what = objective(r)?;
+            board.may_set(&what)?;
             let n: i32 = number(r, "The number")?;
             let mut sum = 0i32;
             let mut last = 0;
@@ -786,6 +787,7 @@ pub fn scores(src: &Source, r: &mut Reader<'_>) -> Deed {
         "operation" => {
             let who = holders(src, r)?;
             let what = objective(r)?;
+            board.may_set(&what)?;
             let how = word(r, "The operation")?;
             let from = holders(src, r)?;
             let other = objective(r)?;
@@ -949,7 +951,7 @@ pub fn spread(src: &Source, r: &mut Reader<'_>) -> Deed {
 }
 
 /// A player's slot by the name commands give it: its window number.
-fn slot_named(name: &str) -> Res<Vec<usize>> {
+pub fn slot_named(name: &str) -> Res<Vec<usize>> {
     let bad = || format!("! There is no slot {name}");
     let (group, which) = name.split_once('.').map_or((name, None), |(a, b)| (a, Some(b)));
     let n = |least: usize, count: usize| -> Res<Vec<usize>> {
@@ -988,7 +990,7 @@ fn slot_named(name: &str) -> Res<Vec<usize>> {
 /// The stacks of a block or an entity, by slot number (see [`slot_named`]).
 pub type Stacks = std::collections::BTreeMap<usize, Vec<u8>>;
 
-fn stacks_of(src: &Source, b: &Being) -> Stacks {
+pub fn stacks_of(src: &Source, b: &Being) -> Stacks {
     let home = b.home(src);
     let mut out = Stacks::new();
     match b.who {
@@ -1104,11 +1106,11 @@ pub fn item_slots(src: &Source, kind: &str, r: &mut Reader<'_>) -> Res<(Stacks, 
 
 /// `/item replace <block|entity> ... <slot> with <item> [count]` or `from ...`.
 pub fn item(src: &Source, r: &mut Reader<'_>) -> Deed {
-    match word(r, "replace")? {
-        "replace" => {}
-        "modify" => return Err("! Titan has no item modifiers yet: use /item replace".to_owned()),
-        other => return Err(format!("! {other}? Use replace")),
-    }
+    let modify = match word(r, "replace or modify")? {
+        "replace" => false,
+        "modify" => true,
+        other => return Err(format!("! {other}? Use replace or modify")),
+    };
     enum To {
         Block(Cell),
         Beings(Vec<Being>),
@@ -1120,6 +1122,27 @@ pub fn item(src: &Source, r: &mut Reader<'_>) -> Deed {
     };
     let name = word(r, "The slot")?;
     let slots = slot_named(name)?;
+    if modify {
+        r.space();
+        let f = super::loot::modifier(src, r.rest())?;
+        return match to {
+            To::Block(at) => {
+                let case = super::loot::Case::of(src);
+                let have = block_stacks(src, at)?;
+                let done = slots.iter().filter(|s| have.get(**s).is_some_and(|old| crate::drops::count_of(old) > 0 && put_block_stack(src, at, **s, &super::loot::change(old, &f, &case)))).count();
+                if done == 0 { Err(format!("! The block there has nothing in slot {name}")) } else { Ok((done as i32, format!("Modified a slot at {}, {}, {}", at.0, at.1, at.2))) }
+            }
+            To::Beings(who) => {
+                let done: Vec<Being> = who.into_iter().filter(|b| {
+                    let have = stacks_of(src, b);
+                    let here = Source { pos: src.pos, ..src.at(b) };
+                    let case = super::loot::Case::of(&here);
+                    slots.iter().filter(|s| have.get(s).is_some_and(|old| crate::drops::count_of(old) > 0 && put_stack(src, b, **s, &super::loot::change(old, &f, &case)))).count() > 0
+                }).collect();
+                if done.is_empty() { Err(format!("! None of them has an item in slot {name}")) } else { Ok(count(&done, format!("Modified a slot on {}", whom(&done)))) }
+            }
+        };
+    }
     let stack = match word(r, "with or from")? {
         "with" => {
             let from = r.at;
@@ -1190,28 +1213,29 @@ pub fn loot(src: &Source, r: &mut Reader<'_>) -> Deed {
         },
         other => return Err(format!("! {other}? Use give, insert, spawn or replace")),
     };
-    let seed = || u64::from(crate::enchant::chance(u32::MAX)) << 32 | u64::from(crate::enchant::chance(u32::MAX));
+    let case = super::loot::Case::of(src);
     let stacks: Vec<Vec<u8>> = match word(r, "fish, loot, kill or mine")? {
         how @ ("loot" | "fish") => {
             let name = word(r, "The loot table")?;
             if how == "fish" {
                 position(src, r)?;
             }
-            super::packs::loot(src, name, seed())?
+            super::loot::named(name, &case).ok_or_else(|| format!("! There is no loot table {name}"))?
         }
         "kill" => {
             let b = one(src, r)?;
-            let mut dice = || src.shared.drops.roll();
             if b.who != Who::Creature {
                 return Err(format!("! {} has no loot table", b.name));
             }
-            crate::mob_drops::roll(b.kind, 0, src.being.as_ref().is_some_and(|b| b.who == Who::Player), 1, &mut dice).into_iter().filter_map(|(item, n)| Some(crate::drops::stack_of(crate::drops::item_named(item)?, n))).collect()
+            let there = src.at(&b);
+            super::loot::named(&format!("entities/{}", b.kind), &super::loot::Case { killer: src.being.clone(), ..super::loot::Case::of(&there) }).unwrap_or_default()
         }
         "mine" => {
             let at = super::loaded_pos(src, r)?;
             let blocks = src.shared.world.blocks();
             let state = src.shared.world.block_at(at.0, at.1, at.2).unwrap_or(0);
-            crate::drops::drops_for_block(blocks.name_of(state), |k| blocks.property(state, k).map(str::to_owned), || src.shared.drops.roll()).into_iter().map(|(item, n)| crate::drops::stack_of(item, n)).collect()
+            let tool = src.being.as_ref().and_then(|b| stacks_of(src, b).get(&300).cloned()).or_else(|| Some(vec![0]));
+            super::loot::named(&format!("blocks/{}", blocks.name_of(state)), &super::loot::Case { state: Some(state), tool, ..super::loot::Case::of(src) }).unwrap_or_default()
         }
         other => return Err(format!("! {other}? Use fish, loot, kill or mine")),
     };

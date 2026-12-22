@@ -12,9 +12,8 @@ use std::sync::{Arc, OnceLock};
 
 use serde_json::Value;
 
-use super::select::Range;
 use super::snbt::Reader;
-use super::{Res, Source, Who, bare, full, word};
+use super::{Res, Source, bare, full, word};
 use crate::state::Shared;
 
 /// Everything the packs in use have, by name.
@@ -27,12 +26,18 @@ pub struct Packs {
     tags: HashMap<(&'static str, String), Vec<String>>,
     predicates: HashMap<String, Arc<Value>>,
     loot: HashMap<String, Arc<Value>>,
+    /// Structure templates (`structure/<name>.nbt`), as they are in the file: most are never placed.
+    pub templates: HashMap<String, Vec<u8>>,
+    /// Item modifiers.
+    modifiers: HashMap<String, Arc<Value>>,
+    /// Numbers with a name (`context_int_provider` and `context_float_provider`).
+    numbers: HashMap<(bool, String), Arc<Value>>,
     /// Advancements as written, for [`crate::advancements`] to take in.
     pub advancements: Vec<(String, Value)>,
 }
 
 /// The kinds of tag Titan reads.
-const TAGS: [&str; 5] = ["function", "block", "item", "entity_type", "worldgen/biome"];
+const TAGS: [&str; 11] = ["function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid"];
 
 /// The files of a pack: `data/...` and what is in each.
 fn files(path: &Path) -> Vec<(String, Vec<u8>)> {
@@ -143,6 +148,10 @@ impl Packs {
             self.functions.insert(id, Arc::new(lines(&String::from_utf8_lossy(raw))));
             return;
         }
+        if let Some(id) = name("structure", ".nbt").or_else(|| name("structures", ".nbt")) {
+            self.templates.insert(id, raw.to_vec());
+            return;
+        }
         if !path.ends_with(".json") {
             return;
         }
@@ -154,7 +163,7 @@ impl Packs {
             }
         };
         for kind in TAGS {
-            let plural = format!("tags/{}", match kind { "function" => "functions", "block" => "blocks", "item" => "items", "entity_type" => "entity_types", k => k });
+            let plural = format!("tags/{}", match kind { "function" => "functions", "block" => "blocks", "item" => "items", "entity_type" => "entity_types", "fluid" => "fluids", k => k });
             if let Some(id) = name(&format!("tags/{kind}"), ".json").or_else(|| name(&plural, ".json")) {
                 let values = json["values"].as_array().into_iter().flatten().filter_map(|v| v.as_str().or_else(|| v["id"].as_str())).map(str::to_owned);
                 let list = tags.entry((kind, id)).or_default();
@@ -169,6 +178,12 @@ impl Packs {
             self.predicates.insert(id, Arc::new(json));
         } else if let Some(id) = name("loot_table", ".json").or_else(|| name("loot_tables", ".json")) {
             self.loot.insert(id, Arc::new(json));
+        } else if let Some(id) = name("item_modifier", ".json").or_else(|| name("item_modifiers", ".json")) {
+            self.modifiers.insert(id, Arc::new(json));
+        } else if let Some(id) = name("context_int_provider", ".json") {
+            self.numbers.insert((true, id), Arc::new(json));
+        } else if let Some(id) = name("context_float_provider", ".json") {
+            self.numbers.insert((false, id), Arc::new(json));
         } else if let Some(id) = name("recipe", ".json").or_else(|| name("recipes", ".json")) {
             recipes.insert(id, json);
         } else if let Some(id) = name("advancement", ".json").or_else(|| name("advancements", ".json")) {
@@ -207,6 +222,28 @@ impl Packs {
     }
 
     /// The items an ingredient takes: an item, a `#tag`, or a list of them.
+    pub fn loot(&self, id: &str) -> Option<Arc<Value>> {
+        if self.loot.is_empty() { None } else { self.loot.get(&full(id)).cloned() }
+    }
+
+    pub fn modifier(&self, id: &str) -> Option<Arc<Value>> {
+        self.modifiers.get(&full(id)).cloned()
+    }
+
+    pub fn number(&self, whole: bool, id: &str) -> Option<Arc<Value>> {
+        self.numbers.get(&(whole, full(id))).cloned()
+    }
+
+    /// A predicate by name: a pack's, or one of the game's two about tools.
+    pub fn predicate(&self, id: &str) -> Option<Arc<Value>> {
+        let id = full(id);
+        self.predicates.get(&id).cloned().or_else(|| Some(Arc::new(match id.as_str() {
+            "minecraft:tool/can_shear" => serde_json::json!({ "type": "match_tool", "predicate": { "items": "minecraft:shears" } }),
+            "minecraft:tool/can_silk_touch" => serde_json::json!({ "type": "match_tool", "predicate": { "predicates": { "minecraft:enchantments": [{ "enchantments": "minecraft:silk_touch", "levels": { "min": 1 } }] } } }),
+            _ => return None,
+        })))
+    }
+
     fn ingredient(&self, v: &Value) -> Vec<i32> {
         match v {
             Value::String(s) => match s.strip_prefix('#') {
@@ -250,6 +287,10 @@ fn game_tag(kind: &str, name: &str) -> Option<Vec<String>> {
         }
         all
     });
+    if kind == "worldgen/structure" {
+        let line = include_str!("../../data/structure_tags.txt").lines().find(|l| l.split(' ').next() == Some(name))?;
+        return Some(line.split(' ').skip(1).map(str::to_owned).collect());
+    }
     let ids = all.get(kind)?.get(name)?;
     let named: Box<dyn Fn(usize) -> Option<String>> = match kind {
         "block" => Box::new(|i| crate::anvil::States::get().block_name(i).map(str::to_owned)),
@@ -259,6 +300,12 @@ fn game_tag(kind: &str, name: &str) -> Option<Vec<String>> {
             i => crate::mobs::entity_name_of(i).map(str::to_owned),
         }),
         "worldgen/biome" => Box::new(|i| crate::config_data::registry_entry_name("worldgen/biome", i as i32).map(|n| bare(&n).to_owned())),
+        "potion" => Box::new(|i| crate::effects::potion_names().nth(i).map(str::to_owned)),
+        "enchantment" | "instrument" | "damage_type" => {
+            let registry = kind.to_owned();
+            Box::new(move |i| crate::config_data::registry_entry_name(&registry, i as i32).map(|n| bare(&n).to_owned()))
+        }
+        "fluid" => Box::new(|i| ["empty", "flowing_water", "water", "flowing_lava", "lava"].get(i).map(|n| (*n).to_owned())),
         _ => return None,
     };
     Some(ids.iter().filter_map(|i| named(*i)).collect())
@@ -307,123 +354,6 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     Ok((1, format!("{} data pack {name}", if on { "Enabled" } else { "Disabled" })))
 }
 
-/// A number a pack gives: itself, or from a range.
-fn count(v: &Value, dice: &mut dyn FnMut() -> f64) -> f64 {
-    match v {
-        Value::Number(n) => n.as_f64().unwrap_or(0.0),
-        Value::Object(o) => match o.get("type").and_then(Value::as_str).map(bare) {
-            Some("constant") => count(&o["value"], dice),
-            Some("binomial") => {
-                let (n, p) = (count(&o["n"], dice) as u32, count(&o["p"], dice));
-                (0..n).filter(|_| dice() < p).count() as f64
-            }
-            _ => {
-                let (lo, hi) = (o.get("min").map_or(0.0, |v| count(v, dice)), o.get("max").map_or(0.0, |v| count(v, dice)));
-                if lo.fract() == 0.0 && hi.fract() == 0.0 { lo + (dice() * (hi - lo + 1.0)).floor() } else { lo + dice() * (hi - lo) }
-            }
-        },
-        _ => 1.0,
-    }
-}
-
-/// What a loot table gives, a pack's before the game's own.
-pub fn loot(src: &Source, name: &str, seed: u64) -> Res<Vec<Vec<u8>>> {
-    let packs = src.shared.script.packs();
-    let mut out = Vec::new();
-    if let Some(table) = packs.loot.get(&full(name)) {
-        roll(src, &packs, table, &mut out, 0);
-        return Ok(out);
-    }
-    if crate::loot::known(bare(name)) {
-        return Ok(crate::loot::roll(bare(name), seed));
-    }
-    if let Some(kind) = bare(name).strip_prefix("entities/").filter(|k| crate::mob_drops::known(k)) {
-        return Ok(crate::mob_drops::roll(kind, 0, false, 1, &mut || src.shared.drops.roll()).into_iter().filter_map(|(item, n)| Some(crate::drops::stack_of(crate::drops::item_named(item)?, n))).collect());
-    }
-    if let Some(block) = bare(name).strip_prefix("blocks/").filter(|b| src.shared.world.blocks().state_of(b).is_some()) {
-        return Ok(crate::drops::drops_for_block(block, |_| None, || src.shared.drops.roll()).into_iter().map(|(item, n)| crate::drops::stack_of(item, n)).collect());
-    }
-    Err(format!("! There is no loot table {name}"))
-}
-
-fn roll(src: &Source, packs: &Packs, table: &Value, out: &mut Vec<Vec<u8>>, deep: u8) {
-    let mut dice = || src.shared.drops.roll();
-    let all = |v: &Value| v["conditions"].as_array().into_iter().flatten().all(|c| holds(c, src));
-    for pool in table["pools"].as_array().into_iter().flatten().filter(|p| all(p)) {
-        for _ in 0..count(&pool["rolls"], &mut dice) as u32 {
-            let entries: Vec<&Value> = pool["entries"].as_array().into_iter().flatten().filter(|e| all(e)).collect();
-            let weight = |e: &Value| e["weight"].as_u64().unwrap_or(1) as f64;
-            let mut pick = dice() * entries.iter().map(|e| weight(e)).sum::<f64>();
-            let Some(entry) = entries.iter().find(|e| { pick -= weight(e); pick < 0.0 }) else { continue };
-            let from = out.len();
-            match entry["type"].as_str().map(bare) {
-                Some("item") => {
-                    if let Some(item) = entry["name"].as_str().and_then(|n| crate::drops::item_named(bare(n))) {
-                        out.push(crate::drops::stack_of(item, 1));
-                    }
-                }
-                Some("tag") => {
-                    let items: Vec<i32> = entry["name"].as_str().and_then(|n| packs.tag("item", n)).unwrap_or_default().iter().filter_map(|n| crate::drops::item_named(n)).collect();
-                    if !items.is_empty() {
-                        out.push(crate::drops::stack_of(items[(dice() * items.len() as f64) as usize % items.len()], 1));
-                    }
-                }
-                Some("loot_table") if deep < 8 => match &entry["value"] {
-                    Value::String(name) => match packs.loot.get(&full(name)) {
-                        Some(other) => roll(src, packs, other, out, deep + 1),
-                        None => out.extend(crate::loot::roll(bare(name), (dice() * 1.0e15) as u64)),
-                    },
-                    inline => roll(src, packs, inline, out, deep + 1),
-                },
-                _ => {}
-            }
-            for stack in &mut out[from..] {
-                for f in [&entry["functions"], &pool["functions"], &table["functions"]].into_iter().flat_map(|l| l.as_array().into_iter().flatten()).filter(|f| all(f)) {
-                    change(stack, f, &mut dice);
-                }
-            }
-        }
-    }
-    out.retain(|s| crate::drops::count_of(s) > 0);
-}
-
-/// What a loot function does to a stack: how many, its damage, enchantments, name and components.
-fn change(stack: &mut Vec<u8>, f: &Value, dice: &mut dyn FnMut() -> f64) {
-    use crate::menu::Stack;
-    match f["function"].as_str().map(bare) {
-        Some("set_count") => {
-            let n = count(&f["count"], dice) as i64 + if f["add"] == true { i64::from(crate::drops::count_of(stack)) } else { 0 };
-            *stack = if n > 0 { crate::drops::with_count(stack, n.min(99) as u32).unwrap_or_default() } else { vec![0] };
-        }
-        Some("set_damage") => {
-            let s = Stack::from_raw(stack);
-            let most = crate::iteminfo::durability(s.item).unwrap_or(0);
-            *stack = crate::enchant::with_damage(&s, ((1.0 - count(&f["damage"], dice)).clamp(0.0, 1.0) * f64::from(most)) as u32).to_raw();
-        }
-        Some("set_enchantments") => {
-            let list: Vec<(i32, i32)> = f["enchantments"].as_object().into_iter().flatten().filter_map(|(n, l)| Some((crate::enchant::named(n)?.id, count(l, dice) as i32))).collect();
-            *stack = crate::enchant::apply(&Stack::from_raw(stack), &list).to_raw();
-        }
-        Some("set_name") => {
-            let name = crate::admin::text_of(&match &f["name"] { Value::String(s) => s.clone(), v => v.to_string() });
-            *stack = crate::enchant::with_name(&Stack::from_raw(stack), Some(&titan_protocol::text::strip_codes(&name))).to_raw();
-        }
-        Some("set_components") => {
-            let Some(crate::nbt::Tag::Compound(mut tag)) = crate::playerdata::item_tag(0, stack) else { return };
-            tag.retain(|(k, _)| k != "titan_stack");
-            let new = crate::nbt::Tag::Compound(f["components"].as_object().into_iter().flatten().map(|(k, v)| (full(k), from_json(v))).collect());
-            match tag.iter_mut().find(|(k, _)| k == "components") {
-                Some((_, have)) => super::snbt::merge(have, &new),
-                None => tag.push(("components".to_owned(), new)),
-            }
-            if let Some(made) = crate::playerdata::item_from_tag(&crate::nbt::Tag::Compound(tag)) {
-                *stack = made;
-            }
-        }
-        _ => {}
-    }
-}
-
 /// JSON as NBT.
 pub fn from_json(v: &Value) -> crate::nbt::Tag {
     use crate::nbt::Tag;
@@ -437,111 +367,30 @@ pub fn from_json(v: &Value) -> crate::nbt::Tag {
     }
 }
 
+/// NBT as JSON.
+pub fn to_json(tag: &crate::nbt::Tag) -> Value {
+    use crate::nbt::Tag;
+    match tag {
+        Tag::Byte(n) => Value::from(*n),
+        Tag::Short(n) => Value::from(*n),
+        Tag::Int(n) => Value::from(*n),
+        Tag::Long(n) => Value::from(*n),
+        Tag::Float(n) => Value::from(*n),
+        Tag::Double(n) => Value::from(*n),
+        Tag::String(s) => Value::from(s.as_str()),
+        Tag::Compound(f) => Value::Object(f.iter().map(|(k, v)| (k.clone(), if let (Tag::Byte(n @ 0..=1), true) = (v, FLAGS.contains(&k.as_str())) { Value::Bool(*n == 1) } else { to_json(v) })).collect()),
+        other => Value::Array(super::snbt::entries(other).iter().map(to_json).collect()),
+    }
+}
+
+/// What a modifier written as SNBT says yes or no to (there, that is 1 or 0).
+const FLAGS: [&str; 12] = ["add", "append", "replace", "expand", "use_input_count", "only_compatible", "raining", "thundering", "trail", "twinkle", "expected", "skip_existing_chunks"];
+
 pub fn predicate(shared: &Shared, id: &str) -> Option<Arc<Value>> {
-    shared.script.packs().predicates.get(id).cloned()
+    shared.script.packs().predicate(id)
 }
 
-/// Whether a number is in what a pack asks: a number, or `{min, max}`.
-fn within(v: &Value, n: f64) -> bool {
-    match v {
-        Value::Null => true,
-        Value::Number(want) => want.as_f64() == Some(n),
-        v => Range(v["min"].as_f64(), v["max"].as_f64()).holds(n),
-    }
-}
-
-/// Whether a condition holds for a source. One Titan does not know never does.
+/// Whether a predicate holds for a source.
 pub fn holds(c: &Value, src: &Source) -> bool {
-    if let Value::Array(all) = c {
-        return all.iter().all(|c| holds(c, src));
-    }
-    let me = src.being.as_ref();
-    let shared = &src.shared;
-    let terms = || c["terms"].as_array().into_iter().flatten();
-    match c["condition"].as_str().map(bare) {
-        Some("all_of") => terms().all(|t| holds(t, src)),
-        Some("any_of") => terms().any(|t| holds(t, src)),
-        Some("inverted") => !holds(&c["term"], src),
-        Some("reference") => c["name"].as_str().and_then(|n| predicate(shared, &full(n))).is_some_and(|p| holds(&p, src)),
-        Some("random_chance") => shared.drops.roll() < count(&c["chance"], &mut || shared.drops.roll()),
-        Some("killed_by_player") => me.is_some_and(|b| b.who == Who::Player),
-        Some("survives_explosion") => true,
-        Some("weather_check") => {
-            let w = shared.weather();
-            c["raining"].as_bool().is_none_or(|r| r == (w > 0)) && c["thundering"].as_bool().is_none_or(|t| t == (w > 1))
-        }
-        Some("time_check") => {
-            let time = shared.day_time();
-            within(&c["value"], c["period"].as_i64().map_or(time, |p| time.rem_euclid(p.max(1))) as f64)
-        }
-        Some("value_check") => within(&c["range"], count(&c["value"], &mut || shared.drops.roll())),
-        Some("entity_scores") => me.is_some_and(|b| c["scores"].as_object().into_iter().flatten().all(|(o, want)| shared.scoreboard.get(&b.holder(), o).is_some_and(|s| within(want, f64::from(s))))),
-        Some("location_check") => {
-            let off = |k: &str| c[k].as_f64().unwrap_or(0.0);
-            place(&c["predicate"], &Source { pos: (src.pos.0 + off("offsetX"), src.pos.1 + off("offsetY"), src.pos.2 + off("offsetZ")), ..src.clone() })
-        }
-        Some("entity_properties") => c["entity"] != "this" && c["predicate"].is_null() || me.is_some_and(|_| entity(&c["predicate"], src)),
-        _ => false,
-    }
-}
-
-/// Whether a place is as a pack asks.
-fn place(p: &Value, src: &Source) -> bool {
-    let at = (src.pos.0.floor() as i32, src.pos.1.floor() as i32, src.pos.2.floor() as i32);
-    let shared = &src.shared;
-    let list = |v: &Value| -> Vec<String> { match v { Value::String(s) => vec![s.clone()], Value::Array(l) => l.iter().filter_map(Value::as_str).map(str::to_owned).collect(), _ => Vec::new() } };
-    let named = |kind: &'static str, wanted: &Value, have: &str| list(wanted).iter().any(|w| match w.strip_prefix('#') { Some(t) => shared.script.packs().tag(kind, t).unwrap_or_default().iter().any(|n| n == have), None => bare(w) == have });
-    p.as_object().into_iter().flatten().all(|(key, v)| match key.as_str() {
-        "position" => within(&v["x"], src.pos.0) && within(&v["y"], src.pos.1) && within(&v["z"], src.pos.2),
-        "dimension" => v.as_str().is_some_and(|d| full(d) == shared.dimension_name()),
-        "biomes" | "biome" => named("worldgen/biome", v, &shared.world.biome_at(at.0, at.1, at.2)),
-        "block" => {
-            let Some(state) = shared.world.block_at(at.0, at.1, at.2) else { return false };
-            let blocks = shared.world.blocks();
-            (v["blocks"].is_null() || named("block", &v["blocks"], blocks.name_of(state))) && v["state"].as_object().into_iter().flatten().all(|(k, want)| want.as_str().map(str::to_owned).unwrap_or_else(|| want.to_string()) == blocks.property(state, k).unwrap_or(""))
-        }
-        "light" => shared.world.light_at(at.0, at.1, at.2).is_some_and(|(sky, block)| within(&v["light"], f64::from(sky.max(block)))),
-        _ => false,
-    })
-}
-
-/// Whether the source's own being is as a pack asks.
-fn entity(p: &Value, src: &Source) -> bool {
-    let Some(b) = &src.being else { return false };
-    let shared = b.home(src);
-    p.as_object().into_iter().flatten().all(|(key, v)| match key.as_str() {
-        "type" | "minecraft:entity_type" => match v {
-            Value::String(s) => match s.strip_prefix('#') { Some(t) => shared.script.packs().tag("entity_type", t).unwrap_or_default().iter().any(|n| n == b.kind), None => bare(s) == b.kind },
-            Value::Array(l) => l.iter().filter_map(Value::as_str).any(|s| bare(s) == b.kind),
-            _ => false,
-        },
-        "nbt" => v.as_str().and_then(|s| super::snbt::parse(s).ok()).is_some_and(|want| super::data::being_nbt(src, b).is_some_and(|have| super::snbt::covers(&want, &have))),
-        "location" => place(v, &Source { shared: shared.clone(), pos: b.pos, ..src.clone() }),
-        "distance" => {
-            let (dx, dy, dz) = (b.pos.0 - src.pos.0, b.pos.1 - src.pos.1, b.pos.2 - src.pos.2);
-            within(&v["absolute"], (dx * dx + dy * dy + dz * dz).sqrt()) && within(&v["horizontal"], dx.hypot(dz)) && within(&v["x"], dx.abs()) && within(&v["y"], dy.abs()) && within(&v["z"], dz.abs())
-        }
-        "flags" => v["is_sneaking"].as_bool().is_none_or(|s| s == shared.players.sneaking().contains(&b.uuid)) && v["is_baby"].is_null() && v["is_on_fire"].is_null() && v["is_sprinting"].is_null() && v["is_swimming"].is_null(),
-        "equipment" => {
-            let Some(have) = super::data::being_nbt(src, b) else { return false };
-            v.as_object().into_iter().flatten().all(|(slot, want)| {
-                let item = if slot == "mainhand" && b.who == Who::Player { have.get("SelectedItem") } else { have.get("equipment").and_then(|e| e.get(slot)) };
-                let name = item.and_then(|i| i.get("id")).and_then(crate::nbt::Tag::as_str).map(bare).unwrap_or("");
-                match &want["items"] {
-                    Value::Null => true,
-                    Value::String(s) => match s.strip_prefix('#') { Some(t) => shared.script.packs().tag("item", t).unwrap_or_default().iter().any(|n| n == name), None => bare(s) == name },
-                    Value::Array(l) => l.iter().filter_map(Value::as_str).any(|s| bare(s) == name),
-                    _ => false,
-                }
-            })
-        }
-        "type_specific" => match v["type"].as_str().map(bare) {
-            Some("player") => b.who == Who::Player && within(&v["level"], f64::from(crate::xp::level_of(b.xp))) && match &v["gamemode"] {
-                Value::Null => true,
-                want => { let mine = ["survival", "creative", "adventure", "spectator"][b.mode.clamp(0, 3) as usize]; want.as_str() == Some(mine) || want.as_array().is_some_and(|l| l.iter().any(|m| m == mine)) }
-            },
-            _ => false,
-        },
-        _ => false,
-    })
+    super::loot::holds(c, &super::loot::Case::of(src))
 }

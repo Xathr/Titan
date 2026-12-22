@@ -5,6 +5,7 @@ use super::*;
 use crate::nbt::Tag;
 
 /// A creature, as a selector finds it.
+#[derive(Clone)]
 pub struct Seen {
     pub id: i32,
     pub uuid: Uuid,
@@ -29,6 +30,33 @@ fn see(m: &Mob, on_it: Vec<i32>) -> Seen {
     let mut riders = riders_of(m);
     riders.extend(on_it);
     Seen { id: m.id, uuid: m.uuid, kind: m.kind.name(), name: m.name.clone(), pos: m.pos, yaw: m.yaw, eye: attr.eye * grown, size: (attr.width * grown, attr.height * grown), tags: m.marks.tags.clone(), owner: m.owner, riders, mount: m.mount, prey: m.prey }
+}
+
+/// A creature that has just died, for its loot.
+pub(super) fn fallen(m: &Mob, cause: &'static str, by: Option<i32>, looting: u32) -> crate::script::loot::Fallen {
+    crate::script::loot::Fallen { seen: see(m, Vec::new()), nbt: whole(m), cause, by, looting: looting as i32 }
+}
+
+/// All there is to know of a creature.
+fn whole(m: &Mob) -> Tag {
+    let Tag::Compound(mut fields) = Kept::of(m).to_game() else { return Tag::Compound(Vec::new()) };
+    let put = crate::script::snbt::put;
+    put(&mut fields, "Motion", Tag::List(vec![Tag::Double(m.vel.0), Tag::Double(m.vel.1), Tag::Double(m.vel.2)]));
+    put(&mut fields, "Rotation", Tag::List(vec![Tag::Float(m.yaw), Tag::Float(0.0)]));
+    put(&mut fields, "OnGround", Tag::Byte(i8::from(m.on_ground)));
+    put(&mut fields, "Fire", Tag::Short(m.burning as i16));
+    put(&mut fields, "HurtTime", Tag::Short(m.hurt.min(10) as i16));
+    put(&mut fields, "PersistenceRequired", Tag::Byte(i8::from(m.marks.has(STAYS))));
+    if m.size > 0 {
+        put(&mut fields, "Size", Tag::Int(i32::from(m.size) - 1));
+    }
+    if m.kind == Kind::Pillager && m.gear.iter().any(|g| g.1 == CAPTAIN_BANNER) {
+        put(&mut fields, "PatrolLeader", Tag::Byte(1));
+    }
+    if matches!(m.kind, Kind::Wolf | Kind::Cat | Kind::Parrot) {
+        put(&mut fields, "Sitting", Tag::Byte(i8::from(m.sitting)));
+    }
+    Tag::Compound(fields)
 }
 
 impl Mobs {
@@ -67,7 +95,7 @@ impl Mobs {
         true
     }
 
-    fn with<R>(&self, id: i32, f: impl FnOnce(&mut Mob) -> R) -> Option<R> {
+    pub(super) fn with<R>(&self, id: i32, f: impl FnOnce(&mut Mob) -> R) -> Option<R> {
         self.state().list.iter_mut().find(|m| m.id == id && m.dead == 0).map(f)
     }
 
@@ -122,23 +150,7 @@ impl Mobs {
 
     /// A creature's NBT, as the game would save it now.
     pub fn nbt_of(&self, id: i32) -> Option<Tag> {
-        self.with(id, |m| {
-            let Tag::Compound(mut fields) = Kept::of(m).to_game() else { return Tag::Compound(Vec::new()) };
-            let put = crate::script::snbt::put;
-            put(&mut fields, "Motion", Tag::List(vec![Tag::Double(m.vel.0), Tag::Double(m.vel.1), Tag::Double(m.vel.2)]));
-            put(&mut fields, "Rotation", Tag::List(vec![Tag::Float(m.yaw), Tag::Float(0.0)]));
-            put(&mut fields, "OnGround", Tag::Byte(i8::from(m.on_ground)));
-            put(&mut fields, "Fire", Tag::Short(m.burning as i16));
-            put(&mut fields, "HurtTime", Tag::Short(m.hurt.min(10) as i16));
-            put(&mut fields, "PersistenceRequired", Tag::Byte(i8::from(m.marks.has(STAYS))));
-            if m.size > 0 {
-                put(&mut fields, "Size", Tag::Int(i32::from(m.size) - 1));
-            }
-            if matches!(m.kind, Kind::Wolf | Kind::Cat | Kind::Parrot) {
-                put(&mut fields, "Sitting", Tag::Byte(i8::from(m.sitting)));
-            }
-            Tag::Compound(fields)
-        })
+        self.with(id, |m| whole(m))
     }
 
     /// Makes a creature what this NBT says, as far as Titan has it.

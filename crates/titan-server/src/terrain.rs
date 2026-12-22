@@ -186,7 +186,6 @@ pub enum Request<'a> {
     Feature(&'a str),
     Structure(&'a str),
     Jigsaw { pool: &'a str, target: &'a str, depth: i32 },
-    Template { name: &'a str, rotation: u8 },
 }
 
 /// What it comes to: blocks, containers with their loot tables, and creatures.
@@ -295,7 +294,6 @@ impl Vanilla {
             }
             Request::Structure(name) => structures.start_anyway(name, at.0 >> 4, at.2 >> 4, &**made),
             Request::Jigsaw { pool, target, depth } => structures.assembled(pool, target, *depth, at, seed, &**made),
-            Request::Template { name, rotation } => titan_worldgen::structure::Structures::template(name, at, *rotation).ok_or(titan_worldgen::structure::Unknown).map(Some),
         };
         let start = start.map_err(|_| Unplaced::Unknown)?.ok_or(Unplaced::NoRoom)?;
         let edge = |i: usize, most: bool| { let all = start.pieces.iter().map(|p| p.bounds[i]); if most { all.max() } else { all.min() }.unwrap_or(0) >> 4 };

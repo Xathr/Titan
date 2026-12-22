@@ -92,6 +92,26 @@ fn mirrored(spec: &str, mirror: u8) -> String {
     format!("{name}[{}]", props.iter().map(|(k, v)| format!("{k}={v}")).collect::<Vec<_>>().join(","))
 }
 
+/// A block state seen in a mirror (0 none, 1 north for south, 2 east for west), then turned.
+pub fn turned_state(spec: &str, mirror: u8, rotation: usize) -> String {
+    let name = spec.split_once('[').map_or(spec, |(n, _)| n);
+    // Two the game never turns, one it only turns, and two that say which way with one word.
+    if matches!(name, "fire" | "chorus_plant") {
+        return spec.to_owned();
+    }
+    if matches!(name, "crafter" | "jigsaw") {
+        const ROUND: [&str; 4] = ["north", "east", "south", "west"];
+        let turn = |side: &str| ROUND.iter().position(|s| *s == side).map_or(side.to_owned(), |i| {
+            let flipped = if mirror == 1 && i % 2 == 0 || mirror == 2 && i % 2 == 1 { i + 2 } else { i };
+            ROUND[(flipped + rotation) % 4].to_owned()
+        });
+        let Some((front, top)) = spec.split_once("orientation=").and_then(|(_, r)| r.split([',', ']']).next()?.split_once('_')) else { return spec.to_owned() };
+        return with_prop(spec, "orientation", &format!("{}_{}", turn(front), turn(top)));
+    }
+    let mirror = if name.ends_with("anvil") { 0 } else { mirror };
+    rotated(&mirrored(spec, mirror), rotation)
+}
+
 /// A rail's shape with each side it runs to changed, named as the game names
 /// it (north or south first).
 fn rail_shape(shape: &str, change: &dyn Fn(&str) -> String) -> String {

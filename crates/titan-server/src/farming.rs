@@ -437,10 +437,7 @@ pub fn trample(shared: &Shared, feet: Pos) {
     let above = (pos.0, pos.1 + 1, pos.2);
     if let Some(crop) = shared.world.block_at(above.0, above.1, above.2).filter(|s| full_age(blocks.name_of(*s)).is_some()) {
         if shared.edit_block(above, 0).is_ok() {
-            let at = (f64::from(above.0) + 0.5, f64::from(above.1) + 0.25, f64::from(above.2) + 0.5);
-            for (item, count) in crate::drops::drops_for_block(blocks.name_of(crop), |p| blocks.property(crop, p).map(str::to_owned), || shared.drops.roll()) {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(item, count));
-            }
+            crate::building::let_fall(shared, above, crop);
         }
     }
     if let Some(dirt) = blocks.state_of("dirt") {
@@ -475,6 +472,7 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     set_occupied(shared, &[head, foot], true);
     slot.set_sleeping(Some(head));
     shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::SLEEP_IN_BED, 1);
+    shared.statistics.set(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TIME_SINCE_REST, 0);
     crate::advancements::award(shared, slot.uuid(), "slept_in_bed", &crate::advancements::Event::default());
     shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
 }

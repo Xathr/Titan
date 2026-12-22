@@ -167,6 +167,40 @@ pub struct Script {
     loaded: AtomicBool,
     /// Functions to run as the reward of an advancement, and for whom.
     rewards: Mutex<Vec<(Uuid, String)>>,
+    /// Who struck whom last, and which player did, by entity id, each with the tick.
+    blows: Mutex<HashMap<i32, [(i32, i64); 2]>>,
+}
+
+impl Script {
+    /// `LivingEntity.setLastHurtByMob` and `setLastHurtByPlayer`: the game forgets each after a hundred ticks.
+    pub fn struck(&self, victim: i32, by: i32, player: bool, now: i64) {
+        if by == 0 || by == victim {
+            return;
+        }
+        let mut blows = self.blows.lock().unwrap_or_else(|e| e.into_inner());
+        if blows.len() >= 256 {
+            blows.retain(|_, b| b.iter().any(|b| now - b.1 <= 100));
+        }
+        let b = blows.entry(victim).or_insert([(0, i64::MIN / 2); 2]);
+        b[0] = (by, now);
+        if player {
+            b[1] = (by, now);
+        }
+    }
+
+    fn blow(&self, victim: i32, which: usize, now: i64) -> Option<i32> {
+        self.blows.lock().unwrap_or_else(|e| e.into_inner()).get(&victim).map(|b| b[which]).filter(|b| now - b.1 <= 100).map(|b| b.0)
+    }
+
+    /// Who struck it last, by entity id.
+    pub fn attacker_of(&self, victim: i32, now: i64) -> Option<i32> {
+        self.blow(victim, 0, now)
+    }
+
+    /// The player who did, though something else may have since.
+    pub fn player_behind(&self, victim: i32, now: i64) -> Option<i32> {
+        self.blow(victim, 1, now)
+    }
 }
 
 fn ints(uuid: Uuid) -> Tag {

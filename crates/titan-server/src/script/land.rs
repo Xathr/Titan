@@ -46,13 +46,13 @@ fn too_many(src: &Source, lo: Cell, hi: Cell) -> Res<()> {
 }
 
 /// Whether every chunk of a box is in memory.
-fn all_loaded(src: &Source, lo: Cell, hi: Cell) -> Res<()> {
+pub fn all_loaded(src: &Source, lo: Cell, hi: Cell) -> Res<()> {
     let there = (lo.0 >> 4..=hi.0 >> 4).all(|x| (lo.2 >> 4..=hi.2 >> 4).all(|z| src.shared.world.is_resident(x, z)));
     if there { Ok(()) } else { Err("! That position is not loaded".to_owned()) }
 }
 
 /// Puts blocks down, with what they hold: what was held there before is gone. Returns how many changed.
-fn put(src: &Source, blocks: &[(Cell, u16)], nbt: &dyn Fn(Cell) -> Option<Tag>) -> usize {
+pub fn put(src: &Source, blocks: &[(Cell, u16)], nbt: &dyn Fn(Cell) -> Option<Tag>) -> usize {
     let shared = &src.shared;
     let world = &shared.world;
     let edits: Vec<(Cell, u16)> = blocks.iter().copied().filter(|(c, s)| world.block_at(c.0, c.1, c.2).is_some_and(|have| have != *s)).collect();
@@ -279,14 +279,21 @@ pub fn place(src: &Source, r: &mut Reader<'_>) -> Deed {
                 "counterclockwise_90" => 3,
                 other => return Err(format!("! {other}? Use none, clockwise_90, 180 or counterclockwise_90")),
             };
-            if !done(r) && word(r, "The mirror")? != "none" {
-                return Err("! Titan cannot mirror a template yet".to_owned());
-            }
+            let mirror = match if done(r) { "none" } else { word(r, "The mirror")? } {
+                "none" => 0,
+                "left_right" => 1,
+                "front_back" => 2,
+                other => return Err(format!("! {other}? Use none, left_right or front_back")),
+            };
             let whole: f32 = maybe(r, "The integrity", 1.0)?;
-            if whole < 1.0 {
-                return Err("! Titan places templates whole".to_owned());
+            if !(0.0..=1.0).contains(&whole) {
+                return Err("! The integrity must be from 0 to 1".to_owned());
             }
-            (at, Request::Template { name: &name, rotation })
+            let seed: i32 = maybe(r, "The seed", 0)?;
+            take(r, "strict");
+            end(r)?;
+            super::template::place(src, &name, at, &super::template::How { rotation, mirror, whole, seed: i64::from(seed) })?;
+            return Ok((1, format!("Loaded template \"{name}\" at {}, {}, {}", at.0, at.1, at.2)));
         }
         other => return Err(format!("! {other}? Use feature, jigsaw, structure or template")),
     };
@@ -297,7 +304,7 @@ pub fn place(src: &Source, r: &mut Reader<'_>) -> Deed {
     put(src, &made.blocks, &|_| None);
     for (pos, table) in &made.loot {
         if let Some(items) = world.entities().chest(*pos) {
-            world.entities().set_chest(*pos, crate::loot::fill(table, seed as u64, *pos, items.len(), &mut |map| src.shared.maps.explorer(&src.shared, *pos, map)));
+            world.entities().set_chest(*pos, super::loot::chest(&src.shared, table, seed as u64, *pos, items.len()));
         }
     }
     for (pos, kind) in &made.creatures {

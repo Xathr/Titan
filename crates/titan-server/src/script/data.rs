@@ -172,6 +172,15 @@ pub fn set_block_nbt(shared: &crate::state::Shared, at: Cell, tag: &Tag) {
     let kept = shared.world.entities();
     kept.forget_data(at);
     kept.take_in_from_game(std::slice::from_ref(&whole));
+    // A container told to hold a table's loot gets it now rather than when it is opened.
+    if let Some(Tag::String(table)) = tag.get("LootTable") {
+        let name = shared.world.block_at(at.0, at.1, at.2).map_or("", |s| shared.world.blocks().name_of(s));
+        let slots = if matches!(name, "chest" | "trapped_chest") { Some(crate::blockentity::CHEST_SLOTS) } else { crate::container::box_of(name).map(|b| b.0) };
+        let seed = tag.get("LootTableSeed").and_then(|t| if let Tag::Long(n) = t { Some(*n) } else { t.as_int().map(i64::from) }).filter(|s| *s != 0).map_or_else(|| (shared.drops.roll() * u64::MAX as f64) as u64, |s| s as u64);
+        if let Some(slots) = slots {
+            kept.set_chest(at, super::loot::chest(shared, table, seed, at, slots));
+        }
+    }
     kept.touch(at);
     super::blocks::show(shared, at);
     shared.redstone.changed(at);

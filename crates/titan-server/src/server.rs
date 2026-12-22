@@ -1173,8 +1173,8 @@ mod tests {
         let ripe = at((3, -60, 3));
         assert_eq!(blocks.property(ripe, "age"), Some("7"), "bone meal brought it all the way");
         // Ripe wheat gives wheat (and seeds); young wheat would give only a seed.
-        let loot = crate::drops::drops_for_block("wheat", |p| blocks.property(ripe, p).map(str::to_owned), || 0.5);
-        assert!(loot.iter().any(|(i, _)| *i == item("wheat")), "{loot:?}");
+        let loot = crate::script::loot::block(&shared, (3, -60, 3), ripe, None, None, None);
+        assert!(loot.iter().any(|s| crate::container::item_of(s) == Some(item("wheat"))), "{loot:?}");
         // Grass on grass and wheat on farmland go when the ground under them is broken.
         let grass = blocks.parse_state("short_grass").unwrap();
         shared.edit_block((2, -60, 1), grass).unwrap();

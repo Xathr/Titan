@@ -207,7 +207,7 @@ impl Vehicles {
         let store = self.list().last().and_then(|v| v.store);
         if let Some(n) = store {
             let seed = shared.world.seed() ^ (at.0 as u64).wrapping_mul(31) ^ (at.2 as u64).wrapping_mul(17);
-            shared.world.entities().set_chest(store_pos(n), crate::loot::fill(loot, seed, at, 27, &mut |_| None));
+            shared.world.entities().set_chest(store_pos(n), crate::script::loot::chest(shared, loot, seed, at, 27));
         }
     }
 
@@ -357,7 +357,12 @@ impl Vehicles {
             if !v.on_rails() || !shared.world.is_resident(v.pos.0.floor() as i32 >> 4, v.pos.2.floor() as i32 >> 4) {
                 continue;
             }
+            let before = v.pos;
             run_cart(shared, v);
+            if let Some((rider, _)) = v.rider {
+                let went = (v.pos.0 - before.0).powi(2) + (v.pos.1 - before.1).powi(2) + (v.pos.2 - before.2).powi(2);
+                shared.statistics.add(rider, crate::statistics::kind::CUSTOM, crate::statistics::custom::MINECART_ONE_CM, (went.sqrt() * 100.0).round() as i32);
+            }
             let moved = (v.pos.0 - v.sent.0).powi(2) + (v.pos.1 - v.sent.1).powi(2) + (v.pos.2 - v.sent.2).powi(2);
             if moved > 1e-6 {
                 if v.vel.0.abs() + v.vel.2.abs() > 1e-4 {

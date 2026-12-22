@@ -198,6 +198,8 @@ pub struct Seen {
     pub tags: Vec<String>,
     pub riders: Vec<i32>,
     pub mount: Option<i32>,
+    /// Who last struck and who last used an interaction.
+    pub touched: (Option<Uuid>, Option<Uuid>),
 }
 
 fn chunk(p: V3) -> Chunk {
@@ -1838,7 +1840,8 @@ fn stand(shared: &Shared, p: &mut Prop, turn: u64) -> Fate {
 }
 
 fn see(list: &List, p: &Prop) -> Seen {
-    Seen { id: p.id, uuid: p.uuid, kind: p.kind.name(), name: p.name(), pos: p.pos, rot: p.rot, eye: p.eye(), size: p.size(), tags: p.tags(), riders: p.rider.iter().map(|r| r.1).chain(riders(list, p.id)).collect(), mount: p.mount }
+    let by = |k: &str| get(&p.nbt, k).and_then(|t| t.get("player")).and_then(uuid_of);
+    Seen { id: p.id, uuid: p.uuid, kind: p.kind.name(), name: p.name(), pos: p.pos, rot: p.rot, eye: p.eye(), size: p.size(), tags: p.tags(), riders: p.rider.iter().map(|r| r.1).chain(riders(list, p.id)).collect(), mount: p.mount, touched: (by("attack"), by("interaction")) }
 }
 
 fn riders(list: &List, vehicle: i32) -> Vec<i32> {
@@ -2065,7 +2068,7 @@ mod tests {
 
     /// The items lying about, by name, all picked up.
     fn lying(shared: &Shared) -> Vec<String> {
-        let mut out: Vec<String> = shared.drops.seen().into_iter().filter_map(|(id, _, _)| {
+        let mut out: Vec<String> = shared.drops.seen().into_iter().filter_map(|(id, ..)| {
             let s = shared.drops.stack(id)?;
             shared.drops.remove(&shared.players, id);
             Some(crate::drops::item_name(crate::container::item_of(&s)?)?.to_owned())

@@ -172,7 +172,7 @@ fn open_plain(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, mut stack
 /// Opens a barrel, shulker box, hopper or other block that keeps items.
 pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos, name: &str) {
     let Some((slots, menu, title)) = box_of(name) else { return };
-    shared.world.fill_loot(pos, slots, &mut |map| shared.maps.explorer(shared, pos, map));
+    shared.world.fill_loot(shared, pos, slots);
     shared.world.entities().create_box(pos, slots);
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
     let id = open_plain(shared, slot, hotbar, stacks, menu, title);
@@ -268,6 +268,7 @@ fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, windo
         return;
     }
     window.grid[0] = crate::enchant::apply(&item, &list).to_raw();
+    shared.statistics.one(slot.uuid(), "enchant_item");
     if !creative {
         let left = Stack::new(lapis.item, lapis.count - need);
         window.grid[1] = if left.count > 0 { left.to_raw() } else { EMPTY.to_vec() };
@@ -290,6 +291,7 @@ const MERCHANT_MENU: i32 = 20;
 /// Opens a villager's trading window and shows its offers.
 pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, villager: i32, trader: &crate::trades::Trader) {
     let job = crate::trades::PROFESSIONS[usize::from(trader.profession)];
+    shared.statistics.one(slot.uuid(), "talked_to_villager");
     let title: String = if trader.profession == crate::trades::WANDERING { "Wandering Trader".to_owned() } else { job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect() };
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, &title);
     shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(slot.uuid()))));
@@ -781,11 +783,14 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         && let MenuKind::Furnace(_) = kind
         && let Some(pos) = hotbar.window.borrow().as_ref().and_then(|w| if let Kind::Furnace(pos) = w.kind { Some(pos) } else { None })
     {
+        let (was, left) = (&before[2], &menu.slots[2]);
+        shared.statistics.item(slot.uuid(), crate::statistics::kind::CRAFTED, Some(was.item), was.count - if left.item == was.item { left.count } else { 0 });
         let cooked = furnace_experience(shared, pos, slot.position());
         made_by(shared, slot, &cooked);
     }
     // Trades made: the villager learns from them and the player gains a little experience each.
     if let (Some(villager), false) = (villager, menu.trades_made.is_empty()) {
+        shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TRADED_WITH_VILLAGER, menu.trades_made.len() as i32);
         crate::advancements::award(shared, slot.uuid(), "villager_trade", &crate::advancements::Event::default());
         if let Some(trader) = shared.mobs.record_trades(shared, villager, &menu.trades_made) {
             shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(slot.uuid()))));
@@ -804,8 +809,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         slot.record_stack(45, &menu.offhand.to_raw());
     }
     for thrown in &menu.dropped {
-        let (yaw, pitch) = slot.rotation();
-        shared.drops.throw(&shared.players, shared.next_entity_id(), slot.position(), yaw, pitch, thrown.to_raw());
+        shared.drops.throw(shared, slot, thrown.to_raw());
     }
 
     // The client guessed what the click would do. If it guessed differently, show it the truth.
@@ -850,6 +854,10 @@ fn made_by(shared: &Shared, slot: &PlayerSlot<'_>, used: &[(std::sync::Arc<crate
     let table = crate::crafting::table();
     crate::recipebook::learn(shared, slot.uuid(), used.iter().filter_map(|(r, _)| table.named(&r.id)));
     for (r, with) in used {
+        // (A furnace's are counted by what is taken out.)
+        if !matches!(r.kind, crate::crafting::Kind::Cook { .. }) {
+            shared.statistics.item(slot.uuid(), crate::statistics::kind::CRAFTED, r.made.item, r.made.count.max(1));
+        }
         let names: Vec<&str> = with.iter().filter_map(|i| crate::drops::item_name(*i)).collect();
         crate::advancements::award(shared, slot.uuid(), "recipe_crafted", &crate::advancements::Event { recipe: Some(&r.id), inventory: &names, ..Default::default() });
     }
@@ -940,8 +948,7 @@ pub fn handle_place_recipe(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
         }
     }
     for thrown in &bag.dropped {
-        let (yaw, pitch) = slot.rotation();
-        shared.drops.throw(&shared.players, shared.next_entity_id(), slot.position(), yaw, pitch, thrown.to_raw());
+        shared.drops.throw(shared, slot, thrown.to_raw());
     }
     // The window as it is now.
     let carried = guard.as_ref().map_or_else(|| hotbar.inv_carried.borrow().clone(), |w| w.carried.clone());

@@ -441,6 +441,8 @@ where
     // Breath under water: 300 ticks, as the game counts it; what the client was last told.
     let mut air: i32 = 300;
     let mut shown_air: i32 = 300;
+    // Their food, armour, points and level as objectives last heard.
+    let mut told = [i32::MIN; 4];
     heal_ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
     // Until when the player burns, and whether others see the flames.
     let mut burning_until: Option<Instant> = None;
@@ -536,21 +538,22 @@ where
             }
             packet = r.next_packet() => {
                 let mut packet = packet?;
-                let mut steered = false;
+                let mut steered: Option<&str> = None;
                 // A boat steered by its rider moves the rider too: from here on it
                 // is handled as the player moving there (chunks follow them).
                 if packet.id == serverbound::MOVE_VEHICLE {
                     let mut r = titan_protocol::Reader::new(&packet.body);
                     let (x, y, z) = (r.read_f64()?, r.read_f64()?, r.read_f64()?);
                     let yaw = r.read_f32()?;
-                    if shared.vehicles.steer(&shared, slot.uuid(), (x, y, z), yaw) || shared.mobs.steer(&shared, slot.uuid(), (x, y, z), yaw) {
+                    let ridden = if shared.vehicles.steer(&shared, slot.uuid(), (x, y, z), yaw) { Some("boat_one_cm") } else { shared.mobs.steer(&shared, slot.uuid(), (x, y, z), yaw) };
+                    if ridden.is_some() {
                         let mut body = Vec::with_capacity(25);
                         titan_protocol::WriteExt::write_f64(&mut body, x);
                         titan_protocol::WriteExt::write_f64(&mut body, y);
                         titan_protocol::WriteExt::write_f64(&mut body, z);
                         titan_protocol::WriteExt::write_u8(&mut body, 1);
                         packet = titan_protocol::RawPacket { id: serverbound::MOVE_PLAYER_POS, body };
-                        steered = true;
+                        steered = ridden;
                     }
                 }
                 // Moved by the server (`/tp`): their moves are from where they were until the game takes that in.
@@ -559,7 +562,7 @@ where
                 }
                 // Too far at once, into a block, or hovering: the game's checks (riders are moved by what they ride).
                 let verdict = match packet.id {
-                    serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY if !awaiting_teleport && !steered => match PlayerMove::decode(packet.id, &packet.body) {
+                    serverbound::MOVE_PLAYER_POS | serverbound::MOVE_PLAYER_POS_ROT | serverbound::MOVE_PLAYER_ROT | serverbound::MOVE_PLAYER_STATUS_ONLY if !awaiting_teleport && steered.is_none() => match PlayerMove::decode(packet.id, &packet.body) {
                         Ok(mv) if is_sane(&mv) => {
                             let mover = crate::movement::Mover {
                                 at: slot.position(),
@@ -690,6 +693,11 @@ where
                                         } else {
                                             (custom::FLY_ONE_CM, if flat > 25 { flat } else { 0 }, 0.0)
                                         };
+                                        // Riding is counted by what is ridden, and tires nobody.
+                                        let (how, cm, tires) = match steered.and_then(crate::statistics::custom_id) {
+                                            Some(ridden) => (ridden, whole, 0.0),
+                                            None => (how, cm, tires),
+                                        };
                                         if cm > 0 {
                                             shared.statistics.add(slot.uuid(), kind::CUSTOM, how, cm);
                                             vitals.exhaust(tires * cm as f32 * 0.01);
@@ -752,7 +760,7 @@ where
                                 if damage > 0.0 {
                                     let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else if spike { "stalagmite" } else { "fall" };
                                     // Feather falling counts three points of protection a level against falls.
-                                    let damage = shielded_by_armour(slot, cause, damage);
+                                    let damage = shielded_by_armour(&shared, slot, cause, damage);
                                     hurt(w, &shared, slot, &mut vitals, damage, cause, None).await?;
                                 }
                             }
@@ -797,6 +805,7 @@ where
                                     if let Some(taken) = arrow {
                                         let (x, y, z) = slot.position();
                                         let (yaw, pitch) = slot.rotation();
+                                        shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                         crate::arrows::loose(&shared, (slot.uuid(), slot.entity_id()), (x, y + 1.52, z), yaw, pitch, began.elapsed().as_secs_f64(), crate::enchant::level(&bow, "power"), !creative && !infinity);
                                         if let Some((inv_slot, left, _)) = taken {
                                             write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: inv_slot, stack: left }).await?;
@@ -854,6 +863,7 @@ where
                                 Some("map") => {
                                     let (x, _, z) = slot.position();
                                     let id = shared.maps.create(&shared, x, z);
+                                    shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                     if let Some(filled) = crate::maps::filled_map(id) {
                                         if slot.game_mode() == 1 {
                                             if !slot.give(&filled) {
@@ -883,14 +893,18 @@ where
                                 // An eye of ender thrown into the air flies towards the nearest stronghold.
                                 Some("ender_eye") if shared.dim == 0 => {
                                     let (x, y, z) = slot.position();
-                                    if shared.eyes.throw(&shared, (x, y + 1.62, z)) && slot.spends() {
-                                        let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-                                        write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                                    if shared.eyes.throw(&shared, (x, y + 1.62, z)) {
+                                        shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
+                                        if slot.spends() {
+                                            let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                                            write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                                        }
                                     }
                                 }
                                 // A firework rocket while gliding pulls the player along.
                                 Some("firework_rocket") if slot.is_gliding() => {
                                     if let Some(rocket) = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
+                                        shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                         shared.rockets.boost(&shared, slot.entity_id(), slot.position(), &rocket);
                                         if slot.spends() {
                                             let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
@@ -916,6 +930,7 @@ where
                                     let hand = 36 + usize::from(slot.selected_hotbar());
                                     if let Some(stack) = slot.inventory().map(|inv| inv[hand].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
                                         let (x, y, z) = slot.position();
+                                        shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                         shared.throws.throw(&shared, kind, (slot.uuid(), slot.entity_id()), (x, y + 1.62, z), (used.yaw, used.pitch), stack);
                                         if kind == crate::throwables::Kind::Pearl {
                                             pearl_ready = Instant::now() + std::time::Duration::from_secs(1);
@@ -931,6 +946,7 @@ where
                                 Some("splash_potion" | "lingering_potion") => {
                                     if let Some(stack) = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
                                         let (x, y, z) = slot.position();
+                                        shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                         shared.splashes.throw(&shared, slot.entity_id(), (x, y + 1.62, z), used.yaw, used.pitch, stack);
                                         if slot.spends() {
                                             let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
@@ -1037,6 +1053,9 @@ where
                                 }
                                 vitals.exhaust(0.1);
                                 if slot.game_mode() != 1 {
+                                    if item.is_some_and(|n| crate::wear::cost_of_hitting(n) > 0) {
+                                        shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
+                                    }
                                     building::wear_held_tool(&shared, slot, crate::wear::cost_of_hitting);
                                 }
                             }
@@ -1476,6 +1495,7 @@ where
                                 let inv = if key == 45 { 40 } else { i32::from(key) - 36 };
                                 write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: inv, stack }).await?;
                                 if broken {
+                                    shared.statistics.item(slot.uuid(), crate::statistics::kind::BROKEN, crate::drops::item_named("shield"), 1);
                                     blocking = None;
                                     show_shield(&shared, slot, None);
                                     shared.players.broadcast(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: if key == 45 { 48 } else { 47 } }));
@@ -1508,7 +1528,7 @@ where
                             _ => Instant::now(),
                         };
                         last_hit = Some((since, dealt));
-                        let lands = shielded_by_armour(slot, cause, lands);
+                        let lands = shielded_by_armour(&shared, slot, cause, lands);
                         let hit_by = if cause == "mob_attack" { hit_by } else { None };
                         hurt(w, &shared, slot, &mut vitals, lands, cause, hit_by).await?;
                     }
@@ -1521,6 +1541,7 @@ where
                         drinking = None;
                         let held = slot.inventory().map(|inv| inv[36 + usize::from(hotbar_slot)].clone()).unwrap_or_else(|| vec![0]);
                         let milk = crate::drops::item_name(item) == Some("milk_bucket");
+                        shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, Some(item), 1);
                         let ominous = crate::drops::item_name(item) == Some("ominous_bottle");
                         let given = if milk {
                             vec![crate::effects::Effect { id: 255, amplifier: 0, ticks: 0 }]
@@ -1561,6 +1582,14 @@ where
                     changed = true;
                 }
                 slot.set_food(vitals.food());
+                // Objectives that follow these hear when they change (`ServerPlayer.doTick`).
+                let now_has = [vitals.food(), slot.armour().0 as i32, slot.xp() as i32, crate::xp::level_of(slot.xp()) as i32];
+                for (i, criterion) in ["food", "armor", "xp", "level"].into_iter().enumerate() {
+                    if now_has[i] != told[i] {
+                        shared.scoreboard.count(&shared.players, slot.name(), criterion, now_has[i], true);
+                    }
+                }
+                told = now_has;
                 // A map in either hand is drawn round its holder twice a second.
                 if now.duration_since(map_drawn) >= std::time::Duration::from_millis(500) {
                     map_drawn = now;
@@ -1569,6 +1598,12 @@ where
                         use crate::statistics::{custom, kind};
                         for stat in [custom::PLAY_TIME, custom::TOTAL_WORLD_TIME, custom::TIME_SINCE_DEATH] {
                             shared.statistics.add(slot.uuid(), kind::CUSTOM, stat, 10);
+                        }
+                        if slot.sleeping().is_none() {
+                            shared.statistics.add(slot.uuid(), kind::CUSTOM, custom::TIME_SINCE_REST, 10);
+                        }
+                        if slot.is_sneaking() {
+                            shared.statistics.add(slot.uuid(), kind::CUSTOM, custom::SNEAK_TIME, 10);
                         }
                     }
                     // Once a second, advancements look at what the player carries and where they are.
@@ -1661,6 +1696,7 @@ where
                 }
                 if air.max(0) != shown_air {
                     shown_air = air.max(0);
+                    shared.scoreboard.count(&shared.players, slot.name(), "air", shown_air, true);
                     write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Int(1, shown_air)] }).await?;
                 }
                 // Gliding wears the elytra a point a second; it stops one short of breaking.
@@ -1729,6 +1765,7 @@ where
                             if let Some(food) = crate::iteminfo::food_of(item) {
                                 if vitals.can_eat(food.always) {
                                     let eaten = slot.held_stack();
+                                    shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, Some(item), 1);
                                     if let Some(left) = slot.use_one(hotbar_slot) {
                                         write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hotbar_slot), stack: left }).await?;
                                     }
@@ -1989,7 +2026,7 @@ fn experience(total: u32) -> titan_protocol::packets::play::SetExperience {
 async fn send_health<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate::vitals::Vitals) -> Result<(), ConnectionError> {
     slot.set_health(vitals.health());
     // Objectives that count health follow it.
-    shared.scoreboard.count(&shared.players, slot.name(), "health", vitals.health().ceil() as i32, true);
+    shared.scoreboard.count(&shared.players, slot.name(), "health", (vitals.health() + vitals.absorption()).ceil() as i32, true);
     write_typed(w, &titan_protocol::packets::play::SetHealth { health: vitals.health(), food: vitals.food(), saturation: vitals.saturation() }).await?;
     Ok(())
 }
@@ -2203,7 +2240,7 @@ fn sweep_round(shared: &Shared, slot: &PlayerSlot<'_>, struck: i32, base: f32, w
 /// drowning, starving, freezing and magic go through armour (the game's
 /// `bypasses_armor` damage types); protection lessens all but `/kill`, fire
 /// protection fire besides, feather falling falls and blast protection blasts.
-fn shielded_by_armour(slot: &PlayerSlot<'_>, cause: &str, amount: f32) -> f32 {
+fn shielded_by_armour(shared: &Shared, slot: &PlayerSlot<'_>, cause: &str, amount: f32) -> f32 {
     if matches!(cause, "generic_kill" | "out_of_world" | "starve") {
         return amount;
     }
@@ -2212,6 +2249,7 @@ fn shielded_by_armour(slot: &PlayerSlot<'_>, cause: &str, amount: f32) -> f32 {
         amount
     } else {
         let (points, toughness) = slot.armour();
+        wear_armour(shared, slot, cause, amount);
         crate::combat::after_armour(amount, points, toughness)
     };
     let fire = matches!(cause, "in_fire" | "on_fire" | "lava" | "hot_floor" | "campfire" | "fireball" | "unattributed_fireball");
@@ -2220,6 +2258,29 @@ fn shielded_by_armour(slot: &PlayerSlot<'_>, cause: &str, amount: f32) -> f32 {
         + if matches!(cause, "fall" | "stalagmite") { 3 * slot.armour_enchantment("feather_falling") } else { 0 }
         + if matches!(cause, "explosion" | "player_explosion") { 2 * slot.armour_enchantment("blast_protection") } else { 0 };
     crate::enchant::after_protection(amount, points)
+}
+
+/// Each piece worn wears by a quarter of the blow, once at least (`Player.hurtArmor`); a falling
+/// block's or anvil's is for the helmet alone.
+fn wear_armour(shared: &Shared, slot: &PlayerSlot<'_>, cause: &str, amount: f32) {
+    if amount <= 0.0 || !slot.spends() {
+        return;
+    }
+    let Some(worn) = slot.inventory() else { return };
+    let fire = matches!(cause, "in_fire" | "on_fire" | "lava" | "hot_floor" | "campfire" | "fireball" | "unattributed_fireball");
+    let head_only = matches!(cause, "falling_anvil" | "falling_block" | "falling_stalactite");
+    for key in 5..=if head_only { 5 } else { 8u8 } {
+        let item = crate::container::item_of(&worn[usize::from(key)]);
+        // Elytra wear by flying; and fire does nothing to netherite.
+        let Some(name) = item.and_then(crate::drops::item_name).filter(|n| *n != "elytra" && !(fire && n.starts_with("netherite_"))) else { continue };
+        let Some((stack, broken)) = slot.wear_slot(key, ((amount / 4.0) as u32).max(1)) else { continue };
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: 44 - i32::from(key), stack }));
+        if broken {
+            slot.record_stack(i16::from(key), &[0]);
+            shared.statistics.item(slot.uuid(), crate::statistics::kind::BROKEN, crate::drops::item_named(name), 1);
+            shared.players.broadcast(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 44 + key }));
+        }
+    }
 }
 
 /// What the blocks round a player do to them each round (a quarter second):
@@ -2383,12 +2444,19 @@ async fn hurt<W: AsyncWrite + Unpin>(
     let amount = if matches!(cause, "starve" | "out_of_world" | "generic_kill") { amount } else { vitals.effects.resisted(amount) };
     let shielded = vitals.absorption() > 0.0;
     let died = vitals.hurt(amount);
+    if let Some((by, _)) = hit_by {
+        shared.script.struck(slot.entity_id(), by, false, shared.world_ticks());
+    }
     // Scoreboards that count deaths, and kills of players by players.
     if died {
         shared.scoreboard.count(&shared.players, slot.name(), "deathCount", 1, false);
         if let Some(killer) = hit_by.and_then(|(id, _)| shared.players.name_of(id)) {
             shared.scoreboard.count(&shared.players, &killer, "playerKillCount", 1, false);
             shared.scoreboard.count(&shared.players, &killer, "totalKillCount", 1, false);
+            shared.scoreboard.team_kill(&shared.players, &killer, slot.name());
+            if let Some((killer, _)) = shared.players.uuid_of(&killer) {
+                shared.statistics.add(killer, crate::statistics::kind::CUSTOM, crate::statistics::custom::PLAYER_KILLS, 1);
+            }
         }
     }
     // Statistics: damage taken (in tenths), and a death, and (by a creature) what killed them.

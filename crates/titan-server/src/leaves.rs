@@ -98,11 +98,7 @@ pub fn tick(shared: &Shared, now: i64) {
             continue;
         }
         if shared.edit_block(pos, 0).is_ok() {
-            let property = |p: &str| blocks.property(state, p).map(str::to_owned);
-            let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.25, f64::from(pos.2) + 0.5);
-            for (item, count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(item, count));
-            }
+            crate::building::let_fall(shared, pos, state);
         }
     }
 }

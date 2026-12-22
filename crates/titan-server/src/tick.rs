@@ -87,6 +87,7 @@ pub async fn run(shared: Arc<Shared>) {
         } else {
             shared.world_ticks()
         };
+        shared.statistics.tell(&shared.scoreboard, &shared.players);
         for (who, function) in shared.script.take_rewards() {
             crate::script::run_for(&shared, &function, Some(who));
         }

@@ -39,6 +39,8 @@ pub struct Being {
     pub riders: Vec<i32>,
     pub mount: Option<i32>,
     pub prey: Option<Uuid>,
+    /// Who last struck and who last used an interaction.
+    pub touched: (Option<Uuid>, Option<Uuid>),
     /// A player's game mode and points.
     pub mode: i32,
     pub xp: u32,
@@ -54,8 +56,13 @@ impl Being {
         src.shared.dimension(self.dim)
     }
 
+    /// Somebody, no matter who.
+    pub fn nobody() -> Self {
+        Self::bare(Who::Player, 0, Uuid::nil(), "player", (0.0, 0.0, 0.0), 0)
+    }
+
     fn bare(who: Who, id: i32, uuid: Uuid, kind: &'static str, pos: V3, dim: u8) -> Self {
-        Self { who, id, uuid, kind, name: title(kind), pos, rot: (0.0, 0.0), eye: 0.0, size: (0.25, 0.25), dim, tags: Vec::new(), owner: None, riders: Vec::new(), mount: None, prey: None, mode: 0, xp: 0 }
+        Self { who, id, uuid, kind, name: title(kind), pos, rot: (0.0, 0.0), eye: 0.0, size: (0.25, 0.25), dim, tags: Vec::new(), owner: None, riders: Vec::new(), mount: None, prey: None, touched: (None, None), mode: 0, xp: 0 }
     }
 }
 
@@ -78,7 +85,7 @@ pub fn everyone(shared: &Shared) -> Vec<Being> {
     }).collect()
 }
 
-fn creature(m: crate::mobs::script::Seen, dim: u8) -> Being {
+pub fn creature(m: crate::mobs::script::Seen, dim: u8) -> Being {
     Being {
         name: m.name.unwrap_or_else(|| title(m.kind)),
         rot: (super::wrap(m.yaw), 0.0),
@@ -94,7 +101,7 @@ fn creature(m: crate::mobs::script::Seen, dim: u8) -> Being {
 }
 
 fn prop(p: crate::props::Seen, dim: u8) -> Being {
-    Being { name: p.name.unwrap_or_else(|| title(p.kind)), rot: (super::wrap(p.rot.0), p.rot.1), eye: p.eye, size: p.size, tags: p.tags, riders: p.riders, mount: p.mount, ..Being::bare(Who::Prop, p.id, p.uuid, p.kind, p.pos, dim) }
+    Being { name: p.name.unwrap_or_else(|| title(p.kind)), rot: (super::wrap(p.rot.0), p.rot.1), eye: p.eye, size: p.size, tags: p.tags, riders: p.riders, mount: p.mount, touched: p.touched, ..Being::bare(Who::Prop, p.id, p.uuid, p.kind, p.pos, dim) }
 }
 
 /// Everything but the players in a dimension, or all of one entity type.
@@ -105,7 +112,7 @@ fn others(shared: &Shared, only: Option<&str>) -> Vec<Being> {
         return out;
     }
     out.extend(shared.mobs.seen().into_iter().map(|m| creature(m, dim)));
-    out.extend(shared.drops.seen().into_iter().map(|(id, uuid, pos)| Being::bare(Who::Item, id, uuid, "item", pos, dim)));
+    out.extend(shared.drops.seen().into_iter().map(|(id, uuid, pos, owner)| Being { owner, ..Being::bare(Who::Item, id, uuid, "item", pos, dim) }));
     out.extend(shared.script.markers(dim).into_iter().map(|m| Being { tags: m.tags(), rot: m.rot, size: (0.0, 0.0), name: m.name(), ..Being::bare(Who::Marker, m.id, m.uuid, "marker", m.pos, dim) }));
     out
 }
