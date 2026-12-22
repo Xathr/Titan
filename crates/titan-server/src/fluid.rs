@@ -39,6 +39,11 @@ impl Fluid {
     }
 }
 
+/// Whether there is water in a block, by itself or round something.
+pub fn holds_water(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
+    blocks.fluid_of(state).is_some_and(|f| f.0 == Fluid::Water) || blocks.property(state, "waterlogged") == Some("true") || matches!(blocks.name_of(state), "seagrass" | "tall_seagrass" | "kelp" | "kelp_plant" | "bubble_column")
+}
+
 /// How much fluid a block holds, 8 (full) down to 1.
 fn strength(level: u8) -> i32 {
     if level == 0 || level >= 8 { 8 } else { 8 - i32::from(level) }

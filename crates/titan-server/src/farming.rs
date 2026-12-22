@@ -200,7 +200,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
             if charges > 0 && shared.dim != 1 {
                 set(0);
                 let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 0.5, f64::from(click.pos.2) + 0.5);
-                crate::explosion::explode(shared, at, 5.0);
+                crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
                 return Some(true);
             }
             None
@@ -521,8 +521,8 @@ pub fn pass_night(shared: &Shared) {
         return;
     }
     shared.set_day_time(0);
-    if shared.weather() > 0 {
-        shared.set_weather(0);
+    if shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
+        shared.skies.reset();
     }
     for (_, head) in shared.players.wake_all() {
         leave_bed(shared, head);

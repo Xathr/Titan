@@ -217,7 +217,10 @@ where
     }
     let radius = i32::from(shared.config.view_distance);
     let (spawn_x, spawn_y, spawn_z) = home.world.spawn();
-    // A returning player comes back where they left; a new one starts at the spawn.
+    // A returning player comes back where they left; a new one starts near the spawn.
+    if slot.take_fresh() {
+        slot.set_start(near_spawn(home).await);
+    }
     let (start_x, mut start_y, start_z) = slot.position();
     // Nobody starts inside the ground: where the land has changed since they
     // left (or their saved place belongs to another world), they are lifted to
@@ -385,6 +388,8 @@ where
     // chunks at the front of `to_send` that are made, `ahead` is the group being made.
     let mut ready = 0usize;
     let mut ahead: Option<(usize, tokio::task::JoinHandle<()>)> = None;
+    // Chunks a spectator goes without, where the rules keep them from having new ones made.
+    let mut withheld: Vec<(i32, i32)> = Vec::new();
     let mut hotbar = Hotbar::default();
     let mut vitals = crate::vitals::Vitals::default();
     vitals.hungry = shared.config.hunger;
@@ -461,6 +466,16 @@ where
     loop {
         tokio::select! {
             () = std::future::ready(()), if ahead.is_none() && ready < to_send.len() => {
+                if slot.game_mode() == 3 && !shared.rules.on(crate::gamerules::rule::SPECTATORS_GENERATE) {
+                    // Only what others have brought into memory; the rest is looked at again later.
+                    let made = to_send.drain(..ready).collect::<Vec<_>>();
+                    let (there, not): (Vec<_>, Vec<_>) = to_send.drain(..).partition(|c| shared.world.is_resident(c.0, c.1));
+                    withheld.extend(not);
+                    to_send = made.into_iter().chain(there).collect();
+                    if ready == to_send.len() {
+                        continue;
+                    }
+                }
                 let group: Vec<(i32, i32)> = to_send.iter().skip(ready).take(GENERATE_AHEAD).copied().collect();
                 let world = std::sync::Arc::clone(&shared);
                 let count = group.len();
@@ -760,6 +775,7 @@ where
                                 w.write_all(&out).await.map_err(ProtocolError::from)?;
                                 // What the player moved away from is no longer needed.
                                 to_send.retain(|&c| in_square(center, radius, c));
+                                withheld.retain(|&c| in_square(center, radius, c));
                                 to_send.extend(fresh);
                                 // Whatever was made stays cached; start counting again.
                                 ready = 0;
@@ -1071,7 +1087,10 @@ where
                             shared.plugins.on_respawn(&shared, name);
                             // Back to their bed if it is still there, or to the world's spawn: in the overworld.
                             let bed = slot.bed().filter(|b| slot.spawn_forced() || home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
-                            let to = bed.unwrap_or_else(|| home.world.spawn());
+                            let to = match bed {
+                                Some(bed) => bed,
+                                None => near_spawn(home).await,
+                            };
                             travel = Some((0, Some(to), 0));
                             hotbar.window.borrow_mut().take();
                         }
@@ -1329,6 +1348,7 @@ where
                             };
                             commands::run(clean_chat(&command.command).as_str(), &ctx)
                         };
+                        let lines = commands::tell_admins(&shared, name, &command.command, lines);
                         let mut out = Vec::new();
                         for line in lines {
                             match (line.strip_prefix("# "), line.strip_prefix("! ")) {
@@ -1345,6 +1365,10 @@ where
                 }
             }
             _ = heal_ticker.tick() => {
+                if !withheld.is_empty() {
+                    withheld.retain(|&c| in_square(center, radius, c) && !to_send.contains(&c));
+                    to_send.extend(withheld.drain(..));
+                }
                 let now = Instant::now();
                 // Recipes come of what is picked up, and boats of the water.
                 {
@@ -1367,6 +1391,7 @@ where
                             write_typed(w, &titan_protocol::packets::play::RemoveEntities { entity_ids: left }).await?;
                         }
                         to_send.retain(|&c| in_square(center, radius, c));
+                                withheld.retain(|&c| in_square(center, radius, c));
                         to_send.extend(fresh);
                         ready = 0;
                         ahead = None;
@@ -1824,7 +1849,10 @@ where
                 // Out of the end: to the bed slept in, or the world's spawn.
                 None if shared.dim == 2 => {
                     let bed = slot.bed().filter(|b| slot.spawn_forced() || home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
-                    bed.unwrap_or_else(|| home.world.spawn())
+                    match bed {
+                        Some(bed) => bed,
+                        None => near_spawn(home).await,
+                    }
                 }
                 None => {
                     let (from_dim, to_dim, from) = (shared.clone(), there.clone(), slot.position());
@@ -1866,12 +1894,19 @@ where
                 let _ = task.await;
             }
             to_send = square(center, radius).into();
+            withheld.clear();
             ready = 0;
             hotbar.window.borrow_mut().take();
             last_move = None;
             vitals.forget_fall();
         }
     }
+}
+
+/// Where a player with no bed appears, worked out in the background.
+async fn near_spawn(home: &std::sync::Arc<Shared>) -> (f64, f64, f64) {
+    let world = home.clone();
+    tokio::task::spawn_blocking(move || crate::respawn::find(&world)).await.unwrap_or_else(|_| home.world.spawn())
 }
 
 /// Grants what carrying things and being somewhere earns (`inventory_changed`, `location`).
@@ -2020,6 +2055,7 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
             w.write_all(&own).await.map_err(ProtocolError::from)?;
         }
         slot.set_dig_speed(vitals.effects.dig_speed());
+        slot.set_veiled(vitals.effects.has(crate::effects::id::INVISIBILITY), vitals.effects.has(crate::effects::id::GLOWING));
         write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: me, entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
     }
     if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
@@ -2400,6 +2436,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
         shared.vehicles.dismount(shared, slot.uuid());
         shared.mobs.dismount(shared, slot.uuid());
         shared.props.dismount(shared, slot.uuid());
+        shared.mobs.player_died(shared, slot.uuid(), slot.position());
         // The game's own message for how they died, which each player's game shows in their language.
         let (key, args) = death_message(shared, name, cause, hit_by.map(|h| h.0));
         write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;
@@ -2645,6 +2682,12 @@ mod tests {
         add("Explode", &|o| o.extend_from_slice(&crate::explosion::packet((1.5, 70.0, -2.5), 4.0, 12)));
         add("CreeperSwell", &|o| encode_typed(o, &SetEntityData { entity_id: 9, entries: vec![DataEntry::Int(16, 1)] }).unwrap());
         add("ArrowSpawn", &|o| encode_typed(o, &titan_protocol::packets::play::SpawnObject { entity_id: 12, uuid: uuid::Uuid::from_u128(3), kind: 6, x: 1.0, y: 65.5, z: -2.0, data: 0, velocity: (1.2, 0.3, -0.4), yaw: 90.0, pitch: 10.0 }).unwrap());
+        for (name, color, place) in [("WaypointBlock", Some(0xFF8800), WaypointPlace::Block((-5, 70, 900))), ("WaypointChunk", None, WaypointPlace::Chunk(-3, 40)), ("WaypointAzimuth", None, WaypointPlace::Azimuth(1.5))] {
+            add(name, &|o| encode_typed(o, &TrackedWaypoint { operation: WaypointOperation::Update, who: uuid, style: "minecraft:bowtie".into(), color, place: place.clone() }).unwrap());
+        }
+        add("WaypointGone", &|o| encode_typed(o, &TrackedWaypoint::gone(uuid)).unwrap());
+        add("GlobalLevelEvent", &|o| encode_typed(o, &GlobalLevelEvent(LevelEvent { event: 1023, pos: (1, 70, -2), data: 0 })).unwrap());
+        add("AdvancementChat", &|o| encode_typed(o, &SystemChatNbt { nbt: crate::advancements::announcement_sample(), overlay: false }).unwrap());
         add("BlockChangedAck", &|o| encode_typed(o, &BlockChangedAck { sequence: 9 }).unwrap());
         add("BlockUpdate", &|o| encode_typed(o, &BlockUpdate { pos: (1, 70, -2), state: 9 }).unwrap());
         add("ChunkBatchStart", &|o| encode_typed(o, &ChunkBatchStart).unwrap());

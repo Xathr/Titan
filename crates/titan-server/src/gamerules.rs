@@ -1,8 +1,7 @@
 //! Game rules and difficulty, as `/gamerule` and `/difficulty` set them.
 //!
 //! Every rule of the game can be read and set, with its own name and
-//! default. Most of them change what the server does (see [`USED`]); the
-//! rest are kept so a world keeps its settings. They are saved in
+//! default, and each changes what the server does. They are saved in
 //! `gamerules.txt` in the world folder, with the difficulty, and are the
 //! same in every dimension. A new world takes `pvp`, `fall_damage`,
 //! `spawn_mobs` and `spawn_monsters` from `titan.toml`.
@@ -19,7 +18,9 @@ pub enum Kind {
 }
 
 /// Every rule of the game: name, kind, default (1/0 for true/false).
-pub const RULES: [(&str, Kind, i32); 59] = [
+/// (`max_minecart_speed` is left out: as in the game, it is only there with the
+/// minecart experiment, which Titan does not have.)
+pub const RULES: [(&str, Kind, i32); 58] = [
     ("advance_time", Kind::Bool, 1),
     ("advance_weather", Kind::Bool, 1),
     ("allow_entering_nether_using_portals", Kind::Bool, 1),
@@ -47,7 +48,6 @@ pub const RULES: [(&str, Kind, i32); 59] = [
     ("max_command_forks", Kind::Int(0, i32::MAX), 65_536),
     ("max_command_sequence_length", Kind::Int(0, i32::MAX), 65_536),
     ("max_entity_cramming", Kind::Int(0, i32::MAX), 24),
-    ("max_minecart_speed", Kind::Int(1, 1000), 8),
     ("max_snow_accumulation_height", Kind::Int(0, 8), 1),
     ("mob_drops", Kind::Bool, 1),
     ("mob_explosion_drop_decay", Kind::Bool, 1),
@@ -81,42 +81,6 @@ pub const RULES: [(&str, Kind, i32); 59] = [
     ("water_source_conversion", Kind::Bool, 1),
 ];
 
-/// The rules Titan acts on; the others are kept but change nothing yet.
-pub const USED: [&str; 32] = [
-    "limited_crafting",
-    "advance_time",
-    "allow_entering_nether_using_portals",
-    "block_drops",
-    "command_block_output",
-    "command_blocks_work",
-    "drowning_damage",
-    "entity_drops",
-    "fall_damage",
-    "fire_damage",
-    "immediate_respawn",
-    "keep_inventory",
-    "lava_source_conversion",
-    "max_block_modifications",
-    "max_command_forks",
-    "max_command_sequence_length",
-    "mob_drops",
-    "mob_griefing",
-    "natural_health_regeneration",
-    "players_nether_portal_creative_delay",
-    "players_nether_portal_default_delay",
-    "players_sleeping_percentage",
-    "pvp",
-    "random_tick_speed",
-    "reduced_debug_info",
-    "send_command_feedback",
-    "show_death_messages",
-    "spawner_blocks_work",
-    "spawn_mobs",
-    "spawn_monsters",
-    "tnt_explodes",
-    "water_source_conversion",
-];
-
 /// The four difficulties, in the game's order.
 pub const DIFFICULTIES: [&str; 4] = ["peaceful", "easy", "normal", "hard"];
 
@@ -143,6 +107,26 @@ const fn index(name: &str) -> usize {
 /// Rules by name, checked when the server is built.
 pub mod rule {
     use super::index;
+    pub const GLOBAL_SOUND_EVENTS: usize = index("global_sound_events");
+    pub const LOCATOR_BAR: usize = index("locator_bar");
+    pub const LOG_ADMIN_COMMANDS: usize = index("log_admin_commands");
+    pub const MAX_ENTITY_CRAMMING: usize = index("max_entity_cramming");
+    pub const PROJECTILES_BREAK: usize = index("projectiles_can_break_blocks");
+    pub const RAIDS: usize = index("raids");
+    pub const RESPAWN_RADIUS: usize = index("respawn_radius");
+    pub const SHOW_ADVANCEMENTS: usize = index("show_advancement_messages");
+    pub const SPAWN_WARDENS: usize = index("spawn_wardens");
+    pub const SPECTATORS_GENERATE: usize = index("spectators_generate_chunks");
+    pub const UNIVERSAL_ANGER: usize = index("universal_anger");
+    pub const FORGIVE_DEAD: usize = index("forgive_dead_players");
+    pub const PEARLS_VANISH: usize = index("ender_pearls_vanish_on_death");
+    pub const ADVANCE_WEATHER: usize = index("advance_weather");
+    pub const FIRE_SPREAD_RADIUS: usize = index("fire_spread_radius_around_player");
+    pub const MAX_SNOW: usize = index("max_snow_accumulation_height");
+    pub const SPREAD_VINES: usize = index("spread_vines");
+    pub const BLOCK_EXPLOSION_DROP_DECAY: usize = index("block_explosion_drop_decay");
+    pub const MOB_EXPLOSION_DROP_DECAY: usize = index("mob_explosion_drop_decay");
+    pub const TNT_EXPLOSION_DROP_DECAY: usize = index("tnt_explosion_drop_decay");
     pub const ADVANCE_TIME: usize = index("advance_time");
     pub const NETHER_PORTALS: usize = index("allow_entering_nether_using_portals");
     pub const BLOCK_DROPS: usize = index("block_drops");
@@ -195,7 +179,9 @@ pub struct Rules {
 
 impl Default for Rules {
     fn default() -> Self {
-        Self { values: std::array::from_fn(|i| AtomicI32::new(RULES[i].2)), difficulty: AtomicU8::new(2), locked: Default::default(), file: Mutex::new(None), config_seen: Mutex::new(Vec::new()) }
+        // (Tests know where players start.)
+        let usual = |i: usize| if cfg!(test) && i == rule::RESPAWN_RADIUS { 0 } else { RULES[i].2 };
+        Self { values: std::array::from_fn(|i| AtomicI32::new(usual(i))), difficulty: AtomicU8::new(2), locked: Default::default(), file: Mutex::new(None), config_seen: Mutex::new(Vec::new()) }
     }
 }
 
@@ -418,10 +404,7 @@ mod tests {
     }
 
     #[test]
-    fn every_used_rule_is_a_rule_and_damage_follows_difficulty() {
-        for name in USED {
-            assert!(RULES.iter().any(|r| r.0 == name), "{name}");
-        }
+    fn damage_follows_difficulty() {
         let rules = Rules::default();
         assert_eq!(rules.monster_damage(6.0), 6.0);
         rules.difficulty.store(1, Ordering::Relaxed);

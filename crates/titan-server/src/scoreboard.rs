@@ -21,6 +21,9 @@ pub const CRITERIA: [&str; 6] = ["dummy", "trigger", "deathCount", "playerKillCo
 pub const SLOTS: [&str; 3] = ["list", "sidebar", "below_name"];
 
 /// The sixteen colours, as teams name them.
+/// Those colours, as red, green and blue.
+pub const TEAM_RGB: [i32; 16] = [0x00_00_00, 0x00_00_AA, 0x00_AA_00, 0x00_AA_AA, 0xAA_00_00, 0xAA_00_AA, 0xFF_AA_00, 0xAA_AA_AA, 0x55_55_55, 0x55_55_FF, 0x55_FF_55, 0x55_FF_FF, 0xFF_55_55, 0xFF_55_FF, 0xFF_FF_55, 0xFF_FF_FF];
+
 pub const COLORS: [&str; 16] = ["black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray", "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white"];
 
 #[derive(Clone, Debug, PartialEq)]

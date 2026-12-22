@@ -88,6 +88,11 @@ impl States {
         None
     }
 
+    /// How many states there are.
+    pub fn count(&self) -> u16 {
+        self.blocks.last().map_or(0, |b| (b.first + b.props.iter().map(|p| p.1.len() as u32).product::<u32>()) as u16)
+    }
+
     /// The name of a block by its place in the game's list of blocks.
     pub fn block_name(&self, index: usize) -> Option<&str> {
         self.blocks.get(index).map(|b| b.name.as_str())
@@ -112,6 +117,13 @@ impl States {
             stride *= n;
         }
         id as u16
+    }
+
+    /// The state of the block called `name` with the properties of `state` it has too.
+    pub fn same_with_name(&self, state: u16, name: &str) -> Option<u16> {
+        let into = self.default_of(name)?;
+        let keep: Vec<(&str, &str)> = self.block_of(state)?.props.iter().filter_map(|(k, _)| Some((k.as_str(), self.property(state, k)?))).collect();
+        Some(self.with(into, &keep))
     }
 
     /// A state as a palette entry: `{id, properties} (older worlds say Name and Properties)`.

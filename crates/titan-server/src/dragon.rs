@@ -195,7 +195,7 @@ impl Fight {
                     let floor = top - 3;
                     let edits: Vec<_> = (-2..=2i32).flat_map(|x| (-2..=2i32).map(move |z| (x, z))).filter(|&(x, z)| x * x + z * z < 7 && (x, z) != (0, 0)).map(|(x, z)| ((x, floor, z), 0u16)).collect();
                     shared.edit_many(&edits);
-                    crate::explosion::explode(shared, (0.5, f64::from(top), 0.5), 0.0);
+                    crate::explosion::explode(shared, (0.5, f64::from(top), 0.5), 0.0, crate::explosion::By::Block);
                 }
                 state.killed = false;
                 begin(shared, &mut state);
@@ -306,7 +306,7 @@ impl Fight {
             let crystal = state.crystals.remove(i);
             drop(state);
             shared.players.broadcast(frame(&RemoveEntities { entity_ids: vec![crystal.id] }));
-            crate::explosion::explode(shared, crystal.pos, 6.0);
+            crate::explosion::explode(shared, crystal.pos, 6.0, crate::explosion::By::Block);
             return true;
         }
         if shared.dim != 2 {
@@ -331,6 +331,7 @@ impl Fight {
             d.phase = Phase::Dying;
             d.timer = DEATH_TICKS;
             set_phase(shared, d);
+            shared.players.global_event(&shared.rules, 1028, (d.pos.0.floor() as i32, d.pos.1.floor() as i32, d.pos.2.floor() as i32));
         } else if d.phase == Phase::Perched {
             // Hurt while sitting, it takes off.
             circle(shared, d);

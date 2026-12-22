@@ -33,6 +33,9 @@ const HIT_EVERY: u32 = 20;
 const CREEPER_SWELL: u8 = 16;
 const CREEPER_FUSE: u32 = 30;
 const CREEPER_POWER: f32 = 3.0;
+/// Where a creeper's entity data says it is charged, and the `look` of one that is.
+const CREEPER_CHARGED: u8 = 17;
+const CHARGED: i32 = 1;
 /// Where an animal's "is a baby" is in its entity data; how long love, growing up and resting last.
 const BABY: u8 = 16;
 /// Where a zombie villager shows it is being cured (shaking) in its entity data.
@@ -1547,6 +1550,8 @@ impl Kind {
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// The player who made it angry: it goes for nobody else.
+    grudge: Option<Uuid>,
     /// The blow that last hurt it, before armour: while it still flinches only a harder one lands.
     last_blow: f32,
     /// The warden: a pose it holds still in (emerging, roaring, digging) and for how many
@@ -2073,6 +2078,7 @@ impl Kept {
         let number = |key: &str| vec![(key.to_owned(), Tag::Int(self.look))];
         let word = |key: &str, words: &[&str]| words.get(self.look.max(0) as usize).map(|w| vec![(key.to_owned(), Tag::String((*w).to_owned()))]).unwrap_or_default();
         match self.kind {
+            Kind::Creeper => vec![("powered".to_owned(), Tag::Byte(i8::from(self.look == CHARGED)))],
             Kind::Sheep => vec![("Color".to_owned(), Tag::Byte((self.look & 15) as i8)), ("Sheared".to_owned(), Tag::Byte(i8::from(self.sheared)))],
             Kind::Cat => named("cat_variant"),
             Kind::Wolf => named("wolf_variant"),
@@ -2102,6 +2108,7 @@ impl Kept {
         let number = |key: &str| tag.get(key).and_then(Tag::as_int);
         let word = |key: &str, words: &[&str]| words.iter().position(|w| tag.get(key).and_then(Tag::as_str) == Some(w)).map(|i| i as i32);
         match kind {
+            Kind::Creeper => number("powered").map(|p| if p != 0 { CHARGED } else { 2 }),
             Kind::Sheep => number("Color").map(|c| c & 15),
             Kind::Cat => named("cat_variant"),
             Kind::Wolf => named("wolf_variant"),
@@ -2471,6 +2478,23 @@ impl Mobs {
             return true;
         }
         self.wanted.lock().unwrap_or_else(|e| e.into_inner()).insert(chunk);
+        false
+    }
+
+    /// Whether a chunk's biomes are known; if not, they are asked for.
+    pub fn biomes_ready(&self, shared: &Shared, chunk: (i32, i32)) -> bool {
+        shared.world.biomes_kept(chunk.0, chunk.1) || self.may_work_out(chunk)
+    }
+
+    /// Whether a chunk's light is known; if not, it is asked for.
+    pub fn light_ready(&self, shared: &Shared, chunk: (i32, i32)) -> bool {
+        if shared.world.light_kept(chunk.0 * 16, 64, chunk.1 * 16).is_some() {
+            return true;
+        }
+        if self.may_work_out(chunk) {
+            shared.world.work_out_light(chunk.0, chunk.1);
+            return true;
+        }
         false
     }
 
@@ -2886,9 +2910,120 @@ impl Mobs {
             let near = (m.pos.0 - at.0).abs() <= 16.3 && (m.pos.1 - at.1).abs() <= 16.9 && (m.pos.2 - at.2).abs() <= 16.3;
             if near && (!must_see || in_sight(shared, (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2), (at.0, at.1 + 1.62, at.2))) {
                 m.angry = 600;
+                m.view.grudge = Some(player);
                 m.prey = Some(player);
                 m.unseen = 0;
                 m.admire = 0;
+            }
+        }
+    }
+
+    /// A player died at `at`: with the `forgive_dead_players` rule, the creatures round
+    /// about that were angry with them let it go.
+    pub fn player_died(&self, shared: &Shared, player: Uuid, at: (f64, f64, f64)) {
+        if !shared.rules.on(crate::gamerules::rule::FORGIVE_DEAD) {
+            return;
+        }
+        for m in self.state().list.iter_mut().filter(|m| m.angry > 0 && m.view.grudge == Some(player)) {
+            if (m.pos.0 - at.0).abs() <= 32.5 && (m.pos.1 - at.1).abs() <= 10.5 && (m.pos.2 - at.2).abs() <= 32.5 {
+                m.angry = 0;
+                m.view.grudge = None;
+                m.prey = None;
+                m.hunting = false;
+                if m.kind == Kind::Bee {
+                    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, 0)] }), cell(m.pos.0), cell(m.pos.2));
+                }
+            }
+        }
+    }
+
+    /// Bodies in the same place push each other apart, players' too, and where more than
+    /// `max_entity_cramming` are crowded together they are crushed (the game's `pushEntities`).
+    pub fn crowd(&self, shared: &Shared) {
+        /// A body: its creature in the list or the player it is, its middle, and its box.
+        struct Body {
+            mob: Option<usize>,
+            player: Option<Uuid>,
+            pos: (f64, f64, f64),
+            half: f64,
+            tall: f64,
+            carried: bool,
+        }
+        let mut crushed = Vec::new();
+        let mut state = self.state();
+        let State { list, rng, .. } = &mut *state;
+        if list.is_empty() {
+            return;
+        }
+        let pushed = |m: &Mob| m.dead == 0 && !matches!(m.kind, Kind::Bat | Kind::Vex) && !(m.kind == Kind::Warden && m.view.pose.is_some());
+        let mut bodies: Vec<Body> = list.iter().enumerate().filter(|(_, m)| pushed(m)).map(|(i, m)| {
+            let grow = if m.baby > 0 { 0.5 } else if matches!(m.kind, Kind::Slime | Kind::MagmaCube) { f64::from(m.size.max(1)) } else { 1.0 };
+            let attr = m.kind.attr();
+            Body { mob: Some(i), player: None, pos: m.pos, half: attr.width * grow / 2.0, tall: attr.height * grow, carried: m.mount.is_some() }
+        }).collect();
+        bodies.extend(shared.players.solid_bodies().into_iter().map(|(who, pos, low)| Body { mob: None, player: Some(who), pos, half: 0.3, tall: if low { 1.5 } else { 1.8 }, carried: false }));
+        // In order of where they begin, so each is only held against those it can reach.
+        bodies.sort_unstable_by(|a, b| (a.pos.0 - a.half).total_cmp(&(b.pos.0 - b.half)));
+        let limit = shared.rules.number(crate::gamerules::rule::MAX_ENTITY_CRAMMING);
+        let mut among = vec![0i32; bodies.len()];
+        static CLIMBED: std::sync::OnceLock<std::collections::HashSet<String>> = std::sync::OnceLock::new();
+        let climbed = CLIMBED.get_or_init(|| crate::script::game_block_tag("climbable"));
+        let ladders = |shared: &Shared, p: (f64, f64, f64)| climbed.contains(block_here(shared, cell(p.0), cell(p.1), cell(p.2)));
+        for i in 0..bodies.len() {
+            let a = &bodies[i];
+            for (j, b) in bodies.iter().enumerate().skip(i + 1) {
+                if b.pos.0 - b.half >= a.pos.0 + a.half {
+                    break;
+                }
+                let (dx, dz) = (b.pos.0 - a.pos.0, b.pos.2 - a.pos.2);
+                if dz.abs() >= a.half + b.half || a.pos.1 >= b.pos.1 + b.tall || b.pos.1 >= a.pos.1 + a.tall || (a.mob.is_none() && b.mob.is_none() && limit <= 0) {
+                    continue;
+                }
+                // Someone climbing is let be.
+                if ladders(shared, a.pos) || ladders(shared, b.pos) {
+                    continue;
+                }
+                among[i] += i32::from(!b.carried);
+                among[j] += i32::from(!a.carried);
+                let rides = |x: &Body, y: &Body| x.mob.is_some_and(|x| {
+                    let x = &list[x];
+                    y.player.is_some_and(|p| x.rider.is_some_and(|r| r.0 == p) || x.passengers.iter().any(|q| q.0 == p)) || y.mob.is_some_and(|y| x.mount == Some(list[y].id))
+                });
+                if rides(a, b) || rides(b, a) {
+                    continue;
+                }
+                let far = dx.abs().max(dz.abs());
+                if far < 0.01 {
+                    continue;
+                }
+                // Each pushes the other, so both go twice as far. (A player's own game moves them.)
+                let root = far.sqrt();
+                let push = |d: f64| d / root * (1.0 / root).min(1.0) * 0.05 * 2.0;
+                let (px, pz) = (push(dx), push(dz));
+                for (body, way) in [(a.mob, -1.0), (b.mob, 1.0)] {
+                    let Some(m) = body.map(|i| &mut list[i]) else { continue };
+                    // Whatever carries someone stands firm, and so does a shulker.
+                    if m.rider.is_none() && m.passengers.is_empty() && m.mount.is_none() && m.kind != Kind::Shulker {
+                        m.vel.0 += px * way;
+                        m.vel.2 += pz * way;
+                    }
+                }
+            }
+        }
+        if limit > 0 {
+            for (body, near) in bodies.iter().zip(&among) {
+                if *near > limit - 1 && rng.next() % 4 == 0 {
+                    crushed.push((body.mob.map(|i| (list[i].id, list[i].pos)), body.player));
+                }
+            }
+        }
+        drop(state);
+        for (mob, player) in crushed {
+            if let Some((id, at)) = mob {
+                self.hurt(shared, at, (None, "cramming"), id, 6.0, f64::MAX);
+            }
+            if let Some(who) = player {
+                shared.players.harm_player(who, 6.0, "cramming");
             }
         }
     }
@@ -3457,10 +3592,58 @@ impl Mobs {
         }
     }
 
+    /// Lightning struck at `at`: every creature within three blocks not already in `hit` is hurt
+    /// and set alight. A pig becomes a zombified piglin and a villager a witch, a creeper is
+    /// charged, and a mooshroom changes colour.
+    pub fn struck_by_lightning(&self, shared: &Shared, at: (f64, f64, f64), hit: &mut Vec<i32>) {
+        let near = |p: (f64, f64, f64)| (p.0 - at.0).abs() < 3.4 && (p.2 - at.2).abs() < 3.4 && p.1 > at.1 - 5.0 && p.1 < at.1 + 9.0;
+        let caught: Vec<(i32, Kind, (f64, f64, f64))> = self.state().list.iter().filter(|m| m.dead == 0 && near(m.pos) && !hit.contains(&m.id)).map(|m| (m.id, m.kind, m.pos)).collect();
+        for (id, kind, pos) in caught {
+            hit.push(id);
+            let into = match kind {
+                Kind::Pig if shared.rules.difficulty() > 0 => Some("zombified_piglin"),
+                Kind::Villager if shared.rules.difficulty() > 0 => Some("witch"),
+                _ => None,
+            };
+            if let Some(into) = into {
+                self.despawn(shared, id);
+                let new = shared.next_entity_id();
+                if self.summon_as(shared, into, pos, new) {
+                    hit.push(new);
+                }
+                continue;
+            }
+            if kind != Kind::Mooshroom {
+                self.hurt(shared, at, (None, "lightning_bolt"), id, if kind == Kind::Turtle { f32::MAX } else { 5.0 }, 64.0);
+            }
+            let mut state = self.state();
+            let Some(m) = state.list.iter_mut().find(|m| m.id == id && m.dead == 0) else { continue };
+            match kind {
+                Kind::Mooshroom => {
+                    m.look = i32::from(m.look == 0);
+                    if let Some(sound) = crate::sounds::id("entity.mooshroom.convert") {
+                        shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: id, volume: 2.0, pitch: 1.0 }), cell(pos.0), cell(pos.2));
+                    }
+                    show_variety(shared, m);
+                    continue;
+                }
+                Kind::Creeper => {
+                    m.look = CHARGED;
+                    show_variety(shared, m);
+                }
+                _ => {}
+            }
+            if !m.kind.attr().fireproof {
+                m.burning = m.burning.max(160);
+            }
+        }
+    }
+
     /// Hurts one creature from `from`, by a player if `by` is given.
     fn hurt(&self, shared: &Shared, from: (f64, f64, f64), (by, cause): (Option<(Uuid, i32)>, &'static str), entity_id: i32, damage: f32, reach: f64) -> bool {
         let mut state = self.state();
         let State { list, rng, obituaries, .. } = &mut *state;
+        let universal = shared.rules.on(crate::gamerules::rule::UNIVERSAL_ANGER);
         let mut drops: Vec<((f64, f64, f64), &'static str, u32)> = Vec::new();
         // Slimes to make from one that split: kind, where, size, how many.
         let mut splits: Vec<Split> = Vec::new();
@@ -3610,7 +3793,9 @@ impl Mobs {
             }
         } else if m.kind.neutral() && by.is_some() && !(m.tamed && m.owner == by.map(|b| b.0)) {
             m.angry = ANGRY_TICKS;
-            m.prey = by.map(|b| b.0);
+            // With the `universal_anger` rule it is angry with players at large, not with one.
+            m.view.grudge = by.map(|b| b.0).filter(|_| !universal);
+            m.prey = m.view.grudge;
             m.unseen = 0;
         } else if m.kind.hostile() && by.is_some() {
             // A monster turns on whoever hurt it, seen or not.
@@ -3633,6 +3818,10 @@ impl Mobs {
             for other in list.iter_mut().filter(|o| o.kind == Kind::ZombifiedPiglin && o.dead == 0) {
                 if (other.pos.0 - at.0).powi(2) + (other.pos.2 - at.2).powi(2) < 400.0 {
                     other.angry = ANGRY_TICKS;
+                    other.view.grudge = by.map(|b| b.0).filter(|_| !universal);
+                    if universal {
+                        other.prey = None;
+                    }
                 }
             }
         }
@@ -3643,7 +3832,8 @@ impl Mobs {
             for other in list.iter_mut().filter(|o| o.kind == Kind::Bee && o.dead == 0 && o.id != entity_id && o.prey.is_none() && o.charge == 0) {
                 if (other.pos.0 - at.0).abs() <= 48.0 && (other.pos.2 - at.2).abs() <= 48.0 && (other.pos.1 - at.1).abs() <= 10.0 {
                     other.angry = ANGRY_TICKS;
-                    other.prey = who;
+                    other.view.grudge = who.filter(|_| !universal);
+                    other.prey = other.view.grudge;
                     other.unseen = 0;
                     shared.players.broadcast_near(frame(&SetEntityData { entity_id: other.id, entries: vec![DataEntry::Byte(BEE_FLAGS, 2)] }), cell(other.pos.0), cell(other.pos.2));
                 }
@@ -3653,7 +3843,8 @@ impl Mobs {
             for other in list.iter_mut().filter(|o| o.kind == Kind::Wolf && o.dead == 0 && o.id != entity_id && o.prey.is_none() && o.owner == owner && o.owner != who) {
                 if (other.pos.0 - at.0).abs() <= 16.0 && (other.pos.2 - at.2).abs() <= 16.0 && (other.pos.1 - at.1).abs() <= 10.0 {
                     other.angry = ANGRY_TICKS;
-                    other.prey = who;
+                    other.view.grudge = who.filter(|_| !universal);
+                    other.prey = other.view.grudge;
                     other.unseen = 0;
                 }
             }
@@ -3861,6 +4052,7 @@ impl Mobs {
         let mut cured: Vec<CuredVillager> = Vec::new();
         // Where creepers went off this tick; dealt with once the creatures are let go of.
         let mut booms: Vec<(f64, f64, f64)> = Vec::new();
+        let mut charged: Vec<(f64, f64, f64)> = Vec::new();
         // Where a wither burst out of its shield (a bigger blast, heard everywhere).
         let mut wither_born: Vec<(f64, f64, f64)> = Vec::new();
         for m in list.iter_mut() {
@@ -4641,6 +4833,9 @@ impl Mobs {
                         Style::Explodes => {
                             if creeper_swell(shared, m, Some(p)) {
                                 booms.push(m.pos);
+                                if m.look == CHARGED {
+                                    charged.push(m.pos);
+                                }
                                 gone.push(m.id);
                                 continue;
                             }
@@ -4755,6 +4950,9 @@ impl Mobs {
                     shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(SHULKER_PEEK, 0)] }), cell(m.pos.0), cell(m.pos.2));
                 } else if m.kind == Kind::Creeper && creeper_swell(shared, m, None) {
                     booms.push(m.pos);
+                    if m.look == CHARGED {
+                        charged.push(m.pos);
+                    }
                     gone.push(m.id);
                     continue;
                 }
@@ -5030,12 +5228,12 @@ impl Mobs {
             }
         }
         for at in booms {
-            let power = if wither_born.contains(&(at.0, at.1 + 0.5, at.2)) { 7.0 } else { CREEPER_POWER };
+            let power = if wither_born.contains(&(at.0, at.1 + 0.5, at.2)) { 7.0 } else if charged.contains(&at) { CREEPER_POWER * 2.0 } else { CREEPER_POWER };
             // With mob griefing off, a creeper hurts but leaves the blocks.
-            crate::explosion::explode_by_monster(shared, (at.0, at.1 + 0.5, at.2), power, shared.rules.on(crate::gamerules::rule::MOB_GRIEFING));
+            crate::explosion::explode(shared, (at.0, at.1 + 0.5, at.2), power, crate::explosion::By::Monster);
         }
         for at in wither_born {
-            shared.players.broadcast(frame(&titan_protocol::packets::play::LevelEvent { event: 1023, pos: (cell(at.0), cell(at.1), cell(at.2)), data: 0 }));
+            shared.players.global_event(&shared.rules, 1023, (cell(at.0), cell(at.1), cell(at.2)));
         }
         wanted
     }
@@ -6561,6 +6759,11 @@ fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sn
     let seen = |p: &(f64, f64, f64)| m.kind.senses_unseen() || in_sight(shared, eye, (p.0, p.1 + 1.62, p.2));
     let mine = (ticks + i64::from(m.id)).rem_euclid(10);
     let spider = matches!(m.kind, Kind::Spider | Kind::CaveSpider) && m.angry == 0;
+    if m.angry == 0 {
+        m.view.grudge = None;
+    }
+    // Angry with one player, it leaves the others alone.
+    let grudge = m.view.grudge.filter(|_| m.kind.neutral());
     if let Some(id) = m.prey {
         let kept = targets.iter().find(|t| t.0 == id).filter(|t| d3(&t.1) <= range * range);
         match kept {
@@ -6578,7 +6781,7 @@ fn prey_of(shared: &Shared, m: &mut Mob, targets: &[(Uuid, (f64, f64, f64))], sn
         }
     } else if rng.next() % 10 == 0 && !(spider && !dark_here(shared, m, dark_sky)) {
         let reach = |id: &Uuid| if sneaking.contains(id) { range * 0.8 } else { range };
-        m.prey = targets.iter().filter(|(id, p)| d3(p) <= reach(id).powi(2) && seen(p)).min_by(|a, b| d3(&a.1).total_cmp(&d3(&b.1))).map(|t| t.0);
+        m.prey = targets.iter().filter(|(id, p)| grudge.is_none_or(|g| g == *id) && d3(p) <= reach(id).powi(2) && seen(p)).min_by(|a, b| d3(&a.1).total_cmp(&d3(&b.1))).map(|t| t.0);
         m.unseen = 0;
     }
     let id = m.prey?;
@@ -8756,6 +8959,7 @@ fn variety_only(m: &Mob) -> Vec<DataEntry> {
     const PIG: i32 = 28;
     const CHICKEN: i32 = 30;
     match m.kind {
+        Kind::Creeper if m.look == CHARGED => vec![DataEntry::Bool(CREEPER_CHARGED, true)],
         Kind::Sheep => vec![DataEntry::Byte(SHEEP_WOOL, (m.look as u8 & 15) | if m.sheared { 0x10 } else { 0 })],
         Kind::Cat => vec![DataEntry::Listed(20, CAT, m.look)],
         Kind::Wolf => vec![DataEntry::Listed(23, WOLF, m.look)],
@@ -10463,6 +10667,77 @@ mod tests {
         let state = shared.mobs.state();
         assert_eq!(state.list.iter().filter(|m| m.kind == Kind::Villager).count(), before + 1, "a baby was born");
         assert!(state.list.iter().any(|m| m.kind == Kind::Villager && m.baby > 0));
+    }
+
+    #[test]
+    fn bodies_push_apart_and_too_many_in_one_place_are_crushed() {
+        let shared = flat();
+        for x in [40.3, 40.5] {
+            shared.mobs.summon(&shared, "cow", (x, -60.0, 40.5));
+        }
+        shared.mobs.crowd(&shared);
+        let speeds: Vec<f64> = shared.mobs.state().list.iter().map(|m| m.vel.0).collect();
+        // 0.2 apart: the way between them over its root, no more than 1 times that, by 0.05, from both.
+        let push = 0.2 / 0.2f64.sqrt() * 0.05 * 2.0;
+        assert!((speeds[0] + push).abs() < 1e-9 && (speeds[1] - push).abs() < 1e-9, "{speeds:?}");
+        // Two are not a crowd, nor are 24; one more is.
+        let hurt = |shared: &Shared| shared.mobs.state().list.iter().filter(|m| m.health < 10.0).count();
+        for _ in 0..22 {
+            shared.mobs.summon(&shared, "cow", (40.4, -60.0, 40.5));
+        }
+        for _ in 0..40 {
+            shared.mobs.crowd(&shared);
+        }
+        assert_eq!(hurt(&shared), 0);
+        shared.mobs.summon(&shared, "cow", (40.4, -60.0, 40.5));
+        for _ in 0..40 {
+            shared.mobs.crowd(&shared);
+        }
+        assert!(hurt(&shared) > 0);
+        // With the rule at 0 nobody is.
+        let shared = flat();
+        shared.rules.set("max_entity_cramming", "0").unwrap();
+        for _ in 0..40 {
+            shared.mobs.summon(&shared, "cow", (40.4, -60.0, 40.5));
+        }
+        for _ in 0..40 {
+            shared.mobs.crowd(&shared);
+        }
+        assert_eq!(hurt(&shared), 0);
+    }
+
+    #[test]
+    fn anger_is_with_one_player_forgiven_in_death_or_universal() {
+        let shared = flat();
+        let wolf = |shared: &Shared| {
+            shared.mobs.state().list.clear();
+            shared.mobs.summon(shared, "wolf", (40.5, -60.0, 40.5));
+            let id = shared.mobs.state().list[0].id;
+            shared.mobs.hurt(shared, (41.5, -60.0, 40.5), (Some((Uuid::from_u128(1), 901)), "player_attack"), id, 1.0, f64::MAX);
+            id
+        };
+        let (one, other) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let after = |shared: &Shared, targets: &[(Uuid, (f64, f64, f64))]| {
+            let mut state = shared.mobs.state();
+            let State { list, rng, .. } = &mut *state;
+            list[0].prey = None;
+            (0..400).find_map(|t| prey_of(shared, &mut list[0], targets, &Default::default(), t, false, rng).map(|p| p.0))
+        };
+        let near = (43.5, -60.0, 40.5);
+        wolf(&shared);
+        assert_eq!(after(&shared, &[(other, near)]), None, "it has nothing against the other");
+        assert_eq!(after(&shared, &[(other, near), (one, (45.5, -60.0, 40.5))]), Some(one));
+        shared.mobs.player_died(&shared, other, near);
+        assert!(shared.mobs.state().list[0].angry > 0);
+        shared.mobs.player_died(&shared, one, near);
+        assert_eq!(shared.mobs.state().list[0].angry, 0, "forgiven");
+        shared.rules.set("forgive_dead_players", "false").unwrap();
+        wolf(&shared);
+        shared.mobs.player_died(&shared, one, near);
+        assert!(shared.mobs.state().list[0].angry > 0, "not forgiven");
+        shared.rules.set("universal_anger", "true").unwrap();
+        wolf(&shared);
+        assert_eq!(after(&shared, &[(other, near)]), Some(other), "anyone will do");
     }
 
     #[test]

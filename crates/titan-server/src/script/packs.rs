@@ -264,6 +264,11 @@ fn game_tag(kind: &str, name: &str) -> Option<Vec<String>> {
     Some(ids.iter().filter_map(|i| named(*i)).collect())
 }
 
+/// The blocks in one of the game's own tags, by name.
+pub fn game_block_tag(name: &str) -> std::collections::HashSet<String> {
+    game_tag("block", name).unwrap_or_default().into_iter().collect()
+}
+
 /// The items in one of the game's own tags.
 pub fn game_item_tag(name: &str) -> Option<Vec<i32>> {
     Some(game_tag("item", name)?.iter().filter_map(|n| crate::drops::item_named(n)).collect())

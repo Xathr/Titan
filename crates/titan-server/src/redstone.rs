@@ -99,6 +99,7 @@ enum Role {
     Hook,
     Tripwire,
     Target,
+    Rod,
     Sensor,
     /// Runs its command when powered.
     Command,
@@ -137,6 +138,7 @@ impl Role {
             "tripwire_hook" => Role::Hook,
             "tripwire" => Role::Tripwire,
             "target" => Role::Target,
+            n if n.ends_with("lightning_rod") => Role::Rod,
             n if crate::script::blocks::is_command_block(n) => Role::Command,
             "sculk_sensor" | "calibrated_sculk_sensor" => Role::Sensor,
             // Whole, solid blocks carry power; light ones like glass and glowstone do not.
@@ -147,7 +149,7 @@ impl Role {
 
     /// Parts that do something when the power round them changes.
     fn reacts(self) -> bool {
-        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Daylight | Role::Target | Role::Sensor)
+        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Daylight | Role::Target | Role::Rod | Role::Sensor)
     }
 }
 
@@ -284,6 +286,7 @@ impl<'a> View<'a> {
             Role::Target => {
                 if direct { 0 } else { self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0) }
             }
+            Role::Rod => on(self.is(p, "powered", "true") && (!direct || self.facing(p) == Some(neg(toward)))),
             Role::Sensor => {
                 let power = self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0);
                 if !direct || toward == DOWN { power } else { 0 }
@@ -777,6 +780,9 @@ pub fn scheduled(shared: &Shared, p: Pos) -> bool {
             if v.input(p) == 0 {
                 v.set(p, &[("lit", "false")]);
             }
+        }
+        Role::Rod => {
+            v.set(p, &[("powered", "false")]);
         }
         Role::Button => {
             if v.is(p, "powered", "true") {

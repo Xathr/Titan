@@ -305,6 +305,24 @@ pub fn break_by_world(shared: &Shared, pos: (i32, i32, i32), state: u16) {
     }
 }
 
+/// An arrow, snowball, fireball or the like hit a block: a decorated pot goes to pieces
+/// and a chorus flower comes off, while the `projectiles_can_break_blocks` rule is on.
+/// (A player in adventure mode breaks nothing, nor do creatures without `mob_griefing`.)
+pub fn hit_by_projectile(shared: &Shared, pos: (i32, i32, i32), by: Option<uuid::Uuid>) {
+    let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2) else { return };
+    let name = shared.world.blocks().name_of(state);
+    if !matches!(name, "decorated_pot" | "chorus_flower") || !shared.rules.on(crate::gamerules::rule::PROJECTILES_BREAK) {
+        return;
+    }
+    let may = match by {
+        Some(who) => shared.players.game_mode_of(who).is_some_and(|m| m < 2),
+        None => shared.rules.on(crate::gamerules::rule::MOB_GRIEFING),
+    };
+    if may {
+        smash(shared, pos, state);
+    }
+}
+
 /// Breaks a block as a player would with nothing in hand: its pieces fly, and it drops
 /// what it would and what it holds (`/setblock ... destroy`).
 pub fn smash(shared: &Shared, pos: (i32, i32, i32), state: u16) {

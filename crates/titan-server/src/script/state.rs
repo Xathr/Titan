@@ -151,6 +151,8 @@ struct Kept {
     schedule: Vec<(i64, String)>,
     forced: BTreeSet<(u8, i32, i32)>,
     stopwatches: HashMap<String, (Instant, Duration)>,
+    /// How players show on locator bars, where `/waypoint` changed it.
+    icons: HashMap<Uuid, crate::locator::Icon>,
 }
 
 /// What commands keep, the same for every dimension.
@@ -223,6 +225,13 @@ impl Script {
                     let who = Uuid::from_u128(u.iter().fold(0u128, |a, &p| (a << 32) | u128::from(p as u32)));
                     let laid = a.get("laid").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|l| Some((l.get("id")?.as_str()?.to_owned(), l.get("amount").and_then(snbt::number)?, l.get("operation").and_then(Tag::as_int)?))).collect();
                     kept.attributes.entry(who).or_default().insert(known.0, Attribute { base: a.get("base").and_then(snbt::number), laid });
+                }
+                if let Some(Tag::Compound(all)) = root.get("locator_bar_icons") {
+                    for (who, icon) in all {
+                        if let (Ok(who), Some(style)) = (Uuid::parse_str(who), icon.get("style").and_then(Tag::as_str)) {
+                            kept.icons.insert(who, crate::locator::Icon { style: style.to_owned(), color: icon.get("color").and_then(Tag::as_int) });
+                        }
+                    }
                 }
                 if let Some(Tag::Compound(all)) = root.get("stopwatches") {
                     for (id, ms) in all {
@@ -305,6 +314,11 @@ impl Script {
                 f.extend(a.base.map(|b| ("base".to_owned(), Tag::Double(b))));
                 Tag::Compound(f)
             }).collect::<Vec<_>>()).collect())),
+            ("locator_bar_icons", Tag::Compound(kept.icons.iter().map(|(who, icon)| {
+                let mut f = vec![("style".to_owned(), Tag::String(icon.style.clone()))];
+                f.extend(icon.color.map(|c| ("color".to_owned(), Tag::Int(c))));
+                (who.to_string(), Tag::Compound(f))
+            }).collect())),
             ("stopwatches", Tag::Compound(kept.stopwatches.iter().map(|(id, (from, had))| (id.clone(), Tag::Long((*had + from.elapsed()).as_millis() as i64))).collect())),
         ]);
         let mut spaces: BTreeMap<&str, Vec<(String, Tag)>> = BTreeMap::new();
@@ -414,6 +428,15 @@ impl Script {
             Some((known.1, a.base.or_else(|| usual(name)).unwrap_or(known.2), a.laid))
         }).collect();
         (!list.is_empty()).then(|| crate::effects::attribute_packet(entity_id, &list))
+    }
+
+    /// How a player shows on locator bars, if `/waypoint` changed it.
+    pub fn icon_of(&self, who: Uuid) -> Option<crate::locator::Icon> {
+        self.kept().icons.get(&who).cloned()
+    }
+
+    pub fn set_icon(&self, who: Uuid, icon: crate::locator::Icon) {
+        self.change(|k| if icon == Default::default() { k.icons.remove(&who) } else { k.icons.insert(who, icon) });
     }
 
     pub fn stopwatch(&self, id: &str) -> Option<f64> {

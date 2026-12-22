@@ -73,6 +73,25 @@ pub fn boxes_of(state: u16) -> &'static [[u8; 6]] {
     s.index.get(usize::from(state)).and_then(|&i| s.shapes.get(usize::from(i))).map_or(&[[0, 0, 0, 64, 64, 64]], Vec::as_slice)
 }
 
+/// Whether a block's collision boxes cover a whole side of it, the one towards `side`.
+pub fn face_full(state: u16, side: (i32, i32, i32)) -> bool {
+    let (axis, high) = match side {
+        (x, 0, 0) => (0, x > 0),
+        (0, y, 0) => (1, y > 0),
+        (_, _, z) => (2, z > 0),
+    };
+    let (a, b) = [(1, 2), (0, 2), (0, 1)][axis];
+    let touching: Vec<&[u8; 6]> = boxes_of(state).iter().filter(|s| if high { s[axis + 3] >= 64 } else { s[axis] == 0 }).collect();
+    // Most blocks are one box; the rest are looked at in pieces of an eighth of a block.
+    let covers = |s: &[u8; 6], u: u8, v: u8| s[a] <= u && s[a + 3] >= u + 8 && s[b] <= v && s[b + 3] >= v + 8;
+    !touching.is_empty() && (0..8).all(|u| (0..8).all(|v| touching.iter().any(|s| covers(s, u * 8, v * 8))))
+}
+
+/// Whether things can stand on, or hang from, that side of a block: a whole side, but not of leaves.
+pub fn sturdy(name: &str, state: u16, side: (i32, i32, i32)) -> bool {
+    !name.ends_with("_leaves") && face_full(state, side)
+}
+
 /// The box round all of a state's collision boxes, if it has any.
 pub fn bounds_of(state: u16) -> Option<Aabb> {
     let boxes = boxes_of(state);

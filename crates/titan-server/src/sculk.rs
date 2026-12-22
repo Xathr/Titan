@@ -126,7 +126,7 @@ impl Sculk {
         sound(shared, "block.sculk_shrieker.shriek", centre);
         crate::particles::show(shared, "sculk_soul", (centre.0, centre.1 + 0.6, centre.2), (0.2, 0.2, 0.2), 0.02, 6);
         // Only an ancient city's shriekers warn, and call the warden.
-        if blocks.property(state, "can_summon") != Some("true") || shared.rules.difficulty() == 0 {
+        if blocks.property(state, "can_summon") != Some("true") || shared.rules.difficulty() == 0 || !shared.rules.on(crate::gamerules::rule::SPAWN_WARDENS) {
             return;
         }
         let level = {

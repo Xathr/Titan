@@ -210,6 +210,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "recipe" => Spec::word_then(name, ["give", "take"].into_iter().map(then).collect()),
             "place" => Spec::word_then(name, ["feature", "jigsaw", "structure", "template"].into_iter().map(then).collect()),
             "stopwatch" => Spec::word_then(name, ["create", "query", "restart", "remove"].into_iter().map(then).collect()),
+            "waypoint" => Spec::word_then(name, vec![simple("list"), then("modify")]),
             "item" => Spec::word_then(name, vec![then("replace")]),
             "datapack" => Spec::word_then(name, vec![simple("list"), then("enable"), then("disable")]),
             "experience" => Spec::word_then(name, ["add", "set", "query"].into_iter().map(then).collect()),
@@ -221,10 +222,10 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 101] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience"];
+pub const NAMES: [&str; 102] = ["waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
-const HELP: [(&str, &str, &str, &str); 80] = [
+const HELP: [(&str, &str, &str, &str); 81] = [
     ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
@@ -252,7 +253,7 @@ const HELP: [(&str, &str, &str, &str); 80] = [
     ("World", "/scoreboard <objectives|players> ...", "scores, shown in the sidebar, the player list or below names", ""),
     ("World", "/team <list|add|remove|empty|join|leave|modify> ...", "teams: colours, prefixes, friendly fire, name tags", ""),
     ("World", "/time <set|add|query> [value]", "day, noon, night, midnight or a number of ticks", "/day, /noon, /night, /midnight"),
-    ("World", "/weather <clear|rain|thunder>", "change the weather", "/sun, /rain, /thunder"),
+    ("World", "/weather <clear|rain|thunder> [time]", "change the weather", "/sun, /rain, /thunder"),
     ("World", "/setblock <x y z> <block>", "change one block, e.g. oak_stairs[facing=east]", ""),
     ("World", "/fill <x y z> <x y z> <block>", "fill a box with a block (up to 32768)", ""),
     ("World", "/particle <name> [x y z] [dx dy dz] [speed] [count] [details]", "show particles, e.g. /particle dust ~ ~1 ~ 0.5 0.5 0.5 0 40 ff0000", ""),
@@ -286,6 +287,7 @@ const HELP: [(&str, &str, &str, &str); 80] = [
     ("Scripts", "/return <value|fail|run ...>", "end a function", ""),
     ("Scripts", "/datapack <list|enable|disable> [name]", "the data packs of this world", ""),
     ("Scripts", "/random <value|roll> <range>", "a random number, e.g. /random value 1..6", ""),
+    ("Scripts", "/waypoint <list|modify <player> <color|style>>", "how players show on the locator bar", ""),
     ("Scripts", "/stopwatch <create|query|restart|remove> <id>", "time things", ""),
     ("Server", "/tick <query|rate|freeze|unfreeze|step|sprint> ...", "slow, stop or speed up the world", ""),
     ("Server", "/tps", "ticks per second, last 1, 5 and 15 minutes (20 is perfect)", ""),
@@ -364,6 +366,48 @@ fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let next = if page < pages { format!("§7/help {}§8 for more, ", page + 1) } else { String::new() };
     lines.push(format!("§8{next}§7/help <command>§8 for one in full, or a topic: §7{}", topics.join(", ").to_lowercase()));
     lines
+}
+
+/// Commands of the game that change something, which other operators hear of.
+const TOLD: [&str; 47] = ["advancement", "ban", "bossbar", "clear", "clone", "damage", "data", "datapack", "deop", "difficulty", "effect", "enchant", "experience", "xp", "fill", "fillbiome", "forceload", "gamemode", "gamerule", "give", "item", "kick", "kill", "op", "pardon", "place", "playsound", "recipe", "reload", "ride", "save-all", "schedule", "scoreboard", "setblock", "setworldspawn", "spawnpoint", "spreadplayers", "stopsound", "summon", "tag", "team", "teleport", "tp", "tick", "time", "weather", "whitelist"];
+
+/// Tells the other operators, and the console with the `log_admin_commands` rule on, what a
+/// player's command did. Returns what the player is to see: nothing of success, with the
+/// `send_command_feedback` rule off.
+pub fn tell_admins(shared: &crate::state::Shared, name: &str, command: &str, lines: Vec<String>) -> Vec<String> {
+    use crate::gamerules::rule;
+    let mut words = command.trim_start_matches('/').split_whitespace().map(str::to_ascii_lowercase);
+    let first = words.next().unwrap_or_default();
+    let first = crate::script::bare(&first).to_owned();
+    let second = words.next();
+    // Only asking changes nothing.
+    let asks = matches!(second.as_deref(), Some("query" | "list" | "get")) || matches!(first.as_str(), "gamerule" | "difficulty") && words.next().is_none() && (first == "gamerule" || second.is_none());
+    let done = TOLD.contains(&first.as_str()) && !asks;
+    let feedback = shared.rules.on(rule::SEND_COMMAND_FEEDBACK);
+    if done {
+        if let Some(line) = lines.iter().find(|l| !l.is_empty() && !l.starts_with("! ") && !l.starts_with("# ")) {
+            let line = titan_protocol::text::strip_codes(line);
+            if feedback {
+                tell_operators(shared, name, &line, Some(name));
+            }
+            if shared.rules.on(rule::LOG_ADMIN_COMMANDS) {
+                tracing::info!("§7[{name}: {line}]");
+            }
+        }
+    }
+    if feedback || !(done || crate::script::NAMES.contains(&first.as_str())) {
+        return lines;
+    }
+    lines.into_iter().filter(|l| l.starts_with("! ")).collect()
+}
+
+/// `[Amy: Set the time to 1000]`, in grey, to every operator but `except`.
+pub fn tell_operators(shared: &crate::state::Shared, name: &str, line: &str, except: Option<&str>) {
+    for player in shared.players.names().into_iter().filter(|n| except != Some(n.as_str()) && crate::access::is_op(n)) {
+        if let Some((id, _)) = shared.players.entity_of(&player) {
+            shared.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("§7§o[{name}: {line}]"))));
+        }
+    }
 }
 
 /// Runs `/command` (given without the slash) and returns the reply lines.
@@ -744,22 +788,22 @@ fn time(command: &str, ctx: &Context<'_>) -> Vec<String> {
 }
 
 fn weather(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    const USAGE: &str = "! Usage: /weather <clear|rain|thunder> [how long, such as 600, 30s or 1d]";
     let Some(server) = ctx.server else { return needs_server() };
-    match command.split_whitespace().nth(1).map(str::to_ascii_lowercase).as_deref() {
-        Some("clear" | "sun") => {
-            server.set_weather(0);
-            vec!["Set the weather to §aclear".to_owned()]
-        }
-        Some("rain") => {
-            server.set_weather(1);
-            vec!["Set the weather to §arain".to_owned()]
-        }
-        Some("thunder") => {
-            server.set_weather(2);
-            vec!["Set the weather to §athunder".to_owned()]
-        }
-        _ => vec!["! Usage: /weather <clear|rain|thunder>".to_owned()],
-    }
+    let mut words = command.split_whitespace().skip(1);
+    let (kind, name) = match words.next().map(str::to_ascii_lowercase).as_deref() {
+        Some("clear" | "sun") => (0, "clear"),
+        Some("rain") => (1, "rain"),
+        Some("thunder") => (2, "thunder"),
+        _ => return vec![USAGE.to_owned()],
+    };
+    let ticks = match words.next().map(|w| crate::script::ticks(&mut crate::script::Reader::new(w), "How long")) {
+        None => None,
+        Some(Ok(n)) => Some(n.clamp(1, i64::from(i32::MAX)) as i32),
+        Some(Err(line)) => return vec![line],
+    };
+    server.skies.set(kind, ticks);
+    vec![format!("Set the weather to §a{name}")]
 }
 
 fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
@@ -796,12 +840,12 @@ fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let words: Vec<&str> = command.split_whitespace().skip(1).collect();
     match words.as_slice() {
         [] => {
-            let mut out = vec!["Game rules (§7grey: kept, but not used by Titan yet§r):".to_owned()];
+            let mut out = vec!["Game rules:".to_owned()];
             let listed: Vec<String> = crate::gamerules::RULES
                 .iter()
                 .map(|(rule, ..)| {
                     let value = rules.get(rule).unwrap_or_default();
-                    if crate::gamerules::USED.contains(rule) { format!("{rule}=§a{value}§r") } else { format!("§7{rule}={value}§r") }
+                    format!("{rule}=§a{value}§r")
                 })
                 .collect();
             out.extend(listed.chunks(4).map(|c| c.join(", ")));
@@ -827,9 +871,7 @@ fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 if rule == "advance_time" {
                     server.players.broadcast_everywhere(server.time_frame());
                 }
-                tracing::info!("§7[{}: set the game rule {rule} to {now}]", ctx.name);
-                let note = if crate::gamerules::USED.contains(&rule) { "" } else { " §7(kept, but Titan does not use it yet)" };
-                vec![format!("Game rule {rule} is now set to: §a{now}§r{note}")]
+                vec![format!("Game rule {rule} is now set to: §a{now}§r")]
             }
             Err(e) => vec![format!("! {e}")],
         },
@@ -1003,6 +1045,16 @@ fn lag(ctx: &Context<'_>) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_a_player_hears_of_a_command_goes_by_the_rules() {
+        let shared = crate::script::tests::flat(None);
+        let said = |command: &str| tell_admins(&shared, "Amy", command, vec!["Done".to_owned(), "! But not that".to_owned()]).len();
+        assert_eq!(said("time set day"), 2);
+        shared.rules.set("send_command_feedback", "false").unwrap();
+        assert_eq!(said("time set day"), 1, "only what went wrong");
+        assert_eq!(said("tps"), 2, "Titan's own still answer");
+    }
 
     #[test]
     fn players_who_are_not_operators_get_only_the_public_commands() {

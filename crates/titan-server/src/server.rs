@@ -202,6 +202,7 @@ async fn save_world(shared: &Arc<Shared>) {
     shared.maps.save();
     shared.script.save();
     shared.scoreboard.save();
+    shared.skies.save();
     shared.statistics.save();
     shared.advancements.save();
     // The creatures each dimension keeps, in its own folder.
@@ -1528,14 +1529,16 @@ mod tests {
         assert!(crate::fire::ignite(&shared, "flint_and_steel", (50, -61, 50), 1));
         assert_eq!(name((50, -60, 50)), "fire");
         assert_eq!(crate::fire::heat(&shared, (50, -60, 50)), 1.0);
-        for _ in 0..200 {
+        // On grass it goes out once it is old enough, which its turns decide by chance: far
+        // more of them than it needs, without waiting for the clock.
+        for _ in 0..500 {
             if name((50, -60, 50)) == "air" {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let fire = shared.world.block_at(50, -60, 50).unwrap();
+            crate::fire::tick(&shared, (50, -60, 50), fire);
         }
         assert_eq!(name((50, -60, 50)), "air", "it went out");
-        assert!(shared.burning.lock().unwrap().is_empty());
         assert!(!crate::fire::ignite(&shared, "stick", (50, -61, 50), 1), "a stick lights nothing");
     }
 
@@ -3067,6 +3070,22 @@ mod tests {
         assert_eq!(r.read_varint().unwrap(), 27, "a 3x3x3 box in one section");
         let reply = wait_for_chat(&mut alice, "Changed").await;
         assert!(reply.contains("27"), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn players_show_on_each_others_locator_bars_and_advancements_are_told() {
+        use titan_protocol::packets::play::TrackedWaypoint;
+        let (addr, _shutdown) = start().await;
+        let mut alice = login_and_join(addr, "Alice").await;
+        let _bob = login_and_join(addr, "Bob").await;
+        let shown = next_with_id(&mut alice, TrackedWaypoint::ID).await;
+        // Added, by an id, in the default style, no colour, by the block.
+        assert_eq!((shown[0], shown[1]), (0, 1));
+        assert_eq!(&shown[18..18 + 18], b"\x11minecraft:default");
+        assert_eq!(&shown[36..38], [0, 1]);
+        drop(_bob);
+        let gone = next_with_id(&mut alice, TrackedWaypoint::ID).await;
+        assert_eq!(gone[0], 1);
     }
 
     #[tokio::test]

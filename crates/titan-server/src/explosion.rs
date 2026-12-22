@@ -94,25 +94,34 @@ pub fn packet(center: (f64, f64, f64), power: f32, block_count: i32) -> Vec<u8> 
     out
 }
 
+/// What set an explosion off, which decides whether blocks go and how much of them is left.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum By {
+    /// A bed or an end crystal.
+    Block,
+    /// A creeper, a ghast's fireball, a wither: these leave the blocks alone with mob
+    /// griefing off, and hurt players more or less with the difficulty.
+    Monster,
+    Tnt,
+}
+
+/// What always comes out of an explosion whole.
+fn always_survives(name: &str) -> bool {
+    matches!(name, "beacon" | "conduit" | "dragon_egg" | "decorated_pot") || name.ends_with("shulker_box") || name.ends_with("_head") && name != "piston_head" || name.ends_with("_skull")
+}
+
 /// An explosion: blocks go (dropping what they drop), TNT caught in it is
 /// lit, and players and creatures near it are hurt and thrown back.
-pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32) {
-    explode_by(shared, center, power, true);
-}
-
-/// An explosion that may leave the blocks alone.
-pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_blocks: bool) {
-    blow(shared, center, power, breaks_blocks, false);
-}
-
-/// A monster's explosion (a creeper's, a ghast's fireball): it hurts players
-/// more or less with the difficulty, as the game does, and leaves the blocks
-/// alone with mob griefing off.
-pub fn explode_by_monster(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_blocks: bool) {
-    blow(shared, center, power, breaks_blocks, true);
-}
-
-fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_blocks: bool, by_monster: bool) {
+pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32, by: By) {
+    use crate::gamerules::rule;
+    let by_monster = by == By::Monster;
+    let breaks_blocks = !by_monster || shared.rules.on(rule::MOB_GRIEFING);
+    // With decay, only one item in `power` is left.
+    let decays = shared.rules.on(match by {
+        By::Block => rule::BLOCK_EXPLOSION_DROP_DECAY,
+        By::Monster => rule::MOB_EXPLOSION_DROP_DECAY,
+        By::Tnt => rule::TNT_EXPLOSION_DROP_DECAY,
+    });
     let blocks = shared.world.blocks();
     let hit = if breaks_blocks { reached(shared, center, power) } else { BTreeSet::new() };
     shared.players.broadcast_near(packet(center, power, hit.len() as i32).into(), center.0.floor() as i32, center.2.floor() as i32);
@@ -135,6 +144,10 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_blocks: boo
         }
         let property = |p: &str| blocks.property(state, p).map(str::to_owned);
         for (item, count) in crate::drops::drops_for_block(name, property, || shared.drops.roll()) {
+            let count = if decays && !always_survives(name) { (0..count).filter(|_| shared.drops.roll() <= 1.0 / f64::from(power)).count() as u32 } else { count };
+            if count == 0 {
+                continue;
+            }
             *loot.entry(item).or_default() += count;
         }
         let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
@@ -164,7 +177,7 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_blocks: boo
         }
     }
     shared.mobs.blast(shared, center, power);
-    if !by_monster || shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
+    if breaks_blocks {
         shared.props.blast(shared, center, power);
     }
 }
@@ -218,7 +231,7 @@ pub fn tick(shared: &Shared, now: i64) {
     }
     shared.players.broadcast(frame(&RemoveEntities { entity_ids: due.iter().map(|p| p.1).collect() }));
     for (_, _, at) in due {
-        explode(shared, (at.0, at.1 + 0.06, at.2), TNT_POWER);
+        explode(shared, (at.0, at.1 + 0.06, at.2), TNT_POWER, By::Tnt);
     }
 }
 
@@ -231,5 +244,21 @@ mod tests {
         assert_eq!(damage_at(0.0, 4.0), 57.0);
         assert!(damage_at(4.0, 4.0) < damage_at(1.0, 4.0));
         assert_eq!(damage_at(8.0, 4.0), 1.0);
+    }
+
+    #[test]
+    fn what_is_left_of_the_blocks_goes_by_the_rules() {
+        let left = |by: By, rule: &str, on: &str| {
+            let shared = crate::script::tests::flat(None);
+            let _ = shared.rules.set(rule, on);
+            explode(&shared, (0.5, -60.0, 0.5), 4.0, by);
+            let gone = (-8..8).flat_map(|x| (-64..-60).flat_map(move |y| (-8..8).map(move |z| (x, y, z)))).filter(|p| shared.world.block_at(p.0, p.1, p.2) == Some(0)).count();
+            (gone, shared.drops.seen().iter().filter_map(|d| shared.drops.stack(d.0)).map(|s| crate::drops::count_of(&s) as usize).sum::<usize>())
+        };
+        let (gone, whole) = left(By::Tnt, "tnt_explosion_drop_decay", "false");
+        assert!(gone > 20 && whole == gone, "{whole} of {gone}");
+        let (gone, some) = left(By::Block, "block_explosion_drop_decay", "true");
+        assert!(gone > 20 && some * 2 < gone, "{some} of {gone}");
+        assert_eq!(left(By::Monster, "mob_griefing", "false"), (0, 0));
     }
 }

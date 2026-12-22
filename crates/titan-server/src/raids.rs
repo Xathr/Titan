@@ -109,7 +109,7 @@ impl Raids {
     /// omen's level (its amplifier plus one). Returns whether a raid began.
     pub fn start(&self, shared: &Shared, at: (f64, f64, f64), omen: u8) -> bool {
         let mut raid = self.raid();
-        if raid.is_some() || shared.rules.difficulty() == 0 {
+        if raid.is_some() || shared.rules.difficulty() == 0 || !shared.rules.on(crate::gamerules::rule::RAIDS) {
             return false;
         }
         let groups = match shared.rules.difficulty() {
@@ -158,8 +158,8 @@ impl Raids {
             }
             return;
         }
-        // A raid nobody finishes in two days and a half is called off.
-        if now - r.began > LONGEST {
+        // A raid nobody finishes in two days and a half is called off, as is one the rules no longer allow.
+        if now - r.began > LONGEST || !shared.rules.on(crate::gamerules::rule::RAIDS) {
             shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Remove }));
             *guard = None;
             self.keep(None);

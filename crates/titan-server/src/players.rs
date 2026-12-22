@@ -182,6 +182,10 @@ struct Look {
     sprinting: bool,
     /// Spectators cannot be seen by other players.
     invisible: bool,
+    /// Nor those under an invisibility effect, but for what they wear and hold.
+    veiled: bool,
+    /// Outlined through walls, by a glowing effect.
+    glowing: bool,
     /// Burning: flames are drawn round the player.
     burning: bool,
     /// Which parts of the skin to show (cape, jacket, sleeves, legs, hat).
@@ -201,7 +205,7 @@ struct Look {
 
 impl Default for Look {
     fn default() -> Self {
-        Self { sneaking: false, sprinting: false, invisible: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false, swimming: false, squeezed: None }
+        Self { sneaking: false, sprinting: false, invisible: false, veiled: false, glowing: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false, swimming: false, squeezed: None }
     }
 }
 
@@ -209,7 +213,8 @@ impl Look {
     fn flags(&self) -> u8 {
         (if self.sneaking { entity_data::SNEAKING } else { 0 })
             | (if self.sprinting { entity_data::SPRINTING } else { 0 })
-            | (if self.invisible { entity_data::INVISIBLE } else { 0 })
+            | (if self.invisible || self.veiled { entity_data::INVISIBLE } else { 0 })
+            | (if self.glowing { entity_data::GLOWING } else { 0 })
             | (if self.burning { entity_data::ON_FIRE } else { 0 })
             | (if self.gliding { entity_data::FALL_FLYING } else { 0 })
             | (if self.swimming { entity_data::SWIMMING } else { 0 })
@@ -333,10 +338,27 @@ struct Member {
     health: f32,
     /// The recipes they know.
     book: crate::recipebook::Book,
+    /// Here for the first time: they start somewhere round the spawn.
+    fresh: bool,
 }
 
 /// A player as commands see them: uuid, entity id, name, how they are, where, and their experience.
 pub type Someone = (Uuid, i32, String, PluginView, (f64, f64, f64), u32);
+
+/// A player as the locator bar knows them.
+pub struct Seen {
+    pub uuid: Uuid,
+    pub id: i32,
+    pub name: String,
+    pub dim: u8,
+    pub pos: (f64, f64, f64),
+    pub spectator: bool,
+    /// Crouching, invisible, or with a head or carved pumpkin on.
+    pub hidden: bool,
+    /// How far they are seen, and see others.
+    pub transmits: f64,
+    pub receives: f64,
+}
 
 /// What a plugin may know of a player.
 pub struct PluginView {
@@ -720,6 +742,59 @@ impl Players {
             .collect()
     }
 
+    /// Everyone in the world, as the locator bar knows them.
+    pub fn seen_by_all(&self) -> Vec<Seen> {
+        let masked = |m: &Member| m.slots.get(&5).and_then(|raw| crate::container::item_of(raw)).and_then(crate::drops::item_name).is_some_and(|n| n == "carved_pumpkin" || n.ends_with("_head") || n.ends_with("_skull"));
+        self.members()
+            .iter()
+            .filter(|(_, m)| m.announced)
+            .map(|(uuid, m)| Seen { uuid: *uuid, id: m.entity_id, name: m.name.clone(), dim: m.dim, pos: (m.motion.x, m.motion.y, m.motion.z), spectator: m.game_mode == 3, hidden: m.look.sneaking || m.look.veiled || masked(m), transmits: 0.0, receives: 0.0 })
+            .collect()
+    }
+
+    /// Everyone here that can be pushed: who, where, and whether they are crouching.
+    pub fn solid_bodies(&self) -> Vec<(Uuid, (f64, f64, f64), bool)> {
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), m.look.sneaking)).collect()
+    }
+
+    pub fn game_mode_of(&self, uuid: Uuid) -> Option<i32> {
+        self.members().get(&uuid).map(|m| m.game_mode)
+    }
+
+    /// Whether a player is here and alive.
+    pub fn is_alive(&self, uuid: Uuid) -> bool {
+        self.members().get(&uuid).is_some_and(|m| m.health > 0.0)
+    }
+
+    /// Something everybody on the server hears, wherever they are (the wither appearing, say):
+    /// from no further off than 32 blocks, or beside them in another dimension. With the
+    /// `global_sound_events` rule off, only those near it.
+    pub fn global_event(&self, rules: &crate::gamerules::Rules, event: i32, pos: (i32, i32, i32)) {
+        use titan_protocol::packets::play::{GlobalLevelEvent, LevelEvent};
+        if !rules.on(crate::gamerules::rule::GLOBAL_SOUND_EVENTS) {
+            self.broadcast_near(frame(&LevelEvent { event, pos, data: 0 }), pos.0, pos.2);
+            return;
+        }
+        let centre = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
+        let heard: Vec<(i32, (f64, f64, f64))> = self.members().values().filter(|m| m.announced).map(|m| {
+            let at = (m.motion.x, m.motion.y, m.motion.z);
+            let way = (centre.0 - at.0, centre.1 - at.1, centre.2 - at.2);
+            let far = (way.0 * way.0 + way.1 * way.1 + way.2 * way.2).sqrt();
+            let from = if !self.sees(m) {
+                at
+            } else if far < 32.0 {
+                centre
+            } else {
+                (at.0 + way.0 / far * 32.0, at.1 + way.1 / far * 32.0, at.2 + way.2 / far * 32.0)
+            };
+            (m.entity_id, from)
+        }).collect();
+        for (id, from) in heard {
+            let pos = (from.0.floor() as i32, from.1.floor() as i32, from.2.floor() as i32);
+            self.send_to(id, frame(&GlobalLevelEvent(LevelEvent { event, pos, data: 0 })));
+        }
+    }
+
     /// A player, by name, as plugins see them.
     pub fn plugin_view(&self, name: &str) -> Option<PluginView> {
         let members = self.members();
@@ -934,6 +1009,11 @@ impl Players {
         self.members().values().filter(|m| m.announced && self.sees(m)).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()
     }
 
+    /// Where everyone who is not a spectator is.
+    pub fn lively(&self) -> Vec<(f64, f64, f64)> {
+        self.members().values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()
+    }
+
     /// Where a player is, with their name as spelt.
     pub fn position_of(&self, name: &str) -> Option<(String, (f64, f64, f64))> {
         let members = self.members();
@@ -1088,10 +1168,12 @@ impl Players {
         let mut saved_dim = 0;
         let mut book = crate::recipebook::Book::default();
         // A place saved in another world (one made again with another seed) would put them anywhere, even underground.
+        let mut fresh = saved.is_none();
         let saved = saved.map(|mut data| {
             if data.world_seed.is_some_and(|seed| Some(seed) != self.world_seed()) {
                 tracing::info!("§7{name}'s saved place is from another world; they start at the spawn");
                 data.position = spawn;
+                fresh = true;
                 data.bed = None;
                 data.dim = 0;
             }
@@ -1140,6 +1222,7 @@ impl Players {
                 spawn_forced,
                 dig: None,
                 dim: saved_dim,
+                fresh,
                 asleep_since: None,
                 effects_in: Vec::new(),
                 dig_speed: 1.0,
@@ -1627,6 +1710,12 @@ impl PlayerSlot<'_> {
         self.send_own_look();
     }
 
+    /// Whether an effect hides the player, or outlines them, for everyone to see.
+    pub fn set_veiled(&self, veiled: bool, glowing: bool) {
+        self.update_look(|look| (look.veiled, look.glowing) = (veiled, glowing));
+        self.send_own_look();
+    }
+
     /// The player's settings say which skin layers to show and which hand is main.
     pub fn set_client_info(&self, skin_parts: u8, main_hand: i32) {
         self.update_look(|look| {
@@ -1718,6 +1807,17 @@ impl PlayerSlot<'_> {
 
     /// Where the player's feet are, as last reported by the client.
     /// Moves the player before they have joined (to a safe place to stand).
+    /// Whether the player has never been here before (asked once).
+    pub fn take_fresh(&self) -> bool {
+        self.players.members().get_mut(&self.uuid).is_some_and(|m| std::mem::take(&mut m.fresh))
+    }
+
+    pub fn set_start(&self, at: (f64, f64, f64)) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            (m.motion.x, m.motion.y, m.motion.z) = at;
+        }
+    }
+
     pub fn set_start_height(&self, y: f64) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.motion.y = y;

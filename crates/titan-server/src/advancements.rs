@@ -40,6 +40,8 @@ struct Advancement {
     icon: String,
     frame: String,
     toast: bool,
+    /// Whether everyone is told in chat.
+    chat: bool,
     hidden: bool,
     background: Option<String>,
     criteria: BTreeMap<String, Criterion>,
@@ -108,6 +110,7 @@ impl Advancement {
             icon: shown["icon"]["id"].as_str().map(bare).unwrap_or_default(),
             frame: shown["frame"].as_str().unwrap_or("task").to_owned(),
             toast: shown["show_toast"].as_bool().unwrap_or(true),
+            chat: shown["announce_to_chat"].as_bool().unwrap_or(true),
             hidden: shown["hidden"].as_bool().unwrap_or(false),
             background: shown["background"].as_str().map(str::to_owned),
             criteria,
@@ -678,6 +681,31 @@ pub fn award(shared: &crate::state::Shared, player: Uuid, trigger: &str, e: &Eve
     completed(shared);
 }
 
+#[cfg(test)]
+pub fn announcement_sample() -> Vec<u8> {
+    let a = games().iter().find(|a| a.id == "story/mine_stone").unwrap();
+    crate::nbt::write_network(&announcement(a, "Amy"))
+}
+
+/// "Amy has made the advancement [Stone Age]", with what it is about on the name.
+fn announcement(a: &Advancement, name: &str) -> crate::nbt::Tag {
+    use crate::nbt::Tag;
+    let field = |k: &str, v: Tag| (k.to_owned(), v);
+    let say = |s: &str| Tag::String(s.to_owned());
+    // The game's own texts are keys each player's game translates; a pack's are as written.
+    let text = |s: &str| field(if a.pack { "text" } else { "translate" }, say(s));
+    let kind = if matches!(a.frame.as_str(), "challenge" | "goal") { a.frame.as_str() } else { "task" };
+    let color = field("color", say(if kind == "challenge" { "dark_purple" } else { "green" }));
+    let tip = Tag::Compound(vec![field("text", say("")), field("extra", Tag::List(vec![
+        Tag::Compound(vec![text(&a.title), color.clone()]),
+        Tag::Compound(vec![field("text", say("\n"))]),
+        Tag::Compound(vec![text(&a.description)]),
+    ]))]);
+    let title = Tag::Compound(vec![text(&a.title), field("hover_event", Tag::Compound(vec![field("action", say("show_text")), field("value", tip)]))]);
+    let bracketed = Tag::Compound(vec![field("translate", say("chat.square_brackets")), field("with", Tag::List(vec![title])), color]);
+    Tag::Compound(vec![field("translate", say(&format!("chat.type.advancement.{kind}"))), field("with", Tag::List(vec![Tag::Compound(vec![field("text", say(name))]), bracketed]))])
+}
+
 /// What follows from advancements just completed: a data pack's rewards, and plugins hearing of them.
 fn completed(shared: &crate::state::Shared) {
     // (Recipes, which every player unlocks, are left out.)
@@ -688,6 +716,11 @@ fn completed(shared: &crate::state::Shared) {
             shared.players.award_xp(*who, a.reward.1);
         }
         crate::recipebook::learn_named(shared, *who, &a.teaches);
+        if a.chat && !a.unseen && !a.title.is_empty() && shared.rules.on(crate::gamerules::rule::SHOW_ADVANCEMENTS) {
+            if let Some(name) = shared.players.name_of_uuid(*who) {
+                shared.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::SystemChatNbt { nbt: crate::nbt::write_network(&announcement(a, &name)), overlay: false }));
+            }
+        }
         if let (Some(function), Some(shared)) = (&a.reward.0, shared.arc()) {
             shared.script.reward(*who, function);
         }

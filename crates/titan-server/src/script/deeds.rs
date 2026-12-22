@@ -889,6 +889,10 @@ pub fn summon(src: &Source, r: &mut Reader<'_>) -> Deed {
     let at = if done(r) { src.pos } else { position(src, r)? };
     let nbt = if done(r) { None } else { Some(r.tag()?) };
     end(r)?;
+    if bare(kind) == "lightning_bolt" {
+        crate::weather::strike(&src.shared, at, false);
+        return Ok((1, "Summoned new Lightning Bolt".to_owned()));
+    }
     match make(src, kind, at, nbt.as_ref()) {
         Ok(b) => Ok((1, format!("Summoned new {} at {:.1} {:.1} {:.1}", b.name, at.0, at.1, at.2))),
         Err(line) => Err(line),

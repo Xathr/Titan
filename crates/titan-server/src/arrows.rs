@@ -107,6 +107,7 @@ pub fn tick(shared: &Shared) {
     let mut gone = Vec::new();
     let mut struck: Vec<Struck> = Vec::new();
     let mut landed: Vec<Vec3> = Vec::new();
+    let mut broken = Vec::new();
     arrows.retain_mut(|a| {
         a.age += 1;
         // In a few short steps, so a fast arrow does not pass through things.
@@ -139,6 +140,7 @@ pub fn tick(shared: &Shared) {
             if blocked {
                 // A target block gives a signal by how well it was hit.
                 crate::redstone::hit_target(shared, cell, a.pos);
+                broken.push((cell, a.by.map(|b| b.0)));
             }
             if blocked || a.age > LIFETIME {
                 if let Some(sound) = crate::sounds::id("entity.arrow.hit").filter(|_| blocked) {
@@ -157,6 +159,9 @@ pub fn tick(shared: &Shared) {
         true
     });
     drop(arrows);
+    for (cell, by) in broken {
+        crate::building::hit_by_projectile(shared, cell, by);
+    }
     if !gone.is_empty() {
         shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
     }

@@ -194,6 +194,10 @@ impl Shots {
         }
         let griefing = shared.rules.on(crate::gamerules::rule::MOB_GRIEFING);
         for (kind, at, player, creature, returned, owner) in landed {
+            // (A shulker's bullet and a llama's spit break nothing.)
+            if player.is_none() && creature.is_none() && kind != Kind::Bullet {
+                crate::building::hit_by_projectile(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32), returned.map(|r| r.0));
+            }
             match kind {
                 Kind::Fireball => {
                     if let Some(p) = player {
@@ -202,7 +206,7 @@ impl Shots {
                     if let Some(c) = creature {
                         shared.mobs.shot(shared, c, at, returned, 6.0);
                     }
-                    crate::explosion::explode_by_monster(shared, at, 1.0, griefing);
+                    crate::explosion::explode(shared, at, 1.0, crate::explosion::By::Monster);
                     // It leaves fires round where it went off.
                     if griefing {
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
@@ -245,7 +249,7 @@ impl Shots {
                     if let Some(c) = creature {
                         shared.mobs.shot(shared, c, at, returned, 8.0);
                     }
-                    crate::explosion::explode_by_monster(shared, at, 1.0, griefing);
+                    crate::explosion::explode(shared, at, 1.0, crate::explosion::By::Monster);
                 }
                 Kind::WindCharge => {
                     if let Some(p) = player {

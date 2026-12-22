@@ -94,6 +94,100 @@ pub fn advance_sapling(shared: &Shared, pos: Pos) -> bool {
     }
 }
 
+/// The four ways round, each the next clockwise.
+const ROUND: [(Pos, &str); 4] = [((0, 0, -1), "north"), ((1, 0, 0), "east"), ((0, 0, 1), "south"), ((-1, 0, 0), "west")];
+
+/// A vine spreads: sideways round what it hangs on, up, or down. Too many near and it stays as it is.
+fn vine_grows(shared: &Shared, pos: Pos, state: u16) {
+    let chance = crate::enchant::chance;
+    let blocks = shared.world.blocks();
+    let at = |p: Pos| shared.world.block_at_resident(p.0, p.1, p.2);
+    let empty = |p: Pos| at(p).is_some_and(|s| blocks.is_air(s));
+    let add = |p: Pos, d: Pos| (p.0 + d.0, p.1 + d.1, p.2 + d.2);
+    let back = |d: Pos| (-d.0, -d.1, -d.2);
+    let has = |s: u16, face: &str| blocks.property(s, face) == Some("true");
+    // Whether a vine beside `p` could hang on it, `p` being that way from the vine.
+    let holds = |p: Pos, way: Pos| at(p).is_some_and(|s| crate::physics::face_full(s, back(way)));
+    let Some(plain) = blocks.state_of("vine") else { return };
+    let room = || {
+        let mut found = 0;
+        (-4..=4).all(|x| (-1..=1).all(|y| (-4..=4).all(|z| {
+            found += u32::from(at(add(pos, (x, y, z))).is_some_and(|s| blocks.name_of(s) == "vine"));
+            found < 5
+        })))
+    };
+    let place = |p: Pos, on: u16, face: &str| {
+        let _ = shared.edit_block(p, blocks.changed(on, &[(face, "true")]));
+    };
+    let above = add(pos, (0, 1, 0));
+    match chance(6) {
+        n @ 0..=3 if !has(state, ROUND[n as usize].1) => {
+            let n = n as usize;
+            if !room() {
+                return;
+            }
+            let (way, face) = ROUND[n];
+            let next = add(pos, way);
+            if !empty(next) {
+                if holds(next, way) {
+                    place(pos, state, face);
+                }
+                return;
+            }
+            let (cw, ccw, opposite) = (ROUND[(n + 1) % 4], ROUND[(n + 3) % 4], ROUND[(n + 2) % 4]);
+            for turn in [cw, ccw] {
+                if has(state, turn.1) && holds(add(next, turn.0), turn.0) {
+                    return place(next, plain, turn.1);
+                }
+            }
+            for turn in [cw, ccw] {
+                let corner = add(next, turn.0);
+                if has(state, turn.1) && empty(corner) && holds(add(pos, turn.0), opposite.0) {
+                    return place(corner, plain, opposite.1);
+                }
+            }
+            if chance(20) == 0 && holds(add(next, (0, 1, 0)), (0, 1, 0)) {
+                place(next, plain, "up");
+            }
+            return;
+        }
+        4 if pos.1 < 319 => {
+            if holds(above, (0, 1, 0)) {
+                return place(pos, state, "up");
+            }
+            if empty(above) {
+                if !room() {
+                    return;
+                }
+                let mut up = state;
+                for (d, face) in ROUND {
+                    if chance(2) == 0 || !holds(add(above, d), d) {
+                        up = blocks.changed(up, &[(face, "false")]);
+                    }
+                }
+                if ROUND.iter().any(|(_, face)| has(up, face)) {
+                    let _ = shared.edit_block(above, up);
+                }
+                return;
+            }
+        }
+        _ => {}
+    }
+    // Down: onto the vine below, or into the open, with some of its own faces.
+    let below = add(pos, (0, -1, 0));
+    let Some(under) = at(below).filter(|s| blocks.is_air(*s) || blocks.name_of(*s) == "vine") else { return };
+    let before = if blocks.is_air(under) { plain } else { under };
+    let mut after = before;
+    for (_, face) in ROUND {
+        if chance(2) == 1 && has(state, face) {
+            after = blocks.changed(after, &[(face, "true")]);
+        }
+    }
+    if after != before && ROUND.iter().any(|(_, face)| has(after, face)) {
+        let _ = shared.edit_block(below, after);
+    }
+}
+
 /// What one look at the block at `pos` does.
 fn visit(shared: &Shared, pos: Pos, chance: u64) {
     let blocks = shared.world.blocks();
@@ -127,7 +221,7 @@ fn visit(shared: &Shared, pos: Pos, chance: u64) {
         }
         "farmland" => {
             let moisture: u32 = blocks.property(state, "moisture").and_then(|m| m.parse().ok()).unwrap_or(0);
-            if crate::farming::water_near(shared, pos) {
+            if crate::farming::water_near(shared, pos) || crate::weather::rain_on(shared, (pos.0, pos.1 + 1, pos.2)) {
                 if moisture < 7 {
                     let _ = shared.edit_block(pos, blocks.changed(state, &[("moisture", "7")]));
                 }
@@ -138,6 +232,19 @@ fn visit(shared: &Shared, pos: Pos, chance: u64) {
                 if let Some(dirt) = blocks.state_of("dirt") {
                     let _ = shared.edit_block(pos, dirt);
                 }
+            }
+        }
+        "vine" if chance % 4 == 0 && shared.rules.on(crate::gamerules::rule::SPREAD_VINES) => vine_grows(shared, pos, state),
+        // (Twice, as the game asks both the block and the fluid in it.)
+        "lava" => {
+            crate::fire::lava_spits(shared, pos);
+            crate::fire::lava_spits(shared, pos);
+        }
+        // Snow and ice melt by a torch or in other bright light of blocks.
+        "snow" | "ice" if shared.mobs.light_ready(shared, (pos.0 >> 4, pos.2 >> 4)) => {
+            let bright = shared.world.light_kept(pos.0, pos.1, pos.2).is_some_and(|l| l.1 > if name == "ice" { 10 } else { 11 });
+            if bright {
+                let _ = shared.edit_block(pos, if name == "ice" && shared.dim != 1 { blocks.state_of("water").unwrap_or(0) } else { 0 });
             }
         }
         // One look in seven moves a sapling on, as in the game.

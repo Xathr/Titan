@@ -1434,6 +1434,7 @@ pub mod entity_data {
     /// Swimming (sprinting under water).
     pub const SWIMMING: u8 = 1 << 4;
     pub const INVISIBLE: u8 = 1 << 5;
+    pub const GLOWING: u8 = 1 << 6;
     /// Gliding with an elytra.
     pub const FALL_FLYING: u8 = 1 << 7;
 
@@ -3371,6 +3372,95 @@ impl Encode for LevelEvent {
         out.write_i64(pack_position(self.pos.0, self.pos.1, self.pos.2));
         out.write_i32(self.data);
         out.write_bool(false);
+    }
+}
+
+/// A [`LevelEvent`] heard however far away it is (the wither appearing, say).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalLevelEvent(pub LevelEvent);
+
+impl Packet for GlobalLevelEvent {
+    const ID: i32 = LevelEvent::ID;
+}
+
+impl Encode for GlobalLevelEvent {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.0.encode(out);
+        if let Some(global) = out.last_mut() {
+            *global = 1;
+        }
+    }
+}
+
+/// What a waypoint packet does: adds a player to the locator bar, takes them off, or moves them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaypointOperation {
+    Track,
+    Untrack,
+    Update,
+}
+
+/// Where someone on the locator bar is, as exactly as they are to be known.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WaypointPlace {
+    Nowhere,
+    Block((i32, i32, i32)),
+    Chunk(i32, i32),
+    /// The direction only, as a yaw in radians.
+    Azimuth(f32),
+}
+
+/// Clientbound, Play state, ID 0x8E (Waypoint): someone on the locator bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackedWaypoint {
+    pub operation: WaypointOperation,
+    pub who: Uuid,
+    pub style: String,
+    /// Their colour; by default the game picks one by who they are.
+    pub color: Option<i32>,
+    pub place: WaypointPlace,
+}
+
+impl TrackedWaypoint {
+    /// Takes someone off the bar.
+    pub fn gone(who: Uuid) -> Self {
+        Self { operation: WaypointOperation::Untrack, who, style: "minecraft:default".to_owned(), color: None, place: WaypointPlace::Nowhere }
+    }
+}
+
+impl Packet for TrackedWaypoint {
+    const ID: i32 = 0x8E;
+}
+
+impl Encode for TrackedWaypoint {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.operation as i32);
+        // (A name could stand here instead of an id.)
+        out.write_bool(true);
+        out.write_uuid(self.who);
+        out.write_string(&self.style);
+        out.write_bool(self.color.is_some());
+        if let Some(color) = self.color {
+            out.write_bytes(&[(color >> 16) as u8, (color >> 8) as u8, color as u8]);
+        }
+        match self.place {
+            WaypointPlace::Nowhere => out.write_varint(0),
+            WaypointPlace::Block((x, y, z)) => {
+                out.write_varint(1);
+                out.write_varint(x);
+                out.write_varint(y);
+                out.write_varint(z);
+            }
+            WaypointPlace::Chunk(x, z) => {
+                out.write_varint(2);
+                out.write_varint(x);
+                out.write_varint(z);
+            }
+            WaypointPlace::Azimuth(angle) => {
+                out.write_varint(3);
+                out.write_f32(angle);
+            }
+        }
     }
 }
 

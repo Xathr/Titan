@@ -22,10 +22,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
 
 pub use select::{Being, Who};
-use snbt::Reader;
+pub use snbt::Reader;
 pub use function::{reload, run_for, tick as run_functions};
-pub use packs::{from_json, game_item_tag};
-pub use state::{Script, keep_forced};
+pub use packs::{from_json, game_block_tag, game_item_tag};
+pub use state::{Script, keep_forced, ticks};
 
 use crate::state::Shared;
 
@@ -331,8 +331,8 @@ pub fn words(command: &str) -> Vec<&str> {
 }
 
 /// The commands run here rather than in `commands.rs`.
-pub const NAMES: [&str; 50] = [
-    "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack",
+pub const NAMES: [&str; 51] = [
+    "waypoint", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack",
     // These were there before, and take every selector and tell their number from here.
     "tp", "teleport", "kill", "give", "xp", "experience", "effect", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "summon", "setblock", "fill", "say", "me", "seed", "time", "tellraw", "title",
 ];
@@ -391,6 +391,7 @@ pub fn run(src: &Source, line: &str) -> Out {
         "tellraw" => rich::tellraw(src, r),
         "title" if !r.rest().contains(" times ") && !r.rest().ends_with(" clear") && !r.rest().ends_with(" reset") => rich::title(src, r),
         "stopwatch" => state::stopwatch(src, r),
+        "waypoint" => crate::locator::command(src, r),
         "tick" => state::tick(src, r),
         "forceload" => state::forceload(src, r),
         "setblock" => land::set_block(src, r),
@@ -437,4 +438,4 @@ pub fn deep<R: Send>(f: impl FnOnce() -> R + Send) -> Option<R> {
 }
 
 #[cfg(test)]
-mod tests;
+pub mod tests;

@@ -1,6 +1,6 @@
 //! State shared by every connection.
 
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -99,6 +99,8 @@ pub struct Shared {
     pub vaults: crate::archaeology::Vaults,
     /// Fireballs and shulker bullets in flight.
     pub shots: crate::shots::Shots,
+    /// Who shows on whose locator bar, in every dimension.
+    pub locator: Arc<crate::locator::Locator>,
     /// Sculk shriekers, their warnings, and the warden they call.
     pub sculk: crate::sculk::Sculk,
     /// A raid on a village, if one is on.
@@ -120,7 +122,8 @@ pub struct Shared {
     /// Ticks the clock has been moved by `/time`.
     time_offset: Arc<AtomicI64>,
     /// 0 clear, 1 rain, 2 thunder.
-    weather: Arc<AtomicU8>,
+    /// The weather, and lightning on its way.
+    pub skies: Arc<crate::weather::Skies>,
     next_entity_id: Arc<AtomicI32>,
     pub stats: Arc<crate::stats::Stats>,
     /// Present when `online_mode` is on.
@@ -132,8 +135,6 @@ pub struct Shared {
     pub falling: std::sync::Mutex<Vec<crate::gravity::Falling>>,
     /// Arrows in flight.
     pub arrows: std::sync::Mutex<Vec<crate::arrows::Arrow>>,
-    /// Fires that are burning.
-    pub burning: std::sync::Mutex<Vec<crate::fire::Burning>>,
     /// TNT that has been lit.
     pub primed: std::sync::Mutex<Vec<crate::explosion::Primed>>,
     /// Leaves that have lost their tree, and when each goes.
@@ -232,6 +233,7 @@ impl Shared {
                 props
             },
             shots: Default::default(),
+            locator: Default::default(),
             sculk: Default::default(),
             raids: crate::raids::Raids::load(world_folder.clone()),
             vaults: {
@@ -277,12 +279,11 @@ impl Shared {
             overworld_clock,
             world_ticks: Arc::default(),
             time_offset: Arc::default(),
-            weather: Arc::default(),
+            skies: Arc::new(crate::weather::Skies::load(world_folder.clone())),
             scheduled: std::sync::Mutex::default(),
             falling: std::sync::Mutex::default(),
             decaying: std::sync::Mutex::default(),
             primed: std::sync::Mutex::default(),
-            burning: std::sync::Mutex::default(),
             arrows: std::sync::Mutex::default(),
             stats: Arc::new(crate::stats::Stats::new()),
             next_entity_id: next_id.clone(),
@@ -347,6 +348,7 @@ impl Shared {
                 props
             },
             shots: Default::default(),
+            locator: self.locator.clone(),
             sculk: Default::default(),
             raids: Default::default(),
             vaults: {
@@ -386,12 +388,11 @@ impl Shared {
             overworld_clock: self.overworld_clock,
             world_ticks: self.world_ticks.clone(),
             time_offset: self.time_offset.clone(),
-            weather: self.weather.clone(),
+            skies: self.skies.clone(),
             scheduled: std::sync::Mutex::default(),
             falling: std::sync::Mutex::default(),
             decaying: std::sync::Mutex::default(),
             primed: std::sync::Mutex::default(),
-            burning: std::sync::Mutex::default(),
             arrows: std::sync::Mutex::default(),
             stats: self.stats.clone(),
             next_entity_id: self.next_entity_id.clone(),
@@ -560,6 +561,8 @@ impl Shared {
                 }
             } else if crate::redstone::scheduled(self, pos) {
                 // A redstone part's time came.
+            } else if crate::fire::burns(state) {
+                crate::fire::tick(self, pos, state);
             } else if blocks.fluid_of(state).is_some() {
                 crate::fluid::tick(self, pos, &mut changed);
             }
@@ -594,6 +597,7 @@ impl Shared {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
             crate::portal::neighbour_changed(self, pos);
+            crate::fire::neighbour_changed(self, pos, state);
             if log_before && !crate::leaves::is_log(self.world.blocks().name_of(state)) {
                 crate::leaves::log_removed(self, pos);
             }
@@ -655,31 +659,20 @@ impl Shared {
     }
 
     pub fn weather(&self) -> u8 {
-        self.weather.load(Ordering::Relaxed)
+        self.skies.shown()
     }
 
-    /// What a client must be told to show the weather: 0 clear, 1 rain, 2 thunder.
+    /// What a client must be told to show the weather as it is.
     pub fn weather_frames(&self) -> Vec<Frame> {
         use titan_protocol::packets::play::GameEvent;
-        let weather = self.weather();
+        let (rain, thunder) = self.skies.levels();
         let mut frames = Vec::new();
-        if weather > 0 {
+        if self.weather() > 0 {
             frames.push(frame(&GameEvent { event: GameEvent::BEGIN_RAINING, value: 0.0 }));
         }
-        frames.push(frame(&GameEvent { event: GameEvent::RAIN_LEVEL, value: if weather > 0 { 1.0 } else { 0.0 } }));
-        frames.push(frame(&GameEvent { event: GameEvent::THUNDER_LEVEL, value: if weather > 1 { 1.0 } else { 0.0 } }));
+        frames.push(frame(&GameEvent { event: GameEvent::RAIN_LEVEL, value: rain }));
+        frames.push(frame(&GameEvent { event: GameEvent::THUNDER_LEVEL, value: thunder }));
         frames
-    }
-
-    pub fn set_weather(&self, weather: u8) {
-        use titan_protocol::packets::play::GameEvent;
-        let before = self.weather.swap(weather, Ordering::Relaxed);
-        if before > 0 && weather == 0 {
-            self.players.broadcast_everywhere(frame(&GameEvent { event: GameEvent::END_RAINING, value: 0.0 }));
-        }
-        for f in self.weather_frames() {
-            self.players.broadcast_everywhere(f);
-        }
     }
 }
 

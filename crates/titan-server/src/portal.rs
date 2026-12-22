@@ -415,7 +415,7 @@ fn open_end_portal(shared: &Shared, frame_pos: Pos) {
             let Some(portal) = blocks.state_of("end_portal") else { return };
             let edits: Vec<(Pos, u16)> = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| ((centre.0 + dx, centre.1, centre.2 + dz), portal))).collect();
             shared.edit_many(&edits);
-            sound(shared, "block.end_portal.spawn", centre);
+            shared.players.global_event(&shared.rules, 1038, centre);
             return;
         }
     }

@@ -93,6 +93,7 @@ pub async fn run(shared: Arc<Shared>) {
         shared.plugins.deliver_network(&shared);
         lap.mark("plugin network");
         shared.players.sync_entities();
+        shared.locator.tick(&shared, ticks);
         lap.mark("entity sync");
         if ticks % CLOCK_SYNC_TICKS == 0 {
             shared.players.broadcast_everywhere(shared.time_frame());
@@ -145,6 +146,8 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         if ticks % 20 == 0 {
             crate::script::blocks::wake(shared);
         }
+        crate::weather::tick(shared, ticks);
+        lap.mark("weather");
         shared.run_scheduled(ticks);
         lap.mark("scheduled blocks");
         crate::redstone::tick(shared, ticks);
@@ -169,8 +172,6 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         lap.mark("leaves");
         crate::explosion::tick(shared, ticks);
         lap.mark("explosions");
-        crate::fire::tick(shared, ticks);
-        lap.mark("fire");
         crate::arrows::tick(shared);
         shared.shots.tick(shared);
         lap.mark("arrows and shots");
@@ -205,6 +206,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
                 world.world.block_at(cx * 16, 64, cz * 16);
             });
         }
+        shared.mobs.crowd(shared);
         // Owners hear of their pets' deaths, as players hear of each other's.
         for (owner, called, cause, killer) in shared.mobs.take_obituaries() {
             if !shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {

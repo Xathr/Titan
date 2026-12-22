@@ -106,6 +106,20 @@ impl Throwables {
         let players = shared.players.targets_all();
         let bodies = shared.mobs.bodies();
         let mut landed = Vec::new();
+        // Pearls go with whoever threw them.
+        if shared.rules.on(crate::gamerules::rule::PEARLS_VANISH) {
+            let mut gone = Vec::new();
+            list.retain(|t| {
+                let stays = t.kind != Kind::Pearl || shared.players.entity_id_of(t.thrower.0).is_none() || shared.players.is_alive(t.thrower.0);
+                if !stays {
+                    gone.push(t.id);
+                }
+                stays
+            });
+            if !gone.is_empty() {
+                shared.players.broadcast(frame(&titan_protocol::packets::play::RemoveEntities { entity_ids: gone }));
+            }
+        }
         for (i, t) in list.iter_mut().enumerate() {
             t.age += 1;
             // Along this tick's path in small steps, so nothing fast flies through a thin target.
@@ -193,6 +207,12 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
         },
         _ => {}
     }
+    if matches!((t.kind, what), (Kind::Snowball | Kind::Egg, Landed::Block)) {
+        // (It stopped just short of what it hit.)
+        let speed = (t.vel.0.powi(2) + t.vel.1.powi(2) + t.vel.2.powi(2)).sqrt().max(0.01);
+        let on = |v: f64, d: f64| (v + d / speed * 0.3).floor() as i32;
+        crate::building::hit_by_projectile(shared, (on(t.pos.0, t.vel.0), on(t.pos.1, t.vel.1), on(t.pos.2, t.vel.2)), Some(t.thrower.0));
+    }
     match t.kind {
         // One egg in eight hatches a chick, and one of those in thirty-two four of them.
         Kind::Egg => {
@@ -265,6 +285,28 @@ mod tests {
         assert!(x.abs() < 1.0 && (15.0..35.0).contains(&z) && (-61.0..-59.0).contains(&y), "landed at {x} {y} {z}");
         assert_eq!(slot.take_harm(), Some((5.0, "ender_pearl")));
         assert!(launch(Kind::Bottle, 0.0, 0.0).1 > 0.2, "a bottle goes up a little");
+        // A dead player's pearl is gone, unless the rule says otherwise.
+        let throw = || shared.throws.throw(&shared, Kind::Pearl, (slot.uuid(), slot.entity_id()), (0.5, -58.38, 0.5), (0.0, 0.0), crate::drops::stack_of(1, 1));
+        let left = || shared.throws.list.lock().unwrap().len();
+        slot.set_health(0.0);
+        shared.rules.set("ender_pearls_vanish_on_death", "false").unwrap();
+        throw();
+        shared.throws.tick(&shared);
+        assert_eq!(left(), 1);
+        shared.rules.set("ender_pearls_vanish_on_death", "true").unwrap();
+        shared.throws.tick(&shared);
+        assert_eq!(left(), 0);
+        // A snowball breaks a decorated pot, if it may.
+        let blocks = shared.world.blocks();
+        for (rule, breaks) in [("false", false), ("true", true)] {
+            shared.rules.set("projectiles_can_break_blocks", rule).unwrap();
+            shared.edit_block((0, -59, 4), blocks.state_of("decorated_pot").unwrap()).unwrap();
+            shared.throws.throw(&shared, Kind::Snowball, (slot.uuid(), slot.entity_id()), (0.5, -58.38, 0.5), (0.0, 0.0), crate::drops::stack_of(1, 1));
+            for _ in 0..10 {
+                shared.throws.tick(&shared);
+            }
+            assert_eq!(shared.world.block_at(0, -59, 4) == Some(0), breaks);
+        }
         std::mem::forget(slot);
     }
 }

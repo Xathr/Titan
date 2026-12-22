@@ -75,7 +75,7 @@ fn perform(shared: &Arc<Shared>, at: Cell, way: Cell) -> bool {
         said = out.lines.last().map(|l| titan_protocol::text::strip_codes(l.trim_start_matches("! ")));
         if shared.rules.on(crate::gamerules::rule::COMMAND_BLOCK_OUTPUT) && success > 0 {
             if let Some(line) = &said {
-                tell_operators(shared, &src.name, line);
+                crate::commands::tell_operators(shared, &src.name, line, None);
             }
         }
     }
@@ -94,14 +94,6 @@ fn perform(shared: &Arc<Shared>, at: Cell, way: Cell) -> bool {
 fn clock() -> String {
     let s = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) % 86_400;
     format!("{:02}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60)
-}
-
-fn tell_operators(shared: &Shared, name: &str, line: &str) {
-    for player in shared.players.names().into_iter().filter(|n| crate::access::is_op(n)) {
-        if let Some((id, _)) = shared.players.entity_of(&player) {
-            shared.players.send_to(id, frame(&titan_protocol::packets::play::SystemChat::styled(format!("§7§o[{name}: {line}]"))));
-        }
-    }
 }
 
 /// A command block's time came: it runs, and the chain it starts.

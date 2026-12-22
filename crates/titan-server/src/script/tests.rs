@@ -3,7 +3,7 @@ use std::sync::Arc;
 use super::*;
 use crate::nbt::Tag;
 
-fn flat(dir: Option<&std::path::Path>) -> Arc<Shared> {
+pub fn flat(dir: Option<&std::path::Path>) -> Arc<Shared> {
     let config = crate::config::Config { world_dir: dir.map(std::path::Path::to_path_buf).unwrap_or_default(), world_type: "flat".to_owned(), online_mode: false, plugins: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
     let shared = Shared::new(config, Default::default()).unwrap().with_nether().unwrap();
     shared.scoreboard.add_objective(&shared.players, "n", "dummy", "n").unwrap();

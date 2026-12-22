@@ -49,6 +49,12 @@ impl Shape {
         let dz = (z - self.center.1).abs() - half;
         dx.max(dz).max(0.0)
     }
+
+    /// How far inside its nearest edge a spot is (less than 0 outside).
+    fn inside_by(&self, (x, z): (f64, f64), now: i64) -> f64 {
+        let half = self.size(now) / 2.0;
+        half - (x - self.center.0).abs().max((z - self.center.1).abs())
+    }
 }
 
 #[derive(Default)]
@@ -69,6 +75,10 @@ impl Border {
             }
         }
         Self { shape: Mutex::new(shape), file: Mutex::new(file) }
+    }
+
+    pub fn inside_by(&self, at: (f64, f64), now: i64) -> f64 {
+        self.shape().inside_by(at, now)
     }
 
     pub fn shape(&self) -> Shape {
