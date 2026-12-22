@@ -72,7 +72,10 @@ impl Wg {
     }
 
     fn next_int_bounded(&mut self, bound: i32) -> i32 {
-        assert!(bound > 0, "bound must be positive");
+        // (Only data that is wrong asks for a number below none.)
+        if bound <= 0 {
+            return 0;
+        }
         if bound & (bound - 1) == 0 {
             return ((i64::from(bound) * i64::from(self.bits(31))) >> 31) as i32;
         }
@@ -822,6 +825,11 @@ struct Plant {
 }
 
 /// The plants the features here can place, by block name (without properties).
+impl Plant {
+    /// Any other block: it stands wherever it is put.
+    const ANY: Self = Self { needs: Needs::Nothing, double: false };
+}
+
 fn plant_named(base: &str) -> Option<Plant> {
     let single = |needs| Some(Plant { needs, double: false });
     let double = Some(Plant { needs: Needs::Vegetation, double: true });
@@ -1477,7 +1485,7 @@ fn parse_ore(data: &Data, config: &Value, palette: &mut Palette) -> Option<Ore> 
 fn parse_plant(state: &Value, palette: &mut Palette) -> Option<(u16, Option<u16>)> {
     let spec = state_spec(state)?;
     let base = base_name(&spec).to_owned();
-    let plant = plant_named(&base)?;
+    let plant = plant_named(&base).unwrap_or(Plant::ANY);
     if base == "small_dripleaf" {
         // It keeps the way it faces, and comes with water in it or without.
         let facing = state.get("properties").or_else(|| state.get("Properties")).and_then(|p| p.get("facing")).and_then(Value::as_str).unwrap_or("north");
@@ -1505,7 +1513,8 @@ fn legacy_noise(config: &Value, noise_key: &str, seed: i64) -> NoiseStack {
 fn parse_simple_block(data: &Data, config: &Value, palette: &mut Palette) -> Option<SimpleBlock> {
     let mut provider = &config["to_place"];
     if let Some(name) = provider.as_str() {
-        provider = data.state_provider(name)?;
+        // (Or a block, by its name alone.)
+        provider = data.state_provider(name).unwrap_or(provider);
     }
     let seed = provider.get("seed").and_then(Value::as_i64).unwrap_or(0);
     let scale = || provider["scale"].as_f64().map(|s| s as f32);
@@ -1542,10 +1551,11 @@ fn parse_simple_block(data: &Data, config: &Value, palette: &mut Palette) -> Opt
             let list: Vec<Pick> = names
                 .iter()
                 .map(|name| {
-                    plant_named(name)?;
                     let spec = match facing {
                         Some(facing) => format!("{name}[facing={facing},waterlogged=true]"),
-                        None => format!("{name}[waterlogged=true]"),
+                        // (Corals stand in water; other blocks have no such property.)
+                        None if name.contains("coral") => format!("{name}[waterlogged=true]"),
+                        None => (*name).clone(),
                     };
                     Some((palette.id(&spec), None))
                 })
@@ -1819,7 +1829,10 @@ fn sort_features(lists: &[Vec<Vec<String>>]) -> Vec<Vec<String>> {
         if discovered.contains(&node) {
             return;
         }
-        assert!(visiting.insert(node), "feature order has a cycle");
+        if !visiting.insert(node) {
+            crate::packs::fault("the biomes' features come in orders that cannot be brought together".to_owned());
+            return;
+        }
         if let Some(next) = edges.get(&node) {
             for &n in next {
                 visit(n, edges, discovered, visiting, out);
@@ -1899,6 +1912,9 @@ impl Decorator {
             .iter()
             .map(|names| names.iter().map(|n| (n.clone(), if only.as_ref().is_none_or(|o| o.contains(n)) { parse_placed(data, n, palette) } else { None })).collect())
             .collect();
+        for (name, _) in steps.iter().flatten().filter(|(name, made)| made.is_none() && (name.contains(':') || crate::packs::has("placed_feature", name) || crate::packs::has("configured_feature", name))) {
+            crate::packs::fault(format!("the feature {name} is not there, or has a part that is not known"));
+        }
         #[cfg(test)]
         let extra: Vec<(String, Option<Placed>)> = std::env::var("EXTRA_FEATURES")
             .unwrap_or_default()
@@ -2864,7 +2880,7 @@ fn choose(source: &Source, random: &mut Wg, (x, y, z): (i32, i32, i32)) -> Pick 
 /// Puts a plant at a spot if it can stand there (the game's `SimpleBlockFeature`).
 fn place_simple_block(block: &SimpleBlock, region: &mut Region, random: &mut Wg, (x, y, z): (i32, i32, i32), ctx: &Ctx) -> bool {
     let (lower, upper) = choose(&block.source, random, (x, y, z));
-    let Some(plant) = ctx.plants[usize::from(lower)] else { return false };
+    let plant = ctx.plants[usize::from(lower)].unwrap_or(Plant::ANY);
     if !ctx.survives(plant, region, x, y, z) {
         return false;
     }

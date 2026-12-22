@@ -109,6 +109,8 @@ world/
   blockentities.json   sign text
   props.dat            item frames, paintings, armor stands and displays
   datapacks/           data packs, as folders or zips
+  dimensions/          the worlds data packs add, a folder each
+  titan.dimensions     the number each of those worlds has (keep it with the world)
   commands.dat         tags, forced chunks, scheduled functions and the like
   biomes.dat           chunks whose biomes `/fillbiome` changed
   scoreboard.txt       objectives, scores and teams
@@ -119,9 +121,27 @@ world/
 
 Put a pack's folder or zip in `datapacks` in the world folder and run `/reload`
 (or restart). Titan reads its functions, tags, predicates, loot tables, recipes
-(crafting and smelting) and advancements. It does not read biomes, dimensions, structures or
-enchantments from packs. `/datapack list`, `enable` and `disable` work as in the
+(crafting and smelting) and advancements. `/datapack list`, `enable` and `disable` work as in the
 game. Something in a pack Titan can't read is passed over and named in the log.
+
+Some things are read only when the server starts, as in the game, so they need a
+restart rather than `/reload`: enchantments, damage types, paintings and the
+like, and everything about the land.
+
+* **The land.** Biomes, features, structures (with their templates and pools),
+  noise, density functions and noise settings, and packs that write over the
+  game's own overworld, nether or end. Put such a pack in before the world is
+  first made. Chunks nobody has changed aren't saved by Titan but made again,
+  so adding or removing the pack later changes the land everywhere except where
+  something was built.
+* **More worlds.** Each `dimension/<name>.json` with a `noise` or `flat`
+  generator becomes a world of its own, saved in
+  `dimensions/<namespace>/<name>`. Go there with
+  `/execute in <namespace>:<name> run tp @s 0 100 0`.
+
+What isn't there: worlds reach from y -64 to 319 whatever a pack's dimension
+type says, caves are always dug the game's way (a pack's own carvers are left
+out), and flat worlds get their layers but no features or structures.
 
 Chunks are saved in the game's own Anvil format (`.mca`, NBT, data version
 5136 for Minecraft 26.4), the same as vanilla and Paper. Block states are saved

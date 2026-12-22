@@ -207,16 +207,7 @@ fn container(palette: Vec<Tag>, indices: &[u32], min_bits: u32) -> Tag {
 
 fn biome_names() -> &'static [String] {
     static NAMES: OnceLock<Vec<String>> = OnceLock::new();
-    NAMES.get_or_init(|| {
-        include_str!("../data/registry_data.txt")
-            .lines()
-            .skip_while(|l| *l != "[worldgen/biome]")
-            .skip(1)
-            .take_while(|l| !l.starts_with('['))
-            .filter(|l| !l.is_empty())
-            .map(|l| format!("minecraft:{l}"))
-            .collect()
-    })
+    NAMES.get_or_init(|| crate::config_data::registry_names("worldgen/biome").iter().map(|n| crate::script::full(n)).collect())
 }
 
 fn biome_container(ids: &[i32]) -> Tag {

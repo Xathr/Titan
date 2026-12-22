@@ -275,7 +275,7 @@ pub fn open_from(shared: &Shared, x: i32, z: i32) -> Option<i32> {
 
 /// What is falling on a place just now: nothing under a roof, in fair weather or in a desert.
 pub fn falling_on(shared: &Shared, at: Pos) -> Option<Falls> {
-    if shared.dim != 0 || !shared.raining() || open_from(shared, at.0, at.2)? > at.1 {
+    if shared.like() != 0 || !shared.raining() || open_from(shared, at.0, at.2)? > at.1 {
         return None;
     }
     climate(shared, at)?.falls(at)

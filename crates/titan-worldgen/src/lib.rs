@@ -19,6 +19,7 @@ pub mod monument;
 pub mod nether;
 pub mod noise;
 pub mod overworld;
+pub mod packs;
 pub mod random;
 pub mod stronghold;
 pub mod structure;

@@ -4206,7 +4206,7 @@ impl Mobs {
                     }
                 }
                 if m.burning > 0 {
-                    let doused = m.kind.attr().fireproof || water_at(shared, x, y, z) || (shared.dim == 0 && shared.weather() > 0 && ticks % 20 == 0 && open_sky(shared, x, y, z));
+                    let doused = m.kind.attr().fireproof || water_at(shared, x, y, z) || (shared.like() == 0 && shared.weather() > 0 && ticks % 20 == 0 && open_sky(shared, x, y, z));
                     m.burning = if doused { 0 } else { m.burning - 1 };
                     if m.burning == 0 {
                         shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(0, 0)] }), x, z);
@@ -4226,7 +4226,7 @@ impl Mobs {
                 match m.kind {
                     // Piglins and hoglins cannot bear the world outside the nether: in a
                     // quarter of a minute there they turn into their zombified kinds.
-                    Kind::Hoglin | Kind::Piglin | Kind::PiglinBrute if shared.dim != 1 => {
+                    Kind::Hoglin | Kind::Piglin | Kind::PiglinBrute if shared.like() != 1 => {
                         m.timer += 1;
                         if m.timer > 300 {
                             let hoglin = m.kind == Kind::Hoglin;
@@ -4342,9 +4342,9 @@ impl Mobs {
                             }
                         }
                         // Water and rain hurt it, and it is off somewhere dry; by day it will not stay in the sun.
-                        let wet = water_at(shared, x, y, z) || (shared.dim == 0 && shared.weather() > 0 && mine == 0 && open_sky(shared, x, y, z));
+                        let wet = water_at(shared, x, y, z) || (shared.like() == 0 && shared.weather() > 0 && mine == 0 && open_sky(shared, x, y, z));
                         // (By day, half a minute after its target last changed, the brighter the more likely.)
-                        let sunlit = shared.dim == 0 && !dark_sky && m.view.aggro_ago >= 600 && open_sky(shared, x, y, z) && {
+                        let sunlit = shared.like() == 0 && !dark_sky && m.view.aggro_ago >= 600 && open_sky(shared, x, y, z) && {
                             let bright = brightness(shared, x, y, z);
                             bright > 0.5 && rng.unit() * 30.0 < (bright - 0.4) * 2.0
                         };
@@ -4410,7 +4410,7 @@ impl Mobs {
                         let (x, y, z) = (cell(m.pos.0), cell(m.pos.1 + 0.1), cell(m.pos.2));
                         if ticks % 20 == i64::from(m.id.rem_euclid(20)) {
                             let biome = shared.world.biome_at(x, y, z);
-                            if shared.dim == 1 || biome == "desert" || biome_is(&biome, "badlands") || biome_is(&biome, "savanna") || biome_is(&biome, "nether") {
+                            if shared.like() == 1 || biome == "desert" || biome_is(&biome, "badlands") || biome_is(&biome, "savanna") || biome_is(&biome, "nether") {
                                 m.health -= 1.0;
                                 if m.health <= 0.0 {
                                     m.dead = 1;
@@ -6048,7 +6048,7 @@ fn head_to(m: &mut Mob, to: (i32, i32, i32), near: f64, ticks: i64, rng: &mut Rn
 
 fn villager_mind(shared: &Shared, m: &mut Mob, village: &mut Village<'_>, ticks: i64, rng: &mut Rng) -> bool {
     let time = shared.day_time();
-    let night = time >= 12_000 || shared.dim != 0;
+    let night = time >= 12_000 || shared.like() != 0;
     m.searched = m.searched.saturating_sub(1);
     m.gossip = m.gossip.saturating_sub(1);
     let here = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
@@ -6764,7 +6764,7 @@ fn dark_here(shared: &Shared, m: &Mob, dark_sky: bool) -> bool {
     let (x, y, z) = (cell(m.pos.0), cell(m.pos.1 + 0.5), cell(m.pos.2));
     match shared.world.light_kept(x, y, z) {
         Some((sky, block)) => block.max(if dark_sky { sky.saturating_sub(11) } else { sky }) < 12,
-        None => dark_sky || shared.dim != 0 || !open_sky(shared, x, y, z),
+        None => dark_sky || shared.like() != 0 || !open_sky(shared, x, y, z),
     }
 }
 
@@ -7010,7 +7010,7 @@ type Hived = std::collections::HashMap<(i32, i32, i32), Vec<(Mob, u32)>>;
 /// overworld (the game's `BEES_STAY_IN_HIVE`).
 fn bees_stay_in(shared: &Shared) -> bool {
     let time = shared.day_time().rem_euclid(24_000);
-    shared.dim == 0 && ((12_542..23_460).contains(&time) || shared.weather() > 0)
+    shared.like() == 0 && ((12_542..23_460).contains(&time) || shared.weather() > 0)
 }
 
 /// The crops a bee carrying pollen helps grow (the game's `bee_growables`), and their
@@ -7262,11 +7262,11 @@ fn fly_phantom(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
     let here = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
     let anchor = *m.view.anchor.get_or_insert((here.0, here.1 + 5, here.2));
     let target = m.prey.and(m.target).filter(|_| m.hunting).map(|(x, z)| (x, m.high, z));
-    let sea = match shared.dim {
+    let sea = crate::land::sea_level(shared.dim).unwrap_or(match shared.like() {
         1 => 32,
         2 => 0,
         _ => 63,
-    };
+    });
     let air = |x: i32, y: i32, z: i32| shared.world.block_at_resident(x, y, z).is_none_or(|b| shared.world.blocks().is_air(b));
     let mut above_target = |t: (f64, f64, f64), rng: &mut Rng| {
         let y = (cell(t.1) + 20 + (rng.next() % 20) as i32).max(sea + 1);
@@ -7587,7 +7587,7 @@ fn brightness(shared: &Shared, x: i32, y: i32, z: i32) -> f64 {
     let Some((sky, block)) = kept else { return 0.5 };
     let darken = sky_darken(shared.day_time(), shared.weather());
     let level = f64::from(sky.saturating_sub(darken).max(block)) / 15.0;
-    let ambient = if shared.dim == 1 { 0.1 } else { 0.0 };
+    let ambient = if shared.like() == 1 { 0.1 } else { 0.0 };
     level / (4.0 - 3.0 * level) * (1.0 - ambient) + ambient
 }
 
@@ -8035,7 +8035,7 @@ struct Light {
 impl Light {
     fn now(shared: &Shared, ticks: i64) -> Self {
         const MOON: [f64; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
-        let weather = if shared.dim == 0 { shared.weather() } else { 0 };
+        let weather = if shared.like() == 0 { shared.weather() } else { 0 };
         Self { darken: sky_darken(shared.day_time(), weather), thunder: weather >= 2, moon: MOON[(ticks.div_euclid(24_000).rem_euclid(8)) as usize] }
     }
 
@@ -8050,7 +8050,7 @@ impl Light {
             shared.world.light_kept(x, y, z)
         })?;
         // Only the overworld has a sky.
-        Some(if shared.dim == 0 { found } else { (0, found.1) })
+        Some(if shared.like() == 0 { found } else { (0, found.1) })
     }
 
     /// The biome at a place, on the same terms.
@@ -8072,11 +8072,11 @@ impl Light {
             return false;
         }
         // The nether allows any light from blocks; the others none.
-        if shared.dim != 1 && block > 0 {
+        if shared.like() != 1 && block > 0 {
             return false;
         }
         let seen = block.max(sky.saturating_sub(if self.thunder { 10 } else { self.darken }));
-        let most = match shared.dim {
+        let most = match shared.like() {
             0 => (rng.next() % 8) as u8,
             1 => 7,
             _ => 15,
@@ -8207,7 +8207,7 @@ fn spawn_try(shared: &Shared, players: &[(f64, f64, f64)], (category, table, _):
     let (x, z) = (cx * 16 + (rng.next() % 16) as i32, cz * 16 + (rng.next() % 16) as i32);
     let Some((top, _)) = shared.world.top_block(x, z) else { return };
     // Anywhere from the bottom of the world to just over the highest block.
-    let bottom = if shared.dim == 0 { -64 } else { 0 };
+    let bottom = if shared.like() == 0 { -64 } else { 0 };
     let y = bottom + (rng.next() % (top + 2 - bottom + 1).max(1) as u64) as i32;
     if y < bottom + 1 {
         return;
@@ -8291,9 +8291,9 @@ fn creature_for(shared: &Shared, category: Category, table: &str, (x, y, z): (i3
     if category == Category::Fish && biome.contains("river") && rng.unit() < 0.98 {
         return None;
     }
-    if crate::spawns::of(&biome, table).is_empty() && category == Category::Monster && shared.dim >= 1 {
+    if crate::spawns::of(&biome, table).is_empty() && category == Category::Monster && shared.like() >= 1 {
         // A biome the server knows only by its ground.
-        return pick_of(if shared.dim == 2 { END_SPAWNS } else { nether_spawns(block_here(shared, x, y - 1, z)) }, rng);
+        return pick_of(if shared.like() == 2 { END_SPAWNS } else { nether_spawns(block_here(shared, x, y - 1, z)) }, rng);
     }
     let (name, count) = crate::spawns::pick(&biome, table, rng.next(), rng.next())?;
     let kind = Kind::of_structure(name)?;
@@ -8638,7 +8638,7 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                     state.hearts.entry(heart).or_insert(None);
                 }
                 // Each bee nest made with the land has its bees (two or three), at home round it.
-                if shared.dim == 0 {
+                if shared.like() == 0 {
                     for nest in shared.world.find_in_chunk(cx, cz, |n| n == "bee_nest") {
                         for _ in 0..2 + state.rng.next() % 2 {
                             let at = (f64::from(nest.0) + 0.5, f64::from(nest.1) - 0.5, f64::from(nest.2) + 0.5);
@@ -8651,7 +8651,7 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 }
                 // As the game does when it makes a chunk: now and then a group of the animals of its biome,
                 // which stay there (kept when nobody is near, like a village's).
-                let born = shared.dim == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && chunk_animals(shared, (cx, cz), &mut state.list);
+                let born = shared.like() == 0 && shared.rules.on(crate::gamerules::rule::SPAWN_MOBS) && chunk_animals(shared, (cx, cz), &mut state.list);
                 if born {
                     state.settled.insert((cx, cz));
                 }

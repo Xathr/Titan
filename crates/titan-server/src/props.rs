@@ -252,6 +252,11 @@ fn paintings() -> &'static [(&'static str, i32, i32, bool)] {
                 let mut w = l.split(' ');
                 Some((w.next()?, w.next()?.parse().ok()?, w.next()?.parse().ok()?, w.next().is_some()))
             })
+            .filter(|(name, ..)| !crate::extras::of("painting_variant").any(|(n, _)| n == *name))
+            .chain(crate::extras::of("painting_variant").map(|(name, p)| {
+                let long = |key: &str| p[key].as_i64().unwrap_or(1).clamp(1, 16) as i32;
+                (name, long("width"), long("height"), crate::script::packs::in_tag("painting_variant", "placeable", name) || crate::extras::get().tagged("painting_variant", "placeable", name))
+            }))
             .collect()
     })
 }

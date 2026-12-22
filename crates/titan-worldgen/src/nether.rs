@@ -16,37 +16,23 @@ use crate::overworld::{HEIGHT, MIN_Y};
 /// The lowest layer the nether is generated in, and how many.
 pub const BOTTOM: i32 = 0;
 pub const DEPTH: i32 = 128;
-/// Lava fills what is open below this.
-pub const SEA_LEVEL: i32 = 32;
-
-/// The nether's land before its surface and caves: rock where the density is
-/// above nothing, else lava below the sea level and air above, over the
-/// overworld's grid (air outside the nether's layers).
-pub fn shape(final_density: &Arc<Node>, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>) -> Vec<Fill> {
-    shape_with_sea(final_density, chunk_x, chunk_z, beard, SEA_LEVEL)
-}
-
-/// Like [`shape`], with the given level the lava sea fills to (0 for the end, which has none).
-pub fn shape_with_sea(final_density: &Arc<Node>, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>, sea_level: i32) -> Vec<Fill> {
-    let shape = Volume::new([16, DEPTH, 16], [chunk_x * 16, BOTTOM, chunk_z * 16], [1, 1, 1]);
+/// The land of a world without aquifers before its surface and caves: rock where the density
+/// is above nothing, else its fluid below the sea level and air above, from `bottom` up for
+/// `depth` layers, over the overworld's grid (air outside those layers).
+pub fn shape(final_density: &Arc<Node>, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>, (bottom, depth): (i32, i32), fluid: impl Fn(i32) -> Fill) -> Vec<Fill> {
+    let shape = Volume::new([16, depth, 16], [chunk_x * 16, bottom, chunk_z * 16], [1, 1, 1]);
     let density = final_density.sample_volume(&shape);
     let grid = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
     let mut fills = vec![Fill::Air; grid.len()];
     for z in 0..16 {
         for x in 0..16 {
-            for y in 0..DEPTH {
+            for y in 0..depth {
                 let at = shape.index(x, y, z);
                 let d = match beard {
                     Some(beard) => density[at] + beard.at(shape.block(0, x), shape.block(1, y), shape.block(2, z)),
                     None => density[at],
                 };
-                fills[grid.index(x, y + BOTTOM - MIN_Y, z)] = if d > 0.0 {
-                    Fill::Stone
-                } else if BOTTOM + y < sea_level {
-                    Fill::Lava
-                } else {
-                    Fill::Air
-                };
+                fills[grid.index(x, y + bottom - MIN_Y, z)] = if d > 0.0 { Fill::Stone } else { fluid(bottom + y) };
             }
         }
     }

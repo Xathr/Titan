@@ -88,7 +88,10 @@ impl Random {
 
     /// A number from 0 up to (not including) `bound`, without bias.
     pub fn next_int_bounded(&mut self, bound: i32) -> i32 {
-        assert!(bound > 0, "bound must be positive");
+        // (Only data that is wrong asks for a number below none.)
+        if bound <= 0 {
+            return 0;
+        }
         let bound = bound as u32;
         let mut bits = u64::from(self.next_int() as u32);
         let mut product = bits * u64::from(bound);
@@ -157,7 +160,10 @@ impl LegacyRandom {
     }
 
     pub fn next_int_bounded(&mut self, bound: i32) -> i32 {
-        assert!(bound > 0, "bound must be positive");
+        // (Only data that is wrong asks for a number below none.)
+        if bound <= 0 {
+            return 0;
+        }
         if bound & (bound - 1) == 0 {
             return ((i64::from(bound) * i64::from(self.next(31))) >> 31) as i32;
         }

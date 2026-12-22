@@ -34,10 +34,23 @@ pub struct Packs {
     numbers: HashMap<(bool, String), Arc<Value>>,
     /// Advancements as written, for [`crate::advancements`] to take in.
     pub advancements: Vec<(String, Value)>,
+    /// Anything else, by the folder it is in and its name, for [`crate::extras`].
+    pub others: Vec<(String, String, Value)>,
 }
 
 /// The kinds of tag Titan reads.
-const TAGS: [&str; 11] = ["function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid"];
+const TAGS: [&str; 16] = ["function", "block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event"];
+
+/// Stands first in a tag that takes the place of the game's (`replace`).
+const INSTEAD: &str = "!";
+
+/// The game's tags that have other tags in them: the kind, the tag, and those.
+fn nested() -> impl Iterator<Item = (&'static str, &'static str, std::str::Split<'static, char>)> {
+    include_str!("../../data/nested_tags.txt").lines().filter_map(|l| {
+        let mut words = l.split(' ');
+        Some((words.next()?, words.next()?, words))
+    })
+}
 
 /// The files of a pack: `data/...` and what is in each.
 fn files(path: &Path) -> Vec<(String, Vec<u8>)> {
@@ -118,6 +131,14 @@ fn lines(text: &str) -> Vec<String> {
 impl Packs {
     /// Reads the packs in a world's folder.
     pub fn load(world: &Path) -> Self {
+        let (mut this, recipes) = Self::read(world);
+        this.others = Vec::new();
+        crate::crafting::set_pack_recipes(recipes.iter().filter_map(|(id, r)| crate::crafting::parse(id, r, &mut |v| Some(Arc::new(this.takes(v))))).collect());
+        this
+    }
+
+    /// As [`load`](Self::load), with their recipes as written and nothing done with them.
+    pub fn read(world: &Path) -> (Self, BTreeMap<String, Value>) {
         let dir = world.join("datapacks");
         let off: Vec<String> = std::fs::read_to_string(dir.join("disabled.txt")).unwrap_or_default().lines().map(|l| l.trim().to_owned()).collect();
         let mut found: Vec<String> = std::fs::read_dir(&dir).into_iter().flatten().flatten().filter(|e| (e.path().is_dir() && e.path().join("pack.mcmeta").is_file()) || e.path().extension().is_some_and(|x| x == "zip")).map(|e| e.file_name().to_string_lossy().into_owned()).collect();
@@ -135,8 +156,12 @@ impl Packs {
             }
         }
         this.settle_tags(&raw_tags);
-        crate::crafting::set_pack_recipes(recipes.iter().filter_map(|(id, r)| crate::crafting::parse(id, r, &mut |v| Some(Arc::new(this.takes(v))))).collect());
-        this
+        (this, recipes)
+    }
+
+    /// Every tag the packs have, by kind and name.
+    pub fn tag_names(&self) -> Vec<(&'static str, &str)> {
+        self.tags.keys().map(|(kind, name)| (*kind, name.as_str())).collect()
     }
 
     fn take_in(&mut self, pack: &str, path: &str, raw: &[u8], tags: &mut BTreeMap<(&'static str, String), Vec<String>>, recipes: &mut BTreeMap<String, Value>) {
@@ -169,6 +194,7 @@ impl Packs {
                 let list = tags.entry((kind, id)).or_default();
                 if json["replace"] == true {
                     list.clear();
+                    list.push(INSTEAD.to_owned());
                 }
                 list.extend(values);
                 return;
@@ -188,6 +214,15 @@ impl Packs {
             recipes.insert(id, json);
         } else if let Some(id) = name("advancement", ".json").or_else(|| name("advancements", ".json")) {
             self.advancement(&id, &json);
+        } else if let Some((kind, rest)) = inside.split_once('/') {
+            // (The generator's are a folder further in.)
+            let (kind, rest) = match rest.split_once('/') {
+                Some((more, rest)) if kind == "worldgen" => (format!("worldgen/{more}"), rest),
+                _ => (kind.to_owned(), rest),
+            };
+            if let Some(n) = rest.strip_suffix(".json") {
+                self.others.push((kind, format!("{space}:{n}"), json));
+            }
         }
     }
 
@@ -198,10 +233,20 @@ impl Packs {
                 return;
             }
             let add = |out: &mut Vec<String>, name: String| if !out.contains(&name) { out.push(name) };
-            for own in game_tag(kind, bare(id)).unwrap_or_default() {
-                add(out, own);
+            if !raw.get(&(kind, id.to_owned())).is_some_and(|l| l.first().is_some_and(|f| f == INSTEAD)) {
+                for own in game_tag(kind, bare(id)).unwrap_or_default() {
+                    add(out, own);
+                }
+                // The game's tag may have others in it that the packs add to.
+                if let Some(Some(space)) = id.split_once(':').map(|(space, _)| (space == "minecraft").then_some(space)) {
+                    for (_, _, inner) in nested().filter(|(k, name, _)| *k == kind && *name == bare(id)) {
+                        for other in inner.map(|i| format!("{space}:{i}")) {
+                            open(kind, &other, raw, out, deep + 1);
+                        }
+                    }
+                }
             }
-            for v in raw.get(&(kind, id.to_owned())).into_iter().flatten() {
+            for v in raw.get(&(kind, id.to_owned())).into_iter().flatten().filter(|v| *v != INSTEAD) {
                 match v.strip_prefix('#') {
                     Some(other) => open(kind, &full(other), raw, out, deep + 1),
                     None if kind == "function" => add(out, full(v)),
@@ -209,10 +254,24 @@ impl Packs {
                 }
             }
         }
-        for (kind, id) in raw.keys() {
+        // With the packs' tags change the game's that have them in them, however far down.
+        let mut wanted: std::collections::BTreeSet<(&'static str, String)> = raw.keys().cloned().collect();
+        loop {
+            let before = wanted.len();
+            for (kind, name, mut inner) in nested() {
+                let Some(kind) = TAGS.into_iter().find(|k| *k == kind) else { continue };
+                if !wanted.contains(&(kind, full(name))) && inner.any(|i| wanted.contains(&(kind, full(i)))) {
+                    wanted.insert((kind, full(name)));
+                }
+            }
+            if wanted.len() == before {
+                break;
+            }
+        }
+        for (kind, id) in wanted {
             let mut out = Vec::new();
-            open(kind, id, raw, &mut out, 0);
-            self.tags.insert((kind, id.clone()), out);
+            open(kind, &id, raw, &mut out, 0);
+            self.tags.insert((kind, id), out);
         }
     }
 
@@ -244,7 +303,7 @@ impl Packs {
         })))
     }
 
-    fn ingredient(&self, v: &Value) -> Vec<i32> {
+    pub fn ingredient(&self, v: &Value) -> Vec<i32> {
         match v {
             Value::String(s) => match s.strip_prefix('#') {
                 Some(tag) => self.tag("item", tag).unwrap_or_default().iter().filter_map(|n| crate::drops::item_named(n)).collect(),
@@ -299,11 +358,10 @@ fn game_tag(kind: &str, name: &str) -> Option<Vec<String>> {
             titan_protocol::packets::play::PLAYER_ENTITY_TYPE => Some("player".to_owned()),
             i => crate::mobs::entity_name_of(i).map(str::to_owned),
         }),
-        "worldgen/biome" => Box::new(|i| crate::config_data::registry_entry_name("worldgen/biome", i as i32).map(|n| bare(&n).to_owned())),
         "potion" => Box::new(|i| crate::effects::potion_names().nth(i).map(str::to_owned)),
-        "enchantment" | "instrument" | "damage_type" => {
+        "worldgen/biome" | "enchantment" | "instrument" | "damage_type" | "painting_variant" | "banner_pattern" | "dialog" | "timeline" => {
             let registry = kind.to_owned();
-            Box::new(move |i| crate::config_data::registry_entry_name(&registry, i as i32).map(|n| bare(&n).to_owned()))
+            Box::new(move |i| crate::config_data::game_entry_name(&registry, i).map(|n| bare(n).to_owned()))
         }
         "fluid" => Box::new(|i| ["empty", "flowing_water", "water", "flowing_lava", "lava"].get(i).map(|n| (*n).to_owned())),
         _ => return None,
@@ -398,4 +456,31 @@ pub fn predicate(shared: &Shared, id: &str) -> Option<Arc<Value>> {
 /// Whether a predicate holds for a source.
 pub fn holds(c: &Value, src: &Source) -> bool {
     super::loot::holds(c, &super::loot::Case::of(src))
+}
+
+#[cfg(test)]
+mod nested_tag_tests {
+    use super::*;
+
+    #[test]
+    fn a_tag_grows_with_the_ones_in_it() {
+        let world = std::env::temp_dir().join(format!("titan-nested-{}", std::process::id()));
+        let pack = world.join("datapacks/p");
+        let put = |path: &str, text: &str| {
+            let file = pack.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        };
+        put("pack.mcmeta", "{}");
+        put("data/minecraft/tags/worldgen/biome/is_forest.json", r#"{"values":["mine:glow"]}"#);
+        put("data/minecraft/tags/worldgen/biome/is_ocean.json", r#"{"replace":true,"values":["mine:pond"]}"#);
+        let (packs, _) = Packs::read(&world);
+        let _ = std::fs::remove_dir_all(&world);
+        let forest = packs.tag("worldgen/biome", "is_forest").unwrap();
+        assert!(forest.contains(&"mine:glow".to_owned()) && forest.contains(&"birch_forest".to_owned()));
+        // The game's tag for where mineshafts go has the forests in it.
+        assert!(packs.tag("worldgen/biome", "minecraft:has_structure/mineshaft").unwrap().contains(&"mine:glow".to_owned()));
+        assert_eq!(packs.tag("worldgen/biome", "is_ocean").unwrap(), ["mine:pond"]);
+        assert!(!packs.tag("worldgen/biome", "is_river").unwrap().contains(&"mine:glow".to_owned()));
+    }
 }

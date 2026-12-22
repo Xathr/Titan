@@ -58,6 +58,31 @@ impl BiomeAt for BiomeSource {
     }
 }
 
+/// The caves a world is dug with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Caves {
+    None,
+    Overworld,
+    Nether,
+}
+
+/// Where a world's biomes come from.
+pub enum Biomes {
+    /// The one whose climate is nearest.
+    Climate(Arc<BiomeTable>),
+    /// The end's, by the height of its islands.
+    End,
+    /// Squares of each in turn, of this size (as a power of two, in chunks).
+    Checkered(Arc<BiomeTable>, u32),
+}
+
+/// How the biome of a cell is chosen.
+enum Picker {
+    Climate,
+    End(Arc<Node>),
+    Checkered(u32),
+}
+
 pub struct Overworld {
     surface: SurfaceBuilder,
     biomes: BiomeSource,
@@ -66,12 +91,14 @@ pub struct Overworld {
     aquifer_random: crate::random::PositionalFactory,
     global: GlobalFluid,
     seed: i64,
-    caves: bool,
-    /// This is the nether: shaped from y 0 to 127 over a lava sea, with the nether's caves.
-    nether: bool,
-    /// This is the end: shaped from y 0 to 127, its biomes chosen by this
-    /// (the islands' height) as `TheEndBiomeSource` chooses them.
-    end: Option<Arc<Node>>,
+    caves: Caves,
+    /// Whether water and lava lie at different heights underground (the overworld).
+    aquifers: bool,
+    /// The lowest layer it is generated in, and how many there are.
+    range: (i32, i32),
+    /// It has no sea at all (the end).
+    dry: bool,
+    picker: Picker,
     decorator: crate::feature::Decorator,
     /// Whether the land is shaped to the structures on it.
     shape_land: bool,
@@ -229,8 +256,8 @@ impl crate::structure::Land for Overworld {
     }
 
     fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u16 {
-        if let Some(erosion) = &self.end {
-            return Self::end_biome(erosion, quart_x, quart_y, quart_z);
+        if let Some(picked) = self.picked(quart_x, quart_y, quart_z) {
+            return picked;
         }
         self.biomes.table.find_index(&self.biomes.climate.sample(quart_x, quart_y, quart_z)) as u16
     }
@@ -302,15 +329,34 @@ impl Overworld {
     /// `minecraft:amplified` (taller mountains, deeper valleys) or `minecraft:large_biomes`
     /// (every biome four times as wide). They differ only in their noise settings.
     pub fn with_settings(data: &Data, seed: i64, table: std::sync::Arc<BiomeTable>, name: &str) -> Self {
-        let settings = data.settings(name).expect("overworld settings");
-        let mut world = World::new(data, seed);
+        Self::of(data, seed, name, Biomes::Climate(table), (MIN_Y, crate::surface::MAX_GEN_Y))
+    }
+
+    /// The nether, made by the same steps with the nether's settings (see [`crate::nether`]).
+    pub fn nether(data: &Data, seed: i64) -> Self {
+        Self::of(data, seed, "minecraft:nether", Biomes::Climate(Arc::new(BiomeTable::nether())), (0, 255))
+    }
+
+    /// The end, made by the same steps with the end's settings: no caves, no
+    /// sea, end stone, and the biomes by the height of the islands.
+    pub fn end(data: &Data, seed: i64) -> Self {
+        Self::of(data, seed, "minecraft:end", Biomes::End, (0, 255))
+    }
+
+    /// A world made by the noise settings of this name (the game's or a data pack's), with
+    /// these biomes; `level` is the lowest and the highest layer there is to build in.
+    pub fn of(data: &Data, seed: i64, settings: &str, biomes: Biomes, level: (i32, i32)) -> Self {
+        let name = settings;
+        let settings = data.settings_or_usual(name);
+        let legacy = settings["legacy_random_source"] == true;
+        let mut world = if legacy { World::new_legacy(data, seed) } else { World::new(data, seed) };
         let router = &settings["noise_router"];
-        let final_density = world.function(router["final_density"].as_str().expect("final_density"));
+        let final_density = world.inline(&router["final_density"]);
         let config = &settings["aquifers"];
-        let mut part = |key: &str| match &config[key] {
-            serde_json::Value::String(name) => world.function(name),
-            other => world.inline(other),
-        };
+        let aquifers = config.is_object();
+        let none = serde_json::json!(0.0);
+        // (Without aquifers these are never asked.)
+        let mut part = |key: &str| world.inline(if aquifers { &config[key] } else { &none });
         let aquifer = AquiferConfig {
             barrier: part("barrier"),
             floodedness: part("fluid_level_floodedness"),
@@ -319,55 +365,39 @@ impl Overworld {
             exclusion: part("exclusion"),
             surface_level: part("surface_level"),
         };
-        let sea_level = settings["sea_level"].as_i64().expect("sea_level") as i32;
-        let sea_level_for_surface = settings["sea_level"].as_i64().expect("sea_level") as i32;
-        let mut surface = SurfaceBuilder::of(data, &mut world, sea_level_for_surface, name, (MIN_Y, crate::surface::MAX_GEN_Y));
+        let sea_level = crate::packs::whole(settings, "sea_level");
+        // The layers it is generated in, as far as this server's worlds reach.
+        let bottom = (crate::packs::whole(&settings["noise"], "min_y") & !15).clamp(MIN_Y, MIN_Y + HEIGHT - 16);
+        let top = (bottom + (crate::packs::size(&settings["noise"], "height") & !15).max(16)).min(MIN_Y + HEIGHT) - 1;
+        let mut surface = SurfaceBuilder::of(data, &mut world, sea_level, name, (bottom, top));
+        let (table, picker) = match biomes {
+            Biomes::Climate(table) => (table, Picker::Climate),
+            Biomes::Checkered(table, scale) => (table, Picker::Checkered(scale.min(62))),
+            Biomes::End => (Arc::new(BiomeTable::end()), Picker::End(world.inline(&router["erosion"]))),
+        };
         let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
-        let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
+        // The game digs each chunk by its biome's carvers; those of a world's biomes are all alike.
+        let caves = biome_names.iter().map(|b| data.caves(b)).find(|c| *c != Caves::None).unwrap_or(Caves::None);
+        let bounds = crate::feature::Bounds { generated: (bottom, top), level: (level.0.max(MIN_Y), level.1.min(MIN_Y + HEIGHT - 1)), sea_level };
+        let decorator = crate::feature::Decorator::in_range(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut(), bounds);
         let structures = crate::structure::Structures::new(data, seed, &biome_names);
         let biomes = BiomeSource { climate: Climate::of(data, &mut world, name), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level, lava_sea: false }, seed, caves: true, nether: false, end: None, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+        let fluid = settings["default_fluid"].as_str().unwrap_or("");
+        let global = GlobalFluid { sea_level, lava_sea: fluid.contains("lava") };
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global, seed, caves, aquifers, range: (bottom, top - bottom + 1), dry: fluid.contains("air"), picker, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
-    /// The nether, made by the same steps with the nether's settings (see [`crate::nether`]).
-    pub fn nether(data: &Data, seed: i64) -> Self {
-        use crate::nether::{BOTTOM, DEPTH, SEA_LEVEL};
-        let settings = data.settings("minecraft:nether").expect("nether settings");
-        let mut world = World::new_legacy(data, seed);
-        let final_density = world.inline(&settings["noise_router"]["final_density"]);
-        // No aquifers: these are never asked.
-        let none = world.inline(&serde_json::json!(0.0));
-        let aquifer = AquiferConfig { barrier: none.clone(), floodedness: none.clone(), spread: none.clone(), lava: none.clone(), exclusion: none.clone(), surface_level: none };
-        let range = (BOTTOM, BOTTOM + DEPTH - 1);
-        let mut surface = SurfaceBuilder::of(data, &mut world, SEA_LEVEL, "minecraft:nether", range);
-        let table = Arc::new(BiomeTable::nether());
-        let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
-        let decorator = crate::feature::Decorator::in_range(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut(), crate::feature::Bounds::NETHER);
-        let structures = crate::structure::Structures::new(data, seed, &biome_names);
-        let biomes = BiomeSource { climate: Climate::of(data, &mut world, "minecraft:nether"), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level: SEA_LEVEL, lava_sea: true }, seed, caves: true, nether: true, end: None, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
-    }
-
-    /// The end, made by the same steps with the end's settings: no caves, no
-    /// sea, end stone, and the biomes by the height of the islands.
-    pub fn end(data: &Data, seed: i64) -> Self {
-        let settings = data.settings("minecraft:end").expect("end settings");
-        let mut world = World::new_legacy(data, seed);
-        let router = &settings["noise_router"];
-        let final_density = world.inline(&router["final_density"]);
-        let erosion = match &router["erosion"] {
-            serde_json::Value::String(name) => world.function(name),
-            other => world.inline(other),
-        };
-        let none = world.inline(&serde_json::json!(0.0));
-        let aquifer = AquiferConfig { barrier: none.clone(), floodedness: none.clone(), spread: none.clone(), lava: none.clone(), exclusion: none.clone(), surface_level: none };
-        let mut surface = SurfaceBuilder::of(data, &mut world, 0, "minecraft:end", (0, 127));
-        let table = Arc::new(BiomeTable::end());
-        let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
-        let decorator = crate::feature::Decorator::in_range(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut(), crate::feature::Bounds::END);
-        let structures = crate::structure::Structures::new(data, seed, &biome_names);
-        let biomes = BiomeSource { climate: Climate::of(data, &mut world, "minecraft:end"), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level: 0, lava_sea: false }, seed, caves: false, nether: false, end: Some(erosion), decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+    /// The biome of a cell where the climate does not choose it.
+    fn picked(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<u16> {
+        match &self.picker {
+            Picker::Climate => None,
+            Picker::End(erosion) => Some(Self::end_biome(erosion, quart_x, quart_y, quart_z)),
+            // `CheckerboardColumnBiomeSource`.
+            Picker::Checkered(scale) => {
+                let shift = (scale + 2).min(31);
+                Some((i64::from(quart_x >> shift) + i64::from(quart_z >> shift)).rem_euclid(self.biomes.table.name_count() as i64) as u16)
+            }
+        }
     }
 
     /// The end's biome of a cell (`TheEndBiomeSource`): the main island's in the
@@ -393,7 +423,7 @@ impl Overworld {
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
     #[must_use]
     pub fn without_caves(mut self) -> Self {
-        self.caves = false;
+        self.caves = Caves::None;
         self
     }
 
@@ -443,8 +473,8 @@ impl Overworld {
         let (fills, mut aquifer, _, mut marked) = self.shape_chunk(chunk_x, chunk_z, beard.as_ref());
         // The caves and canyons are worked out first; the layers are then made
         // in one pass that knows which blocks were dug.
-        let carved = if self.caves {
-            let mask = if self.nether { carver::carve_nether_chunk(self.seed, chunk_x, chunk_z) } else { carver::carve_chunk(self.seed, chunk_x, chunk_z) };
+        let carved = if self.caves != Caves::None {
+            let mask = if self.caves == Caves::Nether { carver::carve_nether_chunk(self.seed, chunk_x, chunk_z) } else { carver::carve_chunk(self.seed, chunk_x, chunk_z) };
             (!mask.is_empty()).then(|| {
                 let mut bits = vec![false; 256 * HEIGHT as usize];
                 for (x, z, bottom, top) in mask.runs() {
@@ -787,13 +817,13 @@ impl Overworld {
     /// are looked up in the order the game does it.
     pub fn chunk_biomes(&self, chunk_x: i32, chunk_z: i32) -> Vec<[u16; 64]> {
         let mut sections = vec![[0u16; 64]; 24];
-        if let Some(erosion) = &self.end {
+        if !matches!(self.picker, Picker::Climate) {
             for (section, cells) in sections.iter_mut().enumerate() {
                 let quart_y = (MIN_Y >> 2) + section as i32 * 4;
                 for x in 0..4 {
                     for y in 0..4 {
                         for z in 0..4 {
-                            cells[(y * 16 + z * 4 + x) as usize] = Self::end_biome(erosion, chunk_x * 4 + x, quart_y + y, chunk_z * 4 + z);
+                            cells[(y * 16 + z * 4 + x) as usize] = self.picked(chunk_x * 4 + x, quart_y + y, chunk_z * 4 + z).unwrap_or(0);
                         }
                     }
                 }
@@ -832,6 +862,11 @@ impl Overworld {
         self.biomes.table.name(usize::from(index))
     }
 
+    /// The layer the sea reaches up to.
+    pub fn sea_level(&self) -> i32 {
+        self.global.sea_level
+    }
+
     /// How many biomes the table knows.
     pub fn biome_count(&self) -> usize {
         self.biomes.table.name_count()
@@ -840,8 +875,8 @@ impl Overworld {
     /// Roughly how high the ground is at a column, for spawning and for
     /// lighting the edges of the next chunk over.
     pub fn surface_estimate(&self, x: i32, z: i32) -> i32 {
-        if self.nether || self.end.is_some() {
-            return crate::nether::BOTTOM + crate::nether::DEPTH - 1;
+        if !self.aquifers {
+            return self.range.0 + self.range.1 - 1;
         }
         let (qx, qz) = ((x >> 2) << 2, (z >> 2) << 2);
         self.aquifer.surface_level.sample(qx, 0, qz).floor() as i32
@@ -860,12 +895,13 @@ impl Overworld {
     #[allow(clippy::type_complexity)]
     fn shape_chunk(&self, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>) -> (Vec<Fill>, Aquifer<'_>, Volume, Vec<(i32, i32, i32)>) {
         let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
-        if self.end.is_some() {
-            let fills = crate::nether::shape_with_sea(&self.final_density, chunk_x, chunk_z, beard, 0);
-            return (fills, Aquifer::disabled(&self.aquifer, self.global), volume, Vec::new());
-        }
-        if self.nether {
-            let fills = crate::nether::shape(&self.final_density, chunk_x, chunk_z, beard);
+        if !self.aquifers {
+            let fluid = |y: i32| match self.global.at(y) {
+                at if y >= at.level || self.dry => Fill::Air,
+                at if at.fluid == crate::aquifer::Fluid::Lava => Fill::Lava,
+                _ => Fill::Water,
+            };
+            let fills = crate::nether::shape(&self.final_density, chunk_x, chunk_z, beard, self.range, fluid);
             return (fills, Aquifer::disabled(&self.aquifer, self.global), volume, Vec::new());
         }
         let density = self.final_density.sample_volume(&volume);

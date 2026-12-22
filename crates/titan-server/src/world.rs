@@ -563,7 +563,7 @@ impl World {
     pub fn with_generator(biome: i32, blocks: WorldBlocks, kind: Kind, seed: u64) -> Self {
         let generator = Generator::new(kind, seed, &blocks, biome);
         let (mut flat_body, mut flat_sections) = (None, None);
-        if kind == Kind::Flat {
+        if kind.is_flat() {
             let sections = generator.chunk(0, 0);
             let sections = Arc::new(sections);
             let around: [Near; 8] = std::array::from_fn(|_| Near::Blocks(sections.clone()));
@@ -610,6 +610,8 @@ impl World {
         let saved = storage.regions_on_disk()?;
         let meta = dir.join("titan.world");
         let (kind, seed) = match std::fs::read_to_string(&meta).ok().and_then(|t| parse_meta(&t)) {
+            // (What a data pack's world is made of is for the pack to say.)
+            _ if matches!(wanted, Kind::Pack(_) | Kind::Layers(_)) => (wanted, seed),
             Some(found) => found,
             None => {
                 // A world from the game or Paper carries its seed; use it.
@@ -627,7 +629,7 @@ impl World {
         world.unloaded = RwLock::new(saved);
         world.storage = Some(storage);
         if kind.is_generated() {
-            world.gen_store = crate::genstore::GenStore::open(dir, kind.name(), seed);
+            world.gen_store = crate::genstore::GenStore::open(dir, &crate::land::store_name(kind), seed);
         }
         if kind.is_vanilla_overworld() {
             // A world made before already knows its spawn: the generator is not
@@ -911,7 +913,8 @@ impl World {
     /// Lets go of what the terrain generator keeps once nothing was made for a while.
     pub fn trim_idle_generation(&self) {
         if self.generator.trim_if_idle(std::time::Duration::from_secs(8)) {
-            crate::stats::give_back_memory();
+            // (Away from the tick, which this is called from: it can take a tenth of a second.)
+            let _ = std::thread::Builder::new().name("give back".to_owned()).stack_size(64 << 10).spawn(crate::stats::give_back_memory);
         }
     }
 
@@ -2101,7 +2104,7 @@ fn write_light(
 fn set_aside_old_world(dir: &Path) -> io::Result<()> {
     let marker = dir.join("titan.game");
     let current = titan_protocol::GAME_VERSION;
-    let has_content = std::fs::read_dir(dir).map(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() != "datapacks"))).unwrap_or(false); // (packs put there for a new world are no world yet)
+    let has_content = std::fs::read_dir(dir).map(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() != "datapacks" && e.file_name() != "titan.dimensions"))).unwrap_or(false); // (packs put there for a new world are no world yet)
     // A world the game or Paper made (it keeps blocks by name, which any version reads)
     // is kept as it is; only Titan's own old files, which keep them by number, are not.
     let from_the_game = !marker.exists() && (dir.join("level.dat").exists() || dir.join("region").read_dir().is_ok_and(|mut d| d.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".mca")))));

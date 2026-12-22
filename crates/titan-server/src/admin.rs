@@ -252,8 +252,9 @@ pub fn spawnpoint(words: &[&str], ctx: &Context<'_>) -> Result<String, String> {
     };
     let at = position(words.get(2..).unwrap_or(&[]), ctx)?;
     let at = (at.0.floor() + 0.5, at.1.floor(), at.2.floor() + 0.5);
+    let dim = ctx.server.map_or(0, |s| s.dim);
     for (uuid, _) in &who {
-        ctx.players.set_spawn_point(*uuid, at);
+        ctx.players.set_spawn_point(*uuid, at, dim);
     }
     Ok(format!("Set the spawn point to {} {} {} for {}", at.0.floor(), at.1, at.2.floor(), if who.len() == 1 { who[0].1.clone() } else { format!("{} players", who.len()) }))
 }
@@ -279,21 +280,35 @@ pub fn setworldspawn(words: &[&str], ctx: &Context<'_>) -> Result<String, String
 pub fn locate(words: &[&str], ctx: &Context<'_>) -> Result<String, String> {
     let shared = server(ctx)?;
     let mut name = words.get(1).map(|n| bare(n)).unwrap_or("");
-    if name == "structure" {
+    let biome = name == "biome";
+    if matches!(name, "structure" | "biome") {
         name = words.get(2).map(|n| bare(n)).unwrap_or("");
     }
     if name.is_empty() {
-        return Err("! Usage: /locate <structure>, e.g. /locate village".to_owned());
+        return Err("! Usage: /locate <structure|biome> <name>, e.g. /locate structure village_plains".to_owned());
     }
-    let Some(finder) = shared.world.structure_finder() else { return Err("! This world has no structures to find".to_owned()) };
-    let (x, z) = (ctx.position.0.floor() as i32, ctx.position.2.floor() as i32);
+    // A name, or every name in a `#tag`.
+    let kind = if biome { "worldgen/biome" } else { "worldgen/structure" };
+    let names: Vec<String> = if name.starts_with('#') { crate::extras::get().names_in(kind, &name.into()).iter().map(|n| bare(n).to_owned()).collect() } else { vec![name.to_owned()] };
+    if names.is_empty() {
+        return Err(format!("! There is no tag {name}"));
+    }
+    if biome && !name.starts_with('#') && crate::config_data::registry_entry_id(kind, name).is_none() {
+        return Err(format!("! There is no biome {name}"));
+    }
+    let Some(finder) = shared.world.structure_finder() else { return Err(format!("! This world has no {} to find", if biome { "other biomes" } else { "structures" })) };
+    let (x, y, z) = (ctx.position.0.floor() as i32, ctx.position.1.floor() as i32, ctx.position.2.floor() as i32);
     let who = ctx.players.entity_of(ctx.name).map(|(id, _)| id);
     let (name, players) = (name.to_owned(), ctx.players.clone());
     std::thread::spawn(move || {
-        let line = match finder.nearest(&name, x, z) {
-            Some((fx, fz)) => format!("The nearest §f{name}§r is at §a{fx} ~ {fz}§r ({} blocks away)", f64::from(fx - x).hypot(f64::from(fz - z)).round()),
-            None => format!("§cNo {name} was found within 6400 blocks (or there is no structure called that)"),
+        let away = |fx: i32, fz: i32| f64::from(fx - x).hypot(f64::from(fz - z)).round();
+        let found = if biome {
+            let wanted: Vec<&str> = names.iter().map(String::as_str).collect();
+            finder.nearest_biome(&wanted, (x, y, z)).map(|(name, (fx, fy, fz))| format!("The nearest §f{name}§r is at §a{fx} {fy} {fz}§r ({} blocks away)", away(fx, fz)))
+        } else {
+            names.iter().filter_map(|n| Some((n, finder.nearest(n, x, z)?))).min_by_key(|(_, (fx, fz))| away(*fx, *fz) as i64).map(|(n, (fx, fz))| format!("The nearest §f{n}§r is at §a{fx} ~ {fz}§r ({} blocks away)", away(fx, fz)))
         };
+        let line = found.unwrap_or_else(|| if biome { format!("§cNo {name} was found within 6400 blocks") } else { format!("§cNo {name} was found within 6400 blocks (or there is no structure called that)") });
         match who {
             Some(id) => players.send_to(id, frame(&titan_protocol::packets::play::SystemChat::styled(line))),
             None => tracing::info!("{line}"),

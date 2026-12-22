@@ -137,7 +137,11 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "tellraw" => player_then_text(name, "text"),
             "spawnpoint" => Spec::word(name, vec![Spec::arg("player", ArgType::Player, vec![position("x y z")])]),
             "setworldspawn" => Spec::word(name, vec![position("x y z")]),
-            "locate" => Spec::word_then(name, ["village", "stronghold", "monument", "mansion", "fortress", "bastion_remnant", "ancient_city", "trial_chambers", "pillager_outpost", "desert_pyramid", "jungle_pyramid", "swamp_hut", "igloo", "shipwreck", "ocean_ruin", "ruined_portal", "mineshaft", "trail_ruins", "end_city", "buried_treasure"].into_iter().map(simple).collect()),
+            "locate" => {
+                let mut next = vec![Spec::word_then("biome", crate::config_data::registry_names("worldgen/biome").iter().map(|b| simple(b)).collect()), Spec::word_then("structure", vec![Spec::arg("name", ArgType::Text, vec![])])];
+                next.extend(["village", "stronghold", "monument", "mansion", "fortress", "bastion_remnant", "ancient_city", "trial_chambers", "pillager_outpost", "desert_pyramid", "jungle_pyramid", "swamp_hut", "igloo", "shipwreck", "ocean_ruin", "ruined_portal", "mineshaft", "trail_ruins", "end_city", "buried_treasure"].into_iter().map(simple));
+                Spec::word_then(name, next)
+            }
             "worldborder" => Spec::word_then(
                 name,
                 vec![

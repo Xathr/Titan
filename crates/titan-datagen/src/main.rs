@@ -755,6 +755,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     write(output.join("registry_data.txt"), &render_registries(&synced))?;
     write(output.join("tags.txt"), &render_tags(&tags))?;
+    write(output.join("nested_tags.txt"), &nested_tags(&data.join("tags"))?)?;
     std::fs::write(output.join("registries_full.bin"), full_registries(&data, &synced)?).map_err(|e| e.to_string())?;
     write(output.join("world_blocks.txt"), &world_blocks)?;
     let item_ids = lookup.get("minecraft:item").ok_or("no item registry")?;
@@ -904,6 +905,24 @@ fn render_registries(synced: &[(&str, Vec<String>)]) -> String {
         }
     }
     out
+}
+
+/// The tags that have other tags in them, a line each: the kind, the tag, and those.
+fn nested_tags(dir: &Path) -> Result<String> {
+    let mut out = String::new();
+    for kind in ["block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event"] {
+        let mut tags = serde_json::Map::new();
+        if dir.join(kind).is_dir() {
+            collect_json(&dir.join(kind), "", &mut tags)?;
+        }
+        for (name, tag) in &tags {
+            let inner: Vec<&str> = tag["values"].as_array().into_iter().flatten().filter_map(|v| v.as_str().or_else(|| v["id"].as_str())).filter_map(|v| v.strip_prefix('#')).map(|v| v.trim_start_matches("minecraft:")).collect();
+            if !inner.is_empty() {
+                out.push_str(&format!("{kind} {} {}\n", name.trim_start_matches("minecraft:"), inner.join(" ")));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn render_tags(tags: &BTreeMap<String, BTreeMap<String, Vec<i32>>>) -> String {

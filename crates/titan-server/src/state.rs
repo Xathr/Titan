@@ -66,6 +66,7 @@ fn random_seed() -> u64 {
 pub struct Shared {
     /// Which dimension: 0 the overworld, 1 the nether.
     pub dim: u8,
+    like: u8,
     pub config: Arc<Config>,
     pub config_data: Arc<ConfigData>,
     pub world: World,
@@ -211,6 +212,7 @@ impl Shared {
             #[cfg(feature = "online")]
             auth,
             dim: 0,
+            like: crate::land::like(0),
             all: OnceLock::new(),
             kept: OnceLock::new(),
             fight: crate::dragon::Fight::default(),
@@ -307,12 +309,20 @@ impl Shared {
     pub fn with_nether(self) -> std::io::Result<Arc<Self>> {
         let nether = Arc::new(self.sibling(1, crate::terrain::Kind::Nether, "DIM-1", "nether_wastes")?);
         let end = Arc::new(self.sibling(2, crate::terrain::Kind::End, "DIM1", "the_end")?);
+        let mut kept = vec![nether, end];
+        for (dim, name) in crate::land::worlds() {
+            kept.push(Arc::new(self.sibling(dim, crate::land::kind_of(dim), &pack_folder(name), "plains")?));
+        }
         let overworld = Arc::new(self);
-        let all = vec![Arc::downgrade(&overworld), Arc::downgrade(&nether), Arc::downgrade(&end)];
-        for dim in [&overworld, &nether, &end] {
+        // Each in the place of its number; a number whose world is gone leaves a gap.
+        let mut all: Vec<Weak<Self>> = (0..=kept.iter().map(|d| d.dim).max().unwrap_or(0)).map(|_| Weak::new()).collect();
+        for dim in kept.iter().chain([&overworld]) {
+            all[usize::from(dim.dim)] = Arc::downgrade(dim);
+        }
+        for dim in kept.iter().chain([&overworld]) {
             let _ = dim.all.set(all.clone());
         }
-        let _ = overworld.kept.set(vec![nether, end]);
+        let _ = overworld.kept.set(kept);
         crate::script::reload(&overworld);
         Ok(overworld)
     }
@@ -373,6 +383,7 @@ impl Shared {
             #[cfg(feature = "online")]
             auth: None,
             dim,
+            like: crate::land::like(dim),
             all: OnceLock::new(),
             kept: OnceLock::new(),
             portals: crate::portal::Portals::load(saved.then(|| dimension_dir(&self.config.world_dir, folder))),
@@ -458,11 +469,16 @@ impl Shared {
 
     /// This dimension's index in the `dimension_type` registry.
     pub fn dimension_type(&self) -> i32 {
-        match self.dim {
+        crate::land::type_id(self.dim).unwrap_or(match self.dim {
             1 => self.nether_type,
             2 => self.end_type,
             _ => self.overworld_type,
-        }
+        })
+    }
+
+    /// Which of the game's worlds this one is like, by its type: the overworld (0), the nether (1) or the end (2).
+    pub fn like(&self) -> u8 {
+        self.like
     }
 
     /// Asks the server to save and stop.
@@ -703,9 +719,18 @@ impl Shared {
         Some(match self.dim {
             0 => self.config.world_dir.clone(),
             1 => dimension_dir(&self.config.world_dir, "DIM-1"),
-            _ => dimension_dir(&self.config.world_dir, "DIM1"),
+            2 => dimension_dir(&self.config.world_dir, "DIM1"),
+            n => self.config.world_dir.join(pack_folder(crate::land::name_of(n))),
         })
     }
+}
+
+/// The folder of a data pack's world within the world's.
+fn pack_folder(name: &str) -> String {
+    let (space, path) = name.split_once(':').unwrap_or(("minecraft", name));
+    // (A pack's names come from its files; none may lead out of the folder.)
+    let safe = |t: &str| t.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").collect::<Vec<_>>().join("/");
+    format!("dimensions/{}/{}", safe(space), safe(path))
 }
 
 /// Where a dimension's folder is: inside the world folder (`DIM-1` for the nether, `DIM1`
@@ -713,6 +738,9 @@ impl Shared {
 /// them in folders beside it (`world_nether/DIM-1`, `world_the_end/DIM1`), there.
 pub fn dimension_dir(world: &std::path::Path, folder: &str) -> std::path::PathBuf {
     let ours = world.join(folder);
+    if !folder.starts_with("DIM") {
+        return ours;
+    }
     let name = world.file_name().map_or_else(|| "world".to_owned(), |n| n.to_string_lossy().into_owned());
     let paper = world.with_file_name(format!("{name}_{}", if folder == "DIM-1" { "nether" } else { "the_end" })).join(folder);
     if !ours.join("region").exists() && paper.join("region").exists() { paper } else { ours }

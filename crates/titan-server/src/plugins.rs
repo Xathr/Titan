@@ -426,10 +426,12 @@ fn add_world_calls(linker: &mut Linker<Host>) {
     let _ = linker.func_wrap("titan", "teleport_dimension", |mut c: Caller<'_, Host>, np: i32, nl: i32, dp: i32, dl: i32, x: f64, y: f64, z: f64| -> i32 {
         let (Some(player), Some(dim)) = (read_text(&c, np, nl), read_text(&c, dp, dl)) else { return 0 };
         let dim = match dim.trim_start_matches("minecraft:") {
-            "overworld" => 0,
-            "the_nether" | "nether" => 1,
-            "the_end" | "end" => 2,
-            _ => return 0,
+            "nether" => 1,
+            "end" => 2,
+            name => match crate::land::number_of(name) {
+                Some(dim) => dim,
+                None => return 0,
+            },
         };
         c.data_mut().actions.push(Action::Travel { player, dim, to: (x, y, z) });
         1

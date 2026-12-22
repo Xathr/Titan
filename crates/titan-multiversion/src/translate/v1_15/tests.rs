@@ -74,6 +74,12 @@ fn the_login_names_the_world_by_number() {
     let mut expected = Writer::new();
     expected.i32(-1).i64(5).u8(0).string("default");
     assert_eq!((out[0].id, out[0].payload.clone()), (59, expected.buf));
+    // Into a world 1.15 has the same number for: by way of another.
+    let mut w = Writer::new();
+    w.string("minecraft:the_nether").string("mine:cellar").i64(5).u8(0).u8(255).bool(false).bool(false).bool(true);
+    let out = clientbound(&mut step, RESPAWN, w.into_inner());
+    let numbers: Vec<&[u8]> = out.iter().map(|p| &p.payload[..4]).collect();
+    assert_eq!(numbers, [&0i32.to_be_bytes()[..], &(-1i32).to_be_bytes()[..]]);
 }
 
 #[test]

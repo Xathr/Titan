@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 use uuid::Uuid;
 
 use super::snbt::{self, Reader};
-use super::{Cell, Res, Source, V3, bare, done, number, position, take, word};
+use super::{Cell, Res, Source, V3, done, number, position, take, word};
 use crate::attributes::{ALL as ATTRIBUTES, Instance};
 use crate::nbt::{Tag, compound};
 use crate::state::Shared;
@@ -619,13 +619,7 @@ pub fn keep_forced(shared: &std::sync::Arc<Shared>) {
 
 /// The entity types and such a source's `in` may name.
 pub fn dimension(src: &Source, name: &str) -> Res<u8> {
-    match bare(name) {
-        "overworld" => Ok(0),
-        "the_nether" => Ok(1),
-        "the_end" => Ok(2),
-        _ => Err(format!("! There is no dimension {name}")),
-    }
-    .map(|d| if src.shared.dimensions().iter().any(|s| s.dim == d) { d } else { src.shared.dim })
+    crate::land::number_of(name).ok_or_else(|| format!("! There is no dimension {name}")).map(|d| if src.shared.dimensions().iter().any(|s| s.dim == d) { d } else { src.shared.dim })
 }
 
 /// Where a block's middle is.

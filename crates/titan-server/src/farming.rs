@@ -197,10 +197,21 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 return Some(true);
             }
             // Charged, outside the nether, it blows up.
-            if charges > 0 && shared.dim != 1 {
+            if charges > 0 && shared.like() != 1 {
                 set(0);
                 let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 0.5, f64::from(click.pos.2) + 0.5);
                 crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
+                return Some(true);
+            }
+            // In the nether it is where they come back to.
+            if charges > 0 {
+                let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1), f64::from(click.pos.2) + 0.5);
+                let already = slot.bed_dim() == shared.dim && !slot.spawn_forced() && slot.bed().is_some_and(|b| (b.0.floor(), b.1.floor(), b.2.floor()) == (at.0.floor(), at.1, at.2.floor()));
+                if !already {
+                    slot.set_bed(Some(at), shared.dim);
+                    play(shared, "block.respawn_anchor.set_spawn", click.pos);
+                    shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
+                }
                 return Some(true);
             }
             None
@@ -455,7 +466,16 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     let step = match facing { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
     let head = if blocks.property(state, "part") == Some("foot") { (bed.0 + step.0, bed.1, bed.2 + step.1) } else { bed };
     let foot = (head.0 - step.0, head.1, head.2 - step.1);
-    slot.set_bed(Some((f64::from(bed.0) + 0.5, f64::from(bed.1) + 0.6, f64::from(bed.2) + 0.5)));
+    // No bed is safe where there is no day (the nether, the end, and worlds like them).
+    if shared.like() != 0 {
+        for part in [foot, head] {
+            let _ = shared.edit_block(part, 0);
+        }
+        let at = (f64::from(head.0) + 0.5, f64::from(head.1) + 0.5, f64::from(head.2) + 0.5);
+        crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
+        return;
+    }
+    slot.set_bed(Some((f64::from(bed.0) + 0.5, f64::from(bed.1) + 0.6, f64::from(bed.2) + 0.5)), shared.dim);
     if slot.sleeping().is_some() {
         return;
     }

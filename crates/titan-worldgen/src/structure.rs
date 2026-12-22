@@ -544,6 +544,9 @@ impl Structures {
                 }, jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
             })
             .collect();
+        for d in definitions.iter().filter(|d| d.kind.is_none() && crate::packs::has("structure", &d.name)) {
+            crate::packs::fault(format!("the structure {} is of a kind, or has a part, that is not known", d.name));
+        }
         let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
         set_names.sort();
         let sets = set_names
@@ -568,8 +571,8 @@ impl Structures {
                         "legacy_type_3" => 3,
                         _ => 0,
                     },
-                    spacing: placement["spacing"].as_i64()? as i32,
-                    separation: placement["separation"].as_i64()? as i32,
+                    spacing: placement["spacing"].as_i64().filter(|n| (1..=4096).contains(n))? as i32,
+                    separation: placement["separation"].as_i64().filter(|n| *n >= 0 && Some(*n) < placement["spacing"].as_i64())? as i32,
                     salt: placement["salt"].as_i64()? as i32,
                     triangular: placement.get("spread_type").is_some_and(|t| t == "triangular"),
                     frequency: placement.get("frequency").and_then(Value::as_f64).unwrap_or(1.0) as f32,

@@ -457,7 +457,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 });
                 let before = found.and_then(|r| r.before);
                 if let Some(target) = before
-                    && shared.dim == 1
+                    && shared.like() == 1
                     && kind == crate::fluid::Fluid::Water
                 {
                     // Water boils away in the nether.

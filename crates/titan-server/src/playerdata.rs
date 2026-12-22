@@ -32,6 +32,8 @@ pub struct PlayerData {
     pub bed: Option<(i32, i32, i32)>,
     /// Whether that spot was set by `/spawnpoint` (so no bed need be there).
     pub respawn_forced: bool,
+    /// The dimension that spot is in.
+    pub bed_dim: u8,
     /// The seed of the world the player was in, so a place from another world is not used.
     pub world_seed: Option<i64>,
     /// The dimension: 0 the overworld, 1 the nether.
@@ -91,7 +93,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, respawn_forced: false, world_seed: Some(42), dim: 0, book: Default::default(), body: None })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, respawn_forced: false, bed_dim: 0, world_seed: Some(42), dim: 0, book: Default::default(), body: None })
     }
 
     /// The player as the game saves one.
@@ -124,7 +126,7 @@ impl PlayerData {
             items.push(("TitanStacks".to_owned(), Tag::Int(2)));
         }
         if let (Some((x, y, z)), Tag::Compound(items)) = (self.bed, &mut tag) {
-            items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String("minecraft:overworld".into())), ("forced", Tag::Byte(i8::from(self.respawn_forced)))])));
+            items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String(dimension_name(self.bed_dim).into())), ("forced", Tag::Byte(i8::from(self.respawn_forced)))])));
         }
         tag
     }
@@ -149,16 +151,15 @@ impl PlayerData {
         if ![x, y, z].iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, respawn_forced: matches!(tag.get("respawn").and_then(|r| r.get("forced")), Some(Tag::Byte(1))), bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
-            Some(Tag::IntArray(p)) if p.len() == 3 => Some((p[0], p[1], p[2])),
+        Some(Self { position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, respawn_forced: matches!(tag.get("respawn").and_then(|r| r.get("forced")), Some(Tag::Byte(1))), bed_dim: tag.get("respawn").and_then(|r| r.get("dimension")).and_then(Tag::as_str).map_or(Some(0), crate::land::number_of).unwrap_or(0), bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
+            Some(Tag::IntArray(p)) if p.len() == 3 && tag.get("respawn").and_then(|r| r.get("dimension")).and_then(Tag::as_str).is_none_or(|d| crate::land::number_of(d).is_some()) => Some((p[0], p[1], p[2])),
             _ => None,
         }, world_seed: match tag.get("TitanWorldSeed") {
             Some(Tag::Long(seed)) => Some(*seed),
             _ => None,
         }, dim: match tag.get("Dimension").and_then(Tag::as_str) {
-            Some("minecraft:the_nether") => 1,
-            Some("minecraft:the_end") => 2,
-            _ => 0,
+            Some(name) => crate::land::number_of(name).unwrap_or(0),
+            None => 0,
         }, book: crate::recipebook::Book::from_nbt(tag.get("recipeBook")), body: crate::vitals::Body::from_nbt(tag) })
     }
 
@@ -186,11 +187,7 @@ impl PlayerData {
 
 /// The game's name for a dimension.
 pub fn dimension_name(dim: u8) -> &'static str {
-    match dim {
-        1 => "minecraft:the_nether",
-        2 => "minecraft:the_end",
-        _ => "minecraft:overworld",
-    }
+    crate::land::name_of(dim)
 }
 
 /// A stack (as the client writes stacks) in a slot, as the game saves one in a list of
@@ -301,7 +298,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0, book: Default::default(), body: Some(crate::vitals::Body { health: 7.5, food: 13, saturation: 1.5, exhaustion: 0.25, absorption: 4.0, effects: vec![crate::effects::Effect { id: 21, amplifier: 0, ticks: 900 }] }) }
+        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, bed_dim: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0, book: Default::default(), body: Some(crate::vitals::Body { health: 7.5, food: 13, saturation: 1.5, exhaustion: 0.25, absorption: 4.0, effects: vec![crate::effects::Effect { id: 21, amplifier: 0, ticks: 900 }] }) }
     }
 
     #[test]

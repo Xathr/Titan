@@ -170,7 +170,7 @@ pub fn tick(shared: &Shared, pos: Pos, state: u16) {
         return out();
     }
     let below = at(shared, near(pos, (0, -1, 0)));
-    let forever = below.is_some_and(|s| matches!(blocks.name_of(s), "netherrack" | "magma_block") || shared.dim == 2 && blocks.name_of(s) == "bedrock");
+    let forever = below.is_some_and(|s| matches!(blocks.name_of(s), "netherrack" | "magma_block") || shared.like() == 2 && blocks.name_of(s) == "bedrock");
     let age: u32 = blocks.property(state, "age").and_then(|a| a.parse().ok()).unwrap_or(0);
     if !forever && near_rain(shared, pos) && f64::from(chance(1000)) < 200.0 + f64::from(age) * 30.0 {
         return out();

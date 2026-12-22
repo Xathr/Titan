@@ -251,7 +251,7 @@ impl Maps {
         let mut patch = None;
         if here {
             let mut radius = 128 / scale;
-            if shared.dim == 1 {
+            if shared.like() == 1 {
                 radius /= 2;
             }
             let (x0, x1) = ((px - radius + 1).max(0), (px + radius - 1).min(SIZE as i32 - 1));
@@ -323,7 +323,7 @@ impl Maps {
 /// Where the chunks are not in memory nothing is drawn.
 fn draw_near(shared: &Shared, map: &mut MapData, column: i32, holder: (i32, i32), radius: i32, scratch: &mut Vec<(u8, u32)>) {
     let scale = 1 << map.scale;
-    let nether = shared.dim == 1;
+    let nether = shared.like() == 1;
     let mut previous = 0.0f64;
     for row in (holder.1 - radius - 1)..(holder.1 + radius) {
         if !(-1..SIZE as i32).contains(&row) {

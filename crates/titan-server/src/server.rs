@@ -186,10 +186,10 @@ async fn save_world(shared: &Arc<Shared>) {
         .await
         {
             Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
-                info!("The nether saved ({} chunks in {} regions)", stats.chunks, stats.regions);
+                info!("The land of {} saved ({} chunks in {} regions)", dim.dimension_name().trim_start_matches("minecraft:"), stats.chunks, stats.regions);
             }
             Ok(Ok(_)) => {}
-            Ok(Err(err)) => error!(%err, "could not save the nether; will try again"),
+            Ok(Err(err)) => error!(%err, "could not save the land of {}; will try again", dim.dimension_name()),
             Err(err) => error!(%err, "the save task failed"),
         }
     }

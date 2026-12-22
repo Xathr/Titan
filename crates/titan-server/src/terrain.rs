@@ -30,6 +30,10 @@ pub enum Kind {
     Amplified,
     /// Minecraft's own generator with every biome four times as wide.
     LargeBiomes,
+    /// A data pack's world of this number, by the game's generator (see [`crate::land`]).
+    Pack(u8),
+    /// A data pack's flat world of this number.
+    Layers(u8),
 }
 
 impl Kind {
@@ -42,6 +46,8 @@ impl Kind {
             Self::End => "end",
             Self::Amplified => "amplified",
             Self::LargeBiomes => "large_biomes",
+            Self::Pack(_) => "data pack's",
+            Self::Layers(_) => "data pack's flat",
         }
     }
 
@@ -52,7 +58,12 @@ impl Kind {
 
     /// Made by the game's own generator: its overworlds, the nether and the end.
     pub fn is_generated(self) -> bool {
-        self.is_vanilla_overworld() || matches!(self, Self::Nether | Self::End)
+        self.is_vanilla_overworld() || matches!(self, Self::Nether | Self::End | Self::Pack(_))
+    }
+
+    /// The same layers everywhere.
+    pub fn is_flat(self) -> bool {
+        matches!(self, Self::Flat | Self::Layers(_))
     }
 
     /// The game's noise settings for an overworld of this kind.
@@ -174,6 +185,8 @@ pub struct Generator {
     biomes: BiomeIds,
     /// What flat worlds are made of: one biome everywhere.
     flat_biome: i32,
+    /// The layers of a data pack's flat world.
+    layers: Option<crate::land::Layers>,
 }
 
 /// The game's own generator, with what is needed to turn its blocks and
@@ -320,6 +333,42 @@ impl Finder {
         self.0.overworld.nearest_structure(name, x, z, 6400)
     }
 
+    /// The nearest place with one of `biomes` (without `minecraft:`), as the game looks for it:
+    /// outwards in steps of 32 blocks as far as 6400, and up and down in steps of 64.
+    pub fn nearest_biome(&self, biomes: &[&str], (x, y, z): (i32, i32, i32)) -> Option<(String, (i32, i32, i32))> {
+        const STEP: i32 = 32;
+        const RINGS: i32 = 200;
+        let land = &self.0.overworld;
+        let wanted: Vec<bool> = (0..land.biome_count()).map(|i| biomes.contains(&land.biome_name(i as u16).trim_start_matches("minecraft:"))).collect();
+        if !wanted.contains(&true) {
+            return None;
+        }
+        let y = y.clamp(MIN_Y + 1, MIN_Y + HEIGHT);
+        let heights: Vec<i32> = (0..=HEIGHT / 64).flat_map(|n| [y + n * 64, y - n * 64]).filter(|h| (MIN_Y + 1..=MIN_Y + HEIGHT).contains(h)).collect();
+        let look = |(dx, dz): (i32, i32)| {
+            let (x, z) = (x + dx * STEP, z + dz * STEP);
+            heights.iter().find_map(|&h| {
+                let biome = titan_worldgen::structure::Land::noise_biome(&**land, x >> 2, h >> 2, z >> 2);
+                wanted[usize::from(biome)].then(|| (land.biome_name(biome).trim_start_matches("minecraft:").to_owned(), (x, h, z)))
+            })
+        };
+        // `BlockPos.spiralAround`: east, south, west and north by turns, each two legs a step longer.
+        let mut at = (0, 0);
+        if let Some(found) = look(at) {
+            return Some(found);
+        }
+        for leg in 0..=4 * RINGS {
+            let way = [(1, 0), (0, 1), (-1, 0), (0, -1)][leg as usize % 4];
+            for _ in 0..leg / 2 + 1 {
+                at = (at.0 + way.0, at.1 + way.1);
+                if at.0.abs() <= RINGS && at.1.abs() <= RINGS && let Some(found) = look(at) {
+                    return Some(found);
+                }
+            }
+        }
+        None
+    }
+
     /// The chunk a structure of one of `names` whose bounds hold the block starts in, if any.
     pub fn start_around(&self, names: &[&str], (x, y, z): (i32, i32, i32)) -> Option<(i32, i32)> {
         self.0.overworld.structure_start_around(names, x, y, z)
@@ -364,20 +413,33 @@ fn state_by_properties(spec: &str) -> Option<u16> {
 impl Vanilla {
     fn new(seed: u64, blocks: &WorldBlocks, kind: Kind) -> Self {
         let data = titan_worldgen::density::Data::load();
-        let overworld = Box::new(if kind == Kind::Nether {
-            titan_worldgen::overworld::Overworld::nether(&data, seed as i64)
-        } else if kind == Kind::End {
-            titan_worldgen::overworld::Overworld::end(&data, seed as i64)
-        } else {
-            titan_worldgen::overworld::Overworld::with_settings(&data, seed as i64, std::sync::Arc::new(titan_worldgen::biome::BiomeTable::load()), kind.settings())
-        });
+        let usual = |data: &titan_worldgen::density::Data| match kind {
+            Kind::Nether => titan_worldgen::overworld::Overworld::nether(data, seed as i64),
+            Kind::End => titan_worldgen::overworld::Overworld::end(data, seed as i64),
+            _ => titan_worldgen::overworld::Overworld::with_settings(data, seed as i64, std::sync::Arc::new(titan_worldgen::biome::BiomeTable::load()), kind.settings()),
+        };
+        let overworld = Box::new(crate::land::generator(kind, &data, seed as i64).unwrap_or_else(|| usual(&data)));
+        // (Each once: worlds share much of their data, and their generators come and go.)
+        static TOLD: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+        for fault in titan_worldgen::packs::take_faults() {
+            let mut told = TOLD.lock().unwrap_or_else(|e| e.into_inner());
+            if told.contains(&fault) {
+                continue;
+            }
+            told.push(fault.clone());
+            tracing::warn!("Something in the data packs' land cannot be used: {fault}");
+        }
         let palette = overworld.palette();
         // Air is not in the table of block names (it cannot be placed), so it
         // is mapped by hand; every other block the generator can make must exist.
         let states = (0..palette.len())
             .map(|i| match palette.name(i as u16) {
                 "air" => 0,
-                name => blocks.parse_state(name).or_else(|e| state_by_properties(name).ok_or(e)).unwrap_or_else(|e| panic!("the generator makes {name}, which this server does not know: {e}")),
+                name => blocks.parse_state(name).or_else(|e| state_by_properties(name).ok_or(e)).unwrap_or_else(|e| {
+                    // The game's own are all known (a test sees to it); a data pack may name anything.
+                    tracing::warn!("The land has blocks of {name}, which there are not ({e}): they are left out");
+                    0
+                }),
             })
             .collect();
         let biome_ids = (0..overworld.biome_count())
@@ -534,7 +596,7 @@ impl Generator {
             ores,
         };
         let _ = blocks;
-        Self { kind, seed, vanilla: std::sync::RwLock::new(None), spawn: std::sync::OnceLock::new(), p, biomes: BiomeIds::load(), flat_biome }
+        Self { kind, seed, vanilla: std::sync::RwLock::new(None), spawn: std::sync::OnceLock::new(), p, biomes: BiomeIds::load(), flat_biome, layers: crate::land::layers(kind) }
     }
 
     pub fn kind(&self) -> Kind {
@@ -562,6 +624,15 @@ impl Generator {
     /// The generator itself, if it is built, without building it.
     fn built(&self) -> Option<std::sync::Arc<Vanilla>> {
         self.vanilla.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The same, but nothing while it is being built (which takes several ticks' time).
+    fn at_hand(&self) -> Option<std::sync::Arc<Vanilla>> {
+        match self.vanilla.try_read() {
+            Ok(made) => made.clone(),
+            Err(std::sync::TryLockError::Poisoned(e)) => e.into_inner().clone(),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
     }
 
     /// The nearest stronghold to a block (its middle, by x and z), in worlds of the game's kind.
@@ -666,8 +737,9 @@ impl Generator {
     pub fn biomes(&self, cx: i32, cz: i32) -> Vec<Vec<i32>> {
         let columns: [i32; 256] = match self.kind {
             Kind::Flat => [self.flat_biome; 256],
+            Kind::Layers(_) => [self.layers.as_ref().map_or(0, |l| l.biome); 256],
             Kind::Terrain => std::array::from_fn(|i| self.biomes.of(self.biome_at(cx * 16 + (i as i32 & 15), cz * 16 + (i as i32 >> 4)))),
-            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End => {
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) => {
                 let vanilla = self.vanilla().expect("vanilla generator");
                 return vanilla.overworld.chunk_block_biomes(cx, cz).iter().map(|section| section.iter().map(|&i| vanilla.biome_ids[usize::from(i)]).collect()).collect();
             }
@@ -681,10 +753,11 @@ impl Generator {
         match self.kind {
             Kind::Flat => 4,
             Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - MIN_Y + 1) as u16,
-            Kind::Nether | Kind::End => (128 - MIN_Y) as u16,
-            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes => {
-                let ground = self.vanilla().expect("vanilla generator").overworld.surface_estimate(x, z);
-                (ground.max(SEA_LEVEL) - MIN_Y + 1).clamp(1, HEIGHT) as u16
+            Kind::Layers(_) => self.layers.as_ref().map_or(0, |l| l.top),
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) => {
+                let vanilla = self.vanilla().expect("vanilla generator");
+                let ground = vanilla.overworld.surface_estimate(x, z);
+                (ground.max(vanilla.overworld.sea_level() - 1) - MIN_Y + 1).clamp(1, HEIGHT) as u16
             }
         }
     }
@@ -693,7 +766,7 @@ impl Generator {
     /// The fluid blocks of chunks made since the last call, to be ticked so
     /// water and lava that meet at the edge of aquifers settle.
     pub fn take_pending_fluids(&self) -> Vec<(i32, i32, i32)> {
-        self.built().map(|v| std::mem::take(&mut *v.pending_fluids.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default()
+        self.at_hand().map(|v| std::mem::take(&mut *v.pending_fluids.lock().unwrap_or_else(|e| e.into_inner()))).unwrap_or_default()
     }
 
     /// Puts back fluids not got to this tick, for the next.
@@ -711,7 +784,7 @@ impl Generator {
 
     /// Lets go of the generator's kept chunks when nothing was generated for `idle`.
     pub fn trim_if_idle(&self, idle: std::time::Duration) -> bool {
-        self.built().is_some_and(|vanilla| vanilla.overworld.trim_if_idle(idle))
+        self.at_hand().is_some_and(|vanilla| vanilla.overworld.trim_if_idle(idle))
     }
 
     /// Where new players appear, as the world remembers it.
@@ -722,7 +795,8 @@ impl Generator {
     pub fn spawn_point(&self) -> (f64, f64, f64) {
         match self.kind {
             Kind::Flat => (0.5, f64::from(MIN_Y + 4), 0.5),
-            Kind::Nether => (0.5, 64.0, 0.5),
+            Kind::Nether | Kind::Pack(_) => (0.5, 64.0, 0.5),
+            Kind::Layers(_) => (0.5, f64::from(MIN_Y + self.layers.as_ref().map_or(0, |l| i32::from(l.top))), 0.5),
             Kind::End => (100.5, 49.0, 0.5),
             Kind::Terrain | Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes => {
                 if let Some(&(x, y, z)) = self.spawn.get() {
@@ -763,8 +837,9 @@ impl Generator {
     pub fn chunk(&self, cx: i32, cz: i32) -> Vec<Section> {
         match self.kind {
             Kind::Flat => self.flat(),
+            Kind::Layers(_) => self.layers.as_ref().map_or_else(|| vec![Section::Uniform(0); SECTIONS], |l| l.sections.clone()),
             Kind::Terrain => self.terrain(cx, cz),
-            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End => self.vanilla().expect("vanilla generator").sections(cx, cz),
+            Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) => self.vanilla().expect("vanilla generator").sections(cx, cz),
         }
     }
 

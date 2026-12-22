@@ -12,6 +12,7 @@ use std::sync::Arc;
 use serde_json::Value;
 
 use crate::noise::{NoiseStack, NormalNoise, Perlin, Volume};
+use crate::packs::{fault, list, short, size, text, whole};
 use crate::random::{AnyFactory, LegacyRandom, Random};
 
 /// The game's data: noise definitions, density functions and settings.
@@ -32,6 +33,8 @@ pub struct Data {
     pools: HashMap<String, Value>,
     structures: HashMap<String, Value>,
     structure_biomes: HashMap<String, Value>,
+    /// The carvers of the biomes packs have (the game's are known by name).
+    carvers: HashMap<String, Value>,
 }
 
 fn qualified(name: &str) -> String {
@@ -47,12 +50,17 @@ impl Data {
             _ => serde_json::Map::new(),
         };
         let mut table = |key: &str| -> HashMap<String, Value> {
-            match bundle.remove(key) {
+            let mut own: HashMap<String, Value> = match bundle.remove(key) {
                 Some(Value::Object(o)) => o.into_iter().collect(),
                 _ => HashMap::new(),
+            };
+            // What data packs have goes over the game's.
+            if let Some(more) = crate::packs::get().and_then(|o| o.tables.get(key)) {
+                own.extend(more.iter().map(|(name, v)| (name.clone(), v.clone())));
             }
+            own
         };
-        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider"), processors: table("processor_list"), structure_sets: table("structure_set"), pools: table("template_pool"), structures: table("structure"), structure_biomes: table("structure_biomes") }
+        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider"), processors: table("processor_list"), structure_sets: table("structure_set"), pools: table("template_pool"), structures: table("structure"), structure_biomes: table("structure_biomes"), carvers: table("biome_carvers") }
     }
 
     /// The blocks the game calls solid (`BlockState.isSolid`: a big enough collision box).
@@ -61,12 +69,20 @@ impl Data {
     }
 
     pub fn settings(&self, name: &str) -> Option<&Value> {
-        self.settings.get(name)
+        self.settings.get(&qualified(name))
+    }
+
+    /// The noise settings of this name, or the overworld's if there are none.
+    pub fn settings_or_usual(&self, name: &str) -> &Value {
+        self.settings(name).filter(|s| s.is_object()).unwrap_or_else(|| {
+            fault(format!("there are no noise settings {name}"));
+            &self.settings["minecraft:overworld"]
+        })
     }
 
     /// A biome's base temperature and whether it is the frozen kind.
     pub fn biome_temperature(&self, name: &str) -> Option<(f32, bool)> {
-        let climate = self.climates.get(&format!("minecraft:{name}"))?;
+        let climate = self.climates.get(&qualified(name))?;
         Some((climate["temperature"].as_f64()? as f32, climate["temperature_modifier"] == "frozen"))
     }
 
@@ -122,12 +138,26 @@ impl Data {
         self.block_tags.get(&qualified(name))
     }
 
+    /// Which caves a biome is dug with: the overworld's, the nether's, or none.
+    pub fn caves(&self, biome: &str) -> crate::overworld::Caves {
+        use crate::overworld::Caves;
+        if let Some(list) = self.carvers.get(&qualified(biome)) {
+            let names: Vec<&str> = list.as_array().into_iter().flatten().chain(list.is_string().then_some(list)).filter_map(Value::as_str).collect();
+            return if names.is_empty() { Caves::None } else if names.iter().any(|n| n.ends_with("nether_cave")) { Caves::Nether } else { Caves::Overworld };
+        }
+        match biome.strip_prefix("minecraft:").unwrap_or(biome) {
+            "nether_wastes" | "soul_sand_valley" | "crimson_forest" | "warped_forest" | "basalt_deltas" => Caves::Nether,
+            "the_end" | "end_highlands" | "end_midlands" | "small_end_islands" | "end_barrens" | "the_void" => Caves::None,
+            _ => Caves::Overworld,
+        }
+    }
+
     pub fn rule(&self, name: &str) -> Option<&Value> {
-        self.rules.get(name)
+        self.rules.get(&qualified(name))
     }
 
     pub fn condition(&self, name: &str) -> Option<&Value> {
-        self.conditions.get(name)
+        self.conditions.get(&qualified(name))
     }
 }
 
@@ -756,20 +786,23 @@ pub struct World<'a> {
     /// The world's seed, for a world of the older kind (whose terrain noise and
     /// two biome noises are seeded straight from it).
     legacy_seed: Option<i64>,
+    seed: i64,
     noises: HashMap<String, Arc<NoiseStack>>,
     nodes: HashMap<String, Arc<Node>>,
+    /// The named functions being made, each from within the one before.
+    open: Vec<String>,
 }
 
 impl<'a> World<'a> {
     pub fn new(data: &'a Data, seed: i64) -> Self {
         let random = AnyFactory::Modern(Random::from_world_seed(seed).fork_positional());
-        Self { data, random, legacy_seed: None, noises: HashMap::new(), nodes: HashMap::new() }
+        Self { data, random, legacy_seed: None, seed, noises: HashMap::new(), nodes: HashMap::new(), open: Vec::new() }
     }
 
     /// A world whose settings ask for the older random (`legacy_random_source`: the nether).
     pub fn new_legacy(data: &'a Data, seed: i64) -> Self {
         let random = AnyFactory::Legacy(LegacyRandom::new(seed).fork_positional());
-        Self { data, random, legacy_seed: Some(seed), noises: HashMap::new(), nodes: HashMap::new() }
+        Self { data, random, legacy_seed: Some(seed), seed, noises: HashMap::new(), nodes: HashMap::new(), open: Vec::new() }
     }
 
     /// The noise generator with this name, made once per world.
@@ -777,12 +810,16 @@ impl<'a> World<'a> {
         if let Some(found) = self.noises.get(name) {
             return found.clone();
         }
-        let json = self.data.noise.get(name).unwrap_or_else(|| panic!("no noise named {name}"));
+        let name = &qualified(name);
+        let json = self.data.noise.get(name).filter(|n| n["base_octave"].is_i64()).unwrap_or_else(|| {
+            fault(format!("there is no noise {name}, or it has no base_octave"));
+            &self.data.noise["minecraft:surface"]
+        });
         let normal = NormalNoise::from_json(json);
         let stack = Arc::new(match (&self.random, self.legacy_seed) {
             // The nether's biome noises are made as they were before 1.18.
-            (_, Some(seed)) if name == "minecraft:nether/temperature" => normal.create_legacy_nether_biome(json, &mut LegacyRandom::new(seed)),
-            (_, Some(seed)) if name == "minecraft:nether/vegetation" => normal.create_legacy_nether_biome(json, &mut LegacyRandom::new(seed.wrapping_add(1))),
+            (_, Some(seed)) if name.as_str() == "minecraft:nether/temperature" => normal.create_legacy_nether_biome(json, &mut LegacyRandom::new(seed)),
+            (_, Some(seed)) if name.as_str() == "minecraft:nether/vegetation" => normal.create_legacy_nether_biome(json, &mut LegacyRandom::new(seed.wrapping_add(1))),
             (AnyFactory::Modern(f), _) => normal.create(&mut f.from_hash_of(name)),
             (AnyFactory::Legacy(f), _) => normal.create_legacy(&mut f.from_hash_of(name)),
         });
@@ -810,44 +847,62 @@ impl<'a> World<'a> {
         if let Some(found) = self.nodes.get(name) {
             return found.clone();
         }
-        let json = self.data.density.get(name).unwrap_or_else(|| panic!("no density function named {name}")).clone();
-        let node = self.build(&json);
+        let qualified = qualified(name);
+        let Some(json) = self.data.density.get(&qualified) else {
+            fault(format!("there is no density function {name}"));
+            return Arc::new(Node::Const(0.0));
+        };
+        if self.open.contains(&qualified) {
+            fault(format!("the density function {name} goes by itself"));
+            return Arc::new(Node::Const(0.0));
+        }
+        self.open.push(qualified);
+        let node = self.build(json);
+        self.open.pop();
         self.nodes.insert(name.to_owned(), node.clone());
         node
     }
 
     fn build(&mut self, json: &Value) -> Arc<Node> {
         match json {
-            Value::Number(n) => Arc::new(Node::Const(n.as_f64().expect("number") as f32)),
+            Value::Number(n) => Arc::new(Node::Const(n.as_f64().unwrap_or(0.0) as f32)),
             Value::String(name) => self.function(name),
             Value::Object(map) => {
-                let kind = map.get("type").and_then(Value::as_str).unwrap_or_else(|| panic!("density function without a type: {json}"));
+                let kind = map.get("type").and_then(Value::as_str).unwrap_or("");
                 self.build_typed(kind.strip_prefix("minecraft:").unwrap_or(kind), json)
             }
-            other => panic!("not a density function: {other}"),
+            other => {
+                fault(format!("this is not a density function: {}", short(other)));
+                Arc::new(Node::Const(0.0))
+            }
         }
     }
 
     fn child(&mut self, json: &Value, key: &str) -> Arc<Node> {
-        let value = json.get(key).unwrap_or_else(|| panic!("missing {key} in {json}"));
-        self.build(value)
+        match json.get(key) {
+            Some(value) => self.build(value),
+            None => {
+                fault(format!("no {key} in {}", short(json)));
+                Arc::new(Node::Const(0.0))
+            }
+        }
     }
 
     fn number(json: &Value, key: &str) -> f32 {
-        json[key].as_f64().unwrap_or_else(|| panic!("missing number {key} in {json}")) as f32
+        crate::packs::number(json, key) as f32
     }
 
     fn build_typed(&mut self, kind: &str, json: &Value) -> Arc<Node> {
         let node = match kind {
             "constant" => Node::Const(Self::number(json, "value")),
             "noise" => {
-                let noise = self.noise(json["noise"].as_str().expect("noise name"));
+                let noise = self.noise(text(json, "noise"));
                 let shift = ["shift_x", "shift_y", "shift_z"].map(|k| json.get(k).map(|v| self.build(v)));
-                Node::Noise { noise, xz_scale: json["xz_scale"].as_f64().expect("xz_scale"), y_scale: json["y_scale"].as_f64().expect("y_scale"), shift }
+                Node::Noise { noise, xz_scale: crate::packs::number(json, "xz_scale"), y_scale: crate::packs::number(json, "y_scale"), shift }
             }
-            "shift_a" => Node::ShiftA(self.noise(json["noise"].as_str().expect("noise"))),
-            "shift_b" => Node::ShiftB(self.noise(json["noise"].as_str().expect("noise"))),
-            "shift" => Node::Shift(self.noise(json["noise"].as_str().expect("noise"))),
+            "shift_a" => Node::ShiftA(self.noise(text(json, "noise"))),
+            "shift_b" => Node::ShiftB(self.noise(text(json, "noise"))),
+            "shift" => Node::Shift(self.noise(text(json, "noise"))),
             "add" | "sub" | "mul" | "div" | "min" | "max" => {
                 let op = match kind {
                     "add" => Binary::Add,
@@ -874,12 +929,12 @@ impl<'a> World<'a> {
             "clamp" => Node::Clamp(self.child(json, "input"), Self::number(json, "min"), Self::number(json, "max")),
             "end_outer_islands" => {
                 // A legacy random of the world's seed, 17292 draws in.
-                let mut random = crate::random::LegacyRandom::new(self.legacy_seed.expect("the end's islands come with the legacy random"));
+                let mut random = crate::random::LegacyRandom::new(self.legacy_seed.unwrap_or(self.seed));
                 random.consume(17292);
                 Node::EndIslands(Arc::new(crate::legacy_noise::Simplex::new(&mut random)))
             }
             "distance_to_point" => {
-                let p = json["point"].as_array().expect("point");
+                let p = list(json, "point");
                 let at = |i: usize| p.get(i).and_then(Value::as_i64).unwrap_or(0) as i32;
                 let metric = match json["metric"].as_str().unwrap_or("euclidean").trim_start_matches("minecraft:") {
                     "euclidean_squared" => 1,
@@ -904,10 +959,12 @@ impl<'a> World<'a> {
                     Some("z") => Axis::Z,
                     _ => Axis::Y,
                 };
-                assert!(json.get("tiling").is_none_or(|t| t == "clamp_to_edge"), "only clamped gradients are supported yet");
-                let (from, to) = (json["from_coordinate"].as_i64().expect("from") as i32, json["to_coordinate"].as_i64().expect("to") as i32);
+                if json.get("tiling").is_some_and(|t| t != "clamp_to_edge") {
+                    fault(format!("only clamp_to_edge is known as the tiling of a gradient, in {}", short(json)));
+                }
+                let (from, to) = (whole(json, "from_coordinate"), whole(json, "to_coordinate"));
                 let (from_value, to_value) = (Self::number(json, "from_value"), Self::number(json, "to_value"));
-                Node::Gradient { axis, from, to, from_value, factor: (to_value - from_value) / (to - from) as f32 }
+                Node::Gradient { axis, from, to, from_value, factor: if to == from { 0.0 } else { (to_value - from_value) / (to - from) as f32 } }
             }
             "lerp" => Node::Lerp(self.child(json, "alpha"), self.child(json, "first"), self.child(json, "second")),
             "spline" => Node::Spline(self.spline(&json["spline"])),
@@ -923,26 +980,34 @@ impl<'a> World<'a> {
             "blend_offset" | "beardifier" => Node::Const(0.0),
             "interpolated" => Node::Interpolated {
                 input: self.child(json, "input"),
-                cell_xz: json["cell_size_xz"].as_i64().expect("cell_size_xz") as i32,
-                cell_y: json["cell_size_y"].as_i64().expect("cell_size_y") as i32,
+                cell_xz: size(json, "cell_size_xz"),
+                cell_y: size(json, "cell_size_y"),
             },
             // 26.4 writes the same thing as `upscale` with a size and mode per axis.
             "upscale" => {
                 let axis = |name: &str| {
-                    assert_eq!(json[name]["mode"], "interpolate_linear", "only linear upscaling is supported");
-                    json[name]["cell_size"].as_i64().expect("cell_size") as i32
+                    if json[name]["mode"] != "interpolate_linear" {
+                        fault(format!("only interpolate_linear is known as the mode of an upscale, in {}", short(&json[name])));
+                    }
+                    size(&json[name], "cell_size")
                 };
                 let (x, y, z) = (axis("x"), axis("y"), axis("z"));
-                assert_eq!(x, z, "upscaling cells must be square");
+                if x != z {
+                    fault("the cells of an upscale must be as long in x as in z".to_owned());
+                }
                 Node::Interpolated { input: self.child(json, "input"), cell_xz: x, cell_y: y }
+            }
+            "interval_select" if list(json, "functions").len() != list(json, "thresholds").len() + 1 => {
+                fault(format!("an interval_select needs one function more than it has thresholds: {}", short(json)));
+                Node::Const(0.0)
             }
             "interval_select" => Node::IntervalSelect {
                 input: self.child(json, "input"),
-                thresholds: json["thresholds"].as_array().expect("thresholds").iter().map(|t| t.as_f64().expect("number") as f32).collect(),
-                functions: json["functions"].as_array().expect("functions").iter().map(|f| self.build(f)).collect(),
+                thresholds: list(json, "thresholds").iter().map(|t| t.as_f64().unwrap_or(0.0) as f32).collect(),
+                functions: list(json, "functions").iter().map(|f| self.build(f)).collect(),
             },
             "old_blended_noise" => {
-                let scale = |key: &str| json[key].as_f64().expect("blended noise scale");
+                let scale = |key: &str| crate::packs::number(json, key);
                 let (xz_scale, y_scale, xz_factor, y_factor, smear) = (scale("xz_scale"), scale("y_scale"), scale("xz_factor"), scale("y_factor"), scale("smear_scale_multiplier"));
                 // The older kind of world seeds it straight from the world's seed.
                 let mut random = match self.legacy_seed {
@@ -961,21 +1026,27 @@ impl<'a> World<'a> {
             "find_top_surface" => Node::FindTopSurface {
                 density: self.child(json, "density"),
                 upper_bound: self.child(json, "upper_bound"),
-                lower_bound: json["lower_bound"].as_i64().expect("lower_bound") as i32,
-                cell_height: json["cell_height"].as_i64().expect("cell_height") as i32,
+                lower_bound: whole(json, "lower_bound"),
+                cell_height: size(json, "cell_height"),
             },
             "cache" | "blend_density" | "flat_cache" | "cache_2d" | "cache_once" | "cache_all_in_cell" => Node::Pass(self.child(json, "input")),
-            other => panic!("density function type {other} is not supported yet"),
+            other => {
+                fault(format!("the density function type '{other}' is not known"));
+                Node::Const(0.0)
+            }
         };
         Arc::new(node)
     }
 
     fn spline(&mut self, json: &Value) -> Spline {
         match json {
-            Value::Number(n) => Spline::Constant(n.as_f64().expect("number") as f32),
+            Value::Number(n) => Spline::Constant(n.as_f64().unwrap_or(0.0) as f32),
             Value::Object(_) => {
                 let coordinate = self.child(json, "coordinate");
-                let points = json["points"].as_array().expect("spline points");
+                let points = list(json, "points");
+                if points.is_empty() {
+                    return Spline::Constant(0.0);
+                }
                 let (mut locations, mut values, mut derivatives) = (Vec::new(), Vec::new(), Vec::new());
                 for p in points {
                     locations.push(Self::number(p, "location"));
@@ -984,7 +1055,10 @@ impl<'a> World<'a> {
                 }
                 Spline::Multipoint { coordinate, locations, values, derivatives }
             }
-            other => panic!("not a spline: {other}"),
+            other => {
+                fault(format!("this is not a spline: {}", short(other)));
+                Spline::Constant(0.0)
+            }
         }
     }
 }

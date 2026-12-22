@@ -93,6 +93,18 @@ fn table() -> &'static Table {
                 _ => {}
             }
         }
+        let extras = crate::extras::get();
+        let extra = extras.enchantment_list();
+        let id_of = |name: &str| crate::config_data::registry_entry_id("enchantment", name);
+        for e in extra {
+            let Some(id) = id_of(&e.name) else { continue };
+            list.retain(|own| own.id != id);
+            list.push(Enchantment { id, name: e.name, max_level: e.max_level, weight: e.weight, min_cost: e.min_cost, max_cost: e.max_cost, anvil_cost: e.anvil_cost, supported: e.supported, primary: e.primary, exclusive: e.exclusive.iter().filter_map(|n| id_of(n)).collect() });
+        }
+        for (tag, names) in extras.enchantment_tags() {
+            tags.insert(tag, names.iter().filter_map(|n| id_of(n)).collect());
+        }
+        list.sort_by_key(|e| e.id);
         Table { list, tags, values }
     })
 }

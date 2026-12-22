@@ -35,9 +35,12 @@ fn table() -> &'static HashMap<i32, Power> {
             .lines()
             .filter_map(|line| {
                 let (name, json) = line.split_once(' ')?;
-                let mut json: Value = serde_json::from_str(json).ok()?;
+                Some((name.to_owned(), serde_json::from_str(json).ok()?))
+            })
+            .chain(crate::extras::of("enchantment").map(|(name, json)| (name.to_owned(), crate::extras::plain(json))))
+            .filter_map(|(name, mut json): (String, Value)| {
                 let slots = json["slots"].as_array()?.iter().filter_map(|s| s.as_str().map(str::to_owned)).collect();
-                let id = crate::enchant::named(name)?.id;
+                let id = crate::enchant::named(&name)?.id;
                 Some((id, Power { id, slots, effects: json["effects"].take() }))
             })
             .collect()

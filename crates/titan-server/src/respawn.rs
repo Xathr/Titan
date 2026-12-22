@@ -37,6 +37,35 @@ pub fn find(shared: &Shared) -> (f64, f64, f64) {
         .map_or_else(|| standing(settle(shared, middle)), standing)
 }
 
+/// Where a player who comes back to a bed or a respawn anchor stands, if it is still there and
+/// there is room; `died` takes a charge from the anchor.
+pub fn beside(shared: &Shared, at: (f64, f64, f64), died: bool) -> Option<(f64, f64, f64)> {
+    let pos = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
+    let blocks = shared.world.blocks();
+    let state = shared.world.block_at(pos.0, pos.1, pos.2)?;
+    let name = blocks.name_of(state);
+    if name.ends_with("_bed") {
+        return Some(at);
+    }
+    let charges: i32 = blocks.property(state, "charges").filter(|_| name == "respawn_anchor")?.parse().ok()?;
+    if charges == 0 || shared.like() != 1 {
+        return None;
+    }
+    // `RespawnAnchorBlock.findStandUpPosition`: round it, then a block down, a block up, and on top.
+    const ROUND: [(i32, i32); 8] = [(0, -1), (-1, 0), (0, 1), (1, 0), (-1, -1), (1, -1), (-1, 1), (1, 1)];
+    let spot = [0, -1, 1].into_iter().flat_map(|dy| ROUND.map(|(dx, dz)| (pos.0 + dx, pos.1 + dy, pos.2 + dz))).chain([(pos.0, pos.1 + 1, pos.2)]).find(|&(x, y, z)| {
+        let open = |y: i32| shared.world.block_at(x, y, z).is_some_and(|s| crate::physics::bounds_of(s).is_none() && blocks.fluid_of(s).is_none() && !blocks.name_of(s).ends_with("fire"));
+        shared.world.block_at(x, y - 1, z).is_some_and(|s| crate::physics::face_full(s, (0, 1, 0)) && blocks.name_of(s) != "magma_block") && open(y) && open(y + 1)
+    })?;
+    if died {
+        let _ = shared.edit_block(pos, blocks.changed(state, &[("charges", &(charges - 1).to_string())]));
+        if let Some(sound) = crate::sounds::id("block.respawn_anchor.deplete") {
+            shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: standing(pos), volume: 1.0, pitch: 1.0 }), pos.0, pos.2);
+        }
+    }
+    Some(standing(spot))
+}
+
 fn standing(at: Pos) -> (f64, f64, f64) {
     (f64::from(at.0) + 0.5, f64::from(at.1), f64::from(at.2) + 0.5)
 }
@@ -110,5 +139,31 @@ mod tests {
         for _ in 0..20 {
             assert_eq!(find(&shared), (spawn.0 - 2.0, spawn.1, spawn.2 + 1.0));
         }
+    }
+
+    #[test]
+    fn an_anchor_brings_a_player_back_while_it_has_a_charge() {
+        let shared = crate::script::tests::flat(None).dimension(0);
+        let blocks = shared.world.blocks();
+        let nether = shared.dimension(1);
+        assert_eq!(nether.dim, 1);
+        let anchor = blocks.state_of("respawn_anchor").unwrap();
+        let stone = blocks.state_of("stone").unwrap();
+        for x in -2..=2 {
+            for z in -2..=2 {
+                let _ = nether.edit_block((x, 99, z), stone);
+                for y in 100..104 {
+                    let _ = nether.edit_block((x, y, z), 0);
+                }
+            }
+        }
+        let _ = nether.edit_block((0, 100, 0), blocks.changed(anchor, &[("charges", "1")]));
+        let at = (0.5, 100.0, 0.5);
+        assert_eq!(beside(&nether, at, false), Some((0.5, 100.0, -0.5)));
+        assert_eq!(beside(&nether, at, true), Some((0.5, 100.0, -0.5)));
+        assert_eq!(beside(&nether, at, true), None, "its one charge is spent");
+        // It does not work in the overworld.
+        let _ = shared.edit_block((0, 100, 0), blocks.changed(anchor, &[("charges", "4")]));
+        assert_eq!(beside(&shared, at, true), None);
     }
 }

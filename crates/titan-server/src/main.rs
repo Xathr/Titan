@@ -16,6 +16,7 @@ mod config;
 mod drops;
 mod enchant;
 mod explosion;
+mod extras;
 mod container;
 mod connect;
 mod crafting;
@@ -31,6 +32,7 @@ mod lang;
 mod leveldat;
 mod iteminfo;
 mod locator;
+mod land;
 mod light;
 mod mobs;
 mod movement;
@@ -153,6 +155,10 @@ fn main() -> ExitCode {
     if let Err(err) = access::load(config.whitelist) {
         error!("{err}");
         return ExitCode::FAILURE;
+    }
+
+    if !config.world_dir.as_os_str().is_empty() {
+        extras::load(&config.world_dir);
     }
 
     let runtime = match tokio::runtime::Builder::new_multi_thread()

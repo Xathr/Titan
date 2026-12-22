@@ -61,7 +61,7 @@ pub fn touch(shared: &Shared, pos: Pos) {
     for d in [(0, 0, 0), (0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
         let at = add(pos, d);
         if let Some((fluid, _)) = shared.world.block_at_resident(at.0, at.1, at.2).and_then(|s| blocks.fluid_of(s)) {
-            shared.schedule(fluid.delay(shared.dim == 1), at);
+            shared.schedule(fluid.delay(shared.like() == 1), at);
         }
     }
 }
@@ -80,7 +80,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
         }
     };
     let Some((kind, mut level)) = fluid_at(pos) else { return };
-    let wake = |p: Pos, fluid: Fluid| shared.schedule(fluid.delay(shared.dim == 1), p);
+    let wake = |p: Pos, fluid: Fluid| shared.schedule(fluid.delay(shared.like() == 1), p);
     let all_around = |p: Pos| [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)].map(|d| add(p, d));
     let stone = |name: &str| blocks.parse_state(name).unwrap_or(0);
 
@@ -100,7 +100,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
         for (dx, dz) in SIDES {
             if let Some((k, l)) = fluid_at(add(pos, (dx, 0, dz))) {
                 if k == kind {
-                    feed = feed.max(strength(l) - kind.drop(shared.dim == 1));
+                    feed = feed.max(strength(l) - kind.drop(shared.like() == 1));
                     sources += i32::from(l == 0);
                 }
             }
@@ -166,7 +166,7 @@ pub fn tick(shared: &Shared, pos: Pos, changed: &mut Vec<(Pos, u16)>) {
         None => return,
     }
 
-    let reach = strength(level) - kind.drop(shared.dim == 1);
+    let reach = strength(level) - kind.drop(shared.like() == 1);
     if reach <= 0 {
         return;
     }

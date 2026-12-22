@@ -79,10 +79,27 @@ fn inflate(packed: &[u8]) -> String {
     text
 }
 
+/// Whether the game has a template of this name (without `minecraft:`).
+pub fn has(name: &str) -> bool {
+    index().parts.contains_key(name)
+}
+
 /// Every block state any template places.
 pub fn all_states() -> Vec<String> {
     let (at, len) = index().states;
-    inflate(&PACKED[at..at + len]).lines().map(str::to_owned).collect()
+    let mut all: Vec<String> = inflate(&PACKED[at..at + len]).lines().map(str::to_owned).collect();
+    for text in crate::packs::get().into_iter().flat_map(|o| o.templates.values()) {
+        for line in text.lines() {
+            match line.split_once(' ') {
+                Some(("P", state)) => all.push(state.to_owned()),
+                Some(("J", rest)) => all.extend(rest.rsplit(' ').next().map(str::to_owned)),
+                _ => {}
+            }
+        }
+    }
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 fn direction(name: &str) -> u8 {
@@ -99,9 +116,16 @@ pub fn raw(name: &str) -> Option<Arc<Raw>> {
     if let Some(found) = KEEP.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(name) {
         return Some(found.clone());
     }
-    let &(at, len) = index().parts.get(name)?;
+    let extra = crate::packs::get().and_then(|o| o.templates.get(name));
+    let text = match extra {
+        Some(text) => text.clone(),
+        None => {
+            let &(at, len) = index().parts.get(name)?;
+            inflate(&PACKED[at..at + len])
+        }
+    };
     let mut raw = Raw { size: (0, 0, 0), palette: Vec::new(), other_palettes: Vec::new(), blocks: Vec::new(), loot: HashMap::new(), creatures: Vec::new(), markers: Vec::new(), jigsaws: Vec::new() };
-    for line in inflate(&PACKED[at..at + len]).lines() {
+    for line in text.lines() {
         let mut parts = line.split(' ');
         let kind = parts.next().unwrap_or("");
         match kind {

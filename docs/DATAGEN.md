@@ -9,6 +9,8 @@ small files under `crates/titan-server/data/`:
 * `registry_data.txt`: the entry names of each synchronized registry. An
   entry's position in its list is its numeric ID on the wire.
 * `tags.txt`: every tag resolved to numeric entry IDs.
+* `nested_tags.txt`: which tags have other tags in them, so that a data pack adding
+  to one changes the others too.
 * `world_blocks.txt`: the number of block states, which states are air, which
   block state each placeable item creates, and how each block state affects
   light (how much it dims light passing through, and how much it gives off).

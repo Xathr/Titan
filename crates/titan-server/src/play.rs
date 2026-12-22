@@ -103,11 +103,11 @@ type Trip = (u8, Option<(f64, f64, f64)>, u8);
 
 /// The sea level the client is told of (it only colours the fog by it).
 fn sea_level(shared: &Shared) -> i32 {
-    match shared.dim {
+    crate::land::sea_level(shared.dim).unwrap_or(match shared.dim {
         1 => 32,
         2 => 0,
         _ => 63,
-    }
+    })
 }
 
 fn square(center: (i32, i32), radius: i32) -> Vec<(i32, i32)> {
@@ -250,7 +250,7 @@ where
         &LoginPlay {
             entity_id: slot.entity_id(),
             hardcore: false,
-            dimension_names: vec!["minecraft:overworld".to_owned(), "minecraft:the_nether".to_owned(), "minecraft:the_end".to_owned()],
+            dimension_names: home.dimensions().iter().map(|d| d.dimension_name().to_owned()).collect(),
             max_players: shared.config.max_players as i32,
             view_distance: radius,
             simulation_distance: radius,
@@ -260,7 +260,7 @@ where
             dimension_type: shared.dimension_type(),
             dimension: shared.dimension_name().to_owned(),
             game_mode,
-            is_flat: shared.world.kind() == crate::terrain::Kind::Flat,
+            is_flat: shared.world.kind().is_flat(),
             sea_level: sea_level(&shared),
         },
     )?;
@@ -1124,13 +1124,9 @@ where
                             vitals.set_most(slot.attribute("max_health") as f32);
                             vitals.fill();
                             shared.plugins.on_respawn(&shared, name);
-                            // Back to their bed if it is still there, or to the world's spawn: in the overworld.
-                            let bed = slot.bed().filter(|b| slot.spawn_forced() || home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
-                            let to = match bed {
-                                Some(bed) => bed,
-                                None => near_spawn(home).await,
-                            };
-                            travel = Some((0, Some(to), 0));
+                            // Back to their bed or respawn anchor if it is still there, or to the world's spawn.
+                            let (dim, to) = come_back(home, slot, true).await;
+                            travel = Some((dim, Some(to), 0));
                             hotbar.window.borrow_mut().take();
                         }
                     }
@@ -1879,11 +1875,17 @@ where
             if dim == shared.dim {
                 shared.players.teleport(name, to);
                 vitals.forget_fall();
-            } else if dim <= 2 && (dim == 0 || shared.other().is_some() || home.dimension(dim).dim == dim) {
+            } else if dim == 0 || home.dimension(dim).dim == dim {
                 travel = Some((dim, Some(to), 3));
             }
         }
-        if let Some((dim, place, keep)) = travel.take() {
+        if let Some((mut dim, mut place, keep)) = travel.take() {
+            let by_portal = place.is_none();
+            // Out of the end: to where they come back to after dying.
+            if by_portal && dim == 0 && shared.dim == 2 {
+                let (home_dim, to) = come_back(home, slot, false).await;
+                (dim, place) = (home_dim, Some(to));
+            }
             let there = home.dimension(dim);
             let to = match place {
                 Some(place) => place,
@@ -1901,14 +1903,6 @@ where
                     match tokio::task::spawn_blocking(move || crate::portal::end_arrival(&end)).await {
                         Ok(to) => to,
                         Err(_) => continue,
-                    }
-                }
-                // Out of the end: to the bed slept in, or the world's spawn.
-                None if shared.dim == 2 => {
-                    let bed = slot.bed().filter(|b| slot.spawn_forced() || home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
-                    match bed {
-                        Some(bed) => bed,
-                        None => near_spawn(home).await,
                     }
                 }
                 None => {
@@ -1933,7 +1927,7 @@ where
                 slot.apply_move(&PlayerMove { position: Some(to), rotation: Some((0.0, 0.0)), on_ground: true });
             }
             in_portal_since = None;
-            out_of_portal = place.is_some();
+            out_of_portal = !by_portal;
             clear_since = None;
             awaiting_teleport = true;
             center = ((to.0.floor() as i32) >> 4, (to.2.floor() as i32) >> 4);
@@ -1961,6 +1955,23 @@ where
             vitals.forget_fall();
         }
     }
+}
+
+/// Where a player comes back to: their bed, or beside their respawn anchor (which it takes a
+/// charge from, if they `died`), or the spot `/spawnpoint` set; the world's spawn if it is gone.
+async fn come_back(home: &std::sync::Arc<Shared>, slot: &PlayerSlot<'_>, died: bool) -> (u8, (f64, f64, f64)) {
+    if let Some(at) = slot.bed() {
+        let (there, forced) = (home.dimension(slot.bed_dim()), slot.spawn_forced());
+        let dim = there.dim;
+        // (Looked for in the background: the chunk may have to be made.)
+        let found = tokio::task::spawn_blocking(move || if forced { Some(at) } else { crate::respawn::beside(&there, at, died) }).await.ok().flatten();
+        if let Some(to) = found {
+            return (dim, to);
+        }
+        slot.set_bed(None, 0);
+        home.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChat::styled(crate::lang::tr("bed_missing"))));
+    }
+    (0, near_spawn(home).await)
 }
 
 /// Where a player with no bed appears, worked out in the background.
@@ -1995,7 +2006,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
         dimension_type: shared.dimension_type(),
         dimension: shared.dimension_name().to_owned(),
         game_mode: slot.game_mode(),
-        is_flat: shared.world.kind() == crate::terrain::Kind::Flat,
+        is_flat: shared.world.kind().is_flat(),
         sea_level: sea_level(shared),
         keep,
     })?;
@@ -2328,6 +2339,10 @@ fn surroundings(shared: &Shared, slot: &PlayerSlot<'_>, harm: &mut Harm, frozen:
 
 /// The game's name for the message of a kind of harm (each damage type's `message_id`).
 fn death_message_id(cause: &str) -> &'static str {
+    // (A pack's kind of harm says which.)
+    if let Some(id) = crate::extras::of("damage_type").find(|(n, _)| *n == cause).and_then(|(_, d)| d["message_id"].as_str()) {
+        return id;
+    }
     match cause {
         "arrow" => "arrow",
         "bad_respawn_point" => "badRespawnPoint",
