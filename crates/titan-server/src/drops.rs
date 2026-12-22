@@ -196,6 +196,16 @@ impl Drops {
         self.list().iter().map(|d| d.pos).collect()
     }
 
+    /// Throws up what lies in a column of so many blocks, till it rises as fast as `most`.
+    pub fn lift(&self, from: (i32, i32, i32), high: i32, most: f64, by: f64) {
+        for d in self.list().iter_mut() {
+            if d.pos.0.floor() as i32 == from.0 && d.pos.2.floor() as i32 == from.2 && d.pos.1 >= f64::from(from.1) - 0.25 && d.pos.1 < f64::from(from.1 + high) && d.vel.1 < most {
+                d.vel.1 += by;
+                d.on_ground = false;
+            }
+        }
+    }
+
     /// Everything there is on the ground, which is then gone.
     #[cfg(test)]
     pub fn swept(&self) -> Vec<Vec<u8>> {
@@ -320,6 +330,11 @@ impl Drops {
 
     /// Offers each item lying in the block at `cell` to `take`; the ones it
     /// takes are gone from the ground.
+    /// The blocks items lie in.
+    pub fn cells(&self) -> std::collections::HashSet<(i32, i32, i32)> {
+        self.list().iter().map(|d| (d.pos.0.floor() as i32, d.pos.1.floor() as i32, d.pos.2.floor() as i32)).collect()
+    }
+
     pub fn take_into(&self, players: &Players, cell: (i32, i32, i32), mut take: impl FnMut(&[u8]) -> bool) {
         let mut gone = Vec::new();
         self.list().retain(|d| {

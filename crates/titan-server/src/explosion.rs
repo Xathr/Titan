@@ -261,6 +261,7 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
             continue;
         }
         let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
+        crate::nature::creeping::broken_open(shared, *pos, shared.world.blocks().name_of(state), None);
         for stack in crate::script::loot::block(shared, *pos, state, None, kept, decays.then_some(power)) {
             // What is all alike goes together.
             if let Some(item) = crate::container::item_of(&stack).filter(|i| stack == crate::drops::stack_of(*i, crate::drops::count_of(&stack))) {

@@ -850,6 +850,10 @@ mod tests {
             .unwrap();
     }
 
+    async fn sneak(s: &mut TcpStream, on: bool) {
+        write_packet(s, titan_protocol::packets::play::serverbound::PLAYER_INPUT, &[if on { 0x20 } else { 0 }]).await.unwrap();
+    }
+
     async fn right_click(s: &mut TcpStream, pos: (i32, i32, i32), face: i32, sequence: i32) {
         use titan_protocol::WriteExt;
         use titan_protocol::packets::play::{pack_position, serverbound::USE_ITEM_ON};
@@ -1192,6 +1196,67 @@ mod tests {
         assert!(blocks.is_air(at((2, -61, 1))), "ground broken: {}", blocks.name_of(at((2, -61, 1))));
         assert!(blocks.is_air(at((2, -60, 1))), "the grass went with its ground: {}", blocks.name_of(at((2, -60, 1))));
         assert!(blocks.is_air(at((3, -60, 3))), "the wheat went with its farmland: {}", blocks.name_of(at((3, -60, 3))));
+    }
+
+    /// Books, shelves, candles, wax, signs and lodestones are used as in the game, from
+    /// either hand, and sneaking with something in hand uses that instead of the block.
+    #[tokio::test]
+    async fn blocks_take_what_is_used_on_them() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut s = login_and_join(addr, "Alice").await;
+        let blocks = shared.world.blocks();
+        let at = |pos: (i32, i32, i32)| shared.world.block_at(pos.0, pos.1, pos.2).unwrap();
+        let has = |pos, key: &str| blocks.property(at(pos), key).unwrap_or("").to_owned();
+        let settle = || tokio::time::sleep(Duration::from_millis(150));
+        let put = |pos, what: &str| {
+            let state = blocks.parse_state(what).unwrap();
+            shared.edit_block(pos, state).unwrap();
+            crate::building::furnish(&shared, pos, state);
+        };
+        let mut sequence = 0;
+        // Puts a thing in the hand and clicks a block with it.
+        macro_rules! used {
+            ($item:expr, $pos:expr, $face:expr) => {{
+                pick_item(&mut s, 36, crate::drops::item_named($item).unwrap()).await;
+                select_slot(&mut s, 0).await;
+                sequence += 1;
+                right_click(&mut s, $pos, $face, sequence).await;
+                settle().await;
+            }};
+        }
+        put((2, -60, 0), "lectern[facing=north]");
+        used!("writable_book", (2, -60, 0), 2);
+        assert_eq!(has((2, -60, 0), "has_book"), "true");
+        put((3, -60, 0), "chiseled_bookshelf[facing=north]");
+        used!("book", (3, -60, 0), 2);
+        assert!((0..6).any(|i| has((3, -60, 0), &format!("slot_{i}_occupied")) == "true"));
+        put((2, -60, 2), "cake");
+        used!("red_candle", (2, -60, 2), 1);
+        assert_eq!(blocks.name_of(at((2, -60, 2))), "red_candle_cake");
+        put((0, -60, 3), "copper_block");
+        used!("honeycomb", (0, -60, 3), 1);
+        assert_eq!(blocks.name_of(at((0, -60, 3))), "waxed_copper_block");
+        put((3, -60, 2), "flower_pot");
+        used!("poppy", (3, -60, 2), 1);
+        assert_eq!(blocks.name_of(at((3, -60, 2))), "potted_poppy");
+        put((-2, -60, 0), "lodestone");
+        used!("compass", (-2, -60, 0), 1);
+        // (In creative the plain compass stays, and the other goes beside it.)
+        let (uuid, _) = shared.players.uuid_of("Alice").unwrap();
+        let follows = |raw: Vec<u8>| crate::components::to_nbt(&crate::menu::Stack::from_raw(&raw).data).iter().any(|(k, _)| k.ends_with("lodestone_tracker"));
+        assert!((9..45).any(|key| shared.players.slot_of(uuid, key).is_some_and(follows)));
+        // A chest opens, but not to somebody sneaking with a block in hand: that is put down.
+        put((-2, -60, 2), "chest[facing=north]");
+        sneak(&mut s, true).await;
+        used!("stone", (-2, -60, 2), 1);
+        assert_eq!(blocks.name_of(at((-2, -59, 2))), "stone");
+        sneak(&mut s, false).await;
     }
 
     /// A sapling gets ready, then becomes a tree: a trunk with leaves round its top.

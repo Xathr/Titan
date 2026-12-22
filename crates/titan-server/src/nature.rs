@@ -9,6 +9,8 @@
 use crate::enchant;
 use crate::state::Shared;
 
+pub mod changing;
+pub mod creeping;
 mod growing;
 mod meal;
 

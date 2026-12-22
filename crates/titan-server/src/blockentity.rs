@@ -41,6 +41,14 @@ pub struct Sign {
     pub waxed: bool,
     /// A hanging sign rather than a standing or wall one.
     pub hanging: bool,
+    /// The colour of each side's writing (black where it says none), and whether it glows.
+    pub dye: [Option<u8>; 2],
+    pub glowing: [bool; 2],
+}
+
+/// The colour of a side of a sign, by the game's name of it.
+fn dye_name(dye: Option<u8>) -> &'static str {
+    dye.and_then(|d| crate::components::DYES.get(usize::from(d)).copied()).unwrap_or("black")
 }
 
 impl Sign {
@@ -56,7 +64,7 @@ impl Sign {
             out.extend_from_slice(&(key.len() as u16).to_be_bytes());
             out.extend_from_slice(key.as_bytes());
         }
-        fn side(out: &mut Vec<u8>, key: &str, lines: &[String; 4]) {
+        fn side(out: &mut Vec<u8>, key: &str, lines: &[String; 4], dye: Option<u8>, glowing: bool) {
             name(out, 10, key);
             name(out, 9, "messages");
             out.push(8);
@@ -66,15 +74,16 @@ impl Sign {
                 out.extend_from_slice(line.as_bytes());
             }
             name(out, 8, "color");
-            out.extend_from_slice(&5u16.to_be_bytes());
-            out.extend_from_slice(b"black");
+            let dye = dye_name(dye);
+            out.extend_from_slice(&(dye.len() as u16).to_be_bytes());
+            out.extend_from_slice(dye.as_bytes());
             name(out, 1, "has_glowing_text");
-            out.push(0);
+            out.push(u8::from(glowing));
             out.push(0); // end of this side
         }
         let mut out = vec![10];
-        side(&mut out, "front_text", &self.front);
-        side(&mut out, "back_text", &self.back);
+        side(&mut out, "front_text", &self.front, self.dye[0], self.glowing[0]);
+        side(&mut out, "back_text", &self.back, self.dye[1], self.glowing[1]);
         name(&mut out, 1, "is_waxed");
         out.push(u8::from(self.waxed));
         out.push(0);
@@ -240,7 +249,14 @@ pub const COMMAND_TYPE: i32 = 23;
 pub const SKULL_TYPE: i32 = 16;
 pub const CAMPFIRE_TYPE: i32 = 32;
 pub const POT_TYPE: i32 = 41;
+pub const STATUE_TYPE: i32 = 47;
 pub const JUKEBOX_TYPE: i32 = 4;
+pub const SHELF_TYPE: i32 = 39;
+
+/// The number of a colour by its name (black by none, as most writing is).
+fn dye_of(name: &str) -> Option<u8> {
+    crate::components::DYES.iter().position(|d| *d == name && name != "black").map(|d| d as u8)
+}
 
 /// The kinds of block that carry data, by their place in the `block_entity_type` registry.
 const KINDS: [&str; 49] = [
@@ -372,6 +388,9 @@ pub struct BlockEntities {
     shown: Mutex<BTreeMap<Pos, Shown>>,
     campfires: Mutex<BTreeMap<Pos, Campfire>>,
     jukeboxes: Mutex<BTreeMap<Pos, Jukebox>>,
+    /// A number some blocks keep: the page a lectern is open at, the place of a chiseled
+    /// bookshelf last touched (from one), whether a shelf's things lie at its bottom.
+    marks: Mutex<BTreeMap<Pos, i32>>,
     /// Spawners with something of their own (what is as it was generated is known from the world).
     cages: Mutex<BTreeMap<Pos, Cage>>,
     /// Whether any of them was told anew.
@@ -461,6 +480,30 @@ impl BlockEntities {
         self.jukeboxes.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    fn marks(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, i32>> {
+        self.marks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// The number kept for a lectern, chiseled bookshelf or shelf.
+    pub fn mark(&self, pos: Pos) -> Option<i32> {
+        self.marks().get(&pos).copied()
+    }
+
+    pub fn set_mark(&self, pos: Pos, mark: i32) {
+        self.marks().insert(pos, mark);
+        self.changed(pos);
+    }
+
+    /// Changes the look of a sign's writing, or waxes it: true if that made any difference
+    /// (`f` says so).
+    pub fn change_sign(&self, pos: Pos, f: impl FnOnce(&mut Sign) -> bool) -> bool {
+        let done = self.signs().get_mut(&pos).is_some_and(f);
+        if done {
+            self.changed(pos);
+        }
+        done
+    }
+
     /// Whether anything is kept for the block at `pos`.
     pub fn knows(&self, pos: Pos) -> bool {
         self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos) || self.commands().contains_key(&pos) || self.shown_all().contains_key(&pos) || self.campfires().contains_key(&pos) || self.jukeboxes().contains_key(&pos) || self.cages().contains_key(&pos)
@@ -469,13 +512,20 @@ impl BlockEntities {
     /// Makes what a banner, head, pot, campfire or jukebox put down keeps, from what its
     /// item carries (`data`, as the game would save it with the block). False for other blocks.
     pub fn put(&self, pos: Pos, block: &str, data: Vec<(String, Tag)>) -> bool {
-        let Some(kind) = kind_of(block).filter(|k| matches!(*k, BANNER_TYPE | SKULL_TYPE | POT_TYPE | CAMPFIRE_TYPE | JUKEBOX_TYPE)) else { return false };
+        let Some(kind) = kind_of(block).filter(|k| matches!(*k, BANNER_TYPE | SKULL_TYPE | POT_TYPE | STATUE_TYPE | CAMPFIRE_TYPE | JUKEBOX_TYPE)) else { return false };
         self.remove(pos);
         let mut tag = vec![("id".to_owned(), Tag::String(format!("minecraft:{}", KINDS[kind as usize]))), ("x".to_owned(), Tag::Int(pos.0)), ("y".to_owned(), Tag::Int(pos.1)), ("z".to_owned(), Tag::Int(pos.2))];
         tag.extend(data);
         self.take_in_from_game(&[Tag::Compound(tag)]);
         self.changed(pos);
         true
+    }
+
+    /// Gives the statue at `pos` the name of the golem it was.
+    pub fn name_shown(&self, pos: Pos, name: &str) {
+        let named = crate::nbt::compound([("minecraft:custom_name", Tag::String(name.to_owned()))]);
+        self.shown_all().insert(pos, Shown { kind: STATUE_TYPE, data: vec![("components".to_owned(), named)] });
+        self.changed(pos);
     }
 
     /// What a banner, head or pot at `pos` shows.
@@ -717,7 +767,7 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.cages().remove(&pos).is_some();
+        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.cages().remove(&pos).is_some() | self.marks().remove(&pos).is_some();
         if gone {
             self.changed(pos);
         }
@@ -748,9 +798,9 @@ impl BlockEntities {
         let items = |stacks: &[Vec<u8>]| Tag::List(stacks.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect());
         let mut out = Vec::new();
         for (pos, sign) in self.signs().iter().filter(|(p, _)| inside(p)) {
-            let side = |lines: &[String; 4]| compound([("messages", Tag::List(lines.iter().map(|l| Tag::String(l.clone())).collect())), ("color", Tag::String("black".into())), ("has_glowing_text", Tag::Byte(0))]);
+            let side = |lines: &[String; 4], i: usize| compound([("messages", Tag::List(lines.iter().map(|l| Tag::String(l.clone())).collect())), ("color", Tag::String(dye_name(sign.dye[i]).into())), ("has_glowing_text", Tag::Byte(i8::from(sign.glowing[i])))]);
             let mut tag = head(if sign.hanging { "hanging_sign" } else { "sign" }, *pos);
-            tag.extend([("front_text".to_owned(), side(&sign.front)), ("back_text".to_owned(), side(&sign.back)), ("is_waxed".to_owned(), Tag::Byte(i8::from(sign.waxed)))]);
+            tag.extend([("front_text".to_owned(), side(&sign.front, 0)), ("back_text".to_owned(), side(&sign.back, 1)), ("is_waxed".to_owned(), Tag::Byte(i8::from(sign.waxed)))]);
             out.push(Tag::Compound(tag));
         }
         for (pos, c) in self.commands().iter().filter(|(p, _)| inside(p)) {
@@ -765,10 +815,36 @@ impl BlockEntities {
                 Some(n) if n.ends_with("copper_chest") => "chest",
                 Some(n @ ("chest" | "trapped_chest" | "barrel" | "hopper" | "dispenser" | "dropper" | "crafter" | "brewing_stand")) => n,
                 Some(n) if n.ends_with("shulker_box") => "shulker_box",
+                Some("lectern") => {
+                    let mut tag = head("lectern", *pos);
+                    tag.extend(stacks.first().and_then(|s| lone_item(s)).map(|b| ("Book".to_owned(), b)));
+                    tag.push(("Page".to_owned(), Tag::Int(self.mark(*pos).unwrap_or(0))));
+                    out.push(Tag::Compound(tag));
+                    continue;
+                }
+                Some("chiseled_bookshelf") => {
+                    let mut tag = head("chiseled_bookshelf", *pos);
+                    tag.extend([("Items".to_owned(), items(stacks)), ("last_interacted_slot".to_owned(), Tag::Int(self.mark(*pos).unwrap_or(0) - 1))]);
+                    out.push(Tag::Compound(tag));
+                    continue;
+                }
+                Some(n) if crate::books::is_shelf(n) => {
+                    let mut tag = head("shelf", *pos);
+                    tag.extend([("Items".to_owned(), items(stacks)), ("align_items_to_bottom".to_owned(), Tag::Byte(i8::from(self.mark(*pos) == Some(1))))]);
+                    out.push(Tag::Compound(tag));
+                    continue;
+                }
                 _ => continue,
             };
             let mut tag = head(id, *pos);
             tag.push(("Items".to_owned(), items(stacks)));
+            let mark = self.mark(*pos).unwrap_or(0);
+            if id == "crafter" {
+                tag.push(("disabled_slots".to_owned(), Tag::IntArray((0..9).filter(|i| mark & 1 << i != 0).collect())));
+            } else if id == "brewing_stand" {
+                let stand = crate::brewing::Stand::from_mark(mark);
+                tag.extend([("BrewTime".to_owned(), Tag::Short(stand.brew)), ("Fuel".to_owned(), Tag::Byte(stand.fuel as i8))]);
+            }
             out.push(Tag::Compound(tag));
         }
         for (pos, f) in self.furnaces().iter().filter(|(p, _)| inside(p)) {
@@ -846,8 +922,23 @@ impl BlockEntities {
                             None => String::new(),
                         })
                     };
-                    let sign = Sign { front: lines("front_text"), back: lines("back_text"), waxed: tag.get("is_waxed").and_then(Tag::as_int).is_some_and(|n| n != 0), hanging: id == "hanging_sign" };
+                    let look = |side: &str, key: &str| tag.get(side).and_then(|s| s.get(key)).cloned();
+                    let glows = |side: &str| look(side, "has_glowing_text").and_then(|g| g.as_int()).is_some_and(|n| n != 0);
+                    let sign = Sign { front: lines("front_text"), back: lines("back_text"), waxed: tag.get("is_waxed").and_then(Tag::as_int).is_some_and(|n| n != 0), hanging: id == "hanging_sign", dye: [look("front_text", "color").and_then(|c| dye_of(c.as_str()?)), look("back_text", "color").and_then(|c| dye_of(c.as_str()?))], glowing: [glows("front_text"), glows("back_text")] };
                     self.signs().insert(pos, sign);
+                }
+                "lectern" => {
+                    let book = tag.get("Book").and_then(crate::playerdata::item_from_tag).unwrap_or_else(|| EMPTY.to_vec());
+                    self.chests().insert(pos, vec![book]);
+                    self.marks().insert(pos, n("Page").unwrap_or(0));
+                }
+                "chiseled_bookshelf" => {
+                    self.chests().insert(pos, stacks(6));
+                    self.marks().insert(pos, n("last_interacted_slot").unwrap_or(-1) + 1);
+                }
+                "shelf" => {
+                    self.chests().insert(pos, stacks(3));
+                    self.marks().insert(pos, n("align_items_to_bottom").unwrap_or(0));
                 }
                 "command_block" => {
                     self.commands().insert(pos, Command::from_game(tag));
@@ -860,6 +951,10 @@ impl BlockEntities {
                 }
                 "dispenser" | "dropper" | "crafter" => {
                     self.chests().insert(pos, stacks(9));
+                    let off = tag.get("disabled_slots").map(crate::script::snbt::entries).unwrap_or_default().iter().filter_map(Tag::as_int).filter(|i| (0..9).contains(i)).fold(0, |all, i| all | 1 << i);
+                    if off != 0 {
+                        self.marks().insert(pos, off);
+                    }
                 }
                 "furnace" | "blast_furnace" | "smoker" => {
                     let s = stacks(3);
@@ -883,11 +978,14 @@ impl BlockEntities {
                 }
                 "brewing_stand" => {
                     self.chests().insert(pos, stacks(5));
+                    let (brew, fuel) = (n("BrewTime").unwrap_or(0).clamp(0, 400), n("Fuel").unwrap_or(0).clamp(0, 127));
+                    self.marks().insert(pos, crate::brewing::Stand { brew: brew as i16, fuel: fuel as i16 }.to_mark());
                 }
-                "banner" | "skull" | "decorated_pot" => {
+                "banner" | "skull" | "decorated_pot" | "copper_golem_statue" => {
                     let (kind, keeps): (i32, &[&str]) = match id {
                         "banner" => (BANNER_TYPE, &["patterns", "CustomName", "components"]),
                         "skull" => (SKULL_TYPE, &["profile", "note_block_sound", "custom_name", "components"]),
+                        "copper_golem_statue" => (STATUE_TYPE, &["components"]),
                         _ => (POT_TYPE, &["sherds", "components"]),
                     };
                     if kind == POT_TYPE {
@@ -928,6 +1026,10 @@ impl BlockEntities {
         out.extend(self.commands().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, _)| (*pos, COMMAND_TYPE, vec![10, 0])));
         out.extend(self.shown_all().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind, crate::nbt::write_network(&Tag::Compound(s.data.clone())))));
         out.extend(self.campfires().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, f)| (*pos, CAMPFIRE_TYPE, crate::nbt::write_network(&crate::nbt::compound([("Items", f.items_tag())])))));
+        out.extend(self.chests().range(low..=high).filter(|(pos, s)| s.len() == 3 && inside(pos)).map(|(pos, s)| {
+            let items = Tag::List(s.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect());
+            (*pos, SHELF_TYPE, crate::nbt::write_network(&crate::nbt::compound([("Items", items), ("align_items_to_bottom", Tag::Byte(i8::from(self.mark(*pos) == Some(1))))])))
+        }));
         out.extend(self.cages().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, c)| (*pos, c.kind(), c.shown())));
         out
     }
@@ -946,7 +1048,7 @@ impl BlockEntities {
         for entry in list {
             let n = |k: &str| entry[k].as_i64().map(|v| v as i32);
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
-                this.signs().insert((x, y, z), Sign { front: lines(&entry["front"]), back: lines(&entry["back"]), waxed: entry["waxed"].as_bool().unwrap_or(false), hanging: entry["hanging"].as_bool().unwrap_or(false) });
+                this.signs().insert((x, y, z), Sign { front: lines(&entry["front"]), back: lines(&entry["back"]), waxed: entry["waxed"].as_bool().unwrap_or(false), hanging: entry["hanging"].as_bool().unwrap_or(false), dye: std::array::from_fn(|i| entry["dye"][i].as_u64().map(|d| d as u8)), glowing: std::array::from_fn(|i| entry["glowing"][i].as_bool().unwrap_or(false)) });
             }
         }
         for entry in root["furnaces"].as_array().cloned().unwrap_or_default() {
@@ -961,7 +1063,7 @@ impl BlockEntities {
             let n = |k: &str| entry[k].as_i64().map(|v| v as i32);
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
                 let mut items: Vec<Vec<u8>> = entry["items"].as_array().map(|a| a.iter().map(|h| from_hex(h.as_str().unwrap_or(""))).collect()).unwrap_or_default();
-                if !matches!(items.len(), 1 | 5 | 9) {
+                if !matches!(items.len(), 1 | 3 | 5 | 6 | 9) {
                     items.resize(CHEST_SLOTS, EMPTY.to_vec());
                 }
                 this.chests().insert((x, y, z), items);
@@ -990,6 +1092,11 @@ impl BlockEntities {
             if let Some(pos) = place(entry) {
                 let time = |list: usize, i: usize| entry[list][i].as_i64().unwrap_or(0) as i32;
                 this.campfires().insert(pos, Campfire { items: std::array::from_fn(|i| from_hex(entry[3][i].as_str().unwrap_or(""))), cooked: std::array::from_fn(|i| time(4, i)), takes: std::array::from_fn(|i| time(5, i)) });
+            }
+        }
+        for entry in root.get("marks").and_then(Value::as_array).into_iter().flatten() {
+            if let (Some(pos), Some(mark)) = (place(entry), entry[3].as_i64()) {
+                this.marks().insert(pos, mark as i32);
             }
         }
         for entry in root.get("jukeboxes").and_then(Value::as_array).into_iter().flatten() {
@@ -1021,7 +1128,7 @@ impl BlockEntities {
         if !self.dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
             return Ok(());
         }
-        let signs: Vec<Value> = self.signs().iter().map(|((x, y, z), s)| json!({ "x": x, "y": y, "z": z, "front": s.front, "back": s.back, "waxed": s.waxed, "hanging": s.hanging })).collect();
+        let signs: Vec<Value> = self.signs().iter().map(|((x, y, z), s)| json!({ "x": x, "y": y, "z": z, "front": s.front, "back": s.back, "waxed": s.waxed, "hanging": s.hanging, "dye": s.dye, "glowing": s.glowing })).collect();
         let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
         let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind, "used": f.used.iter().map(|(id, n)| (id.to_string(), json!(n))).collect::<serde_json::Map<_, _>>() })).collect();
         let ender: serde_json::Map<String, Value> = self.ender.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(player, items)| (player.clone(), json!(items.iter().map(|i| to_hex(i)).collect::<Vec<_>>()))).collect();
@@ -1029,7 +1136,8 @@ impl BlockEntities {
         let shown: Vec<Value> = self.shown_all().iter().map(|((x, y, z), s)| json!([x, y, z, s.kind, to_hex(&crate::nbt::write_network(&Tag::Compound(s.data.clone())))])).collect();
         let campfires: Vec<Value> = self.campfires().iter().map(|((x, y, z), f)| json!([x, y, z, f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), f.cooked, f.takes])).collect();
         let jukeboxes: Vec<Value> = self.jukeboxes().iter().map(|((x, y, z), j)| json!([x, y, z, j.since, j.playlist])).collect();
-        let text = serde_json::to_string(&json!({ "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.cages().iter().map(|((x, y, z), c)| json!([x, y, z, crate::script::snbt::print(&Tag::Compound(c.own.clone())), c.trial])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
+        let marks: Vec<Value> = self.marks().iter().map(|((x, y, z), m)| json!([x, y, z, m])).collect();
+        let text = serde_json::to_string(&json!({ "marks": marks, "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.cages().iter().map(|((x, y, z), c)| json!([x, y, z, crate::script::snbt::print(&Tag::Compound(c.own.clone())), c.trial])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)

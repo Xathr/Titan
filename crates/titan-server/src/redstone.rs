@@ -105,6 +105,12 @@ enum Role {
     Sensor,
     /// Gives power while its record plays; it carries strong power on, too.
     Jukebox,
+    /// Gives a pulse as its page is turned.
+    Lectern,
+    /// Gives power by how many look into it.
+    TrappedChest,
+    /// Joins the powered shelves beside it.
+    Shelf,
     /// Runs its command when powered.
     Command,
 }
@@ -127,6 +133,9 @@ impl Role {
             "note_block" => Role::NoteBlock,
             "tnt" => Role::Tnt,
             "jukebox" => Role::Jukebox,
+            "lectern" => Role::Lectern,
+            "trapped_chest" => Role::TrappedChest,
+            n if crate::books::is_shelf(n) => Role::Shelf,
             "dispenser" => Role::Dispenser,
             "dropper" => Role::Dropper,
             "hopper" => Role::Hopper,
@@ -155,7 +164,7 @@ impl Role {
 
     /// Parts that do something when the power round them changes.
     fn reacts(self) -> bool {
-        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Detector | Role::Daylight | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox)
+        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Detector | Role::Daylight | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox | Role::Lectern | Role::TrappedChest)
     }
 }
 
@@ -179,9 +188,27 @@ pub struct Redstone {
     sensors: Mutex<BTreeSet<Pos>>,
     /// Where players and creatures were last tick (their steps make vibrations).
     walkers: Mutex<Vec<(f64, f64, f64)>>,
+    /// How many have each trapped chest open.
+    openers: Mutex<HashMap<Pos, u8>>,
 }
 
 impl Redstone {
+    /// Someone opened a trapped chest, or shut it.
+    pub fn looked_into(&self, parts: &[Pos], open: bool) {
+        let mut openers = self.openers.lock().unwrap_or_else(|e| e.into_inner());
+        for p in parts {
+            let now = openers.entry(*p).or_default();
+            *now = if open { now.saturating_add(1) } else { now.saturating_sub(1) };
+            if *now == 0 {
+                openers.remove(p);
+            }
+        }
+        drop(openers);
+        for p in parts {
+            self.changed(*p);
+        }
+    }
+
     /// A block changed at `pos`: the redstone round it is looked at again this tick.
     pub fn changed(&self, pos: Pos) {
         self.dirty.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
@@ -217,7 +244,7 @@ impl Redstone {
 /// (or only a whole block carrying power on, like the one it replaces), and no comparator
 /// reads it (containers, and the blocks `state_signal` knows).
 fn plain_to_redstone(name: &str, role: Role) -> bool {
-    const READ: [&str; 18] = ["command_block", "chest", "barrel", "shulker_box", "furnace", "smoker", "brewing_stand", "lectern", "jukebox", "bookshelf", "pot", "cake", "composter", "cauldron", "portal_frame", "hive", "nest", "anchor"];
+    const READ: [&str; 19] = ["command_block", "chest", "barrel", "shulker_box", "furnace", "smoker", "brewing_stand", "lectern", "jukebox", "bookshelf", "pot", "cake", "composter", "cauldron", "portal_frame", "hive", "nest", "anchor", "shelf"];
     matches!(role, Role::None | Role::Conductor) && !READ.iter().any(|r| name.contains(r))
 }
 
@@ -289,6 +316,11 @@ impl<'a> View<'a> {
         match self.role(p) {
             Role::RedstoneBlock => on(!direct),
             Role::Lever | Role::Button | Role::Hook => on(self.is(p, "powered", "true") && (!direct || self.attached(p) == Some(toward))),
+            Role::Lectern => on(self.is(p, "powered", "true") && (!direct || toward == DOWN)),
+            Role::TrappedChest => {
+                let looking = self.shared.redstone.openers.lock().unwrap_or_else(|e| e.into_inner()).get(&p).copied().unwrap_or(0).min(15);
+                if !direct || toward == DOWN { looking } else { 0 }
+            }
             Role::Target => {
                 if direct { 0 } else { self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0) }
             }
@@ -644,6 +676,7 @@ fn update(v: &View<'_>, p: Pos) {
             }
         }
         Role::Hook => hook_update(v, p),
+        Role::Shelf => crate::books::power_shelf(shared, p, v.input(p) > 0),
         Role::Tripwire => {
             // A string joins the strings and hooks beside it.
             let joins = |d: Dir| {
@@ -817,6 +850,9 @@ pub fn scheduled(shared: &Shared, p: Pos) -> bool {
             }
         }
         Role::Detector => press_rail(&v, p),
+        Role::Lectern => {
+            v.set(p, &[("powered", "false")]);
+        }
         Role::Dispenser | Role::Dropper => dispense(&v, p),
         Role::Crafter => {
             if v.is(p, "crafting", "true") {
@@ -858,7 +894,10 @@ fn comparator_output(v: &View<'_>, p: Pos) -> u8 {
     let Some(back) = v.facing(p) else { return 0 };
     let behind = add(p, back);
     let mut input = v.back_input(p);
-    if let Some(fill) = container_signal(v, behind) {
+    let shelf = |q: Pos| v.role(q) == Role::Shelf && v.facing(q) != Some(back);
+    if shelf(behind) {
+        // (A shelf is read from behind only.)
+    } else if let Some(fill) = container_signal(v, behind) {
         input = fill;
     } else if v.conductor(behind) && input < 15 {
         // A container behind the block, or an item frame hung on its far side.
@@ -877,11 +916,19 @@ fn container_signal(v: &View<'_>, p: Pos) -> Option<u8> {
         return Some(signal);
     }
     let entities = v.shared.world.entities();
-    let stacks: Vec<Vec<u8>> = if let Some(items) = entities.chest(p) {
+    let stacks: Vec<Vec<u8>> = if let Some(parts) = crate::container::chest_parts(v.shared, p).filter(|parts| parts.len() == 2) {
+        // (Both halves of a double chest count.)
+        parts.iter().flat_map(|q| entities.chest(*q).unwrap_or_else(|| vec![vec![0]; crate::blockentity::CHEST_SLOTS])).collect()
+    } else if let Some(items) = entities.chest(p) {
         items
     } else {
         entities.furnace(p)?.items.to_vec()
     };
+    // A crafter tells how many of its slots are filled or switched off.
+    if v.role(p) == Role::Crafter {
+        let off = entities.mark(p).unwrap_or(0);
+        return Some(stacks.iter().enumerate().filter(|(i, s)| off & 1 << i != 0 || crate::container::item_of(s).is_some()).count() as u8);
+    }
     Some(fullness(&stacks))
 }
 
@@ -922,8 +969,12 @@ fn state_signal(v: &View<'_>, p: Pos) -> Option<u8> {
         "detector_rail" => if v.is(p, "powered", "true") { v.shared.vehicles.on_detector(v.shared, p).unwrap_or(0) } else { 0 },
         n if crate::script::blocks::is_command_block(n) => v.shared.world.entities().command(p).map_or(0, |c| c.success.clamp(0, 15) as u8),
         "jukebox" => crate::blockuse::jukebox_signal(v.shared, p),
+        "lectern" => crate::books::lectern_signal(v.shared, p),
+        "chiseled_bookshelf" => v.shared.world.entities().mark(p).unwrap_or(0).clamp(0, 6) as u8,
+        n if crate::books::is_shelf(n) => crate::books::shelf_signal(v.shared, p),
         "cake" => (7 - int("bites")?) * 2,
         n if n.ends_with("_cake") => 14,
+        n if n.ends_with("copper_golem_statue") => 1 + ["standing", "sitting", "running", "star"].iter().position(|pose| v.is(p, "copper_golem_pose", pose))? as u8,
         "end_portal_frame" => if blocks.property(state, "eye") == Some("true") { 15 } else { 0 },
         "bee_nest" | "beehive" => int("honey_level")?,
         "respawn_anchor" => (u16::from(int("charges")?) * 15 / 4) as u8,
@@ -1177,6 +1228,11 @@ fn rail_fed(v: &View<'_>, p: Pos) -> bool {
     })
 }
 
+/// Whether a block gets power from any side.
+pub fn fed(shared: &Shared, p: Pos) -> bool {
+    View::new(shared).input(p) > 0
+}
+
 /// How many players and creatures stand on a pressure plate.
 fn standing_on(v: &View<'_>, p: Pos) -> usize {
     let inside = |pos: &(f64, f64, f64)| pos.0.floor() as i32 == p.0 && pos.2.floor() as i32 == p.2 && (pos.1 - f64::from(p.1)).abs() < 0.5;
@@ -1222,7 +1278,13 @@ fn set_plate(v: &View<'_>, p: Pos, weight: usize) {
 /// Pressure plates under players and creatures go down.
 fn plates(v: &View<'_>) {
     let mut spots: Vec<(f64, f64, f64)> = v.shared.players.positions();
-    spots.extend(v.shared.mobs.positions());
+    for at in &spots {
+        crate::nature::changing::stood_on(v.shared, *at, None);
+    }
+    for (kind, at) in v.shared.mobs.walking() {
+        crate::nature::changing::stood_on(v.shared, at, Some(kind));
+        spots.push(at);
+    }
     // Steps make vibrations, heard by sculk sensors.
     if !v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         let before = std::mem::replace(&mut *v.shared.redstone.walkers.lock().unwrap_or_else(|e| e.into_inner()), spots.clone());
@@ -1329,14 +1391,17 @@ fn craft(v: &View<'_>, p: Pos) {
     let front = add(p, face);
     let mut thrown = false;
     for made in out.iter().map(crate::menu::Stack::to_raw) {
-        let into_container = shared.world.entities().chest(front).is_some_and(|mut theirs| {
-            let put = crate::hopper::put(&mut theirs, &made);
-            if put {
-                shared.world.entities().set_chest(front, theirs);
+        let side = into_side(face);
+        let mut left = crate::menu::Stack::from_raw(&made);
+        if let Some(mut store) = crate::store::Store::at(shared, front) {
+            let one = crate::menu::Stack { count: 1, ..left.clone() }.to_raw();
+            while left.count > 0 && store.put(&one, Some(side)) {
+                left.count -= 1;
             }
-            put
-        });
-        if !into_container {
+            store.save();
+        }
+        if left.count > 0 {
+            let made = left.to_raw();
             let at = (f64::from(p.0) + 0.5 + f64::from(face.0) * 0.7, f64::from(p.1) + 0.5 + f64::from(face.1) * 0.7, f64::from(p.2) + 0.5 + f64::from(face.2) * 0.7);
             shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), at, (f64::from(face.0) * 0.1, f64::from(face.1) * 0.1, f64::from(face.2) * 0.1), made, 10);
             thrown = true;
@@ -1353,6 +1418,15 @@ fn craft(v: &View<'_>, p: Pos) {
     shared.schedule(6, p);
     sound(shared, "block.crafter.craft", p, 1.0, 1.0);
     shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1049, pos: p, data: 0 }), p.0, p.2);
+}
+
+/// The side of a container that something pushed this way comes in by.
+fn into_side(face: Pos) -> crate::store::Side {
+    match face.1 {
+        -1 => crate::store::Side::Top,
+        1 => crate::store::Side::Bottom,
+        _ => crate::store::Side::Flank,
+    }
 }
 
 /// A dispenser or dropper was set off: out goes one of the things in it.
@@ -1418,11 +1492,11 @@ fn dispense(v: &View<'_>, p: Pos) {
         shared.mobs.use_egg(shared, name, add(front, DOWN), front);
     } else if dispenser && name == "bone_meal" {
         crate::farming::bone_meal_at(shared, front);
-    } else if let (false, Some(mut theirs)) = (dispenser, shared.world.entities().chest(front)) {
+    } else if let (false, Some(mut store)) = (dispenser, crate::store::Store::at(shared, front)) {
         // A dropper facing a container puts the item into it (or keeps it, if it is full).
         let Some(one) = crate::drops::with_count_one(&stack) else { return };
-        if crate::blockuse::takes(shared, front, &one) && crate::hopper::put(&mut theirs, &one) {
-            crate::blockuse::store_changed(shared, front, theirs);
+        if store.put(&one, Some(into_side(face))) {
+            store.save();
             sound(shared, "block.dispenser.dispense", p, 1.0, 1.0);
         } else {
             used_up = false;

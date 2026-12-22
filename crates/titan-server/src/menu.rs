@@ -80,7 +80,7 @@ impl Stack {
         self.count <= 0
     }
 
-    fn max(&self) -> i32 {
+    pub fn max(&self) -> i32 {
         max_stack(self.item) as i32
     }
 
@@ -94,7 +94,7 @@ impl Stack {
     }
 
     /// Takes up to `n` off this stack.
-    fn split(&mut self, n: i32) -> Stack {
+    pub fn split(&mut self, n: i32) -> Stack {
         let n = n.min(self.count).max(0);
         let taken = self.with_count(n);
         self.count -= n;
@@ -118,6 +118,18 @@ pub enum MenuKind {
     /// A workstation: its slots (the result last, if it makes something),
     /// then bag and hotbar. The number is the stonecutter's chosen option.
     Station(crate::station::Station, usize, i32),
+}
+
+/// What the slots of a block's window take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rules {
+    Anything,
+    /// Three bottles, what is brewed with them, and the fuel.
+    Brewing,
+    /// All but another shulker box.
+    ShulkerBox,
+    /// Any slot not switched off (by bit).
+    Crafter(u32),
 }
 
 #[derive(Debug, Default)]
@@ -163,6 +175,12 @@ pub struct Menu {
     pub offers: Vec<crate::trades::Offer>,
     /// The offers taken by this click, one entry each time.
     pub trades_made: Vec<usize>,
+    /// What the slots of a block's window take, where that is not anything.
+    pub rules: Rules,
+    /// The slot of a bundle whose player has chosen what to take out of it, and which that is.
+    pub chosen: Option<(usize, i32)>,
+    /// Sounds this click makes, for those near the player.
+    pub sounds: Vec<&'static str>,
     /// The offer the payments match, and whether they lie the other way round.
     active: Option<(usize, bool)>,
     drag: Drag,
@@ -178,7 +196,7 @@ pub struct DragState {
 
 impl Menu {
     pub fn new(kind: MenuKind, slots: Vec<Stack>, carried: Stack, offhand: Stack, creative: bool, drag: DragState) -> Self {
-        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, making: None, used: Vec::new(), full_maps: Vec::new(), maps: Vec::new(), offered: Vec::new(), only: None, selected: 0, offers: Vec::new(), trades_made: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
+        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, making: None, used: Vec::new(), full_maps: Vec::new(), maps: Vec::new(), offered: Vec::new(), only: None, selected: 0, offers: Vec::new(), trades_made: Vec::new(), rules: Rules::Anything, chosen: None, sounds: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
         if let MenuKind::Station(crate::station::Station::Loom, ..) = kind {
             menu.offered = crate::station::patterns_for(&menu.slots[2]);
         }
@@ -247,6 +265,15 @@ impl Menu {
         if self.is_output(i) {
             return false;
         }
+        let name = || crate::drops::item_name(stack.item).unwrap_or("");
+        match (self.rules, i) {
+            (Rules::Brewing, 0..=2) => return matches!(name(), "potion" | "splash_potion" | "lingering_potion" | "glass_bottle"),
+            (Rules::Brewing, 3) => return crate::brewing::is_ingredient(stack.item),
+            (Rules::Brewing, 4) => return name() == "blaze_powder",
+            (Rules::ShulkerBox, 0..27) => return !name().ends_with("shulker_box"),
+            (Rules::Crafter(off), 0..9) => return off & 1 << i == 0,
+            _ => {}
+        }
         match self.kind {
             MenuKind::Inventory if (5..9).contains(&i) => Self::armor_slot(stack.item) == Some(i),
             MenuKind::Furnace(_) if i == 1 => crate::smelting::burn_time(stack.item).is_some() || crate::drops::item_name(stack.item) == Some("bucket"),
@@ -259,7 +286,7 @@ impl Menu {
 
     fn slot_max(&self, i: usize, stack: &Stack) -> i32 {
         let enchanting = matches!(self.kind, MenuKind::Station(crate::station::Station::Enchanting, ..)) && i == 0;
-        if (self.kind == MenuKind::Inventory && (5..9).contains(&i)) || enchanting { 1 } else { stack.max() }
+        if (self.kind == MenuKind::Inventory && (5..9).contains(&i)) || enchanting || self.rules == Rules::Brewing && i < 3 { 1 } else { stack.max() }
     }
 
     /// Sets the result slot from what is in the grid.
@@ -492,6 +519,19 @@ impl Menu {
         let output = self.is_output(i);
         let before = self.slots.clone();
         let moved = match self.kind {
+            MenuKind::Chest(n) if self.rules == Rules::Brewing && i >= n => {
+                if self.may_place(4, &moving) && self.move_to(&mut moving, 4, 5, false) {
+                    true
+                } else if self.may_place(3, &moving) {
+                    self.move_to(&mut moving, 3, 4, false)
+                } else if self.may_place(0, &moving) {
+                    self.move_to(&mut moving, 0, 3, false)
+                } else if i < n + 27 {
+                    self.move_to(&mut moving, n + 27, n + 36, false)
+                } else {
+                    self.move_to(&mut moving, n, n + 27, false)
+                }
+            }
             MenuKind::Chest(n) => {
                 if i < n { self.move_to(&mut moving, n, n + 36, true) } else { self.move_to(&mut moving, 0, n, false) }
             }
@@ -618,10 +658,61 @@ impl Menu {
         self.refresh_result();
     }
 
+    /// A click that puts something in a bundle or takes it out. False if it is not one.
+    fn bundled(&mut self, i: usize, primary: bool) -> bool {
+        // With a bundle on the cursor: a left click takes in what is in the slot, a right
+        // click puts one stack into an empty slot.
+        if crate::bundle::is(&self.carried) {
+            if primary && !self.slots[i].is_empty() {
+                let room = crate::bundle::takes(&self.carried, &self.slots[i]);
+                let count = self.slots[i].count;
+                let mut taken = if room > 0 { self.safe_take(i, count, room) } else { Stack::EMPTY };
+                let went = crate::bundle::put(&mut self.carried, &mut taken);
+                self.sounds.push(if went > 0 { "item.bundle.insert" } else { "item.bundle.insert_fail" });
+                return true;
+            }
+            if !primary && self.slots[i].is_empty() {
+                if let Some(out) = crate::bundle::take(&mut self.carried, -1) {
+                    let count = out.count;
+                    let mut left = self.safe_insert(i, out, count);
+                    if left.is_empty() {
+                        self.sounds.push("item.bundle.remove_one");
+                    } else {
+                        crate::bundle::put(&mut self.carried, &mut left);
+                    }
+                }
+                return true;
+            }
+        }
+        // On a bundle in a slot: a left click puts in what is on the cursor, a right click
+        // takes out what was chosen.
+        if crate::bundle::is(&self.slots[i]) && !self.is_output(i) {
+            let chosen = self.chosen.filter(|c| c.0 == i).map_or(-1, |c| c.1);
+            if primary && !self.carried.is_empty() {
+                let mut carried = std::mem::take(&mut self.carried);
+                let went = crate::bundle::put(&mut self.slots[i], &mut carried);
+                self.carried = carried;
+                self.sounds.push(if went > 0 { "item.bundle.insert" } else { "item.bundle.insert_fail" });
+                return true;
+            }
+            if !primary && self.carried.is_empty() {
+                if let Some(out) = crate::bundle::take(&mut self.slots[i], chosen) {
+                    self.carried = out;
+                    self.sounds.push("item.bundle.remove_one");
+                }
+                return true;
+            }
+        }
+        false
+    }
+
     /// An ordinary left or right click on slot `i`.
     fn pickup(&mut self, i: usize, primary: bool) {
         let clicked = self.slots[i].clone();
         let carried = self.carried.clone();
+        if self.bundled(i, primary) {
+            return;
+        }
         if clicked.is_empty() {
             if !carried.is_empty() {
                 let amount = if primary { carried.count } else { 1 };

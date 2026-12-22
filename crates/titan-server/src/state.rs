@@ -89,6 +89,7 @@ pub struct Shared {
     pub redstone: crate::redstone::Redstone,
     pub vehicles: crate::vehicles::Vehicles,
     pub brewing: crate::brewing::Brewing,
+    pub hoppers: crate::hopper::Hoppers,
     pub splashes: crate::effects::Splashes,
     /// The clouds of effects lying about.
     pub clouds: crate::clouds::Clouds,
@@ -109,6 +110,8 @@ pub struct Shared {
     pub locator: Arc<crate::locator::Locator>,
     /// Sculk shriekers, their warnings, and the warden they call.
     pub sculk: crate::sculk::Sculk,
+    pub geysers: crate::nature::changing::Geysers,
+    pub creeping: crate::nature::creeping::Creeping,
     /// A raid on a village, if one is on.
     pub raids: crate::raids::Raids,
     /// The game rules and difficulty, the same in every dimension.
@@ -227,6 +230,7 @@ impl Shared {
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
             brewing: Default::default(),
+            hoppers: Default::default(),
             splashes: Default::default(),
             clouds: Default::default(),
             omens: Default::default(),
@@ -253,6 +257,8 @@ impl Shared {
             shots: Default::default(),
             locator: Default::default(),
             sculk: Default::default(),
+            geysers: Default::default(),
+            creeping: Default::default(),
             raids: crate::raids::Raids::load(world_folder.clone()),
             vaults: {
                 let vaults = crate::archaeology::Vaults::default();
@@ -357,6 +363,7 @@ impl Shared {
             fight,
             redstone: crate::redstone::Redstone::default(),
             brewing: Default::default(),
+            hoppers: Default::default(),
             splashes: Default::default(),
             clouds: Default::default(),
             omens: Default::default(),
@@ -383,6 +390,8 @@ impl Shared {
             shots: Default::default(),
             locator: self.locator.clone(),
             sculk: Default::default(),
+            geysers: Default::default(),
+            creeping: Default::default(),
             raids: Default::default(),
             vaults: {
                 let vaults = crate::archaeology::Vaults::default();
@@ -579,6 +588,11 @@ impl Shared {
         }
     }
 
+    /// Whether the block at `pos` is waiting to be looked at again.
+    pub fn awaits(&self, pos: (i32, i32, i32)) -> bool {
+        self.scheduled.lock().unwrap_or_else(|e| e.into_inner()).pending.contains(&pos)
+    }
+
     /// Cooks in every furnace one tick and lights or darkens the ones that changed.
     pub fn tick_furnaces(&self) {
         let changed = self.world.entities().tick_furnaces(|p| self.world.is_resident(p.0 >> 4, p.2 >> 4));
@@ -612,7 +626,9 @@ impl Shared {
                 pos
             };
             // Chunks already let go of are left alone: reading them would mean making them again.
+            // (What waits there is found again when somebody comes back.)
             if !self.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
+                self.sculk.forget((pos.0 >> 4, pos.2 >> 4));
                 continue;
             }
             let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) else { continue };
@@ -634,8 +650,12 @@ impl Shared {
                 // A redstone part's time came.
             } else if crate::fire::burns(state) {
                 crate::fire::tick(self, pos, state);
+            } else if blocks.name_of(state) == "composter" {
+                crate::farming::composter_ready(self, pos);
             } else if blocks.name_of(state) == "frosted_ice" {
                 crate::nature::frosted_ice(self, pos, state);
+            } else if crate::nature::changing::due(self, pos, state) {
+                // It hatched, died, tipped or faded.
             }
         }
         // (What changed more than once is told as it is now.)
@@ -690,6 +710,7 @@ impl Shared {
             self.redstone.changed_from(self, pos, old, state);
             crate::portal::neighbour_changed(self, pos);
             crate::fire::neighbour_changed(self, pos, state);
+            crate::nature::changing::changed(self, pos, old, state);
             if self.world.blocks().name_of(old) == "frosted_ice" && self.world.blocks().name_of(state) != "frosted_ice" {
                 crate::nature::frost_gone(self, pos);
             }
@@ -722,6 +743,9 @@ impl Shared {
             let furnace_gone = entities.furnace(pos).is_some() && !kind.is_some_and(|n| crate::container::furnace_kind(n).is_some());
             if furnace_gone {
                 crate::container::furnace_experience(self, pos, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
+            }
+            if crate::books::is_shelf(self.world.blocks().name_of(old)) && !kind.is_some_and(crate::books::is_shelf) {
+                crate::books::shelf_gone(self, pos, old);
             }
             let shown_gone = entities.shows(pos).is_some_and(|had| kind.and_then(crate::blockentity::kind_of) != Some(had));
             let fire_gone = entities.campfire(pos).is_some() && !kind.is_some_and(|n| n.ends_with("campfire"));

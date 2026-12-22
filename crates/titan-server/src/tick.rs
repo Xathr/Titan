@@ -228,6 +228,8 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         shared.shots.tick(shared);
         lap.mark("arrows and shots");
         shared.sculk.tick(shared, ticks);
+        shared.creeping.tick(shared, ticks);
+        shared.geysers.tick(shared, ticks);
         lap.mark("sculk");
         shared.raids.tick(shared, ticks);
         lap.mark("raids");
@@ -236,9 +238,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             shared.plugins.on_second(shared);
         }
         lap.mark("plugins");
-        if ticks % crate::hopper::EVERY == 0 {
-            crate::hopper::tick(shared);
-        }
+        crate::hopper::tick(shared, ticks);
         lap.mark("hoppers");
         if ticks % 20 == 0 {
             crate::farming::pass_night(shared);

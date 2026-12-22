@@ -16,6 +16,7 @@ use crate::pathfind;
 use crate::physics;
 use crate::state::Shared;
 
+pub mod copper;
 mod gear;
 mod freeze;
 pub mod leads;
@@ -1688,6 +1689,8 @@ struct View {
     /// been in it, then those left.
     frozen: u8,
     chill: u16,
+    /// A copper golem at a chest: ticks left of it, and what it does there (the game's number for it).
+    at_chest: Option<(u16, u8)>,
 }
 
 struct Mob {
@@ -2086,6 +2089,7 @@ impl Kept {
         match self.kind {
             Kind::Creeper => vec![("powered".to_owned(), Tag::Byte(i8::from(self.look == CHARGED)))],
             Kind::Sheep => vec![("Color".to_owned(), Tag::Byte((self.look & 15) as i8)), ("Sheared".to_owned(), Tag::Byte(i8::from(self.sheared)))],
+            Kind::CopperGolem => copper::to_game(self.look, self.sheared, self.work),
             Kind::Cat => named("cat_variant"),
             Kind::Wolf => named("wolf_variant"),
             Kind::Frog => named("frog_variant"),
@@ -2116,6 +2120,7 @@ impl Kept {
         match kind {
             Kind::Creeper => number("powered").map(|p| if p != 0 { CHARGED } else { 2 }),
             Kind::Sheep => number("Color").map(|c| c & 15),
+            Kind::CopperGolem => copper::age_from_game(tag),
             Kind::Cat => named("cat_variant"),
             Kind::Wolf => named("wolf_variant"),
             Kind::Frog => named("frog_variant"),
@@ -2185,9 +2190,10 @@ impl Kept {
         };
         // What it holds and wears, and its saddle.
         let (gear, saddled) = gear::from_game(tag);
-        let sheared = tag.get("Sheared").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0);
+        let (waxed, weathers) = if kind == Kind::CopperGolem { copper::wait_from_game(tag) } else { (false, None) };
+        let sheared = waxed || tag.get("Sheared").and_then(crate::script::snbt::number).is_some_and(|n| n != 0.0);
         let collar = tag.get("CollarColor").and_then(Tag::as_int).filter(|c| (0..16).contains(c)).map_or(RED, |c| c as u8);
-        Some(Kept { lead: tag.get("leash").and_then(leads::End::from_game), kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some(), owner, bed: None, work: None, gear, carry: None, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks: Marks { set: Marks::from_game(tag).set & !STAYS, ..Marks::from_game(tag).beside(kind) } })
+        Some(Kept { lead: tag.get("leash").and_then(leads::End::from_game), kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some(), owner, bed: None, work: weathers, gear, carry: None, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks: Marks { set: Marks::from_game(tag).set & !STAYS, ..Marks::from_game(tag).beside(kind) } })
     }
 
     /// The fields after the owner in `creatures.txt`: bed, workstation, gear, what is carried, baby time,
@@ -3412,6 +3418,44 @@ impl Mobs {
         hurt
     }
 
+    #[cfg(test)]
+    pub fn speed_for_tests(&self, kind: &str) -> Option<f64> {
+        self.state().list.iter().find(|m| m.kind.name() == kind).map(|m| m.vel.1)
+    }
+
+    /// What every living creature is, and where.
+    pub fn walking(&self) -> Vec<(&'static str, (f64, f64, f64))> {
+        self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.kind.name(), m.pos)).collect()
+    }
+
+    /// Throws up those in a column of so many blocks, till they rise as fast as `most`.
+    pub fn lift(&self, shared: &Shared, from: (i32, i32, i32), high: i32, most: f64, by: f64) {
+        for m in self.state().list.iter_mut().filter(|m| m.dead == 0 && m.mount.is_none()) {
+            let inside = cell(m.pos.0) == from.0 && cell(m.pos.2) == from.2 && m.pos.1 < f64::from(from.1 + high) && m.pos.1 >= f64::from(from.1) - 1.0;
+            if inside && m.vel.1 < most && !crate::script::packs::in_tag("entity_type", "not_affected_by_geysers", m.kind.name()) {
+                m.vel.1 += by;
+                m.on_ground = false;
+                m.fall = 0.0;
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::SetEntityMotion { entity_id: m.id, velocity: m.vel }), from.0, from.2);
+            }
+        }
+    }
+
+    /// Puts a slime of a size into the world.
+    pub fn summon_slime(&self, shared: &Shared, at: (f64, f64, f64), size: u8) {
+        let mut state = self.state();
+        let State { list, rng, .. } = &mut *state;
+        let mut m = make(shared, Kind::Slime, at, None, rng);
+        set_size(shared, &mut m, size);
+        list.push(m);
+    }
+
+    /// Whether a cat sits on the block at a place.
+    pub fn cat_sits(&self, on: (i32, i32, i32)) -> bool {
+        self.state().list.iter().any(|m| m.kind == Kind::Cat && m.sitting && (cell(m.pos.0), cell(m.pos.1 + 0.01), cell(m.pos.2)) == (on.0, on.1 + 1, on.2))
+    }
+
+    /// Where every creature is.
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
         self.state().list.iter().filter(|m| m.dead == 0).map(|m| m.pos).collect()
     }
@@ -3591,6 +3635,11 @@ impl Mobs {
                     show_variety(shared, m);
                     continue;
                 }
+                Kind::CopperGolem if m.look > 0 && !m.sheared => {
+                    m.look -= 1;
+                    m.work = None;
+                    show_variety(shared, m);
+                }
                 Kind::Creeper => {
                     m.look = CHARGED;
                     show_variety(shared, m);
@@ -3681,6 +3730,7 @@ impl Mobs {
         if m.kind == Kind::Warden && m.view.pose.is_some_and(|(pose, _)| pose != POSE_ROARING) {
             return Hurt::No;
         }
+        let marked = Blown { effects: m.view.under.clone(), at: m.pos, height: m.kind.attr().height, kind: m.kind, call: by.is_some() || w.other.is_some() || cause == "magic", dead: false, xp: if m.baby == 0 { m.kind.experience() } else { 0 } };
         if m.kind == Kind::Wither {
             if m.view.break_in == 0 {
                 m.view.break_in = 20;
@@ -3836,8 +3886,9 @@ impl Mobs {
             }
         }
         drop(state);
-        // Killed by a player: its experience falls as orbs (babies give none).
-        if let (true, Some(_)) = (reward > 0, by) {
+        let taken = Blown { dead: killed.is_some(), ..marked }.settle(shared);
+        // Killed by a player: its experience falls as orbs (babies give none), unless sculk had it.
+        if let (true, Some(_), false) = (reward > 0, by, taken) {
             shared.orbs.drop_xp(shared, (died_at.0, died_at.1 + 0.5, died_at.2), reward);
         }
         if let Some(by) = by {
@@ -4643,7 +4694,15 @@ impl Mobs {
                 }
                 continue;
             }
-            let busy = (m.kind == Kind::CopperGolem && m.dead == 0 && copper_golem_mind(shared, m, ticks, rng)) || m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
+            if m.kind == Kind::Silverfish && ticks % 2 == 0 && m.dead == 0 && m.target.is_none() && m.prey.is_none() && m.path.is_empty() && crate::nature::creeping::hides(shared, m.pos) {
+                gone.push(m.id);
+                continue;
+            }
+            if copper::weathers(shared, m, rng) {
+                gone.push(m.id);
+                continue;
+            }
+            let busy = (m.kind == Kind::CopperGolem && m.dead == 0 && copper::mind(shared, m, ticks, rng)) || m.kind == Kind::Villager && m.dead == 0 && dread_of(m, &bodies, &targets, &sneaking).is_none() && villager_mind(shared, m, &mut Village { beds, claimed, golems: &golems, villagers: &villagers }, ticks, rng);
             if !busy && !m.kind.hostile() && m.angry == 0 && m.rider.is_none() && m.mount.is_none() && !m.sitting && m.admire == 0 {
                 if m.kind == Kind::Fox {
                     gear::fox_mouth(shared, m, !m.hunting && m.panic == 0 && m.view.flee.is_none() && !m.sitting, rng);
@@ -5141,6 +5200,7 @@ impl Mobs {
         // Creatures struck by creatures: hurt, thrown back, and (killed) dropping what they drop.
         // (Whether each drops anything, and the experience in it.)
         let mut fallen: Vec<(crate::script::loot::Fallen, bool, u32, Vec<Piece>)> = Vec::new();
+        let mut blown: Vec<Blown> = Vec::new();
         let mut turned: Vec<Infected> = Vec::new();
         // Blows that enchantments have a say in, dealt once the creatures are let go of.
         let mut later: Vec<Blow> = Vec::new();
@@ -5192,6 +5252,7 @@ impl Mobs {
                 turned.push((id, m.pos, m.trader.take(), m.look));
                 continue;
             }
+            blown.push(Blown { effects: m.view.under.clone(), at: m.pos, height: m.kind.attr().height, kind: m.kind, call: cause.1.is_some() || cause.0 == "magic", dead: m.health <= 0.0, xp: if m.baby == 0 { m.kind.experience() } else { 0 } });
             if m.health <= 0.0 {
                 m.dead = 1;
                 m.target = None;
@@ -5322,6 +5383,13 @@ impl Mobs {
             let push = strike.as_ref().map_or(0.0, |s| s.weigh(shared, "knockback", 0.0) / 2.0);
             self.struck(shared, id, &Wound { from, by: None, cause, damage, reach: f64::MAX, push, weapon: weapon.as_ref(), direct: None, other: by });
         }
+        let mut eaten = Vec::new();
+        for b in blown {
+            let at = b.at;
+            if b.settle(shared) {
+                eaten.push(at);
+            }
+        }
         for (f, drops, xp, worn) in fallen {
             for stack in if drops { crate::script::loot::creature(shared, &f) } else { Vec::new() } {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), f.seen.pos, stack);
@@ -5332,7 +5400,9 @@ impl Mobs {
                 gear::fall(shared, &worn, f.seen.pos, by.is_some(), None);
             }
             if let Some((by, _)) = by {
-                shared.orbs.drop_xp(shared, (f.seen.pos.0, f.seen.pos.1 + 0.5, f.seen.pos.2), xp);
+                if !eaten.contains(&f.seen.pos) {
+                    shared.orbs.drop_xp(shared, (f.seen.pos.0, f.seen.pos.1 + 0.5, f.seen.pos.2), xp);
+                }
                 count_kill(shared, by, f.seen.kind, f.seen.uuid);
             }
         }
@@ -5992,67 +6062,6 @@ fn deposit(slots: &mut [Vec<u8>], stack: Vec<u8>) -> Option<Vec<u8>> {
         return None;
     }
     Some(left)
-}
-
-/// A copper golem sorts: it takes up to sixteen of something from a copper
-/// chest near it and carries them to a chest or barrel that already holds
-/// that item (or, failing one, an empty one), then goes back for more.
-/// Returns whether it has somewhere to be.
-fn copper_golem_mind(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) -> bool {
-    m.searched = m.searched.saturating_sub(1);
-    let here = (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2));
-    let holds = |slots: &[Vec<u8>], item: Option<i32>| slots.iter().any(|s| crate::container::item_of(s).is_some() && crate::container::item_of(s) == item);
-    if m.chest.is_none() && m.searched == 0 {
-        m.searched = 100;
-        m.chest = match &m.carry {
-            None => nearest_block(shared, here, 16, |name, _, pos| name.contains("copper_chest") && chest_contents(shared, pos).is_some_and(|c| c.iter().any(|s| crate::container::item_of(s).is_some()))),
-            Some(carried) => {
-                let item = crate::container::item_of(carried);
-                let store = |name: &str| (name == "chest" || name == "trapped_chest" || name == "barrel") && !name.contains("copper");
-                nearest_block(shared, here, 16, |name, _, pos| store(name) && chest_contents(shared, pos).is_some_and(|c| holds(&c, item) && c.iter().any(|s| crate::container::item_of(s).is_none() || crate::container::item_of(s) == item)))
-                    .or_else(|| nearest_block(shared, here, 16, |name, _, pos| store(name) && chest_contents(shared, pos).is_some_and(|c| c.iter().all(|s| crate::container::item_of(s).is_none()))))
-            }
-        };
-    }
-    let Some(chest) = m.chest else { return false };
-    if gap(m.pos, chest) > 2.5 * 2.5 {
-        head_to(m, chest, 2.0, ticks, rng);
-        return true;
-    }
-    // At the chest.
-    m.chest = None;
-    m.target = None;
-    let Some(mut slots) = chest_contents(shared, chest) else { return true };
-    let sound = |name: &str| {
-        if let Some(sound) = crate::sounds::id(name) {
-            shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::NEUTRAL, entity_id: m.id, volume: 1.0, pitch: 1.0 }), chest.0, chest.2);
-        }
-    };
-    match m.carry.take() {
-        None => {
-            let Some(i) = slots.iter().position(|s| crate::container::item_of(s).is_some()) else {
-                sound("entity.copper_golem.no_item_get");
-                return true;
-            };
-            let count = crate::drops::count_of(&slots[i]);
-            let take = count.min(16);
-            let taken = with_count(&slots[i], take);
-            slots[i] = if take == count { vec![0] } else { with_count(&slots[i], count - take).unwrap_or_else(|| vec![0]) };
-            shared.world.entities().set_chest(chest, slots);
-            m.carry = taken;
-            m.searched = 0;
-        }
-        Some(carried) => {
-            let left = deposit(&mut slots, carried);
-            shared.world.entities().set_chest(chest, slots);
-            sound(if left.is_some() { "entity.copper_golem.item_no_drop" } else { "entity.copper_golem.item_drop" });
-            m.carry = left;
-            m.searched = if m.carry.is_some() { 100 } else { 0 };
-        }
-    }
-    // What it holds, in its hands for all to see.
-    shared.players.broadcast_near(frame(&titan_protocol::packets::play::SetEquipment { entity_id: m.id, entries: vec![(0, m.carry.clone().unwrap_or_else(|| vec![0]))] }), chest.0, chest.2);
-    true
 }
 
 /// What a villager can tell of its village in one tick.
@@ -9032,6 +9041,7 @@ fn variety_for(shared: &Shared, kind: Kind, at: (f64, f64, f64), rng: &mut Rng) 
         listed(list, if biome_is(&biome, cold) { "cold" } else if biome_is(&biome, warm) { "warm" } else { "temperate" })
     };
     match kind {
+        Kind::CopperGolem => 0,
         // Mostly white; one in 610 is pink.
         Kind::Sheep => match rng.next() % 100 {
             0..5 => 15,
@@ -9154,6 +9164,7 @@ fn variety_only(m: &Mob) -> Vec<DataEntry> {
         Kind::Parrot => vec![DataEntry::Int(20, m.look)],
         Kind::Axolotl | Kind::Fox | Kind::Rabbit | Kind::Mooshroom => vec![DataEntry::Int(18, m.look)],
         Kind::TropicalFish => vec![DataEntry::Int(17, m.look)],
+        Kind::CopperGolem => copper::look(m),
         Kind::Panda => vec![DataEntry::Byte(21, m.look as u8), DataEntry::Byte(22, (m.look >> 8) as u8)],
         _ => Vec::new(),
     }
@@ -9297,6 +9308,36 @@ fn wolf_food(food: &str) -> Option<f32> {
     })
 }
 
+/// A creature that was hurt, or killed: what comes of that besides its loot is seen to
+/// once nothing is held of the creatures.
+struct Blown {
+    effects: Vec<crate::effects::Effect>,
+    at: (f64, f64, f64),
+    height: f64,
+    kind: Kind,
+    /// Whether a silverfish calls others over it.
+    call: bool,
+    dead: bool,
+    xp: u32,
+}
+
+impl Blown {
+    /// True if a sculk catalyst took its experience.
+    fn settle(self, shared: &Shared) -> bool {
+        use crate::nature::creeping;
+        if self.kind == Kind::Silverfish && self.call {
+            shared.creeping.call(shared, self.at);
+        }
+        if !self.effects.is_empty() {
+            creeping::hurt(shared, &self.effects, self.at, self.height, self.kind.name());
+            if self.dead {
+                creeping::died(shared, &self.effects, self.at, self.height, false);
+            }
+        }
+        self.dead && self.xp > 0 && shared.creeping.fed(shared, self.at, self.xp)
+    }
+}
+
 /// Makes a slime or magma cube `size` blocks across: its health goes with it.
 fn set_size(shared: &Shared, m: &mut Mob, size: u8) {
     m.size = size;
@@ -9310,7 +9351,7 @@ fn cube_health(kind: Kind, size: u8) -> f32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     #[test]
@@ -10194,7 +10235,7 @@ mod tests {
         assert!(quiet.iter().all(|m: &Mob| m.kind.category() != Category::Monster));
     }
 
-    fn flat_with_a_player() -> std::sync::Arc<Shared> {
+    pub(crate) fn flat_with_a_player() -> std::sync::Arc<Shared> {
         let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, default_gamemode: "creative".to_owned(), ..Default::default() };
         let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
         shared.set_day_time(6000);

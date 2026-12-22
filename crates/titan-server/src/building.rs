@@ -23,7 +23,6 @@ const MAX_REACH: f64 = 8.0;
 /// What one connection remembers: the selected hotbar slot and the open window.
 ///
 /// What is in each slot is kept with the player (see `PlayerSlot::held_item`).
-#[derive(Debug)]
 pub struct Hotbar {
     selected: usize,
     /// The chest the player has open, if any.
@@ -37,20 +36,46 @@ pub struct Hotbar {
     pub drag: std::cell::RefCell<crate::menu::DragState>,
     /// The seed of the player's next enchanting-table offers (the game's `enchantmentSeed`).
     pub enchant_seed: std::cell::Cell<i32>,
+    /// What was chosen in a bundle: its slot in the window, and which of the things in it.
+    pub bundle: std::cell::Cell<Option<(usize, i32)>>,
+    /// The world and the player, for what is to go back to them when they leave.
+    pub whose: Option<(std::sync::Arc<Shared>, uuid::Uuid)>,
+}
+
+impl Drop for Hotbar {
+    /// Someone who leaves with a window open shuts it, and has what lay in it and on the cursor back.
+    fn drop(&mut self) {
+        self.leave();
+        let mut items = std::mem::take(&mut *self.inv_grid.borrow_mut());
+        items.push(std::mem::take(&mut *self.inv_carried.borrow_mut()));
+        if let Some((shared, who)) = &self.whose {
+            crate::container::return_items(shared, *who, items);
+        }
+    }
 }
 
 impl Default for Hotbar {
     fn default() -> Self {
-        Self { selected: 0, window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()), drag: Default::default(), enchant_seed: std::cell::Cell::new(crate::enchant::chance(u32::MAX) as i32) }
+        Self { selected: 0, window: Default::default(), last_window: Default::default(), inv_grid: std::cell::RefCell::new(vec![crate::blockentity::EMPTY.to_vec(); 4]), inv_carried: std::cell::RefCell::new(crate::blockentity::EMPTY.to_vec()), drag: Default::default(), enchant_seed: std::cell::Cell::new(crate::enchant::chance(u32::MAX) as i32), bundle: Default::default(), whose: None }
     }
 }
 
 impl Hotbar {
     /// The id for the next window opened: 1 to 100, as the game counts.
     pub fn next_window(&self) -> i32 {
+        self.leave();
         let id = self.last_window.get() % 100 + 1;
         self.last_window.set(id);
         id
+    }
+
+    /// Shuts the window that is open, if one is, as if the player had closed it.
+    pub fn leave(&self) {
+        let window = self.window.borrow_mut().take();
+        if let Some((window, (shared, who))) = window.zip(self.whose.as_ref()) {
+            let shared = shared.dimension(shared.players.dim_of(*who));
+            crate::container::shut(&shared, *who, window);
+        }
     }
 
     /// Selects a slot; false if the number is not a hotbar slot.
@@ -96,6 +121,15 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     // Hitting a note block in survival plays it.
     if mode == 0 && action.action == BlockAction::StartDestroy && slot.reaches(pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "note_block") {
         crate::redstone::play_note(shared, pos);
+    }
+    // A debug stick breaks nothing: a hit chooses which property it changes.
+    if mode < 2 && action.action == BlockAction::StartDestroy && slot.held_item().and_then(crate::drops::item_name) == Some("debug_stick") {
+        if let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2).filter(|_| slot.reaches(pos)) {
+            crate::hands::debug_stick(shared, slot, pos, state, false);
+        }
+        resync(shared, slot, pos);
+        acknowledge(shared, slot, action.sequence);
+        return;
     }
     // Survival digging takes the time the game says it does for this block and tool.
     let (mut breaks_now, mut start_digging) = (false, false);
@@ -151,7 +185,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                 if let Some(item) = crate::drops::item_name(held.item).filter(|_| !held.is_empty()) {
                     let count = if n == 4 { 1 } else { held.count };
                     if shared.plugins.on_drop(shared, slot.name(), item, count) {
-                        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: held.to_raw() }));
+                        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: held.to_raw() }));
                         return;
                     }
                 }
@@ -292,6 +326,9 @@ fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), (cont
     for stack in stacks {
         shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
     }
+    if let Some(state) = old {
+        crate::nature::creeping::broken_open(shared, pos, shared.world.blocks().name_of(state), by.map(|b| b.1));
+    }
 }
 
 /// What a block that is gone held falls out.
@@ -396,7 +433,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
         return;
     }
     // A glass bottle dipped in water fills, as it does in the dragon's breath.
-    if !packet.off_hand && slot.held_item().and_then(crate::drops::item_name) == Some("glass_bottle") {
+    if slot.held_item().and_then(crate::drops::item_name) == Some("glass_bottle") {
         let (x, y, z) = slot.position();
         let breath = shared.clouds.bottle(shared, (x, y, z));
         let found = crate::fluid::cast((x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH, |c| shared.world.block_at(c.0, c.1, c.2).is_none_or(|s| !blocks.is_air(s)));
@@ -415,7 +452,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), full);
             }
             let stack = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).unwrap_or_else(|| vec![0]);
-            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
             if let Some(sound) = crate::sounds::id(if breath { "item.bottle.fill_dragonbreath" } else { "item.bottle.fill" }) {
                 shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: (x, y, z), volume: 1.0, pitch: 1.0 }), x.floor() as i32, z.floor() as i32);
             }
@@ -423,7 +460,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
         return;
     }
     // A boat goes where they look: on the water, or on a block.
-    if let Some(boat) = (!packet.off_hand).then(|| slot.held_item().and_then(crate::drops::item_name)).flatten().filter(|n| n.ends_with("_boat") || n.ends_with("_raft")) {
+    if let Some(boat) = slot.held_item().and_then(crate::drops::item_name).filter(|n| n.ends_with("_boat") || n.ends_with("_raft")) {
         let (x, y, z) = slot.position();
         let stack = held_stack(slot);
         if let Some(at) = aimed_at(shared, (x, y + EYE_HEIGHT, z), packet.yaw, packet.pitch, REACH)
@@ -432,12 +469,12 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
             shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
             if slot.spends() {
                 let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-                shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+                shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
             }
         }
         return;
     }
-    let bucket = (!packet.off_hand).then(|| slot.held_item().and_then(|item| blocks.bucket(item))).flatten();
+    let bucket = slot.held_item().and_then(|item| blocks.bucket(item));
     if let Some(held) = bucket {
         let (x, y, z) = slot.position();
         let eyes = (x, y + EYE_HEIGHT, z);
@@ -547,19 +584,21 @@ fn swap_held(shared: &Shared, slot: &PlayerSlot<'_>, item: &str) {
     let stack = crate::drops::stack_of(id, 1);
     let hand = slot.selected_hotbar();
     slot.record_stack(36 + i16::from(hand), &stack);
-    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hand), stack }));
+    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(hand), stack }));
 }
 
 /// Handles right-clicking a block: place the block in hand next to it.
 pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &UseItemOn) {
-    // Adventure and spectator players neither build nor use blocks.
-    if slot.game_mode() >= 2 {
-        resync(shared, slot, click.pos);
+    // A plugin may stop the click (on a door, a chest, a lever...).
+    let clicked = shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).map(|s| shared.world.blocks().name_of(s)).unwrap_or("air");
+    // A spectator may look into what has a window, and no more.
+    if slot.game_mode() == 3 {
+        if !click.off_hand {
+            open_window(shared, slot, hotbar, click.pos, clicked);
+        }
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    // A plugin may stop the click (on a door, a chest, a lever...).
-    let clicked = shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).map(|s| shared.world.blocks().name_of(s)).unwrap_or("air");
     if !click.off_hand && shared.plugins.on_interact(shared, slot.name(), click.pos, clicked) {
         resync(shared, slot, click.pos);
         acknowledge(shared, slot, click.sequence);
@@ -578,10 +617,25 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         acknowledge(shared, slot, click.sequence);
         return;
     }
-    let opened = !click.off_hand && !slot.is_sneaking() && interact(shared, slot, hotbar, click);
-    let used = opened || !click.off_hand && !slot.is_sneaking() && (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_key(shared, slot, click));
-    let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, click)).flatten();
-    if (used && !opened && !clicked.ends_with("cake") && clicked != "respawn_anchor") || placed.is_some() {
+    // Sneaking with something in either hand uses that rather than the block.
+    let laden = held.is_some() || shared.players.slot_of(slot.uuid(), if click.off_hand { 36 + shared.players.selected_of(slot.uuid()) } else { 45 }).is_some();
+    let block_first = !(slot.is_sneaking() && laden);
+    let reaches = slot.reaches(click.pos);
+    let opened = block_first && reaches && (crate::hands::use_block(shared, slot, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || crate::books::used(shared, slot, hotbar, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || interact(shared, slot, hotbar, click));
+    let served = opened || block_first && reaches && crate::farming::use_block(shared, slot, click);
+    // Players in adventure mode use blocks, but nothing they hold on them.
+    if slot.game_mode() == 2 && !served {
+        resync(shared, slot, click.pos);
+        if let Some((dx, dy, dz)) = face_offset(click.face) {
+            resync(shared, slot, (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz));
+        }
+        crate::books::show_hand(shared, slot);
+        acknowledge(shared, slot, click.sequence);
+        return;
+    }
+    let used = served || (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_key(shared, slot, click));
+    let placed = (!used).then(|| try_place(shared, slot, click)).flatten();
+    if (used && !opened && !clicked.ends_with("cake") && !clicked.ends_with("_bed") && clicked != "respawn_anchor") || placed.is_some() {
         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, held, 1);
     }
     if used {
@@ -606,11 +660,11 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         let (x, y, z) = click.pos;
         resync(shared, slot, (x + dx, y + dy, z + dz));
     }
-    if placed.is_none() && !click.off_hand && slot.spends() {
+    if placed.is_none() && slot.spends() {
         // The client may have taken one off its count for a block that was refused.
         let hand = slot.selected_hotbar();
         let stack = slot.inventory().map_or_else(|| vec![0], |inv| inv[36 + usize::from(hand)].clone());
-        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(hand), stack }));
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(hand), stack }));
     }
     acknowledge(shared, slot, click.sequence);
 }
@@ -692,7 +746,7 @@ fn use_vehicle(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> boo
     }
     if slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
     }
     true
 }
@@ -705,7 +759,7 @@ fn use_key(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
     }
     if shared.vaults.open(shared, click.pos, slot.uuid(), key) && slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
     }
     true
 }
@@ -717,14 +771,15 @@ fn use_crystal(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> boo
     }
     if slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
     }
     true
 }
 
 /// What a block put in the same place takes the place of.
 pub fn replaceable(name: &str) -> bool {
-    matches!(name, "air" | "short_grass" | "fern" | "tall_grass" | "large_fern" | "dead_bush" | "short_dry_grass" | "tall_dry_grass" | "snow" | "vine" | "seagrass" | "tall_seagrass" | "glow_lichen" | "fire" | "leaf_litter")
+    // (Water and lava are asked about on their own.)
+    !matches!(name, "water" | "lava" | "bubble_column") && crate::script::packs::in_tag("block", "replaceable", name)
 }
 
 /// An item frame or painting put against a block's face, or an armor stand put on the ground.
@@ -739,7 +794,7 @@ fn use_frame(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool 
     }
     if slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
     }
     true
 }
@@ -755,7 +810,7 @@ fn use_spawn_egg(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> b
     }
     if slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
     }
     true
 }
@@ -860,43 +915,61 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
     let blocks = shared.world.blocks();
     let (x, y, z) = click.pos;
     let Some(state) = shared.world.block_at(x, y, z) else { return false };
-    // Blocks with a window. A chest or furnace that has no contents recorded yet
-    // (made by the terrain, or by an older version) gets an empty one.
     let name = blocks.name_of(state);
-    let has_window = matches!(name, "crafting_table" | "ender_chest") || crate::container::is_chest(name) || crate::container::furnace_kind(name).is_some() || crate::container::box_of(name).is_some() || crate::container::bench_of(name).is_some();
-    if has_window && slot.reaches(click.pos) {
-        if let Some(stat) = statistic_of(name) {
-            shared.statistics.one(slot.uuid(), stat);
-        }
-        match name {
-            "ender_chest" => crate::container::open_ender(shared, slot, hotbar, click.pos),
-            n if crate::container::box_of(n).is_some() => crate::container::open_box(shared, slot, hotbar, click.pos, n),
-            n if crate::container::bench_of(n).is_some() => crate::container::open_bench(shared, slot, hotbar, n, click.pos),
-            n if crate::container::is_chest(n) => {
-                shared.world.fill_loot(shared, click.pos, crate::blockentity::CHEST_SLOTS);
-                shared.world.entities().create_chest(click.pos);
-                crate::container::open_chest(shared, slot, hotbar, click.pos);
-            }
-            n if crate::container::furnace_kind(n).is_some() => {
-                shared.world.entities().create_furnace_kind(click.pos, crate::container::furnace_kind(n).unwrap_or(0));
-                crate::container::open_furnace(shared, slot, hotbar, click.pos);
-            }
-            _ => crate::container::open_table(shared, slot, hotbar),
-        }
+    // The off hand only puts things in and on blocks.
+    if click.off_hand {
+        return crate::blockuse::used(shared, slot, click.pos, name);
+    }
+    if open_window(shared, slot, hotbar, click.pos, name) {
         return true;
     }
-    if slot.reaches(click.pos) && crate::blockuse::used(shared, slot, click.pos, name) {
+    if crate::blockuse::used(shared, slot, click.pos, name) {
         return true;
     }
     if crate::script::blocks::is_command_block(name) && crate::script::blocks::may(slot) && slot.reaches(click.pos) {
         crate::script::blocks::open(shared, slot, click.pos);
         return true;
     }
+    set_by_hand(shared, slot, click, state)
+}
+
+/// Opens the window of a block that has one. A chest or furnace that has no contents recorded
+/// yet (made by the terrain, or by an older version) gets an empty one.
+fn open_window(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: (i32, i32, i32), name: &str) -> bool {
+    let has_window = matches!(name, "crafting_table" | "ender_chest") || crate::container::is_chest(name) || crate::container::furnace_kind(name).is_some() || crate::container::box_of(name).is_some() || crate::container::bench_of(name).is_some();
+    if has_window && slot.reaches(pos) {
+        if let Some(stat) = statistic_of(name) {
+            shared.statistics.one(slot.uuid(), stat);
+        }
+        match name {
+            "ender_chest" => crate::container::open_ender(shared, slot, hotbar, pos),
+            n if crate::container::box_of(n).is_some() => crate::container::open_box(shared, slot, hotbar, pos, n),
+            n if crate::container::bench_of(n).is_some() => crate::container::open_bench(shared, slot, hotbar, n, pos),
+            n if crate::container::is_chest(n) => {
+                shared.world.fill_loot(shared, pos, crate::blockentity::CHEST_SLOTS);
+                shared.world.entities().create_chest(pos);
+                crate::container::open_chest(shared, slot, hotbar, pos);
+            }
+            n if crate::container::furnace_kind(n).is_some() => {
+                shared.world.entities().create_furnace_kind(pos, crate::container::furnace_kind(n).unwrap_or(0));
+                crate::container::open_furnace(shared, slot, hotbar, pos);
+            }
+            _ => crate::container::open_table(shared, slot, hotbar),
+        }
+        return true;
+    }
+    false
+}
+
+/// What a click with nothing special in hand changes: redstone parts, signs, doors, levers.
+fn set_by_hand(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state: u16) -> bool {
+    let blocks = shared.world.blocks();
+    let (x, y, z) = click.pos;
     let Some(def) = blocks.def_of(state) else { return false };
     // Redstone parts set by hand: a repeater's delay, a comparator's mode, a
     // note block's note, a daylight detector turned night-side up, dust as a
-    // dot or a cross.
-    if slot.reaches(click.pos) {
+    // dot or a cross. (In adventure mode only a note block may be changed.)
+    if slot.reaches(click.pos) && (slot.game_mode() < 2 || def.name == "note_block") {
         let changed = match def.name.as_str() {
             "repeater" => {
                 let next = match def.get(state, "delay") { Some("1") => "2", Some("2") => "3", Some("3") => "4", _ => "1" };
@@ -1040,6 +1113,8 @@ fn try_place(
     }
     placement.state = in_water(blocks, placement.state, existing);
     placement.state = planted(shared, placement.pos, placement.state, click.face)?;
+    // An item may say more of the block it makes (a statue its pose, a light how bright).
+    placement.state = as_item_says(blocks, placement.state, &slot.held_stack());
     if !ok
         || !supported(shared, placement.pos, placement.state, false)
         || (crate::script::blocks::is_command_block(blocks.name_of(placement.state)) && !crate::script::blocks::may(slot))
@@ -1115,6 +1190,17 @@ fn try_place(
         }
     }
     done.then_some(placement.pos)
+}
+
+/// A block with the properties its item carries for it (the game's `block_state` component).
+fn as_item_says(blocks: &crate::world::WorldBlocks, state: u16, item: &crate::menu::Stack) -> u16 {
+    if item.data.len() < 3 {
+        return state;
+    }
+    let parts = crate::components::to_nbt(&item.data);
+    let Some((_, crate::nbt::Tag::Compound(said))) = parts.iter().find(|(k, _)| k.trim_start_matches("minecraft:") == "block_state") else { return state };
+    let Some(def) = blocks.def_of(state) else { return state };
+    said.iter().filter_map(|(k, v)| v.as_str().map(|v| (k.as_str(), v))).filter(|(k, v)| def.values(k).is_some_and(|all| all.iter().any(|a| a == v))).fold(state, |s, change| blocks.changed(s, &[change]))
 }
 
 /// A block to be put where `existing` is: with the water there round it, if it can stand in water

@@ -43,8 +43,8 @@ fn a_chest_minecart_keeps_things_and_a_hopper_under_it_empties_it() {
     items[0] = crate::drops::stack_of(crate::drops::item_named("diamond").unwrap(), 3);
     shared.world.entities().set_chest(store, items);
     assert_eq!(shared.vehicles.mount(&shared, ME, (0.0, -60.0, 0.0), None, id), None, "opened, not ridden");
-    for _ in 0..3 {
-        crate::hopper::tick(&shared);
+    for t in 1..=24 {
+        crate::hopper::tick(&shared, t);
     }
     let hopper = shared.world.entities().chest((0, -61, 0)).unwrap();
     assert!(hopper.iter().any(|s| crate::container::item_of(s) == crate::drops::item_named("diamond")), "the hopper took from it");

@@ -102,6 +102,7 @@ fn small_golem(shared: &Shared, head: Pos) -> bool {
             shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: p, data: i32::from(state) }), p.0, p.2);
         }
     };
+    let copper = name_at(below).to_owned();
     let (name, stands) = if name_at(below) == "snow_block" && name_at(foot) == "snow_block" {
         for p in [head, below, foot] {
             dust(p);
@@ -118,6 +119,9 @@ fn small_golem(shared: &Shared, head: Pos) -> bool {
     };
     let at = (f64::from(stands.0) + 0.5, f64::from(stands.1) + 0.05, f64::from(stands.2) + 0.5);
     shared.mobs.summon(shared, name, at);
+    if name == "copper_golem" {
+        shared.mobs.golem_of_copper(shared, at, &copper);
+    }
     for (uuid, p) in shared.players.targets_all() {
         if (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 25.0 {
             crate::advancements::award(shared, uuid, "summoned_entity", &crate::advancements::Event { entity: Some(name), ..Default::default() });

@@ -2,6 +2,19 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Books work.** Write in a book and quill and sign it, read it from either hand, and put books on lecterns (with their pages and comparator signal), in chiseled bookshelves and on shelves.
+- **Bundles work.** Put things in and take them out in any window, pick what comes out by scrolling, and shake one out by holding use.
+- **Items work from the off hand**, and sneaking with something in hand uses that instead of the block, as in the game. Adventure mode players can use blocks again but not change them.
+- **Blocks take what is used on them.** Candles go on cakes, plants into flower pots, honeycomb waxes copper and signs, dye and ink change the side of a sign that was clicked, compasses follow a lodestone, and an axe or a hand turns copper golem statues.
+- **Copper golems weather**, can be waxed and scraped, sort chests at the game's pace, and turn into statues that an axe wakes again.
+- **Hoppers and droppers follow the game's rules** for every kind of container: which slot takes what and from which side, crafters with slots switched off, composters, bookshelves, jukeboxes and minecarts. Each hopper keeps its own pace.
+- **Crafter slots can be switched off**, brewing stands and shulker boxes only take what they should, and a brewing stand keeps its fuel and progress over a restart.
+- **Goat horns, spyglasses, knowledge books and debug sticks work.**
+- **Sculk catalysts spread sculk** where something dies near them, with veins, sensors and shriekers.
+- **Coral dies out of water, frogspawn and sniffer eggs hatch, big dripleaves tip, brittle ice cracks and turtle eggs get trampled.**
+- **Potent sulfur makes geysers** that throw things up, and gas that makes you feel sick.
+- **Infested blocks let their silverfish out**, and hurt silverfish call others from the stone. The infested, oozing, weaving and wind charged effects do what they should when their bearer is hurt or dies.
+- **Chests stay shut under a solid block or a sitting cat.**
 - **Taller and deeper worlds from data packs.** A world now reaches as far down and up as its pack says, and building, the void, pistons and portals keep to each world's own heights: the nether can no longer be built in above 255.
 - **Flat worlds from data packs are complete.** They get the structures, ores, trees, lakes and top layers their settings ask for, as in the game.
 - **Creatures that fall out of the world die there.**

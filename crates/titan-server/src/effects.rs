@@ -793,6 +793,11 @@ pub fn recipes() -> &'static [Recipe] {
     })
 }
 
+/// Whether any brew is made with this item.
+pub fn reagent(item: i32) -> bool {
+    recipes().iter().any(|r| r.reagent == item)
+}
+
 /// What brewing `bottle` with `reagent` makes, if anything.
 pub fn brew(bottle: &[u8], reagent: i32) -> Option<Vec<u8>> {
     let (item, potion) = potion_of(bottle)?;

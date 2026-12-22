@@ -30,6 +30,8 @@ pub mod serverbound {
     /// A command sent with signed arguments; Titan reads only the command.
     pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
+    /// Writing in a book, or signing it.
+    pub const EDIT_BOOK: i32 = 0x18;
     pub const KEEP_ALIVE: i32 = 0x1C;
     pub const MOVE_PLAYER_POS: i32 = 0x1E;
     pub const MOVE_PLAYER_POS_ROT: i32 = 0x1F;
@@ -57,6 +59,10 @@ pub mod serverbound {
     pub const PICK_ITEM_FROM_ENTITY: i32 = 0x25;
     pub const CLIENT_COMMAND: i32 = 0x0C;
     pub const INTERACT: i32 = 0x1A;
+    /// What a player chose in a bundle.
+    pub const BUNDLE_ITEM_SELECTED: i32 = 0x03;
+    /// A slot of a crafter switched on or off.
+    pub const CONTAINER_SLOT_STATE_CHANGED: i32 = 0x14;
     pub const CONTAINER_BUTTON_CLICK: i32 = 0x11;
     pub const RENAME_ITEM: i32 = 0x31;
     pub const CONTAINER_CLICK: i32 = 0x12;
@@ -237,6 +243,22 @@ impl Encode for SyncPlayerPosition {
         out.write_f32(self.pitch);
         // Absolute, but for the look when it is kept (the yaw and pitch flags).
         out.write_i32(if self.keep_look { 0x18 } else { 0 });
+    }
+}
+
+/// Clientbound, Play state (Open Book): the written book in a hand is shown to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenBook {
+    pub off_hand: bool,
+}
+
+impl Packet for OpenBook {
+    const ID: i32 = 0x3C;
+}
+
+impl Encode for OpenBook {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(i32::from(self.off_hand));
     }
 }
 
@@ -3512,6 +3534,7 @@ impl Encode for BlockEvent {
 /// Sound categories, as the client's volume sliders have them.
 pub mod sound_source {
     pub const MASTER: i32 = 0;
+    pub const RECORDS: i32 = 2;
     pub const BLOCKS: i32 = 4;
     pub const HOSTILE: i32 = 5;
     pub const NEUTRAL: i32 = 6;

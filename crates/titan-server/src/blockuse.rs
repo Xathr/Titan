@@ -42,7 +42,7 @@ fn spend_one(shared: &Shared, slot: &PlayerSlot<'_>) -> Stack {
     let one = Stack { count: 1, ..slot.held_stack() };
     if slot.spends() {
         let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| EMPTY.to_vec());
-        shared.players.send_to(slot.entity_id(), frame(&SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+        shared.players.send_to(slot.entity_id(), frame(&SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
     }
     one
 }
@@ -371,7 +371,18 @@ pub fn store_changed(shared: &Shared, at: Pos, mut slots: Vec<Vec<u8>>) {
     if slots.len() == 1 && name_at(shared, at) == "jukebox" {
         return put_record(shared, at, Stack::from_raw(&slots.remove(0)));
     }
+    let name = name_at(shared, at);
+    if name == "chiseled_bookshelf" {
+        let was = shared.world.entities().chest(at).unwrap_or_default();
+        for (i, book) in slots.iter().enumerate().filter(|(i, book)| was.get(*i) != Some(book)) {
+            crate::books::put_on_bookshelf(shared, at, i, &Stack::from_raw(book));
+        }
+        return;
+    }
     shared.world.entities().set_chest(at, slots);
+    if crate::books::is_shelf(name) {
+        crate::script::blocks::show(shared, at);
+    }
 }
 
 #[cfg(test)]

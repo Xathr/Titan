@@ -94,7 +94,9 @@ fn kinds() -> &'static [String] {
     LIST.get_or_init(|| full(names().iter().map(|e| (*e).to_owned())))
 }
 
-const COLOURS: Shape = Word(&["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"]);
+/// The sixteen colours, by number.
+pub const DYES: [&str; 16] = ["white", "orange", "magenta", "light_blue", "yellow", "lime", "pink", "gray", "light_gray", "cyan", "purple", "blue", "brown", "green", "red", "black"];
+const COLOURS: Shape = Word(&DYES);
 const EFFECT: Shape = Fields(&[Field("id", Name(&effects), Never), Field("amplifier", Small, Usual(0)), Field("duration", Var, Usual(0)), Field("ambient", Bool, Usual(0)), Field("show_particles", Bool, Usual(1)), Field("show_icon", Bool, Usual(1)), Field("hidden_effect", Nbt, Marked)]);
 const EXPLOSION: Shape = Fields(&[Field("shape", Word(&["small_ball", "large_ball", "star", "creeper", "burst"]), Never), Field("colors", List(&Int), Empty), Field("fade_colors", List(&Int), Empty), Field("has_trail", Bool, Usual(0)), Field("has_twinkle", Bool, Usual(0))]);
 const SLOT_GROUPS: Shape = Word(&["any", "mainhand", "offhand", "hand", "feet", "legs", "chest", "head", "armor", "body", "saddle"]);
@@ -102,7 +104,7 @@ const SLOT_GROUPS: Shape = Word(&["any", "mainhand", "offhand", "hand", "feet", 
 /// How a kind of data is written, if Titan knows.
 fn shape(kind: &str) -> Option<&'static Shape> {
     Some(match kind {
-        "custom_data" | "container_loot" | "lock" | "bucket_entity_data" | "custom_name" | "item_name" => &Nbt,
+        "custom_data" | "container_loot" | "lock" | "recipes" | "debug_stick_state" | "bucket_entity_data" | "custom_name" | "item_name" => &Nbt,
         "max_stack_size" | "max_damage" | "damage" | "repair_cost" | "map_id" | "ominous_bottle_amplifier" => &Var,
         "unbreakable" | "glider" | "intangible_projectile" => &Unit,
         "item_model" | "note_block_sound" | "tooltip_style" => &Str,

@@ -1446,7 +1446,7 @@ impl Players {
         );
         drop(members);
         self.inner.wake.notify_one();
-        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None), last_packet: std::sync::atomic::AtomicI32::new(-1), game_protocol: std::sync::atomic::AtomicI32::new(titan_protocol::PROTOCOL_VERSION) })
+        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None), last_packet: std::sync::atomic::AtomicI32::new(-1), game_protocol: std::sync::atomic::AtomicI32::new(titan_protocol::PROTOCOL_VERSION), off_hand: std::sync::atomic::AtomicBool::new(false) })
     }
 }
 
@@ -1462,6 +1462,25 @@ pub struct PlayerSlot<'a> {
     last_packet: std::sync::atomic::AtomicI32,
     /// The protocol of the player's own game (another version's, when it is translated).
     game_protocol: std::sync::atomic::AtomicI32,
+    /// Whether what is being done is done with the off hand (see [`PlayerSlot::using`]).
+    off_hand: std::sync::atomic::AtomicBool,
+}
+
+/// The hotbar number that stands for the off hand: its key (45) follows on from the ninth slot's.
+pub const OFF_HAND: u8 = 9;
+
+/// How a player's own inventory numbers a hand: the hotbar from 0, the off hand 40.
+pub fn shown_slot(hand: u8) -> i32 {
+    if hand >= OFF_HAND { 40 } else { i32::from(hand) }
+}
+
+/// While it lives, what the player "holds" is what the hand it was made for holds.
+pub struct Using<'a>(&'a PlayerSlot<'a>);
+
+impl Drop for Using<'_> {
+    fn drop(&mut self) {
+        self.0.off_hand.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl PlayerSlot<'_> {
@@ -1819,8 +1838,17 @@ impl PlayerSlot<'_> {
         self.players.members().get(&self.uuid).is_some_and(|m| m.look.sprinting)
     }
 
-    /// The hotbar slot (0 to 8) the player has selected.
+    /// Uses the off hand (or not) for all that asks what is held, until the result is dropped.
+    pub fn using(&self, off_hand: bool) -> Using<'_> {
+        self.off_hand.store(off_hand, std::sync::atomic::Ordering::Relaxed);
+        Using(self)
+    }
+
+    /// The hotbar slot (0 to 8) the player has selected, or [`OFF_HAND`] while that is used.
     pub fn selected_hotbar(&self) -> u8 {
+        if self.off_hand.load(std::sync::atomic::Ordering::Relaxed) {
+            return OFF_HAND;
+        }
         self.players.members().get(&self.uuid).map_or(0, |m| m.selected)
     }
 
@@ -2056,15 +2084,14 @@ impl PlayerSlot<'_> {
 
     /// The whole stack in the hand the player is holding.
     pub fn held_stack(&self) -> crate::menu::Stack {
-        let members = self.players.members();
-        members.get(&self.uuid).and_then(|m| m.slots.get(&(36 + m.selected))).map_or(crate::menu::Stack::EMPTY, |raw| crate::menu::Stack::from_raw(raw))
+        let key = 36 + self.selected_hotbar();
+        self.players.members().get(&self.uuid).and_then(|m| m.slots.get(&key)).map_or(crate::menu::Stack::EMPTY, |raw| crate::menu::Stack::from_raw(raw))
     }
 
     /// The item id in the hand the player is holding, if any.
     pub fn held_item(&self) -> Option<i32> {
-        let members = self.players.members();
-        let m = members.get(&self.uuid)?;
-        crate::container::item_of(m.slots.get(&(36 + m.selected))?)
+        let key = 36 + self.selected_hotbar();
+        crate::container::item_of(self.players.members().get(&self.uuid)?.slots.get(&key)?)
     }
 
     /// Remembers what the client says is in an inventory slot.
