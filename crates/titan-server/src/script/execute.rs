@@ -196,8 +196,8 @@ fn height(src: &Source, x: i32, z: i32, kind: &str) -> Res<i32> {
         match kind {
             "world_surface" => !blocks.is_air(s),
             "ocean_floor" => solid(s),
-            "motion_blocking" => solid(s) || blocks.fluid_of(s).is_some(),
-            _ => (solid(s) || blocks.fluid_of(s).is_some()) && !name.ends_with("_leaves"),
+            "motion_blocking" => solid(s) || blocks.liquid_of(s).is_some(),
+            _ => (solid(s) || blocks.liquid_of(s).is_some()) && !name.ends_with("_leaves"),
         }
     };
     if !matches!(kind, "world_surface" | "ocean_floor" | "motion_blocking" | "motion_blocking_no_leaves") {

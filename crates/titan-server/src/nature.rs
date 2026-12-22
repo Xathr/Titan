@@ -213,7 +213,7 @@ fn visit(shared: &Shared, pos: Pos, chance: u64) {
         }
         "grass_block" => {
             // Grass with something solid on it dies back to dirt.
-            if above.is_some_and(|s| blocks.dampening(s) >= 15 && blocks.fluid_of(s).is_none()) {
+            if above.is_some_and(|s| blocks.dampening(s) >= 15 && blocks.liquid_of(s).is_none()) {
                 if let Some(dirt) = blocks.state_of("dirt") {
                     let _ = shared.edit_block(pos, dirt);
                 }

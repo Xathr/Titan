@@ -145,7 +145,7 @@ impl Fishing {
                         sound(shared, "entity.fishing_bobber.splash", b.pos);
                     }
                 }
-            } else if state.is_some_and(|s| !blocks.is_air(s) && blocks.fluid_of(s).is_none() && !crate::mobs::walk_through(blocks.name_of(s))) {
+            } else if state.is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !crate::mobs::walk_through(blocks.name_of(s))) {
                 // Caught on a block: it stays there.
                 b.vel = (0.0, 0.0, 0.0);
             } else {

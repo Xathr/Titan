@@ -54,7 +54,7 @@ pub fn beside(shared: &Shared, at: (f64, f64, f64), died: bool) -> Option<(f64, 
     // `RespawnAnchorBlock.findStandUpPosition`: round it, then a block down, a block up, and on top.
     const ROUND: [(i32, i32); 8] = [(0, -1), (-1, 0), (0, 1), (1, 0), (-1, -1), (1, -1), (-1, 1), (1, 1)];
     let spot = [0, -1, 1].into_iter().flat_map(|dy| ROUND.map(|(dx, dz)| (pos.0 + dx, pos.1 + dy, pos.2 + dz))).chain([(pos.0, pos.1 + 1, pos.2)]).find(|&(x, y, z)| {
-        let open = |y: i32| shared.world.block_at(x, y, z).is_some_and(|s| crate::physics::bounds_of(s).is_none() && blocks.fluid_of(s).is_none() && !blocks.name_of(s).ends_with("fire"));
+        let open = |y: i32| shared.world.block_at(x, y, z).is_some_and(|s| crate::physics::bounds_of(s).is_none() && blocks.liquid_of(s).is_none() && !blocks.name_of(s).ends_with("fire"));
         shared.world.block_at(x, y - 1, z).is_some_and(|s| crate::physics::face_full(s, (0, 1, 0)) && blocks.name_of(s) != "magma_block") && open(y) && open(y + 1)
     })?;
     if died {

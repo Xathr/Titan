@@ -227,7 +227,7 @@ where
         let blocked = |y: i32| {
             shared.world.block_at(bx, y, bz).is_some_and(|state| {
                 let blocks = shared.world.blocks();
-                !blocks.is_air(state) && blocks.fluid_of(state).is_none() && !crate::mobs::walk_through(blocks.name_of(state))
+                !blocks.is_air(state) && blocks.liquid_of(state).is_none() && !crate::mobs::walk_through(blocks.name_of(state))
             })
         };
         let feet = start_y.floor() as i32;

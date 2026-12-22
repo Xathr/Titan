@@ -199,7 +199,7 @@ impl World<'_> {
                     let boxes: &[[u8; 6]] = match states.next().flatten() {
                         None => &[[0, 0, 0, 64, 64, 64]],
                         // A strider stands on lava, at its top (eight ninths of a block for a source).
-                        Some(s) if self.on_lava && blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava) => &[[0, 0, 0, 64, 57, 64]],
+                        Some(s) if self.on_lava && blocks.liquid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava) => &[[0, 0, 0, 64, 57, 64]],
                         // An open door or gate is a way through.
                         Some(s) if open_way(s) => continue,
                         Some(s) => boxes_of(s),

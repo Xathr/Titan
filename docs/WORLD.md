@@ -63,21 +63,23 @@ depths they have in vanilla.
 
 ## Water and lava
 
-Water and lava flow. A source spreads sideways (water 7 blocks, lava 3),
-falls over edges and drops, and dries up when its source is removed. Two water
+Water and lava flow by the game's own rules. A source spreads sideways (water
+7 blocks, lava 3), towards the nearest way down if there is one close by, falls
+over edges and drops, and dries up when its source is removed. Two water
 sources with a gap between them fill it with a third, so pools refill. Lava
-turns to obsidian or cobblestone where it meets water. Water takes 5 ticks to
-react to a change, lava 30, as in vanilla.
+turns to obsidian, cobblestone or stone where it meets water, and to basalt
+over soul soil beside blue ice. Water takes 5 ticks to react to a change, lava
+30, as in vanilla.
+
+Slabs, stairs, fences and other blocks that can hold water do, and it flows out
+of them. What is in the way of a flow and not solid (torches, plants, redstone)
+is washed off and drops. Sponges soak water up, and soul sand and magma make
+bubble columns.
 
 Buckets work: right-click with an empty bucket to scoop up a source, or with a
 full one to pour it where you are looking. `/setblock x y z water` and
-`/fill` start flows too. Large floods are spread over several ticks (up to
-1500 blocks a tick), so they cost the server very little: 27,000 blocks of
-water settle in 36 ticks with the worst tick at about 1.4 ms.
-
-Not there yet: rivers, lava lakes and villages. Water does not yet put out
-fire (there is no fire), push players, or replace torches and plants it flows
-over.
+`/fill` start flows too. Large floods are spread over several ticks, so they
+don't hold the server up.
 
 Generating a chunk takes about 2 ms. Recently made chunks are kept (up to a
 few MB) and dropped when the last player leaves.

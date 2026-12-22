@@ -193,7 +193,7 @@ impl Shots {
                 // Creatures stand in the way of what a player turned back (and of other creatures' shots, but not their own).
                 let creature = creatures.iter().find(|(id, p, h)| *id != s.owner && (s.returned.is_some() || s.kind == Kind::Fireball) && (p.0 - s.pos.0).abs() < size + 0.3 && (p.2 - s.pos.2).abs() < size + 0.3 && s.pos.1 >= p.1 - 0.3 && s.pos.1 <= p.1 + h).map(|(id, _, _)| *id);
                 let resident = shared.world.is_resident(cell.0 >> 4, cell.2 >> 4);
-                let blocked = resident && !crate::mobs::passable(shared, cell.0, cell.1, cell.2) && shared.world.block_at(cell.0, cell.1, cell.2).is_some_and(|b| shared.world.blocks().fluid_of(b).is_none());
+                let blocked = resident && !crate::mobs::passable(shared, cell.0, cell.1, cell.2) && shared.world.block_at(cell.0, cell.1, cell.2).is_some_and(|b| shared.world.blocks().liquid_of(b).is_none());
                 if player.is_some() || creature.is_some() || blocked || !resident || s.age > LIFETIME {
                     if s.age <= LIFETIME && resident {
                         landed.push((s.kind, s.pos, player, creature, s.returned, s.owner));

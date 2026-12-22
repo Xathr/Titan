@@ -424,7 +424,7 @@ fn run_cart(shared: &Shared, v: &mut Vehicle) {
         // Off the rails: it falls, and slides to a stop on the ground.
         v.vel.1 -= 0.04;
         let below = shared.world.block_at_resident(bx, (v.pos.1 + v.vel.1).floor() as i32, bz);
-        if below.is_some_and(|s| !blocks.is_air(s) && blocks.fluid_of(s).is_none() && !is_rail(blocks.name_of(s))) {
+        if below.is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !is_rail(blocks.name_of(s))) {
             v.pos.1 = (v.pos.1 + v.vel.1).floor() + 1.0;
             v.vel.1 = 0.0;
             v.vel.0 *= 0.5;

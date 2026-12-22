@@ -2,6 +2,8 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Water and lava flow by the game's rules.** Water runs towards the nearest way down, stands in slabs, stairs, fences and everything else that can hold it, goes round shapes that block it, and washes away torches, flowers and redstone, which drop. Buckets fill and empty those blocks, breaking one leaves its water behind, and creatures and players in them are wet. Lava makes obsidian, cobblestone, stone and basalt where it should.
+- **Sponges and bubble columns.** Sponges soak up water, and soul sand and magma under water start and stop their bubbles.
 - **Blocks that finally do their job.** Looms put patterns on banners, cartography tables zoom out, lock and copy maps, campfires cook (four things at a time) and go out under a shovel, and jukeboxes play: put a record in by hand or by hopper, take redstone from it, or stand a chest on top and it plays the records in it one after another. Decorated pots remember their sherds, hold a stack and shatter when a tool hits them, and banners and heads keep their patterns, names and owners when placed and broken.
 - **Copper chests open.** They work as chests do, singly or as doubles, and keep apart from chests of another kind.
 - **Everything with data is shown after a chunk is loaded.** Chests, heads, pots, bells and the like are now sent with the chunk they are in. Open chests also change before your eyes when a hopper or somebody else moves things.

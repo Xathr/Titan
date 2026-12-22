@@ -315,7 +315,7 @@ fn every_table_of_the_games_is_understood() {
     // Every block that is there to be broken has one, or takes another's.
     let blocks = shared.world.blocks();
     let missing: Vec<&str> = include_str!("../../data/block_states.txt").lines().filter_map(|l| l.split(' ').nth(1)).filter(|n| {
-        !names.contains(format!("blocks/{n}").as_str()) && !names.contains(format!("blocks/{}", n.replacen("wall_", "", 1)).as_str()) && crate::mining::breakable(n) && blocks.state_of(n).is_some_and(|s| blocks.fluid_of(s).is_none())
+        !names.contains(format!("blocks/{n}").as_str()) && !names.contains(format!("blocks/{}", n.replacen("wall_", "", 1)).as_str()) && crate::mining::breakable(n) && blocks.state_of(n).is_some_and(|s| blocks.liquid_of(s).is_none())
     }).collect();
     println!("{missing:?}");
     assert!(missing.len() < 20, "{missing:?}");

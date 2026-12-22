@@ -447,7 +447,7 @@ pub fn trample(shared: &Shared, feet: Pos) {
     let Some(pos) = [feet, (feet.0, feet.1 - 1, feet.2)].into_iter().find(|p| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.name_of(s) == "farmland")) else { return };
     let above = (pos.0, pos.1 + 1, pos.2);
     if let Some(crop) = shared.world.block_at(above.0, above.1, above.2).filter(|s| full_age(blocks.name_of(*s)).is_some()) {
-        if shared.edit_block(above, 0).is_ok() {
+        if shared.take_block(above).is_ok() {
             crate::building::let_fall(shared, above, crop);
         }
     }

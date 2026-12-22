@@ -129,7 +129,7 @@ impl Throwables {
                 let f = f64::from(s) / f64::from(steps);
                 let at = (t.pos.0 + t.vel.0 * f, t.pos.1 + t.vel.1 * f, t.pos.2 + t.vel.2 * f);
                 let cell = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
-                let solid = shared.world.block_at_resident(cell.0, cell.1, cell.2).is_none_or(|st| !blocks.is_air(st) && blocks.fluid_of(st).is_none() && !crate::mobs::walk_through(blocks.name_of(st)));
+                let solid = shared.world.block_at_resident(cell.0, cell.1, cell.2).is_none_or(|st| !blocks.is_air(st) && blocks.liquid_of(st).is_none() && !crate::mobs::walk_through(blocks.name_of(st)));
                 // A body is a box 0.6 across (more for big creatures); the thrower is missed for the first ticks.
                 let inside = |p: (f64, f64, f64), half: f64, height: f64| (at.0 - p.0).abs() < half + 0.125 && (at.2 - p.2).abs() < half + 0.125 && at.1 > p.1 - 0.125 && at.1 < p.1 + height + 0.125;
                 if let Some((uuid, _)) = players.iter().find(|(uuid, p)| (*uuid != t.thrower.0 || t.age > 4) && inside(*p, 0.3, 1.8)) {

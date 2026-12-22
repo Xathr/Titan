@@ -2380,7 +2380,7 @@ fn cell_flags(shared: &Shared, x: i32, y: i32, z: i32) -> u8 {
                 let state = s as u16;
                 if blocks.is_air(state) {
                     PASS
-                } else if blocks.fluid_of(state).is_some() {
+                } else if blocks.liquid_of(state).is_some() || (blocks.fluid_of(state).is_some() && height_of(blocks, state) == 0) {
                     0
                 } else if height_of(blocks, state) == 0 {
                     // Nothing to bump into: plants, torches, rails, redstone, signs, open doors.
@@ -6474,7 +6474,7 @@ fn wither_heads(shared: &Shared, m: &mut Mob, bodies: &[(i32, (f64, f64, f64), K
                     for z in z0 - 1..=z0 + 1 {
                         let Some(state) = shared.world.block_at_resident(x, y, z) else { continue };
                         let name = blocks.name_of(state);
-                        if blocks.is_air(state) || wither_immune(name) || blocks.fluid_of(state).is_some() {
+                        if blocks.is_air(state) || wither_immune(name) || blocks.liquid_of(state).is_some() {
                             continue;
                         }
                         if shared.edit_block((x, y, z), 0).is_ok() {
@@ -8535,7 +8535,7 @@ const END_SPAWNS: &[(Kind, u32, u32, u32)] = &[(Kind::Enderman, 10, 4, 4)];
 const FORTRESS_SPAWNS: &[(Kind, u32, u32, u32)] = &[(Kind::Blaze, 10, 2, 3), (Kind::ZombifiedPiglin, 5, 4, 4), (Kind::WitherSkeleton, 8, 5, 5), (Kind::Skeleton, 2, 5, 5), (Kind::MagmaCube, 3, 4, 4)];
 
 fn lava_at(shared: &Shared, x: i32, y: i32, z: i32) -> bool {
-    shared.world.block_at(x, y, z).and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava)
+    shared.world.block_at(x, y, z).and_then(|s| shared.world.blocks().liquid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava)
 }
 
 /// Ticks between looks for structures whose creatures are yet to be put there.
@@ -9502,7 +9502,7 @@ mod tests {
         let overworld = Shared::new(config, Default::default()).unwrap().with_nether().unwrap();
         let nether = overworld.other().unwrap();
         // A player in a cave of the nether near the origin, on its floor.
-        let floor = |x: i32, z: i32| (1..128).find(|&y| nether.world.block_at(x, y, z).is_some_and(|s| nether.world.blocks().is_air(s)) && nether.world.block_at(x, y - 1, z).is_some_and(|s| !nether.world.blocks().is_air(s) && nether.world.blocks().fluid_of(s).is_none()));
+        let floor = |x: i32, z: i32| (1..128).find(|&y| nether.world.block_at(x, y, z).is_some_and(|s| nether.world.blocks().is_air(s)) && nether.world.block_at(x, y - 1, z).is_some_and(|s| !nether.world.blocks().is_air(s) && nether.world.blocks().liquid_of(s).is_none()));
         let (x, feet, z) = (0..64).find_map(|i| floor(i % 8 * 4, i / 8 * 4).map(|y| (i % 8 * 4, y, i / 8 * 4))).expect("a cave floor near the origin");
         let players = [(f64::from(x) + 0.5, f64::from(feet), f64::from(z) + 0.5)];
         let mut list = Vec::new();
@@ -10914,7 +10914,7 @@ mod tests {
             soak_dried_ghasts(&shared, &mut dried, &mut list, step * DRIED_GHAST_STEP, &mut rng);
         }
         assert!(list.iter().any(|m| m.kind == Kind::HappyGhast && m.baby > 0), "a ghastling");
-        assert!(blocks.fluid_of(shared.world.block_at(10, -60, 10).unwrap()).is_some(), "the block is water now");
+        assert!(blocks.liquid_of(shared.world.block_at(10, -60, 10).unwrap()).is_some(), "the block is water now");
     }
 
     #[test]

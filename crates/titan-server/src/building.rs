@@ -14,8 +14,6 @@ use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
 use crate::world::World;
 
-/// The block state of air.
-const AIR: u16 = 0;
 /// Height of a player's eyes above their feet.
 const EYE_HEIGHT: f64 = 1.62;
 /// Farthest a player may reach. Vanilla allows 5 in creative; the extra covers
@@ -193,7 +191,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
             let old = old.map(|s| if shared.world.blocks().name_of(s) == "decorated_pot" && crate::blockuse::shatters(&slot.held_stack()) { shared.world.blocks().changed(s, &[("cracked", "true")]) } else { s });
             // A plugin may keep the block where it is.
             let allowed = allowed && !shared.plugins.on_block_break(shared, slot.name(), pos);
-            if !allowed || shared.edit_block(pos, AIR).is_err() {
+            if !allowed || shared.take_block(pos).is_err() {
                 resync(shared, slot, pos);
             } else {
                 connect::refresh(shared, pos);
@@ -306,7 +304,7 @@ fn spill(shared: &Shared, pos: (i32, i32, i32), contents: Option<Vec<Vec<u8>>>) 
 /// A block broken by the world rather than a player (a piston crushing a
 /// plant, say): it drops what it would for a bare hand.
 pub fn break_by_world(shared: &Shared, pos: (i32, i32, i32), state: u16) {
-    if shared.edit_block(pos, 0).unwrap_or(false) && shared.world.blocks().fluid_of(state).is_none() {
+    if shared.take_block(pos).unwrap_or(false) && shared.world.blocks().liquid_of(state).is_none() {
         drop_for_break(shared, Some(state), pos, (None, None), None);
     }
 }
@@ -340,12 +338,17 @@ pub fn hit_by_projectile(shared: &Shared, pos: (i32, i32, i32), by: Option<uuid:
 /// Breaks a block as a player would with nothing in hand: its pieces fly, and it drops
 /// what it would and what it holds (`/setblock ... destroy`).
 pub fn smash(shared: &Shared, pos: (i32, i32, i32), state: u16) {
+    washed_away(shared, pos, state, crate::fluid::left_behind(shared.world.blocks(), state));
+}
+
+/// As [`smash`], with something else where it stood: the water that washed it away.
+pub fn washed_away(shared: &Shared, pos: (i32, i32, i32), state: u16, left: u16) {
     let kept = kept_by(shared, pos, Some(state));
     let held = shared.world.entities().contents(pos);
     shared.players.broadcast(frame(&titan_protocol::packets::play::LevelEvent { event: titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, data: i32::from(state) }));
-    if shared.edit_block(pos, AIR).unwrap_or(false) {
+    if shared.edit_block(pos, left).unwrap_or(false) {
         shared.world.entities().remove(pos);
-        if shared.world.blocks().fluid_of(state).is_none() {
+        if shared.world.blocks().liquid_of(state).is_none() {
             drop_for_break(shared, Some(state), pos, (held, kept), None);
         }
     }
@@ -441,13 +444,16 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
             None => {
                 // Stop at the first fluid source, or at any solid block.
                 let found = fluid::cast(eyes, packet.yaw, packet.pitch, REACH, |c| {
-                    state_at(c).is_none_or(|s| !blocks.is_air(s) && !matches!(blocks.fluid_of(s), Some((_, l)) if l != 0))
+                    state_at(c).is_none_or(|s| !blocks.is_air(s) && !matches!(blocks.liquid_of(s), Some((_, l)) if l != 0))
                 });
-                if let Some(ray) = found
-                    && state_at(ray.hit).and_then(|s| blocks.fluid_of(s)).is_some_and(|(_, l)| l == 0)
+                let scoop = found.and_then(|ray| state_at(ray.hit).map(|s| (ray, s)));
+                if let Some((ray, state)) = scoop
+                    && let Some(left) = scooped_out(blocks, state)
                 {
-                    let scooped = state_at(ray.hit).and_then(|s| blocks.fluid_of(s)).map(|(kind, _)| kind);
-                    if shared.edit_block(ray.hit, AIR).is_ok() {
+                    let scooped = blocks.fluid_of(state).map(|(kind, _)| kind);
+                    if shared.edit_block(ray.hit, left).is_ok() {
+                        others_hear(shared, slot, if scooped == Some(crate::fluid::Fluid::Lava) { "item.bucket.fill_lava" } else { "item.bucket.fill" }, ray.hit);
+                        settle(shared, ray.hit);
                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                         if slot.spends() {
                             // The empty bucket becomes a full one.
@@ -463,9 +469,11 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
             Some(kind) => {
                 // Pour into the cell in front of the first solid block.
                 let found = fluid::cast(eyes, packet.yaw, packet.pitch, REACH, |c| {
-                    state_at(c).is_none_or(|s| !blocks.is_air(s) && blocks.fluid_of(s).is_none())
+                    state_at(c).is_none_or(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none())
                 });
-                let before = found.and_then(|r| r.before);
+                // (A block that can stand in water is filled with it, unless the player sneaks.)
+                let holds = |r: &fluid::Ray| kind == crate::fluid::Fluid::Water && !slot.is_sneaking() && state_at(r.hit).is_some_and(|s| crate::fluid::fills(blocks, s));
+                let before = found.and_then(|r| if holds(&r) { Some(r.hit) } else { r.before });
                 if let Some(target) = before
                     && shared.like() == 1
                     && kind == crate::fluid::Fluid::Water
@@ -479,8 +487,9 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                         swap_held(shared, slot, "bucket");
                     }
                 } else if let Some(target) = before {
-                    let source = blocks.fluid_state(kind, 0);
-                    if state_at(target).is_some_and(|s| s != source) && shared.edit_block(target, source).is_ok() {
+                    let there = state_at(target).unwrap_or(0);
+                    if pour(shared, target, there, kind) {
+                        others_hear(shared, slot, if kind == crate::fluid::Fluid::Lava { "item.bucket.empty_lava" } else { "item.bucket.empty" }, target);
                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                         if slot.spends() {
                             swap_held(shared, slot, "bucket");
@@ -491,6 +500,43 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
         }
     }
     acknowledge(shared, slot, packet.sequence);
+}
+
+/// A sound the player's own client makes by itself, for everyone else.
+fn others_hear(shared: &Shared, slot: &PlayerSlot<'_>, name: &str, at: (i32, i32, i32)) {
+    if let Some(sound) = crate::sounds::id(name) {
+        let pos = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
+        shared.players.broadcast_except(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos, volume: 1.0, pitch: 1.0 }), slot.entity_id());
+    }
+}
+
+/// What is left where a bucket takes a source of water or lava, by itself or round a block.
+pub fn scooped_out(blocks: &crate::world::WorldBlocks, state: u16) -> Option<u16> {
+    match blocks.liquid_of(state) {
+        Some((_, 0)) => Some(0),
+        Some(_) => None,
+        None if blocks.name_of(state) == "bubble_column" => Some(0),
+        None => (blocks.property(state, "waterlogged") == Some("true")).then(|| blocks.changed(state, &[("waterlogged", "false")])),
+    }
+}
+
+/// Pours a bucket out where `there` is. Whether it could be.
+pub fn pour(shared: &Shared, at: (i32, i32, i32), there: u16, kind: crate::fluid::Fluid) -> bool {
+    let blocks = shared.world.blocks();
+    if kind == crate::fluid::Fluid::Water && crate::fluid::fills(blocks, there) {
+        crate::fluid::fill(shared, at, there);
+        return true;
+    }
+    let source = blocks.fluid_state(kind, 0);
+    if blocks.is_air(there) || blocks.liquid_of(there).is_some() {
+        return shared.edit_block(at, source).is_ok();
+    }
+    // Plants, torches and the like make way.
+    if !replaceable(blocks.name_of(there)) && !crate::physics::boxes_of(there).is_empty() {
+        return false;
+    }
+    washed_away(shared, at, there, source);
+    true
 }
 
 /// Replaces the item in hand with one of another kind (a bucket filling or emptying).
@@ -674,7 +720,7 @@ fn solid(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
     // in: plants, torches, signs, rails, buttons and the like.
     let n = blocks.name_of(state);
     let thin = ["torch", "_sign", "banner", "rail", "button", "pressure_plate", "lever", "redstone_wire", "tripwire", "vine", "sugar_cane", "kelp", "seagrass", "_fan", "coral", "mushroom", "roots", "sprouts", "fungus", "nether_wart", "wheat", "carrots", "potatoes", "beetroots", "_stem", "fire", "cobweb", "comparator", "repeater", "lichen", "sculk_vein", "propagule", "dripleaf", "spore_blossom", "pitcher", "torchflower", "eyeblossom"];
-    let open = blocks.is_air(state) || blocks.fluid_of(state).is_some() || crate::mobs::walk_through(n) || (thin.iter().any(|t| n.contains(t)) && !n.ends_with("_block") && !n.contains("coral_block") && n != "mushroom_stem");
+    let open = blocks.is_air(state) || blocks.liquid_of(state).is_some() || crate::mobs::walk_through(n) || (thin.iter().any(|t| n.contains(t)) && !n.ends_with("_block") && !n.contains("coral_block") && n != "mushroom_stem");
     !open
 }
 
@@ -695,7 +741,7 @@ fn supported(shared: &Shared, pos: (i32, i32, i32), state: u16, parts: bool) -> 
         match shared.world.block_at(pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2) {
             Some(other) if part => blocks.def_of(other).zip(blocks.def_of(state)).is_some_and(|(a, b)| a.name == b.name),
             Some(other) if ground => placement::ground_suits(blocks.name_of(state), blocks.name_of(other)),
-            Some(other) => !blocks.is_air(other) && blocks.fluid_of(other).is_none(),
+            Some(other) => !blocks.is_air(other) && blocks.liquid_of(other).is_none(),
             None => false,
         }
     })
@@ -715,7 +761,7 @@ fn settle(shared: &Shared, pos: (i32, i32, i32)) {
                 continue;
             }
             budget -= 1;
-            if shared.edit_block(at, AIR).is_ok() {
+            if shared.take_block(at).is_ok() {
                 connect::refresh(shared, at);
                 work.push(at);
                 // It pops off as if broken: pieces fly, and it drops what it would (once, for a two-part block).
@@ -898,8 +944,15 @@ fn try_place(
     // A block goes into air, takes the place of grass and the like, or fills the other half of a slab.
     let existing = shared.world.block_at(x, y, z)?;
     let replaced = replaceable(blocks.name_of(existing)).then(|| blocks.name_of(existing).to_owned());
-    let free = blocks.is_air(existing) || blocks.fluid_of(existing).is_some() || replaced.is_some() || placement.pos == click.pos;
+    let free = blocks.is_air(existing) || blocks.liquid_of(existing).is_some() || replaced.is_some() || placement.pos == click.pos;
     let ok = free && slot.reaches(placement.pos);
+    // In water it stands in it, if it can; water plants grow nowhere else.
+    let soaked = matches!(blocks.fluid_of(existing), Some((crate::fluid::Fluid::Water, 0 | 8)));
+    let name = blocks.name_of(placement.state);
+    if matches!(name, "kelp" | "seagrass") && !soaked {
+        return None;
+    }
+    placement.state = in_water(blocks, placement.state, existing);
     if !ok
         || !supported(shared, placement.pos, placement.state, false)
         || !shared.world.block_at(x, y - 1, z).is_none_or(|below| placement::ground_suits(blocks.name_of(placement.state), blocks.name_of(below)))
@@ -910,8 +963,8 @@ fn try_place(
         return None;
     }
     if let Some(((ex, ey, ez), extra)) = placement.extra {
-        let room = shared.world.block_at(ex, ey, ez).is_some_and(|s| blocks.is_air(s));
-        if !room || shared.edit_block((ex, ey, ez), extra).is_err() {
+        let there = shared.world.block_at(ex, ey, ez).filter(|s| blocks.is_air(*s) || blocks.liquid_of(*s).is_some());
+        if there.is_none_or(|s| shared.edit_block((ex, ey, ez), in_water(blocks, extra, s)).is_err()) {
             resync(shared, slot, (ex, ey, ez));
             return None;
         }
@@ -975,6 +1028,20 @@ fn try_place(
         }
     }
     done.then_some(placement.pos)
+}
+
+/// A block to be put where `existing` is: with the water there round it, if it can stand in water
+/// (a campfire is out then).
+fn in_water(blocks: &crate::world::WorldBlocks, state: u16, existing: u16) -> u16 {
+    let same = blocks.name_of(existing) == blocks.name_of(state);
+    let Some(now) = blocks.property(state, "waterlogged") else { return state };
+    let wet = blocks.fluid_of(existing) == Some((crate::fluid::Fluid::Water, 0)) && crate::fluid::fills(blocks, state);
+    // (A second slab or candle on the first keeps what that one had.)
+    if (now == "true") == wet && !same {
+        return state;
+    }
+    let state = blocks.changed(state, &[("waterlogged", if wet { "true" } else { "false" })]);
+    if wet && blocks.name_of(state).ends_with("campfire") { blocks.changed(state, &[("lit", "false")]) } else { state }
 }
 
 /// Whether the state is a standing or wall sign.

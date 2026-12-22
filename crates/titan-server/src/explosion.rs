@@ -60,7 +60,7 @@ fn reached(shared: &Shared, center: (f64, f64, f64), power: f32, immune: Option<
                             Some(list) => if list.iter().any(|n| crate::script::bare(n) == name) { f32::INFINITY } else { 0.0 },
                             None => (crate::mining::blast_resistance(name) + 0.3) * 0.3,
                         };
-                        if strength > 0.0 && blocks.fluid_of(state).is_none() {
+                        if strength > 0.0 && blocks.liquid_of(state).is_none() {
                             out.insert(pos);
                         }
                     }

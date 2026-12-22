@@ -582,6 +582,14 @@ impl Shared {
                 continue;
             }
             let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) else { continue };
+            if blocks.liquid_of(state).is_some() {
+                crate::fluid::tick(self, pos, &mut changed);
+                continue;
+            }
+            // (Water round a block flows from it, whatever else the block has to do.)
+            if blocks.fluid_of(state).is_some() {
+                crate::fluid::tick(self, pos, &mut changed);
+            }
             if crate::gravity::falls(blocks.name_of(state)) {
                 crate::gravity::check(self, pos);
             } else if crate::script::blocks::is_command_block(blocks.name_of(state)) {
@@ -594,9 +602,11 @@ impl Shared {
                 crate::fire::tick(self, pos, state);
             } else if blocks.name_of(state) == "frosted_ice" {
                 crate::nature::frosted_ice(self, pos, state);
-            } else if blocks.fluid_of(state).is_some() {
-                crate::fluid::tick(self, pos, &mut changed);
             }
+        }
+        // (What changed more than once is told as it is now.)
+        for (pos, state) in &mut changed {
+            *state = self.world.block_at_resident(pos.0, pos.1, pos.2).unwrap_or(*state);
         }
         self.announce(&changed);
     }
@@ -612,6 +622,12 @@ impl Shared {
             self.time_offset.fetch_sub(1, Ordering::Relaxed);
         }
         self.world_ticks.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    /// Takes a block away, as breaking it does: water that was round it stays.
+    pub fn take_block(&self, pos: (i32, i32, i32)) -> Result<bool, EditError> {
+        let left = self.world.block_at(pos.0, pos.1, pos.2).map_or(0, |s| crate::fluid::left_behind(self.world.blocks(), s));
+        self.edit_block(pos, left)
     }
 
     /// Changes a block and tells every player about it. Returns whether the

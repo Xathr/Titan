@@ -947,7 +947,7 @@ fn immovable(v: &View<'_>, p: Pos, state: u16) -> bool {
 fn breaks(v: &View<'_>, state: u16) -> bool {
     let blocks = v.shared.world.blocks();
     let name = blocks.name_of(state);
-    blocks.fluid_of(state).is_some()
+    blocks.liquid_of(state).is_some()
         || crate::mobs::walk_through(name)
         || matches!(name, "pumpkin" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "dragon_egg" | "cobweb" | "cocoa" | "lantern" | "soul_lantern" | "flower_pot" | "cake" | "scaffolding" | "turtle_egg" | "sniffer_egg" | "bamboo" | "sugar_cane" | "cactus" | "big_dripleaf" | "small_dripleaf")
         || name.ends_with("_bed")
@@ -1340,7 +1340,7 @@ fn dispense(v: &View<'_>, p: Pos) {
     let centre = (f64::from(p.0) + 0.5 + f64::from(face.0) * 0.7, f64::from(p.1) + 0.5 + f64::from(face.1) * 0.7, f64::from(p.2) + 0.5 + f64::from(face.2) * 0.7);
     let dispenser = v.role(p) == Role::Dispenser;
     let blocks = shared.world.blocks();
-    let front_air = v.state(front).is_some_and(|s| blocks.is_air(s) || blocks.fluid_of(s).is_some());
+    let front_air = v.state(front).is_some_and(|s| blocks.is_air(s) || blocks.liquid_of(s).is_some());
     let mut used_up = true;
     let mut replaced: Option<Vec<u8>> = None;
     if dispenser && matches!(name, "arrow" | "spectral_arrow" | "tipped_arrow") {
@@ -1366,13 +1366,16 @@ fn dispense(v: &View<'_>, p: Pos) {
         used_up = shared.props.dispense(shared, &stack, front, yaw);
     } else if dispenser && name == "tnt" && front_air {
         crate::explosion::prime(shared, front, 80);
-    } else if dispenser && matches!(name, "water_bucket" | "lava_bucket") && front_air {
+    } else if dispenser && matches!(name, "water_bucket" | "lava_bucket") && v.state(front).is_some_and(|s| front_air || !crate::physics::boxes_of(s).contains(&[0, 0, 0, 64, 64, 64])) {
         let fluid = if name == "water_bucket" { crate::fluid::Fluid::Water } else { crate::fluid::Fluid::Lava };
-        let _ = shared.edit_block(front, blocks.fluid_state(fluid, 0));
-        replaced = crate::drops::item_named("bucket").map(|b| crate::drops::stack_of(b, 1));
-    } else if dispenser && name == "bucket" && v.state(front).and_then(|s| blocks.fluid_of(s)).is_some_and(|(_, level)| level == 0) {
-        let fluid = v.state(front).and_then(|s| blocks.fluid_of(s)).map(|f| f.0);
-        let _ = shared.edit_block(front, 0);
+        if !crate::building::pour(shared, front, v.state(front).unwrap_or(0), fluid) {
+            used_up = false;
+        }
+        replaced = crate::drops::item_named("bucket").filter(|_| used_up).map(|b| crate::drops::stack_of(b, 1));
+    } else if dispenser && name == "bucket" && v.state(front).is_some_and(|s| crate::building::scooped_out(blocks, s).is_some()) {
+        let state = v.state(front).unwrap_or(0);
+        let fluid = blocks.fluid_of(state).map(|f| f.0);
+        let _ = shared.edit_block(front, crate::building::scooped_out(blocks, state).unwrap_or(0));
         let full = if fluid == Some(crate::fluid::Fluid::Lava) { "lava_bucket" } else { "water_bucket" };
         replaced = crate::drops::item_named(full).map(|b| crate::drops::stack_of(b, 1));
     } else if dispenser && name == "flint_and_steel" && front_air {

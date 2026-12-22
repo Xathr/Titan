@@ -290,7 +290,7 @@ pub fn heat(shared: &Shared, feet: Pos) -> f32 {
     let mut worst: f32 = 0.0;
     for p in [feet, (feet.0, feet.1 + 1, feet.2)] {
         let Some(state) = shared.world.block_at(p.0, p.1, p.2) else { continue };
-        if blocks.fluid_of(state).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava) {
+        if blocks.liquid_of(state).is_some_and(|f| f.0 == crate::fluid::Fluid::Lava) {
             worst = worst.max(4.0);
         } else if matches!(blocks.name_of(state), "fire" | "soul_fire") {
             worst = worst.max(1.0);

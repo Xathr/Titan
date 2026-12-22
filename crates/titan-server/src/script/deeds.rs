@@ -937,7 +937,7 @@ pub fn spread(src: &Source, r: &mut Reader<'_>) -> Deed {
             }
             world.block_at(x as i32, 64, z as i32);
             let (y, state) = world.top_block(x as i32, z as i32)?;
-            let safe = y + 1 < under && blocks.fluid_of(state).is_none() && !matches!(blocks.name_of(state), "fire" | "magma_block" | "cactus" | "powder_snow");
+            let safe = y + 1 < under && blocks.liquid_of(state).is_none() && !matches!(blocks.name_of(state), "fire" | "magma_block" | "cactus" | "powder_snow");
             safe.then_some((x + 0.5, f64::from(y + 1), z + 0.5))
         });
         spots.push((of, found.ok_or("! Couldn't spread them: there is too little room; try a wider range")?));

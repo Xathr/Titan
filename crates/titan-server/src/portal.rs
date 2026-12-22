@@ -298,7 +298,7 @@ fn build(shared: &Shared, target: Pos, axis: char) -> Shape {
     let (side_x, side_z) = (rz.abs(), rx.abs());
     let (low, high) = if shared.dim == 1 { (32, 120 - 5) } else { (crate::world::MIN_Y + 2, 310) };
     let blocks = shared.world.blocks();
-    let solid = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| !blocks.is_air(s) && blocks.fluid_of(s).is_none() && !crate::mobs::walk_through(blocks.name_of(s)));
+    let solid = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !crate::mobs::walk_through(blocks.name_of(s)));
     let open = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s));
     // A frame 4 wide and 5 tall, standing on solid ground, with air where it
     // goes and a step of air on either side to walk out onto.

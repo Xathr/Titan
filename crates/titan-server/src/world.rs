@@ -224,10 +224,16 @@ impl WorldBlocks {
     }
 
     /// Which fluid a state is, and its level, if it is water or lava.
-    pub fn fluid_of(&self, state: u16) -> Option<(crate::fluid::Fluid, u8)> {
+    pub fn liquid_of(&self, state: u16) -> Option<(crate::fluid::Fluid, u8)> {
         use crate::fluid::Fluid;
         let kinds = [Fluid::Water, Fluid::Lava];
         self.fluids.iter().zip(kinds).find(|((lo, hi), _)| (*lo..=*hi).contains(&state)).map(|((lo, _), kind)| (kind, (state - lo) as u8))
+    }
+
+    /// The fluid in a block and its level: the block itself, if it is water or lava, or the water
+    /// round one that stands in it (a waterlogged slab, kelp).
+    pub fn fluid_of(&self, state: u16) -> Option<(crate::fluid::Fluid, u8)> {
+        crate::fluid::inside(self, state)
     }
 
     /// The state of a fluid at a level.

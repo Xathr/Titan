@@ -26,7 +26,7 @@ pub fn falls(name: &str) -> bool {
 /// Whether a falling block passes through (and lands in place of) this block.
 fn open(shared: &Shared, pos: Pos) -> bool {
     let blocks = shared.world.blocks();
-    shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| blocks.is_air(s) || blocks.fluid_of(s).is_some() || crate::mobs::walk_through(blocks.name_of(s)))
+    shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| blocks.is_air(s) || blocks.liquid_of(s).is_some() || crate::mobs::walk_through(blocks.name_of(s)))
 }
 
 /// How many ticks a block takes to fall `blocks` blocks, as the game moves it.
@@ -51,7 +51,7 @@ pub fn check(shared: &Shared, pos: Pos) {
     // Pointed dripstone falls only as a stalactite (pointing down) with nothing left holding it up.
     if name == "pointed_dripstone" {
         let above = shared.world.block_at(pos.0, pos.1 + 1, pos.2);
-        let held = above.is_some_and(|s| !blocks.is_air(s) && blocks.fluid_of(s).is_none() && !(blocks.name_of(s) == "pointed_dripstone" && blocks.property(s, "vertical_direction") == Some("up")));
+        let held = above.is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !(blocks.name_of(s) == "pointed_dripstone" && blocks.property(s, "vertical_direction") == Some("up")));
         if blocks.property(state, "vertical_direction") != Some("down") || held {
             return;
         }

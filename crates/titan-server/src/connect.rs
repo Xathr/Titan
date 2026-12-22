@@ -123,6 +123,16 @@ pub fn refresh(shared: &Shared, pos: (i32, i32, i32)) {
             let _ = shared.edit_block((px, y, pz), wanted);
         }
     }
+    // The smoke of a campfire rises higher over hay.
+    let blocks = shared.world.blocks();
+    for up in [y, y + 1] {
+        let Some(state) = shared.world.block_at(x, up, z).filter(|s| blocks.name_of(*s).ends_with("campfire")) else { continue };
+        let hay = shared.world.block_at(x, up - 1, z).is_some_and(|s| blocks.name_of(s) == "hay_block");
+        let wanted = blocks.changed(state, &[("signal_fire", if hay { "true" } else { "false" })]);
+        if wanted != state {
+            let _ = shared.edit_block((x, up, z), wanted);
+        }
+    }
 }
 
 #[cfg(test)]

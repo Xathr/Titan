@@ -531,7 +531,7 @@ fn allows(p: &Value, shared: &Shared, pos: (i32, i32, i32)) -> bool {
             listed(&shared.script.packs(), "fluid", &p["fluids"], have) && p["state"]["source"].as_str().is_none_or(|w| (w == "true") == (have != "empty" && !have.starts_with("flowing")))
         }),
         Some("replaceable") => state().is_some_and(|s| crate::building::replaceable(blocks.name_of(s))),
-        Some("solid") => state().is_some_and(|s| !blocks.is_air(s) && blocks.fluid_of(s).is_none() && !crate::mobs::passable(shared, spot.0, spot.1, spot.2)),
+        Some("solid") => state().is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !crate::mobs::passable(shared, spot.0, spot.1, spot.2)),
         Some("inside_world_bounds") => (crate::world::MIN_Y..320).contains(&spot.1),
         // Nobody in the way of a block there.
         Some("unobstructed") => {
