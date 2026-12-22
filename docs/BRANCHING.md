@@ -30,6 +30,9 @@ branch you give) first. Pushing a tag or publishing a release by hand does
 not start it, so you can also make a release yourself and attach files you
 built, without the workflow running.
 
+With each version, change `crates/titan-server/latest_release.txt` to it on
+`dev`: builds of later commits are named after it (`v0.0.5-12.26+dev`).
+
 A release left without a description gets one: the changelog entries added
 since the version before, and what the downloads hold. A description written
 by hand is kept as it is.

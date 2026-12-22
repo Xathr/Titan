@@ -1,6 +1,7 @@
 # Changelog
 
 ## December 2026: older clients fixed, more settings, new logo
+- **Your own builds name the right release.** A release is tagged on `main`, so a copy that only pulls `dev` did not know of the newest one and called itself after the one before (`v0.0.4-12.26+dev`). The newest release is now also written down in the source.
 - **Adventure mode uses things up.** As in the game, only creative players keep what they use. In adventure mode name tags, dyes, saddles, food given to animals, potions, buckets and the like are now used up, tools wear, and breaking things tires the player; before, only survival did.
 - **Enchanted items survive a trip through Paper.** Items in player files, chests and villager offers now carry their enchantments (and a book's stored ones), damage, anvil name and repair cost in the game's own `components`, which the game reads with its own codec. Before, they were only in a field of Titan's own that Paper drops, so a player saved by Paper lost them.
 - **Owners hear when their pets die.** When a tamed wolf, cat or parrot dies, its owner gets the game's own death message in chat ("Rex was slain by Zombie", "Wolf fell from a high place"), by the pet's name if it has one, as long as `show_death_messages` is on. Creatures now know what hurt them (lava, fire, a fall, a blow, an arrow, an explosion) and who did.
