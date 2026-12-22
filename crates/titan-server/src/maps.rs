@@ -62,6 +62,8 @@ struct MapData {
     colors: Vec<u8>,
     /// Places marked on it for good (an explorer map's structure): the kind of marker, x and z.
     targets: Vec<(i32, i32, i32)>,
+    /// Never drawn on again (locked at a cartography table).
+    locked: bool,
     /// The next strip to draw.
     strip: i32,
     /// Goes up whenever a pixel changes, for those who see it in a frame.
@@ -75,7 +77,7 @@ impl MapData {
     fn fresh(x: f64, z: f64, scale: u8, dim: u8) -> Self {
         let span = 128 << scale;
         let on_grid = |v: f64| ((v + 64.0) / f64::from(span)).floor() as i32 * span + span / 2 - 64;
-        MapData { center: (on_grid(x), on_grid(z)), scale, dim, colors: vec![0; SIZE * SIZE], targets: Vec::new(), strip: 0, version: 0, changed: true }
+        MapData { center: (on_grid(x), on_grid(z)), scale, dim, colors: vec![0; SIZE * SIZE], targets: Vec::new(), locked: false, strip: 0, version: 0, changed: true }
     }
 
     /// Where a block is on it, in half pixels from its middle (as markers are placed), if it is on it.
@@ -117,7 +119,7 @@ impl Maps {
             let after = 10 + SIZE * SIZE;
             let count = bytes.get(after).copied().unwrap_or(0) as usize;
             let targets = (0..count).map(|i| after + 1 + i * 12).filter(|&at| at + 12 <= bytes.len()).map(|at| (int(at), int(at + 4), int(at + 8))).collect();
-            maps.insert(id, MapData { center: (int(0), int(4)), scale: bytes[8], dim: bytes[9], colors: bytes[10..after].to_vec(), targets, strip: 0, version: 0, changed: false });
+            maps.insert(id, MapData { center: (int(0), int(4)), scale: bytes[8], dim: bytes[9], colors: bytes[10..after].to_vec(), targets, locked: bytes.get(after + 1 + count * 12) == Some(&1), strip: 0, version: 0, changed: false });
             next = next.max(id + 1);
         }
         self.next.store(next, Ordering::Relaxed);
@@ -143,13 +145,14 @@ impl Maps {
             bytes.push(m.scale);
             bytes.push(m.dim);
             bytes.extend_from_slice(&m.colors);
-            if !m.targets.is_empty() {
+            if m.locked || !m.targets.is_empty() {
                 bytes.push(m.targets.len().min(255) as u8);
                 for (kind, x, z) in m.targets.iter().take(255) {
                     for v in [kind, x, z] {
                         bytes.extend_from_slice(&v.to_le_bytes());
                     }
                 }
+                bytes.push(u8::from(m.locked));
             }
             if std::fs::write(dir.join(format!("map_{id}.bin")), bytes).is_ok() {
                 m.changed = false;
@@ -190,9 +193,30 @@ impl Maps {
         ids.filter(|id| maps.get(id).is_none_or(|m| m.scale >= 4)).collect()
     }
 
+    /// What there is to know of these maps: the number of each, its scale and whether it is locked.
+    pub fn about(&self, ids: impl Iterator<Item = i32>) -> Vec<(i32, u8, bool)> {
+        let maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
+        ids.filter_map(|id| maps.get(&id).map(|m| (id, m.scale, m.locked))).collect()
+    }
+
+    /// Finishes a map that was just made (`MapItem.onCraftedPostProcess`): one of more land,
+    /// or one that stays as it is.
+    pub fn finished(&self, stack: &crate::menu::Stack) -> crate::menu::Stack {
+        if crate::crafting::how_unfinished(stack) != Some(0) {
+            return self.zoomed_out(stack);
+        }
+        let mut maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
+        let old = id_of(&stack.to_raw()).unwrap_or(-1);
+        let Some(m) = maps.get(&old) else { return crate::crafting::finished_map(stack, old) };
+        let new = MapData { center: m.center, scale: m.scale, dim: m.dim, colors: m.colors.clone(), targets: m.targets.clone(), locked: true, strip: 0, version: 0, changed: true };
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        maps.insert(id, new);
+        crate::crafting::finished_map(stack, id)
+    }
+
     /// A map made with paper round it (`MapItem.scaleMap`): a new one of twice as
     /// much land each way, to be filled in by walking it.
-    pub fn zoomed_out(&self, stack: &crate::menu::Stack) -> crate::menu::Stack {
+    fn zoomed_out(&self, stack: &crate::menu::Stack) -> crate::menu::Stack {
         let mut maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
         let old = id_of(&stack.to_raw()).unwrap_or(-1);
         let Some(m) = maps.get(&old) else { return crate::crafting::finished_map(stack, old) };
@@ -249,7 +273,7 @@ impl Maps {
         let (px, pz) = ((pos.0 - f64::from(map.center.0)).floor() as i32 / scale + 64, (pos.2 - f64::from(map.center.1)).floor() as i32 / scale + 64);
         let here = map.dim == shared.dim;
         let mut patch = None;
-        if here {
+        if here && !map.locked {
             let mut radius = 128 / scale;
             if shared.like() == 1 {
                 radius /= 2;
@@ -290,7 +314,7 @@ impl Maps {
             let rotation = ((f64::from(yaw).rem_euclid(360.0) * 16.0 / 360.0 + 0.5) as u8) & 15;
             markers.push((0, (px * 2 - 128).clamp(-128, 127) as i8, (pz * 2 - 128).clamp(-128, 127) as i8, rotation));
         }
-        Some(MapItemData { map_id: id, scale: map.scale, locked: false, markers: Some(markers), patch })
+        Some(MapItemData { map_id: id, scale: map.scale, locked: map.locked, markers: Some(markers), patch })
     }
 }
 
@@ -314,7 +338,7 @@ impl Maps {
         }
         let mut markers: Vec<(i32, i8, i8, u8)> = map.targets.iter().filter_map(|&(kind, x, z)| map.marker_at(x, z).map(|(mx, mz)| (kind, mx, mz, 8))).collect();
         markers.extend(frames);
-        Some((version, MapItemData { map_id: id, scale: map.scale, locked: false, markers: Some(markers), patch: Some((SIZE as u8, SIZE as u8, 0, 0, map.colors.clone())) }))
+        Some((version, MapItemData { map_id: id, scale: map.scale, locked: map.locked, markers: Some(markers), patch: Some((SIZE as u8, SIZE as u8, 0, 0, map.colors.clone())) }))
     }
 }
 
@@ -596,6 +620,30 @@ mod tests {
             }
         }
         assert!(wrong.is_empty(), "{} differ: {:?}", wrong.len(), &wrong[..wrong.len().min(8)]);
+    }
+
+    #[test]
+    fn a_locked_map_stays_as_it_is() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let id = shared.maps.create(&shared, 0.0, 0.0);
+        shared.maps.maps.lock().unwrap().get_mut(&id).unwrap().colors.fill(0);
+        let made = shared.maps.finished(&crate::crafting::map_to_finish(&crate::menu::Stack::from_raw(&filled_map(id).unwrap()), 0));
+        let locked = id_of(&made.to_raw()).unwrap();
+        assert_ne!(locked, id);
+        assert_eq!(shared.maps.about([id, locked].into_iter()), vec![(id, 0, false), (locked, 0, true)]);
+        for _ in 0..16 {
+            assert!(shared.maps.update(&shared, locked, (0.0, -60.0, 0.0), 0.0, false).unwrap().locked);
+        }
+        assert!(shared.maps.maps.lock().unwrap()[&locked].colors.iter().all(|c| *c == 0));
+        // And after a restart.
+        let dir = std::env::temp_dir().join(format!("titan-maps-{}", std::process::id()));
+        shared.maps.set_folder(&dir);
+        shared.maps.save();
+        let again = Maps::default();
+        again.set_folder(&dir);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(again.about([id, locked].into_iter()), vec![(id, 0, false), (locked, 0, true)]);
     }
 
     #[test]

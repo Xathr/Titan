@@ -138,12 +138,13 @@ pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32, by: By) {
             prime(shared, *pos, 10 + (shared.drops.roll() * 20.0) as i64);
             continue;
         }
-        let contents = shared.world.entities().chest(*pos).or_else(|| shared.world.entities().furnace(*pos).map(|f| f.items.to_vec()));
+        let kept = crate::building::kept_by(shared, *pos, Some(state));
+        let contents = shared.world.entities().contents(*pos);
         if shared.edit_block(*pos, 0).is_err() {
             continue;
         }
         let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
-        for stack in crate::script::loot::block(shared, *pos, state, None, None, decays.then_some(power)) {
+        for stack in crate::script::loot::block(shared, *pos, state, None, kept, decays.then_some(power)) {
             // What is all alike goes together.
             if let Some(item) = crate::container::item_of(&stack).filter(|i| stack == crate::drops::stack_of(*i, crate::drops::count_of(&stack))) {
                 *loot.entry(item).or_default() += crate::drops::count_of(&stack);

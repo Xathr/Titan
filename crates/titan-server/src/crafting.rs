@@ -467,6 +467,26 @@ fn patterns(stack: &Stack) -> Option<(usize, Option<Vec<u8>>)> {
     Some((value.as_ref().and_then(|v| v.first()).map_or(0, |n| usize::from(*n)), value))
 }
 
+/// The colour of a dye, by its place among the sixteen.
+pub fn dye(item: i32) -> Option<usize> {
+    colour(item, "_dye")
+}
+
+/// A banner with one more pattern on it, in the colour of a dye; no banner takes more than six.
+pub fn woven(banner: &Stack, dye: &Stack, pattern: i32) -> Option<Stack> {
+    let (layers, value) = patterns(banner)?;
+    if layers >= 6 {
+        return None;
+    }
+    let mut list = vec![layers as u8 + 1];
+    list.extend(value.iter().flat_map(|v| v.iter().skip(1)));
+    titan_protocol::WriteExt::write_varint(&mut list, pattern + 1);
+    titan_protocol::WriteExt::write_varint(&mut list, self::dye(dye.item)? as i32);
+    let mut data = Patch::of(&banner.data)?;
+    data.set(banner_patterns(), list);
+    Some(Stack { item: banner.item, count: 1, data: data.to_bytes() })
+}
+
 /// An item dyed with colours by number, on top of the one it has.
 pub fn dyed(stack: &Stack, dyes: &[usize]) -> Option<Stack> {
     let now = Patch::of(&stack.data)?.take(dyed_color()).and_then(|v| Some(u32::from_be_bytes(v.try_into().ok()?)));
@@ -790,6 +810,18 @@ pub fn craft(grid: &[Stack], width: usize, full_maps: &[i32]) -> Option<Crafted>
 /// The kind of data that says a map is to be drawn anew once it is made.
 pub fn unfinished_map(stack: &Stack) -> bool {
     stack.data.len() > 2 && Patch::of(&stack.data).is_some_and(|d| d.has(map_post()))
+}
+
+/// How a map is to be finished once it is taken: locked (0) or zoomed out (1).
+pub fn how_unfinished(stack: &Stack) -> Option<u8> {
+    Patch::of(&stack.data)?.take(map_post())?.first().copied()
+}
+
+/// A map to be finished so once it is taken.
+pub fn map_to_finish(stack: &Stack, how: u8) -> Stack {
+    let mut data = Patch::of(&stack.data).unwrap_or_default();
+    data.set(map_post(), vec![how]);
+    Stack { data: data.to_bytes(), ..stack.clone() }
 }
 
 /// A map made to show another one's land from further out, once that one is drawn.

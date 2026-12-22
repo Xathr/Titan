@@ -716,7 +716,7 @@ fn paper_round_a_map_makes_one_that_shows_more() {
         grid[4] = map.clone();
         let made = crate::crafting::craft(&grid, 3, &shared.maps.full([crate::maps::id_of(&map.to_raw()).unwrap()].into_iter())).unwrap();
         assert!(crate::crafting::unfinished_map(&made.stack));
-        let next = shared.maps.zoomed_out(&made.stack);
+        let next = shared.maps.finished(&made.stack);
         assert!(!crate::crafting::unfinished_map(&next));
         assert_ne!(crate::maps::id_of(&next.to_raw()), crate::maps::id_of(&map.to_raw()));
         map = next;

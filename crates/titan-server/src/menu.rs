@@ -151,6 +151,10 @@ pub struct Menu {
     pub used: Vec<(Arc<Recipe>, Vec<i32>)>,
     /// The maps in the window that show as much as a map can.
     pub full_maps: Vec<i32>,
+    /// The maps on a cartography table: the number of each, its scale and whether it is locked.
+    pub maps: Vec<(i32, u8, bool)>,
+    /// The patterns a loom offered before this.
+    offered: Vec<i32>,
     /// The only recipes that may be made, where a game rule says so.
     pub only: Option<HashSet<Arc<str>>>,
     /// Which hotbar slot is in hand.
@@ -174,7 +178,10 @@ pub struct DragState {
 
 impl Menu {
     pub fn new(kind: MenuKind, slots: Vec<Stack>, carried: Stack, offhand: Stack, creative: bool, drag: DragState) -> Self {
-        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, making: None, used: Vec::new(), full_maps: Vec::new(), only: None, selected: 0, offers: Vec::new(), trades_made: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
+        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, making: None, used: Vec::new(), full_maps: Vec::new(), maps: Vec::new(), offered: Vec::new(), only: None, selected: 0, offers: Vec::new(), trades_made: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
+        if let MenuKind::Station(crate::station::Station::Loom, ..) = kind {
+            menu.offered = crate::station::patterns_for(&menu.slots[2]);
+        }
         menu.refresh_result();
         menu
     }
@@ -245,6 +252,7 @@ impl Menu {
             MenuKind::Furnace(_) if i == 1 => crate::smelting::burn_time(stack.item).is_some() || crate::drops::item_name(stack.item) == Some("bucket"),
             // An enchanting table: the item to enchant, and lapis beside it.
             MenuKind::Station(crate::station::Station::Enchanting, ..) if i == 1 => crate::drops::item_name(stack.item) == Some("lapis_lazuli"),
+            MenuKind::Station(station @ (crate::station::Station::Loom | crate::station::Station::Cartography), n, _) if i < n => crate::station::fits(station, i, stack),
             _ => true,
         }
     }
@@ -264,6 +272,13 @@ impl Menu {
             };
             return;
         }
+        if let MenuKind::Station(crate::station::Station::Cartography, ..) = self.kind {
+            self.slots[2] = crate::station::charted(&self.slots[0], &self.slots[1], &self.maps);
+            return;
+        }
+        if let MenuKind::Station(station @ crate::station::Station::Loom, n, pick) = self.kind {
+            self.kind = MenuKind::Station(station, n, self.pattern(pick));
+        }
         if let MenuKind::Station(station, n, pick) = self.kind {
             if let Some(r) = self.result_slot() {
                 let (made, cost) = crate::station::result(station, &self.slots[..n - 1], pick, self.rename.as_deref());
@@ -275,6 +290,21 @@ impl Menu {
         let Some((range, width)) = self.grid() else { return };
         let made = crate::crafting::craft(&self.slots[range], width, &self.full_maps).filter(|c| c.recipe.special() || self.only.as_ref().is_none_or(|known| known.contains(&c.recipe.id)));
         (self.making, self.slots[0]) = made.map_or((None, Stack::EMPTY), |c| (Some(c.recipe), c.stack));
+    }
+
+    /// Which of the patterns a loom offers is chosen, now that something in it may have changed
+    /// (`LoomMenu.slotsChanged`): the same as before if it is still there, the only one if there is but one.
+    fn pattern(&mut self, pick: i32) -> i32 {
+        if self.slots[0].is_empty() || self.slots[1].is_empty() {
+            self.offered.clear();
+            return -1;
+        }
+        let was = usize::try_from(pick).ok().and_then(|p| self.offered.get(p).copied());
+        self.offered = crate::station::patterns_for(&self.slots[2]);
+        if self.offered.len() == 1 {
+            return 0;
+        }
+        was.and_then(|p| self.offered.iter().position(|o| *o == p)).map_or(-1, |p| p as i32)
     }
 
     /// Puts something back with the player's things (`Inventory.add`): with others like it, else
@@ -482,6 +512,14 @@ impl Menu {
                 1..=9 => self.move_to(&mut moving, 10, 46, false),
                 _ => self.move_to(&mut moving, 1, 10, false) || if i < 37 { self.move_to(&mut moving, 37, 46, false) } else { self.move_to(&mut moving, 10, 37, false) },
             },
+            // A loom and a cartography table have a slot for each kind of thing.
+            MenuKind::Station(station @ (crate::station::Station::Loom | crate::station::Station::Cartography), n, _) if i >= n => {
+                match (0..n - 1).find(|s| crate::station::fits(station, *s, &moving)) {
+                    Some(own) => self.move_to(&mut moving, own, own + 1, false),
+                    None if i < n + 27 => self.move_to(&mut moving, n + 27, n + 36, false),
+                    None => self.move_to(&mut moving, n, n + 27, false),
+                }
+            }
             MenuKind::Station(station, n, _) => {
                 let inputs = if station.makes_something() { n - 1 } else { n };
                 if i < n { self.move_to(&mut moving, n, n + 36, i >= inputs) } else { self.move_to(&mut moving, 0, inputs, false) }
@@ -779,6 +817,69 @@ mod tests {
         menu.click(2, 0, 1);
         assert_eq!((menu.slots[0].count, menu.trades_made.len()), (7, 3));
         assert!(menu.slots[2].is_empty() && menu.offers[0].out_of_stock());
+    }
+
+    fn bench(station: crate::station::Station, n: usize, first: &[Stack]) -> Menu {
+        let mut slots = first.to_vec();
+        slots.resize(n + 36, Stack::EMPTY);
+        Menu::new(MenuKind::Station(station, n, -1), slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default())
+    }
+
+    #[test]
+    fn a_loom_puts_patterns_on_a_banner() {
+        use crate::station::Station::Loom;
+        let mut menu = bench(Loom, 4, &[Stack::new(item("white_banner"), 9), Stack::new(item("red_dye"), 9)]);
+        assert!(menu.slots[3].is_empty(), "nothing is chosen yet");
+        for layer in 1..=6 {
+            menu.kind = MenuKind::Station(Loom, 4, 3);
+            menu.refresh_result();
+            menu.click(3, 0, 0);
+            assert_eq!(menu.kind, MenuKind::Station(Loom, 4, 3), "the pattern stays chosen");
+            let made = std::mem::take(&mut menu.carried);
+            assert_eq!(made.count, 1);
+            let parts = crate::script::snbt::print(&crate::nbt::Tag::Compound(crate::components::to_nbt(&made.data)));
+            assert_eq!(parts.matches("color").count(), layer, "{parts}");
+            // On with the one just made.
+            menu.slots[0] = Stack { count: 2, ..made };
+            menu.refresh_result();
+        }
+        assert!(menu.slots[3].is_empty(), "six and no more");
+        assert_eq!(menu.slots[1].count, 3);
+        // With a pattern to go by there is only that one, and it is not used up.
+        let mut menu = bench(Loom, 4, &[Stack::new(item("white_banner"), 1), Stack::new(item("red_dye"), 1), Stack::new(item("creeper_banner_pattern"), 1)]);
+        assert_eq!(menu.kind, MenuKind::Station(Loom, 4, 0));
+        menu.click(3, 0, 0);
+        assert_eq!((menu.slots[0].count, menu.slots[1].count, menu.slots[2].count, menu.kind), (0, 0, 1, MenuKind::Station(Loom, 4, -1)));
+        // Each kind of thing goes to its own place.
+        let mut menu = bench(Loom, 4, &[]);
+        for (i, name) in ["creeper_banner_pattern", "stone", "blue_dye", "red_banner"].iter().enumerate() {
+            menu.slots[4 + i] = Stack::new(item(name), 1);
+            menu.click(4 + i as i16, 0, 1);
+        }
+        assert_eq!([0, 1, 2, 31].map(|i| menu.slots[i].item), ["red_banner", "blue_dye", "creeper_banner_pattern", "stone"].map(item));
+    }
+
+    #[test]
+    fn a_cartography_table_zooms_locks_and_copies() {
+        use crate::station::{Station::Cartography, charted};
+        let map = Stack::from_raw(&crate::maps::filled_map(5).unwrap());
+        let with = |name: &str| Stack::new(item(name), 3);
+        let how = |s: &Stack| crate::crafting::how_unfinished(s);
+        let plain = [(5, 1, false)];
+        assert_eq!(how(&charted(&map, &with("paper"), &plain)), Some(1));
+        assert_eq!(how(&charted(&map, &with("glass_pane"), &plain)), Some(0));
+        assert_eq!(charted(&map, &with("map"), &plain).count, 2);
+        for maps in [[(5, 4, false)], [(5, 1, true)]] {
+            assert!(charted(&map, &with("paper"), &maps).is_empty());
+            assert_eq!(charted(&map, &with("map"), &maps).count, 2);
+        }
+        assert!(charted(&map, &with("glass_pane"), &[(5, 1, true)]).is_empty());
+        assert!(charted(&map, &with("map"), &[]).is_empty(), "a map nobody drew");
+        let mut menu = bench(Cartography, 3, &[map.clone(), with("map")]);
+        menu.maps = plain.to_vec();
+        menu.refresh_result();
+        menu.click(2, 0, 0);
+        assert_eq!((menu.carried.count, menu.slots[0].count, menu.slots[1].count), (2, 0, 2));
     }
 
     fn chest() -> Menu {

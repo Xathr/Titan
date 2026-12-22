@@ -702,6 +702,12 @@ fn table(t: &Value, case: &Case<'_>, out: &mut Vec<Vec<u8>>) {
                 (_, Some(item)) => out.push(stack_of(*item, 1)),
                 (Some("item"), _) => out.extend(e["name"].as_str().and_then(|n| item_named(bare(n))).map(|i| stack_of(i, 1))),
                 (Some("tag"), _) => out.extend(tagged(e, case).into_iter().map(|i| stack_of(i, 1))),
+                // What a shattered pot was made of.
+                (Some("dynamic"), _) if e["name"].as_str().map(bare) == Some("sherds") => {
+                    if let Some(sherds) = case.block().and_then(|t| t.get("sherds").cloned()) {
+                        out.extend(["left", "back", "front", "right"].iter().filter_map(|side| crate::playerdata::item_from_tag(sherds.get(side)?)));
+                    }
+                }
                 (Some("loot_table"), _) => {
                     let value = if e["value"].is_null() { &e["name"] } else { &e["value"] };
                     case.within(|| match value {

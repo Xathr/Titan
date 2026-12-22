@@ -108,7 +108,15 @@ pub fn ignite(shared: &Shared, held: &str, clicked: Pos, face: u8) -> bool {
         return false;
     }
     let Some(d) = titan_protocol::packets::play::face_offset(face) else { return false };
-    if light(shared, (clicked.0 + d.0, clicked.1 + d.1, clicked.2 + d.2)) {
+    let blocks = shared.world.blocks();
+    let state = shared.world.block_at(clicked.0, clicked.1, clicked.2).unwrap_or(0);
+    let name = blocks.name_of(state);
+    // A campfire or candle that is out is lit itself.
+    let relit = (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) && blocks.property(state, "lit") == Some("false") && blocks.property(state, "waterlogged") != Some("true");
+    if relit {
+        let _ = shared.edit_block(clicked, blocks.changed(state, &[("lit", "true")]));
+    }
+    if relit || light(shared, (clicked.0 + d.0, clicked.1 + d.1, clicked.2 + d.2)) {
         if let Some(sound) = crate::sounds::id("item.flintandsteel.use") {
             let at = (f64::from(clicked.0) + 0.5, f64::from(clicked.1) + 0.5, f64::from(clicked.2) + 0.5);
             shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 1.0, pitch: 1.0 }), clicked.0, clicked.2);

@@ -175,6 +175,11 @@ fn templates(dir: &Path) -> Result<Vec<u8>> {
                             None => String::new(),
                         };
                         let _ = writeln!(out, "B {} {} {} {state}{extra}", pos[0], pos[1], pos[2]);
+                        // What a banner's patterns or a pot's sherds are, as something the template comes with too.
+                        let shows: serde_json::Map<String, Value> = ["patterns", "sherds", "item", "components"].iter().filter_map(|k| Some(((*k).to_owned(), data?.get(*k)?.clone()))).filter(|(_, v)| v.as_array().is_none_or(|l| !l.is_empty())).collect();
+                        if shows.keys().any(|k| k == "patterns" || k == "sherds") {
+                            let _ = writeln!(out, "E {} {} {} ={}", pos[0], pos[1], pos[2], Value::Object(shows));
+                        }
                         // A trial spawner: what it makes, as a spawner the template comes with.
                         if let Some(config) = data.and_then(|d| d["normal_config"].as_str()) {
                             let mob = config.trim_start_matches("minecraft:").split('/').rev().nth(1).unwrap_or("");

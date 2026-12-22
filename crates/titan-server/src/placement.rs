@@ -230,7 +230,8 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
                 _ => "north",
             }));
         } else if four {
-            changes.push(("facing", opposite(looking)));
+            // (A campfire's logs lie the way the player looks.)
+            changes.push(("facing", if def.name.ends_with("campfire") { looking } else { opposite(looking) }));
         } else if def.name == "observer" {
             // An observer watches the way the player looks, its output towards them.
             changes.push(("facing", if click.pitch > 45.0 {

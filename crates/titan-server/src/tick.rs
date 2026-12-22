@@ -246,9 +246,23 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             });
         }
         shared.tick_furnaces();
+        crate::blockuse::tick_campfires(shared);
+        crate::blockuse::tick_jukeboxes(shared);
         lap.mark("furnaces");
         shared.fight.tick(shared, ticks);
         lap.mark("fights");
+        if ticks % 20 == 0 {
+            for dim in shared.dimensions() {
+                let missing = dim.world.keep_near(&dim.players.positions());
+                if !missing.is_empty() {
+                    dim.world.fetching(true);
+                    let there = dim.clone();
+                    if std::thread::Builder::new().name("land near".to_owned()).stack_size(512 << 10).spawn(move || there.world.fetch(missing)).is_err() {
+                        dim.world.fetching(false);
+                    }
+                }
+            }
+        }
         if ticks % IDLE_CHECK_TICKS == 0 {
             shared.world.trim_idle_generation();
             // Saved chunks nobody is near are let go of; they are read again when needed.

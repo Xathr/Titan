@@ -162,10 +162,16 @@ impl Place {
 /// The NBT of what a block holds, if it holds anything.
 pub fn block_nbt(shared: &crate::state::Shared, at: Cell) -> Option<Tag> {
     let name = |p: Cell| shared.world.block_at(p.0, p.1, p.2).map(|s| shared.world.blocks().name_of(s));
+    crate::blockuse::settle(shared, at);
     let int = |t: &Tag, k: &str| t.get(k).and_then(Tag::as_int);
     let mut tag = shared.world.entities().to_game((at.0 >> 4, at.2 >> 4), &name).into_iter().find(|t| int(t, "x") == Some(at.0) && int(t, "y") == Some(at.1) && int(t, "z") == Some(at.2))?;
     if let Tag::Compound(f) = &mut tag {
         f.retain(|(k, _)| k != "keepPacked");
+        for (_, v) in f.iter_mut().filter(|(k, _)| k == "item" || k == "RecordItem") {
+            if let Tag::Compound(i) = v {
+                i.retain(|(k, _)| k != "titan_stack");
+            }
+        }
         for (_, v) in f.iter_mut().filter(|(k, _)| k == "Items") {
             if let Tag::List(items) = v {
                 for i in items {
@@ -197,7 +203,7 @@ pub fn set_block_nbt(shared: &crate::state::Shared, at: Cell, tag: &Tag) {
     // A container told to hold a table's loot gets it now rather than when it is opened.
     if let Some(Tag::String(table)) = tag.get("LootTable") {
         let name = shared.world.block_at(at.0, at.1, at.2).map_or("", |s| shared.world.blocks().name_of(s));
-        let slots = if matches!(name, "chest" | "trapped_chest") { Some(crate::blockentity::CHEST_SLOTS) } else { crate::container::box_of(name).map(|b| b.0) };
+        let slots = crate::container::slots_of(name);
         let seed = tag.get("LootTableSeed").and_then(|t| if let Tag::Long(n) = t { Some(*n) } else { t.as_int().map(i64::from) }).filter(|s| *s != 0).map_or_else(|| (shared.drops.roll() * u64::MAX as f64) as u64, |s| s as u64);
         if let Some(slots) = slots {
             kept.set_chest(at, super::loot::chest(shared, table, seed, at, slots));

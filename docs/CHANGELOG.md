@@ -2,6 +2,11 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Blocks that finally do their job.** Looms put patterns on banners, cartography tables zoom out, lock and copy maps, campfires cook (four things at a time) and go out under a shovel, and jukeboxes play: put a record in by hand or by hopper, take redstone from it, or stand a chest on top and it plays the records in it one after another. Decorated pots remember their sherds, hold a stack and shatter when a tool hits them, and banners and heads keep their patterns, names and owners when placed and broken.
+- **Copper chests open.** They work as chests do, singly or as doubles, and keep apart from chests of another kind.
+- **Everything with data is shown after a chunk is loaded.** Chests, heads, pots, bells and the like are now sent with the chunk they are in. Open chests also change before your eyes when a hopper or somebody else moves things.
+- **Generated banners and pots look as they should.** Ominous banners on pillager outposts and the pots of trial chambers have their patterns, sherds and contents.
+- **The land next to you stays in memory.** With a longer view distance the server could forget the chunks nearest to a player first, so water, creatures and commands there found no land. Chunks also follow a player who is teleported before they move.
 - **Big terrain packs work.** Terralith, Tectonic, Incendium, Nullscape, Dungeons and Taverns, Towns and Towers and fifteen others were run, and what they were missing was added: a pack's own cave and canyon shapes, the folders packs keep for each version of the game, structures saved by older versions, what their blocks and creatures hold, and many more kinds of tree, rock, lake and ruin.
 - **Packs that keep a lot of data are much faster.** `/data` and `/execute` no longer copy a whole storage to read or change one thing in it. One pack froze the server for a second when it loaded; now it takes about 30 ms.
 - **Worlds from data packs.** Packs can now change the land: biomes, features, structures, noise and noise settings, and the overworld, nether and end themselves. They can add worlds of their own too, which you reach with `/execute in <name> run tp`. Put a pack that changes the land in before the world is first made. Worlds still reach from y -64 to 319. See `docs/WORLD.md`.

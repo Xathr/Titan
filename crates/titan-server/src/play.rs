@@ -1411,26 +1411,28 @@ where
                     let wet = shared.world.block_at_resident(x.floor() as i32, y.floor() as i32, z.floor() as i32).and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
                     crate::recipebook::look(&shared, slot, &mut found, wet || std::mem::take(&mut been_in_water));
                 }
-                // Riding a minecart: the player goes where it goes, and chunks follow.
+                // Riding a minecart: the player goes where it goes.
                 if let Some(at) = shared.vehicles.ridden_by(slot.uuid()).or_else(|| shared.mobs.ridden_by(slot.uuid())).or_else(|| shared.props.ridden_by(slot.uuid())) {
                     slot.apply_move(&PlayerMove { position: Some(at), rotation: None, on_ground: true });
                     vitals.forget_fall();
-                    let moved = ((at.0 / 16.0).floor() as i32, (at.2 / 16.0).floor() as i32);
-                    if moved != center {
-                        let old = center;
-                        center = moved;
-                        let fresh: Vec<_> = square(center, radius).into_iter().filter(|&c| !in_square(old, radius, c)).collect();
-                        write_typed(w, &SetCenterChunk { x: center.0, z: center.1 }).await?;
-                        let left = shared.props.left_behind(old, center, radius);
-                        if !left.is_empty() {
-                            write_typed(w, &titan_protocol::packets::play::RemoveEntities { entity_ids: left }).await?;
-                        }
-                        to_send.retain(|&c| in_square(center, radius, c));
-                                withheld.retain(|&c| in_square(center, radius, c));
-                        to_send.extend(fresh);
-                        ready = 0;
-                        ahead = None;
+                }
+                // Chunks follow a player who rides, or was sent elsewhere and has not moved since.
+                let at = slot.position();
+                let moved = ((at.0 / 16.0).floor() as i32, (at.2 / 16.0).floor() as i32);
+                if moved != center {
+                    let old = center;
+                    center = moved;
+                    let fresh: Vec<_> = square(center, radius).into_iter().filter(|&c| !in_square(old, radius, c)).collect();
+                    write_typed(w, &SetCenterChunk { x: center.0, z: center.1 }).await?;
+                    let left = shared.props.left_behind(old, center, radius);
+                    if !left.is_empty() {
+                        write_typed(w, &titan_protocol::packets::play::RemoveEntities { entity_ids: left }).await?;
                     }
+                    to_send.retain(|&c| in_square(center, radius, c));
+                    withheld.retain(|&c| in_square(center, radius, c));
+                    to_send.extend(fresh);
+                    ready = 0;
+                    ahead = None;
                 }
                 let mut changed = false;
                 // What hurts the player this time round, the worst of it.
@@ -1822,7 +1824,7 @@ where
                 for (key, stack) in slot.take_slot_changes() {
                     write_typed(w, &titan_protocol::packets::play::ContainerSetSlot { window: 0, state_id: 0, slot: i16::from(key), stack }).await?;
                 }
-                let updates = container::poll(&shared, &hotbar);
+                let updates = container::poll(&shared, &hotbar, slot.uuid());
                 if !updates.is_empty() {
                     w.write_all(&updates).await.map_err(ProtocolError::from)?;
                 }

@@ -372,17 +372,21 @@ struct GenCache {
     tick: u64,
     bodies: Recent<Arc<[u8]>>,
     sections: Recent<Arc<Vec<Section>>>,
+    /// The chunks round the players, whose blocks are kept however many others are looked at.
+    near: std::collections::HashSet<(i32, i32), ChunkHash>,
 }
 
 /// How many encoded chunks and block lists are kept.
 const BODY_CACHE: usize = 384;
 const SECTION_CACHE: usize = 400;
+/// How far round a player the blocks of chunks stay in memory, whatever else is looked at.
+const KEEP_NEAR: i32 = 4;
 
-fn evict<V>(map: &mut Recent<V>, limit: usize) {
+/// Lets go of what was longest not looked at, but nothing `kept`, down to so many.
+fn evict<V>(map: &mut Recent<V>, limit: usize, kept: impl Fn(&(i32, i32)) -> bool) {
     while map.len() > limit {
-        if let Some(oldest) = map.iter().min_by_key(|(_, (t, _))| *t).map(|(k, _)| *k) {
-            map.remove(&oldest);
-        }
+        let Some(oldest) = map.iter().filter(|(k, _)| !kept(k)).min_by_key(|(_, (t, _))| *t).map(|(k, _)| *k) else { break };
+        map.remove(&oldest);
     }
 }
 
@@ -405,7 +409,7 @@ impl GenCache {
     fn put_body(&mut self, key: (i32, i32), body: Arc<[u8]>) {
         self.tick += 1;
         self.bodies.insert(key, (self.tick, body));
-        evict(&mut self.bodies, BODY_CACHE);
+        evict(&mut self.bodies, BODY_CACHE, |_| false);
     }
 
     fn section(&mut self, key: (i32, i32)) -> Option<Arc<Vec<Section>>> {
@@ -420,7 +424,8 @@ impl GenCache {
     fn put_section(&mut self, key: (i32, i32), sections: Arc<Vec<Section>>) {
         self.tick += 1;
         self.sections.insert(key, (self.tick, sections));
-        evict(&mut self.sections, SECTION_CACHE);
+        let near = &self.near;
+        evict(&mut self.sections, SECTION_CACHE, |k| near.contains(k));
     }
 
     fn forget_body(&mut self, key: (i32, i32)) {
@@ -480,6 +485,8 @@ pub struct World {
     flat_sections: Option<Arc<Vec<Section>>>,
     /// Recently generated chunks that nobody has edited.
     cache: Mutex<GenCache>,
+    /// Whether land is being read back from disk for those near it.
+    fetching: std::sync::atomic::AtomicBool,
     chunks: RwLock<ChunkMap>,
     /// Where the world is saved, if it is saved at all.
     storage: Option<Storage>,
@@ -576,6 +583,7 @@ impl World {
             flat_body,
             flat_sections,
             cache: Mutex::default(),
+            fetching: Default::default(),
             chunks: RwLock::default(),
             storage: None,
             gen_store: None,
@@ -819,6 +827,47 @@ impl World {
         }
         self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, made.clone());
         made
+    }
+
+    /// Keeps the land round the players (their block positions) in memory. Returns the chunks
+    /// there that are only on disk, to be read back with [`World::fetch`] away from the tick.
+    pub fn keep_near(&self, players: &[(f64, f64, f64)]) -> Vec<(i32, i32)> {
+        if !self.generator.kind().is_generated() {
+            return Vec::new();
+        }
+        let near: std::collections::HashSet<(i32, i32), ChunkHash> = players
+            .iter()
+            .map(|p| ((p.0.floor() as i32) >> 4, (p.2.floor() as i32) >> 4))
+            .flat_map(|(x, z)| (-KEEP_NEAR..=KEEP_NEAR).flat_map(move |dx| (-KEEP_NEAR..=KEEP_NEAR).map(move |dz| (x + dx, z + dz))))
+            .collect();
+        let mut missing: Vec<(i32, i32)> = {
+            let mut cache = self.cache.lock().unwrap_or_else(|e| e.into_inner());
+            let missing = near.iter().filter(|k| !cache.sections.contains_key(k)).copied().collect();
+            cache.near = near;
+            missing
+        };
+        if missing.is_empty() || self.gen_store.is_none() || self.fetching.load(std::sync::atomic::Ordering::Relaxed) {
+            return Vec::new();
+        }
+        let edited = self.read();
+        missing.retain(|k| !edited.contains_key(k) && self.region_in_memory(*k));
+        missing
+    }
+
+    /// Reads chunks kept on disk back into memory. (What was never made yet is left alone: it is
+    /// made when it is sent to the player.)
+    pub fn fetch(&self, keys: Vec<(i32, i32)>) {
+        for key in keys {
+            if let Some(kept) = self.gen_store.as_ref().and_then(|s| s.get(key, self.blocks.state_count)) {
+                self.cache.lock().unwrap_or_else(|e| e.into_inner()).put_section(key, Arc::new(kept));
+            }
+        }
+        self.fetching.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Says that a [`World::fetch`] is about to run (or that it could not).
+    pub fn fetching(&self, now: bool) {
+        self.fetching.store(now, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Whether a chunk's blocks are in memory (edited, or recently made), so
@@ -1592,7 +1641,9 @@ impl World {
 
     /// The creatures the structures in a chunk come with.
     pub fn structure_creatures(&self, cx: i32, cz: i32) -> Vec<((i32, i32, i32), String)> {
-        self.generator.creatures_in(cx, cz)
+        let mut found = self.generator.creatures_in(cx, cz);
+        found.retain(|(_, name)| !name.starts_with('='));
+        found
     }
 
     /// The loot table the land being made gave a block, if any.
@@ -1606,9 +1657,20 @@ impl World {
         if self.entities.chest(pos).is_some() {
             return;
         }
-        let Some(table) = self.generator.loot_table_at(pos) else { return };
+        let Some(loot) = self.generated_loot(shared, pos, slots) else { return };
         self.entities.create_box(pos, slots);
-        self.entities.set_chest(pos, crate::script::loot::chest(shared, &table, self.generator.seed(), pos, slots));
+        self.entities.set_chest(pos, loot);
+    }
+
+    /// What a structure's own container at a place comes with.
+    pub fn generated_loot(&self, shared: &crate::state::Shared, pos: (i32, i32, i32), slots: usize) -> Option<Vec<Vec<u8>>> {
+        Some(crate::script::loot::chest(shared, &self.generator.loot_table_at(pos)?, self.generator.seed(), pos, slots))
+    }
+
+    /// Fills a store that was made empty and never looked into, or makes one.
+    pub fn fill_store(&self, shared: &crate::state::Shared, pos: (i32, i32, i32), slots: usize) {
+        self.fill_loot(shared, pos, slots);
+        self.entities.create_box(pos, slots);
     }
 
     pub fn entities(&self) -> &crate::blockentity::BlockEntities {
@@ -1627,20 +1689,55 @@ impl World {
     /// spawners its structures and dungeons were generated with (showing the
     /// creature that turns inside).
     fn chunk_entities(&self, x: i32, z: i32, sections: &[Section]) -> Vec<crate::blockentity::Entry> {
+        let mut out = self.kept_in(x, z, sections);
+        // The client only draws a chest, bed or the like it was told has data, whatever that is.
+        let kinds = crate::blockentity::kinds(&self.blocks);
+        let kind = |s: u16| kinds.get(usize::from(s)).copied().unwrap_or(0);
+        let told: std::collections::HashSet<(i32, i32, i32)> = out.iter().map(|e| e.0).collect();
+        for (i, section) in sections.iter().enumerate().filter(|(_, s)| s.may_hold_any(|st| kind(st) != 0)) {
+            for at in 0..SECTION_VOLUME {
+                let kind = kind(section.get(at));
+                if kind != 0 {
+                    let pos = (x * 16 + (at & 15) as i32, MIN_Y + (i * 16 + (at >> 8)) as i32, z * 16 + ((at >> 4) & 15) as i32);
+                    if !told.contains(&pos) {
+                        out.push((pos, i32::from(kind) - 1, vec![10, 0]));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    /// What a structure's own banner or pot at a place shows, if it was generated with something to show.
+    pub fn generated_look(&self, pos: (i32, i32, i32)) -> Option<Vec<(String, crate::nbt::Tag)>> {
+        self.generator.creatures_in(pos.0 >> 4, pos.2 >> 4).into_iter().find(|(at, name)| *at == pos && name.starts_with('=')).map(|(_, name)| look_of(&name))
+    }
+
+    fn kept_in(&self, x: i32, z: i32, sections: &[Section]) -> Vec<crate::blockentity::Entry> {
         let mut out = self.entities.in_chunk((x, z));
         // Working out a chunk's structures is costly; most chunks have no spawner to look for.
-        let any = sections.iter().any(|s| s.may_hold_any(|st| matches!(self.blocks.name_of(st), "spawner" | "trial_spawner")));
+        let any = sections.iter().any(|s| s.may_hold_any(|st| {
+            let name = self.blocks.name_of(st);
+            matches!(name, "spawner" | "trial_spawner" | "decorated_pot") || name.ends_with("_banner")
+        }));
         if !any {
             return out;
         }
         for (pos, name) in self.generator.creatures_in(x, z) {
-            let Some(kind) = name.strip_suffix("_spawner") else { continue };
             if out.iter().any(|e| e.0 == pos) {
                 continue;
             }
             // Broken or replaced since: no spawner there any more.
             let section = sections.get(((pos.1 - MIN_Y) >> 4) as usize);
             let state = section.map(|s| s.get((((pos.1 & 15) << 8) | ((pos.2 & 15) << 4) | (pos.0 & 15)) as usize));
+            if name.starts_with('=') {
+                let kind = state.and_then(|s| crate::blockentity::kind_of(self.blocks.name_of(s)));
+                if let Some(kind) = kind.filter(|k| matches!(*k, crate::blockentity::BANNER_TYPE | crate::blockentity::POT_TYPE)) {
+                    out.push((pos, kind, crate::nbt::write_network(&crate::nbt::Tag::Compound(look_of(&name)))));
+                }
+                continue;
+            }
+            let Some(kind) = name.strip_suffix("_spawner") else { continue };
             match state.map(|s| self.blocks.name_of(s)) {
                 Some("spawner") => out.push((pos, crate::blockentity::SPAWNER_TYPE, crate::blockentity::spawner_nbt(kind))),
                 Some("trial_spawner") => out.push((pos, crate::blockentity::TRIAL_SPAWNER_TYPE, crate::blockentity::trial_spawner_nbt(kind))),
@@ -1831,6 +1928,14 @@ fn column_height(sections: &[Section], blocks: &WorldBlocks, x: usize, z: usize)
 /// [`column_height`] for every column of a chunk.
 fn column_heights(sections: &[Section], blocks: &WorldBlocks) -> [u64; HEIGHTMAP_ENTRIES] {
     std::array::from_fn(|column| column_height(sections, blocks, column & 15, column >> 4))
+}
+
+/// What a generated banner or pot shows (`={...}`, as the game would save it).
+fn look_of(text: &str) -> Vec<(String, crate::nbt::Tag)> {
+    match crate::script::snbt::parse(text.trim_start_matches('=')) {
+        Ok(crate::nbt::Tag::Compound(all)) => all,
+        _ => Vec::new(),
+    }
 }
 
 /// Everything in a chunk packet after the chunk's X and Z.
@@ -2272,7 +2377,12 @@ mod tests {
             sections.push(states);
         }
         s.finish().unwrap();
-        assert_eq!(f.read_varint().unwrap(), 0, "block entities");
+        // (Each a place in the chunk, its height, its kind and its data: bare ones here.)
+        for _ in 0..f.read_varint().unwrap() {
+            let _place = [(); 3].map(|()| f.read_u8().unwrap());
+            assert!(f.read_varint().unwrap() < 49);
+            assert_eq!([(); 2].map(|()| f.read_u8().unwrap()), [10, 0], "no data");
+        }
 
         let sky_present = read_bitset(&mut f);
         let block_present = read_bitset(&mut f);
@@ -2880,6 +2990,19 @@ mod tests {
             let used: std::collections::HashSet<_> = section.iter().collect();
             assert_eq!(used.len(), distinct + 1, "{distinct} new states plus air");
         }
+    }
+
+    #[test]
+    fn land_near_a_player_stays_when_much_is_looked_at() {
+        let mut cache = GenCache { near: (0..81).map(|i| (i % 9, i / 9)).collect(), ..Default::default() };
+        for i in 0..81 {
+            cache.put_section((i % 9, i / 9), Arc::new(Vec::new()));
+        }
+        for i in 0..1000 {
+            cache.put_section((100 + i, 0), Arc::new(Vec::new()));
+        }
+        assert_eq!(cache.sections.len(), SECTION_CACHE);
+        assert!((0..81).all(|i| cache.section((i % 9, i / 9)).is_some()));
     }
 
     #[test]

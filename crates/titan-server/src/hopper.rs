@@ -38,8 +38,13 @@ pub fn put(slots: &mut [Vec<u8>], stack: &[u8]) -> bool {
 
 /// Moves one item from `from` into `into`. True if one moved.
 fn move_one(from: &mut [Vec<u8>], into: &mut [Vec<u8>]) -> bool {
+    move_where(from, into, |_| true)
+}
+
+/// As [`move_one`], but only of what `takes` says yes to.
+fn move_where(from: &mut [Vec<u8>], into: &mut [Vec<u8>], takes: impl Fn(&[u8]) -> bool) -> bool {
     for slot in from.iter_mut() {
-        let Some(one) = with_count_one(slot) else { continue };
+        let Some(one) = with_count_one(slot).filter(|one| takes(one)) else { continue };
         if insert(into, &one) {
             *slot = one_less(slot).flatten().unwrap_or_else(|| EMPTY.to_vec());
             return true;
@@ -69,7 +74,7 @@ pub fn tick(shared: &Shared) {
         let above = (cell.0, cell.1 + 1, cell.2);
         if let Some(mut theirs) = entities.chest(above) {
             if move_one(&mut theirs, &mut own) {
-                entities.set_chest(above, theirs);
+                crate::blockuse::store_changed(shared, above, theirs);
             }
         } else {
             shared.drops.take_into(&shared.players, cell, |stack| insert(&mut own, stack));
@@ -98,8 +103,8 @@ pub fn tick(shared: &Shared) {
         let target = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
         if own.iter().any(|s| item_of(s).is_some()) {
             if let Some(mut theirs) = entities.chest(target) {
-                if move_one(&mut own, &mut theirs) {
-                    entities.set_chest(target, theirs);
+                if move_where(&mut own, &mut theirs, |one| crate::blockuse::takes(shared, target, one)) {
+                    crate::blockuse::store_changed(shared, target, theirs);
                 }
             } else if let Some(mut furnace) = entities.furnace(target) {
                 // From above into what cooks; from the side into the fuel.
@@ -123,7 +128,7 @@ pub fn tick(shared: &Shared) {
         let above = shared.vehicles.store_at(above).unwrap_or(above);
         if let Some(mut theirs) = entities.chest(above) {
             if move_one(&mut theirs, &mut own) {
-                entities.set_chest(above, theirs);
+                crate::blockuse::store_changed(shared, above, theirs);
             }
         } else if let Some(mut furnace) = entities.furnace(above) {
             if move_one(&mut furnace.items[2..=2], &mut own) {

@@ -10,6 +10,8 @@ use std::sync::Mutex;
 
 use serde_json::{Value, json};
 
+use crate::nbt::Tag;
+
 /// The id of `minecraft:sign` in the `minecraft:block_entity_type` registry.
 pub const SIGN_TYPE: i32 = 7;
 /// The banner in the `minecraft:block_entity_type` registry.
@@ -215,8 +217,7 @@ pub struct Command {
 }
 
 impl Command {
-    fn to_game(&self) -> Vec<(String, crate::nbt::Tag)> {
-        use crate::nbt::Tag;
+    fn to_game(&self) -> Vec<(String, Tag)> {
         let flag = |b: bool| Tag::Byte(i8::from(b));
         let mut out = vec![("Command".to_owned(), Tag::String(self.command.clone())), ("SuccessCount".to_owned(), Tag::Int(self.success)), ("TrackOutput".to_owned(), flag(self.track)), ("UpdateLastExecution".to_owned(), flag(true)), ("powered".to_owned(), flag(self.powered)), ("conditionMet".to_owned(), flag(self.condition_met)), ("auto".to_owned(), flag(self.auto))];
         out.extend(self.name.clone().map(|n| ("CustomName".to_owned(), Tag::String(n))));
@@ -227,8 +228,7 @@ impl Command {
         out
     }
 
-    fn from_game(tag: &crate::nbt::Tag) -> Self {
-        use crate::nbt::Tag;
+    fn from_game(tag: &Tag) -> Self {
         let text = |k: &str| match tag.get(k) {
             Some(Tag::String(s)) => Some(s.clone()),
             Some(t) => t.get("text").and_then(Tag::as_str).map(str::to_owned),
@@ -241,6 +241,94 @@ impl Command {
 
 /// The id of command blocks in the `block_entity_type` registry.
 pub const COMMAND_TYPE: i32 = 23;
+/// Heads, campfires, decorated pots and jukeboxes there.
+pub const SKULL_TYPE: i32 = 16;
+pub const CAMPFIRE_TYPE: i32 = 32;
+pub const POT_TYPE: i32 = 41;
+pub const JUKEBOX_TYPE: i32 = 4;
+
+/// The kinds of block that carry data, by their place in the `block_entity_type` registry.
+const KINDS: [&str; 49] = [
+    "furnace", "chest", "trapped_chest", "ender_chest", "jukebox", "dispenser", "dropper", "sign", "hanging_sign", "mob_spawner", "creaking_heart", "piston",
+    "brewing_stand", "enchanting_table", "end_portal", "beacon", "skull", "daylight_detector", "hopper", "comparator", "banner", "structure_block", "end_gateway",
+    "command_block", "shulker_box", "conduit", "barrel", "smoker", "blast_furnace", "lectern", "bell", "jigsaw", "campfire", "beehive", "sculk_sensor",
+    "calibrated_sculk_sensor", "sculk_catalyst", "sculk_shrieker", "chiseled_bookshelf", "shelf", "brushable_block", "decorated_pot", "crafter", "trial_spawner",
+    "vault", "test_block", "test_instance_block", "copper_golem_statue", "potent_sulfur",
+];
+
+/// What kind of data a block carries, by its name (its number in the `block_entity_type` registry).
+pub fn kind_of(name: &str) -> Option<i32> {
+    let kind = match name {
+        "spawner" => "mob_spawner",
+        "moving_piston" => "piston",
+        "piston" => return None,
+        "bee_nest" => "beehive",
+        "suspicious_sand" | "suspicious_gravel" => "brushable_block",
+        "chain_command_block" | "repeating_command_block" => "command_block",
+        "soul_campfire" => "campfire",
+        n if n.ends_with("copper_chest") => "chest",
+        n if n.ends_with("_hanging_sign") => "hanging_sign",
+        n if n.ends_with("_sign") => "sign",
+        n if n.ends_with("_banner") => "banner",
+        n if n.ends_with("_shulker_box") => "shulker_box",
+        n if n.ends_with("_shelf") => "shelf",
+        n if n.ends_with("copper_golem_statue") => "copper_golem_statue",
+        n if (n.ends_with("_skull") || n.ends_with("_head")) && n != "piston_head" => "skull",
+        n => n,
+    };
+    KINDS.iter().position(|k| *k == kind).map(|k| k as i32)
+}
+
+/// What kind of data each block state carries (one more than its number; 0 for none).
+pub fn kinds(blocks: &crate::world::WorldBlocks) -> &'static [u8] {
+    static OF: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    OF.get_or_init(|| (0..blocks.states()).map(|s| kind_of(blocks.name_of(s as u16)).map_or(0, |k| k as u8 + 1)).collect())
+}
+
+/// What a block shows besides its state: a banner's patterns, a pot's sherds, whose head it is.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub kind: i32,
+    pub data: Vec<(String, Tag)>,
+}
+
+/// Food on a campfire: what lies on it, and how long each has cooked and takes.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Campfire {
+    pub items: [Vec<u8>; 4],
+    pub cooked: [i32; 4],
+    pub takes: [i32; 4],
+}
+
+impl Default for Campfire {
+    fn default() -> Self {
+        Self { items: std::array::from_fn(|_| EMPTY.to_vec()), cooked: [0; 4], takes: [0; 4] }
+    }
+}
+
+impl Campfire {
+    fn items_tag(&self) -> Tag {
+        Tag::List(self.items.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect())
+    }
+}
+
+/// A jukebox (its record is kept with the other stores, one slot long).
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Jukebox {
+    /// The ticks its song has played for, while it plays.
+    pub since: Option<i64>,
+    /// The slot of the chest on top the record came from.
+    pub playlist: Option<i32>,
+}
+
+/// A stack as the game saves one that is by itself, not in a list of slots.
+fn lone_item(stack: &[u8]) -> Option<Tag> {
+    let mut tag = crate::playerdata::item_tag(0, stack)?;
+    if let Tag::Compound(f) = &mut tag {
+        f.retain(|(k, _)| k != "Slot");
+    }
+    Some(tag)
+}
 
 /// Every block entity of the world.
 #[derive(Default)]
@@ -251,8 +339,10 @@ pub struct BlockEntities {
     furnaces: Mutex<BTreeMap<Pos, Furnace>>,
     /// Where crops that are still growing stand.
     crops: Mutex<std::collections::BTreeSet<Pos>>,
-    /// Where banners stand (plain ones: their colour is the block's).
-    banners: Mutex<std::collections::BTreeSet<Pos>>,
+    /// Banners, heads and decorated pots.
+    shown: Mutex<BTreeMap<Pos, Shown>>,
+    campfires: Mutex<BTreeMap<Pos, Campfire>>,
+    jukeboxes: Mutex<BTreeMap<Pos, Jukebox>>,
     /// Spawners given a creature by a spawn egg (generated ones are known from the world).
     spawners: Mutex<BTreeMap<Pos, String>>,
     /// Each player's ender chest, by their id.
@@ -339,10 +429,110 @@ impl BlockEntities {
         }
     }
 
-    /// A banner was placed: the client draws it from its block entity.
-    pub fn add_banner(&self, pos: Pos) {
-        self.banners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
+    fn shown_all(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Shown>> {
+        self.shown.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn campfires(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Campfire>> {
+        self.campfires.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn jukeboxes(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Jukebox>> {
+        self.jukeboxes.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether anything is kept for the block at `pos`.
+    pub fn knows(&self, pos: Pos) -> bool {
+        self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos) || self.commands().contains_key(&pos) || self.shown_all().contains_key(&pos) || self.campfires().contains_key(&pos) || self.jukeboxes().contains_key(&pos)
+    }
+
+    /// Makes what a banner, head, pot, campfire or jukebox put down keeps, from what its
+    /// item carries (`data`, as the game would save it with the block). False for other blocks.
+    pub fn put(&self, pos: Pos, block: &str, data: Vec<(String, Tag)>) -> bool {
+        let Some(kind) = kind_of(block).filter(|k| matches!(*k, BANNER_TYPE | SKULL_TYPE | POT_TYPE | CAMPFIRE_TYPE | JUKEBOX_TYPE)) else { return false };
+        self.remove(pos);
+        let mut tag = vec![("id".to_owned(), Tag::String(format!("minecraft:{}", KINDS[kind as usize]))), ("x".to_owned(), Tag::Int(pos.0)), ("y".to_owned(), Tag::Int(pos.1)), ("z".to_owned(), Tag::Int(pos.2))];
+        tag.extend(data);
+        self.take_in_from_game(&[Tag::Compound(tag)]);
         self.changed(pos);
+        true
+    }
+
+    /// What a banner, head or pot at `pos` shows.
+    pub fn shown(&self, pos: Pos) -> Option<Shown> {
+        self.shown_all().get(&pos).cloned()
+    }
+
+    /// What kind of these the block at `pos` was when it was put down.
+    pub fn shows(&self, pos: Pos) -> Option<i32> {
+        self.shown_all().get(&pos).map(|s| s.kind)
+    }
+
+    pub fn campfire(&self, pos: Pos) -> Option<Campfire> {
+        self.campfires().get(&pos).cloned()
+    }
+
+    /// Puts one piece of food on a campfire, to cook for so many ticks. False if it is full.
+    pub fn lay_on_campfire(&self, pos: Pos, food: Vec<u8>, ticks: i32) -> bool {
+        let mut all = self.campfires();
+        let fire = all.entry(pos).or_default();
+        let Some(i) = fire.items.iter().position(|s| crate::container::item_of(s).is_none()) else { return false };
+        (fire.items[i], fire.cooked[i], fire.takes[i]) = (food, 0, ticks);
+        drop(all);
+        self.changed(pos);
+        true
+    }
+
+    /// Cooks on every campfire for one tick: `lit` says whether the one at a place burns
+    /// (`None` where the land is not loaded). Returns what is done, and where.
+    pub fn tick_campfires(&self, lit: impl Fn(Pos) -> Option<bool>) -> Vec<(Pos, Vec<u8>)> {
+        let (mut done, mut busy) = (Vec::new(), Vec::new());
+        for (pos, fire) in self.campfires().iter_mut() {
+            if !(0..4).any(|i| fire.cooked[i] > 0 || crate::container::item_of(&fire.items[i]).is_some()) {
+                continue;
+            }
+            let Some(lit) = lit(*pos) else { continue };
+            for i in 0..4 {
+                if !lit {
+                    fire.cooked[i] = (fire.cooked[i] - 2).clamp(0, fire.takes[i].max(0));
+                } else if let Some(item) = crate::container::item_of(&fire.items[i]) {
+                    fire.cooked[i] += 1;
+                    if fire.cooked[i] >= fire.takes[i] {
+                        let raw = std::mem::replace(&mut fire.items[i], EMPTY.to_vec());
+                        fire.cooked[i] = 0;
+                        done.push((*pos, crate::crafting::table().cook(item, 3).map_or(raw, |r| r.made.stack().to_raw())));
+                    }
+                }
+            }
+            busy.push((pos.0 >> 4, pos.2 >> 4));
+        }
+        if !busy.is_empty() {
+            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            self.touched.lock().unwrap_or_else(|e| e.into_inner()).extend(busy);
+        }
+        done
+    }
+
+    /// Every jukebox there is.
+    pub fn all_jukeboxes(&self) -> Vec<(Pos, Jukebox)> {
+        self.jukeboxes().iter().map(|(p, j)| (*p, *j)).collect()
+    }
+
+    pub fn jukebox(&self, pos: Pos) -> Option<Jukebox> {
+        self.jukeboxes().get(&pos).copied()
+    }
+
+    /// Changes how a jukebox is getting on. `save` for more than its song going on.
+    pub fn set_jukebox(&self, pos: Pos, now: Jukebox, save: bool) {
+        self.jukeboxes().insert(pos, now);
+        if save {
+            self.changed(pos);
+        }
+    }
+
+    /// What lies in a block that holds things: a chest and its like, a furnace, a campfire.
+    pub fn contents(&self, pos: Pos) -> Option<Vec<Vec<u8>>> {
+        self.chest(pos).or_else(|| self.furnace(pos).map(|f| f.items.to_vec())).or_else(|| self.campfire(pos).map(|f| f.items.to_vec()))
     }
 
     /// A spawn egg was used on a spawner: it makes `creature` from now on.
@@ -465,7 +655,7 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.banners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos) | self.spawners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos).is_some();
+        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.spawners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos).is_some();
         if gone {
             self.changed(pos);
         }
@@ -489,8 +679,8 @@ impl BlockEntities {
     /// `block_entities`): signs, the things that hold items, furnaces, spawners given a
     /// creature, and banners. `block_at` names the block at a place, which decides what a
     /// store of items is to the game (a chest, a barrel, a hopper...).
-    pub fn to_game(&self, chunk: (i32, i32), block_at: &dyn Fn(Pos) -> Option<&'static str>) -> Vec<crate::nbt::Tag> {
-        use crate::nbt::{Tag, compound};
+    pub fn to_game(&self, chunk: (i32, i32), block_at: &dyn Fn(Pos) -> Option<&'static str>) -> Vec<Tag> {
+        use crate::nbt::compound;
         let inside = |(x, _, z): &Pos| (x >> 4, z >> 4) == chunk;
         let head = |id: &str, (x, y, z): Pos| vec![("id".to_owned(), Tag::String(format!("minecraft:{id}"))), ("x".to_owned(), Tag::Int(x)), ("y".to_owned(), Tag::Int(y)), ("z".to_owned(), Tag::Int(z)), ("keepPacked".to_owned(), Tag::Byte(0))];
         let items = |stacks: &[Vec<u8>]| Tag::List(stacks.iter().enumerate().filter_map(|(i, s)| crate::playerdata::item_tag(i as i8, s)).collect());
@@ -508,7 +698,10 @@ impl BlockEntities {
         }
         for (pos, stacks) in self.chests().iter().filter(|(p, _)| inside(p)) {
             let id = match block_at(*pos) {
-                Some(n @ ("chest" | "trapped_chest" | "barrel" | "hopper" | "dispenser" | "dropper" | "crafter")) => n,
+                // (With the rest of what they keep, below.)
+                Some("decorated_pot" | "jukebox") => continue,
+                Some(n) if n.ends_with("copper_chest") => "chest",
+                Some(n @ ("chest" | "trapped_chest" | "barrel" | "hopper" | "dispenser" | "dropper" | "crafter" | "brewing_stand")) => n,
                 Some(n) if n.ends_with("shulker_box") => "shulker_box",
                 _ => continue,
             };
@@ -533,16 +726,33 @@ impl BlockEntities {
             tag.push(("SpawnData".to_owned(), compound([("entity", compound([("id", Tag::String(format!("minecraft:{creature}")))]))])));
             out.push(Tag::Compound(tag));
         }
-        for pos in self.banners.lock().unwrap_or_else(|e| e.into_inner()).iter().filter(|p| inside(p)) {
-            out.push(Tag::Compound(head("banner", *pos)));
+        let lone = |pos: &Pos| self.chests().get(pos).and_then(|s| lone_item(s.first()?));
+        for (pos, shown) in self.shown_all().iter().filter(|(p, _)| inside(p)) {
+            let mut tag = head(KINDS[shown.kind as usize], *pos);
+            tag.extend(shown.data.iter().cloned());
+            if shown.kind == POT_TYPE {
+                tag.extend(lone(pos).map(|i| ("item".to_owned(), i)));
+            }
+            out.push(Tag::Compound(tag));
+        }
+        for (pos, fire) in self.campfires().iter().filter(|(p, _)| inside(p)) {
+            let mut tag = head("campfire", *pos);
+            tag.extend([("Items".to_owned(), fire.items_tag()), ("CookingTimes".to_owned(), Tag::IntArray(fire.cooked.to_vec())), ("CookingTotalTimes".to_owned(), Tag::IntArray(fire.takes.to_vec()))]);
+            out.push(Tag::Compound(tag));
+        }
+        for (pos, jukebox) in self.jukeboxes().iter().filter(|(p, _)| inside(p)) {
+            let mut tag = head("jukebox", *pos);
+            tag.extend(lone(pos).map(|i| ("RecordItem".to_owned(), i)));
+            tag.extend(jukebox.since.map(|t| ("ticks_since_song_started".to_owned(), Tag::Long(t))));
+            tag.extend(jukebox.playlist.map(|p| ("playlist_position".to_owned(), Tag::Int(p))));
+            out.push(Tag::Compound(tag));
         }
         out
     }
 
     /// Takes in block entities the game (or Paper) saved with a chunk, where nothing is
     /// known at that place already.
-    pub fn take_in_from_game(&self, list: &[crate::nbt::Tag]) {
-        use crate::nbt::Tag;
+    pub fn take_in_from_game(&self, list: &[Tag]) {
         for tag in list {
             let n = |k: &str| tag.get(k).and_then(Tag::as_int);
             let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) else { continue };
@@ -560,8 +770,7 @@ impl BlockEntities {
                 }
                 out
             };
-            let known = self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos) || self.commands().contains_key(&pos);
-            if known {
+            if self.knows(pos) {
                 continue;
             }
             match id {
@@ -609,8 +818,35 @@ impl BlockEntities {
                         self.spawners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos, creature.trim_start_matches("minecraft:").to_owned());
                     }
                 }
-                "banner" => {
-                    self.banners.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
+                "brewing_stand" => {
+                    self.chests().insert(pos, stacks(5));
+                }
+                "banner" | "skull" | "decorated_pot" => {
+                    let (kind, keeps): (i32, &[&str]) = match id {
+                        "banner" => (BANNER_TYPE, &["patterns", "CustomName", "components"]),
+                        "skull" => (SKULL_TYPE, &["profile", "note_block_sound", "custom_name", "components"]),
+                        _ => (POT_TYPE, &["sherds", "components"]),
+                    };
+                    if kind == POT_TYPE {
+                        let item = tag.get("item").and_then(crate::playerdata::item_from_tag).unwrap_or_else(|| EMPTY.to_vec());
+                        self.chests().insert(pos, vec![item]);
+                    }
+                    let data = keeps.iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).collect();
+                    self.shown_all().insert(pos, Shown { kind, data });
+                }
+                "campfire" => {
+                    let items: [Vec<u8>; 4] = stacks(4).try_into().unwrap_or_default();
+                    let times = |k: &str| -> [i32; 4] {
+                        let all = tag.get(k).map(crate::script::snbt::entries).unwrap_or_default();
+                        std::array::from_fn(|i| all.get(i).and_then(Tag::as_int).unwrap_or(0))
+                    };
+                    self.campfires().insert(pos, Campfire { items, cooked: times("CookingTimes"), takes: times("CookingTotalTimes") });
+                }
+                "jukebox" => {
+                    let record = tag.get("RecordItem").and_then(crate::playerdata::item_from_tag).unwrap_or_else(|| EMPTY.to_vec());
+                    self.chests().insert(pos, vec![record]);
+                    let since = if let Some(Tag::Long(t)) = tag.get("ticks_since_song_started") { Some(*t) } else { None };
+                    self.jukeboxes().insert(pos, Jukebox { since, playlist: n("playlist_position") });
                 }
                 _ => continue,
             }
@@ -627,8 +863,8 @@ impl BlockEntities {
         let mut out: Vec<Entry> = signs.range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect();
         // A command block's command is only shown to one who opens it.
         out.extend(self.commands().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, _)| (*pos, COMMAND_TYPE, vec![10, 0])));
-        // A banner with no patterns: an empty compound.
-        out.extend(self.banners.lock().unwrap_or_else(|e| e.into_inner()).range(low..=high).filter(|pos| inside(pos)).map(|pos| (*pos, BANNER_TYPE, vec![10, 0])));
+        out.extend(self.shown_all().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind, crate::nbt::write_network(&Tag::Compound(s.data.clone())))));
+        out.extend(self.campfires().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, f)| (*pos, CAMPFIRE_TYPE, crate::nbt::write_network(&crate::nbt::compound([("Items", f.items_tag())])))));
         out.extend(self.spawners.lock().unwrap_or_else(|e| e.into_inner()).range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, c)| (*pos, SPAWNER_TYPE, spawner_nbt(c))));
         out
     }
@@ -662,7 +898,7 @@ impl BlockEntities {
             let n = |k: &str| entry[k].as_i64().map(|v| v as i32);
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
                 let mut items: Vec<Vec<u8>> = entry["items"].as_array().map(|a| a.iter().map(|h| from_hex(h.as_str().unwrap_or(""))).collect()).unwrap_or_default();
-                if !matches!(items.len(), 5 | 9) {
+                if !matches!(items.len(), 1 | 5 | 9) {
                     items.resize(CHEST_SLOTS, EMPTY.to_vec());
                 }
                 this.chests().insert((x, y, z), items);
@@ -678,7 +914,24 @@ impl BlockEntities {
         }
         for entry in root.get("banners").and_then(Value::as_array).into_iter().flatten() {
             if let (Some(x), Some(y), Some(z)) = (entry[0].as_i64(), entry[1].as_i64(), entry[2].as_i64()) {
-                this.banners.lock().unwrap_or_else(|e| e.into_inner()).insert((x as i32, y as i32, z as i32));
+                this.shown_all().insert((x as i32, y as i32, z as i32), Shown { kind: BANNER_TYPE, data: Vec::new() });
+            }
+        }
+        let place = |v: &Value| Some((v[0].as_i64()? as i32, v[1].as_i64()? as i32, v[2].as_i64()? as i32));
+        for entry in root.get("shown").and_then(Value::as_array).into_iter().flatten() {
+            if let (Some(pos), Some(kind), Some((Tag::Compound(data), _))) = (place(entry), entry[3].as_i64().filter(|k| (0..KINDS.len() as i64).contains(k)), crate::nbt::read_network(&from_hex(entry[4].as_str().unwrap_or("")))) {
+                this.shown_all().insert(pos, Shown { kind: kind as i32, data });
+            }
+        }
+        for entry in root.get("campfires").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(pos) = place(entry) {
+                let time = |list: usize, i: usize| entry[list][i].as_i64().unwrap_or(0) as i32;
+                this.campfires().insert(pos, Campfire { items: std::array::from_fn(|i| from_hex(entry[3][i].as_str().unwrap_or(""))), cooked: std::array::from_fn(|i| time(4, i)), takes: std::array::from_fn(|i| time(5, i)) });
+            }
+        }
+        for entry in root.get("jukeboxes").and_then(Value::as_array).into_iter().flatten() {
+            if let Some(pos) = place(entry) {
+                this.jukeboxes().insert(pos, Jukebox { since: entry[3].as_i64(), playlist: entry[4].as_i64().map(|p| p as i32) });
             }
         }
         for entry in root.get("crops").and_then(Value::as_array).into_iter().flatten() {
@@ -709,7 +962,10 @@ impl BlockEntities {
         let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind, "used": f.used.iter().map(|(id, n)| (id.to_string(), json!(n))).collect::<serde_json::Map<_, _>>() })).collect();
         let ender: serde_json::Map<String, Value> = self.ender.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(player, items)| (player.clone(), json!(items.iter().map(|i| to_hex(i)).collect::<Vec<_>>()))).collect();
         let commands: Vec<Value> = self.commands().iter().map(|((x, y, z), c)| json!({ "x": x, "y": y, "z": z, "command": c.command, "auto": c.auto, "powered": c.powered, "met": c.condition_met, "success": c.success, "track": c.track, "output": c.output, "name": c.name, "last": c.last })).collect();
-        let text = serde_json::to_string(&json!({ "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "crops": self.crops().iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "banners": self.banners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "spawners": self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|((x, y, z), c)| json!([x, y, z, c])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
+        let shown: Vec<Value> = self.shown_all().iter().map(|((x, y, z), s)| json!([x, y, z, s.kind, to_hex(&crate::nbt::write_network(&Tag::Compound(s.data.clone())))])).collect();
+        let campfires: Vec<Value> = self.campfires().iter().map(|((x, y, z), f)| json!([x, y, z, f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), f.cooked, f.takes])).collect();
+        let jukeboxes: Vec<Value> = self.jukeboxes().iter().map(|((x, y, z), j)| json!([x, y, z, j.since, j.playlist])).collect();
+        let text = serde_json::to_string(&json!({ "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "crops": self.crops().iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|((x, y, z), c)| json!([x, y, z, c])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)

@@ -160,7 +160,7 @@ A world folder from the game or Paper loads as it is: point `world_dir` at it
 (finished chunks only; blocks Titan does not know become air). Titan saves its
 changed chunks back in the same format, with their blocks, their biomes and their
 block entities: signs, chests, barrels, hoppers, dispensers, droppers, shulker
-boxes, furnaces, spawners, banners and command blocks. Block entities saved by
+boxes, furnaces, spawners, banners, heads, decorated pots, campfires, jukeboxes and command blocks. Block entities saved by
 the game or Paper are read back too. The game recalculates light and height
 maps when it loads the chunks.
 

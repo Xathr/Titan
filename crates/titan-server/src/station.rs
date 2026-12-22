@@ -14,7 +14,11 @@ pub enum Station {
     Grindstone,
     Stonecutter,
     Smithing,
-    /// A window whose slots only hold items (loom, cartography table, ...).
+    /// A banner, a dye and perhaps a pattern to go by, and the banner with it on.
+    Loom,
+    /// A map, what is done to it (paper, glass or an empty map), and what comes of that.
+    Cartography,
+    /// A window whose slots only hold items.
     Plain,
     /// A villager's trading window: two payments and what they buy.
     Merchant,
@@ -30,6 +34,8 @@ impl Station {
             "stonecutter" => Self::Stonecutter,
             "smithing_table" => Self::Smithing,
             "enchanting_table" => Self::Enchanting,
+            "loom" => Self::Loom,
+            "cartography_table" => Self::Cartography,
             _ => Self::Plain,
         }
     }
@@ -84,6 +90,67 @@ fn write_varint(out: &mut Vec<u8>, mut v: u32) {
     out.push(v as u8);
 }
 
+/// The patterns a loom offers (their numbers), in the order the client lists them: those any
+/// banner may have, or the one the pattern lying in it is for.
+pub fn patterns_for(item: &Stack) -> Vec<i32> {
+    static TAGS: std::sync::OnceLock<Vec<(&'static str, Vec<i32>)>> = std::sync::OnceLock::new();
+    let tags = TAGS.get_or_init(|| {
+        let text = include_str!("../data/tags.txt").split_once("[banner_pattern]\n").map_or("", |t| t.1);
+        text.lines().take_while(|l| !l.starts_with('[')).map(|l| {
+            let mut words = l.split(' ');
+            (words.next().unwrap_or(""), words.filter_map(|w| w.parse().ok()).collect())
+        }).collect()
+    });
+    let tag = if item.is_empty() {
+        "no_item_required".to_owned()
+    } else {
+        match crate::drops::item_name(item.item).and_then(|n| n.strip_suffix("_banner_pattern")) {
+            Some(name) => format!("pattern_item/{name}"),
+            None => return Vec::new(),
+        }
+    };
+    let mut all = tags.iter().find(|t| t.0 == tag).map_or_else(Vec::new, |t| t.1.clone());
+    // And what the packs add to it.
+    if crate::extras::get().has_tags("banner_pattern") {
+        for (name, ids) in crate::extras::get().tags("banner_pattern", &|n| crate::config_data::registry_entry_id("banner_pattern", n)) {
+            if name == tag {
+                all.extend(ids.into_iter().filter(|i| !all.contains(i)).collect::<Vec<_>>());
+            }
+        }
+    }
+    all
+}
+
+/// Whether a thing may lie in an input slot of a loom or cartography table.
+pub fn fits(station: Station, i: usize, item: &Stack) -> bool {
+    let Some(name) = crate::drops::item_name(item.item) else { return false };
+    match (station, i) {
+        (Station::Loom, 0) => name.ends_with("_banner"),
+        (Station::Loom, 1) => crate::crafting::dye(item.item).is_some(),
+        (Station::Loom, _) => name.ends_with("_banner_pattern"),
+        (Station::Cartography, 0) => crate::maps::id_of(&item.to_raw()).is_some(),
+        (Station::Cartography, _) => matches!(name, "paper" | "map" | "glass_pane"),
+        _ => true,
+    }
+}
+
+/// What a map becomes on a cartography table (`setupResultSlot`): of more land with paper,
+/// as it is for good with a pane of glass, two of it with an empty map. `maps` is what is
+/// known of the maps there: the number of each, its scale and whether it is locked.
+pub fn charted(map: &Stack, with: &Stack, maps: &[(i32, u8, bool)]) -> Stack {
+    if map.is_empty() || with.is_empty() {
+        return Stack::EMPTY;
+    }
+    let Some((_, scale, locked)) = crate::maps::id_of(&map.to_raw()).and_then(|id| maps.iter().find(|m| m.0 == id)).copied() else { return Stack::EMPTY };
+    let one = Stack { count: 1, ..map.clone() };
+    match crate::drops::item_name(with.item) {
+        Some("paper") if !locked && scale < 4 && crate::drops::item_name(map.item) == Some("filled_map") => crate::crafting::map_to_finish(&one, 1),
+        Some("glass_pane") if !locked => crate::crafting::map_to_finish(&one, 0),
+        Some("map") => Stack { count: 2, ..one },
+        _ => Stack::EMPTY,
+    }
+}
+
 /// What the inputs make, and what it costs in levels (anvil only).
 /// `pick` is the stonecutter's chosen option; `rename` the anvil's text box.
 pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str>) -> (Stack, i32) {
@@ -91,7 +158,13 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
     let slot = |i: usize| inputs.get(i).cloned().unwrap_or(Stack::EMPTY);
     match station {
         // A villager's window works out its result from the villager's offers.
-        Station::Plain | Station::Merchant | Station::Enchanting => none,
+        // What a cartography table makes goes by the map too ([`charted`]).
+        Station::Plain | Station::Merchant | Station::Enchanting | Station::Cartography => none,
+        Station::Loom => {
+            let (banner, dye) = (slot(0), slot(1));
+            let pattern = usize::try_from(pick).ok().and_then(|p| patterns_for(&slot(2)).get(p).copied());
+            pattern.filter(|_| !banner.is_empty() && !dye.is_empty()).and_then(|p| crate::crafting::woven(&banner, &dye, p)).map_or(none, |made| (made, 0))
+        }
         Station::Stonecutter | Station::Smithing => recipe(station, inputs, pick).map_or(none, |(_, made)| (made, 0)),
         Station::Grindstone => grindstone(&slot(0), &slot(1)),
         Station::Anvil => anvil(&slot(0), &slot(1), rename).map_or(none, |(made, cost, _)| (made, cost)),
@@ -266,6 +339,8 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
     match station {
         Station::Plain | Station::Merchant | Station::Enchanting => {}
         Station::Stonecutter => inputs.iter_mut().take(1).for_each(one_less),
+        // (The pattern to go by is not used up.)
+        Station::Loom | Station::Cartography => inputs.iter_mut().take(2).for_each(one_less),
         Station::Smithing => inputs.iter_mut().for_each(one_less),
         Station::Anvil if inputs.len() >= 2 && crate::iteminfo::mends(inputs[0].item, inputs[1].item) => {
             // Only as much material as the mending took.

@@ -101,6 +101,8 @@ enum Role {
     Target,
     Rod,
     Sensor,
+    /// Gives power while its record plays; it carries strong power on, too.
+    Jukebox,
     /// Runs its command when powered.
     Command,
 }
@@ -122,6 +124,7 @@ impl Role {
             "piston" | "sticky_piston" => Role::Piston,
             "note_block" => Role::NoteBlock,
             "tnt" => Role::Tnt,
+            "jukebox" => Role::Jukebox,
             "dispenser" => Role::Dispenser,
             "dropper" => Role::Dropper,
             "hopper" => Role::Hopper,
@@ -149,7 +152,7 @@ impl Role {
 
     /// Parts that do something when the power round them changes.
     fn reacts(self) -> bool {
-        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Daylight | Role::Target | Role::Rod | Role::Sensor)
+        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Daylight | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox)
     }
 }
 
@@ -243,7 +246,7 @@ impl<'a> View<'a> {
     }
 
     fn conductor(&self, p: Pos) -> bool {
-        self.role(p) == Role::Conductor
+        matches!(self.role(p), Role::Conductor | Role::Jukebox)
     }
 
     fn set(&self, p: Pos, changes: &[(&str, &str)]) -> bool {
@@ -336,7 +339,11 @@ impl<'a> View<'a> {
     /// The power reaching `p` from the block a step `d` from it.
     fn power_from(&self, p: Pos, d: Dir, wires: bool) -> u8 {
         let q = add(p, d);
-        if self.conductor(q) { self.strong_into(q, wires) } else { self.signal(q, neg(d), false, wires) }
+        if self.role(q) == Role::Jukebox && crate::blockuse::playing(self.shared, q) {
+            15
+        } else if self.conductor(q) {
+            self.strong_into(q, wires)
+        } else { self.signal(q, neg(d), false, wires) }
     }
 
     /// The most power reaching `p` from any side.
@@ -376,7 +383,7 @@ impl<'a> View<'a> {
             Role::Wire | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Torch | Role::WallTorch | Role::Plate | Role::WeightedPlate | Role::Daylight | Role::Comparator => true,
             Role::Repeater => self.facing(q).is_some_and(|f| f == d || f == neg(d)),
             Role::Observer => self.facing(q) == Some(d),
-            _ => self.state(q).is_some_and(|s| matches!(self.shared.world.blocks().name_of(s), "target" | "trapped_chest" | "lectern")),
+            _ => self.state(q).is_some_and(|s| matches!(self.shared.world.blocks().name_of(s), "target" | "trapped_chest" | "lectern" | "jukebox")),
         }
     }
 
@@ -901,6 +908,7 @@ fn state_signal(v: &View<'_>, p: Pos) -> Option<u8> {
         "lava_cauldron" => 3,
         "cauldron" => 0,
         n if crate::script::blocks::is_command_block(n) => v.shared.world.entities().command(p).map_or(0, |c| c.success.clamp(0, 15) as u8),
+        "jukebox" => crate::blockuse::jukebox_signal(v.shared, p),
         "cake" => (7 - int("bites")?) * 2,
         n if n.ends_with("_cake") => 14,
         "end_portal_frame" => if blocks.property(state, "eye") == Some("true") { 15 } else { 0 },
@@ -1275,7 +1283,7 @@ fn craft(v: &View<'_>, p: Pos) {
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1050, pos: p, data: 0 }), p.0, p.2);
         return;
     };
-    let mut out = vec![if crate::crafting::unfinished_map(&crafted.stack) { shared.maps.zoomed_out(&crafted.stack) } else { crafted.stack.clone() }];
+    let mut out = vec![if crate::crafting::unfinished_map(&crafted.stack) { shared.maps.finished(&crafted.stack) } else { crafted.stack.clone() }];
     // A bucket in a recipe comes out empty after what it made.
     out.extend(crafted.recipe.leaves(&grid).into_iter().filter(|s| !s.is_empty()));
     for slot in items.iter_mut().filter(|s| crate::container::item_of(s).is_some()) {
@@ -1379,8 +1387,8 @@ fn dispense(v: &View<'_>, p: Pos) {
     } else if let (false, Some(mut theirs)) = (dispenser, shared.world.entities().chest(front)) {
         // A dropper facing a container puts the item into it (or keeps it, if it is full).
         let Some(one) = crate::drops::with_count_one(&stack) else { return };
-        if crate::hopper::put(&mut theirs, &one) {
-            shared.world.entities().set_chest(front, theirs);
+        if crate::blockuse::takes(shared, front, &one) && crate::hopper::put(&mut theirs, &one) {
+            crate::blockuse::store_changed(shared, front, theirs);
             sound(shared, "block.dispenser.dispense", p, 1.0, 1.0);
         } else {
             used_up = false;

@@ -8,6 +8,7 @@ mod powers;
 mod anvil;
 mod blockdef;
 mod blockentity;
+mod blockuse;
 mod building;
 mod combat;
 mod commands;
