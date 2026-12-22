@@ -196,6 +196,12 @@ impl Drops {
         self.list().iter().map(|d| d.pos).collect()
     }
 
+    /// Everything there is on the ground, which is then gone.
+    #[cfg(test)]
+    pub fn swept(&self) -> Vec<Vec<u8>> {
+        self.list().drain(..).map(|d| d.stack).collect()
+    }
+
     #[cfg(test)]
     pub fn seen(&self) -> Vec<(i32, Uuid)> {
         self.list().iter().map(|d| (d.id, d.uuid)).collect()
@@ -270,11 +276,35 @@ impl Drops {
             .map(|d| (d.id, d.pos))
     }
 
-    /// Takes one item of a dropped stack off the ground (the rest stay); its name.
-    pub fn take_one(&self, players: &Players, id: i32) -> Option<&'static str> {
+    /// What lies ready to be picked up beside a creature: within `half` of it across, and from its
+    /// feet to `tall` above them.
+    pub fn lying(&self, pos: (f64, f64, f64), half: f64, tall: f64) -> Vec<(i32, Vec<u8>)> {
+        self.list().iter().filter(|d| d.delay == 0 && (d.pos.0 - pos.0).abs() < half + 0.125 && (d.pos.2 - pos.2).abs() < half + 0.125 && d.pos.1 < pos.1 + tall && d.pos.1 + 0.25 > pos.1).map(|d| (d.id, d.stack.clone())).collect()
+    }
+
+    /// Somebody took a dropped stack (one of it, if `one`, and the rest stays).
+    pub fn taken_by(&self, players: &Players, id: i32, collector: i32, one: bool) {
+        let mut list = self.list();
+        let Some(i) = list.iter().position(|d| d.id == id) else { return };
+        let taken = if one { 1 } else { count_of(&list[i].stack) as i32 };
+        players.broadcast(frame(&TakeItemEntity { item: id, collector, count: taken }));
+        match one_less(&list[i].stack).flatten().filter(|_| one) {
+            Some(rest) => {
+                list[i].stack = rest.clone();
+                players.broadcast(frame(&ItemEntityData { entity_id: id, stack: rest }));
+            }
+            None => {
+                list.remove(i);
+                players.broadcast(frame(&RemoveEntities { entity_ids: vec![id] }));
+            }
+        }
+    }
+
+    /// Takes one item of a dropped stack off the ground (the rest stay): it, by itself.
+    pub fn take_one(&self, players: &Players, id: i32) -> Option<Vec<u8>> {
         let mut list = self.list();
         let i = list.iter().position(|d| d.id == id)?;
-        let name = crate::container::item_of(&list[i].stack).and_then(item_name)?;
+        let one = with_count(&list[i].stack, 1)?;
         match one_less(&list[i].stack)? {
             Some(rest) => {
                 list[i].stack = rest.clone();
@@ -285,7 +315,7 @@ impl Drops {
                 players.broadcast(frame(&RemoveEntities { entity_ids: vec![id] }));
             }
         }
-        Some(name)
+        Some(one)
     }
 
     /// Offers each item lying in the block at `cell` to `take`; the ones it

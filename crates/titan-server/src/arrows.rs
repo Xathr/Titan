@@ -212,7 +212,7 @@ pub fn send(shared: &Shared, what: Launch) {
     let flying = Being::flying(kind.name(), id, what.from, shared.dim);
     let by = (what.owner != 0).then_some(what.owner);
     let weapon = if kind == Kind::Trident { &what.stack } else { &what.weapon };
-    // (Asked only for enchanted weapons, which creatures' are not: they shoot with the creatures held.)
+    // (Asked only for enchanted weapons.)
     let plain = crate::enchant::on(weapon).is_empty();
     let pierces = if plain { 0 } else { crate::powers::of_item(shared, weapon, "projectile_piercing", 0.0, Some(&what.stack)).max(0.0) as i32 };
     let loyalty = if plain { 0 } else { crate::powers::of_item(shared, weapon, "trident_return_acceleration", 0.0, None).clamp(0.0, 127.0) as i32 };
@@ -220,14 +220,6 @@ pub fn send(shared: &Shared, what: Launch) {
     let mut arrow = Arrow { core, kind, owner: what.owner, owned: None, glow: 200, age: 0, stuck: None, rested: 0, shakes: 0, pierces, been: Vec::new(), lit: if lit { 2000 } else { 0 }, clear: false, loyalty, spent: false, returning: false, what };
     things::born(shared, &mut arrow);
     shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).push(arrow);
-}
-
-/// A creature looses an arrow that gives `effect` to whoever it hits, as hard as the
-/// difficulty has it (`setBaseDamageFromMob`).
-pub fn shoot_with(shared: &Shared, owner: i32, from: Vec3, vel: Vec3, effect: Option<crate::effects::Effect>) {
-    let Some(arrow) = crate::drops::item_named("arrow") else { return };
-    let base = 2.0 + f64::from(shared.rules.difficulty()) * 0.11 + (shared.drops.roll() - shared.drops.roll()) * 0.574_25;
-    send(shared, Launch { base, owner, effect, ..Launch::of(Stack::new(arrow, 1), from, vel) });
 }
 
 /// The velocity that sends an arrow from `from` towards `at`, the way a skeleton aims.
@@ -589,7 +581,7 @@ impl Arrow {
             true
         } else {
             let from = (self.pos.0 - away.0, self.pos.1, self.pos.2 - away.1);
-            let hurt = !shared.mobs.arrow_proof(body.id) && shared.mobs.struck(shared, body.id, &Wound { from, by: self.what.by, cause, damage: damage as f32, reach: f64::MAX, push: 0.0, weapon: Some(&weapon), direct: Some(me) }) == Hurt::Yes;
+            let hurt = !shared.mobs.arrow_proof(body.id) && shared.mobs.struck(shared, body.id, &Wound { from, by: self.what.by, cause, damage: damage as f32, reach: f64::MAX, push: 0.0, weapon: Some(&weapon), direct: Some(me), other: (self.owner != 0 && self.what.by.is_none()).then_some(self.owner) }) == Hurt::Yes;
             if hurt {
                 if self.lit > 0 {
                     shared.mobs.ignite(shared, body.id, 100);
@@ -616,6 +608,11 @@ impl Arrow {
         self.vel = (-self.vel.0 * 0.1, -self.vel.1 * 0.1, -self.vel.2 * 0.1);
         self.sync(shared);
         Some(true)
+    }
+
+    #[cfg(test)]
+    pub fn burns(&self) -> bool {
+        self.lit > 0
     }
 
     fn sound(&self) -> &'static str {

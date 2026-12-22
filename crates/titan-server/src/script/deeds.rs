@@ -1078,7 +1078,7 @@ fn put_stack(src: &Source, b: &Being, slot: usize, stack: &[u8]) -> bool {
             home.world.entities().set_ender(&who, all);
             true
         }
-        (Who::Creature, 300..=307) => home.mobs.equip(&home, b.id, (slot - 300) as u8, if empty { None } else { crate::container::item_of(stack).and_then(crate::drops::item_name) }),
+        (Who::Creature, 300..=307) => home.mobs.equip(&home, b.id, (slot - 300) as u8, if empty { &[0] } else { stack }),
         (Who::Prop, 300..=305) if b.kind == "armor_stand" => home.props.set_stack(&home, b.id, slot - 300, if empty { &[0] } else { stack }),
         (Who::Prop, 0 | 300) if b.kind != "armor_stand" => home.props.set_stack(&home, b.id, 0, if empty { &[0] } else { stack }),
         (Who::Thing, 0..=26) => {

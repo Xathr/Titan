@@ -1166,7 +1166,7 @@ fn enchantments(data: &Path, components: &Path, ids: &HashMap<String, i32>, item
             let _ = writeln!(out, "X {id} {}", join(&list_of(exclusive, enchantment_tags, ids)));
         }
     }
-    for tag in ["on_random_loot", "tradeable", "in_enchanting_table", "on_traded_equipment", "treasure", "curse", "double_trade_price"] {
+    for tag in ["on_random_loot", "on_mob_spawn_equipment", "tradeable", "in_enchanting_table", "on_traded_equipment", "treasure", "curse", "double_trade_price"] {
         let _ = writeln!(out, "G {tag} {}", join(enchantment_tags.get(tag).map_or(&[][..], Vec::as_slice)));
     }
     let mut values: Vec<(i32, i64)> = Vec::new();

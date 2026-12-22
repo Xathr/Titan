@@ -622,6 +622,11 @@ impl Shared {
         self.announce(&changed);
     }
 
+    #[cfg(test)]
+    pub fn age_for_tests(&self, ticks: i64) {
+        self.world_ticks.store(ticks, Ordering::Relaxed);
+    }
+
     pub fn world_ticks(&self) -> i64 {
         self.world_ticks.load(Ordering::Relaxed)
     }

@@ -139,7 +139,7 @@ fn draw(shared: &Shared, who: Uuid, weapon: &Stack, crossbow: bool, selected: u8
 
 /// The way each of several shots goes, in degrees to the side: the first straight, the next to
 /// either side of it (`ProjectileWeaponItem.shoot`).
-fn spread(count: usize, most: f64) -> Vec<f64> {
+pub fn spread(count: usize, most: f64) -> Vec<f64> {
     let step = if count <= 1 { 0.0 } else { 2.0 * most / (count - 1) as f64 };
     let off = count.saturating_sub(1).checked_rem(2).unwrap_or(0) as f64 * step / 2.0;
     (0..count).map(|i| off + if i % 2 == 0 { 1.0 } else { -1.0 } * i.div_ceil(2) as f64 * step).collect()

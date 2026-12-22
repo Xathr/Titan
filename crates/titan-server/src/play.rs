@@ -1541,6 +1541,12 @@ where
                         let direct = blow.direct.map(|kind| crate::script::Being::flying(kind, 0, victim.pos, shared.dim));
                         crate::powers::Strike { cause: blow.cause, victim, by, direct, weapon: &weapon }
                     });
+                    // A creature's enchanted weapon does its part here.
+                    let mut blow = blow;
+                    if let Some((plain, strike)) = blow.unweighed.zip(strike.as_ref()) {
+                        blow.amount = shared.rules.monster_damage(strike.weigh(&shared, "damage", f64::from(plain)) as f32);
+                        blow.push = blow.push.map(|p| crate::melee::player_push(p, strike.weigh(&shared, "knockback", 0.0) / 2.0));
+                    }
                     let immune = !bypasses && strike.as_ref().is_some_and(|s| shared.players.look_of(slot.uuid()).is_some_and(|l| s.immune(&shared, &l.gear)));
                     if !immune && (bypasses || recent.is_none_or(|before| blow.amount > before)) {
                         let lands = if bypasses { blow.amount } else { blow.amount - recent.unwrap_or(0.0) };

@@ -193,6 +193,13 @@ fn given(stack: &crate::menu::Stack) -> Vec<Given> {
     own(stack.item).to_vec()
 }
 
+/// How much an item in a slot adds to an attribute, from nothing.
+pub fn adds(stack: &crate::menu::Stack, slot: &str, attribute: &str) -> f64 {
+    let Some(id) = id_of(attribute) else { return 0.0 };
+    let laid = given(stack).into_iter().filter(|(group, of, _)| *of == id && takes_in(group, slot)).map(|(.., laid)| laid).collect();
+    Instance { base: Some(0.0), laid }.value(0.0)
+}
+
 fn read(m: &Tag) -> Option<Given> {
     let text = |key: &str| m.get(key).and_then(Tag::as_str);
     let how = match text("operation")? {

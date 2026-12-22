@@ -56,7 +56,7 @@ pub struct Done {
 /// The push for a player struck from `(dx, dz)`: the blow's 0.4, which any further push halves
 /// and then adds to, as `LivingEntity.knockback` does twice over. The length of what comes
 /// back, times 0.4, is how far across they go.
-fn player_push((dx, dz): (f64, f64), push: f64) -> (f64, f64) {
+pub fn player_push((dx, dz): (f64, f64), push: f64) -> (f64, f64) {
     // (Two in the very same spot go any way.)
     let (dx, dz) = if dx.hypot(dz) < 1.0e-4 { f64::from(crate::enchant::chance(360)).to_radians().sin_cos() } else { (dx, dz) };
     let flat = dx.hypot(dz);

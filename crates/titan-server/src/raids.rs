@@ -235,10 +235,14 @@ impl Raids {
                 };
                 // The bonus wave is the last of the table's (a seventh-wave muster), as the game makes it.
                 let index = (wave as usize).min(7);
+                // Stronger omens enchant more of them; one of them leads.
+                let odds = [0.0, 0.0, 0.1, 0.25, 0.5, 0.75][usize::from(r.omen.min(5))];
+                let mut led = false;
                 for (name, counts) in WAVES {
                     for _ in 0..counts[index] {
                         let at = (spot.0 + f64::from(r.raiders.len() as i32 % 3) - 1.0, spot.1, spot.2 + f64::from(r.raiders.len() as i32 / 3 % 3) - 1.0);
-                        if let Some(id) = shared.mobs.summon_toward(shared, name, at, (r.center.0, r.center.2)) {
+                        if let Some((id, leads)) = shared.mobs.summon_toward(shared, name, at, (r.center.0, r.center.2), (wave, odds, !led)) {
+                            led |= leads;
                             r.raiders.push(id);
                         }
                     }

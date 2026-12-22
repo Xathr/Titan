@@ -202,7 +202,11 @@ impl Strike<'_> {
 
     /// What enchantments do once a blow has landed: those the victim wears, and then the weapon's.
     pub fn landed(&self, shared: &Shared) {
-        let gear = (self.victim.who == Who::Player).then(|| shared.players.look_of(self.victim.uuid)).flatten().map(|l| l.gear);
+        let gear = match self.victim.who {
+            Who::Player => shared.players.look_of(self.victim.uuid).map(|l| l.gear),
+            Who::Creature => shared.mobs.enchanted_gear(self.victim.id),
+            _ => None,
+        };
         let armed = has(self.weapon, "post_attack");
         if !armed && !gear.as_ref().is_some_and(|g| worn(g, "post_attack").next().is_some()) {
             return;
@@ -311,7 +315,17 @@ fn act(e: &Value, item: &InUse<'_>, on: &Being, at: V3, case: &Case<'_>) {
             }
         }
         Some("change_item_damage") => {
-            let Some(owner) = item.owner.filter(|o| o.who == Who::Player) else { return };
+            let Some(owner) = item.owner else { return };
+            if owner.who == Who::Creature {
+                let slot = if item.held { Some(0) } else { SLOTS.iter().position(|s| s.1 == item.key && s.1.is_some()) };
+                if let Some(slot) = slot {
+                    shared.mobs.wear_gear(shared, owner.id, slot as u8, level("amount") as i32);
+                }
+                return;
+            }
+            if owner.who != Who::Player {
+                return;
+            }
             let key = if item.held { shared.players.held_key(owner.uuid) } else { item.key };
             if let Some(key) = key {
                 crate::wear::change(shared, owner.uuid, key, level("amount") as i32);

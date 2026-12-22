@@ -53,7 +53,7 @@ fn whole(m: &Mob) -> Tag {
     if m.size > 0 {
         put(&mut fields, "Size", Tag::Int(i32::from(m.size) - 1));
     }
-    if m.kind == Kind::Pillager && m.gear.iter().any(|g| g.1 == CAPTAIN_BANNER) {
+    if m.kind.raider() && m.gear.iter().any(|g| g.0 == 5 && g.1 == CAPTAIN_BANNER) {
         put(&mut fields, "PatrolLeader", Tag::Byte(1));
     }
     if matches!(m.kind, Kind::Wolf | Kind::Cat | Kind::Parrot) {
@@ -365,10 +365,11 @@ impl Mobs {
     }
 
     /// Gives a creature something to hold or wear (by the slot's number), or takes it.
-    pub fn equip(&self, shared: &Shared, id: i32, slot: u8, item: Option<&'static str>) -> bool {
+    pub fn equip(&self, shared: &Shared, id: i32, slot: u8, stack: &[u8]) -> bool {
         self.with(id, |m| {
-            m.gear.retain(|g| g.0 != slot);
-            m.gear.extend(item.map(|i| (slot, i)));
+            // (How likely what is there is to fall stays as it was.)
+            let chance = m.gear.iter().position(|g| g.0 == slot).map_or(0.085, |i| m.gear.remove(i).chance());
+            m.gear.extend(Piece::of(slot, crate::menu::Stack::from_raw(stack), chance));
             show_gear(shared, m, &[slot]);
         }).is_some()
     }
@@ -388,7 +389,7 @@ pub fn retag(tags: &mut Vec<String>, tag: &str, add: bool) -> bool {
     true
 }
 
-fn show_gear(shared: &Shared, m: &Mob, emptied: &[u8]) {
+pub(super) fn show_gear(shared: &Shared, m: &Mob, emptied: &[u8]) {
     let mut packet = gear_packet(m);
     packet.entries.extend(emptied.iter().filter(|s| !m.gear.iter().any(|g| g.0 == **s)).map(|s| (*s, vec![0])));
     if !packet.entries.is_empty() {

@@ -406,6 +406,9 @@ pub struct Blow {
     pub striker: Option<Box<crate::script::Being>>,
     /// Whether it knocks a raised shield aside, as an axe does.
     pub axe: bool,
+    /// A creature's blow with an enchanted weapon: how hard it is before that and the difficulty
+    /// have been reckoned in, which is done where it lands.
+    pub unweighed: Option<f32>,
 }
 
 impl Blow {
@@ -417,7 +420,7 @@ impl Blow {
 
 impl Default for Blow {
     fn default() -> Self {
-        Self { amount: 0.0, cause: "generic", by: 0, direct: None, push: None, weapon: Vec::new(), striker: None, axe: false }
+        Self { amount: 0.0, cause: "generic", by: 0, direct: None, push: None, weapon: Vec::new(), striker: None, axe: false, unweighed: None }
     }
 }
 
@@ -1029,7 +1032,7 @@ impl Players {
     }
 
     pub fn targets(&self) -> Vec<(Uuid, (f64, f64, f64))> {
-        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+        self.members().iter().filter(|(_, m)| m.announced && m.health > 0.0 && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
 
     /// Gives a player experience points; their connection tells them. (What they have that
@@ -1058,6 +1061,12 @@ impl Players {
                 m.blow = Some(blow);
             }
         }
+    }
+
+    /// What the last blow they were dealt was (and forgets it).
+    #[cfg(test)]
+    pub fn last_blow(&self, uuid: Uuid) -> Option<&'static str> {
+        self.members().get_mut(&uuid).and_then(|m| m.blow.take()).map(|b| b.cause)
     }
 
     #[cfg(test)]
@@ -1264,7 +1273,7 @@ impl Players {
         let members = self.members();
         members
             .iter()
-            .filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3)
+            .filter(|(_, m)| m.announced && m.health > 0.0 && self.sees(m) && m.game_mode != 3)
             .filter(|(_, m)| (m.motion.x - pos.0).abs() <= xz && (m.motion.z - pos.2).abs() <= xz && (dy.0..=dy.1).contains(&(pos.1 - m.motion.y)))
             .min_by(|a, b| {
                 let d = |m: &Member| (m.motion.x - pos.0).powi(2) + (m.motion.z - pos.2).powi(2);
