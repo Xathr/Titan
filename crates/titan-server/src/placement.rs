@@ -60,7 +60,7 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
     };
 
     // Vines, glow lichen and the like cling to the face that was clicked.
-    if clings(&def.name) {
+    if matches!(def.name.as_str(), "vine" | "glow_lichen" | "sculk_vein" | "resin_clump") {
         let towards = opposite(face_name(click.face));
         if !def.has(towards) {
             return None; // a vine cannot lie on top of a block
@@ -263,186 +263,11 @@ pub fn choose(blocks: &WorldBlocks, held: u16, click: &Click, clicked: u16) -> O
     Some(Placement { pos: target, state, extra: None })
 }
 
-/// What a block needs next to it to stay where it is.
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum Need {
-    /// A block (not air) at this offset to rest on or hang from.
-    Solid((i32, i32, i32)),
-    /// The other half of the same block at this offset.
-    Part((i32, i32, i32)),
-    /// Ground this plant can grow in at this offset (grass on soil, crops on farmland and so on).
-    Ground((i32, i32, i32)),
-}
-
-/// Blocks that cling to the faces of the blocks round them.
-fn clings(name: &str) -> bool {
-    matches!(name, "vine" | "glow_lichen" | "sculk_vein" | "resin_clump")
-}
-
-fn step(name: &str) -> (i32, i32, i32) {
-    match name {
-        "north" => (0, 0, -1),
-        "south" => (0, 0, 1),
-        "west" => (-1, 0, 0),
-        "east" => (1, 0, 0),
-        "up" => (0, 1, 0),
-        _ => (0, -1, 0),
-    }
-}
-
-/// What the block `state` depends on. Empty for blocks that float freely.
-/// Whether a plant may be planted on a block: grass, flowers, saplings and
-/// bushes only on soil, dead bushes and dry grass also on sand and terracotta
-/// (the game's `supports_vegetation` and `supports_dry_vegetation`). The game
-/// client decides the same before it swings the player's arm, so agreeing
-/// with it keeps what the player sees and what happens the same. Blocks that
-/// are not such plants may go anywhere.
-pub fn ground_suits(plant: &str, ground: &str) -> bool {
-    const SOIL: [&str; 11] = ["coarse_dirt", "dirt", "farmland", "grass_block", "moss_block", "mud", "muddy_mangrove_roots", "mycelium", "pale_moss_block", "podzol", "rooted_dirt"];
-    let dry = matches!(plant, "dead_bush" | "short_dry_grass" | "tall_dry_grass");
-    let green = matches!(
-        plant,
-        "short_grass" | "fern" | "tall_grass" | "large_fern" | "dandelion" | "poppy" | "blue_orchid" | "allium" | "azure_bluet" | "oxeye_daisy" | "cornflower" | "lily_of_the_valley" | "torchflower" | "sunflower" | "lilac" | "rose_bush" | "peony" | "pitcher_plant" | "sweet_berry_bush" | "bush" | "firefly_bush" | "wildflowers" | "pink_petals" | "closed_eyeblossom" | "open_eyeblossom"
-    ) || plant.ends_with("_tulip")
-        || plant.ends_with("_sapling") && plant != "bamboo_sapling";
-    if dry {
-        SOIL.contains(&ground) || matches!(ground, "sand" | "red_sand" | "suspicious_sand") || ground.ends_with("terracotta") && !ground.contains("glazed")
-    } else if green {
-        SOIL.contains(&ground)
-    } else if matches!(plant, "wheat" | "carrots" | "potatoes" | "beetroots" | "melon_stem" | "pumpkin_stem" | "attached_melon_stem" | "attached_pumpkin_stem" | "torchflower_crop" | "pitcher_crop") {
-        ground == "farmland"
-    } else {
-        let on = |tag: &str| crate::script::packs::in_tag("block", tag, ground);
-        match plant {
-            "nether_wart" => on("supports_nether_wart"),
-            "sugar_cane" => ground == "sugar_cane" || on("supports_sugar_cane"),
-            "cactus" => ground == "cactus" || on("supports_cactus"),
-            "bamboo" | "bamboo_sapling" => on("supports_bamboo"),
-            "sweet_berry_bush" => on("supports_vegetation"),
-            // (Its ground is the log it hangs on.)
-            "cocoa" => on("supports_cocoa"),
-            _ => true,
-        }
-    }
-}
-
-/// Whether a block is a plant that needs particular ground under it.
-fn picky_plant(plant: &str) -> bool {
-    !ground_suits(plant, "air")
-}
-
-/// Blocks that sit on the block below and go when it does (whatever it is).
-fn rests_on_floor(name: &str) -> bool {
-    name.ends_with("_carpet")
-        || name.ends_with("_pressure_plate")
-        || name.ends_with("rail")
-        || name.ends_with("candle")
-        || name.ends_with("_mushroom") && !name.ends_with("_block")
-        || name.ends_with("_fungus")
-        || name.ends_with("_roots") && name != "mangrove_roots" && name != "muddy_mangrove_roots"
-        || matches!(name, "redstone_wire" | "repeater" | "comparator" | "snow" | "sugar_cane" | "cactus" | "azalea" | "flowering_azalea" | "leaf_litter" | "nether_sprouts" | "bamboo" | "bamboo_sapling" | "sea_pickle" | "lily_pad" | "frogspawn" | "sweet_berry_bush" | "flower_pot" | "cake" | "candle_cake")
-        || name.starts_with("potted_")
-}
-
-pub fn needs(blocks: &WorldBlocks, state: u16) -> Vec<Need> {
-    let Some(def) = blocks.def_of(state) else {
-        // A block with no properties: plants and the like that sit on what is below.
-        let name = blocks.name_of(state);
-        return if picky_plant(name) {
-            vec![Need::Ground((0, -1, 0))]
-        } else if name == "weeping_vines_plant" {
-            vec![Need::Solid((0, 1, 0))]
-        } else if matches!(name, "kelp_plant" | "twisting_vines_plant") || rests_on_floor(name) {
-            vec![Need::Solid((0, -1, 0))]
-        } else {
-            Vec::new()
-        };
-    };
-    let name = def.name.as_str();
-    let facing = def.get(state, "facing");
-    if name == "vine" {
-        // A vine may hang from the vine above it with nothing behind it, so it is left be.
-        return Vec::new();
-    }
-    if clings(name) {
-        // Each side it clings to must still be there.
-        let sides: Vec<Need> = ["north", "south", "east", "west", "up", "down"].iter().filter(|d| def.get(state, d) == Some("true")).map(|d| Need::Solid(step(d))).collect();
-        return sides;
-    }
-    if def.has("face") {
-        let offset = match def.get(state, "face") {
-            Some("floor") => (0, -1, 0),
-            Some("ceiling") => (0, 1, 0),
-            _ => step(opposite(facing.unwrap_or("north"))),
-        };
-        return vec![Need::Solid(offset)];
-    }
-    if def.has("half") && def.values("half").is_some_and(|v| v.iter().any(|x| x == "upper")) {
-        return match def.get(state, "half") {
-            Some("upper") => vec![Need::Part((0, -1, 0))],
-            // (A young pitcher plant is one block high.)
-            _ if name == "pitcher_crop" && !matches!(def.get(state, "age"), Some("3" | "4")) => vec![Need::Ground((0, -1, 0))],
-            _ if picky_plant(name) => vec![Need::Ground((0, -1, 0)), Need::Part((0, 1, 0))],
-            _ if def.has("hinge") => vec![Need::Solid((0, -1, 0)), Need::Part((0, 1, 0))],
-            _ => vec![Need::Solid((0, -1, 0)), Need::Part((0, 1, 0))],
-        };
-    }
-    if name.ends_with("wall_sign") {
-        return vec![Need::Solid(step(opposite(facing.unwrap_or("north"))))];
-    }
-    if name.ends_with("_hanging_sign") && !name.contains("wall") {
-        return vec![Need::Solid((0, 1, 0))];
-    }
-    if name.ends_with("_wall_banner") {
-        return vec![Need::Solid(step(opposite(facing.unwrap_or("north"))))];
-    }
-    if name.ends_with("_banner") {
-        return vec![Need::Solid((0, -1, 0))];
-    }
-    if name.ends_with("_sign") && !name.contains("hanging") {
-        return vec![Need::Solid((0, -1, 0))];
-    }
-    if name.ends_with("wall_torch") || name.ends_with("ladder") {
-        return vec![Need::Solid(step(opposite(facing.unwrap_or("north"))))];
-    }
-    if name.ends_with("torch") || (name.ends_with("lantern") && def.get(state, "hanging") == Some("false")) {
-        return vec![Need::Solid((0, -1, 0))];
-    }
-    if name.ends_with("lantern") {
-        return vec![Need::Solid((0, 1, 0))];
-    }
-    if name == "cocoa" {
-        return vec![Need::Ground(step(facing.unwrap_or("north")))];
-    }
-    if matches!(name, "weeping_vines" | "cave_vines" | "cave_vines_plant") {
-        return vec![Need::Solid((0, 1, 0))];
-    }
-    if matches!(name, "kelp" | "twisting_vines") {
-        return vec![Need::Solid((0, -1, 0))];
-    }
-    if picky_plant(name) {
-        return vec![Need::Ground((0, -1, 0))];
-    }
-    if rests_on_floor(name) {
-        return vec![Need::Solid((0, -1, 0))];
-    }
-    Vec::new()
-}
+pub use crate::support::ground_suits;
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn plants_and_floor_blocks_need_what_is_under_them() {
-        let blocks = WorldBlocks::load();
-        let state = |n: &str| blocks.parse_state(n).unwrap();
-        assert_eq!(needs(&blocks, state("short_grass")), vec![Need::Ground((0, -1, 0))]);
-        assert_eq!(needs(&blocks, state("wheat")), vec![Need::Ground((0, -1, 0))]);
-        assert_eq!(needs(&blocks, state("red_carpet")), vec![Need::Solid((0, -1, 0))]);
-        assert_eq!(needs(&blocks, state("tall_grass[half=lower]")), vec![Need::Ground((0, -1, 0)), Need::Part((0, 1, 0))]);
-        assert!(needs(&blocks, state("stone")).is_empty() && needs(&blocks, state("oak_leaves")).is_empty());
-    }
 
     #[test]
     fn plants_go_only_where_the_game_lets_them() {
@@ -633,21 +458,6 @@ mod tests {
         assert_eq!(p.extra.unwrap().0, (0, 2, 0));
     }
 
-    #[test]
-    fn blocks_say_what_holds_them_up() {
-        let b = WorldBlocks::load();
-        let lantern = b.def_named("lantern").unwrap();
-        let hanging = lantern.with(lantern.default_state(), &[("hanging", "true")]);
-        assert_eq!(needs(&b, hanging), vec![Need::Solid((0, 1, 0))]);
-        assert_eq!(needs(&b, lantern.with(hanging, &[("hanging", "false")])), vec![Need::Solid((0, -1, 0))]);
-        let wall = b.def_named("wall_torch").unwrap();
-        let east = wall.with(wall.default_state(), &[("facing", "east")]);
-        assert_eq!(needs(&b, east), vec![Need::Solid((-1, 0, 0))], "attached to the block west of it");
-        let door = b.def_named("oak_door").unwrap();
-        let upper = door.with(door.default_state(), &[("half", "upper")]);
-        assert_eq!(needs(&b, upper), vec![Need::Part((0, -1, 0))]);
-        assert!(needs(&b, 1).is_empty());
-    }
 
     #[test]
     fn plain_blocks_are_untouched() {

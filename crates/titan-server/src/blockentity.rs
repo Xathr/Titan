@@ -580,6 +580,16 @@ impl BlockEntities {
         self.marks().get(&pos).copied()
     }
 
+    /// The slots switched off in a crafter, by bit: only empty ones can be.
+    pub fn switched_off(&self, pos: Pos) -> i32 {
+        let off = self.mark(pos).unwrap_or(0);
+        if off == 0 {
+            return 0;
+        }
+        let filled = self.chest(pos).unwrap_or_default().iter().enumerate().filter(|(_, s)| crate::container::item_of(s).is_some()).fold(0, |all, (i, _)| all | 1 << i);
+        off & !filled
+    }
+
     pub fn set_mark(&self, pos: Pos, mark: i32) {
         self.marks().insert(pos, mark);
         self.changed(pos);
@@ -931,6 +941,7 @@ impl BlockEntities {
             tag.push(("Items".to_owned(), items(stacks)));
             let mark = self.mark(*pos).unwrap_or(0);
             if id == "crafter" {
+                let mark = stacks.iter().enumerate().filter(|(_, s)| crate::container::item_of(s).is_some()).fold(mark, |all, (i, _)| all & !(1 << i));
                 tag.push(("disabled_slots".to_owned(), Tag::IntArray((0..9).filter(|i| mark & 1 << i != 0).collect())));
             } else if id == "brewing_stand" {
                 let stand = crate::brewing::Stand::from_mark(mark);

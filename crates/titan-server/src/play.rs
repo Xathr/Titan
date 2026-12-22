@@ -1155,13 +1155,14 @@ where
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let wanted = if packet.id == serverbound::PICK_ITEM_FROM_BLOCK {
                             let pos = titan_protocol::packets::play::unpack_position(r.read_i64()?);
-                            slot.reaches(pos).then(|| shared.world.block_at(pos.0, pos.1, pos.2)).flatten().and_then(|state| crate::drops::item_of_block(shared.world.blocks().name_of(state)))
+                            let all = r.read_bool()? && slot.game_mode() == 1;
+                            slot.reaches(pos).then(|| crate::pick::block(&shared, pos, all)).flatten()
                         } else {
                             let entity = r.read_varint()?;
-                            shared.props.picked(entity).or_else(|| shared.mobs.spawn_egg(entity))
+                            crate::pick::entity(&shared, entity)
                         };
                         if let Some(item) = wanted {
-                            for (index, stack) in slot.pick_item(item) {
+                            for (index, stack) in slot.pick_item(&item) {
                                 write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack }).await?;
                             }
                             let selected = slot.selected_hotbar();

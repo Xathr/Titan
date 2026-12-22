@@ -65,7 +65,7 @@ fn near(p: Pos, d: Pos) -> Pos {
 
 /// Whether fire at `pos` would have something to stand on.
 fn has_floor(shared: &Shared, pos: Pos) -> bool {
-    at(shared, near(pos, (0, -1, 0))).is_some_and(|s| crate::physics::sturdy(shared.world.blocks().name_of(s), s, (0, 1, 0)))
+    at(shared, near(pos, (0, -1, 0))).is_some_and(|s| crate::support::sturdy(s, (0, 1, 0)))
 }
 
 /// Whether something next to `pos` would burn.

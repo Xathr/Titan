@@ -106,7 +106,7 @@ pub fn check(shared: &Shared, pos: Pos) {
     if spike(name) {
         // One hanging down falls with nothing left holding it up, and all that hangs from it too.
         let hangs = |s: u16| hangs(blocks, s);
-        let held = shared.world.block_at_resident(pos.0, pos.1 + 1, pos.2).is_none_or(|s| hangs(s) || crate::physics::face_full(s, (0, -1, 0)));
+        let held = shared.world.block_at_resident(pos.0, pos.1 + 1, pos.2).is_none_or(|s| hangs(s) || crate::support::sturdy(s, (0, -1, 0)));
         if !hangs(state) || held {
             return;
         }
@@ -126,6 +126,11 @@ pub fn check(shared: &Shared, pos: Pos) {
         return;
     }
     start(shared, pos, state, name.ends_with("anvil").then_some((2.0, 40)), name.starts_with("suspicious"));
+}
+
+/// Scaffolding too far out comes down.
+pub fn let_go(shared: &Shared, pos: Pos, state: u16) {
+    start(shared, pos, state, None, false);
 }
 
 fn start(shared: &Shared, pos: Pos, state: u16, hurts: Option<(f32, i32)>, cancelled: bool) {

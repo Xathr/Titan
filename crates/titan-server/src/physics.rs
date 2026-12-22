@@ -87,11 +87,6 @@ pub fn face_full(state: u16, side: (i32, i32, i32)) -> bool {
     !touching.is_empty() && (0..8).all(|u| (0..8).all(|v| touching.iter().any(|s| covers(s, u * 8, v * 8))))
 }
 
-/// Whether things can stand on, or hang from, that side of a block: a whole side, but not of leaves.
-pub fn sturdy(name: &str, state: u16, side: (i32, i32, i32)) -> bool {
-    !name.ends_with("_leaves") && face_full(state, side)
-}
-
 /// The box round all of a state's collision boxes, if it has any.
 pub fn bounds_of(state: u16) -> Option<Aabb> {
     let boxes = boxes_of(state);

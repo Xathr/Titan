@@ -2,6 +2,13 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **What holds blocks up.** Every block that needs something to stand on or hang from now follows the game's own rules for what will hold it, and drops when that goes, whatever took it: a player, an explosion, a piston or a command. This covers torches, rails, doors, plants, bells, signs, lanterns, carpets and the rest. Vines and lichen lose only the side that has nothing behind it.
+- **Scaffolding.** It reaches six blocks out from what holds it up, and falls when it is further than that.
+- **Pale hanging moss and other growths.** Hanging moss, kelp, the vines of the Nether and dripleaf change shape at the end when they are cut or grow.
+- **Middle-click.** Picking a block or a creature gives the item the game gives, and holding Ctrl in creative takes what is inside it along.
+- **Copper golem statues keep their names**, and a crafter's switched-off slots are kept to slots that are empty.
+- **One writer to a sign.** A sign somebody is writing on can't be opened by anyone else until they are done.
+- **Doors and tall plants in creative** no longer leave an item behind when their upper half is broken.
 - **Bees belong to their hive.** Bees inside a hive or nest used to be forgotten when the server stopped. They are now kept with the hive, go along in its item when it is taken with silk touch, and come back out when it is put down. Nests start with their bees inside, bees without a hive look for one, robbing or breaking a hive sends its bees after you (not over a campfire), and fire drives them out.
 - **Creatures move as they do in the game.** Swimming and flying speeds were checked against the game for fish, guardians, axolotls, drowned, nautiluses, vexes, bats, ghasts and bees. Levitation lifts creatures and slow falling lets them down gently, and rabbits raid carrot fields.
 - **Totems and fox snacks.** A creature holding a totem of undying is saved by it. Foxes get the effects of what they eat, and chorus fruit whisks them away.

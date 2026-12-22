@@ -926,7 +926,7 @@ fn container_signal(v: &View<'_>, p: Pos) -> Option<u8> {
     };
     // A crafter tells how many of its slots are filled or switched off.
     if v.role(p) == Role::Crafter {
-        let off = entities.mark(p).unwrap_or(0);
+        let off = entities.switched_off(p);
         return Some(stacks.iter().enumerate().filter(|(i, s)| off & 1 << i != 0 || crate::container::item_of(s).is_some()).count() as u8);
     }
     Some(fullness(&stacks))
@@ -1620,7 +1620,9 @@ mod tests {
         run(&shared, 3);
         assert_eq!(name(&shared, (1, U, 0)), "slime_block", "pulled back");
         assert_eq!(name(&shared, (1, U + 1, 0)), "stone");
-        // Two hooks with string between them.
+        // Two hooks with string between them, each on a block.
+        put(&shared, (9, Y, 0), "stone");
+        put(&shared, (15, Y, 0), "stone");
         put(&shared, (10, Y, 0), "tripwire_hook[attached=false,facing=east,powered=false]");
         for x in 11..14 {
             put(&shared, (x, Y, 0), "tripwire[attached=false,disarmed=false,east=false,north=false,powered=false,south=false,west=false]");

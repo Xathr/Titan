@@ -87,6 +87,10 @@ pub struct Shared {
     /// The fight with the dragon (in the end).
     pub fight: crate::dragon::Fight,
     pub redstone: crate::redstone::Redstone,
+    /// Who is writing on which sign.
+    writers: std::sync::Mutex<std::collections::HashMap<(i32, i32, i32), uuid::Uuid>>,
+    /// Blocks that may have lost what held them.
+    pub loose: crate::support::Loose,
     pub vehicles: crate::vehicles::Vehicles,
     pub brewing: crate::brewing::Brewing,
     pub hoppers: crate::hopper::Hoppers,
@@ -229,6 +233,8 @@ impl Shared {
             kept: OnceLock::new(),
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
+            loose: Default::default(),
+            writers: Default::default(),
             brewing: Default::default(),
             hoppers: Default::default(),
             splashes: Default::default(),
@@ -362,6 +368,8 @@ impl Shared {
         Ok(Self {
             fight,
             redstone: crate::redstone::Redstone::default(),
+            loose: Default::default(),
+            writers: Default::default(),
             brewing: Default::default(),
             hoppers: Default::default(),
             splashes: Default::default(),
@@ -524,6 +532,10 @@ impl Shared {
         self.like
     }
 
+    pub fn writers(&self) -> std::sync::MutexGuard<'_, std::collections::HashMap<(i32, i32, i32), uuid::Uuid>> {
+        self.writers.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     /// Asks the server to save and stop.
     pub fn request_stop(&self) {
         self.stop_requested.notify_one();
@@ -561,6 +573,7 @@ impl Shared {
         for (&(pos, state), &old) in changed.iter().zip(&olds) {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
+            crate::support::changed(self, pos, state);
         }
         changed.len()
     }
@@ -666,6 +679,7 @@ impl Shared {
             }
         }
         self.announce(&changed);
+        crate::support::settle(self);
     }
 
     #[cfg(test)]
@@ -708,6 +722,7 @@ impl Shared {
         if changed {
             crate::fluid::touch(self, pos);
             self.redstone.changed_from(self, pos, old, state);
+            crate::support::changed(self, pos, state);
             crate::portal::neighbour_changed(self, pos);
             crate::fire::neighbour_changed(self, pos, state);
             crate::nature::changing::changed(self, pos, old, state);

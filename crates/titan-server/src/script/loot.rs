@@ -1255,7 +1255,7 @@ fn components(kind: Option<&str>, parts: &mut Vec<(String, Tag)>, name: &str, f:
 }
 
 /// What a block's own data comes to as an item's components (`BlockEntity.collectComponents`).
-fn parts_of_block(tag: &Tag) -> Tag {
+pub fn parts_of_block(tag: &Tag) -> Tag {
     let mut parts = match tag.get("components") { Some(Tag::Compound(c)) => c.clone(), _ => Vec::new() };
     for (from, to) in [("CustomName", "custom_name"), ("patterns", "banner_patterns"), ("profile", "profile"), ("note_block_sound", "note_block_sound"), ("sherds", "pot_decorations"), ("bees", "bees"), ("lock", "lock")] {
         if let Some(v) = tag.get(from) {

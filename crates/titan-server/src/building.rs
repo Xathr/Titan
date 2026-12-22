@@ -9,7 +9,7 @@ use titan_protocol::packets::play::{BlockEntityData, OpenSignEditor, UpdateSign,
 
 use crate::container;
 use crate::connect;
-use crate::placement::{self, Click, Need};
+use crate::placement::{self, Click};
 use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
 use crate::world::World;
@@ -230,11 +230,18 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
             let old = old.map(|s| if shared.world.blocks().name_of(s) == "decorated_pot" && crate::blockuse::shatters(&slot.held_stack()) { shared.world.blocks().changed(s, &[("cracked", "true")]) } else { s });
             // A plugin may keep the block where it is.
             let allowed = allowed && !shared.plugins.on_block_break(shared, slot.name(), pos);
+            // (In creative the lower half of a door or tall plant goes with the upper, leaving nothing.)
+            if let Some(state) = old.filter(|s| allowed && mode == 1 && shared.world.blocks().property(*s, "half") == Some("upper")) {
+                let under = (pos.0, pos.1 - 1, pos.2);
+                if shared.world.block_at(under.0, under.1, under.2).is_some_and(|s| shared.world.blocks().name_of(s) == shared.world.blocks().name_of(state) && shared.world.blocks().property(s, "half") == Some("lower")) {
+                    let _ = shared.take_block(under);
+                }
+            }
             if !allowed || shared.take_block(pos).is_err() {
                 resync(shared, slot, pos);
             } else {
                 connect::refresh(shared, pos);
-                settle(shared, pos);
+                crate::support::settle(shared);
                 // Breaking what piglins guard (gold, its ores, chests) turns those near on the breaker, seen or not.
                 if old.map(|s| shared.world.blocks().name_of(s)).is_some_and(guarded_by_piglins) {
                     shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), false);
@@ -329,7 +336,7 @@ pub fn wear_held_tool(shared: &Shared, slot: &PlayerSlot<'_>, cost: fn(&crate::m
 pub fn kept_by(shared: &Shared, pos: (i32, i32, i32), state: Option<u16>) -> Option<crate::nbt::Tag> {
     let name = shared.world.blocks().name_of(state?);
     crate::blockuse::settle(shared, pos);
-    let keeps = shared.world.entities().label(pos, "CustomName").is_some() || ["shulker_box", "_banner", "_head", "_skull", "decorated_pot", "bee_nest", "beehive"].iter().any(|e| name.ends_with(e));
+    let keeps = shared.world.entities().label(pos, "CustomName").is_some() || ["shulker_box", "_banner", "_head", "_skull", "decorated_pot", "bee_nest", "beehive", "copper_golem_statue"].iter().any(|e| name.ends_with(e));
     keeps.then(|| crate::script::data::block_nbt(shared, pos)).flatten()
 }
 
@@ -563,7 +570,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
                     && shared.edit_block(ray.hit, left).is_ok()
                 {
                     others_hear(shared, slot, fill_sound(full), ray.hit);
-                    settle(shared, ray.hit);
+                    crate::support::settle(shared);
                     shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                     if slot.spends() {
                         // The empty bucket becomes a full one.
@@ -937,73 +944,41 @@ fn planted(shared: &Shared, pos: (i32, i32, i32), state: u16, face: u8) -> Optio
     })
 }
 
-/// Whether sugar cane has water by its foot, a cactus room on all sides and a chorus plant
-/// something to hold on to; true for every other block.
-fn thrives(shared: &Shared, pos: (i32, i32, i32), state: u16) -> bool {
+/// Where scaffolding used on scaffolding goes: the first free place on top of it, or outwards when
+/// its top is clicked (or that way from the face clicked, sneaking).
+fn scaffold_end(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> Option<(i32, i32, i32)> {
     let blocks = shared.world.blocks();
-    let at = |d: (i32, i32, i32)| shared.world.block_at(pos.0 + d.0, pos.1 + d.1, pos.2 + d.2).unwrap_or(0);
-    let name = |d: (i32, i32, i32)| blocks.name_of(at(d));
-    const SIDES: [(i32, i32); 4] = [(0, -1), (0, 1), (-1, 0), (1, 0)];
-    let holds = |d: (i32, i32, i32)| matches!(name(d), "chorus_plant" | "end_stone");
-    match blocks.name_of(state) {
-        "sugar_cane" => name((0, -1, 0)) == "sugar_cane" || SIDES.iter().any(|s| name((s.0, -1, s.1)) == "frosted_ice" || blocks.fluid_of(at((s.0, -1, s.1))).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)),
-        "cactus" => SIDES.iter().all(|s| name((s.0, 0, s.1)) != "lava" && crate::physics::boxes_of(at((s.0, 0, s.1))).is_empty()) && blocks.liquid_of(at((0, 1, 0))).is_none(),
-        "chorus_flower" => holds((0, -1, 0)) || blocks.is_air(at((0, -1, 0))) && SIDES.iter().filter(|s| name((s.0, 0, s.1)) == "chorus_plant").count() == 1 && SIDES.iter().all(|s| name((s.0, 0, s.1)) == "chorus_plant" || blocks.is_air(at((s.0, 0, s.1)))),
-        "chorus_plant" => holds((0, -1, 0)) || SIDES.iter().any(|s| name((s.0, 0, s.1)) == "chorus_plant" && holds((s.0, -1, s.1))),
-        _ => true,
+    let look = match (slot.rotation().0 / 90.0 + 0.5).floor().rem_euclid(4.0) as i32 {
+        0 => (0, 0, 1),
+        1 => (-1, 0, 0),
+        2 => (0, 0, -1),
+        _ => (1, 0, 0),
+    };
+    let d = if slot.is_sneaking() { face_offset(click.face)? } else if click.face == 1 { look } else { (0, 1, 0) };
+    let mut at = click.pos;
+    let mut out = 0;
+    while out < 7 {
+        at = (at.0 + d.0, at.1 + d.1, at.2 + d.2);
+        let there = shared.world.block_at(at.0, at.1, at.2)?;
+        let name = blocks.name_of(there);
+        if name != "scaffolding" {
+            return (blocks.is_air(there) || blocks.liquid_of(there).is_some() || replaceable(name)).then_some(at);
+        }
+        out += i32::from(d.1 == 0);
     }
+    None
 }
 
-/// Whether the block `state` at `pos` still has what it needs. Two-part blocks
-/// are checked for their other half only when `parts` is set, since the second
-/// half is placed after the first.
-fn supported(shared: &Shared, pos: (i32, i32, i32), state: u16, parts: bool) -> bool {
-    let blocks = shared.world.blocks();
-    thrives(shared, pos, state) && placement::needs(blocks, state).into_iter().all(|need| {
-        let (offset, part, ground) = match need {
-            Need::Solid(o) => (o, false, false),
-            Need::Part(o) => (o, true, false),
-            Need::Ground(o) => (o, false, true),
-        };
-        if part && !parts {
-            return true;
-        }
-        match shared.world.block_at(pos.0 + offset.0, pos.1 + offset.1, pos.2 + offset.2) {
-            Some(other) if part => blocks.def_of(other).zip(blocks.def_of(state)).is_some_and(|(a, b)| a.name == b.name),
-            Some(other) if ground => placement::ground_suits(blocks.name_of(state), blocks.name_of(other)),
-            Some(other) => !blocks.is_air(other) && blocks.liquid_of(other).is_none(),
-            None => false,
-        }
-    })
-}
-
-/// After `pos` changed, removes the blocks around it that have lost whatever
-/// held them up, and then the ones that depended on those.
-fn settle(shared: &Shared, pos: (i32, i32, i32)) {
-    let mut work = vec![pos];
-    // Far more than any real structure needs; stops runaway chains.
-    let mut budget = 4096;
-    while let Some((x, y, z)) = work.pop() {
-        for (dx, dy, dz) in [(0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
-            let at = (x + dx, y + dy, z + dz);
-            let Some(state) = shared.world.block_at(at.0, at.1, at.2) else { continue };
-            if budget == 0 || shared.world.blocks().is_air(state) || supported(shared, at, state, true) {
-                continue;
-            }
-            budget -= 1;
-            if shared.take_block(at).is_ok() {
-                connect::refresh(shared, at);
-                work.push(at);
-                // It pops off as if broken: pieces fly, and it drops what it would (once, for a two-part block).
-                shared.players.broadcast(frame(&titan_protocol::packets::play::LevelEvent { event: titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos: at, data: i32::from(state) }));
-                let blocks = shared.world.blocks();
-                let upper_half = blocks.def_of(state).is_some_and(|d| d.get(state, "half") == Some("upper"));
-                if !upper_half {
-                    drop_for_break(shared, Some(state), at, (None, None), None);
-                }
-            }
-        }
+/// A block that lost what held it pops off as if broken: pieces fly, and it drops what it would
+/// (once, for a tall one).
+pub fn come_loose(shared: &Shared, pos: (i32, i32, i32), state: u16) {
+    if shared.world.blocks().property(state, "half") == Some("upper") {
+        shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, data: i32::from(state) }), pos.0, pos.2);
+        let _ = shared.take_block(pos);
+    } else {
+        smash(shared, pos, state);
     }
+    connect::refresh(shared, pos);
 }
 
 /// Right-clicking a door, trapdoor, fence gate or lever flips it. Returns
@@ -1110,10 +1085,6 @@ fn set_by_hand(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, state:
             return true;
         }
     }
-    if is_sign(blocks, state) && shared.world.entities().get(click.pos).is_some_and(|s| !s.waxed) && slot.reaches(click.pos) {
-        shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: click.pos, front: true }));
-        return true;
-    }
     let works = def.has("open") && !def.name.starts_with("iron_") || def.name == "lever" || def.name.ends_with("_button");
     if !works || !(slot.reaches(click.pos) || def.name.ends_with("_button")) {
         return false;
@@ -1186,6 +1157,10 @@ fn try_place(
             }
         }
     }
+    // Scaffolding used on scaffolding goes on at its end: up, or out the way the player looks.
+    if blocks.name_of(clicked) == "scaffolding" && blocks.name_of(placement.state) == "scaffolding" {
+        placement.pos = scaffold_end(shared, slot, click)?;
+    }
     // Clicking grass, a fern or thin snow puts the block in its place, not beside it.
     if placement.extra.is_none() && placement.pos != click.pos && replaceable(blocks.name_of(clicked)) && blocks.name_of(clicked) != blocks.name_of(placement.state) {
         placement.pos = click.pos;
@@ -1210,12 +1185,27 @@ fn try_place(
     if matches!(name, "kelp" | "seagrass") && !soaked {
         return None;
     }
+    // What clings to more sides of the same place keeps those it had.
+    if blocks.name_of(existing) == name && matches!(name, "vine" | "glow_lichen" | "sculk_vein" | "resin_clump") {
+        let sides: Vec<(&str, &str)> = ["north", "south", "west", "east", "up", "down"].into_iter().filter(|s| blocks.property(placement.state, s) == Some("true")).map(|s| (s, "true")).collect();
+        let more = blocks.changed(existing, &sides);
+        if more == existing {
+            return None;
+        }
+        placement.state = more;
+    }
+    if name == "scaffolding" {
+        placement.state = crate::support::scaffolding(shared, placement.pos, placement.state);
+        if blocks.property(placement.state, "distance") == Some("7") && blocks.name_of(clicked) != "scaffolding" {
+            return None;
+        }
+    }
     placement.state = in_water(blocks, placement.state, existing);
     placement.state = planted(shared, placement.pos, placement.state, click.face)?;
     // An item may say more of the block it makes (a statue its pose, a light how bright).
     placement.state = as_item_says(blocks, placement.state, &slot.held_stack());
     if !ok
-        || !supported(shared, placement.pos, placement.state, false)
+        || !crate::support::may_stand(shared, placement.pos, placement.state)
         || (crate::script::blocks::is_command_block(blocks.name_of(placement.state)) && !crate::script::blocks::may(slot))
         || (solid(blocks, placement.state) && shared.players.occupies(placement.pos))
         || shared.plugins.on_block_place(shared, slot.name(), placement.pos, blocks.name_of(placement.state))
@@ -1294,7 +1284,7 @@ fn try_place(
         if is_sign(blocks, placement.state) {
             shared.world.entities().create(placement.pos, blocks.def_of(placement.state).is_some_and(|d| d.name.contains("hanging")));
             shared.world.forget_encoding((placement.pos.0 >> 4, placement.pos.2 >> 4));
-            shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: placement.pos, front: true }));
+            write_on(shared, slot, placement.pos, true);
         }
     }
     done.then_some(placement.pos)
@@ -1359,11 +1349,32 @@ fn is_sign(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
     blocks.name_of(state).ends_with("_sign")
 }
 
+/// Whether somebody else is writing on the sign at `pos`, still near enough to.
+pub fn being_written(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32)) -> bool {
+    let Some(who) = shared.writers().get(&pos).copied().filter(|w| *w != slot.uuid()) else { return false };
+    let there = shared.players.someone(who).is_some_and(|(_, _, _, view, at, _)| view.dim == shared.dim && within_reach(at, pos, 4.0));
+    if !there {
+        shared.writers().remove(&pos);
+    }
+    there
+}
+
+/// The player starts writing on a sign, and nobody else may meanwhile.
+pub fn write_on(shared: &Shared, slot: &PlayerSlot<'_>, pos: (i32, i32, i32), front: bool) {
+    let mut writers = shared.writers();
+    // (One at a time each: whatever they wrote on before, they are done with.)
+    writers.retain(|_, w| *w != slot.uuid());
+    writers.insert(pos, slot.uuid());
+    drop(writers);
+    shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos, front }));
+}
+
 /// The player finished writing on a sign.
 pub fn handle_sign_update(shared: &Shared, slot: &PlayerSlot<'_>, update: &UpdateSign) {
-    if slot.game_mode() >= 2 || !slot.reaches(update.pos) {
+    if slot.game_mode() >= 2 || shared.writers().get(&update.pos) != Some(&slot.uuid()) {
         return;
     }
+    shared.writers().remove(&update.pos);
     let lines: [String; 4] = std::array::from_fn(|i| update.lines[i].chars().filter(|c| !c.is_control()).take(crate::blockentity::MAX_LINE).collect());
     if shared.world.entities().edit(update.pos, update.front, lines) {
         let chunk = (update.pos.0 >> 4, update.pos.2 >> 4);
@@ -1403,6 +1414,49 @@ mod tests {
         assert!(rings(blocks, bell("floor"), 2, 0.5) && !rings(blocks, bell("floor"), 4, 0.5) && !rings(blocks, bell("floor"), 2, 0.9));
         assert!(rings(blocks, bell("single_wall"), 5, 0.5) && !rings(blocks, bell("single_wall"), 3, 0.5));
         assert!(rings(blocks, bell("ceiling"), 5, 0.5) && !rings(blocks, bell("ceiling"), 1, 0.5));
+    }
+
+    #[test]
+    fn one_player_at_a_time_writes_on_a_sign() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let join = |n: u128, name: &str| {
+            let slot = shared.players.reserve(uuid::Uuid::from_u128(n), name, shared.next_entity_id()).unwrap();
+            slot.announce();
+            shared.players.teleport(name, (4.5, -59.0, 6.5));
+            slot
+        };
+        let (a, b) = (join(71, "First"), join(72, "Second"));
+        let at = (4, -59, 4);
+        shared.edit_block(at, shared.world.blocks().state_of("oak_sign").unwrap()).unwrap();
+        shared.world.entities().create(at, false);
+        write_on(&shared, &a, at, true);
+        assert!(being_written(&shared, &b, at) && !being_written(&shared, &a, at));
+        let write = |slot: &PlayerSlot<'_>, text: &str| {
+            handle_sign_update(&shared, slot, &UpdateSign { pos: at, front: true, lines: std::array::from_fn(|_| text.to_owned()) });
+            shared.world.entities().get(at).unwrap().front[0].clone()
+        };
+        assert_eq!(write(&b, "no"), "", "it is not theirs to write on");
+        assert_eq!(write(&a, "mine"), "mine");
+        assert_eq!(write(&a, "again"), "mine", "only what they opened it for");
+        write_on(&shared, &a, at, true);
+        shared.players.teleport("First", (90.0, -59.0, 6.5));
+        assert!(!being_written(&shared, &b, at), "whoever left is done with it");
+    }
+
+    #[test]
+    fn only_empty_slots_of_a_crafter_are_switched_off() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let at = (4, -59, 4);
+        let state = shared.world.blocks().state_of("crafter").unwrap();
+        shared.edit_block(at, state).unwrap();
+        furnish(&shared, at, state);
+        let kept = shared.world.entities();
+        kept.set_mark(at, 0b101);
+        assert_eq!(kept.switched_off(at), 0b101);
+        let mut slots = kept.chest(at).unwrap();
+        slots[0] = crate::drops::stack_of(1, 1);
+        kept.set_chest(at, slots);
+        assert_eq!(kept.switched_off(at), 0b100);
     }
 
     #[test]

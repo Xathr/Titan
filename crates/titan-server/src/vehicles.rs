@@ -243,6 +243,12 @@ struct Expected {
 }
 
 impl Vehicles {
+    /// What a middle click on one picks.
+    pub fn picked(&self, id: i32) -> Option<i32> {
+        let kind = self.list().iter().find(|v| v.id == id)?.kind;
+        crate::drops::item_named(kind).or_else(|| crate::drops::item_named(item_of(kind)))
+    }
+
     pub fn list(&self) -> MutexGuard<'_, Vec<Vehicle>> {
         self.list.lock().unwrap_or_else(|e| e.into_inner())
     }

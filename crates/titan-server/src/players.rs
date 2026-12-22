@@ -2012,36 +2012,49 @@ impl PlayerSlot<'_> {
         self.record_stack(45, &a);
     }
 
-    /// A middle click on something that gives `item`: selects it if it is in the
-    /// hotbar, brings it there from the bag, or (in creative) makes one. Returns
+    /// A middle click on something that gives `wanted`: selects a stack just like it if it is in
+    /// the hotbar, brings it there from the bag, or (in creative) makes one. Returns
     /// the inventory slots that changed (0 to 8 the hotbar, 9 to 35 the bag) with
     /// their new stacks, for the client.
-    pub fn pick_item(&self, item: i32) -> Vec<(u8, Vec<u8>)> {
-        let inventory = self.inventory().unwrap_or_else(|| vec![vec![0]; 46]);
-        let holds = |slot: usize| crate::container::item_of(&inventory[slot]) == Some(item);
+    pub fn pick_item(&self, wanted: &crate::menu::Stack) -> Vec<(u8, Vec<u8>)> {
+        let inventory: Vec<_> = self.inventory().unwrap_or_else(|| vec![vec![0]; 46]).iter().map(|s| crate::menu::Stack::from_raw(s)).collect();
+        let like = wanted.data.iter().all(|b| *b == 0);
+        let holds = |slot: usize| !inventory[slot].is_empty() && inventory[slot].item == wanted.item && (inventory[slot].data == wanted.data || like && inventory[slot].data.iter().all(|b| *b == 0));
         let selected = self.selected_hotbar();
         if let Some(found) = (36..=44).find(|s| holds(*s)) {
             self.select_hotbar((found - 36) as u8);
             return Vec::new();
         }
-        // Where it goes: the hand if it is empty, else the first empty hotbar slot, else the hand.
-        let empty = |slot: usize| crate::container::item_of(&inventory[slot]).is_none();
-        let target = if empty(36 + usize::from(selected)) { selected } else { (0..9u8).find(|i| empty(36 + usize::from(*i))).unwrap_or(selected) };
-        let hand = 36 + usize::from(target);
+        // Where it goes: the first empty hotbar slot from the hand on, else the first with
+        // nothing enchanted in it.
+        let from_hand = || (0..9u8).map(|i| (selected + i) % 9);
+        let at = |i: u8| &inventory[36 + usize::from(i)];
+        let target = from_hand().find(|i| at(*i).is_empty()).or_else(|| from_hand().find(|i| crate::enchant::on(at(*i)).is_empty())).unwrap_or(selected);
+        let there = at(target).to_raw();
+        let hand = 36 + i16::from(target);
         if let Some(found) = (9..=35).find(|s| holds(*s)) {
-            let (a, b) = (inventory[found].clone(), inventory[hand].clone());
-            self.record_stack(hand as i16, &a);
-            self.record_stack(found as i16, &b);
+            let brought = inventory[found].to_raw();
+            self.record_stack(hand, &brought);
+            self.record_stack(found as i16, &there);
             self.select_hotbar(target);
-            return vec![(target, a), (found as u8, b)];
+            return vec![(target, brought), (found as u8, there)];
         }
         if self.game_mode() != 1 {
             return Vec::new();
         }
-        let stack = crate::drops::stack_of(item, 1);
-        self.record_stack(hand as i16, &stack);
+        let mut changed = Vec::new();
+        // What was in the way goes in the bag, if there is room.
+        if !at(target).is_empty()
+            && let Some(free) = (9..=35).find(|s| inventory[*s].is_empty())
+        {
+            self.record_stack(free as i16, &there);
+            changed.push((free as u8, there));
+        }
+        let made = wanted.to_raw();
+        self.record_stack(hand, &made);
         self.select_hotbar(target);
-        vec![(target, stack)]
+        changed.push((target, made));
+        changed
     }
 
     /// The player began digging the block at `pos`.
@@ -2450,13 +2463,14 @@ mod tests {
         a.record_stack(38, &stack(7, 3)); // third hotbar slot
         a.record_stack(20, &stack(9, 5)); // in the bag
         // In the hotbar already: just select it.
-        assert!(a.pick_item(7).is_empty());
+        let pick = |item| a.pick_item(&crate::menu::Stack::new(item, 1));
+        assert!(pick(7).is_empty());
         assert_eq!(a.selected_hotbar(), 2);
-        // In the bag: it comes to the first empty hotbar slot, which becomes the hand.
-        assert_eq!(a.pick_item(9), vec![(0, stack(9, 5)), (20, vec![0])]);
-        assert_eq!((a.selected_hotbar(), a.held_item()), (0, Some(9)));
+        // In the bag: it comes to the next empty hotbar slot, which becomes the hand.
+        assert_eq!(pick(9), vec![(3, stack(9, 5)), (20, vec![0])]);
+        assert_eq!((a.selected_hotbar(), a.held_item()), (3, Some(9)));
         // Not there at all: creative (the default mode here) makes one.
-        assert_eq!(a.pick_item(11), vec![(1, stack(11, 1))]);
+        assert_eq!(pick(11), vec![(4, stack(11, 1))]);
         assert_eq!(a.held_item(), Some(11));
     }
 
