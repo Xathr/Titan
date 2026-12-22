@@ -3,7 +3,7 @@
 
 use serde_json::Value;
 
-use super::{Ctx, MIN_Y, Region, Wg, bare, state_spec};
+use super::{Ctx, low_y, Region, Wg, bare, state_spec};
 use crate::surface::{AIR, Palette};
 
 enum Blocks {
@@ -43,7 +43,7 @@ pub(super) fn parse(config: &Value, palette: &mut Palette) -> Option<Pile> {
 }
 
 pub(super) fn place(pile: &Pile, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {
-    if origin.1 < MIN_Y + 5 {
+    if origin.1 < low_y() + 5 {
         return false;
     }
     let x_reach = 2 + random.next_int_bounded(2);

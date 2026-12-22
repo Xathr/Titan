@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
-use super::{Ctx, MAX_GEN_Y, MIN_Y, Region, Wg, base_name, block_name, tag_members, type_of};
+use super::{Ctx, high_y, low_y, Region, Wg, base_name, block_name, tag_members, type_of};
 use crate::density::Data;
 use crate::surface::{AIR, Palette};
 
@@ -85,7 +85,7 @@ pub(super) fn place(m: &Mushroom, region: &mut Region, random: &mut Wg, origin: 
         height *= 2;
     }
     let (ox, oy, oz) = origin;
-    if oy < MIN_Y + 1 || oy + height + 1 > MAX_GEN_Y {
+    if oy < low_y() + 1 || oy + height + 1 > high_y() {
         return false;
     }
     if !m.can_place_on.contains(base_name(ctx.name(region.get(ox, oy - 1, oz)))) {

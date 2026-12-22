@@ -62,7 +62,7 @@ pub(super) fn place_room(m: &MonsterRoom, region: &mut Region, random: &mut Wg, 
                 let (x, y, z) = (origin.0 + dx, origin.1 + dy, origin.2 + dz);
                 let wall = get(region, x, y, z);
                 if dx == min_x || dy == -1 || dz == min_z || dx == max_x || dy == 4 || dz == max_z {
-                    if y >= super::MIN_Y && !ctx.is_solid(get(region, x, y - 1, z)) {
+                    if y >= super::low_y() && !ctx.is_solid(get(region, x, y - 1, z)) {
                         region.set(x, y, z, AIR);
                         continue;
                     }

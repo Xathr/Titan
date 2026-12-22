@@ -80,7 +80,7 @@ fn surface(shared: &Shared, x: i32, z: i32) -> Option<Pos> {
     if wet(state) && crate::physics::bounds_of(state).is_none() {
         return None;
     }
-    for y in (crate::world::MIN_Y..=top).rev() {
+    for y in (crate::world::low_y()..=top).rev() {
         let state = shared.world.block_at(x, y, z)?;
         if wet(state) {
             return None;
@@ -102,7 +102,7 @@ fn fits(shared: &Shared, at: Pos) -> bool {
 /// Up out of whatever is there, then down to the ground.
 fn settle(shared: &Shared, at: Pos) -> Pos {
     let _ = shared.world.block_at(at.0, 0, at.2);
-    let (low, high) = (crate::world::MIN_Y, crate::world::MIN_Y + crate::world::HEIGHT - 1);
+    let (low, high) = (crate::world::low_y(), crate::world::low_y() + crate::world::tall() - 1);
     let mut y = at.1;
     while y < high && !fits(shared, (at.0, y, at.2)) {
         y += 1;

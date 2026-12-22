@@ -73,8 +73,8 @@ impl Core {
     }
 
     /// Fallen out of the bottom of the world.
-    pub fn lost(&self) -> bool {
-        self.pos.1 < f64::from(crate::world::MIN_Y) - 64.0
+    pub fn lost(&self, shared: &Shared) -> bool {
+        self.pos.1 < shared.void_y()
     }
 
     pub fn flag(&self, key: &str) -> bool {

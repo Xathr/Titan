@@ -130,7 +130,7 @@ impl Orbs {
             }
             orb.moves(shared, self, &players);
             orb.age += 1;
-            if orb.age >= LASTS || orb.lost() {
+            if orb.age >= LASTS || orb.lost(shared) {
                 gone.push(orb.id);
                 continue;
             }

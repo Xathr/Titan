@@ -1007,7 +1007,7 @@ fn resolve(v: &View<'_>, start: Pos, dir: Dir, piston: Pos) -> Option<Moves> {
             }
             continue;
         }
-        if immovable(v, q, state) || !(-63..319).contains(&q.1) {
+        if immovable(v, q, state) || !(v.shared.limits().0 + 1..v.shared.limits().1).contains(&q.1) {
             if dragged {
                 continue;
             }

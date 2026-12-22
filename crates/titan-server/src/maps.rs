@@ -378,7 +378,7 @@ fn draw_near(shared: &Shared, map: &mut MapData, column: i32, holder: (i32, i32)
                         break 'area;
                     };
                     // Down past what draws as nothing (glass and the like).
-                    while color_of(state) == 0 && y > crate::world::MIN_Y {
+                    while color_of(state) == 0 && y > crate::world::low_y() {
                         y -= 1;
                         match shared.world.block_at_resident(x, y, z) {
                             Some(s) => state = s,
@@ -386,7 +386,7 @@ fn draw_near(shared: &Shared, map: &mut MapData, column: i32, holder: (i32, i32)
                         }
                     }
                     if color_of(state) == WATER {
-                        depth += 1 + (1..).take_while(|d| y - d > crate::world::MIN_Y && shared.world.block_at_resident(x, y - d, z).is_some_and(|s| color_of(s) == WATER)).count() as i32;
+                        depth += 1 + (1..).take_while(|d| y - d > crate::world::low_y() && shared.world.block_at_resident(x, y - d, z).is_some_and(|s| color_of(s) == WATER)).count() as i32;
                     }
                     height += f64::from(y) / f64::from(scale * scale);
                     let color = color_of(state);

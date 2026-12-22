@@ -861,7 +861,7 @@ pub fn dress_marker(m: &mut Marker, tag: &Tag) {
 pub fn make(src: &Source, kind: &str, at: V3, nbt: Option<&Tag>) -> Res<Being> {
     let kind = bare(kind);
     let shared = &src.shared;
-    if !crate::world::World::in_bounds(at.0.floor() as i32, (at.1.floor() as i32).clamp(crate::world::MIN_Y, 319), at.2.floor() as i32) {
+    if !crate::world::World::in_bounds(at.0.floor() as i32, (at.1.floor() as i32).clamp(shared.limits().0, shared.limits().1), at.2.floor() as i32) {
         return Err("! Invalid position for summon".to_owned());
     }
     if kind == "marker" {
@@ -931,7 +931,7 @@ pub fn spread(src: &Source, r: &mut Reader<'_>) -> Deed {
     let centre = position(src, &mut Reader::new(&format!("{x} ~ {z}")))?;
     let apart: f64 = number(r, "How far apart")?;
     let range: f64 = number(r, "The range")?;
-    let under: i32 = if take(r, "under") { number(r, "The height")? } else { 320 };
+    let under: i32 = if take(r, "under") { number(r, "The height")? } else { src.shared.limits().1 + 1 };
     let together = match word(r, "true or false (whether teams stay together)")? {
         "true" => true,
         "false" => false,

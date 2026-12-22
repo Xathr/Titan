@@ -257,7 +257,7 @@ fn vine_grows(shared: &Shared, pos: Pos, state: u16) {
             }
             return;
         }
-        4 if pos.1 < 319 => {
+        4 if pos.1 < shared.limits().1 => {
             if holds(above, (0, 1, 0)) {
                 return place(pos, state, "up");
             }

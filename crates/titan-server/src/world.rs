@@ -16,7 +16,7 @@ use titan_protocol::{WriteExt, varint};
 
 use crate::blockdef::BlockDef;
 use crate::section::{SECTION_VOLUME, Section};
-use crate::light::{self, CELLS_PER_SECTION, LIGHT_SECTIONS};
+use crate::light::{self, CELLS_PER_SECTION, light_sections};
 use crate::anvil::encode_region;
 use crate::storage::{Storage, region_of};
 use crate::terrain::{Generator, Kind};
@@ -33,22 +33,18 @@ mod block {
     pub const GRASS_BLOCK: u16 = 9;
 }
 
-/// Lowest block in the overworld (`min_y` of the dimension type).
-pub const MIN_Y: i32 = -64;
-/// Build height: 24 sections of 16 blocks (`height` of the dimension type).
-pub const HEIGHT: i32 = 384;
-pub(crate) const SECTIONS: usize = (HEIGHT / 16) as usize;
+pub use titan_worldgen::reach::{low_y, section_count, tall};
+
 /// Layers of solid ground in the flat world: bedrock, dirt, dirt, grass.
 #[cfg(test)]
 const SURFACE_LAYERS: usize = 4;
 
 /// Y coordinate a player stands at on top of the grass.
 #[cfg(test)]
-pub const SURFACE_Y: i32 = MIN_Y + SURFACE_LAYERS as i32;
+pub const SURFACE_Y: i32 = -64 + SURFACE_LAYERS as i32;
 /// How far from the origin blocks may be edited, as in vanilla.
 pub const MAX_HORIZONTAL: i32 = 29_999_999;
 
-const HEIGHTMAP_BITS: usize = 9;
 const HEIGHTMAP_ENTRIES: usize = 256;
 // Heightmap type IDs from `Heightmap.Types`.
 const HEIGHTMAP_WORLD_SURFACE: i32 = 1;
@@ -294,7 +290,7 @@ fn block_index(x: i32, y: i32, z: i32) -> usize {
 /// The state of the unedited superflat at height `y`.
 #[cfg(test)]
 fn flat_state(y: i32) -> u16 {
-    match y - MIN_Y {
+    match y + 64 {
         0 => block::BEDROCK,
         1 | 2 => block::DIRT,
         3 => block::GRASS_BLOCK,
@@ -303,7 +299,7 @@ fn flat_state(y: i32) -> u16 {
 }
 
 /// How many blocks of each section random looks matter to.
-type Living = [u16; SECTIONS];
+type Living = Vec<u16>;
 /// How far, the chunks players were in, and the chunks that near to them.
 type NearPlayers = (i32, Vec<(i32, i32)>, Arc<Vec<(i32, i32)>>);
 /// The same, with the chunk it was counted in.
@@ -314,7 +310,7 @@ fn lives(state: u16) -> bool {
 }
 
 fn count_living(sections: &[Section]) -> Living {
-    let mut living = [0; SECTIONS];
+    let mut living = vec![0; section_count()];
     for (many, section) in living.iter_mut().zip(sections).filter(|s| s.1.may_hold(crate::nature::living_states())) {
         *many = (0..SECTION_VOLUME).filter(|i| lives(section.get(*i))).count() as u16;
     }
@@ -324,7 +320,7 @@ fn count_living(sections: &[Section]) -> Living {
 struct Chunk {
     sections: Vec<Section>,
     /// Counted the first time it is needed, and kept right by each edit.
-    living: std::sync::OnceLock<Box<Living>>,
+    living: std::sync::OnceLock<Living>,
     /// The encoded chunk (everything after its coordinates), until the next edit.
     encoded: Mutex<Option<Arc<[u8]>>>,
     /// Counts its edits, so an encoding made without the lock held can tell if it is out of date.
@@ -421,7 +417,7 @@ impl Sight<'_> {
         if !World::in_bounds(x, y, z) {
             return None;
         }
-        let (cx, cz, section) = (x >> 4, z >> 4, ((y - MIN_Y) >> 4) as usize);
+        let (cx, cz, section) = (x >> 4, z >> 4, ((y - low_y()) >> 4) as usize);
         let slot = &mut self.kept.borrow_mut()[(cx & 1 | (cz & 1) << 1) as usize | (section & 1) << 2];
         if slot.as_ref().is_none_or(|(k, _)| *k != (cx, cz, section)) {
             *slot = Some(((cx, cz, section), self.fetch((cx, cz), section)));
@@ -1062,7 +1058,7 @@ impl World {
         }
         // One look in each place, without copying anything: creatures look at many blocks a tick.
         let key = (x >> 4, z >> 4);
-        let (section, index) = (((y - MIN_Y) >> 4) as usize, block_index(x, y, z));
+        let (section, index) = (((y - low_y()) >> 4) as usize, block_index(x, y, z));
         if let Some(state) = self.read().get(&key).map(|chunk| chunk.sections[section].get(index)) {
             return Some(state);
         }
@@ -1100,7 +1096,7 @@ impl World {
             seed ^= seed << 17;
             (seed >> 40) as usize % SECTION_VOLUME
         };
-        let mut look = |key: (i32, i32), sections: &[Section], living: &Living| {
+        let mut look = |key: (i32, i32), sections: &[Section], living: &[u16]| {
             for (i, &many) in living.iter().enumerate().filter(|m| *m.1 > 0) {
                 for _ in 0..speed {
                     // As likely as a look anywhere in the section would find one, and any of them alike.
@@ -1115,7 +1111,7 @@ impl World {
                         (0..SECTION_VOLUME).filter(|n| lives(section.get(*n))).nth(nth)
                     };
                     if let Some(index) = found {
-                        out.push(((key.0 * 16 + (index & 15) as i32, MIN_Y + (i * 16 + (index >> 8)) as i32, key.1 * 16 + (index >> 4 & 15) as i32), section.get(index)));
+                        out.push(((key.0 * 16 + (index & 15) as i32, low_y() + (i * 16 + (index >> 8)) as i32, key.1 * 16 + (index >> 4 & 15) as i32), section.get(index)));
                     }
                 }
             }
@@ -1125,7 +1121,7 @@ impl World {
             let chunks = self.read();
             for &key in keys {
                 match chunks.get(&key) {
-                    Some(chunk) => look(key, &chunk.sections, chunk.living.get_or_init(|| Box::new(count_living(&chunk.sections)))),
+                    Some(chunk) => look(key, &chunk.sections, chunk.living.get_or_init(|| count_living(&chunk.sections))),
                     None => made.push(key),
                 }
             }
@@ -1181,7 +1177,7 @@ impl World {
                     for y in lo.1..=hi.1 {
                         let state = match chunk {
                             _ if !Self::in_bounds(x, y, z) => None,
-                            Some(chunk) => Some(chunk.sections[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z))),
+                            Some(chunk) => Some(chunk.sections[((y - low_y()) >> 4) as usize].get(block_index(x, y, z))),
                             None => {
                                 missing.push((out.len(), (x, y, z)));
                                 None
@@ -1392,7 +1388,7 @@ impl World {
     }
 
     pub fn in_bounds(x: i32, y: i32, z: i32) -> bool {
-        (MIN_Y..MIN_Y + HEIGHT).contains(&y)
+        (low_y()..low_y() + tall()).contains(&y)
             && x.abs() <= MAX_HORIZONTAL
             && z.abs() <= MAX_HORIZONTAL
     }
@@ -1404,10 +1400,10 @@ impl World {
         }
         self.touch((x >> 4, z >> 4));
         // Look at the edited chunks only briefly: making a chunk must not happen under the lock.
-        let edited = self.read().get(&(x >> 4, z >> 4)).map(|chunk| chunk.sections[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)));
+        let edited = self.read().get(&(x >> 4, z >> 4)).map(|chunk| chunk.sections[((y - low_y()) >> 4) as usize].get(block_index(x, y, z)));
         Some(match edited {
             Some(state) => state,
-            None => self.generated((x >> 4, z >> 4))[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)),
+            None => self.generated((x >> 4, z >> 4))[((y - low_y()) >> 4) as usize].get(block_index(x, y, z)),
         })
     }
 
@@ -1452,13 +1448,13 @@ impl World {
                 // Edited by no one in between: the ground got above is still its own. (Let go of
                 // and edited again since is so rare that making it here is fine.)
                 let ground = ground.unwrap_or_else(|| self.generated(key));
-                if ground[((y - MIN_Y) >> 4) as usize].get(block_index(x, y, z)) == state {
+                if ground[((y - low_y()) >> 4) as usize].get(block_index(x, y, z)) == state {
                     return Ok(false);
                 }
                 slot.insert(Chunk::from_sections((*ground).clone()))
             }
         };
-        let section = &mut chunk.sections[((y - MIN_Y) >> 4) as usize];
+        let section = &mut chunk.sections[((y - low_y()) >> 4) as usize];
         let index = block_index(x, y, z);
         let old = section.get(index);
         if old == state {
@@ -1466,7 +1462,7 @@ impl World {
         }
         section.set(index, state);
         if let Some(living) = chunk.living.get_mut() {
-            let many = &mut living[((y - MIN_Y) >> 4) as usize];
+            let many = &mut living[((y - low_y()) >> 4) as usize];
             *many = *many + u16::from(lives(state)) - u16::from(lives(old));
         }
         chunk.invalidate();
@@ -1532,7 +1528,7 @@ impl World {
         };
         let kept = self.around_kept(&chunks, key.0, key.1);
         let light = light::compute(&light_region(sections, &self.around_rest(key.0, key.1, kept), &self.blocks));
-        let cell = light::cell((x & 15) as usize, (y - MIN_Y) as usize + 16, (z & 15) as usize);
+        let cell = light::cell((x & 15) as usize, (y - low_y()) as usize + 16, (z & 15) as usize);
         Some((light.sky[cell], light.block[cell]))
     }
 
@@ -1578,7 +1574,7 @@ impl World {
                 for y in (0..16).rev() {
                     let state = section.get(block_index(x, y, z));
                     if !self.blocks.is_air(state) {
-                        return Some((MIN_Y + i as i32 * 16 + y, state));
+                        return Some((low_y() + i as i32 * 16 + y, state));
                     }
                 }
             }
@@ -1608,7 +1604,7 @@ impl World {
                 for index in 0..4096usize {
                     if test(self.blocks.name_of(section.get(index))) {
                         let (x, y, z) = (index as i32 & 15, (index >> 8) as i32, (index >> 4) as i32 & 15);
-                        found.push((cx * 16 + x, MIN_Y + i as i32 * 16 + y, cz * 16 + z));
+                        found.push((cx * 16 + x, low_y() + i as i32 * 16 + y, cz * 16 + z));
                     }
                 }
             }
@@ -1639,7 +1635,7 @@ impl World {
                 for x in lo.0.max(cx * 16)..=hi.0.min(cx * 16 + 15) {
                     for z in lo.2.max(cz * 16)..=hi.2.min(cz * 16 + 15) {
                         for y in lo.1..=hi.1 {
-                            let Some(cell) = biomes.get_mut(((y - MIN_Y) >> 4) as usize).and_then(|s| s.get_mut(block_index(x, y, z))) else { continue };
+                            let Some(cell) = biomes.get_mut(((y - low_y()) >> 4) as usize).and_then(|s| s.get_mut(block_index(x, y, z))) else { continue };
                             if *cell != id && only.is_none_or(|o| o.contains(cell)) {
                                 *cell = id;
                                 changed += 1;
@@ -1727,17 +1723,17 @@ impl World {
         let key = (x >> 4, z >> 4);
         // One biome for every four blocks each way, 64 to a 16-block slice.
         let cell = |slices: usize| {
-            let slice = ((y - MIN_Y) >> 4).clamp(0, slices.max(1) as i32 - 1) as usize;
+            let slice = ((y - low_y()) >> 4).clamp(0, slices.max(1) as i32 - 1) as usize;
             slice * 64 + ((((y & 15) >> 2) * 4 + ((z & 15) >> 2)) * 4 + ((x & 15) >> 2)) as usize
         };
         // A chunk whose biomes were changed by hand is kept block by block.
-        let exact = (((y - MIN_Y) >> 4).clamp(0, SECTIONS as i32 - 1) as usize) * SECTION_VOLUME + block_index(x, y, z);
+        let exact = (((y - low_y()) >> 4).clamp(0, section_count() as i32 - 1) as usize) * SECTION_VOLUME + block_index(x, y, z);
         let kept = {
             let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
             let now = looked.now;
             looked.biomes.get_mut(&key).map(|(asked, biomes)| {
                 *asked = now;
-                biomes.get(if biomes.len() == SECTIONS * SECTION_VOLUME { exact } else { cell(biomes.len() / 64) }).copied()
+                biomes.get(if biomes.len() == section_count() * SECTION_VOLUME { exact } else { cell(biomes.len() / 64) }).copied()
             })
         };
         let id = match kept {
@@ -1785,9 +1781,9 @@ impl World {
         let (asked, slices) = looked.light.get_mut(&(x >> 4, z >> 4))?;
         *asked = now;
         // Light has one slice below the world before the world's own.
-        let layer = (y - MIN_Y) as usize + 16;
+        let layer = (y - low_y()) as usize + 16;
         let cell = light::cell((x & 15) as usize, layer & 15, (z & 15) as usize);
-        Some((slices.get(layer >> 4)?.at(cell), slices.get(LIGHT_SECTIONS + (layer >> 4))?.at(cell)))
+        Some((slices.get(layer >> 4)?.at(cell), slices.get(light_sections() + (layer >> 4))?.at(cell)))
     }
 
     /// The sky's light and the blocks' light at a place in a chunk in memory: what is
@@ -1995,7 +1991,7 @@ impl World {
             for at in 0..SECTION_VOLUME {
                 let kind = kind(section.get(at));
                 if kind != 0 {
-                    let pos = (x * 16 + (at & 15) as i32, MIN_Y + (i * 16 + (at >> 8)) as i32, z * 16 + ((at >> 4) & 15) as i32);
+                    let pos = (x * 16 + (at & 15) as i32, low_y() + (i * 16 + (at >> 8)) as i32, z * 16 + ((at >> 4) & 15) as i32);
                     if !told.contains(&pos) {
                         out.push((pos, i32::from(kind) - 1, vec![10, 0]));
                     }
@@ -2042,7 +2038,7 @@ impl World {
                 continue;
             }
             // Broken or replaced since: no spawner there any more.
-            let section = sections.get(((pos.1 - MIN_Y) >> 4) as usize);
+            let section = sections.get(((pos.1 - low_y()) >> 4) as usize);
             let state = section.map(|s| s.get((((pos.1 & 15) << 8) | ((pos.2 & 15) << 4) | (pos.0 & 15)) as usize));
             if name.starts_with('=') {
                 let kind = state.and_then(|s| crate::blockentity::kind_of(self.blocks.name_of(s)));
@@ -2279,9 +2275,10 @@ fn encode_body(sections: &[Section], biomes: &[Vec<i32>], blocks: &WorldBlocks, 
     out.write_varint(2);
     for id in [HEIGHTMAP_WORLD_SURFACE, HEIGHTMAP_MOTION_BLOCKING] {
         out.write_varint(id);
-        let longs = HEIGHTMAP_ENTRIES.div_ceil(64 / HEIGHTMAP_BITS);
+        let bits = ceil_log2(tall() as u32 + 1);
+        let longs = HEIGHTMAP_ENTRIES.div_ceil(64 / bits as usize);
         out.write_varint(longs as i32);
-        write_packed(&mut out, heights.iter().copied(), HEIGHTMAP_BITS as u32);
+        write_packed(&mut out, heights.iter().copied(), bits);
     }
 
     // Section data, a length-prefixed byte array.
@@ -2504,10 +2501,10 @@ fn write_light(
 
     let tallest = heights.iter().copied().max().unwrap_or(0) as usize;
     let top_section = tallest.saturating_sub(1) / 16; // highest section holding a block
-    let last = (top_section + 1).min(SECTIONS - 1); // plus one of open air above it
+    let last = (top_section + 1).min(section_count() - 1); // plus one of open air above it
 
-    let (mut sky_present, mut sky_dark) = (0u64, 1u64); // the section below the world is dark
-    let (mut block_present, mut block_dark) = (0u64, 0u64);
+    let (mut sky_present, mut sky_dark) = (0u128, 1u128); // the section below the world is dark
+    let (mut block_present, mut block_dark) = (0u128, 0u128);
     let (mut sky_arrays, mut block_arrays) = (Vec::new(), Vec::new());
     for section in 0..=last {
         let range = (section + 1) * CELLS_PER_SECTION..(section + 2) * CELLS_PER_SECTION;
@@ -2525,7 +2522,7 @@ fn write_light(
         }
     }
     // Block light is zero wherever nothing was sent, so say so explicitly.
-    block_dark |= ((1u64 << LIGHT_SECTIONS) - 1) & !block_present;
+    block_dark |= (u128::MAX >> (128 - light_sections())) & !block_present;
 
     out.write_bitset(sky_present);
     out.write_bitset(block_present);
@@ -2637,11 +2634,11 @@ mod tests {
     struct Decoded {
         heights: Vec<u64>,
         sections: Vec<Vec<u16>>,
-        sky_present: u64,
-        sky_dark: u64,
+        sky_present: u128,
+        sky_dark: u128,
         sky_arrays: Vec<Vec<u8>>,
-        block_present: u64,
-        block_dark: u64,
+        block_present: u128,
+        block_dark: u128,
         block_arrays: Vec<Vec<u8>>,
     }
 
@@ -2657,9 +2654,9 @@ mod tests {
         out
     }
 
-    fn read_bitset(r: &mut Reader<'_>) -> u64 {
+    fn read_bitset(r: &mut Reader<'_>) -> u128 {
         let len = r.read_varint().unwrap() as usize;
-        r.read_bytes(len).unwrap().iter().enumerate().fold(0, |acc, (i, b)| acc | u64::from(*b) << (8 * i))
+        r.read_bytes(len).unwrap().iter().enumerate().fold(0, |acc, (i, b)| acc | u128::from(*b) << (8 * i))
     }
 
     fn decode(frame: &[u8], state_count: u32) -> Decoded {
@@ -2674,15 +2671,16 @@ mod tests {
         for _ in 0..2 {
             f.read_varint().unwrap();
             let longs = f.read_varint().unwrap() as usize;
-            assert_eq!(longs, 37);
+            let bits = ceil_log2(tall() as u32 + 1);
+            assert_eq!(longs, if bits == 9 { 37 } else { 256usize.div_ceil(64 / bits as usize) });
             let mut r = Reader::new(f.read_bytes(longs * 8).unwrap());
-            heights = unpack(&mut r, 9, 256);
+            heights = unpack(&mut r, bits, 256);
         }
 
         let size = f.read_varint().unwrap() as usize;
         let mut s = Reader::new(f.read_bytes(size).unwrap());
         let mut sections = Vec::new();
-        for _ in 0..SECTIONS {
+        for _ in 0..section_count() {
             let non_air = s.read_u16().unwrap();
             assert_eq!(s.read_u16().unwrap(), 0, "fluid count");
             let bits = u32::from(s.read_u8().unwrap());
@@ -2736,7 +2734,7 @@ mod tests {
         assert_eq!(sky_present & sky_dark, 0, "no section is both lit and empty");
         assert_eq!(
             block_present | block_dark,
-            (1 << 26) - 1,
+            (1 << light_sections()) - 1,
             "every section's block light is either sent or declared empty"
         );
         Decoded { heights, sections, sky_present, sky_dark, sky_arrays, block_present, block_dark, block_arrays }
@@ -2888,7 +2886,7 @@ mod tests {
         for (key, section_y, index) in [((0, 0), -60, block_index(0, -60, 0)), ((-1, -1), -60, block_index(15, -60, 15))] {
             let chunks = w.read();
             let chunk = &chunks[&key];
-            assert_ne!(chunk.sections[((section_y - MIN_Y) >> 4) as usize].get(index), 0);
+            assert_ne!(chunk.sections[((section_y - low_y()) >> 4) as usize].get(index), 0);
         }
     }
 
@@ -2922,7 +2920,7 @@ mod tests {
         assert!(d.heights.iter().all(|h| *h == 4));
         for (i, section) in d.sections.iter().enumerate() {
             for (cell, state) in section.iter().enumerate() {
-                let y = MIN_Y + (i * 16 + (cell >> 8)) as i32;
+                let y = low_y() + (i * 16 + (cell >> 8)) as i32;
                 assert_eq!(*state, flat_state(y), "section {i} cell {cell}");
             }
         }
@@ -2945,7 +2943,7 @@ mod tests {
         for (i, section) in d.sections.iter().enumerate() {
             for (cell, state) in section.iter().enumerate() {
                 let (x, z) = ((cell & 15) as i32, ((cell >> 4) & 15) as i32);
-                let y = MIN_Y + (i * 16 + (cell >> 8)) as i32;
+                let y = low_y() + (i * 16 + (cell >> 8)) as i32;
                 let expected = edits.iter().find(|(p, _)| *p == (x, y, z)).map_or(flat_state(y), |(_, s)| *s);
                 assert_eq!(*state, expected, "({x},{y},{z})");
             }
@@ -2977,7 +2975,7 @@ mod tests {
         let d = chunk(&w, 0, 0);
         // The tallest block is in section 10 (y=100 is 164 above the bottom); the
         // section above it carries light too, and nothing higher is sent.
-        let top = (100 - MIN_Y) as usize / 16;
+        let top = (100 - low_y()) as usize / 16;
         assert_eq!(top, 10);
         assert_eq!(d.sky_present >> 1 & ((1 << 12) - 1), (1 << 12) - 1, "sections 0..=11 all lit somewhere");
         assert_eq!(d.sky_present >> 13, 0, "no light data above the open sky");
@@ -3068,6 +3066,47 @@ mod tests {
 
     fn open(dir: &std::path::Path) -> World {
         World::open(5, WorldBlocks::load(), dir).unwrap()
+    }
+
+    /// How far worlds reach is one thing for the whole process: this has one of its own.
+    #[test]
+    fn worlds_reach_as_far_as_a_pack_says() {
+        let run = std::process::Command::new(std::env::current_exe().unwrap()).args(["--exact", "--ignored", "world::tests::in_a_taller_world"]).output().unwrap();
+        let said = String::from_utf8_lossy(&run.stdout);
+        assert!(run.status.success() && said.contains("1 passed"), "{said}{}", String::from_utf8_lossy(&run.stderr));
+    }
+
+    #[test]
+    #[ignore = "changes how far every world of the process reaches: worlds_reach_as_far_as_a_pack_says runs it"]
+    fn in_a_taller_world() {
+        let dir = temp_dir("taller");
+        let w = open(&dir);
+        w.set_block((3, 100, 3), 1, |_| {}).unwrap();
+        assert!(w.set_block((3, 400, 3), 1, |_| {}).is_err());
+        w.save().unwrap();
+        drop(w);
+        titan_worldgen::reach::stretch(-128, 511);
+        let w = open(&dir);
+        assert_eq!([100, -61, -64, -65].map(|y| w.block_at(3, y, 3)), [Some(1), Some(block::GRASS_BLOCK), Some(block::BEDROCK), Some(0)], "what was saved is where it was");
+        for y in [-128, 400, 511] {
+            w.set_block((4, y, 4), GLOWSTONE, |_| {}).unwrap();
+        }
+        assert!(w.set_block((4, 512, 4), 1, |_| {}).is_err());
+        w.save().unwrap();
+        drop(w);
+        let w = open(&dir);
+        assert_eq!([100, 400].map(|y| w.block_at(3, y, 3)), [Some(1), Some(0)]);
+        let d = chunk(&w, 0, 0);
+        assert_eq!(d.sections.len(), 40);
+        assert_eq!((d.heights[3 * 16 + 3], d.heights[4 * 16 + 4], d.heights[0]), (229, 640, 68));
+        assert_eq!((d.sections[0][block_index(4, 0, 4)], d.sections[39][block_index(4, 15, 4)]), (GLOWSTONE, GLOWSTONE));
+        assert_eq!((block_level(&d, 0, 4, 1, 4), lit(&d, 39, 0, 15, 0), lit(&d, 33, 3, 0, 3)), (14, 15, 15));
+        assert_eq!(chunk(&w, 9, 9).heights[0], 68, "a chunk nobody changed");
+        for kind in [Kind::Terrain, Kind::Vanilla] {
+            let made = World::with_generator(5, WorldBlocks::load(), kind, 3);
+            assert_eq!((made.block_at(5, -64, 5), made.block_at(5, -65, 5)), (Some(block::BEDROCK), Some(0)), "{kind:?}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -3518,7 +3557,7 @@ mod timing {
                 for y in -64..-10 {
                     for z in 0..16 {
                         for x in 0..16 {
-                            let cell = light::cell(x, (y - MIN_Y) as usize + light::BELOW_WORLD, z);
+                            let cell = light::cell(x, (y - low_y()) as usize + light::BELOW_WORLD, z);
                             let digit = |i: usize| u8::from_str_radix(std::str::from_utf8(&expected[i..i + 1]).unwrap(), 16).unwrap();
                             let (sky, block) = (digit(at), digit(at + 1));
                             at += 2;

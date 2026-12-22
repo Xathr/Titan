@@ -2,7 +2,7 @@
 //! north; where it faces another way, positions and block states are turned
 //! (and for two of the four ways, mirrored) to match, as the game does it.
 
-use super::{Ctx, Heightmap, MIN_Y, Region, Wg};
+use super::{Ctx, Heightmap, low_y, Region, Wg};
 use crate::random::LegacyRandom;
 use crate::structure::{Bounds, Kind, Piece};
 use crate::surface::{AIR, Palette};
@@ -894,11 +894,11 @@ fn buried_treasure(c: &mut Canvas<'_>, random: &mut Wg) {
         return;
     }
     // OCEAN_FLOOR_WG: just above the highest block that stops movement.
-    let Some(top) = (MIN_Y..=319).rev().find(|&y| c.ctx.full_collision(c.region.get(x, y, z))) else { return };
+    let Some(top) = (low_y()..=super::high_y()).rev().find(|&y| c.ctx.full_collision(c.region.get(x, y, z))) else { return };
     let (sand, water, lava) = (c.ctx.ids.get("sand").copied(), c.ctx.water, c.ctx.ids.get("lava").copied());
     let open = |id: u16| id == AIR || matches!(c.ctx.name(id), "cave_air" | "void_air") || id == water || Some(id) == lava;
     let mut y = top + 1;
-    while y > MIN_Y {
+    while y > low_y() {
         let here = c.region.get(x, y, z);
         let below = c.region.get(x, y - 1, z);
         if matches!(c.ctx.name(below), "sandstone" | "stone" | "andesite" | "granite" | "diorite") {
@@ -1121,7 +1121,7 @@ pub(super) fn mansion_foundation(pieces: &[Piece], region: &mut Region, ctx: &Ct
             if empty(region.get(x, floor, z)) || !inside(&all) || !pieces.iter().any(|p| inside(&p.bounds)) {
                 continue;
             }
-            for y in (crate::feature::MIN_Y + 1..floor).rev() {
+            for y in (crate::feature::low_y() + 1..floor).rev() {
                 let here = region.get(x, y, z);
                 if !empty(here) && !matches!(ctx.name(here), "water" | "lava") {
                     break;

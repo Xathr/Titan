@@ -170,7 +170,7 @@ impl Throwables {
         if shared.rules.on(crate::gamerules::rule::PEARLS_VANISH) {
             let mut gone = Vec::new();
             list.retain(|t| {
-                let stays = t.kind != Kind::Pearl || t.lost() || shared.players.entity_id_of(t.thrower.0).is_none() || shared.players.is_alive(t.thrower.0);
+                let stays = t.kind != Kind::Pearl || t.lost(shared) || shared.players.entity_id_of(t.thrower.0).is_none() || shared.players.is_alive(t.thrower.0);
                 if !stays {
                     gone.push(t.id);
                 }
@@ -180,7 +180,7 @@ impl Throwables {
                 shared.players.broadcast(frame(&titan_protocol::packets::play::RemoveEntities { entity_ids: gone }));
             }
         }
-        list.retain(|t| !t.lost());
+        list.retain(|t| !t.lost(shared));
         for (i, t) in list.iter_mut().enumerate() {
             if !t.awake(shared) {
                 continue;

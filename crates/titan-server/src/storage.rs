@@ -32,9 +32,10 @@ use std::path::{Path, PathBuf};
 use tracing::warn;
 
 use crate::section::{SECTION_VOLUME, Section};
-use crate::world::SECTIONS;
 
 const MAGIC: &[u8; 8] = b"TITANRG1";
+/// How many sections a chunk has in them, from 64 below zero up.
+const OLD_SECTIONS: usize = 24;
 /// The region a chunk belongs to: regions are 32 by 32 chunks.
 pub fn region_of(chunk_x: i32, chunk_z: i32) -> (i32, i32) {
     (chunk_x >> 5, chunk_z >> 5)
@@ -150,8 +151,9 @@ pub fn decode_region(
     let mut chunks = Vec::new();
     for _ in 0..count {
         let (x, z) = (r.i32()?, r.i32()?);
-        let mut sections = Vec::with_capacity(SECTIONS);
-        for _ in 0..SECTIONS {
+        // (These files are from before worlds could reach further than the game's own.)
+        let mut sections = Vec::with_capacity(OLD_SECTIONS);
+        for _ in 0..OLD_SECTIONS {
             sections.push(match r.u8()? {
                 0 => {
                     let state = r.u16()?;
@@ -381,6 +383,7 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::section_count;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("titan-test-{}-{tag}", std::process::id()));
@@ -389,7 +392,7 @@ mod tests {
     }
 
     fn sample_sections() -> Vec<Section> {
-        let mut sections = vec![Section::Uniform(0); SECTIONS];
+        let mut sections = vec![Section::Uniform(0); section_count()];
         // Two states: a one-bit palette.
         sections[0].set(5, 1);
         sections[0].set(4095, 1);
@@ -419,7 +422,7 @@ mod tests {
     #[test]
     fn regions_round_trip_every_section_kind() {
         let a = sample_sections();
-        let b = vec![Section::Uniform(3); SECTIONS];
+        let b = vec![Section::Uniform(3); section_count()];
         let bytes = encode_region(&[(-3, 40, &a), (7, 0, &b)]);
         let chunks = decode_region(&bytes, 37_840).unwrap();
         assert_eq!(chunks.len(), 2);
@@ -434,7 +437,7 @@ mod tests {
 
     #[test]
     fn storage_is_compact() {
-        let mut sections = vec![Section::Uniform(0); SECTIONS];
+        let mut sections = vec![Section::Uniform(0); section_count()];
         let mut ground = [0u16; SECTION_VOLUME];
         for (i, b) in ground.iter_mut().enumerate() {
             *b = if i < 256 { 88 } else if i < 768 { 10 } else if i < 1024 { 9 } else { 0 };

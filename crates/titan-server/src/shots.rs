@@ -371,8 +371,8 @@ impl Shots {
                 let creature = creatures.iter().find(|(id, p, h)| *id != s.owner && (p.0 - s.pos.0).abs() < size + 0.3 && (p.2 - s.pos.2).abs() < size + 0.3 && s.pos.1 >= p.1 - 0.3 && s.pos.1 <= p.1 + h).map(|(id, _, _)| *id);
                 let resident = shared.world.is_resident(cell.0 >> 4, cell.2 >> 4);
                 let blocked = resident && !crate::mobs::passable(shared, cell.0, cell.1, cell.2) && shared.world.block_at(cell.0, cell.1, cell.2).is_some_and(|b| shared.world.blocks().liquid_of(b).is_none());
-                if player.is_some() || creature.is_some() || blocked || !resident || s.lost() {
-                    if resident && !s.lost() {
+                if player.is_some() || creature.is_some() || blocked || !resident || s.lost(shared) {
+                    if resident && !s.lost(shared) {
                         landed.push(((s.kind, s.power), s.pos, player, creature, s.returned, s.owner));
                     }
                     gone.push(s.id);

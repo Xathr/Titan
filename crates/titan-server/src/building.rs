@@ -172,6 +172,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         BlockAction::StartDestroy | BlockAction::StopDestroy => {
             slot.stop_dig();
             let allowed = World::in_bounds(pos.0, pos.1, pos.2)
+                && (shared.limits().0..=shared.limits().1).contains(&pos.1)
                 && slot.reaches(pos)
                 && shared
                     .world
@@ -1018,6 +1019,14 @@ fn try_place(
         placement.pos = click.pos;
     }
     let (x, y, z) = placement.pos;
+    // No higher than this world may be built in (and no lower).
+    let (low, high) = shared.limits();
+    if !(low..=high).contains(&y) {
+        if y > high {
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChat { text: format!("Height limit for building is {high}"), color: Some("red"), overlay: true }));
+        }
+        return None;
+    }
     // A block goes into air, takes the place of grass and the like, or fills the other half of a slab.
     let existing = shared.world.block_at(x, y, z)?;
     let replaced = replaceable(blocks.name_of(existing)).then(|| blocks.name_of(existing).to_owned());

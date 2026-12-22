@@ -20,10 +20,10 @@ use std::collections::VecDeque;
 use std::sync::OnceLock;
 
 /// World sections plus one below and one above, which also carry light data.
-pub const LIGHT_SECTIONS: usize = 26;
+pub fn light_sections() -> usize {
+    crate::world::section_count() + 2
+}
 pub const CELLS_PER_SECTION: usize = 16 * 16 * 16;
-pub const CELLS: usize = LIGHT_SECTIONS * CELLS_PER_SECTION;
-pub const LAYERS: usize = LIGHT_SECTIONS * 16;
 /// Layers of the world itself, below the section that sits underneath it.
 pub const BELOW_WORLD: usize = 16;
 /// How far light reaches into a chunk from the ones round it.
@@ -123,7 +123,7 @@ impl Region {
     /// All air, the chunk with `margin` columns round it, up to `layers`.
     pub fn new(margin: usize, layers: usize) -> Self {
         let width = 16 + 2 * margin;
-        let layers = layers.clamp(BELOW_WORLD + 1, LAYERS);
+        let layers = layers.clamp(BELOW_WORLD + 1, light_sections() * 16);
         let cells = width * width * layers;
         Region { width, layers, dampening: vec![0; cells], emission: vec![0; cells], shape: vec![0; cells] }
     }
@@ -228,7 +228,7 @@ pub fn compute(region: &Region) -> Light {
     // The middle chunk's own cells.
     let m = region.margin();
     let take = |levels: &[u8]| {
-        let mut out = vec![0u8; CELLS];
+        let mut out = vec![0u8; light_sections() * CELLS_PER_SECTION];
         for layer in 0..region.layers {
             for z in 0..16 {
                 let from = region.index(m, layer, m + z);
@@ -264,7 +264,7 @@ mod tests {
         }
 
         fn with_margin(margin: usize) -> Self {
-            Self(Region::new(margin, LAYERS))
+            Self(Region::new(margin, light_sections() * 16))
         }
 
         fn at(&self, x: i32, layer: usize, z: i32) -> usize {

@@ -29,12 +29,12 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::section::{SECTION_VOLUME, Section};
+use crate::world::section_count;
 
 const MAGIC: &[u8; 8] = b"TITANGC2";
 /// What a record holds.
 const BLOCKS: u8 = 0;
 const BIOMES: u8 = 1;
-const SECTIONS: usize = 24;
 
 /// How large the files may grow, in bytes, for every dimension together (0 turns it off).
 static LIMIT: AtomicU64 = AtomicU64::new(256 << 20);
@@ -56,7 +56,11 @@ pub struct GenStore {
 /// The fingerprint of everything that decides what a chunk looks like.
 fn header(kind: &str, seed: u64) -> Vec<u8> {
     let mut out = MAGIC.to_vec();
-    let id = format!("{} {kind} {seed}", env!("TITAN_GENERATOR_ID"));
+    let mut id = format!("{} {kind} {seed}", env!("TITAN_GENERATOR_ID"));
+    // Worlds that reach further than the game's own have more sections to a chunk.
+    if (crate::world::low_y(), section_count()) != (-64, 24) {
+        id.push_str(&format!(" {} {}", crate::world::low_y(), section_count()));
+    }
     out.extend_from_slice(&(id.len() as u32).to_le_bytes());
     out.extend_from_slice(id.as_bytes());
     out
@@ -217,8 +221,8 @@ pub fn encode_biomes(biomes: &[Vec<i32>]) -> Vec<u8> {
 
 pub fn decode_biomes(bytes: &[u8]) -> Option<Vec<Vec<i32>>> {
     let mut at = 0;
-    let mut out = Vec::with_capacity(SECTIONS);
-    for _ in 0..SECTIONS {
+    let mut out = Vec::with_capacity(section_count());
+    for _ in 0..section_count() {
         let n = usize::from(u16::from_le_bytes(bytes.get(at..at + 2)?.try_into().ok()?));
         at += 2;
         let palette: Vec<i32> = bytes.get(at..at + 4 * n)?.chunks_exact(4).map(|c| i32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect();
@@ -242,8 +246,8 @@ fn decode(bytes: &[u8], state_count: u32) -> Option<Vec<Section>> {
         Some(part)
     };
     let known = |s: u16| u32::from(s) < state_count;
-    let mut out = Vec::with_capacity(SECTIONS);
-    for _ in 0..SECTIONS {
+    let mut out = Vec::with_capacity(section_count());
+    for _ in 0..section_count() {
         let u16_at = |b: &[u8]| u16::from_le_bytes([b[0], b[1]]);
         out.push(match take(1)?[0] {
             0 => {
@@ -285,7 +289,7 @@ mod tests {
         for (i, s) in states.iter_mut().enumerate() {
             *s = (i % 7) as u16 + 1;
         }
-        let mut sections = vec![Section::Uniform(0); SECTIONS];
+        let mut sections = vec![Section::Uniform(0); section_count()];
         sections[3] = Section::from_states(&states);
         sections[5] = Section::Uniform(9);
         {
@@ -301,7 +305,7 @@ mod tests {
         let back = store.get((-3, 7), 100).unwrap();
         assert_eq!(back[5].to_dense(), sections[5].to_dense());
         assert_eq!(back[3].to_dense(), sections[3].to_dense());
-        let mut biomes = vec![vec![7; SECTION_VOLUME]; SECTIONS];
+        let mut biomes = vec![vec![7; SECTION_VOLUME]; section_count()];
         biomes[2][5] = 9;
         store.put_biomes((-3, 7), &biomes);
         assert_eq!(store.biomes((-3, 7)), Some(biomes));

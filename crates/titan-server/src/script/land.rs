@@ -113,7 +113,7 @@ pub fn fill(src: &Source, r: &mut Reader<'_>) -> Deed {
     }
     end(r)?;
     too_many(src, lo, hi)?;
-    if !crate::world::World::in_bounds(lo.0, lo.1, lo.2) || !crate::world::World::in_bounds(hi.0, hi.1, hi.2) {
+    if !src.shared.in_world(lo) || !src.shared.in_world(hi) {
         return Err("! That position is out of this world".to_owned());
     }
     all_loaded(src, lo, hi)?;
@@ -181,7 +181,7 @@ pub fn clone(src: &Source, r: &mut Reader<'_>) -> Deed {
         return Err("! The source and destination areas cannot overlap".to_owned());
     }
     too_many(src, lo, hi)?;
-    if !crate::world::World::in_bounds(end_at.0, end_at.1, end_at.2) {
+    if !src.shared.in_world(end_at) {
         return Err("! That position is out of this world".to_owned());
     }
     all_loaded(&from, lo, hi)?;

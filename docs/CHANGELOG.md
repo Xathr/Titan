@@ -2,6 +2,9 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Taller and deeper worlds from data packs.** A world now reaches as far down and up as its pack says, and building, the void, pistons and portals keep to each world's own heights: the nether can no longer be built in above 255.
+- **Flat worlds from data packs are complete.** They get the structures, ores, trees, lakes and top layers their settings ask for, as in the game.
+- **Creatures that fall out of the world die there.**
 - **Trial spawners work as in the game.** They look for players in sight, count who takes part, make their creatures, open to throw out a reward for each player and rest, with everything saved, so a restart no longer begins a trial again. In an ominous trial things now hang over players and fall or fly at them. Data packs can change their settings or add their own.
 - **Spawners keep what they are given.** A spawner from an imported world, a structure in a data pack, `/setblock` or `/data` now works with all its settings: what it makes, how often, how many and in what light.
 - **Data packs can change villager trades.** Packs may add trades, change the game's and say how many a villager offers at each level, and trades can ask for items with a certain name or other data.

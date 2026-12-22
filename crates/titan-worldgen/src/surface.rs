@@ -5,6 +5,7 @@
 //! (`worldgen/material_rule`). Rules are tried from the top of a column down,
 //! and the first one that applies gives the block.
 
+pub use crate::reach::{high_y, low_y, tall};
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -16,9 +17,6 @@ use crate::density::{Data, Node, World};
 use crate::noise::{NoiseStack, Volume};
 use crate::random::{AnyFactory, Random};
 
-pub const MIN_Y: i32 = -64;
-pub const HEIGHT: i32 = 384;
-pub(crate) const MAX_GEN_Y: i32 = MIN_Y + HEIGHT - 1;
 const WAY_BELOW_MIN_Y: i32 = -4064;
 
 pub const AIR: u16 = 0;
@@ -29,6 +27,8 @@ pub const LAVA: u16 = 3;
 /// The names of the blocks a chunk uses; a block is its number here.
 /// How many layers from the bottom of the world the ore veins' noise is worked out for.
 const ORE_LAYERS: i32 = 128;
+/// The lowest of the layers veins of ore are looked for in.
+const ORE_FLOOR: i32 = -64;
 
 #[derive(Debug, Clone)]
 pub struct Palette {
@@ -325,7 +325,7 @@ impl<'a> Context<'a> {
 
 impl SurfaceBuilder {
     pub fn new(data: &Data, world: &mut World<'_>, sea_level: i32) -> Self {
-        Self::of(data, world, sea_level, "minecraft:overworld", (MIN_Y, MAX_GEN_Y))
+        Self::of(data, world, sea_level, "minecraft:overworld", (-64, 319))
     }
 
     /// The surface of the world made by the settings of this name, whose
@@ -370,7 +370,7 @@ impl SurfaceBuilder {
             preliminary,
             ore_veins: ore_nodes,
             sea_level,
-            floor: range.0 - MIN_Y,
+            floor: range.0 - low_y(),
         }
     }
 
@@ -434,14 +434,14 @@ impl SurfaceBuilder {
     /// of each column) the aquifers say what fills the hole.
     #[allow(clippy::too_many_arguments)]
     pub fn fill_chunk(&self, chunk_x: i32, chunk_z: i32, fills: &[Fill], carved: Option<&[bool]>, aquifer: &mut Aquifer<'_>, marked: &mut Vec<(i32, i32, i32)>, biomes: &dyn BiomeAt) -> Vec<u16> {
-        let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
+        let volume = Volume::new([16, tall(), 16], [chunk_x * 16, low_y(), chunk_z * 16], [1, 1, 1]);
         let (min_x, min_z) = (chunk_x * 16, chunk_z * 16);
         let mut blocks = vec![AIR; volume.len()];
         // The highest shaped block of each column (an index from the bottom).
         let mut tops = [-1i32; 256];
         for z in 0..16 {
             for x in 0..16 {
-                for y in (0..HEIGHT).rev() {
+                for y in (0..tall()).rev() {
                     if fills[volume.index(x, y, z)] != Fill::Air {
                         tops[(z * 16 + x) as usize] = y;
                         break;
@@ -452,22 +452,22 @@ impl SurfaceBuilder {
         let top_at = |x: i32, z: i32| tops[(z * 16 + x) as usize];
         let preliminary_volume = Volume::new([16, 1, 16], [min_x, 0, min_z], [1, 1, 1]);
         let preliminary = self.preliminary.sample_volume(&preliminary_volume);
-        let ore_volume = Volume::new([16, ORE_LAYERS, 16], [min_x, MIN_Y, min_z], [1, 1, 1]);
+        let ore_volume = Volume::new([16, ORE_LAYERS, 16], [min_x, ORE_FLOOR, min_z], [1, 1, 1]);
         let ore_density: Vec<(usize, Vec<f32>)> = self.ore_veins.iter().map(|n| (Arc::as_ptr(n) as usize, n.sample_volume(&ore_volume))).collect();
         let fluid = |fill: Fill| if fill == Fill::Water { WATER } else { LAVA };
         for x in 0..16 {
             for z in 0..16 {
                 let (block_x, block_z) = (min_x + x, min_z + z);
-                let mut column: Vec<Fill> = (0..HEIGHT).map(|y| fills[volume.index(x, y, z)]).collect();
+                let mut column: Vec<Fill> = (0..tall()).map(|y| fills[volume.index(x, y, z)]).collect();
                 let mut top = top_at(x, z);
                 let gradient_x = top_at((x + 1).min(15), z) - top_at((x - 1).max(0), z);
                 let gradient_z = top_at(x, (z + 1).min(15)) - top_at(x, (z - 1).max(0));
-                let initial_height = MIN_Y + top + 1;
+                let initial_height = low_y() + top + 1;
                 let surface_biome = biomes.biome_at(block_x, initial_height, block_z).to_owned();
                 if surface_biome == "eroded_badlands" {
                     self.eroded_badlands_extension(&mut column, &mut top, block_x, block_z);
                 }
-                let carved_column = carved.map(|c| &c[((z * 16 + x) * HEIGHT) as usize..][..HEIGHT as usize]);
+                let carved_column = carved.map(|c| &c[((z * 16 + x) * tall()) as usize..][..tall() as usize]);
                 let mut context = Context {
                     x: block_x,
                     z: block_z,
@@ -490,7 +490,7 @@ impl SurfaceBuilder {
                 let (mut solid_above, mut fluid_height, mut next_ceiling) = (0, i32::MIN, i32::MAX);
                 let mut carved_top = false;
                 for yi in (0..=top).rev() {
-                    let block_y = MIN_Y + yi;
+                    let block_y = low_y() + yi;
                     let at = volume.index(x, yi, z);
                     let is_carved = carved_column.is_some_and(|c| c[yi as usize]);
                     match column[yi as usize] {
@@ -582,11 +582,11 @@ impl SurfaceBuilder {
             }
             Rule::OreVein(vein) => {
                 // Veins only exist below y = 51, so only the lower part is worked out.
-                if y - MIN_Y >= ORE_LAYERS {
+                if !(0..ORE_LAYERS).contains(&(y - ORE_FLOOR)) {
                     return None;
                 }
-                let volume = Volume::new([16, ORE_LAYERS, 16], [ctx.chunk_x * 16, MIN_Y, ctx.chunk_z * 16], [1, 1, 1]);
-                let at = volume.index(x - ctx.chunk_x * 16, y - MIN_Y, z - ctx.chunk_z * 16);
+                let volume = Volume::new([16, ORE_LAYERS, 16], [ctx.chunk_x * 16, ORE_FLOOR, ctx.chunk_z * 16], [1, 1, 1]);
+                let at = volume.index(x - ctx.chunk_x * 16, y - ORE_FLOOR, z - ctx.chunk_z * 16);
                 let lookup = |node: &Arc<Node>| -> &[f32] {
                     let key = Arc::as_ptr(node) as usize;
                     ctx.ore_density.iter().find(|(k, _)| *k == key).map_or(&[][..], |(_, v)| v.as_slice())
@@ -685,10 +685,10 @@ impl SurfaceBuilder {
         let (min_x, min_z) = (volume.min[0], volume.min[2]);
         let mut y = height.max(top + 1);
         while y >= min_surface_level {
-            if (MIN_Y..=MAX_GEN_Y).contains(&y) {
-                let index = volume.index(x - min_x, y - MIN_Y, z - min_z);
+            if (low_y()..=high_y()).contains(&y) {
+                let index = volume.index(x - min_x, y - low_y(), z - min_z);
                 let block = blocks[index];
-                let is_carved = carved.is_some_and(|c| c[(y - MIN_Y) as usize]);
+                let is_carved = carved.is_some_and(|c| c[(y - low_y()) as usize]);
                 let melt_air = block == AIR && y < top && random.next_double() > 0.01;
                 let grow = melt_air || (block == WATER && y > bottom && y < self.sea_level && random.next_double() > 0.15);
                 if grow && !is_carved {
@@ -715,21 +715,21 @@ impl SurfaceBuilder {
         }
         let floor = (f64::from(self.badlands_roof.get(fx * 0.75, 0.0, fz * 0.75)) * 1.5).abs();
         let top = 64.0 + (buffer * buffer * 2.5).min((floor * 50.0).ceil() + 24.0);
-        let start = (top.floor() as i32).min(MAX_GEN_Y);
-        if MIN_Y + *top_index + 1 > start {
+        let start = (top.floor() as i32).min(high_y());
+        if low_y() + *top_index + 1 > start {
             return;
         }
         let mut y = start;
-        while y >= MIN_Y && column[(y - MIN_Y) as usize] != Fill::Stone {
-            if column[(y - MIN_Y) as usize] == Fill::Water {
+        while y >= low_y() && column[(y - low_y()) as usize] != Fill::Stone {
+            if column[(y - low_y()) as usize] == Fill::Water {
                 return;
             }
             y -= 1;
         }
         let mut y = start;
-        while y >= MIN_Y && column[(y - MIN_Y) as usize] == Fill::Air {
-            column[(y - MIN_Y) as usize] = Fill::Stone;
-            *top_index = (*top_index).max(y - MIN_Y);
+        while y >= low_y() && column[(y - low_y()) as usize] == Fill::Air {
+            column[(y - low_y()) as usize] = Fill::Stone;
+            *top_index = (*top_index).max(y - low_y());
             y -= 1;
         }
     }

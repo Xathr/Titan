@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
 
-use super::{Ctx, IntProvider, MIN_Y, Pred, Region, Wg, state_spec};
+use super::{Ctx, IntProvider, low_y, Pred, Region, Wg, state_spec};
 use crate::density::Data;
 use crate::surface::{AIR, Palette};
 
@@ -77,7 +77,7 @@ impl Crevasse {
         let (x, z) = (center.0, center.2);
         let mut y = center.1 + range / 2;
         let mut above_empty = region.get(x, y + 1, z) == AIR;
-        let min_y = MIN_Y.max(y - range);
+        let min_y = low_y().max(y - range);
         while y >= min_y {
             let block = region.get(x, y, z);
             if above_empty && self.carvable.test(ctx, region, x, y, z) {
@@ -194,7 +194,7 @@ impl Crevasse {
 
 pub(super) fn place(c: &Crevasse, region: &mut Region, random: &mut Wg, origin: Pos, ctx: &Ctx) -> bool {
     let carve_depth = c.carve_depth.sample(random);
-    if origin.1 <= MIN_Y + carve_depth {
+    if origin.1 <= low_y() + carve_depth {
         return false;
     }
     let length = c.max_length / 2;

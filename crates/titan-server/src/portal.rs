@@ -153,7 +153,7 @@ fn shape_at(shared: &Shared, pos: Pos, axis: char) -> Option<Shape> {
     let left = (-rx, -rz);
     // Down to the bottom of the inside.
     let mut p = pos;
-    let lowest = (pos.1 - MAX_SIZE).max(crate::world::MIN_Y);
+    let lowest = (pos.1 - MAX_SIZE).max(crate::world::low_y());
     while p.1 > lowest && empty(name_at(shared, (p.0, p.1 - 1, p.2))) {
         p.1 -= 1;
     }
@@ -296,7 +296,7 @@ fn known_near(shared: &Shared, target: Pos, radius: i32) -> Option<Shape> {
 fn build(shared: &Shared, target: Pos, axis: char) -> Shape {
     let (rx, rz) = right(axis);
     let (side_x, side_z) = (rz.abs(), rx.abs());
-    let (low, high) = if shared.dim == 1 { (32, 120 - 5) } else { (crate::world::MIN_Y + 2, 310) };
+    let (low, high) = if shared.dim == 1 { (32, 120 - 5) } else { (shared.limits().0 + 2, shared.limits().1 - 9) };
     let blocks = shared.world.blocks();
     let solid = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !crate::mobs::walk_through(blocks.name_of(s)));
     let open = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s));

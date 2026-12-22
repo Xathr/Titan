@@ -26,6 +26,7 @@ mod monument;
 mod pieces;
 mod pile;
 mod end;
+pub use crate::reach::{high_y, low_y, tall};
 pub use end::{Spike, spikes as end_spikes};
 mod fortress;
 mod mushroom;
@@ -140,9 +141,6 @@ impl Wg {
 use crate::surface::{AIR, Palette};
 use crate::zoom;
 
-pub const MIN_Y: i32 = -64;
-pub const HEIGHT: i32 = 384;
-const MAX_GEN_Y: i32 = MIN_Y + HEIGHT - 1;
 
 // --- providers ------------------------------------------------------------
 
@@ -156,7 +154,7 @@ pub(crate) enum Anchor {
 thread_local! {
     /// The lowest and highest layers of the world features are being read for:
     /// heights given from the bottom or top are worked out from these as they are read.
-    static GEN_RANGE: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((MIN_Y, MAX_GEN_Y)) };
+    static GEN_RANGE: std::cell::Cell<(i32, i32)> = const { std::cell::Cell::new((-64, 319)) };
     /// The sea level of that world (heights may be given relative to it).
     static GEN_SEA: std::cell::Cell<i32> = const { std::cell::Cell::new(63) };
 }
@@ -172,7 +170,7 @@ pub struct Bounds {
 }
 
 impl Bounds {
-    pub const OVERWORLD: Self = Self { generated: (MIN_Y, MAX_GEN_Y), level: (MIN_Y, MAX_GEN_Y), sea_level: 63 };
+    pub const OVERWORLD: Self = Self { generated: (-64, 319), level: (-64, 319), sea_level: 63 };
     pub const NETHER: Self = Self { generated: (0, 127), level: (0, 255), sea_level: 32 };
     pub const END: Self = Self { generated: (0, 127), level: (0, 255), sea_level: 0 };
 }
@@ -663,19 +661,19 @@ pub struct Region {
 }
 
 fn column_index(x: i32, y: i32, z: i32) -> usize {
-    ((z * 16 + x) * HEIGHT + (y - MIN_Y)) as usize
+    ((z * 16 + x) * tall() + (y - low_y())) as usize
 }
 
 impl Region {
     /// The height maps of a chunk's blocks.
     pub fn heights_of(blocks: &[u16], flags: &[u8]) -> Heights {
-        let mut heights = [[MIN_Y; 256]; 2];
+        let mut heights = [[low_y(); 256]; 2];
         for col in 0..256 {
-            let base = col * HEIGHT as usize;
-            let column = &blocks[base..base + HEIGHT as usize];
+            let base = col * tall() as usize;
+            let column = &blocks[base..base + tall() as usize];
             for map in MAPS {
                 if let Some(top) = column.iter().rposition(|&b| flags[usize::from(b)] & map.flag() != 0) {
-                    heights[map.live().unwrap_or(0)][col] = MIN_Y + top as i32 + 1;
+                    heights[map.live().unwrap_or(0)][col] = low_y() + top as i32 + 1;
                 }
             }
         }
@@ -706,7 +704,7 @@ impl Region {
 
     /// The block at a place, air above and below the world and outside the region.
     pub fn get(&self, x: i32, y: i32, z: i32) -> u16 {
-        if !(MIN_Y..=MAX_GEN_Y).contains(&y) {
+        if !(low_y()..=high_y()).contains(&y) {
             return AIR;
         }
         match self.slot(x, z) {
@@ -717,7 +715,7 @@ impl Region {
 
     /// Whether the game lets features write here: inside the region, within the world.
     pub fn can_write(&self, x: i32, y: i32, z: i32) -> bool {
-        (MIN_Y..=MAX_GEN_Y).contains(&y) && self.slot(x, z).is_some()
+        (low_y()..=high_y()).contains(&y) && self.slot(x, z).is_some()
     }
 
     /// Writes a block without touching the height maps (what the game does
@@ -761,10 +759,10 @@ impl Region {
                 if y >= current { y + 1 } else { current }
             } else if current - 1 == y {
                 let blocks = &self.chunks[slot].blocks;
-                (MIN_Y..y)
+                (low_y()..y)
                     .rev()
                     .find(|&below| self.flags[usize::from(blocks[column_index(lx, below, lz)])] & map.flag() != 0)
-                    .map_or(MIN_Y, |below| below + 1)
+                    .map_or(low_y(), |below| below + 1)
             } else {
                 current
             };
@@ -776,19 +774,19 @@ impl Region {
     /// The first free layer above the highest block the map counts (what the
     /// game's world generation region answers), `MIN_Y` for an empty column.
     pub fn height(&self, map: Heightmap, x: i32, z: i32) -> i32 {
-        let Some(slot) = self.slot(x, z) else { return MIN_Y };
+        let Some(slot) = self.slot(x, z) else { return low_y() };
         let col = ((z & 15) * 16 + (x & 15)) as usize;
         let chunk = &self.chunks[slot];
         if let Some(live) = map.live() {
             return chunk.heights[live][col];
         }
         chunk.snapshots[map.snapshot_index()].get_or_init(|| {
-            let mut heights = [MIN_Y; 256];
+            let mut heights = [low_y(); 256];
             for (c, height) in heights.iter_mut().enumerate() {
-                let base = c * HEIGHT as usize;
-                let column = &chunk.blocks[base..base + HEIGHT as usize];
+                let base = c * tall() as usize;
+                let column = &chunk.blocks[base..base + tall() as usize];
                 if let Some(top) = column.iter().rposition(|&b| self.flags[usize::from(b)] & map.flag() != 0) {
-                    *height = MIN_Y + top as i32 + 1;
+                    *height = low_y() + top as i32 + 1;
                 }
             }
             heights
@@ -799,10 +797,10 @@ impl Region {
     pub fn biome_at(&self, x: i32, y: i32, z: i32) -> u16 {
         let (qx, qy, qz) = zoom::cell_for_block(self.zoom_seed, x, y, z);
         // The game clamps the height of the cell to the world.
-        let qy = qy.clamp(MIN_Y >> 2, ((MIN_Y + HEIGHT) >> 2) - 1);
+        let qy = qy.clamp(low_y() >> 2, ((low_y() + tall()) >> 2) - 1);
         let slot = self.slot(qx * 4, qz * 4).unwrap_or(4);
-        let section = (((qy - (MIN_Y >> 2)) >> 2).clamp(0, 23)) as usize;
-        let local_y = (qy - (MIN_Y >> 2)).rem_euclid(4);
+        let section = (((qy - (low_y() >> 2)) >> 2).clamp(0, tall() / 16 - 1)) as usize;
+        let local_y = (qy - (low_y() >> 2)).rem_euclid(4);
         self.chunks[slot].biomes[section][(local_y * 16 + (qz & 3) * 4 + (qx & 3)) as usize]
     }
 
@@ -1150,6 +1148,11 @@ fn palette_flags(palette: &Palette, ground: &HashSet<String>, no_leaves: &HashSe
             flags
         })
         .collect()
+}
+
+/// Whether a block of the palette stops movement or is a fluid, as the game's height maps have it.
+pub(crate) fn moves_in(flags: &[u8], block: u16) -> bool {
+    flags[usize::from(block)] & FLAG_MOTION != 0
 }
 
 // --- block predicates ---------------------------------------------------------------
@@ -1524,6 +1527,8 @@ enum Feature {
     HugeFungus(Box<nether::HugeFungus>),
     EndIsland,
     EndPlatform,
+    /// The platform an empty world starts players on: stone, and what is in the middle of it.
+    VoidStart(u16),
     EndGateway,
     EndSpikes,
     Chorus,
@@ -1952,6 +1957,7 @@ fn read_feature(data: &Data, configured: &Value, palette: &mut Palette) -> Optio
         "huge_fungus" => Feature::HugeFungus(Box::new(nether::parse_huge_fungus(data, configured, palette)?)),
         "end_island" => Feature::EndIsland,
         "end_platform" => Feature::EndPlatform,
+        "void_start_platform" => Feature::VoidStart(palette.id("cobblestone")),
         "end_gateway" => Feature::EndGateway,
         // Only the spikes the game works out from the seed (none of the data's own lists).
         "end_spike" if configured["spikes"].as_array().is_none_or(Vec::is_empty) => Feature::EndSpikes,
@@ -2055,15 +2061,15 @@ impl Decorator {
     /// `biomes` are the biome names in the order of the biome table. Features
     /// are made for the biomes' lists; blocks the features place are added to `palette`.
     pub fn new(data: &Data, seed: i64, zoom_seed: i64, biomes: &[String], palette: &mut Palette) -> Self {
-        Self::in_range(data, seed, zoom_seed, biomes, palette, Bounds::OVERWORLD)
+        Self::in_range(data, seed, zoom_seed, biomes, &Self::lists_of(data, biomes), palette, Bounds::OVERWORLD)
     }
 
     /// Like [`new`](Self::new), for a world generated from `range.0` to
     /// `range.1` (the nether's 0 to 127): heights from its bottom or top are
-    /// measured from there.
-    pub fn in_range(data: &Data, seed: i64, zoom_seed: i64, biomes: &[String], palette: &mut Palette, bounds: Bounds) -> Self {
+    /// measured from there. `lists` are the features of each biome, step by step.
+    pub fn in_range(data: &Data, seed: i64, zoom_seed: i64, biomes: &[String], lists: &[Vec<Vec<String>>], palette: &mut Palette, bounds: Bounds) -> Self {
         let before = (GEN_RANGE.replace(bounds.generated), GEN_SEA.replace(bounds.sea_level));
-        let mut made = Self::build(data, seed, zoom_seed, biomes, palette);
+        let mut made = Self::build(data, seed, zoom_seed, biomes, lists, palette);
         GEN_RANGE.set(before.0);
         GEN_SEA.set(before.1);
         made.ctx.level = bounds.level;
@@ -2071,8 +2077,9 @@ impl Decorator {
         made
     }
 
-    fn build(data: &Data, seed: i64, zoom_seed: i64, biomes: &[String], palette: &mut Palette) -> Self {
-        let lists: Vec<Vec<Vec<String>>> = biomes
+    /// The features of each biome's own, step by step.
+    pub fn lists_of(data: &Data, biomes: &[String]) -> Vec<Vec<Vec<String>>> {
+        biomes
             .iter()
             .map(|b| {
                 data.biome_features(b)
@@ -2080,8 +2087,11 @@ impl Decorator {
                     .map(|steps| steps.iter().map(|s| s.as_array().into_iter().flatten().filter_map(|n| n.as_str().map(|n| bare(n).to_owned())).collect()).collect())
                     .unwrap_or_default()
             })
-            .collect();
-        let order = sort_features(&lists);
+            .collect()
+    }
+
+    fn build(data: &Data, seed: i64, zoom_seed: i64, biomes: &[String], lists: &[Vec<Vec<String>>], palette: &mut Palette) -> Self {
+        let order = sort_features(lists);
         #[cfg(test)]
         let only: Option<Vec<String>> = std::env::var("ALLOWONLY").ok().map(|v| v.split(',').map(str::to_owned).collect());
         #[cfg(not(test))]
@@ -2237,8 +2247,8 @@ impl Decorator {
             supports: ["crimson_roots", "warped_roots", "crimson_fungus", "warped_fungus", "nether_sprouts"].into_iter().map(|p| (p, tag(&format!("supports_{p}")))).collect(),
             soul_fire_base: tag("soul_fire_base_blocks"),
             supports_chorus: tag("supports_chorus_plant"),
-            level: (MIN_Y, MAX_GEN_Y),
-            gen_depth: HEIGHT,
+            level: (low_y(), high_y()),
+            gen_depth: tall(),
             region_factory: crate::random::Random::from_world_seed(seed).fork_positional().from_hash_of("minecraft:worldgen_region_random").fork_positional(),
             climate: freeze::Climate { temps: biomes.iter().map(|b| data.biome_temperature(b).unwrap_or((0.8, false))).collect(), noise: crate::legacy_noise::Simplex::new(&mut crate::random::LegacyRandom::new(1234)), frozen: crate::legacy_noise::FrozenTemperature::new() },
             freeze_blocks,
@@ -2456,13 +2466,13 @@ impl Decorator {
                 random.reseed(decoration_seed.wrapping_add(index as i64).wrapping_add(10_000 * step as i64));
                 #[cfg(test)]
                 {
-                    let ok = self.place(placed, region, &mut random, (origin_x, MIN_Y, origin_z));
+                    let ok = self.place(placed, region, &mut random, (origin_x, low_y(), origin_z));
                     if std::env::var("DBGPLACED").is_ok() {
                         println!("RS PLACED {step} {index} {ok} {}", placed.name);
                     }
                 }
                 #[cfg(not(test))]
-                self.place(placed, region, &mut random, (origin_x, MIN_Y, origin_z));
+                self.place(placed, region, &mut random, (origin_x, low_y(), origin_z));
             }
         }
     }
@@ -2478,7 +2488,7 @@ impl Decorator {
         let mut current_layer = 0;
         let mut current = region.get(x, y_start, z);
         let mut y = y_start;
-        while y >= MIN_Y + 1 {
+        while y >= low_y() + 1 {
             let below = region.get(x, y - 1, z);
             if !empty(below) && empty(current) && self.ctx.name(below) != "bedrock" {
                 if current_layer == layer_to_place_on {
@@ -2595,7 +2605,7 @@ impl Decorator {
             }
             Modifier::Heightmap(map) => {
                 let height = region.height(*map, pos.0, pos.2);
-                if height > MIN_Y {
+                if height > low_y() {
                     next(region, random, (pos.0, height, pos.2), &mut any);
                 }
             }
@@ -2642,7 +2652,7 @@ impl Decorator {
                             break;
                         }
                         at.1 += dir;
-                        if !(MIN_Y..=MAX_GEN_Y).contains(&at.1) {
+                        if !(low_y()..=high_y()).contains(&at.1) {
                             break;
                         }
                         if !allowed.test(&self.ctx, region, at.0, at.1, at.2) {
@@ -2653,7 +2663,7 @@ impl Decorator {
                         }
                     }
                     // The game's last check, after the loop ended on the step count.
-                    if found.is_none() && (MIN_Y..=MAX_GEN_Y).contains(&at.1) && target.test(&self.ctx, region, at.0, at.1, at.2) {
+                    if found.is_none() && (low_y()..=high_y()).contains(&at.1) && target.test(&self.ctx, region, at.0, at.1, at.2) {
                         found = Some(at);
                     }
                     if let Some(spot) = found {
@@ -2754,6 +2764,14 @@ fn place_plain_feature(feature: &Feature, region: &mut Region, random: &mut Wg, 
         Feature::HugeFungus(f) => nether::place_huge_fungus(f, region, random, origin, ctx),
         Feature::EndIsland => end::place_island(region, random, origin, ctx),
         Feature::EndPlatform => end::place_platform(region, origin, ctx),
+        Feature::VoidStart(middle) => {
+            for (x, z) in (0..16).flat_map(|dx| (0..16).map(move |dz| (origin.0 + dx, origin.2 + dz))) {
+                if (x - 8).abs().max((z - 8).abs()) <= 16 {
+                    region.set(x, ctx.level.0 + 3, z, if (x, z) == (8, 8) { *middle } else { crate::surface::STONE });
+                }
+            }
+            true
+        }
         Feature::EndGateway => end::place_gateway(region, origin, ctx),
         Feature::EndSpikes => end::place_spikes(region, random, origin, ctx),
         Feature::Chorus => end::place_chorus(region, random, origin, ctx),
@@ -2990,8 +3008,8 @@ fn do_place_ore(ore: &Ore, region: &mut Region, random: &mut Wg, ctx: &Ctx, [x0,
                     continue;
                 }
                 let half = remaining.sqrt();
-                let y_low = ((yy - 0.5 - half).floor() as i32 + 1).max(MIN_Y);
-                let y_high = ((yy - 0.5 + half).ceil() as i32 - 1).min(MAX_GEN_Y);
+                let y_low = ((yy - 0.5 - half).floor() as i32 + 1).max(low_y());
+                let y_high = ((yy - 0.5 + half).ceil() as i32 - 1).min(high_y());
                 if y_low > y_high {
                     continue;
                 }

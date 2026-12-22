@@ -352,7 +352,7 @@ impl<'a> Search<'a> {
         if t == WATER && !self.walker.floats {
             // Down through the water to its bottom.
             let mut y = y - 1;
-            while y > -64 {
+            while y > crate::world::low_y() {
                 let t = self.cached_type(x, y, z);
                 if t != WATER {
                     return best;
@@ -365,7 +365,7 @@ impl<'a> Search<'a> {
         if t == OPEN {
             // Down to the ground, no further than it is willing to fall.
             let mut down = y - 1;
-            while down >= -64 {
+            while down >= crate::world::low_y() {
                 if y - down > self.walker.max_fall {
                     return Some(self.blocked_node(x, down, z));
                 }
@@ -482,7 +482,7 @@ impl<'a> Search<'a> {
         } else {
             // In the air: the first cell above something to stand on.
             let mut at = (w.pos.1 + 1.0).floor() as i32;
-            while at > -64 {
+            while at > crate::world::low_y() {
                 y = at;
                 at -= 1;
                 let below = self.state_type(bx, at, bz);

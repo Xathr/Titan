@@ -235,8 +235,8 @@ fn joined(registry: &str, body: &[u8], extras: &Extras) -> Vec<u8> {
 fn as_tall(json: &serde_json::Value) -> serde_json::Value {
     let mut json = json.clone();
     if let Some(o) = json.as_object_mut() {
-        o.insert("min_y".to_owned(), crate::world::MIN_Y.into());
-        o.insert("height".to_owned(), crate::world::HEIGHT.into());
+        o.insert("min_y".to_owned(), crate::world::low_y().into());
+        o.insert("height".to_owned(), crate::world::tall().into());
     }
     json
 }
@@ -271,13 +271,13 @@ fn full_registry_body(registry: &str) -> Option<Vec<u8>> {
 }
 
 /// The nether is made 128 blocks tall from y 0, but this server keeps every
-/// dimension in the overworld's shape (y -64 to 319, air outside the nether's
+/// dimension in one shape (y -64 to 319 unless a pack goes further, air outside the nether's
 /// layers) so chunks are handled alike. The client is told so: in the
 /// `dimension_type` registry the nether's `min_y` and `height` are changed.
 fn nether_as_tall(body: &mut [u8]) {
-    for name in [&b"\x14minecraft:the_nether\x01"[..], &b"\x11minecraft:the_end\x01"[..]] {
+    for name in [&b"\x13minecraft:overworld\x01"[..], &b"\x19minecraft:overworld_caves\x01"[..], &b"\x14minecraft:the_nether\x01"[..], &b"\x11minecraft:the_end\x01"[..]] {
         let Some(start) = find(body, name) else { continue };
-        for (key, value) in [(&b"min_y"[..], -64i32), (&b"height"[..], 384)] {
+        for (key, value) in [(&b"min_y"[..], crate::world::low_y()), (&b"height"[..], crate::world::tall())] {
             let mut tag = vec![3u8, 0, key.len() as u8];
             tag.extend_from_slice(key);
             if let Some(at) = find(&body[start..], &tag) {

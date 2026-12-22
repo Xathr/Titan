@@ -348,7 +348,7 @@ impl Drops {
         let lifetime = shared.config.item_despawn_seconds.saturating_mul(20) as i32;
         let mut joins = Vec::new();
         list.retain_mut(|d| {
-            if d.lost() {
+            if d.lost(shared) {
                 gone.push(d.id);
                 return false;
             }

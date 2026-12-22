@@ -240,8 +240,8 @@ where
             })
         };
         let feet = start_y.floor() as i32;
-        if (crate::world::MIN_Y..crate::world::MIN_Y + crate::world::HEIGHT).contains(&feet) && (blocked(feet) || blocked(feet + 1)) {
-            let top = crate::world::MIN_Y + crate::world::HEIGHT;
+        if (crate::world::low_y()..crate::world::low_y() + crate::world::tall()).contains(&feet) && (blocked(feet) || blocked(feet + 1)) {
+            let top = crate::world::low_y() + crate::world::tall();
             if let Some(free) = (feet + 1..top).find(|y| !blocked(*y) && !blocked(y + 1)) {
                 start_y = f64::from(free);
                 slot.set_start_height(start_y);
@@ -269,7 +269,7 @@ where
             dimension_type: shared.dimension_type(),
             dimension: shared.dimension_name().to_owned(),
             game_mode,
-            is_flat: shared.world.kind().is_flat(),
+            is_flat: crate::land::is_flat(shared.world.kind()),
             sea_level: sea_level(&shared),
         },
     )?;
@@ -749,7 +749,7 @@ where
                                 let safe = slot.attribute("safe_fall_distance") - if spike { 2.5 } else { 0.0 };
                                 let multiplier = multiplier * slot.attribute("fall_damage_multiplier");
                                 let fell = vitals.fallen(y);
-                                let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > -64.0, safe, multiplier);
+                                let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > shared.void_y(), safe, multiplier, shared.void_y());
                                 // A hard landing throws up dust from the block landed on, more the further the fall,
                                 // and those round about hear it (the player's own game makes the sounds for them).
                                 let power = (fell + 1e-6 - safe).floor();
@@ -772,7 +772,7 @@ where
                                     }
                                 }
                                 if damage > 0.0 {
-                                    let cause = if y < -64.0 && damage == 4.0 { "out_of_world" } else if spike { "stalagmite" } else { "fall" };
+                                    let cause = if y < shared.void_y() && damage == 4.0 { "out_of_world" } else if spike { "stalagmite" } else { "fall" };
                                     // Feather falling counts three points of protection a level against falls.
                                     let damage = {
                                         let bare = crate::menu::Stack::EMPTY;
@@ -2038,7 +2038,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
         dimension_type: shared.dimension_type(),
         dimension: shared.dimension_name().to_owned(),
         game_mode: slot.game_mode(),
-        is_flat: shared.world.kind().is_flat(),
+        is_flat: crate::land::is_flat(shared.world.kind()),
         sea_level: sea_level(shared),
         keep,
     })?;

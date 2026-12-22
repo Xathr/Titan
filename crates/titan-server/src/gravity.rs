@@ -12,7 +12,7 @@ use crate::nbt::Tag;
 use crate::players::frame;
 use crate::state::Shared;
 use crate::things::{self, Core, Fields, Keeper, Names, Thing};
-use crate::world::MIN_Y;
+use crate::world::low_y;
 
 type Pos = (i32, i32, i32);
 
@@ -122,7 +122,7 @@ pub fn check(shared: &Shared, pos: Pos) {
         }
         return;
     }
-    if !falls(name) || pos.1 <= MIN_Y || !open(shared, (pos.0, pos.1 - 1, pos.2)) {
+    if !falls(name) || pos.1 <= low_y() || !open(shared, (pos.0, pos.1 - 1, pos.2)) {
         return;
     }
     start(shared, pos, state, name.ends_with("anvil").then_some((2.0, 40)), name.starts_with("suspicious"));
@@ -195,7 +195,7 @@ impl Fall {
             return true;
         }
         let y = self.cell().1;
-        if self.lost() || (self.time > 100 && (y <= MIN_Y || y > 319)) || self.time > 600 {
+        if self.lost(shared) || (self.time > 100 && (y <= shared.limits().0 || y > shared.limits().1)) || self.time > 600 {
             self.time = i32::MAX;
             return true;
         }
@@ -220,7 +220,7 @@ impl Fall {
         let name = blocks.name_of(self.block);
         let there = shared.world.block_at_resident(pos.0, pos.1, pos.2);
         let hard = hardened(shared, pos, self.block);
-        let falls_on = hard.is_none() && open(shared, (pos.0, pos.1 - 1, pos.2)) && pos.1 > MIN_Y;
+        let falls_on = hard.is_none() && open(shared, (pos.0, pos.1 - 1, pos.2)) && pos.1 > low_y();
         if spike(name) || falls_on || !there.is_some_and(|s| gives_way(shared, s)) {
             return self.breaks_up(shared, pos);
         }

@@ -594,7 +594,7 @@ impl Splashes {
             let within = |p: (f64, f64, f64), wide: f64, high: f64| (p.0 - next.0).abs() < wide / 2.0 + 0.4 && (p.2 - next.2).abs() < wide / 2.0 + 0.4 && next.1 > p.1 - 0.4 && next.1 < p.1 + high + 0.3;
             let on = bodies.iter().find(|b| !mine(b.0) && within(b.1, b.2, b.3)).map(|b| b.1);
             let part = crystals.iter().find(|b| within(b.1, b.2, b.3)).map(|b| b.0);
-            if solid || on.is_some() || part.is_some() || t.lost() {
+            if solid || on.is_some() || part.is_some() || t.lost(shared) {
                 broken.push((i, on, part));
                 continue;
             }

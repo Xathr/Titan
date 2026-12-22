@@ -21,6 +21,7 @@ pub mod noise;
 pub mod overworld;
 pub mod packs;
 pub mod random;
+pub mod reach;
 pub mod stronghold;
 pub mod structure;
 pub mod surface;

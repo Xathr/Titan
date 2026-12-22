@@ -10,12 +10,14 @@ use std::sync::OnceLock;
 use crate::nbt::{self, Tag, compound};
 use crate::section::{SECTION_VOLUME, Section};
 use crate::storage::{FormatError, LoadedChunk};
-use crate::world::SECTIONS;
+use crate::world::section_count;
 
 /// The world version the data was written for (Minecraft 26.4.1).
 pub const DATA_VERSION: i32 = 5141;
-/// Section height of the lowest section (Y = -64).
-const MIN_SECTION: i32 = -4;
+/// The height of the lowest section.
+fn lowest_section() -> i32 {
+    crate::world::low_y() >> 4
+}
 const SECTOR: usize = 4096;
 
 struct Block {
@@ -260,7 +262,7 @@ pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], b
         .enumerate()
         .map(|(i, s)| {
             compound([
-                ("Y", Tag::Byte((i as i32 + MIN_SECTION) as i8)),
+                ("Y", Tag::Byte((i as i32 + lowest_section()) as i8)),
                 ("block_states", block_container(states, s)),
                 ("biomes", biome_container(biomes.get(i).map_or(&[0; 4096][..], |b| b.as_slice()))),
             ])
@@ -269,7 +271,7 @@ pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], b
     compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         ("xPos", Tag::Int(x)),
-        ("yPos", Tag::Int(MIN_SECTION)),
+        ("yPos", Tag::Int(lowest_section())),
         ("zPos", Tag::Int(z)),
         ("status", Tag::String("minecraft:full".into())),
         ("LastUpdate", Tag::Long(0)),
@@ -288,10 +290,10 @@ pub fn chunk_from_nbt(root: &Tag) -> Option<LoadedChunk> {
         return None;
     }
     let (x, z) = (root.get("xPos")?.as_int()?, root.get("zPos")?.as_int()?);
-    let mut out = vec![Section::Uniform(0); SECTIONS];
+    let mut out = vec![Section::Uniform(0); section_count()];
     for section in root.get("sections")?.as_list()? {
-        let y = section.get("Y")?.as_int()? - MIN_SECTION;
-        let Some(slot) = usize::try_from(y).ok().filter(|y| *y < SECTIONS) else { continue };
+        let y = section.get("Y")?.as_int()? - lowest_section();
+        let Some(slot) = usize::try_from(y).ok().filter(|y| *y < section_count()) else { continue };
         let Some(blocks) = section.get("block_states") else { continue };
         let palette: Vec<u16> = blocks.get("palette")?.as_list()?.iter().map(|e| states.lookup(e)).collect();
         out[slot] = match palette.as_slice() {
@@ -452,12 +454,12 @@ mod tests {
 
     #[test]
     fn region_round_trip() {
-        let mut a = vec![Section::Uniform(0); SECTIONS];
+        let mut a = vec![Section::Uniform(0); section_count()];
         a[3] = Section::Uniform(10);
         for i in 0..40 {
             a[5].set(i * 97 % 4096, (i + 1) as u16 * 13);
         }
-        let b = vec![Section::Uniform(9); SECTIONS];
+        let b = vec![Section::Uniform(9); section_count()];
         let bytes = encode_region(&[(33, -1, &a, &[], &[], 0), (40, 5, &b, &[], &[], 0)]);
         assert_eq!(bytes.len() % 4096, 0);
         let mut back = decode_region(&bytes).unwrap();
@@ -474,7 +476,7 @@ mod tests {
     #[test]
     #[ignore = "writes /tmp/mca/r.0.0.mca for an external check"]
     fn write_sample_for_the_game() {
-        let mut a = vec![Section::Uniform(0); SECTIONS];
+        let mut a = vec![Section::Uniform(0); section_count()];
         let mut dense = Box::new([0u16; SECTION_VOLUME]);
         for (i, d) in dense.iter_mut().enumerate() {
             *d = ((i * 9) % 37840) as u16;
@@ -482,7 +484,7 @@ mod tests {
         a[5] = Section::from_states(&dense);
         a[7] = Section::Uniform(10);
         std::fs::create_dir_all("/tmp/mca").unwrap();
-        let mut biomes = vec![vec![0i32; 4096]; SECTIONS];
+        let mut biomes = vec![vec![0i32; 4096]; section_count()];
         for (i, b) in biomes[5].iter_mut().enumerate() {
             *b = [1, 5, 8][i % 3];
         }

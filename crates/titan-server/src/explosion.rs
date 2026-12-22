@@ -521,8 +521,8 @@ pub fn tick(shared: &Shared) {
                 t.vel = (t.vel.0 * 0.7, t.vel.1 * -0.5, t.vel.2 * 0.7);
             }
             t.fuse -= 1;
-            if t.fuse <= 0 || t.lost() {
-                due.push((t.id, t.pos, t.power, t.owner, t.lost()));
+            if t.fuse <= 0 || t.lost(shared) {
+                due.push((t.id, t.pos, t.power, t.owner, t.lost(shared)));
                 return false;
             }
             let push = world.current(&t.area(TNT_SIZE), t.vel).1;

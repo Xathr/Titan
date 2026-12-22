@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::{Ctx, Heightmap, IntProvider, MAX_GEN_Y, MIN_Y, Region, Wg, bare, tag_members};
+use super::{Ctx, Heightmap, IntProvider, high_y, low_y, Region, Wg, bare, tag_members};
 use crate::density::Data;
 use crate::surface::{AIR, Palette};
 
@@ -1014,7 +1014,7 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
     let mut to_fill: Vec<(Pos, u16)> = Vec::new();
     let mut locked: HashSet<Pos> = HashSet::new();
     for (pos, state, wet, held) in chosen {
-        if !(MIN_Y..=MAX_GEN_Y).contains(&pos.1) || bounds.is_some_and(|b| pos.0 < b[0] || pos.2 < b[1] || pos.0 > b[2] || pos.2 > b[3]) {
+        if !(low_y()..=high_y()).contains(&pos.1) || bounds.is_some_and(|b| pos.0 < b[0] || pos.2 < b[1] || pos.0 > b[2] || pos.2 > b[3]) {
             continue;
         }
         let previous = region.get(pos.0, pos.1, pos.2);
@@ -1217,7 +1217,7 @@ pub(super) fn place_fossil(fossil: &Fossil, region: &mut Region, random: &mut Wg
             lowest = lowest.min(region.height(Heightmap::OceanFloorWg, low.0 + x, low.1 + z));
         }
     }
-    let target_y = (lowest - 15 - random.next_int_bounded(10)).max(MIN_Y + 10);
+    let target_y = (lowest - 15 - random.next_int_bounded(10)).max(low_y() + 10);
     let (size_x, size_z) = (bones.size.0 - 1, bones.size.2 - 1);
     let target = match rotation {
         1 => (low.0 + size_z, target_y, low.1),

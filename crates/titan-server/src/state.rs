@@ -496,6 +496,21 @@ impl Shared {
     }
 
     /// Which of the game's worlds this one is like, by its type: the overworld (0), the nether (1) or the end (2).
+    /// The lowest and the highest layer that may be built in here.
+    pub fn limits(&self) -> (i32, i32) {
+        crate::land::limits(self.dim)
+    }
+
+    /// Whether a place is within this world, up to the height that may be built to.
+    pub fn in_world(&self, (x, y, z): (i32, i32, i32)) -> bool {
+        crate::world::World::in_bounds(x, y, z) && (self.limits().0..=self.limits().1).contains(&y)
+    }
+
+    /// Where the void begins to hurt, or takes what falls into it.
+    pub fn void_y(&self) -> f64 {
+        f64::from(self.limits().0) - 64.0
+    }
+
     pub fn like(&self) -> u8 {
         self.like
     }
@@ -660,6 +675,9 @@ impl Shared {
     /// Changes a block and tells every player about it. Returns whether the
     /// block actually changed.
     pub fn edit_block(&self, pos: (i32, i32, i32), state: u16) -> Result<bool, EditError> {
+        if !(self.limits().0..=self.limits().1).contains(&pos.1) {
+            return Err(EditError::OutOfWorld);
+        }
         // Whether a log is being taken away (leaves may then have nothing to hang on).
         let log_before = self.world.is_resident(pos.0 >> 4, pos.2 >> 4) && self.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| crate::leaves::is_log(self.world.blocks().name_of(s)));
         let mut old = state;

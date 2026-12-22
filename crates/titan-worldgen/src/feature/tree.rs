@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use super::{Ctx, HEIGHT, IntProvider, MAX_GEN_Y, MIN_Y, Region, Wg, base_name, bare, type_of};
+use super::{Ctx, IntProvider, high_y, low_y, Region, Wg, base_name, bare, type_of};
 use crate::density::Data;
 use crate::surface::{AIR, Palette};
 
@@ -618,7 +618,7 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
         None => origin,
     };
     let (min_y, max_y) = (origin.1.min(trunk_origin.1), origin.1.max(trunk_origin.1) + tree_height + 1);
-    if min_y < MIN_Y + 1 || max_y > MAX_GEN_Y + 1 {
+    if min_y < low_y() + 1 || max_y > high_y() + 1 {
         return false;
     }
     let mut p = Placement { region, ctx, trunks: Vec::new(), foliage: Vec::new(), foliage_set: HashSet::new(), decorations: Vec::new(), roots: Vec::new() };
@@ -1888,12 +1888,6 @@ pub(super) fn place_fallen(tree: &Fallen, region: &mut Region, random: &mut Wg, 
     true
 }
 
-#[allow(dead_code)]
-const _: (i32, i32) = (HEIGHT, 0);
-#[allow(dead_code)]
-fn _unused(_: &Data) -> &str {
-    base_name("")
-}
 
 /// The game's `DarkOakTrunkPlacer`: a 2 by 2 trunk that may lean near the top,
 /// with short branches hanging from the crown.

@@ -691,7 +691,7 @@ impl Vehicles {
             return;
         }
         let v = &mut list[i];
-        if v.lost() {
+        if v.lost(shared) {
             after.lost.push(v.id);
             return;
         }

@@ -280,7 +280,7 @@ pub fn assemble(settings: &Settings<'_>, position: Pos, random: &mut LegacyRando
     let (center_x, center_z) = ((bounds[3] + bounds[0]) / 2, (bounds[5] + bounds[2]) / 2);
     let bottom_y = if settings.project_to_surface {
         // Somewhere up and down the column the biome must be right.
-        if !(crate::structure::MIN_Y..crate::structure::MAX_Y).step_by(4).any(|y| biome_ok(center_x, y, center_z)) {
+        if !(land.level().0..land.level().1).step_by(4).any(|y| biome_ok(center_x, y, center_z)) {
             return None;
         }
         position.1 + land.top_y(center_x, center_z) + 1
@@ -291,7 +291,7 @@ pub fn assemble(settings: &Settings<'_>, position: Pos, random: &mut LegacyRando
     bounds[1] += lift;
     bounds[4] += lift;
     // `isStartTooCloseToWorldHeightLimits`.
-    if settings.padding != (0, 0) && (bounds[1] < crate::structure::MIN_Y + settings.padding.0 || bounds[4] > crate::structure::MAX_Y - settings.padding.1) {
+    if settings.padding != (0, 0) && (bounds[1] < land.level().0 + settings.padding.0 || bounds[4] > land.level().1 - settings.padding.1) {
         return None;
     }
     let center = Placed { element, position: (position.0, position.1 + lift, position.2), rotation, bounds, ground_level_delta: 1, dry: settings.dry, junctions: Vec::new() };
@@ -299,7 +299,7 @@ pub fn assemble(settings: &Settings<'_>, position: Pos, random: &mut LegacyRando
     let mut pieces = vec![center];
     if settings.max_depth > 0 {
         let d = settings.max_distance;
-        let mut free = Free::of([center_x - d, (center_y - d).max(crate::structure::MIN_Y + settings.padding.0), center_z - d, center_x + d, (center_y + d).min(crate::structure::MAX_Y - settings.padding.1), center_z + d]);
+        let mut free = Free::of([center_x - d, (center_y - d).max(land.level().0 + settings.padding.0), center_z - d, center_x + d, (center_y + d).min(land.level().1 - settings.padding.1), center_z + d]);
         free.taken.push(bounds);
         let free = Rc::new(RefCell::new(free));
         let mut waiting: Vec<Waiting> = Vec::new();

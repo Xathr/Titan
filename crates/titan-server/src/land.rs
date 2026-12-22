@@ -13,14 +13,14 @@ use std::sync::OnceLock;
 use serde_json::{Value, json};
 use titan_worldgen::biome::BiomeTable;
 use titan_worldgen::density::Data;
-use titan_worldgen::overworld::{Biomes, Overworld};
+use titan_worldgen::overworld::{Biomes, Flat, Overworld};
 
 use crate::extras::{self, Extras};
 use crate::nbt::Tag;
 use crate::script::{bare, full};
 use crate::section::{SECTION_VOLUME, Section};
 use crate::terrain::Kind;
-use crate::world::{HEIGHT, MIN_Y, SECTIONS};
+use crate::world::{tall, low_y, section_count};
 
 /// The number of the first world a pack adds.
 pub const FIRST: u8 = 3;
@@ -64,6 +64,7 @@ pub fn load(world: &Path, extras: &Extras) {
     }
     let _ = LANDS.set(Lands { dimensions, mark: mark(&tables, &templates, extras) });
     titan_worldgen::packs::set(titan_worldgen::packs::Overlay { tables, templates });
+    stretch();
 }
 
 /// The packs' worlds in the order of their numbers: those written down before, then new ones.
@@ -347,9 +348,30 @@ fn json_of(dim: u8) -> Option<&'static Value> {
     }
 }
 
+/// What a flat world's generator says it is made of; nothing for any other generator.
+fn flat_of(generator: &Value) -> Option<Flat> {
+    if generator["type"].as_str().map(bare) != Some("flat") {
+        return None;
+    }
+    let settings = &generator["settings"];
+    Some(Flat {
+        layers: settings["layers"].as_array().into_iter().flatten().map(|l| (l["block"].as_str().unwrap_or("air").to_owned(), l["height"].as_u64().unwrap_or(1).min(4096) as u32)).collect(),
+        biome: bare(settings["biome"].as_str().unwrap_or("plains")).to_owned(),
+        structures: settings.get("structure_overrides").map(|s| extras::get().names_in("worldgen/structure_set", s)),
+        features: settings["features"] == true,
+        lakes: settings["lakes"] == true,
+    })
+}
+
+/// Whether a world is layers, the same everywhere (which clients draw the sky of otherwise).
+pub fn is_flat(kind: Kind) -> bool {
+    kind.is_flat() || dim_of(kind).and_then(json_of).is_some_and(|d| d["generator"]["type"].as_str().map(bare) == Some("flat"))
+}
+
 /// The kind of a world a pack adds.
 pub fn kind_of(dim: u8) -> Kind {
-    if json_of(dim).is_some_and(|d| d["generator"]["type"].as_str().map(bare) == Some("flat")) { Kind::Layers(dim) } else { Kind::Pack(dim) }
+    // A flat world of nothing but layers is one and the same chunk: no generator is needed for that.
+    if json_of(dim).is_some_and(|d| flat_of(&d["generator"]).is_some_and(|f| !f.features && !f.lakes && f.structures.is_some_and(|s| s.is_empty()))) { Kind::Layers(dim) } else { Kind::Pack(dim) }
 }
 
 /// The name of a world's type, if a pack gives the world one.
@@ -391,21 +413,33 @@ pub fn like(dim: u8) -> u8 {
     }
 }
 
-/// The lowest and the highest layer of a world, as its type has it (as far as Titan's worlds reach).
-fn limits(dim: u8) -> (i32, i32) {
-    let own = type_name(dim).and_then(|name| extras::get().land.get("dimension_type")?.get(&name));
-    match own {
-        Some(t) => {
-            let bottom = t["min_y"].as_i64().unwrap_or(0) as i32;
-            let top = bottom.saturating_add(t["height"].as_i64().unwrap_or(256) as i32) - 1;
-            if bottom < MIN_Y || top >= MIN_Y + HEIGHT {
-                tracing::warn!("{} reaches from {bottom} to {top}; Titan's worlds reach from {MIN_Y} to {}", name_of(dim), MIN_Y + HEIGHT - 1);
-            }
-            (bottom.clamp(MIN_Y, MIN_Y + HEIGHT - 16), top.clamp(MIN_Y + 15, MIN_Y + HEIGHT - 1))
+/// How far down and up a pack's kind of dimension says it goes, if a pack has a say in this one.
+fn said(dim: u8) -> Option<(i32, i32)> {
+    let t = extras::get().land.get("dimension_type")?.get(&type_name(dim)?)?;
+    let whole = |key: &str, usual: i64| t[key].as_i64().unwrap_or(usual).clamp(-4096, 4096) as i32;
+    let bottom = whole("min_y", 0);
+    Some((bottom, bottom + whole("height", 256).max(16) - 1))
+}
+
+/// Has every world reach as far as the one that reaches furthest.
+fn stretch() {
+    for dim in 0..FIRST + lands().dimensions.len() as u8 {
+        let Some((bottom, top)) = said(dim) else { continue };
+        titan_worldgen::reach::stretch(bottom, top);
+        if bottom < low_y() || top >= low_y() + tall() {
+            tracing::warn!("{} reaches from {bottom} to {top}, further than Titan's worlds can: they go from {} to {}", name_of(dim), low_y(), low_y() + tall() - 1);
         }
-        None if like(dim) == 0 => (MIN_Y, MIN_Y + HEIGHT - 1),
-        None => (0, 255),
     }
+}
+
+/// The lowest and the highest layer of a world, as its type has it (as far as Titan's worlds reach).
+pub fn limits(dim: u8) -> (i32, i32) {
+    static KNOWN: [OnceLock<(i32, i32)>; 256] = [const { OnceLock::new() }; 256];
+    *KNOWN[usize::from(dim)].get_or_init(|| match said(dim) {
+        Some((bottom, top)) => (bottom.clamp(low_y(), low_y() + tall() - 16), top.clamp(low_y() + 15, low_y() + tall() - 1)),
+        None if like(dim) == 0 => (-64, 319),
+        None => (0, 255),
+    })
 }
 
 /// The world of the game's a kind of generator is for, or a pack's.
@@ -442,6 +476,9 @@ pub fn generator(kind: Kind, data: &Data, seed: i64) -> Option<Overworld> {
     let dim = dim_of(kind)?;
     let json = &json_of(dim)?["generator"];
     let name = name_of(dim);
+    if let Some(flat) = flat_of(json) {
+        return Some(Overworld::flat(data, seed, &flat, limits(dim)));
+    }
     if json["type"].as_str().map(bare) != Some("noise") {
         tracing::warn!("A data pack makes {name} with a generator other than noise: Titan leaves it as it is");
         return None;
@@ -485,21 +522,21 @@ pub fn layers(kind: Kind) -> Option<Layers> {
     let Kind::Layers(dim) = kind else { return None };
     let settings = &json_of(dim)?["generator"]["settings"];
     let states = crate::anvil::States::get();
-    let mut column = vec![0u16; HEIGHT as usize];
-    let mut at = (limits(dim).0 - MIN_Y) as usize;
+    let mut column = vec![0u16; tall() as usize];
+    let mut at = (limits(dim).0 - low_y()) as usize;
     for layer in settings["layers"].as_array().into_iter().flatten() {
         let name = layer["block"].as_str().unwrap_or("air");
         let state = states.default_of(bare(name)).unwrap_or_else(|| {
             tracing::warn!("{} has layers of {name}, which there is not", name_of(dim));
             0
         });
-        let height = layer["height"].as_u64().unwrap_or(1).min(HEIGHT as u64) as usize;
+        let height = layer["height"].as_u64().unwrap_or(1).min(tall() as u64) as usize;
         for cell in column.iter_mut().skip(at).take(height) {
             *cell = state;
         }
         at += height;
     }
-    let sections = (0..SECTIONS)
+    let sections = (0..section_count())
         .map(|s| {
             let dense: [u16; SECTION_VOLUME] = std::array::from_fn(|i| column[s * 16 + (i >> 8)]);
             Section::from_states(&dense)

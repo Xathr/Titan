@@ -284,7 +284,7 @@ pub fn place(src: &Source, name: &str, at: Cell, how: &How) -> Res<()> {
     let mut loot = Vec::new();
     for (pos, state, data) in blocks {
         let c = there(*pos);
-        let Some(state) = turned.get(*state).copied().filter(|_| crate::world::World::in_bounds(c.0, c.1, c.2)) else { continue };
+        let Some(state) = turned.get(*state).copied().filter(|_| shared.in_world(c)) else { continue };
         placed.push((c, state));
         if let Some(Tag::Compound(fields)) = data {
             if !fields.is_empty() {

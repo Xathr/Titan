@@ -4217,6 +4217,10 @@ impl Mobs {
                         blows.push((m.id, 1.0, m.pos, ("on_fire", None)));
                     }
                 }
+                // What falls out of the world does not last there.
+                if m.pos.1 < shared.void_y() && ticks % 10 == 0 {
+                    blows.push((m.id, 4.0, m.pos, ("out_of_world", None)));
+                }
                 if m.harm > 0.0 {
                     blows.push((m.id, std::mem::take(&mut m.harm), m.pos, ("fall", None)));
                 }
@@ -7704,11 +7708,11 @@ fn random_spot(shared: &Shared, m: &Mob, h: i32, v: i32, land: bool, rng: &mut R
         let pick = |rng: &mut Rng, r: i32| (rng.next() % (2 * r as u64 + 1)) as i32 - r;
         let (dx, dy, dz) = (pick(rng, h), pick(rng, v), pick(rng, h));
         let mut at = ((m.pos.0 + f64::from(dx)).floor() as i32, (m.pos.1 + f64::from(dy)).floor() as i32, (m.pos.2 + f64::from(dz)).floor() as i32);
-        if !(-64..320).contains(&at.1) || !full(at.0, at.1 - 1, at.2) {
+        if !(shared.limits().0..=shared.limits().1).contains(&at.1) || !full(at.0, at.1 - 1, at.2) {
             continue;
         }
         if land {
-            while top(shared, at.0, at.1, at.2) != 0 && at.1 < 320 {
+            while top(shared, at.0, at.1, at.2) != 0 && at.1 <= shared.limits().1 {
                 at.1 += 1;
             }
             if water_at(shared, at.0, at.1, at.2) {
@@ -8293,7 +8297,7 @@ fn spawn_try(shared: &Shared, players: &[(f64, f64, f64)], (category, table, _):
     let (x, z) = (cx * 16 + (rng.next() % 16) as i32, cz * 16 + (rng.next() % 16) as i32);
     let Some((top, _)) = shared.world.top_block(x, z) else { return };
     // Anywhere from the bottom of the world to just over the highest block.
-    let bottom = if shared.like() == 0 { -64 } else { 0 };
+    let bottom = shared.limits().0;
     let y = bottom + (rng.next() % (top + 2 - bottom + 1).max(1) as u64) as i32;
     if y < bottom + 1 {
         return;

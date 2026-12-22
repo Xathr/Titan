@@ -140,12 +140,13 @@ like, and everything about the land.
   generator becomes a world of its own, saved in
   `dimensions/<namespace>/<name>`. Go there with
   `/execute in <namespace>:<name> run tp @s 0 100 0`.
+* **Heights.** A world goes as deep and as high as its dimension type says, up to
+  2016 blocks in all. Every world of the server then keeps room for the tallest
+  one, so each chunk takes a little more memory.
+* **Flat worlds** have the structures, features and lakes their settings ask for.
 
-What isn't there: worlds reach from y -64 to 319 whatever a pack's dimension
-type says, flat worlds get their layers but no features or structures, and a
-pack's own villager trades and trial spawner settings are left out. If something
-in a pack can't be used, the log names it when the server starts, and the rest of
-the pack still works.
+If something in a pack can't be used, the log names it when the server starts,
+and the rest of the pack still works.
 
 These packs were run and loaded cleanly, or with one or two small things left out
 that the log names: Terralith, Tectonic, Incendium, Nullscape, Amplified Nether,

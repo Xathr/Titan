@@ -346,7 +346,7 @@ impl Arrow {
             self.known_again(shared);
         }
         // (Where the land is put away it waits; below the world it is lost.)
-        if self.pos.1 < f64::from(crate::world::MIN_Y) - 64.0 {
+        if self.pos.1 < shared.void_y() {
             return false;
         }
         if !shared.world.is_resident(cell.0 >> 4, cell.2 >> 4) {

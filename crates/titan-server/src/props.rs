@@ -1840,7 +1840,7 @@ fn stand(shared: &Shared, p: &mut Prop, turn: u64) -> Fate {
         (body.vel.0, body.vel.2) = (0.0, 0.0);
     }
     (p.pos, p.vel, p.on_ground, p.fall) = (body.pos, body.vel, body.on_ground, body.fall);
-    if p.pos.1 < f64::from(crate::world::MIN_Y) - 64.0 {
+    if p.pos.1 < shared.void_y() {
         return Fate::Lost;
     }
     p.resting = p.on_ground && p.pos == before;

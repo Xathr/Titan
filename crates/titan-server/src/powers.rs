@@ -546,7 +546,7 @@ fn allows(p: &Value, shared: &Shared, pos: (i32, i32, i32)) -> bool {
         }),
         Some("replaceable") => state().is_some_and(|s| crate::building::replaceable(blocks.name_of(s))),
         Some("solid") => state().is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !crate::mobs::passable(shared, spot.0, spot.1, spot.2)),
-        Some("inside_world_bounds") => (crate::world::MIN_Y..320).contains(&spot.1),
+        Some("inside_world_bounds") => (shared.limits().0..=shared.limits().1).contains(&spot.1),
         // Nobody in the way of a block there.
         Some("unobstructed") => {
             let (lo, hi) = ((f64::from(spot.0), f64::from(spot.1), f64::from(spot.2)), (f64::from(spot.0) + 1.0, f64::from(spot.1) + 1.0, f64::from(spot.2) + 1.0));

@@ -9,8 +9,6 @@ use crate::nbt::Tag;
 
 /// Full health, in half hearts.
 pub const MAX_HEALTH: f32 = 20.0;
-/// Lowest height before the world's edge starts to hurt.
-const VOID_Y: f64 = -128.0;
 /// Seconds between the points of health that come back.
 
 #[derive(Debug)]
@@ -161,7 +159,7 @@ impl Vitals {
     /// a long fall, or from the void. `soft` is true in water or when flying.
     #[cfg(test)]
     pub fn moved(&mut self, y: f64, on_ground: bool, soft: bool) -> f32 {
-        self.moved_onto(y, on_ground, soft, 3.0, 1.0)
+        self.moved_onto(y, on_ground, soft, 3.0, 1.0, -128.0)
     }
 
     /// As [`moved`](Self::moved), with the height that can be fallen without
@@ -169,7 +167,7 @@ impl Vitals {
     /// ground lets through (a hay bale a fifth, a bed half, slime none):
     /// `floor((fallen - safe) * multiplier)`, as `LivingEntity.calculateFallDamage`
     /// (so a fall of up to a block past the safe height does no harm).
-    pub fn moved_onto(&mut self, y: f64, on_ground: bool, soft: bool, safe: f64, multiplier: f64) -> f32 {
+    pub fn moved_onto(&mut self, y: f64, on_ground: bool, soft: bool, safe: f64, multiplier: f64, void: f64) -> f32 {
         if self.dead {
             return 0.0;
         }
@@ -183,7 +181,7 @@ impl Vitals {
             let peak = self.peak.map_or(y, |p| p.max(y));
             self.peak = Some(self.cap.map_or(peak, |c| peak.min(c)));
         }
-        if y < VOID_Y {
+        if y < void {
             return 4.0;
         }
         0.0
@@ -316,7 +314,7 @@ mod tests {
             let mut v = Vitals::default();
             v.moved(80.0, true, false);
             v.moved(80.0, false, false);
-            v.moved_onto(60.0, true, false, safe, multiplier)
+            v.moved_onto(60.0, true, false, safe, multiplier, -128.0)
         };
         assert_eq!(fall(3.0, 1.0), 17.0, "twenty blocks");
         assert_eq!(fall(3.0, 0.2), 3.0, "onto a hay bale: a fifth of 17, rounded down");

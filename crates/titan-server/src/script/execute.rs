@@ -203,8 +203,8 @@ fn height(src: &Source, x: i32, z: i32, kind: &str) -> Res<i32> {
     if !matches!(kind, "world_surface" | "ocean_floor" | "motion_blocking" | "motion_blocking_no_leaves") {
         return Err(format!("! There is no height map {kind} (world_surface, ocean_floor, motion_blocking, motion_blocking_no_leaves)"));
     }
-    let top = world.top_block(x, z).map_or(crate::world::MIN_Y - 1, |t| t.0);
-    Ok((crate::world::MIN_Y..=top).rev().find(|y| world.block_at(x, *y, z).is_some_and(counts)).map_or(crate::world::MIN_Y, |y| y + 1))
+    let top = world.top_block(x, z).map_or(crate::world::low_y() - 1, |t| t.0);
+    Ok((crate::world::low_y()..=top).rev().find(|y| world.block_at(x, *y, z).is_some_and(counts)).map_or(crate::world::low_y(), |y| y + 1))
 }
 
 /// Those a being has to do with (`/execute on`).

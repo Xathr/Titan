@@ -8,10 +8,13 @@
 //! jittered grid.
 
 use crate::section::{SECTION_VOLUME, Section};
-use crate::world::{HEIGHT, MIN_Y, SECTIONS, WorldBlocks};
+use crate::world::{tall, low_y, section_count, WorldBlocks};
 
 /// Top block of the sea: water fills every column up to this height.
 pub const SEA_LEVEL: i32 = 62;
+
+/// The lowest layer of the flat world and of Titan's hills (other worlds may go deeper).
+const FLOOR: i32 = -64;
 
 /// Which world to make.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,11 +261,11 @@ impl Vanilla {
         let mut land: std::collections::HashMap<(i32, i32), Land> = std::collections::HashMap::new();
         let read = |c: (i32, i32), land: &mut std::collections::HashMap<(i32, i32), Land>| {
             land.entry(c).or_insert_with(|| {
-                let mut blocks = vec![0u16; 256 * HEIGHT as usize];
+                let mut blocks = vec![0u16; 256 * tall() as usize];
                 for (s, section) in sections(c.0, c.1).unwrap_or_default().iter().enumerate() {
                     for (i, state) in section.to_dense().iter().enumerate() {
                         let (y, z, x) = ((i >> 8) + s * 16, (i >> 4) & 15, i & 15);
-                        blocks[(z * 16 + x) * HEIGHT as usize + y] = number(*state);
+                        blocks[(z * 16 + x) * tall() as usize + y] = number(*state);
                     }
                 }
                 let heights = Region::heights_of(&blocks, &flags);
@@ -285,8 +288,8 @@ impl Vanilla {
             let mut touched = std::collections::HashSet::new();
             for (slot, index, block) in region.into_changes() {
                 let chunk = around[usize::from(slot)];
-                let (column, y) = (index as i32 / HEIGHT, index as i32 % HEIGHT);
-                put.insert((chunk.0 * 16 + (column & 15), MIN_Y + y, chunk.1 * 16 + (column >> 4)), self.states[usize::from(block)]);
+                let (column, y) = (index as i32 / tall(), index as i32 % tall());
+                put.insert((chunk.0 * 16 + (column & 15), low_y() + y, chunk.1 * 16 + (column >> 4)), self.states[usize::from(block)]);
                 if let Some(l) = land.get_mut(&chunk) {
                     l.0[index as usize] = block;
                     touched.insert(chunk);
@@ -357,8 +360,8 @@ impl Finder {
         if !wanted.contains(&true) {
             return None;
         }
-        let y = y.clamp(MIN_Y + 1, MIN_Y + HEIGHT);
-        let heights: Vec<i32> = (0..=HEIGHT / 64).flat_map(|n| [y + n * 64, y - n * 64]).filter(|h| (MIN_Y + 1..=MIN_Y + HEIGHT).contains(h)).collect();
+        let y = y.clamp(low_y() + 1, low_y() + tall());
+        let heights: Vec<i32> = (0..=tall() / 64).flat_map(|n| [y + n * 64, y - n * 64]).filter(|h| (low_y() + 1..=low_y() + tall()).contains(h)).collect();
         let look = |(dx, dz): (i32, i32)| {
             let (x, z) = (x + dx * STEP, z + dz * STEP);
             heights.iter().find_map(|&h| {
@@ -474,10 +477,10 @@ impl Vanilla {
         let (cx, cz) = (x >> 4, z >> 4);
         let blocks = self.overworld.finished_chunk(cx, cz);
         let palette = self.overworld.palette();
-        let volume = titan_worldgen::noise::Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        let volume = titan_worldgen::noise::Volume::new([16, tall(), 16], [cx * 16, low_y(), cz * 16], [1, 1, 1]);
         let name = |lx: i32, y: i32, lz: i32| palette.name(blocks[volume.index(lx, y, lz)]).split('[').next().unwrap_or_default();
         // The top block of a column, ignoring what can be walked through.
-        let top = |lx: i32, lz: i32| (0..HEIGHT).rev().find(|&y| {
+        let top = |lx: i32, lz: i32| (0..tall()).rev().find(|&y| {
             let n = name(lx, y, lz);
             n != "air" && !crate::mobs::walk_through(n)
         });
@@ -487,17 +490,17 @@ impl Vanilla {
         around.sort_by_key(|(a, b)| (a - lx).pow(2) + (b - lz).pow(2));
         for (a, b) in around {
             if let Some(y) = top(a, b).filter(|&y| ground(name(a, y, b))) {
-                return (cx * 16 + a, MIN_Y + y + 1, cz * 16 + b);
+                return (cx * 16 + a, low_y() + y + 1, cz * 16 + b);
             }
         }
-        (x, top(lx, lz).map_or(SEA_LEVEL, |y| MIN_Y + y + 1), z)
+        (x, top(lx, lz).map_or(SEA_LEVEL, |y| low_y() + y + 1), z)
     }
 
     fn sections(&self, cx: i32, cz: i32) -> Vec<Section> {
         let blocks = self.overworld.finished_chunk(cx, cz);
         self.pending_fluids.lock().unwrap_or_else(|e| e.into_inner()).extend(self.overworld.fluid_updates(cx, cz));
-        let volume = titan_worldgen::noise::Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
-        (0..SECTIONS)
+        let volume = titan_worldgen::noise::Volume::new([16, tall(), 16], [cx * 16, low_y(), cz * 16], [1, 1, 1]);
+        (0..section_count())
             .map(|s| {
                 let mut dense = [0u16; SECTION_VOLUME];
                 for ly in 0..16 {
@@ -706,7 +709,7 @@ impl Generator {
         let ridge = fbm2(self.seed ^ 0x5A5A, fx / 220.0, fz / 220.0, 3);
         let mountain = (ridge - 0.12).max(0.0);
         let height = 68.0 + continent * 30.0 + hills * 12.0 + mountain * mountain * 120.0;
-        (height.round() as i32).clamp(MIN_Y + 8, MIN_Y + HEIGHT - 40)
+        (height.round() as i32).clamp(FLOOR + 8, FLOOR + 384 - 40)
     }
 
     /// Temperature and humidity at a place, each about -0.5 to 0.5.
@@ -763,20 +766,20 @@ impl Generator {
                 return vanilla.overworld.chunk_block_biomes(cx, cz).iter().map(|section| section.iter().map(|&i| vanilla.biome_ids[usize::from(i)]).collect()).collect();
             }
         };
-        vec![(0..4096).map(|i| columns[i & 255]).collect(); SECTIONS]
+        vec![(0..4096).map(|i| columns[i & 255]).collect(); section_count()]
     }
 
     /// The first layer above the highest block in a column, counted from the
     /// bottom of the world, ignoring trees. For lighting the next chunk over.
     pub fn column_top(&self, x: i32, z: i32) -> u16 {
         match self.kind {
-            Kind::Flat => 4,
-            Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - MIN_Y + 1) as u16,
+            Kind::Flat => (FLOOR - low_y() + 4) as u16,
+            Kind::Terrain => (self.surface(x, z).max(SEA_LEVEL) - low_y() + 1) as u16,
             Kind::Layers(_) => self.layers.as_ref().map_or(0, |l| l.top),
             Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) => {
                 let vanilla = self.vanilla().expect("vanilla generator");
                 let ground = vanilla.overworld.surface_estimate(x, z);
-                (ground.max(vanilla.overworld.sea_level() - 1) - MIN_Y + 1).clamp(1, HEIGHT) as u16
+                (ground.max(vanilla.overworld.sea_level() - 1) - low_y() + 1).clamp(1, tall()) as u16
             }
         }
     }
@@ -813,9 +816,10 @@ impl Generator {
 
     pub fn spawn_point(&self) -> (f64, f64, f64) {
         match self.kind {
-            Kind::Flat => (0.5, f64::from(MIN_Y + 4), 0.5),
-            Kind::Nether | Kind::Pack(_) => (0.5, 64.0, 0.5),
-            Kind::Layers(_) => (0.5, f64::from(MIN_Y + self.layers.as_ref().map_or(0, |l| i32::from(l.top))), 0.5),
+            Kind::Flat => (0.5, f64::from(FLOOR + 4), 0.5),
+            Kind::Pack(_) => (0.5, self.vanilla().filter(|v| v.overworld.is_flat()).map_or(64.0, |v| f64::from(v.overworld.surface_estimate(0, 0) + 1)), 0.5),
+            Kind::Nether => (0.5, 64.0, 0.5),
+            Kind::Layers(_) => (0.5, f64::from(low_y() + self.layers.as_ref().map_or(0, |l| i32::from(l.top))), 0.5),
             Kind::End => (100.5, 49.0, 0.5),
             Kind::Terrain | Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes => {
                 if let Some(&(x, y, z)) = self.spawn.get() {
@@ -856,7 +860,7 @@ impl Generator {
     pub fn chunk(&self, cx: i32, cz: i32) -> Vec<Section> {
         match self.kind {
             Kind::Flat => self.flat(),
-            Kind::Layers(_) => self.layers.as_ref().map_or_else(|| vec![Section::Uniform(0); SECTIONS], |l| l.sections.clone()),
+            Kind::Layers(_) => self.layers.as_ref().map_or_else(|| vec![Section::Uniform(0); section_count()], |l| l.sections.clone()),
             Kind::Terrain => self.terrain(cx, cz),
             Kind::Vanilla | Kind::Amplified | Kind::LargeBiomes | Kind::Nether | Kind::End | Kind::Pack(_) => self.vanilla().expect("vanilla generator").sections(cx, cz),
         }
@@ -872,8 +876,9 @@ impl Generator {
                 _ => self.p.air,
             };
         }
-        let mut sections = vec![Section::from_states(&ground)];
-        sections.resize(SECTIONS, Section::Uniform(self.p.air));
+        let mut sections = vec![Section::Uniform(self.p.air); ((FLOOR - low_y()) >> 4) as usize];
+        sections.push(Section::from_states(&ground));
+        sections.resize(section_count(), Section::Uniform(self.p.air));
         sections
     }
 
@@ -889,10 +894,10 @@ impl Generator {
         }
         let tallest = surface.iter().copied().max().unwrap_or(0).max(SEA_LEVEL);
         // Sections that can hold anything, plus room for tree tops and snow.
-        let used = (((tallest + 8 - MIN_Y) >> 4) as usize + 1).min(SECTIONS);
+        let used = (((tallest + 8 - low_y()) >> 4) as usize + 1).min(section_count());
         let mut dense: Vec<[u16; SECTION_VOLUME]> = vec![[p.air; SECTION_VOLUME]; used];
         let at = |x: i32, y: i32, z: i32| -> (usize, usize) {
-            let layer = y - MIN_Y;
+            let layer = y - low_y();
             ((layer >> 4) as usize, (((layer & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize)
         };
 
@@ -902,11 +907,11 @@ impl Generator {
             let top = surface[i];
             let cold = biome[i] == Biome::Snowy;
             let low = top <= SEA_LEVEL + 1;
-            for y in MIN_Y..=top.max(SEA_LEVEL) {
+            for y in FLOOR..=top.max(SEA_LEVEL) {
                 let state = if y > top {
                     // Cold seas freeze on top.
                     if y == SEA_LEVEL && self.frozen_water(bx + x, bz + z) { p.ice } else { p.water }
-                } else if y == MIN_Y {
+                } else if y == FLOOR {
                     p.bedrock
                 } else if y == top {
                     match (low, biome[i]) {
@@ -932,7 +937,7 @@ impl Generator {
                     self.rock(bx + x, y, bz + z)
                 };
                 // Tunnels stay well below the surface so they never drain the sea.
-                let carve = y > MIN_Y + 4 && y < top - 6 && caves.carved(x, y, z);
+                let carve = y > FLOOR + 4 && y < top - 6 && caves.carved(x, y, z);
                 let (section, index) = at(x, y, z);
                 dense[section][index] = if carve { p.air } else { state };
             }
@@ -948,7 +953,7 @@ impl Generator {
         self.place_ores(cx, cz, &mut dense);
 
         self.plant_trees(cx, cz, &surface, &mut |x, y, z, state, only_air| {
-            if !(0..16).contains(&x) || !(0..16).contains(&z) || y < MIN_Y {
+            if !(0..16).contains(&x) || !(0..16).contains(&z) || y < low_y() {
                 return;
             }
             let (section, index) = at(x, y, z);
@@ -963,7 +968,7 @@ impl Generator {
         });
 
         let mut sections: Vec<Section> = dense.iter().map(Section::from_states).collect();
-        sections.resize(SECTIONS, Section::Uniform(p.air));
+        sections.resize(section_count(), Section::Uniform(p.air));
         sections
     }
 
@@ -991,8 +996,8 @@ impl Generator {
                 let (mut x, mut z) = (next(16), next(16));
                 let mut y = low + next((high - low) as u32);
                 for _ in 0..*size {
-                    if (0..16).contains(&x) && (0..16).contains(&z) && y > MIN_Y {
-                        let layer = y - MIN_Y;
+                    if (0..16).contains(&x) && (0..16).contains(&z) && y > FLOOR {
+                        let layer = y - low_y();
                         if let Some(section) = dense.get_mut((layer >> 4) as usize) {
                             let cell = &mut section[(((layer & 15) << 8) | (z << 4) | x) as usize];
                             if *cell == p.stone {
@@ -1013,12 +1018,12 @@ impl Generator {
     /// Tunnel noise sampled every 4 blocks and interpolated in between, which
     /// is about a fiftieth of the work of sampling every block.
     fn cave_field(&self, bx: i32, bz: i32, tallest: i32) -> Caves {
-        let layers = (((tallest - MIN_Y) >> 2) + 2) as usize;
+        let layers = (((tallest - low_y()) >> 2) + 2) as usize;
         let mut field = vec![0.0f32; 5 * 5 * layers];
         for gx in 0..5 {
             for gz in 0..5 {
                 for gy in 0..layers {
-                    let (x, y, z) = (f64::from(bx + gx as i32 * 4), f64::from(MIN_Y + gy as i32 * 4), f64::from(bz + gz as i32 * 4));
+                    let (x, y, z) = (f64::from(bx + gx as i32 * 4), f64::from(low_y() + gy as i32 * 4), f64::from(bz + gz as i32 * 4));
                     let a = noise3(self.seed ^ 0xCAFE, x / 48.0, y / 28.0, z / 48.0);
                     let b = noise3(self.seed ^ 0xBEEF, x / 48.0, y / 28.0, z / 48.0);
                     // Tunnels run where two independent fields are both near zero.
@@ -1100,7 +1105,7 @@ impl Caves {
     /// Whether the block at chunk-relative `x`, world `y`, `z` is inside a tunnel.
     fn carved(&self, x: i32, y: i32, z: i32) -> bool {
         let (fx, fz) = ((x & 15) as f32 / 4.0, (z & 15) as f32 / 4.0);
-        let fy = (y - MIN_Y) as f32 / 4.0;
+        let fy = (y - low_y()) as f32 / 4.0;
         let (x0, z0, y0) = (fx as usize, fz as usize, fy as usize);
         let (tx, tz, ty) = (fx - x0 as f32, fz - z0 as f32, fy - y0 as f32);
         let at = |dx: usize, dz: usize, dy: usize| self.field[((x0 + dx) * 5 + z0 + dz) * self.layers + (y0 + dy).min(self.layers - 1)];
@@ -1125,7 +1130,7 @@ mod tests {
             assert_eq!(a.surface(x, z), b.surface(x, z));
         }
         assert!((0..20).any(|i| a.surface(i * 50, -i * 30) != c.surface(i * 50, -i * 30)));
-        let blocks = |g: &Generator| (0..SECTIONS).map(|i| g.chunk(3, -2)[i].get(77)).collect::<Vec<_>>();
+        let blocks = |g: &Generator| (0..section_count()).map(|i| g.chunk(3, -2)[i].get(77)).collect::<Vec<_>>();
         assert_eq!(blocks(&a), blocks(&b));
     }
 
@@ -1156,7 +1161,7 @@ mod tests {
         for cx in -6..6 {
             for cz in -6..6 {
                 let sections = g.chunk(cx, cz);
-                assert_eq!(sections.len(), SECTIONS);
+                assert_eq!(sections.len(), section_count());
                 for i in 0..256usize {
                     assert_eq!(sections[0].get(i), g.p.bedrock, "bedrock floor at {i}");
                 }
@@ -1164,11 +1169,11 @@ mod tests {
                 for (s, section) in sections.iter().enumerate() {
                     section.read_into(&mut dense);
                     for (i, state) in dense.iter().enumerate() {
-                        let y = MIN_Y + (s * 16) as i32 + (i >> 8) as i32;
+                        let y = low_y() + (s * 16) as i32 + (i >> 8) as i32;
                         let (x, z) = (cx * 16 + (i & 15) as i32, cz * 16 + ((i >> 4) & 15) as i32);
                         logs += usize::from(*state == g.p.log);
                         water += usize::from(*state == g.p.water);
-                        if y > MIN_Y + 4 && y < g.surface(x, z) - 6 {
+                        if y > low_y() + 4 && y < g.surface(x, z) - 6 {
                             underground += 1;
                             carved += usize::from(*state == g.p.air);
                         }
@@ -1201,7 +1206,7 @@ mod tests {
                     for (s, section) in g.chunk(cx, cz).iter().enumerate() {
                         section.read_into(&mut dense);
                         for (i, state) in dense.iter().enumerate() {
-                            let pos = (cx * 16 + (i & 15) as i32, MIN_Y + (s * 16) as i32 + (i >> 8) as i32, cz * 16 + ((i >> 4) & 15) as i32);
+                            let pos = (cx * 16 + (i & 15) as i32, low_y() + (s * 16) as i32 + (i >> 8) as i32, cz * 16 + ((i >> 4) & 15) as i32);
                             if *state == g.p.leaves {
                                 leaves.push(pos);
                             } else if *state == g.p.log {
@@ -1290,7 +1295,7 @@ mod tests {
             let (cx, cz) = (x >> 4, z >> 4);
             let sections = g.chunk(cx, cz);
             let ground = g.surface(x, z);
-            let layer = ground - MIN_Y;
+            let layer = ground - low_y();
             let index = |dy: i32| ((((layer + dy) & 15) << 8) | ((z & 15) << 4) | (x & 15)) as usize;
             let get = |dy: i32| sections[((layer + dy) >> 4) as usize].get(index(dy));
             (get(0), get(1))
@@ -1308,13 +1313,13 @@ mod tests {
         let blocks = WorldBlocks::load();
         let g = Generator::new(Kind::Vanilla, 1234, &blocks, 0);
         let sections = g.chunk(5, -7);
-        assert_eq!(sections.len(), SECTIONS);
+        assert_eq!(sections.len(), section_count());
         assert!(sections.iter().any(|s| (0..SECTION_VOLUME).any(|i| s.get(i) == 0)), "there is air above the ground");
         let bedrock = blocks.parse_state("bedrock").unwrap();
         let floor = (0..16 * 16).filter(|i| sections[0].get(*i) == bedrock).count();
         assert!(floor >= 200, "mostly bedrock on the bottom layer ({floor})");
         let biomes = g.biomes(5, -7);
-        assert_eq!(biomes.len(), SECTIONS);
+        assert_eq!(biomes.len(), section_count());
         assert!(biomes.iter().flatten().all(|id| *id > 0));
         let (x, y, z) = g.spawn_point();
         assert!(y > 0.0 && x.abs() < 1000.0 && z.abs() < 1000.0, "spawn {x} {y} {z}");
@@ -1335,7 +1340,7 @@ mod tests {
             let differs = (0..6).any(|i| {
                 let (cx, cz) = (i * 7 - 20, 13 - i * 5);
                 let (a, b) = (g.chunk(cx, cz), usual.chunk(cx, cz));
-                (0..SECTIONS).any(|s| (0..SECTION_VOLUME).any(|j| a[s].get(j) != b[s].get(j)))
+                (0..section_count()).any(|s| (0..SECTION_VOLUME).any(|j| a[s].get(j) != b[s].get(j)))
             });
             assert!(differs, "{kind:?} makes the usual land");
         }
@@ -1378,7 +1383,7 @@ mod tests {
         let mut differ = Vec::new();
         for (i, key) in keys.iter().enumerate() {
             let (a, b) = (&first[i], &made[key]);
-            let cells = (0..SECTIONS).flat_map(|s| (0..SECTION_VOLUME).map(move |c| (s, c))).filter(|&(s, c)| a[s].get(c) != b[s].get(c)).count();
+            let cells = (0..section_count()).flat_map(|s| (0..SECTION_VOLUME).map(move |c| (s, c))).filter(|&(s, c)| a[s].get(c) != b[s].get(c)).count();
             if cells > 0 {
                 differ.push((*key, cells));
             }
@@ -1397,7 +1402,7 @@ mod tests {
             let (x, y, z) = g.spawn_point();
             let (bx, by, bz) = (x.floor() as i32, y.floor() as i32, z.floor() as i32);
             let sections = g.chunk(bx >> 4, bz >> 4);
-            let at = |y: i32| blocks.name_of(sections[((y - MIN_Y) >> 4) as usize].get(((((y - MIN_Y) & 15) << 8) | ((bz & 15) << 4) | (bx & 15)) as usize)).to_owned();
+            let at = |y: i32| blocks.name_of(sections[((y - low_y()) >> 4) as usize].get(((((y - low_y()) & 15) << 8) | ((bz & 15) << 4) | (bx & 15)) as usize)).to_owned();
             let (below, feet, head) = (at(by - 1), at(by), at(by + 1));
             println!("seed {} spawn {x} {y} {z}: below {below}, feet {feet}, head {head}", seed * 7919);
             let open = |n: &str| n == "air" || crate::mobs::walk_through(n);
@@ -1412,7 +1417,7 @@ mod tests {
     fn flat_matches_the_classic_superflat() {
         let g = generator(Kind::Flat, 0);
         let sections = g.chunk(5, 5);
-        let layer = |y: i32| sections[((y - MIN_Y) >> 4) as usize].get((((y - MIN_Y) & 15) << 8) as usize);
+        let layer = |y: i32| sections[((y - low_y()) >> 4) as usize].get((((y - low_y()) & 15) << 8) as usize);
         assert_eq!([layer(-64), layer(-63), layer(-62), layer(-61), layer(-60)], [88, 10, 10, 9, 0]);
         assert_eq!(g.spawn_point(), (0.5, -60.0, 0.5));
     }

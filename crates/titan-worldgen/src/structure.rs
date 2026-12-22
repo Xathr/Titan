@@ -7,6 +7,7 @@
 //! heights always come from the chunk the structure starts in, so a world
 //! comes out the same whatever order it is explored in.
 
+pub use crate::reach::{high_y, low_y};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -36,6 +37,8 @@ pub trait Land {
     fn bare_column(&self, x: i32, z: i32) -> Vec<u8>;
     /// The biome of one 4 by 4 by 4 cell, straight from the climate (no smoothing between cells).
     fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u16;
+    /// The lowest and the highest layer of the world.
+    fn level(&self) -> (i32, i32);
 }
 
 /// The kinds of structure made so far.
@@ -593,6 +596,18 @@ impl Structures {
         Self { seed, definitions, sets, pools, rings, monument_surroundings, starts: Mutex::new(HashMap::new()), set_starts: Mutex::new(HashMap::new()) }
     }
 
+    /// The structures of a flat world (`ChunkGeneratorStructureState.createForFlat`): only those
+    /// of the sets named, if any are, and the rings laid out alike whatever the seed.
+    pub fn of_flat(mut self, data: &Data, biomes: &[String], only: Option<&[String]>) -> Self {
+        let wanted = |name: &str| only.is_none_or(|o| o.iter().any(|n| bare(n) == bare(name)));
+        self.rings = Rings::new(data, 0, &self.definitions, biomes).filter(|r| wanted(&r.set));
+        for set in self.sets.iter_mut().filter(|s| !wanted(&s.name)) {
+            // (The set itself stays: another may have to keep away from its places.)
+            set.entries.clear();
+        }
+        self
+    }
+
     /// The structures with a piece in a chunk.
     pub fn reaching(&self, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Vec<Arc<Start>> {
         // Every start whose box covers the chunk, from the chunks round it west to east, north to south in each.
@@ -838,6 +853,7 @@ impl Structures {
         }
         let mut options = set.entries.clone();
         let mut random = large_feature_random(self.seed, chunk_x, chunk_z);
+        // (`options` is empty for a set a flat world has no use for.)
         let mut total: i32 = options.iter().map(|o| o.1).sum();
         while !options.is_empty() {
             let mut choice = random.next_int_bounded(total);
@@ -943,7 +959,7 @@ impl Structures {
                 vec![piece]
             }
             Kind::Mineshaft => {
-                let (laid, judged_y) = crate::mineshaft::layout(&mut random, chunk_x, chunk_z, definition.mesa, &|x, z| land.top_y(x, z) + 1);
+                let (laid, judged_y) = crate::mineshaft::layout(&mut random, chunk_x, chunk_z, definition.mesa, land.level().0, &|x, z| land.top_y(x, z) + 1);
                 if !definition.biomes.contains(&land.biome(min_x + 7, judged_y, min_z)) {
                     return None;
                 }
@@ -972,7 +988,7 @@ impl Structures {
             Kind::Mansion => {
                 // Somewhere in the column the climate must make a dark forest.
                 let (x, z) = (min_x + 7, min_z + 7);
-                if !((crate::overworld::MIN_Y - 1) >> 2..=(crate::overworld::MIN_Y + crate::overworld::HEIGHT - 1) >> 2).any(|qy| definition.biomes.contains(&land.noise_biome(x >> 2, qy, z >> 2))) {
+                if !((land.level().0 - 1) >> 2..=land.level().1 >> 2).any(|qy| definition.biomes.contains(&land.noise_biome(x >> 2, qy, z >> 2))) {
                     return None;
                 }
                 let rotation = random.next_int_bounded(4) as u8;
@@ -1026,7 +1042,7 @@ impl Structures {
                 let z = min_z + random.next_int_bounded(16);
                 let mut y = 32 + random.next_int_bounded(125 - 32 + 1);
                 let column = land.bare_column(x, z);
-                let at = |y: i32| column.get((y - MIN_Y) as usize).copied().unwrap_or(0);
+                let at = |y: i32| column.get((y - low_y()) as usize).copied().unwrap_or(0);
                 loop {
                     if y <= NETHER_SEA_LEVEL {
                         return None;
@@ -1056,7 +1072,7 @@ impl Structures {
                 if !definition.biomes.contains(&land.biome(min_x, 0, min_z)) {
                     return None;
                 }
-                crate::stronghold::layout(self.seed, chunk_x, chunk_z)
+                crate::stronghold::layout(self.seed, chunk_x, chunk_z, land.level().0)
                     .into_iter()
                     .map(|l| Piece { kind: Kind::Stronghold, bounds: l.bounds, orientation: l.hall.orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: Some(Arc::new(l.hall)), monument: None, fortress: None })
                     .collect()
@@ -1091,7 +1107,7 @@ impl Structures {
                 let surface = if ocean { land.floor_y(middle.0, middle.1) } else { land.top_y(middle.0, middle.1) };
                 let nether = setup.placement == PortalPlacement::InNether;
                 // Fifteen above the bottom of the world (the nether's is at 0).
-                let lowest = if nether { 15 } else { MIN_Y + 15 };
+                let lowest = if nether { 15 } else { land.level().0 + 15 };
                 let between = |random: &mut LegacyRandom, low: i32, high: i32| low + random.next_int_bounded(high - low + 1);
                 let within = |random: &mut LegacyRandom, low: i32, high: i32| if low < high { between(random, low, high) } else { high };
                 let mut y = match setup.placement {
@@ -1114,7 +1130,7 @@ impl Structures {
                     let held = columns
                         .iter()
                         .filter(|column| {
-                            let block = usize::try_from(y - MIN_Y).ok().and_then(|i| column.get(i)).copied().unwrap_or(0);
+                            let block = usize::try_from(y - low_y()).ok().and_then(|i| column.get(i)).copied().unwrap_or(0);
                             if ocean { block == 2 } else { block != 0 }
                         })
                         .count();
@@ -1258,8 +1274,6 @@ impl Structures {
 }
 
 const SEA_LEVEL: i32 = 63;
-pub const MIN_Y: i32 = -64;
-pub const MAX_Y: i32 = 319;
 
 /// The lowest ground under any column of a piece.
 fn lowest_ground(piece: &Piece, land: &dyn Land) -> i32 {
@@ -1367,6 +1381,8 @@ fn settle_on_ground(piece: &mut Piece, chunk_x: i32, chunk_z: i32, land: &dyn La
 /// Structures placed in rings round the middle of the world (`ConcentricRingsStructurePlacement`):
 /// each place is first guessed on its ring, then moved to a preferred biome nearby.
 struct Rings {
+    /// The name of the set.
+    set: String,
     definition: usize,
     preferred: HashSet<u16>,
     /// Each place's first guess (a chunk) and the seed of the search round it.
@@ -1377,7 +1393,7 @@ struct Rings {
 
 impl Rings {
     fn new(data: &Data, seed: i64, definitions: &[Definition], biomes: &[String]) -> Option<Self> {
-        let (_, set) = data.structure_sets().iter().find(|(_, set)| set["placement"]["type"].as_str().map(bare) == Some("concentric_rings"))?;
+        let (name, set) = data.structure_sets().iter().find(|(_, set)| set["placement"]["type"].as_str().map(bare) == Some("concentric_rings"))?;
         let placement = &set["placement"];
         let structure = bare(set["structures"].as_array()?.first()?["structure"].as_str()?);
         let definition = definitions.iter().position(|d| d.name == structure && d.kind.is_some())?;
@@ -1404,7 +1420,7 @@ impl Rings {
                 angle += random.next_double() * std::f64::consts::PI * 2.0;
             }
         }
-        Some(Self { definition, preferred, guesses, found: Mutex::new(HashMap::new()) })
+        Some(Self { set: name.clone(), definition, preferred, guesses, found: Mutex::new(HashMap::new()) })
     }
 
     /// `BiomeSource.findBiomeHorizontal` round a guess: one of the cells of a

@@ -517,7 +517,7 @@ fn spread_mushroom(here: &Here<'_>, mut pos: Pos, state: u16) {
 
 fn grow_chorus(here: &Here<'_>, pos: Pos, state: u16) {
     let above = up(pos);
-    if !here.empty(above) || above.1 > 319 {
+    if !here.empty(above) || above.1 > here.shared.limits().1 {
         return;
     }
     let age = here.number(state, "age");

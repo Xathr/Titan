@@ -17,7 +17,7 @@ pub trait WriteExt {
     /// Writes a `BitSet` of up to 64 bits the way the protocol does: as a
     /// length-prefixed byte array holding the bits least-significant first,
     /// with trailing zero bytes omitted (Java's `BitSet.toByteArray`).
-    fn write_bitset(&mut self, bits: u64);
+    fn write_bitset(&mut self, bits: u128);
     fn write_uuid(&mut self, v: Uuid);
     fn write_string(&mut self, v: &str);
     fn write_bytes(&mut self, v: &[u8]);
@@ -64,9 +64,9 @@ impl WriteExt for Vec<u8> {
         varint::write_long(self, v);
     }
 
-    fn write_bitset(&mut self, bits: u64) {
+    fn write_bitset(&mut self, bits: u128) {
         let bytes = bits.to_le_bytes();
-        let len = 8 - (bits.leading_zeros() / 8) as usize;
+        let len = 16 - (bits.leading_zeros() / 8) as usize;
         varint::write(self, len as i32);
         self.extend_from_slice(&bytes[..len]);
     }

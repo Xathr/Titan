@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use super::{Ctx, Heightmap, MAX_GEN_Y, MIN_Y, Region, Wg, bare, tag_members};
+use super::{Ctx, Heightmap, Region, Wg, bare, tag_members};
 use crate::density::Data;
 use crate::surface::{AIR, Palette};
 
@@ -387,6 +387,3 @@ pub(super) fn place_underwater_magma(m: &UnderwaterMagma, region: &mut Region, r
     }
     placed > 0
 }
-
-#[allow(dead_code)]
-const _: (i32, i32) = (MIN_Y, MAX_GEN_Y);

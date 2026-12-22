@@ -249,7 +249,7 @@ pub fn block_pos(src: &Source, r: &mut Reader<'_>) -> Res<Cell> {
 /// A block's coordinates, where the world has it in memory.
 fn loaded_pos(src: &Source, r: &mut Reader<'_>) -> Res<Cell> {
     let p = block_pos(src, r)?;
-    if !crate::world::World::in_bounds(p.0, p.1, p.2) {
+    if !src.shared.in_world(p) {
         return Err("! That position is out of this world".to_owned());
     }
     if !src.shared.world.is_resident(p.0 >> 4, p.2 >> 4) {
