@@ -103,7 +103,7 @@ pub fn swing(shared: &Shared, me: &Being, target: i32, s: &Swing<'_>) -> Done {
     // Things that are not alive, and the dragon.
     if s.pushes {
         let stood = shared.props.attack(shared, target, (by.0, me.pos), me.mode).unwrap_or(false);
-        if stood || shared.shots.attack(shared, (me.pos.0, me.pos.1 + me.eye, me.pos.2), by, target) || shared.vehicles.attack(shared, me.pos, me.mode == 1, target) || shared.fight.attack(shared, by, me.pos, target, total) {
+        if stood || (me.mode != 2 && shared.mobs.cut_knot(shared, target)) || shared.shots.attack(shared, (me.pos.0, me.pos.1 + me.eye, me.pos.2), by, target) || shared.vehicles.attack(shared, me.pos, me.mode == 1, target) || shared.fight.attack(shared, by, me.pos, target, total) {
             return Done { landed: true, hurt: true, ..done };
         }
     }

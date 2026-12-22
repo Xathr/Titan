@@ -3286,6 +3286,24 @@ impl Encode for LevelParticles {
     }
 }
 
+/// Clientbound, Play state, ID 0x67 (Set Entity Link): the lead a creature is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetEntityLink {
+    pub entity: i32,
+    pub holder: Option<i32>,
+}
+
+impl Packet for SetEntityLink {
+    const ID: i32 = 0x67;
+}
+
+impl Encode for SetEntityLink {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i32(self.entity);
+        out.write_i32(self.holder.unwrap_or(0));
+    }
+}
+
 /// Clientbound, Play state, ID 0x6E (Set Passengers): who rides a vehicle.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetPassengers {

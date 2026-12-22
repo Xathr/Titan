@@ -335,7 +335,7 @@ where
         encode_typed(&mut out, &experience(slot.xp()))?;
     }
     shared.drops.join_packets(&mut out)?;
-    shared.mobs.join_packets(&mut out)?;
+    shared.mobs.join_packets(&shared.players, &mut out)?;
     shared.throws.join_packets(&mut out);
     crate::arrows::join_packets(&shared, &mut out);
     shared.orbs.join_packets(&mut out);
@@ -1153,6 +1153,17 @@ where
                                     shared.players.set_slot(slot.uuid(), key, if left.count > 0 { left.to_raw() } else { vec![0] });
                                 }
                                 crate::props::Used::Swapped(stack) => shared.players.set_slot(slot.uuid(), key, stack),
+                                _ => {}
+                            }
+                        } else if let Some(used) = (slot.game_mode() != 3 && slot.held_item().and_then(crate::drops::item_name) != Some("name_tag")).then(|| shared.mobs.use_lead(&shared, (slot.uuid(), slot.entity_id(), slot.position()), (slot.game_mode() == 1, slot.is_sneaking()), crate::drops::item_name(crate::menu::Stack::from_raw(&with).item), entity)).flatten() {
+                            // Put on a lead, taken off it, or tied up.
+                            match used {
+                                crate::mobs::Used::Lead if slot.spends() => {
+                                    let mut left = crate::menu::Stack::from_raw(&with);
+                                    left.count -= 1;
+                                    shared.players.set_slot(slot.uuid(), key, if left.count > 0 { left.to_raw() } else { vec![0] });
+                                }
+                                crate::mobs::Used::Shears if slot.spends() && hand == 0 => building::wear_held_tool(&shared, slot, |_| 1),
                                 _ => {}
                             }
                         } else if let Some((store, kind)) = (hand == 0 && slot.game_mode() != 3).then(|| shared.vehicles.storage(entity)).flatten() {
@@ -2039,7 +2050,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
         out.extend(crate::effects::show(slot.entity_id(), e));
     }
     shared.drops.join_packets(&mut out)?;
-    shared.mobs.join_packets(&mut out)?;
+    shared.mobs.join_packets(&shared.players, &mut out)?;
     shared.throws.join_packets(&mut out);
     crate::arrows::join_packets(shared, &mut out);
     shared.orbs.join_packets(&mut out);

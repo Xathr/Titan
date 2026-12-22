@@ -374,6 +374,12 @@ fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
             m.trader = k.trader;
         }
         (m.gear, m.saddled, m.sheared, m.owner, m.baby, m.name, m.collar) = (k.gear, k.saddled, k.sheared, k.owner, k.baby, k.name, k.collar);
+        if k.lead != m.view.lead.as_ref().map(|l| l.to) {
+            if k.lead.is_none() {
+                shared.players.broadcast(frame(&titan_protocol::packets::play::SetEntityLink { entity: m.id, holder: None }));
+            }
+            m.view.lead = k.lead.map(leads::Lead::kept);
+        }
         m.tamed = m.owner.is_some() || tag.get("Tame").and_then(Tag::as_int).is_some_and(|t| t != 0);
     }
     if let Some(scale) = m.marks.scale {

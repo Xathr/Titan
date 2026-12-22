@@ -571,6 +571,11 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         return;
     }
     let held = slot.held_item();
+    // Whatever the player leads is tied to a fence they click.
+    if !click.off_hand && clicked.ends_with("_fence") && (!slot.is_sneaking() || held.is_none() || held.and_then(crate::drops::item_name) == Some("lead")) && slot.reaches(click.pos) && shared.mobs.tie_to_fence(shared, slot.uuid(), click.pos) {
+        acknowledge(shared, slot, click.sequence);
+        return;
+    }
     let opened = !click.off_hand && !slot.is_sneaking() && interact(shared, slot, hotbar, click);
     let used = opened || !click.off_hand && !slot.is_sneaking() && (crate::farming::use_on(shared, slot, click) || use_spawn_egg(shared, slot, click) || use_vehicle(shared, slot, click) || use_frame(shared, slot, click) || use_crystal(shared, slot, click) || use_key(shared, slot, click));
     let placed = (!click.off_hand && !used).then(|| try_place(shared, slot, click)).flatten();
