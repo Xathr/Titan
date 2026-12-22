@@ -111,6 +111,10 @@ pub struct Shared {
     pub maps: Arc<crate::maps::Maps>,
     /// Players' statistics, the same in each dimension.
     pub statistics: Arc<crate::statistics::Statistics>,
+    /// The enchantments that go by where their wearers are.
+    pub powers: Arc<crate::powers::Powers>,
+    /// The bows, crossbows, tridents and spears held in use.
+    pub weapons: Arc<crate::weapons::Weapons>,
     /// Players' advancements, the same in each dimension.
     pub advancements: Arc<crate::advancements::Advancements>,
     /// Index of the overworld clock in the `world_clock` registry.
@@ -243,6 +247,8 @@ impl Shared {
                 }
                 vaults
             },
+            powers: Arc::default(),
+            weapons: Arc::default(),
             statistics: {
                 let statistics = crate::statistics::Statistics::default();
                 if !config.world_dir.as_os_str().is_empty() {
@@ -361,6 +367,8 @@ impl Shared {
             rules: self.rules.clone(),
             maps: self.maps.clone(),
             statistics: self.statistics.clone(),
+            powers: self.powers.clone(),
+            weapons: self.weapons.clone(),
             advancements: self.advancements.clone(),
             #[cfg(feature = "online")]
             auth: None,
@@ -414,6 +422,11 @@ impl Shared {
             1 => self.find(0),
             _ => None,
         }
+    }
+
+    /// What a player rides, if anything: its entity id, and its kind where that is a creature.
+    pub fn mount_of(&self, who: uuid::Uuid) -> Option<(i32, Option<&'static str>)> {
+        self.vehicles.mount_id(who).or_else(|| self.props.mount_id(who)).map(|id| (id, None)).or_else(|| self.mobs.mount_id(who).map(|(id, kind)| (id, Some(kind))))
     }
 
     /// This dimension, to be kept hold of, once the server has them all.
@@ -563,6 +576,8 @@ impl Shared {
                 // A redstone part's time came.
             } else if crate::fire::burns(state) {
                 crate::fire::tick(self, pos, state);
+            } else if blocks.name_of(state) == "frosted_ice" {
+                crate::nature::frosted_ice(self, pos, state);
             } else if blocks.fluid_of(state).is_some() {
                 crate::fluid::tick(self, pos, &mut changed);
             }
@@ -598,6 +613,9 @@ impl Shared {
             self.redstone.changed_from(self, pos, old, state);
             crate::portal::neighbour_changed(self, pos);
             crate::fire::neighbour_changed(self, pos, state);
+            if self.world.blocks().name_of(old) == "frosted_ice" && self.world.blocks().name_of(state) != "frosted_ice" {
+                crate::nature::frost_gone(self, pos);
+            }
             if log_before && !crate::leaves::is_log(self.world.blocks().name_of(state)) {
                 crate::leaves::log_removed(self, pos);
             }

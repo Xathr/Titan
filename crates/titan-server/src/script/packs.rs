@@ -311,6 +311,11 @@ fn game_tag(kind: &str, name: &str) -> Option<Vec<String>> {
     Some(ids.iter().filter_map(|i| named(*i)).collect())
 }
 
+/// Whether one of the game's own tags has this in it.
+pub fn in_tag(kind: &str, tag: &str, name: &str) -> bool {
+    game_tag(kind, tag).is_some_and(|l| l.iter().any(|n| bare(n) == name))
+}
+
 /// The blocks in one of the game's own tags, by name.
 pub fn game_block_tag(name: &str) -> std::collections::HashSet<String> {
     game_tag("block", name).unwrap_or_default().into_iter().collect()

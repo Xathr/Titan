@@ -808,6 +808,8 @@ pub enum BlockAction {
 /// `PlayerAction` numbers Titan does not give a name: letting go of an item in use, or cancelling its use.
 pub const RELEASE_USE_ITEM: i32 = 6;
 pub const CANCEL_USE_ITEM: i32 = 7;
+/// Thrusting with a spear.
+pub const STAB: i32 = 9;
 
 /// Serverbound, Play state, ID 0x29 (Player Action).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3495,6 +3497,7 @@ pub mod sound_source {
     pub const HOSTILE: i32 = 5;
     pub const NEUTRAL: i32 = 6;
     pub const PLAYERS: i32 = 7;
+    pub const AMBIENT: i32 = 8;
 }
 
 /// Clientbound, Play state, ID 0x78 (Sound Effect): a sound at a place.

@@ -4,6 +4,9 @@
 use super::*;
 use crate::nbt::Tag;
 
+/// A living creature's body: its id, where it stands, how wide it is and how tall.
+pub type Frame = (i32, (f64, f64, f64), f64, f64);
+
 /// A creature, as a selector finds it.
 #[derive(Clone)]
 pub struct Seen {
@@ -33,8 +36,8 @@ fn see(m: &Mob, on_it: Vec<i32>) -> Seen {
 }
 
 /// A creature that has just died, for its loot.
-pub(super) fn fallen(m: &Mob, cause: &'static str, by: Option<i32>, looting: u32) -> crate::script::loot::Fallen {
-    crate::script::loot::Fallen { seen: see(m, Vec::new()), nbt: whole(m), cause, by, looting: looting as i32 }
+pub(super) fn fallen(m: &Mob, cause: &'static str, by: Option<i32>) -> crate::script::loot::Fallen {
+    crate::script::loot::Fallen { seen: see(m, Vec::new()), nbt: whole(m), cause, by }
 }
 
 /// All there is to know of a creature.
@@ -123,6 +126,87 @@ impl Mobs {
         let Some(at) = self.position_of(id) else { return false };
         self.hurt(shared, from.unwrap_or(at), (by, cause), id, damage, f64::MAX);
         true
+    }
+
+    /// Every living creature's body.
+    pub fn boxes(&self) -> Vec<Frame> {
+        let grown = |m: &Mob| if m.baby > 0 { 0.5 } else { 1.0 };
+        self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, m.kind.attr().width * grown(m), m.kind.attr().height * grown(m))).collect()
+    }
+
+    /// The creatures near a line from `from` along `d`.
+    pub fn near_line(&self, from: (f64, f64, f64), d: (f64, f64, f64)) -> Vec<i32> {
+        let to = (from.0 + d.0, from.1 + d.1, from.2 + d.2);
+        self.touching((from.0.min(to.0) - 1.0, from.1.min(to.1) - 1.0, from.2.min(to.2) - 1.0), (from.0.max(to.0) + 1.0, from.1.max(to.1) + 1.0, from.2.max(to.2) + 1.0)).into_iter().map(|m| m.0).collect()
+    }
+
+    /// How fast a creature goes, in blocks a tick.
+    pub fn speed_of(&self, id: i32) -> (f64, f64, f64) {
+        self.with(id, |m| m.vel).unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub fn speed_factor(&self, id: i32) -> f64 {
+        self.with(id, |m| m.speed()).unwrap_or(0.0)
+    }
+
+    #[cfg(test)]
+    pub fn burning(&self, id: i32) -> u32 {
+        self.with(id, |m| u32::from(m.burning)).unwrap_or(0)
+    }
+
+    #[cfg(test)]
+    pub fn seen_health(&self, id: i32) -> Option<f32> {
+        self.with(id, |m| m.health)
+    }
+
+    pub fn on_ground(&self, id: i32) -> bool {
+        self.with(id, |m| m.on_ground).unwrap_or(false)
+    }
+
+    /// Sets a creature alight for so many ticks.
+    pub fn ignite(&self, shared: &Shared, id: i32, ticks: u16) {
+        self.with(id, |m| set_alight(shared, m, ticks));
+    }
+
+    /// Throws a creature, in blocks a tick.
+    pub fn fling(&self, id: i32, by: (f64, f64, f64)) {
+        self.with(id, |m| {
+            let keeps = 1.0 - m.kind.attr().resist;
+            m.vel = (m.vel.0 + by.0 * keeps, m.vel.1 + by.1 * keeps, m.vel.2 + by.2 * keeps);
+            if m.vel.1 > 0.0 {
+                m.on_ground = false;
+            }
+        });
+    }
+
+    /// Puts a creature under a potion effect: those Titan has creatures feel are the ones that
+    /// hurt, heal, slow, quicken, weaken and outline.
+    pub fn give_effect(&self, shared: &Shared, id: i32, effect: crate::effects::Effect) {
+        use crate::effects::id as e;
+        let undead = self.seen_one(id).is_some_and(|m| crate::script::packs::in_tag("entity_type", "undead", m.kind));
+        let amount = |base: i32| (base << effect.amplifier.min(20)) as f32;
+        let (heals, harms) = (effect.id == e::INSTANT_HEALTH, effect.id == e::INSTANT_DAMAGE);
+        if heals && !undead || harms && undead {
+            self.with(id, |m| m.health = (m.health + amount(4)).min(m.most_health()));
+        } else if heals || harms {
+            self.harm(shared, id, amount(6), "magic", None, None);
+        } else if effect.ticks != 0 {
+            self.with(id, |m| {
+                match effect.id {
+                    e::WEAKNESS => m.weak = m.weak.max(if effect.ticks < 0 { u32::MAX } else { effect.ticks as u32 }),
+                    e::SPEED | e::SLOWNESS | e::WITHER | e::REGENERATION => {}
+                    e::POISON if !undead => {}
+                    _ => return,
+                }
+                // A stronger one takes the place of a weaker, and of two alike the longer stays.
+                if m.view.under.iter().any(|u| u.id == effect.id && (u.amplifier, u.ticks as u32) >= (effect.amplifier, effect.ticks as u32)) {
+                    return;
+                }
+                m.view.under.retain(|u| u.id != effect.id);
+                m.view.under.push(effect);
+            });
+        }
     }
 
     /// Kills a creature whatever protects it (`/kill`).

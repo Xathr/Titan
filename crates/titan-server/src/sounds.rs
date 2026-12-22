@@ -9,6 +9,13 @@ pub fn id(name: &str) -> Option<i32> {
     IDS.get_or_init(|| include_str!("../data/sounds.txt").lines().enumerate().map(|(i, n)| (n, i as i32)).collect()).get(name).copied()
 }
 
+/// Plays a sound at a spot, for the players near it.
+pub fn play(shared: &crate::state::Shared, name: &str, source: i32, at: (f64, f64, f64), volume: f32, pitch: f32) {
+    if let Some(sound) = id(name) {
+        shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Sound { sound, source, pos: at, volume, pitch }), at.0.floor() as i32, at.2.floor() as i32);
+    }
+}
+
 /// The sound a block makes when something lands on it hard (its sound set's
 /// fall sound, from `data/block_fall_sounds.txt`); empty for blocks with none.
 pub fn fall_of(block: &str) -> &'static str {

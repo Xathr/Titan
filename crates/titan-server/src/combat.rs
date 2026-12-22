@@ -69,10 +69,9 @@ pub fn charge(recovered: f32) -> f32 {
     0.2 + recovered * recovered * 0.8
 }
 
-/// Damage left after armour, by the game's formula.
-pub fn after_armour(damage: f32, points: f32, toughness: f32) -> f32 {
-    let defence = (points - 4.0 * damage / (toughness + 8.0)).max(points / 5.0).clamp(0.0, 20.0);
-    damage * (1.0 - defence / 25.0)
+/// The share of a blow that armour keeps off (`CombatRules.getDamageAfterAbsorb`).
+pub fn armour_keeps(damage: f32, points: f32, toughness: f32) -> f32 {
+    (points - 4.0 * damage / (toughness + 8.0)).max(points / 5.0).clamp(0.0, 20.0) / 25.0
 }
 
 #[cfg(test)]
@@ -95,6 +94,7 @@ mod tests {
 
     #[test]
     fn armour_reduces_damage_by_the_games_formula() {
+        let after_armour = |damage: f32, points: f32, toughness: f32| damage * (1.0 - armour_keeps(damage, points, toughness));
         // Full iron against a zombie's 3: defence 13.5, so 46% gets through.
         assert!((after_armour(3.0, 15.0, 0.0) - 1.38).abs() < 0.01);
         assert!((after_armour(10.0, 20.0, 8.0) - 3.0).abs() < 0.01);

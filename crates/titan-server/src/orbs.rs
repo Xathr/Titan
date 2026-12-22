@@ -149,7 +149,7 @@ impl Orbs {
         drop(list);
         drop(taken);
         for (uuid, value) in gains {
-            shared.players.award_xp(uuid, value);
+            crate::powers::award_xp(shared, uuid, value);
         }
     }
 

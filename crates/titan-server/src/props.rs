@@ -1325,6 +1325,10 @@ impl Props {
         true
     }
 
+    pub fn mount_id(&self, rider: Uuid) -> Option<i32> {
+        self.list().all.values().find(|p| p.rider.is_some_and(|r| r.0 == rider)).map(|p| p.id)
+    }
+
     /// Where the player who rides one is.
     pub fn ridden_by(&self, rider: Uuid) -> Option<V3> {
         self.list().all.values().find(|p| p.rider.is_some_and(|r| r.0 == rider)).map(|p| (p.pos.0, p.pos.1 + p.size().1 - 0.6, p.pos.2))
@@ -1572,7 +1576,7 @@ impl Props {
         if contents {
             for i in 0..6 {
                 let worn = p.worn(i);
-                if !empty(&worn) && crate::enchant::level(&crate::menu::Stack::from_raw(&worn), "vanishing_curse") == 0 {
+                if !empty(&worn) && !crate::powers::has(&crate::menu::Stack::from_raw(&worn), "prevent_equipment_drop") {
                     shared.drops.spawn(&shared.players, shared.next_entity_id(), (p.pos.0, p.pos.1 + 1.0, p.pos.2), worn);
                 }
             }

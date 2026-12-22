@@ -109,7 +109,7 @@ pub fn tick(shared: &Shared, now: i64) {
             }
             for (id, p, height) in shared.mobs.bodies() {
                 if inside(p, height) {
-                    shared.mobs.shot(shared, id, (p.0, p.1 + height + 1.0, p.2), None, damage);
+                    shared.mobs.shot(shared, id, (p.0, p.1 + height + 1.0, p.2), None, damage, (kind, "falling_block"));
                 }
             }
         }

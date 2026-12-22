@@ -409,7 +409,7 @@ fn objectives_follow_statistics_and_attackers_are_remembered() {
     say(&shared, "summon pig 1 -60 1").unwrap();
     say(&shared, "team join red @e[type=pig]").unwrap();
     let pig = shared.mobs.seen()[0].id;
-    assert!(shared.mobs.attack_with(&shared, (0.5, -60.0, 0.5), (amy, id), pig, 2.0, &crate::menu::Stack::EMPTY, 1.0, 0));
+    assert!(shared.mobs.attack_with(&shared, (0.5, -60.0, 0.5), (amy, id), pig, 2.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
     assert_eq!(say(&shared, "execute as @e[type=pig] on attacker if entity @s[name=Amy]"), Ok(1));
     for _ in 0..30 {
         shared.advance_world();

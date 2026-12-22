@@ -197,11 +197,11 @@ fn land(shared: &Shared, t: &Thrown, what: &Landed) {
     match t.kind {
         Kind::Snowball | Kind::Egg => match what {
             // A snowball or egg does no harm (but to a blaze, which a snowball stings for 3); it knocks back.
-            Landed::Player(uuid) => shared.players.hit_player(*uuid, 0.0, t.thrower.1, push),
+            Landed::Player(uuid) => shared.players.strike(*uuid, crate::players::Blow { cause: "thrown", by: t.thrower.1, direct: Some(if t.kind == Kind::Snowball { "snowball" } else { "egg" }), push: Some(push), ..Default::default() }),
             Landed::Creature(id) => {
                 let blaze = shared.mobs.type_of(*id) == Some(14);
                 let damage = if t.kind == Kind::Snowball && blaze { 3.0 } else { 0.0 };
-                shared.mobs.shot(shared, *id, t.pos, Some(t.thrower), damage);
+                shared.mobs.shot(shared, *id, t.pos, Some(t.thrower), damage, ("thrown", if t.kind == Kind::Snowball { "snowball" } else { "egg" }));
             }
             _ => {}
         },

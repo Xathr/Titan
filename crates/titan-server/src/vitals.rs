@@ -24,6 +24,8 @@ pub struct Vitals {
     /// False when the server has hunger turned off.
     pub hungry: bool,
     dead: bool,
+    /// The most that can count as (`fall_from_at_most`).
+    cap: Option<f64>,
     /// Highest point since the feet last left the ground, while falling.
     peak: Option<f64>,
     /// The game's food tick timer, and ticks lived, both in game ticks.
@@ -39,7 +41,7 @@ pub struct Vitals {
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, timer: 0, age: 0 }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, cap: None, timer: 0, age: 0 }
     }
 }
 
@@ -139,6 +141,12 @@ impl Vitals {
         self.peak = None;
     }
 
+    /// Until they land they fall from no higher than this: a gust threw them up from there.
+    pub fn fall_from_at_most(&mut self, height: f64) {
+        self.cap = Some(height);
+        self.peak = self.peak.map(|p| p.min(height));
+    }
+
     /// Back to full health, alive.
     pub fn revive(&mut self) {
         *self = Self::default();
@@ -166,12 +174,14 @@ impl Vitals {
             return 0.0;
         }
         if soft || on_ground {
+            self.cap = None;
             let fell = self.peak.take().map_or(0.0, |peak| peak - y);
             if on_ground && !soft && fell > safe {
                 return ((fell + 1e-6 - safe) * multiplier).floor().max(0.0) as f32;
             }
         } else {
-            self.peak = Some(self.peak.map_or(y, |p| p.max(y)));
+            let peak = self.peak.map_or(y, |p| p.max(y));
+            self.peak = Some(self.cap.map_or(peak, |c| peak.min(c)));
         }
         if y < VOID_Y {
             return 4.0;

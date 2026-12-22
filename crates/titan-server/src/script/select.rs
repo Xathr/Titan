@@ -44,6 +44,21 @@ pub struct Being {
     /// A player's game mode and points.
     pub mode: i32,
     pub xp: u32,
+    pub goes: Goes,
+}
+
+/// How somebody is getting about (known of players; creatures' is in their NBT).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Goes {
+    /// Blocks a tick.
+    pub speed: V3,
+    /// How far they have fallen.
+    pub fell: f64,
+    pub on_ground: bool,
+    pub flying: bool,
+    pub gliding: bool,
+    pub sprinting: bool,
+    pub swimming: bool,
 }
 
 impl Being {
@@ -61,8 +76,13 @@ impl Being {
         Self::bare(Who::Player, 0, Uuid::nil(), "player", (0.0, 0.0, 0.0), 0)
     }
 
+    /// Something in flight, for conditions that ask what struck.
+    pub fn flying(kind: &'static str, id: i32, pos: V3, dim: u8) -> Self {
+        Self::bare(Who::Marker, id, Uuid::nil(), kind, pos, dim)
+    }
+
     fn bare(who: Who, id: i32, uuid: Uuid, kind: &'static str, pos: V3, dim: u8) -> Self {
-        Self { who, id, uuid, kind, name: title(kind), pos, rot: (0.0, 0.0), eye: 0.0, size: (0.25, 0.25), dim, tags: Vec::new(), owner: None, riders: Vec::new(), mount: None, prey: None, touched: (None, None), mode: 0, xp: 0 }
+        Self { who, id, uuid, kind, name: title(kind), pos, rot: (0.0, 0.0), eye: 0.0, size: (0.25, 0.25), dim, tags: Vec::new(), owner: None, riders: Vec::new(), mount: None, prey: None, touched: (None, None), mode: 0, xp: 0, goes: Goes::default() }
     }
 }
 
@@ -73,7 +93,16 @@ fn title(kind: &str) -> String {
 
 /// Every player, wherever they are.
 pub fn everyone(shared: &Shared) -> Vec<Being> {
-    shared.players.everyone().into_iter().map(|(uuid, id, name, v, pos, xp)| Being {
+    shared.players.everyone().into_iter().map(|p| player(shared, p)).collect()
+}
+
+/// One player, by their id.
+pub fn player_of(shared: &Shared, uuid: Uuid) -> Option<Being> {
+    shared.players.someone(uuid).map(|p| player(shared, p))
+}
+
+fn player(shared: &Shared, (uuid, id, name, v, pos, xp): crate::players::Someone) -> Being {
+    Being {
         name,
         rot: (super::wrap(v.yaw), v.pitch),
         eye: 1.62,
@@ -81,8 +110,9 @@ pub fn everyone(shared: &Shared) -> Vec<Being> {
         tags: shared.script.tags_of(uuid),
         mode: v.game_mode,
         xp,
+        goes: v.goes,
         ..Being::bare(Who::Player, id, uuid, "player", pos, v.dim)
-    }).collect()
+    }
 }
 
 pub fn creature(m: crate::mobs::script::Seen, dim: u8) -> Being {

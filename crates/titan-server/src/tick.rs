@@ -96,6 +96,8 @@ pub async fn run(shared: Arc<Shared>) {
         shared.players.sync_entities();
         for dim in shared.dimensions() {
             crate::attributes::tick(&dim);
+            crate::powers::tick(&dim);
+            dim.weapons.tick(&dim);
         }
         shared.locator.tick(&shared, ticks);
         lap.mark("entity sync");

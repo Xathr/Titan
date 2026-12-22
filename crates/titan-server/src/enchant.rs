@@ -339,12 +339,6 @@ pub fn chance(bound: u32) -> u32 {
     (x % u64::from(bound.max(1))) as u32
 }
 
-/// How much less damage protection lets through: `points` of enchantment
-/// protection (at most 20) take 4% each, as the game's damage protection does.
-pub fn after_protection(damage: f32, points: i32) -> f32 {
-    damage * (1.0 - points.clamp(0, 20) as f32 / 25.0)
-}
-
 /// The damage on a stack (`minecraft:damage`).
 pub fn damage(stack: &Stack) -> u32 {
     components(stack).unwrap_or_default().iter().find(|(k, _)| *k == DAMAGE).and_then(|(_, v)| read_varint(v, &mut 0)).unwrap_or(0)

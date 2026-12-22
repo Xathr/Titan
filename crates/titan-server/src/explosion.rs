@@ -23,14 +23,15 @@ pub const TNT_POWER: f32 = 4.0;
 /// TNT about to go off: when, its entity, and where it sits.
 pub type Primed = (i64, i32, (f64, f64, f64));
 
-/// How much an explosion of `power` hurts something `distance` blocks from its centre.
-pub fn damage_at(distance: f64, power: f32) -> f32 {
-    let impact = (1.0 - distance / (f64::from(power) * 2.0)).clamp(0.0, 1.0);
-    ((impact * impact + impact) / 2.0 * 7.0 * f64::from(power) * 2.0 + 1.0) as f32
+/// How much an explosion of `power` hurts, by how hard it caught them: how near they were (1 at
+/// the middle of it, 0 at twice its power away), by how much of them was in the open.
+pub fn damage_of(hard: f64, power: f32) -> f32 {
+    ((hard * hard + hard) / 2.0 * 7.0 * f64::from(power) * 2.0 + 1.0) as f32
 }
 
-/// The blocks an explosion of `power` at `center` destroys.
-fn reached(shared: &Shared, center: (f64, f64, f64), power: f32) -> BTreeSet<Pos> {
+/// The blocks an explosion of `power` at `center` destroys
+/// (or, with `immune`, those a gust reaches: nothing but those blocks stops it).
+fn reached(shared: &Shared, center: (f64, f64, f64), power: f32, immune: Option<&[String]>) -> BTreeSet<Pos> {
     let blocks = shared.world.blocks();
     let mut out = BTreeSet::new();
     for i in 0..16 {
@@ -54,7 +55,11 @@ fn reached(shared: &Shared, center: (f64, f64, f64), power: f32) -> BTreeSet<Pos
                     }
                     let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { break };
                     if !blocks.is_air(state) {
-                        strength -= (crate::mining::blast_resistance(blocks.name_of(state)) + 0.3) * 0.3;
+                        let name = blocks.name_of(state);
+                        strength -= match immune {
+                            Some(list) => if list.iter().any(|n| crate::script::bare(n) == name) { f32::INFINITY } else { 0.0 },
+                            None => (crate::mining::blast_resistance(name) + 0.3) * 0.3,
+                        };
                         if strength > 0.0 && blocks.fluid_of(state).is_none() {
                             out.insert(pos);
                         }
@@ -118,7 +123,7 @@ pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32, by: By) {
         By::Tnt => rule::TNT_EXPLOSION_DROP_DECAY,
     });
     let blocks = shared.world.blocks();
-    let hit = if breaks_blocks { reached(shared, center, power) } else { BTreeSet::new() };
+    let hit = if breaks_blocks { reached(shared, center, power, None) } else { BTreeSet::new() };
     shared.players.broadcast_near(packet(center, power, hit.len() as i32).into(), center.0.floor() as i32, center.2.floor() as i32);
     // What falls out is gathered into a few stacks rather than one item per block.
     let mut loot: BTreeMap<i32, u32> = BTreeMap::new();
@@ -160,20 +165,180 @@ pub fn explode(shared: &Shared, center: (f64, f64, f64), power: f32, by: By) {
         }
     }
     // Everyone near enough is hurt and pushed away.
-    let reach = f64::from(power) * 2.0;
-    for (uuid, at) in shared.players.targets() {
-        let (dx, dy, dz) = (at.0 - center.0, at.1 + 0.9 - center.1, at.2 - center.2);
-        let distance = (dx * dx + dy * dy + dz * dz).sqrt();
-        if distance < reach {
-            let flat = (dx * dx + dz * dz).sqrt().max(0.01);
-            let damage = damage_at(distance, power);
-            let damage = if by_monster { shared.rules.monster_damage(damage) } else { damage };
-            shared.players.hit_player(uuid, damage, 0, (dx / flat, dz / flat));
-        }
-    }
-    shared.mobs.blast(shared, center, power);
+    let harm = Harm { cause: "explosion", monster: by_monster };
+    blow(shared, center, power, Some(&harm), 1.0, None, false);
     if breaks_blocks {
         shared.props.blast(shared, center, power);
+    }
+}
+
+/// What an explosion does to those it hurts.
+struct Harm {
+    cause: &'static str,
+    /// Whether it hurts more or less with the difficulty.
+    monster: bool,
+}
+
+/// How much of a body from `lo` to `hi` an explosion at `center` has a clear way to
+/// (`ServerExplosion.getSeenPercent`): spots all through it are tried.
+fn seen_part(shared: &Shared, center: (f64, f64, f64), lo: (f64, f64, f64), hi: (f64, f64, f64)) -> f64 {
+    let step = |a: f64, b: f64| 1.0 / ((b - a) * 2.0 + 1.0);
+    let (sx, sy, sz) = (step(lo.0, hi.0), step(lo.1, hi.1), step(lo.2, hi.2));
+    let (off_x, off_z) = ((1.0 - (1.0 / sx).floor() * sx) / 2.0, (1.0 - (1.0 / sz).floor() * sz) / 2.0);
+    let along = |s: f64| (0..).map(move |i| f64::from(i) * s).take_while(|t| *t <= 1.0);
+    let (mut clear, mut all) = (0u32, 0u32);
+    for x in along(sx) {
+        for y in along(sy) {
+            for z in along(sz) {
+                let spot = (lo.0 + (hi.0 - lo.0) * x + off_x, lo.1 + (hi.1 - lo.1) * y, lo.2 + (hi.2 - lo.2) * z + off_z);
+                clear += u32::from(open_way(shared, spot, center));
+                all += 1;
+            }
+        }
+    }
+    f64::from(clear) / f64::from(all.max(1))
+}
+
+/// Whether nothing solid is on the line between two spots.
+fn open_way(shared: &Shared, from: (f64, f64, f64), to: (f64, f64, f64)) -> bool {
+    let d = (to.0 - from.0, to.1 - from.1, to.2 - from.2);
+    let steps = ((d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt() * 5.0).ceil().max(1.0) as i32;
+    let cell = |p: (f64, f64, f64)| (p.0.floor() as i32, p.1.floor() as i32, p.2.floor() as i32);
+    let mut last = None;
+    (0..=steps).all(|i| {
+        let f = f64::from(i) / f64::from(steps);
+        let at = cell((from.0 + d.0 * f, from.1 + d.1 * f, from.2 + d.2 * f));
+        if last.replace(at) == Some(at) || !shared.world.is_resident(at.0 >> 4, at.2 >> 4) {
+            return true;
+        }
+        crate::mobs::passable(shared, at.0, at.1, at.2)
+    })
+}
+
+/// Hurts and throws players and creatures as an explosion does (`ServerExplosion.hurtEntities`).
+fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, harm: Option<&Harm>, push: f64, by: Option<(uuid::Uuid, i32)>, soft: bool) {
+    let reach = f64::from(power) * 2.0;
+    if reach <= 0.0 {
+        return;
+    }
+    // How near they are, how much of them is in the open, and which way they go.
+    let caught = |at: (f64, f64, f64), eye: f64, width: f64, height: f64| {
+        let near = ((at.0 - center.0).powi(2) + (at.1 - center.1).powi(2) + (at.2 - center.2).powi(2)).sqrt() / reach;
+        if near > 1.0 {
+            return None;
+        }
+        let d = (at.0 - center.0, at.1 + eye - center.1, at.2 - center.2);
+        let far = (d.0 * d.0 + d.1 * d.1 + d.2 * d.2).sqrt().max(1.0e-4);
+        let half = width / 2.0;
+        let part = seen_part(shared, center, (at.0 - half, at.1, at.2 - half), (at.0 + half, at.1 + height, at.2 + half));
+        let hard = (1.0 - near) * part;
+        Some((damage_of(hard, power), (d.0 / far * hard * push, d.1 / far * hard * push, d.2 / far * hard * push)))
+    };
+    for (uuid, at) in shared.players.targets_all() {
+        let Some((damage, thrown)) = caught(at, 1.62, 0.6, 1.8) else { continue };
+        let Some(me) = crate::script::select::player_of(shared, uuid).filter(|p| p.mode != 3) else { continue };
+        if let Some(harm) = harm {
+            let damage = if harm.monster { shared.rules.monster_damage(damage) } else { damage };
+            shared.players.strike(uuid, crate::players::Blow { amount: damage, cause: harm.cause, by: by.map_or(0, |b| b.1), ..Default::default() });
+        }
+        // (Whoever flies in creative is not thrown.)
+        if !(me.mode == 1 && me.goes.flying) {
+            let keeps = 1.0 - shared.players.attribute(uuid, "explosion_knockback_resistance");
+            if soft {
+                shared.players.soften(uuid);
+            }
+            shared.players.fling(uuid, (thrown.0 * keeps, thrown.1 * keeps, thrown.2 * keeps));
+        }
+    }
+    for m in shared.mobs.seen() {
+        let Some((damage, thrown)) = caught(m.pos, m.eye, m.size.0, m.size.1) else { continue };
+        if let Some(harm) = harm {
+            shared.mobs.harm(shared, m.id, damage, harm.cause, by, Some(center));
+        }
+        shared.mobs.fling(m.id, thrown);
+    }
+}
+
+/// What a burst does with the blocks it reaches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Touch {
+    Nothing,
+    /// Works doors, levers and buttons, rings bells and blows candles out.
+    Trigger,
+    Break,
+}
+
+/// An explosion made to order: a wind charge's, or an enchantment's.
+pub struct Burst {
+    /// The kind of harm it does, if it does any.
+    pub harms: Option<&'static str>,
+    pub push: f64,
+    /// The blocks that stop it, where the rest do not (none: all do as they usually would).
+    pub immune: Vec<String>,
+    pub blocks: Touch,
+    pub fire: bool,
+    pub particle: Option<String>,
+    pub large: Option<String>,
+    pub sound: Option<String>,
+    pub by: Option<(uuid::Uuid, i32)>,
+    /// Whether those it throws come down unharmed, to where they were.
+    pub soft: bool,
+}
+
+impl Burst {
+    /// A wind charge's, which pushes this hard.
+    pub fn of_wind(push: f64, sound: &str) -> Self {
+        let immune = crate::script::game_block_tag("blocks_wind_charge_explosions").into_iter().collect();
+        Self { harms: None, push, immune, blocks: Touch::Trigger, fire: false, particle: Some("gust_emitter_small".to_owned()), large: Some("gust_emitter_large".to_owned()), sound: Some(sound.to_owned()), by: None, soft: false }
+    }
+}
+
+pub fn burst(shared: &Shared, center: (f64, f64, f64), power: f32, how: &Burst) {
+    let hit = if how.blocks == Touch::Nothing { BTreeSet::new() } else { reached(shared, center, power, (!how.immune.is_empty()).then_some(&how.immune)) };
+    let big = power >= 2.0 && how.blocks != Touch::Nothing;
+    if let Some(name) = if big { how.large.as_ref().or(how.particle.as_ref()) } else { how.particle.as_ref() } {
+        crate::particles::show(shared, name, center, (0.0, 0.0, 0.0), 0.0, 1);
+    }
+    if let Some(sound) = &how.sound {
+        let pitch = (1.0 + (shared.drops.roll() - shared.drops.roll()) as f32 * 0.2) * 0.7;
+        crate::sounds::play(shared, sound, titan_protocol::packets::play::sound_source::BLOCKS, center, 4.0, pitch);
+    }
+    blow(shared, center, power, how.harms.map(|cause| Harm { cause, monster: false }).as_ref(), how.push, how.by, how.soft);
+    let blocks = shared.world.blocks();
+    for pos in &hit {
+        let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2).filter(|s| !blocks.is_air(*s)) else { continue };
+        let name = blocks.name_of(state);
+        if how.blocks == Touch::Trigger {
+            if name == "bell" {
+                shared.mobs.ring_bell(shared, *pos, 2);
+            } else if name.ends_with("candle") || name.ends_with("candle_cake") {
+                if blocks.property(state, "lit") == Some("true") {
+                    let _ = shared.edit_block(*pos, blocks.changed(state, &[("lit", "false")]));
+                }
+            } else if blocks.property(state, "half") != Some("upper") && blocks.property(state, "powered") != Some("true") || name == "lever" {
+                // (A door is worked by its lower half, once; one held open by redstone is not.)
+                crate::building::flip(shared, *pos, state);
+            }
+        } else if crate::mining::breakable(name) {
+            if name == "tnt" {
+                let _ = shared.edit_block(*pos, 0);
+                prime(shared, *pos, 10 + (shared.drops.roll() * 20.0) as i64);
+                continue;
+            }
+            let fallen = crate::script::loot::block(shared, *pos, state, None, None, Some(power));
+            if shared.edit_block(*pos, 0).is_ok() {
+                for stack in fallen {
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), stack);
+                }
+            }
+        }
+    }
+    if how.fire {
+        for pos in hit {
+            if crate::enchant::chance(3) == 0 {
+                crate::fire::put(shared, pos);
+            }
+        }
     }
 }
 
@@ -236,9 +401,9 @@ mod tests {
 
     #[test]
     fn an_explosion_hurts_most_at_its_centre_and_not_at_all_beyond_twice_its_power() {
-        assert_eq!(damage_at(0.0, 4.0), 57.0);
-        assert!(damage_at(4.0, 4.0) < damage_at(1.0, 4.0));
-        assert_eq!(damage_at(8.0, 4.0), 1.0);
+        assert_eq!(damage_of(1.0, 4.0), 57.0);
+        assert!(damage_of(0.5, 4.0) < damage_of(0.875, 4.0));
+        assert_eq!(damage_of(0.0, 4.0), 1.0);
     }
 
     #[test]

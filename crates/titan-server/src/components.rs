@@ -625,6 +625,57 @@ impl Patch {
     }
 }
 
+/// The number of a kind of data.
+fn number_of(name: &str) -> Option<u32> {
+    names().iter().position(|n| *n == name).map(|i| i as u32)
+}
+
+/// What a crossbow is loaded with, each with whether it is really there (rather than made by
+/// an enchantment), and the crossbow without them.
+pub fn charged(bow: &crate::menu::Stack) -> (Vec<(crate::menu::Stack, bool)>, crate::menu::Stack) {
+    let nothing = || (Vec::new(), bow.clone());
+    let (Some(mut patch), Some(kind), Some(ghost)) = (Patch::of(&bow.data), number_of("charged_projectiles"), number_of("intangible_projectile")) else { return nothing() };
+    let Some(bytes) = patch.take(kind) else { return nothing() };
+    let mut r = In { bytes: &bytes, at: 0 };
+    let mut out = Vec::new();
+    for _ in 0..r.count().unwrap_or(0) {
+        let (Some(item), Some(count)) = (r.var(), r.var()) else { break };
+        let Some(long) = patch_length(&bytes[r.at..]) else { break };
+        let data = bytes[r.at..r.at + long].to_vec();
+        r.at += long;
+        let mut own = Patch::of(&data).unwrap_or_default();
+        let real = own.take(ghost).is_none();
+        out.push((crate::menu::Stack { item, count, data: own.to_bytes() }, real));
+    }
+    (out, crate::menu::Stack { data: patch.to_bytes(), ..bow.clone() })
+}
+
+/// A crossbow loaded with these.
+pub fn charge(bow: &crate::menu::Stack, with: &[(crate::menu::Stack, bool)]) -> crate::menu::Stack {
+    let (Some(mut patch), Some(kind), Some(ghost)) = (Patch::of(&bow.data), number_of("charged_projectiles"), number_of("intangible_projectile")) else { return bow.clone() };
+    let mut bytes = Vec::new();
+    put_var(&mut bytes, with.len() as i32);
+    for (stack, real) in with {
+        put_var(&mut bytes, stack.item);
+        put_var(&mut bytes, stack.count);
+        let mut own = Patch::of(&stack.data).unwrap_or_default();
+        if !real {
+            own.set(ghost, Vec::new());
+        }
+        bytes.extend(own.to_bytes());
+    }
+    patch.set(kind, bytes);
+    crate::menu::Stack { data: patch.to_bytes(), ..bow.clone() }
+}
+
+/// How long a rocket's fuse is (the number `Flight` has), and how many stars it carries.
+pub fn fireworks(rocket: &crate::menu::Stack) -> (i32, i32) {
+    let bytes = Patch::of(&rocket.data).zip(number_of("fireworks")).and_then(|(mut p, kind)| p.take(kind));
+    let Some(bytes) = bytes else { return (1, 0) };
+    let mut r = In { bytes: &bytes, at: 0 };
+    (r.var().unwrap_or(1), r.var().unwrap_or(0))
+}
+
 /// How many bytes a value of a kind of data takes, if Titan knows it.
 pub fn length(kind: u32, bytes: &[u8]) -> Option<usize> {
     let mut r = In { bytes, at: 0 };

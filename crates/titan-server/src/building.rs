@@ -228,7 +228,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                         shared.statistics.add(slot.uuid(), crate::statistics::kind::MINED, block, 1);
                     }
                     if let Some(name) = old.map(|s| shared.world.blocks().name_of(s)) {
-                        // Ores give experience as orbs, in the game's ranges (none with silk touch);
+                        // Ores give experience as orbs, in the game's ranges ;
                         // a spawner gives 15 to 43 points.
                         let roll = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.subsec_nanos());
                         let (least, most) = match name.trim_start_matches("deepslate_") {
@@ -242,8 +242,9 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                             "spawner" => (15, 43),
                             _ => (0, 0),
                         };
-                        let silk = crate::enchant::level(&slot.held_stack(), "silk_touch") > 0 && name != "spawner";
-                        let points = if silk || most == 0 { 0 } else { least + roll % (most - least + 1) };
+                        let points = if most == 0 { 0 } else { least + roll % (most - least + 1) };
+                        // (Silk touch leaves none.)
+                        let points = crate::powers::of_item(shared, &slot.held_stack(), "block_experience", f64::from(points), None).max(0.0) as u32;
                         if points > 0 {
                             shared.orbs.drop_xp(shared, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), points);
                         }
@@ -262,17 +263,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
 /// shows the player the result; if it breaks, everyone sees that.
 pub fn wear_held_tool(shared: &Shared, slot: &PlayerSlot<'_>, cost: fn(&str) -> u32) {
     let Some(name) = slot.held_item().and_then(crate::drops::item_name) else { return };
-    let uses = cost(name);
-    if uses == 0 {
-        return;
-    }
-    if let Some((stack, broken)) = slot.wear_selected(uses) {
-        shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
-        if broken {
-            shared.statistics.item(slot.uuid(), crate::statistics::kind::BROKEN, crate::drops::item_named(name), 1);
-            shared.players.broadcast(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 47 }));
-        }
-    }
+    crate::wear::change(shared, slot.uuid(), 36 + slot.selected_hotbar(), cost(name) as i32);
 }
 
 /// What a block keeps that the item it drops takes along: a banner's patterns, whose head it is.
@@ -630,7 +621,7 @@ fn use_crystal(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> boo
 }
 
 /// What a block put in the same place takes the place of.
-fn replaceable(name: &str) -> bool {
+pub fn replaceable(name: &str) -> bool {
     matches!(name, "air" | "short_grass" | "fern" | "tall_grass" | "large_fern" | "dead_bush" | "short_dry_grass" | "tall_dry_grass" | "snow" | "vine" | "seagrass" | "tall_seagrass" | "glow_lichen" | "fire" | "leaf_litter")
 }
 
@@ -816,25 +807,35 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
         shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: click.pos, front: true }));
         return true;
     }
+    let works = def.has("open") && !def.name.starts_with("iron_") || def.name == "lever" || def.name.ends_with("_button");
+    if !works || !(slot.reaches(click.pos) || def.name.ends_with("_button")) {
+        return false;
+    }
+    if slot.reaches(click.pos) {
+        flip(shared, click.pos, state);
+    }
+    true
+}
+
+/// Works a door, trapdoor, gate, lever or button, by hand or by a gust of wind.
+pub fn flip(shared: &Shared, (x, y, z): (i32, i32, i32), state: u16) {
+    let Some(def) = shared.world.blocks().def_of(state) else { return };
     let property = if def.has("open") && !def.name.starts_with("iron_") {
         "open"
     } else if def.name == "lever" {
         "powered"
     } else if def.name.ends_with("_button") {
         // A button stays pressed for a moment, then pops back out.
-        if slot.reaches(click.pos) && def.get(state, "powered") == Some("false") {
-            let _ = shared.edit_block(click.pos, def.with(state, &[("powered", "true")]));
-            shared.schedule(if def.name.contains("stone") { 20 } else { 30 }, click.pos);
+        if def.get(state, "powered") == Some("false") {
+            let _ = shared.edit_block((x, y, z), def.with(state, &[("powered", "true")]));
+            shared.schedule(if def.name.contains("stone") { 20 } else { 30 }, (x, y, z));
         }
-        return true;
+        return;
     } else {
-        return false;
+        return;
     };
-    if !slot.reaches(click.pos) {
-        return false;
-    }
     let flipped = if def.get(state, property) == Some("true") { "false" } else { "true" };
-    let _ = shared.edit_block(click.pos, def.with(state, &[(property, flipped)]));
+    let _ = shared.edit_block((x, y, z), def.with(state, &[(property, flipped)]));
     // The other half of a door follows.
     let other_y = match def.get(state, "half") {
         Some("lower") if def.has("hinge") => Some(y + 1),
@@ -847,7 +848,6 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
     {
         let _ = shared.edit_block((x, oy, z), def.with(other, &[(property, flipped)]));
     }
-    true
 }
 
 /// Returns the position of the new block if one was placed.

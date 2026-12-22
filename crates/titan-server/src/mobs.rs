@@ -638,7 +638,7 @@ fn crossbowman(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), sound_name: &st
             v.crossbow = UNLOADED;
             m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
             let from = (m.pos.0, m.pos.1 + 1.5, m.pos.2);
-            crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 0.6, p.2), 1.6), shared.rules.monster_damage(4.0), None);
+            crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 0.6, p.2), 1.6), None);
             if let Some(sound) = crate::sounds::id(sound_name) {
                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
             }
@@ -721,7 +721,7 @@ fn archer(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), sound_name: &str, rn
                 Kind::Parched => Some(crate::effects::Effect { id: crate::effects::id::WEAKNESS, amplifier: 0, ticks: 600 }),
                 _ => None,
             };
-            crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 0.6, p.2), 1.6), shared.rules.monster_damage(4.0), effect);
+            crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 0.6, p.2), 1.6), effect);
             if let Some(sound) = crate::sounds::id(sound_name) {
                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
             }
@@ -1511,6 +1511,8 @@ impl Kind {
 /// moves, and where its head points (the game's `LookControl`).
 #[derive(Default)]
 struct View {
+    /// The potion effects it is under that Titan has creatures feel.
+    under: Vec<crate::effects::Effect>,
     /// The player who made it angry: it goes for nobody else.
     grudge: Option<Uuid>,
     /// The blow that last hurt it, before armour: while it still flinches only a harder one lands.
@@ -1704,9 +1706,6 @@ struct Mob {
     trader: Option<Box<crate::trades::Trader>>,
     /// A villager's kind, by the biome it lives in (its `villager_type`; 2 is plains).
     look: i32,
-    /// The looting of the weapon that last hit it, and the extra push of that blow in tenths.
-    looting: u32,
-    knockback: u32,
     /// Ticks a neutral creature stays angry after being hurt.
     angry: u32,
     /// Ticks a piglin has left looking over gold it was given, before it barters.
@@ -2433,6 +2432,31 @@ fn cell(v: f64) -> i32 {
     v.floor() as i32
 }
 
+/// What came of a blow.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hurt {
+    /// There is no such creature.
+    Missing,
+    /// It took no harm.
+    No,
+    Yes,
+}
+
+/// A blow for a creature.
+pub struct Wound<'a> {
+    pub from: (f64, f64, f64),
+    /// The player behind it.
+    pub by: Option<(Uuid, i32)>,
+    pub cause: &'static str,
+    pub damage: f32,
+    pub reach: f64,
+    /// How much harder than usual it pushes.
+    pub push: f64,
+    pub weapon: Option<&'a crate::menu::Stack>,
+    /// What struck, where that is not the player: an arrow, say.
+    pub direct: Option<crate::script::Being>,
+}
+
 impl Mobs {
     /// The slowest part of the creatures' last tick, and how long it took.
     pub fn slowest_part(&self) -> (&'static str, std::time::Duration) {
@@ -3109,6 +3133,11 @@ impl Mobs {
         true
     }
 
+    /// The creature a player rides, and its kind.
+    pub fn mount_id(&self, rider: Uuid) -> Option<(i32, &'static str)> {
+        self.state().list.iter().find(|m| m.rider.is_some_and(|r| r.0 == rider) || m.passengers.iter().any(|p| p.0 == rider)).map(|m| (m.id, m.kind.name()))
+    }
+
     /// Where the creature a player rides is, if they ride one.
     pub fn ridden_by(&self, rider: Uuid) -> Option<(f64, f64, f64)> {
         self.state().list.iter().find(|m| m.rider.is_some_and(|r| r.0 == rider) || m.passengers.iter().any(|p| p.0 == rider)).map(|m| m.pos)
@@ -3334,10 +3363,17 @@ impl Mobs {
         self.state().list.iter().filter(|m| m.dead == 0).map(|m| (m.id, m.pos, m.kind.attr().height * if m.baby > 0 { 0.5 } else { 1.0 })).collect()
     }
 
-    /// A creature was struck by a fireball or bullet at `at`; `by` the player
-    /// who turned it back, if one did. A ghast's own fireball sent back kills it.
-    pub fn shot(&self, shared: &Shared, entity_id: i32, at: (f64, f64, f64), by: Option<(Uuid, i32)>, damage: f32) {
-        // An enderman is gone before an arrow reaches it.
+    /// A creature was struck by a fireball, bullet or the like at `at`; `by` the player who
+    /// threw it or turned it back, if one did. A ghast's own fireball sent back kills it.
+    pub fn shot(&self, shared: &Shared, entity_id: i32, at: (f64, f64, f64), by: Option<(Uuid, i32)>, damage: f32, (cause, what): (&'static str, &'static str)) {
+        let ghast = what == "fireball" && by.is_some() && self.state().list.iter().any(|m| m.id == entity_id && m.kind == Kind::Ghast);
+        let direct = Some(crate::script::Being::flying(what, 0, at, shared.dim));
+        self.struck(shared, entity_id, &Wound { from: at, by, cause, damage: if ghast { 1000.0 } else { damage }, reach: f64::MAX, push: 0.0, weapon: None, direct });
+    }
+
+    /// Something in flight struck a creature.
+    pub fn struck(&self, shared: &Shared, entity_id: i32, w: &Wound<'_>) -> Hurt {
+        // An enderman is gone before it reaches it.
         {
             let mut state = self.state();
             let State { list, rng, .. } = &mut *state;
@@ -3347,11 +3383,25 @@ impl Mobs {
                         break;
                     }
                 }
-                return;
+                return Hurt::No;
             }
         }
-        let ghast = self.state().list.iter().any(|m| m.id == entity_id && m.kind == Kind::Ghast);
-        self.hurt(shared, at, (by, "arrow"), entity_id, if ghast && by.is_some() { 1000.0 } else { damage }, f64::MAX);
+        let enchanted = w.weapon.filter(|s| crate::powers::has(s, "post_attack"));
+        let victim = enchanted.and_then(|_| crate::powers::being(shared, entity_id));
+        let before = self.with(entity_id, |m| m.health);
+        let hurt = self.wound(shared, entity_id, w);
+        if hurt != Hurt::Yes {
+            return hurt;
+        }
+        if let Some(by) = w.by {
+            self.state().foes.insert(by.0, entity_id);
+            let took = (before.unwrap_or(0.0) - self.with(entity_id, |m| m.health).unwrap_or(0.0)).max(0.0);
+            shared.statistics.add(by.0, crate::statistics::kind::CUSTOM, crate::statistics::custom::DAMAGE_DEALT, (took * 10.0).round() as i32);
+        }
+        if let Some((weapon, victim)) = enchanted.zip(victim) {
+            crate::powers::Strike { cause: w.cause, victim, by: w.by.and_then(|b| crate::powers::being(shared, b.1)), direct: w.direct.clone(), weapon }.landed(shared);
+        }
+        hurt
     }
 
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
@@ -3464,61 +3514,51 @@ impl Mobs {
         true
     }
 
-    /// A player hit a creature. Returns true if it was one of ours.
-    /// A hit with `weapon`: sharpness, smite and bane of arthropods add to it,
-    /// knockback throws further and looting brings more drops. `strength` is how far the
-    /// swing had recovered, which weakens the enchantments' part too, and `push` the extra
-    /// knockback in tenths (the weapon's, a sprint's, or a sweep's).
+    /// A player hit a creature with `weapon`. `boost` is the part of the damage its enchantments
+    /// gave, and `push` how much further than usual it throws. Returns whether it was one of ours,
+    /// and whether it was hurt.
     #[allow(clippy::too_many_arguments)]
-    pub fn attack_with(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32, weapon: &crate::menu::Stack, strength: f32, push: u32) -> bool {
-        use crate::enchant::level;
-        let kind = self.state().list.iter().find(|m| m.id == entity_id).map(|m| m.kind);
-        let mut bonus = 0.0;
-        let sharp = level(weapon, "sharpness");
-        if sharp > 0 {
-            bonus += 0.5 * sharp as f32 + 0.5;
-        }
-        if matches!(kind, Some(Kind::Zombie | Kind::Skeleton | Kind::Drowned)) {
-            bonus += 2.5 * level(weapon, "smite") as f32;
-        }
-        if matches!(kind, Some(Kind::Spider | Kind::CaveSpider | Kind::Silverfish)) {
-            bonus += 2.5 * level(weapon, "bane_of_arthropods") as f32;
-        }
-        {
-            let mut state = self.state();
-            if let Some(m) = state.list.iter_mut().find(|m| m.id == entity_id) {
-                m.looting = level(weapon, "looting").max(0) as u32;
-                m.knockback = push;
-            }
-        }
-        let bonus = bonus * strength;
+    pub fn attack_with(&self, shared: &Shared, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32, weapon: &crate::menu::Stack, boost: f32, push: f64) -> bool {
+        self.attack_as(shared, "player_attack", from, by, entity_id, damage, weapon, boost, push, ATTACK_REACH) != Hurt::Missing
+    }
+
+    /// The same, with the kind of harm it does and how far the weapon reaches.
+    #[allow(clippy::too_many_arguments)]
+    pub fn attack_as(&self, shared: &Shared, cause: &'static str, from: (f64, f64, f64), by: (Uuid, i32), entity_id: i32, damage: f32, weapon: &crate::menu::Stack, boost: f32, push: f64, reach: f64) -> Hurt {
         // A guardian lying still has its spikes out: whoever strikes it is hurt for two.
         let spiked = self.state().list.iter().any(|m| m.id == entity_id && matches!(m.kind, Kind::Guardian | Kind::ElderGuardian) && !m.view.moving && m.dead == 0);
-        let landed = self.hurt(shared, from, (Some(by), "player_attack"), entity_id, damage + bonus, ATTACK_REACH);
-        if landed && spiked {
+        // (Conditions ask what it was like as it was struck, which for one killed is gone after.)
+        let victim = self.seen_one(entity_id).map(|m| crate::script::select::creature(m, shared.dim));
+        let body = self.with(entity_id, |m| (m.pos, m.health));
+        let hurt = self.wound(shared, entity_id, &Wound { from, by: Some(by), cause, damage, reach, push, weapon: Some(weapon), direct: None });
+        if hurt == Hurt::Missing {
+            return hurt;
+        }
+        if spiked {
             shared.players.harm_player(by.0, 2.0, "thorns");
         }
-        if landed {
+        // Their wolves go for it too.
+        self.state().foes.insert(by.0, entity_id);
+        if hurt != Hurt::Yes {
+            return hurt;
+        }
+        if let Some((at, before)) = body {
+            let took = (before - self.with(entity_id, |m| m.health).unwrap_or(0.0)).max(0.0);
             // Statistics: damage dealt, in tenths.
             use crate::statistics::{custom, kind};
-            shared.statistics.add(by.0, kind::CUSTOM, custom::DAMAGE_DEALT, ((damage + bonus) * 10.0).round() as i32);
-            // Their wolves go for it too.
-            self.state().foes.insert(by.0, entity_id);
-        }
-        if landed {
-            let at = self.state().list.iter().find(|m| m.id == entity_id).map(|m| m.pos);
-            if let Some(at) = at {
-                // An enchanted weapon's blue sparks, and the dark hearts of a hard hit.
-                if bonus > 0.0 {
-                    shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id, action: titan_protocol::packets::play::Animate::MAGIC_CRITICAL_HIT }), cell(at.0), cell(at.2));
-                }
-                let total = damage + bonus;
-                if total > 2.0 {
-                    crate::particles::show(shared, "damage_indicator", (at.0, at.1 + 0.5, at.2), (0.1, 0.0, 0.1), 0.2, (total * 0.5) as i32);
-                }
+            shared.statistics.add(by.0, kind::CUSTOM, custom::DAMAGE_DEALT, (took * 10.0).round() as i32);
+            // An enchanted weapon's blue sparks, and the dark hearts of a hard hit.
+            if boost > 0.0 {
+                shared.players.broadcast_near(frame(&titan_protocol::packets::play::Animate { entity_id, action: titan_protocol::packets::play::Animate::MAGIC_CRITICAL_HIT }), cell(at.0), cell(at.2));
+            }
+            if took > 2.0 {
+                crate::particles::show(shared, "damage_indicator", (at.0, at.1 + 0.5, at.2), (0.1, 0.0, 0.1), 0.2, (took * 0.5) as i32);
             }
         }
-        landed
+        if let Some(victim) = victim.filter(|_| crate::powers::has(weapon, "post_attack")) {
+            crate::powers::Strike { cause, victim, by: crate::powers::being(shared, by.1), direct: None, weapon }.landed(shared);
+        }
+        hurt
     }
 
     /// Whether a creature is tamed by this player (a sweep of their sword spares it).
@@ -3544,24 +3584,6 @@ impl Mobs {
             })
             .map(|m| (m.id, m.pos))
             .collect()
-    }
-
-    /// An explosion at `center`: every creature near it is hurt and thrown back, less the further away it is.
-    pub fn blast(&self, shared: &Shared, center: (f64, f64, f64), power: f32) {
-        let reach = f64::from(power) * 2.0;
-        let caught: Vec<(i32, f32)> = self
-            .state()
-            .list
-            .iter()
-            .filter(|m| m.dead == 0)
-            .filter_map(|m| {
-                let distance = ((m.pos.0 - center.0).powi(2) + (m.pos.1 - center.1).powi(2) + (m.pos.2 - center.2).powi(2)).sqrt();
-                (distance < reach).then(|| (m.id, crate::explosion::damage_at(distance, power)))
-            })
-            .collect();
-        for (id, damage) in caught {
-            self.hurt(shared, center, (None, "explosion"), id, damage, reach);
-        }
     }
 
     /// Lightning struck at `at`: every creature within three blocks not already in `hit` is hurt
@@ -3615,11 +3637,31 @@ impl Mobs {
     #[cfg(test)]
     pub fn hurt_for_test(&self, shared: &Shared, id: i32, by: (Uuid, i32), damage: f32) -> bool {
         self.with(id, |m| m.hurt = 0);
-        self.attack_with(shared, (0.5, -60.0, 0.5), by, id, damage, &crate::menu::Stack::EMPTY, 1.0, 0)
+        self.attack_with(shared, (0.5, -60.0, 0.5), by, id, damage, &crate::menu::Stack::EMPTY, 0.0, 0.0)
     }
 
     /// Hurts one creature from `from`, by a player if `by` is given.
     fn hurt(&self, shared: &Shared, from: (f64, f64, f64), (by, cause): (Option<(Uuid, i32)>, &'static str), entity_id: i32, damage: f32, reach: f64) -> bool {
+        self.wound(shared, entity_id, &Wound { from, by, cause, damage, reach, push: 0.0, weapon: None, direct: None }) != Hurt::Missing
+    }
+
+    /// Hurts one creature, however it is done.
+    pub fn wound(&self, shared: &Shared, entity_id: i32, w: &Wound<'_>) -> Hurt {
+        let &Wound { from, by, cause, damage, reach, push, .. } = w;
+        // What an enchanted weapon makes of its armour, and of the chance of its things falling, is
+        // asked before anything is held.
+        let pierced = w.weapon.filter(|s| crate::powers::has(s, "armor_effectiveness")).and_then(|weapon| {
+            let kept = self.with(entity_id, |m| {
+                let dealt = if m.hurt == 0 { damage } else { (damage - m.view.last_blow).max(0.0) };
+                let (armor, toughness) = armor_of(&m.gear);
+                crate::combat::armour_keeps(dealt, armor, toughness)
+            })?;
+            let strike = crate::powers::Strike { cause, victim: crate::powers::being(shared, entity_id)?, by: by.and_then(|b| crate::powers::being(shared, b.1)), direct: w.direct.clone(), weapon };
+            Some(strike.weigh(shared, "armor_effectiveness", f64::from(kept)).clamp(0.0, 1.0) as f32)
+        });
+        let falls = by.filter(|_| self.with(entity_id, |m| !m.gear.is_empty() && m.health <= damage) == Some(true)).and_then(|b| Some((crate::powers::being(shared, b.1)?, crate::powers::being(shared, entity_id)?))).map_or(0.085, |(killer, victim)| crate::powers::drop_chance(shared, &killer, &victim, 0.085));
+        let shoved = !crate::powers::harm_is(shared, cause, "no_knockback");
+        let through = crate::powers::harm_is(shared, cause, "bypasses_armor");
         let mut state = self.state();
         let State { list, rng, obituaries, .. } = &mut *state;
         let universal = shared.rules.on(crate::gamerules::rule::UNIVERSAL_ANGER);
@@ -3633,29 +3675,29 @@ impl Mobs {
         let mut fallen: Option<crate::script::loot::Fallen> = None;
         let mut died_at = (0.0, 0.0, 0.0);
         let mut carried: Option<((f64, f64, f64), Vec<u8>)> = None;
-        let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return false };
+        let Some(m) = list.iter_mut().find(|m| m.id == entity_id && m.dead == 0) else { return Hurt::Missing };
         let (dx, dz) = (m.pos.0 - from.0, m.pos.2 - from.2);
         if (dx * dx + (m.pos.1 - from.1).powi(2) + dz * dz).sqrt() > reach {
-            return true;
+            return Hurt::No;
         }
         // Still flinching from the last blow, only a harder one lands, and only what it has over
         // that one, without another flinch or push (the game's `invulnerableTime`).
         let full = m.hurt == 0;
         if !full && damage <= m.view.last_blow {
-            return true;
+            return Hurt::No;
         }
         // A wither gathering its strength cannot be hurt. Hurt, it breaks the blocks round it a
         // second later, and its heads look about sooner.
         if m.charge > 0 && m.kind == Kind::Wither {
-            return true;
+            return Hurt::No;
         }
         // One made so by a command is hurt only by a player in creative and by `/kill`.
         if m.marks.has(INVULNERABLE) && cause != "generic_kill" && !by.is_some_and(|b| shared.players.in_creative(b.0)) {
-            return true;
+            return Hurt::No;
         }
         // A warden climbing out or digging down cannot be hurt.
         if m.kind == Kind::Warden && m.view.pose.is_some_and(|(pose, _)| pose != POSE_ROARING) {
-            return true;
+            return Hurt::No;
         }
         if m.kind == Kind::Wither {
             if m.view.break_in == 0 {
@@ -3668,18 +3710,17 @@ impl Mobs {
             if let Some(sound) = crate::sounds::id("entity.creaking.sway") {
                 shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
             }
-            return true;
+            return Hurt::No;
         }
         // Armour takes some of the hit, as the game works it out.
-        let (armor, toughness) = armor_of(&m.gear);
+        let (armor, toughness) = if through { (0.0, 0.0) } else { armor_of(&m.gear) };
         let dealt = if full { damage } else { damage - m.view.last_blow };
         m.view.last_blow = damage;
-        let damage = if armor > 0.0 { dealt * (1.0 - (armor - dealt / (2.0 + toughness / 4.0)).max(armor / 5.0).min(20.0) / 25.0) } else { dealt };
+        let damage = if armor > 0.0 { dealt * (1.0 - pierced.unwrap_or_else(|| crate::combat::armour_keeps(dealt, armor, toughness))) } else { dealt };
         m.health -= damage;
-        let extra = f64::from(std::mem::take(&mut m.knockback)) / 10.0;
         if full {
             m.hurt = HURT_TICKS;
-            let kind = crate::config_data::registry_entry_id("damage_type", "player_attack").unwrap_or(0);
+            let kind = crate::config_data::registry_entry_id("damage_type", cause).unwrap_or(0);
             shared.players.broadcast(frame(&DamageEvent { entity_id, kind, attacker: by.map(|b| b.1) }));
             shared.players.broadcast(frame(&HurtAnimation { entity_id, yaw: (-dx).atan2(dz).to_degrees() as f32 }));
         }
@@ -3692,11 +3733,11 @@ impl Mobs {
         }
         // Knocked back and a little up, as the game does: 0.4 for the blow, then the blow's
         // own extra (half a block for each level of knockback, half for a sprint, 0.4 for a sweep).
-        if full {
+        if full && shoved {
             let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
             physics::knockback(&mut body, 0.4, dx, dz, m.kind.attr().resist);
-            if extra > 0.0 {
-                physics::knockback(&mut body, extra, dx, dz, m.kind.attr().resist);
+            if push > 0.0 {
+                physics::knockback(&mut body, push, dx, dz, m.kind.attr().resist);
             }
             m.vel = body.vel;
             if m.vel.1 > 0.0 {
@@ -3723,9 +3764,8 @@ impl Mobs {
             carried = m.carry.take().map(|c| (m.pos, c));
             shared.players.broadcast(frame(&EntityEvent { entity_id, event: 3 }));
             // Babies drop nothing; the rest what the game's loot table for them says.
-            let looting = std::mem::take(&mut m.looting);
             if (m.baby == 0 || m.baby == ALWAYS_A_BABY) && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
-                fallen = Some(script::fallen(m, cause, by.map(|b| b.1), looting));
+                fallen = Some(script::fallen(m, cause, by.map(|b| b.1)));
                 // A patrol's captain leaves its banner.
                 captain = (m.kind == Kind::Pillager && m.gear.iter().any(|g| g.1 == CAPTAIN_BANNER)).then_some(m.pos);
             }
@@ -3738,10 +3778,10 @@ impl Mobs {
                     }
                 }
             }
-            // What it held or wore drops now and then, for a player's kill (8.5%, 1% more each level of looting).
+            // What it held or wore drops now and then, for a player's kill (8.5%, more with looting).
             if by.is_some() && shared.rules.on(crate::gamerules::rule::MOB_DROPS) {
                 for &(_, item) in &m.gear {
-                    if rng.unit() < 0.085 + 0.01 * f64::from(looting) {
+                    if rng.unit() < falls {
                         drops.push((m.pos, item, 1));
                     }
                 }
@@ -3852,7 +3892,7 @@ impl Mobs {
         if let Some((pos, stack)) = carried {
             shared.drops.spawn(&shared.players, shared.next_entity_id(), pos, stack);
         }
-        true
+        Hurt::Yes
     }
 
     /// One tick: animals walk about, new ones appear, far ones go.
@@ -3962,7 +4002,7 @@ impl Mobs {
                 }
                 continue;
             }
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             let mut m = Mob { look, collar, ..m };
@@ -4124,6 +4164,21 @@ impl Mobs {
                 }
             }
             m.weak = m.weak.saturating_sub(1);
+            if !m.view.under.is_empty() && m.dead == 0 {
+                for e in std::mem::take(&mut m.view.under) {
+                    // Poison and wither bite every so often, poison never to the death.
+                    let beat = |every: i32| e.ticks % (every >> e.amplifier.min(5)).max(1) == 0;
+                    match e.id {
+                        crate::effects::id::POISON if beat(25) && m.health > 1.0 => blows.push((m.id, 1.0, m.pos, ("magic", None))),
+                        crate::effects::id::WITHER if beat(40) => blows.push((m.id, 1.0, m.pos, ("wither", None))),
+                        crate::effects::id::REGENERATION if beat(50) => m.health = (m.health + 1.0).min(m.most_health()),
+                        _ => {}
+                    }
+                    if e.ticks != 1 {
+                        m.view.under.push(crate::effects::Effect { ticks: if e.ticks < 0 { -1 } else { e.ticks - 1 }, ..e });
+                    }
+                }
+            }
             // A bell's glow wears off.
             if m.glow > 0 {
                 m.glow -= 1;
@@ -4678,7 +4733,7 @@ impl Mobs {
                                     Kind::Parched => Some(crate::effects::Effect { id: crate::effects::id::WEAKNESS, amplifier: 0, ticks: 600 }),
                                     _ => None,
                                 };
-                                crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), shared.rules.monster_damage(4.0), effect);
+                                crate::arrows::shoot_with(shared, m.id, from, crate::arrows::aim(from, (p.0, p.1 + 1.0, p.2), 1.6), effect);
                                 m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
                                 if let Some(sound) = crate::sounds::id(sound_name) {
                                     shared.players.broadcast_near(frame(&EntitySound { sound, source: sound_source::HOSTILE, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
@@ -4779,7 +4834,7 @@ impl Mobs {
                                             Some((effect, time)) => {
                                                 shared.players.give_effect(id, crate::effects::Effect { id: effect, amplifier: 0, ticks: time });
                                             }
-                                            None => shared.players.hit_player(id, shared.rules.monster_damage(6.0), m.id, (0.0, 0.0)),
+                                            None => shared.players.strike(id, crate::players::Blow { amount: shared.rules.monster_damage(6.0), cause: "indirect_magic", by: m.id, direct: Some("splash_potion"), ..Default::default() }),
                                         }
                                         // The bottle bursts at their feet.
                                         shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2002, pos: (cell(p.0), cell(p.1), cell(p.2)), data: colour }), cell(p.0), cell(p.2));
@@ -4843,10 +4898,8 @@ impl Mobs {
                                     _ => damage + weapon_bonus(&m.gear),
                                 };
                                 // An axe knocks a raised shield aside.
-                                if m.gear.iter().any(|g| g.0 == 0 && g.1.ends_with("_axe")) {
-                                    shared.players.axe_blow(id);
-                                }
-                                shared.players.hit_player(id, shared.rules.monster_damage(damage), m.id, ((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far));
+                                let axe = m.gear.iter().any(|g| g.0 == 0 && g.1.ends_with("_axe"));
+                                shared.players.strike(id, crate::players::Blow { amount: shared.rules.monster_damage(damage), cause: if m.kind == Kind::Bee { "sting" } else { "mob_attack" }, by: m.id, push: Some(((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far)), axe, ..Default::default() });
                                 if m.kind == Kind::Warden {
                                     m.cooldown = 18;
                                     m.view.sonic_wait = 40;
@@ -5011,7 +5064,7 @@ impl Mobs {
                 // Whoever stands on it (its 0.5 by 0.8 box against theirs).
                 for (id, p) in &targets {
                     if (p.0 - f.pos.0).abs() < 0.55 && (p.2 - f.pos.2).abs() < 0.55 && p.1 < f.pos.1 + 0.8 && f.pos.1 < p.1 + 1.8 {
-                        shared.players.hit_player(*id, 6.0, f.owner, (0.0, 0.0));
+                        shared.players.strike(*id, crate::players::Blow { amount: 6.0, cause: "indirect_magic", by: f.owner, direct: Some("evoker_fangs"), ..Default::default() });
                     }
                 }
             }
@@ -5078,7 +5131,7 @@ impl Mobs {
                 shared.players.broadcast_near(frame(&EntityEvent { entity_id: id, event: 3 }), cell(m.pos.0), cell(m.pos.2));
                 let drops = (m.baby == 0 || m.baby == ALWAYS_A_BABY) && shared.rules.on(crate::gamerules::rule::MOB_DROPS);
                 let xp = if m.baby == 0 { m.kind.experience() } else { 0 };
-                fallen.push((script::fallen(m, cause.0, cause.1, 0), drops, xp));
+                fallen.push((script::fallen(m, cause.0, cause.1), drops, xp));
             }
         }
         // It keeps its job and trades, to have them back if it is cured.
@@ -7957,7 +8010,7 @@ const SEA_LEVEL: i32 = 63;
 
 /// How much the sky's light is dimmed just now, 0 at noon to 11 at midnight,
 /// and more in rain and thunder (the game's `getSkyDarken`).
-fn sky_darken(day_time: i64, weather: u8) -> u8 {
+pub fn sky_darken(day_time: i64, weather: u8) -> u8 {
     let f = (day_time.rem_euclid(24_000) as f64 / 24_000.0 - 0.25).rem_euclid(1.0);
     let g = 0.5 - (f * std::f64::consts::PI).cos() / 2.0;
     let angle = (f * 2.0 + g) / 3.0;
@@ -8717,7 +8770,13 @@ impl crate::trades::Origin for Homeland<'_> {
 impl Mob {
     /// How fast it goes, as the game counts it: its own or its kind's.
     fn speed(&self) -> f64 {
-        self.marks.speed.unwrap_or(self.kind.attr().speed)
+        // Speed adds a fifth for each level, and slowness takes 15%.
+        let pace = self.view.under.iter().fold(1.0, |n, e| match e.id {
+            crate::effects::id::SPEED => n * (1.0 + 0.2 * (f64::from(e.amplifier) + 1.0)),
+            crate::effects::id::SLOWNESS => n * (1.0 - 0.15 * (f64::from(e.amplifier) + 1.0)).max(0.0),
+            _ => n,
+        });
+        self.marks.speed.unwrap_or(self.kind.attr().speed) * pace
     }
 
     /// The most health it can have.
@@ -8744,7 +8803,7 @@ const PANDA_GENES: [&str; 7] = ["normal", "lazy", "worried", "playful", "brown",
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     // A zombie villager has the look of the biome it is in and any job (a nitwit and none
@@ -9659,15 +9718,14 @@ mod tests {
         let mut first = None;
         for t in 1..400 {
             shared.mobs.tick(&shared, t);
-            let (damage, _) = slot.take_damage();
-            if damage > 0.0 {
-                first = Some((t, slot.take_harm()));
+            if let Some(harm) = slot.take_harm() {
+                first = Some((t, harm));
                 break;
             }
         }
         let (t, harm) = first.expect("the laser hurt");
         assert!(t > 85, "only after holding the laser on them: {t}");
-        assert_eq!(harm.map(|h| h.1), Some("indirect_magic"));
+        assert_eq!(harm.1, "mob_attack");
         assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.view.beam.is_none()), "and it starts again");
     }
 
@@ -9815,8 +9873,8 @@ mod tests {
         assert!(caught.contains(&ids[0]) && caught.contains(&ids[1]) && !caught.contains(&ids[2]));
         // A plain blow pushes 0.4; one with a sprint (five tenths more) throws further.
         let speed = |id: i32| shared.mobs.state().list.iter().find(|m| m.id == id).map(|m| m.vel.0.hypot(m.vel.2)).unwrap();
-        assert!(shared.mobs.attack_with(&shared, (19.0, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[0], 1.0, &crate::menu::Stack::EMPTY, 1.0, 0));
-        assert!(shared.mobs.attack_with(&shared, (20.3, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[1], 1.0, &crate::menu::Stack::EMPTY, 1.0, 5));
+        assert!(shared.mobs.attack_with(&shared, (19.0, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[0], 1.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
+        assert!(shared.mobs.attack_with(&shared, (20.3, -60.0, 12.5), (Uuid::from_u128(1), 99), ids[1], 1.0, &crate::menu::Stack::EMPTY, 0.0, 0.5));
         assert!((speed(ids[0]) - 0.4).abs() < 1e-6);
         assert!((speed(ids[1]) - 0.7).abs() < 1e-6, "halved to 0.2, then half a block more");
     }
@@ -9827,7 +9885,7 @@ mod tests {
         shared.mobs.summon(&shared, "pig", (20.5, -60.0, 12.5));
         let id = shared.mobs.state().list.iter().find(|m| m.kind == Kind::Pig).unwrap().id;
         let health = || shared.mobs.state().list.iter().find(|m| m.id == id).unwrap().health;
-        let hit = |damage: f32| shared.mobs.attack_with(&shared, (19.0, -60.0, 12.5), (Uuid::from_u128(1), 99), id, damage, &crate::menu::Stack::EMPTY, 1.0, 0);
+        let hit = |damage: f32| shared.mobs.attack_with(&shared, (19.0, -60.0, 12.5), (Uuid::from_u128(1), 99), id, damage, &crate::menu::Stack::EMPTY, 0.0, 0.0);
         hit(1.0);
         assert_eq!(health(), 9.0);
         hit(3.0);
@@ -9845,7 +9903,7 @@ mod tests {
         let pose = |shared: &Shared| shared.mobs.state().list.iter().find(|m| m.id == id).and_then(|m| m.view.pose.map(|p| p.0));
         assert_eq!(pose(&shared), Some(POSE_EMERGING));
         // Climbing out it cannot be hurt.
-        assert!(shared.mobs.attack_with(&shared, (21.0, -60.0, 12.5), (Uuid::from_u128(1), 99), id, 20.0, &crate::menu::Stack::EMPTY, 1.0, 0));
+        assert!(shared.mobs.attack_with(&shared, (21.0, -60.0, 12.5), (Uuid::from_u128(1), 99), id, 20.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
         assert!(shared.mobs.state().list.iter().any(|m| m.id == id && m.health == Kind::Warden.health()));
         let (mut roared, mut boomed_at) = (false, None);
         for t in 1..=600 {
@@ -9972,7 +10030,7 @@ mod tests {
         let creaking = shared.mobs.state().hearts[&heart].expect("a creaking came");
         assert!(shared.mobs.alive(creaking));
         // Nothing hurts it.
-        assert!(shared.mobs.attack_with(&shared, (10.0, -60.0, 10.0), (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY, 1.0, 0));
+        assert!(shared.mobs.attack_with(&shared, (10.0, -60.0, 10.0), (Uuid::from_u128(1), 99), creaking, 50.0, &crate::menu::Stack::EMPTY, 0.0, 0.0));
         assert!(shared.mobs.alive(creaking));
         // Its heart broken, it goes.
         shared.edit_block(heart, 0).unwrap();
@@ -11022,7 +11080,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() }
     }
 
     #[test]
@@ -11470,9 +11528,9 @@ mod tests {
         shared.mobs.tick(&shared, 1);
         let by = (Uuid::from_u128(1), 99);
         let stick = crate::menu::Stack::new(crate::drops::item_named("stick").unwrap(), 1);
-        shared.mobs.attack_with(&shared, (13.5, -60.0, 12.5), by, cat_id, 5.0, &stick, 1.0, 0);
+        shared.mobs.attack_with(&shared, (13.5, -60.0, 12.5), by, cat_id, 5.0, &stick, 0.0, 0.0);
         shared.mobs.state().list.iter_mut().find(|m| m.id == stray_id).unwrap().health = 1.0;
-        shared.mobs.attack_with(&shared, (11.0, -60.0, 12.5), by, stray_id, 5.0, &stick, 1.0, 0);
+        shared.mobs.attack_with(&shared, (11.0, -60.0, 12.5), by, stray_id, 5.0, &stick, 0.0, 0.0);
         let told = shared.mobs.take_obituaries();
         assert_eq!(told, vec![(owner, TextPart::Plain("Rex".to_owned()), "fall", None), (owner, TextPart::Key("entity.minecraft.cat".to_owned()), "player_attack", Some(99))]);
         let (key, args) = crate::play::death_message_of(&shared, told[0].1.clone(), told[0].2, told[0].3);

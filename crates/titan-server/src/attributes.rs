@@ -230,6 +230,8 @@ fn work_out(shared: &Shared, who: Uuid, look: &Look) -> Sheet {
         }
         crate::powers::attributes(stack, slot, &mut sheet);
     }
+    shared.powers.wears(who, &look.gear);
+    shared.powers.standing(who, &mut sheet);
     for (attribute, laid) in &look.effects {
         sheet.lay(attribute, laid.clone());
     }

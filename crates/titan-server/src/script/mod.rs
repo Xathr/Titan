@@ -8,9 +8,9 @@
 
 pub mod blocks;
 pub mod data;
-mod deeds;
+pub mod deeds;
 mod execute;
-mod function;
+pub mod function;
 mod land;
 pub mod loot;
 pub mod packs;

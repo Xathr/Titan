@@ -378,7 +378,7 @@ pub fn game_mode(src: &Source, used: &str, r: &mut Reader<'_>) -> Deed {
 }
 
 /// A kind of harm by its name, as the server keeps it.
-fn harm_named(name: &str) -> Res<&'static str> {
+pub fn harm_named(name: &str) -> Res<&'static str> {
     static NAMES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
     let name = bare(name);
     if crate::config_data::registry_entry_id("damage_type", name).is_none() {
@@ -420,7 +420,7 @@ pub fn damage(src: &Source, r: &mut Reader<'_>) -> Deed {
                 (Some(by), Some(at)) => {
                     let (dx, dz) = (b.pos.0 - at.0, b.pos.2 - at.2);
                     let far = dx.hypot(dz).max(0.01);
-                    home.players.hit_player(b.uuid, amount, by.id, (dx / far, dz / far));
+                    home.players.strike(b.uuid, crate::players::Blow { amount, cause, by: by.id, push: Some((dx / far, dz / far)), ..Default::default() });
                 }
                 _ => home.players.harm_player(b.uuid, amount, cause),
             }

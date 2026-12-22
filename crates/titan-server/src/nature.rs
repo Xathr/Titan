@@ -255,6 +255,53 @@ fn visit(shared: &Shared, pos: Pos, chance: u64) {
     }
 }
 
+/// Frosted ice's time came (`FrostedIceBlock.tick`): it cracks, sooner at its edges and in
+/// the light, and after three cracks melts, and its neighbours begin to go too.
+pub fn frosted_ice(shared: &Shared, pos: (i32, i32, i32), state: u16) {
+    let blocks = shared.world.blocks();
+    let age = |s: u16| blocks.property(s, "age").and_then(|a| a.parse::<i32>().ok()).unwrap_or(0);
+    let round = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)].map(|d| (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2));
+    let icy = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2).filter(|s| blocks.name_of(*s) == "frosted_ice");
+    let wait = || 20 + i64::from(crate::enchant::chance(21));
+    // Cracks once more, or melts. Whether it is gone.
+    let crack = |p: (i32, i32, i32), s: u16| {
+        if age(s) < 3 {
+            let _ = shared.edit_block(p, blocks.changed(s, &[("age", &(age(s) + 1).to_string())]));
+            shared.schedule(wait(), p);
+            return false;
+        }
+        let _ = shared.edit_block(p, if shared.dim == 1 { 0 } else { blocks.state_of("water").unwrap_or(0) });
+        true
+    };
+    let ripe = crate::enchant::chance(3) == 0 || round.iter().filter(|p| icy(**p).is_some()).count() < 4;
+    let bright = shared.world.light_at(pos.0, pos.1, pos.2).is_some_and(|(sky, block)| {
+        let sky = if shared.dim == 2 { 0 } else { i32::from(sky) - i32::from(crate::mobs::sky_darken(shared.day_time(), shared.weather())) };
+        sky.max(i32::from(block)) > 11 - age(state) - 1
+    });
+    if !(ripe && bright) {
+        shared.schedule(wait(), pos);
+        return;
+    }
+    if crack(pos, state) {
+        for p in round {
+            if let Some(s) = icy(p) {
+                crack(p, s);
+            }
+        }
+    }
+}
+
+/// A frosted block went: any beside it left with fewer than two others melts as well.
+pub fn frost_gone(shared: &Shared, pos: (i32, i32, i32)) {
+    let round = |p: (i32, i32, i32)| [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)].map(|d| (p.0 + d.0, p.1 + d.1, p.2 + d.2));
+    let icy = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| shared.world.blocks().name_of(s) == "frosted_ice");
+    for p in round(pos).into_iter().filter(|p| icy(*p)) {
+        if round(p).into_iter().filter(|n| icy(*n)).count() < 2 {
+            let _ = shared.edit_block(p, if shared.dim == 1 { 0 } else { shared.world.blocks().state_of("water").unwrap_or(0) });
+        }
+    }
+}
+
 /// Every tick: looks at random blocks round each player, as many as the game
 /// does (`random_tick_speed`, 3 to start with, for each 16 by 16 by 16 piece
 /// of the world), so a block is looked at about once a minute.

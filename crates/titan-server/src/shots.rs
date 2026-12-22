@@ -23,11 +23,25 @@ pub enum Kind {
     Bullet,
     /// A breeze's: a gust that bursts where it lands and throws players back.
     WindCharge,
+    /// One a player threw.
+    PlayerWind,
     /// The wither's: it bursts where it lands and withers whoever it hits.
     WitherSkull,
 }
 
 impl Kind {
+    /// The kind of harm it does, and its own name.
+    fn harm(self) -> (&'static str, &'static str) {
+        match self {
+            Kind::Fireball => ("fireball", "fireball"),
+            Kind::Small => ("fireball", "small_fireball"),
+            Kind::Bullet => ("mob_projectile", "shulker_bullet"),
+            Kind::WindCharge => ("wind_charge", "breeze_wind_charge"),
+            Kind::PlayerWind => ("wind_charge", "wind_charge"),
+            Kind::WitherSkull => ("wither_skull", "wither_skull"),
+        }
+    }
+
     /// The id in the `minecraft:entity_type` registry.
     fn entity_type(self) -> i32 {
         match self {
@@ -35,6 +49,7 @@ impl Kind {
             Kind::Small => 123,
             Kind::Bullet => 118,
             Kind::WindCharge => 18,
+            Kind::PlayerWind => 149,
             Kind::WitherSkull => 153,
         }
     }
@@ -101,6 +116,13 @@ impl Shots {
         self.list().push(s);
     }
 
+    /// A player throws a wind charge from `from`.
+    pub fn throw(&self, shared: &Shared, by: (Uuid, i32), from: Vec3, vel: Vec3) {
+        let s = Shot { id: shared.next_entity_id(), kind: Kind::PlayerWind, pos: from, vel, owner: by.1, returned: Some(by), target: None, age: 0 };
+        shared.players.broadcast_near(spawn_packet(&s).into(), from.0.floor() as i32, from.2.floor() as i32);
+        self.list().push(s);
+    }
+
     /// A player hit something: a fireball goes back the way they look (from
     /// `eye` through it), a bullet breaks. Returns whether it was one of these.
     pub fn attack(&self, shared: &Shared, eye: Vec3, by: (Uuid, i32), entity_id: i32) -> bool {
@@ -156,7 +178,7 @@ impl Shots {
                     }
                 }
                 // A gust keeps its speed.
-                Kind::WindCharge => {}
+                Kind::WindCharge | Kind::PlayerWind => {}
                 _ => {
                     let d = norm(s.vel);
                     s.vel = ((s.vel.0 + d.0 * PUSH) * DRAG, (s.vel.1 + d.1 * PUSH) * DRAG, (s.vel.2 + d.2 * PUSH) * DRAG);
@@ -198,13 +220,19 @@ impl Shots {
             if player.is_none() && creature.is_none() && kind != Kind::Bullet {
                 crate::building::hit_by_projectile(shared, (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32), returned.map(|r| r.0));
             }
+            let (cause, what) = kind.harm();
+            // (What a player threw or turned back is as hard whatever the difficulty.)
+            let hit = |p: Uuid, amount: f32| {
+                let (amount, by) = returned.map_or((shared.rules.monster_damage(amount), owner), |r| (amount, r.1));
+                shared.players.strike(p, crate::players::Blow { amount, cause, by, direct: Some(what), push: Some((0.0, 0.0)), ..Default::default() });
+            };
             match kind {
                 Kind::Fireball => {
                     if let Some(p) = player {
-                        shared.players.hit_player(p, shared.rules.monster_damage(6.0), owner, (0.0, 0.0));
+                        hit(p, 6.0);
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 6.0);
+                        shared.mobs.shot(shared, c, at, returned, 6.0, kind.harm());
                     }
                     crate::explosion::explode(shared, at, 1.0, crate::explosion::By::Monster);
                     // It leaves fires round where it went off.
@@ -223,10 +251,10 @@ impl Shots {
                 }
                 Kind::Small => {
                     if let Some(p) = player {
-                        shared.players.hit_player(p, shared.rules.monster_damage(5.0), owner, (0.0, 0.0));
+                        hit(p, 5.0);
                         shared.players.ignite(p, 5);
                     } else if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 5.0);
+                        shared.mobs.shot(shared, c, at, returned, 5.0, kind.harm());
                     } else if griefing {
                         // Where it struck a block it lights fire, on the side it came from.
                         let c = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
@@ -235,7 +263,7 @@ impl Shots {
                 }
                 Kind::WitherSkull => {
                     if let Some(p) = player {
-                        shared.players.hit_player(p, shared.rules.monster_damage(8.0), owner, (0.0, 0.0));
+                        hit(p, 8.0);
                         // Withering: ten seconds on normal, forty on hard.
                         let ticks = match shared.rules.difficulty() {
                             2 => 200,
@@ -247,35 +275,27 @@ impl Shots {
                         }
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 8.0);
+                        shared.mobs.shot(shared, c, at, returned, 8.0, kind.harm());
                     }
                     crate::explosion::explode(shared, at, 1.0, crate::explosion::By::Monster);
                 }
-                Kind::WindCharge => {
+                Kind::WindCharge | Kind::PlayerWind => {
                     if let Some(p) = player {
-                        shared.players.hit_player(p, shared.rules.monster_damage(1.0), owner, (0.0, 0.0));
-                    }
-                    // The burst throws everyone close by away from it.
-                    for (uuid, p) in shared.players.targets() {
-                        let (dx, dz) = (p.0 - at.0, p.2 - at.2);
-                        let d = (dx * dx + (p.1 + 0.9 - at.1).powi(2) + dz * dz).sqrt();
-                        if d < 2.5 && Some(uuid) != player {
-                            let flat = (dx * dx + dz * dz).sqrt().max(0.01);
-                            shared.players.hit_player(uuid, 0.0, owner, (dx / flat, dz / flat));
-                        }
+                        hit(p, 1.0);
                     }
                     if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 1.0);
+                        shared.mobs.shot(shared, c, at, returned, 1.0, kind.harm());
                     }
-                    crate::particles::show(shared, "gust_emitter_small", at, (0.0, 0.0, 0.0), 0.0, 1);
-                    sound(shared, "entity.breeze.wind_burst", at);
+                    let mine = kind == Kind::PlayerWind;
+                    let (radius, push, sound) = if mine { (1.2, 1.22, "entity.wind_charge.wind_burst") } else { (3.0, 1.0, "entity.breeze.wind_burst") };
+                    crate::explosion::burst(shared, at, radius, &crate::explosion::Burst { by: returned, soft: mine, ..crate::explosion::Burst::of_wind(push, sound) });
                 }
                 Kind::Bullet => {
                     if let Some(p) = player {
-                        shared.players.hit_player(p, shared.rules.monster_damage(4.0), owner, (0.0, 0.0));
+                        hit(p, 4.0);
                         shared.players.give_effect(p, crate::effects::Effect { id: crate::effects::id::LEVITATION, amplifier: 0, ticks: 200 });
                     } else if let Some(c) = creature {
-                        shared.mobs.shot(shared, c, at, returned, 4.0);
+                        shared.mobs.shot(shared, c, at, returned, 4.0, kind.harm());
                     }
                     sound(shared, "entity.shulker_bullet.hit", at);
                     crate::particles::show(shared, "explosion", at, (0.0, 0.0, 0.0), 0.0, 1);

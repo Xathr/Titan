@@ -38,6 +38,11 @@ pub struct Case<'a> {
     /// What `this` was like, for one that is gone.
     pub was: Option<Tag>,
     pub killer: Option<Being>,
+    /// What struck, where that is not whoever is behind it (their arrow, say).
+    pub direct: Option<Being>,
+    /// The level of the enchantment that asks, and whether it was at work before.
+    pub level: i32,
+    pub active: bool,
     /// The tool in hand.
     pub tool: Option<Vec<u8>>,
     /// The block broken, and what it kept.
@@ -47,8 +52,6 @@ pub struct Case<'a> {
     pub blast: Option<f32>,
     /// What harmed it, by the damage type's name.
     pub cause: Option<&'a str>,
-    /// The level of looting it was killed with.
-    pub looting: i32,
     pub luck: f64,
     /// Where the dice stand, for what must come out the same every time.
     pub seed: Option<std::cell::Cell<u64>>,
@@ -63,14 +66,14 @@ impl<'a> Case<'a> {
     }
 
     pub fn at(shared: &'a Shared, pos: super::V3) -> Self {
-        Self { shared, src: None, me: None, pos, was: None, killer: None, tool: None, state: None, kept: None, blast: None, cause: None, looting: 0, luck: 0.0, seed: None, whole: false, deep: RefCell::new(0) }
+        Self { shared, src: None, me: None, pos, was: None, killer: None, direct: None, level: 0, active: false, tool: None, state: None, kept: None, blast: None, cause: None, luck: 0.0, seed: None, whole: false, deep: RefCell::new(0) }
     }
 
     fn shared(&self) -> &'a Shared {
         self.shared
     }
 
-    fn unit(&self) -> f64 {
+    pub fn unit(&self) -> f64 {
         let Some(seed) = &self.seed else { return self.shared.drops.roll() };
         // (SplitMix64.)
         seed.set(seed.get().wrapping_add(0x9E37_79B9_7F4A_7C15));
@@ -115,9 +118,18 @@ impl<'a> Case<'a> {
     fn who(&self, name: Option<&str>) -> Option<&Being> {
         match name.unwrap_or("this") {
             "this" => self.me.as_ref(),
-            "attacker" | "killer" | "direct_attacker" | "direct_killer" => self.killer.as_ref(),
+            "attacker" | "killer" => self.killer.as_ref(),
+            "direct_attacker" | "direct_killer" => self.direct.as_ref().or(self.killer.as_ref()),
             "attacking_player" | "killer_player" => self.killer.as_ref().filter(|b| b.who == Who::Player),
             _ => None,
+        }
+    }
+
+    /// The level the killer has of an enchantment, in what they hold and wear.
+    fn killers_level(&self, enchantment: &Value) -> i32 {
+        match (&self.killer, enchantment.as_str()) {
+            (Some(k), Some(name)) if k.who == Who::Player => crate::powers::level_of(self.shared, k.uuid, bare(name)),
+            _ => 0,
         }
     }
 
@@ -174,7 +186,7 @@ impl crate::enchant::Dice for &Case<'_> {
     }
 }
 
-fn kind(v: &Value) -> Option<&str> {
+pub fn kind(v: &Value) -> Option<&str> {
     ["type", "function", "condition"].iter().find_map(|k| v[*k].as_str()).map(bare)
 }
 
@@ -187,7 +199,7 @@ fn strings(v: &Value) -> Vec<&str> {
 }
 
 /// Whether something is one of those a pack lists: names, or tags with `#`.
-fn listed(packs: &Packs, registry: &'static str, wanted: &Value, have: &str) -> bool {
+pub fn listed(packs: &Packs, registry: &'static str, wanted: &Value, have: &str) -> bool {
     strings(wanted).iter().any(|w| match w.strip_prefix('#') {
         Some(tag) => packs.tag(registry, tag).unwrap_or_default().iter().any(|n| bare(n) == bare(have)),
         None => bare(w) == bare(have),
@@ -195,7 +207,7 @@ fn listed(packs: &Packs, registry: &'static str, wanted: &Value, have: &str) -> 
 }
 
 /// All that such a list comes to.
-fn all_of(packs: &Packs, registry: &'static str, wanted: &Value) -> Vec<String> {
+pub fn all_of(packs: &Packs, registry: &'static str, wanted: &Value) -> Vec<String> {
     strings(wanted).iter().flat_map(|w| match w.strip_prefix('#') {
         Some(tag) => packs.tag(registry, tag).unwrap_or_default(),
         None => vec![bare(w).to_owned()],
@@ -222,6 +234,12 @@ fn number_of(v: &Value, case: &Case<'_>, whole: bool) -> f64 {
     let inputs = || v["inputs"].as_array().into_iter().flatten().map(n).collect::<Vec<f64>>();
     cut(match kind(v) {
         Some("constant") => n(&v["value"]),
+        Some("enchantment_level") => by_level(&v["amount"], case.level),
+        // What sound and particle effects ask for: a number somewhere between two.
+        Some("uniform") if v["min_inclusive"].is_number() => {
+            let (lo, hi) = (v["min_inclusive"].as_f64().unwrap_or(0.0), v["max_exclusive"].as_f64().or_else(|| v["max_inclusive"].as_f64()).unwrap_or(0.0));
+            lo + case.unit() * (hi - lo)
+        }
         Some("binomial") => {
             let (times, chance) = (number(&v["n"], case, true).clamp(0.0, 1.0e6) as u32, number(&v["p"], case, false));
             f64::from((0..times).filter(|_| case.unit() < chance).count() as u32)
@@ -334,9 +352,10 @@ fn condition(c: &Value, case: &Case<'_>) -> bool {
         Some("reference") => holds(&c["name"], case),
         Some("random_chance") => case.unit() < number(&c["chance"], case, false),
         Some("random_chance_with_enchanted_bonus") => {
-            let level = if c["enchantment"].as_str().map(bare) == Some("looting") { case.looting } else { 0 };
+            let level = case.killers_level(&c["enchantment"]);
             case.unit() < if level > 0 { by_level(&c["enchanted_chance"], level) } else { c["unenchanted_chance"].as_f64().unwrap_or(0.0) }
         }
+        Some("enchantment_active_check") => c["active"].as_bool() == Some(case.active),
         Some("killed_by_player") => case.killer.as_ref().is_some_and(|b| b.who == Who::Player),
         Some("survives_explosion") => case.blast.is_none_or(|r| case.unit() <= 1.0 / f64::from(r)),
         Some("weather_check") => {
@@ -381,19 +400,20 @@ fn condition(c: &Value, case: &Case<'_>) -> bool {
         Some("damage_source_properties") => {
             let p = &c["predicate"];
             let tags = p["tags"].as_array().into_iter().flatten().all(|t| {
-                let has = case.cause.is_some_and(|cause| t["id"].as_str().and_then(|id| packs.tag("damage_type", id)).is_some_and(|l| l.iter().any(|n| bare(n) == cause)));
+                let has = case.cause.is_some_and(|cause| t["id"].as_str().and_then(|id| packs.tag("damage_type", id.trim_start_matches('#'))).is_some_and(|l| l.iter().any(|n| bare(n) == cause)));
                 has == t["expected"].as_bool().unwrap_or(true)
             });
             let by = |v: &Value| v.is_null() || case.killer.as_ref().is_some_and(|b| entity(v, b, case, &packs));
+            let straight = |v: &Value| v.is_null() || case.who(Some("direct_attacker")).is_some_and(|b| entity(v, b, case, &packs));
             // (A thing thrown is known by the harm it does.)
-            let thrown = |v: &Value| case.cause.is_some_and(|c| ["entity_type", "minecraft:entity_type", "type"].iter().filter_map(|k| v[*k].as_str()).any(|k| bare(k) == c));
-            case.cause.is_some() && tags && by(&p["source_entity"]) && (by(&p["direct_entity"]) || thrown(&p["direct_entity"]))
+            let thrown = |v: &Value| case.direct.is_none() && case.cause.is_some_and(|c| ["entity_type", "minecraft:entity_type", "type"].iter().filter_map(|k| v[*k].as_str()).any(|k| bare(k) == c));
+            case.cause.is_some() && tags && by(&p["source_entity"]) && (straight(&p["direct_entity"]) || thrown(&p["direct_entity"])) && p["is_direct"].as_bool().is_none_or(|d| d == case.direct.is_none())
         }
         _ => false,
     }
 }
 
-fn state_is(want: &Value, blocks: &crate::world::WorldBlocks, state: u16) -> bool {
+pub fn state_is(want: &Value, blocks: &crate::world::WorldBlocks, state: u16) -> bool {
     want.as_object().into_iter().flatten().all(|(k, want)| {
         let have = blocks.property(state, k).unwrap_or("");
         match want {
@@ -490,12 +510,32 @@ fn entity(p: &Value, b: &Being, case: &Case<'_>, packs: &Packs) -> bool {
         "nbt" => nbt_of(v).zip(nbt()).is_some_and(|(want, have)| snbt::covers(&want, have)),
         "location" => place(v, shared, b.pos, packs),
         "stepping_on" => place(v, shared, (b.pos.0, b.pos.1 - 0.2, b.pos.2), packs),
+        "movement_affected_by" => place(v, shared, super::state::middle((b.pos.0.floor() as i32, (b.pos.1 - 0.500_001).floor() as i32, b.pos.2.floor() as i32)), packs),
+        "movement" => {
+            // (The game counts these in blocks a second.)
+            let (x, y, z) = (b.goes.speed.0 * 20.0, b.goes.speed.1 * 20.0, b.goes.speed.2 * 20.0);
+            v.as_object().into_iter().flatten().all(|(key, want)| within(want, match key.as_str() {
+                "x" => x,
+                "y" => y,
+                "z" => z,
+                "speed" => (x * x + y * y + z * z).sqrt(),
+                "horizontal_speed" => x.hypot(z),
+                "vertical_speed" => y.abs(),
+                "fall_distance" => b.goes.fell,
+                _ => return false,
+            }))
+        }
         "distance" => {
             let (dx, dy, dz) = (b.pos.0 - case.pos.0, b.pos.1 - case.pos.1, b.pos.2 - case.pos.2);
             within(&v["absolute"], (dx * dx + dy * dy + dz * dz).sqrt()) && within(&v["horizontal"], dx.hypot(dz)) && within(&v["x"], dx.abs()) && within(&v["y"], dy.abs()) && within(&v["z"], dz.abs())
         }
         "flags" => v.as_object().into_iter().flatten().all(|(flag, want)| {
             let is = match flag.as_str() {
+                "is_flying" => b.goes.flying || b.goes.gliding,
+                "is_sprinting" => b.goes.sprinting,
+                "is_swimming" => b.goes.swimming,
+                "is_on_ground" if b.who == Who::Player => b.goes.on_ground,
+                "is_fall_flying" if b.who == Who::Player => b.goes.gliding,
                 "is_sneaking" => shared.players.sneaking().contains(&b.uuid),
                 "is_on_fire" => has("Fire").is_some_and(|n| n > 0.0),
                 "is_baby" => has("Age").is_some_and(|n| n < 0.0) || has("IsBaby").is_some_and(|n| n > 0.0),
@@ -523,6 +563,7 @@ fn entity(p: &Value, b: &Being, case: &Case<'_>, packs: &Packs) -> bool {
                     && want["visible"].as_bool().is_none_or(|a| a == tag_number(e, "show_particles").is_none_or(|n| n > 0.0))
             }))
         }
+        "vehicle" if b.who == Who::Player => shared.mount_of(b.uuid).is_some_and(|(id, _)| v.as_object().is_some_and(serde_json::Map::is_empty) || seen(id).is_some_and(|m| entity(v, &m, case, packs))),
         "vehicle" => b.mount.and_then(seen).is_some_and(|m| entity(v, &m, case, packs)),
         "passenger" => b.riders.iter().filter_map(|id| seen(*id)).any(|m| entity(v, &m, case, packs)),
         "targeted_entity" => b.prey.zip(case.src).and_then(|(u, src)| super::select::again(src, u)).is_some_and(|m| entity(v, &m, case, packs)),
@@ -744,9 +785,8 @@ pub struct Fallen {
     pub seen: crate::mobs::script::Seen,
     pub nbt: Tag,
     pub cause: &'static str,
-    /// Who struck the last blow, by entity id, and with what level of looting.
+    /// Who struck the last blow, by entity id.
     pub by: Option<i32>,
-    pub looting: i32,
 }
 
 /// What a dead creature drops. (Nothing may be held of the creatures.)
@@ -759,9 +799,8 @@ pub fn creature(shared: &Shared, f: &Fallen) -> Vec<Vec<u8>> {
         let held = t.get("SelectedItem").or_else(|| t.get("equipment").and_then(|e| e.get("mainhand")));
         held.and_then(crate::playerdata::item_from_tag)
     });
-    let looting = f.looting.max(tool.as_ref().map_or(0, |t| crate::enchant::level(&Stack::from_raw(t), "looting")));
     let name = format!("entities/{}", f.seen.kind);
-    let case = Case { src: src.as_ref(), me: Some(super::select::creature(f.seen.clone(), shared.dim)), was: Some(f.nbt.clone()), killer, tool, cause: Some(f.cause), looting, ..Case::at(shared, f.seen.pos) };
+    let case = Case { src: src.as_ref(), me: Some(super::select::creature(f.seen.clone(), shared.dim)), was: Some(f.nbt.clone()), killer, tool, cause: Some(f.cause), ..Case::at(shared, f.seen.pos) };
     named(&name, &case).unwrap_or_default()
 }
 
@@ -879,7 +918,7 @@ fn changed(stack: &[u8], f: &Value, case: &Case<'_>) -> Vec<u8> {
             count(end("max").into_iter().fold(end("min").into_iter().fold(have, f64::max), f64::min))
         }
         Some("enchanted_count_increase" | "looting_enchant") => {
-            let level = if f["enchantment"].is_null() || f["enchantment"].as_str().map(bare) == Some("looting") { case.looting } else { 0 };
+            let level = if f["enchantment"].is_null() { case.killers_level(&Value::from("looting")) } else { case.killers_level(&f["enchantment"]) };
             let more = (f64::from(level) * number(&f["count"], case, false)).round();
             let limit = f["limit"].as_f64().filter(|l| *l > 0.0).unwrap_or(f64::INFINITY);
             if level > 0 { count((have + more).min(limit)) } else { same() }

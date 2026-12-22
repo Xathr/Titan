@@ -263,6 +263,10 @@ impl Vehicles {
         self.list().iter().any(|v| !v.on_rails() && (v.pos.0 - at.0).powi(2) + (v.pos.1 - at.1).powi(2) + (v.pos.2 - at.2).powi(2) <= reach * reach)
     }
 
+    pub fn mount_id(&self, rider: Uuid) -> Option<i32> {
+        self.list().iter().find(|v| v.rider.is_some_and(|r| r.0 == rider)).map(|v| v.id)
+    }
+
     pub fn ridden_by(&self, rider: Uuid) -> Option<(f64, f64, f64)> {
         self.list().iter().find(|v| v.rider.is_some_and(|r| r.0 == rider)).map(|v| v.pos)
     }

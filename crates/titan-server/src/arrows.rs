@@ -1,87 +1,231 @@
-//! Arrows in flight. Each client moves the arrows it is shown; the server
-//! follows the same path to see what they hit.
+//! Arrows and tridents in flight (`AbstractArrow`). Each client moves the ones it is
+//! shown; the server follows the same path to see what they hit. One that hits a block
+//! stays in it for a minute, for whoever may to pick up; a loyal trident flies back.
 
-use titan_protocol::packets::play::{RemoveEntities, SpawnObject};
+use titan_protocol::packets::play::{DataEntry, EntityPositionSync, GameEvent, RemoveEntities, SetEntityData, SetEntityMotion, SpawnObject, TakeItemEntity, sound_source};
+use uuid::Uuid;
 
-use crate::players::frame;
+use crate::menu::Stack;
+use crate::mobs::{Hurt, Wound};
+use crate::players::{Blow, frame};
+use crate::script::Being;
 use crate::state::Shared;
 
-type Vec3 = (f64, f64, f64);
+pub type Vec3 = (f64, f64, f64);
 
-/// A creature a player's arrow struck: its id, where, who shot it and how hard.
-type Struck = (i32, Vec3, Option<(uuid::Uuid, i32)>, f32);
+/// Ticks before one lying about is taken away.
+const LIFETIME: u32 = 1200;
+/// Metadata: its flags (critical, not stopped by blocks), how many it goes through, whether it
+/// is in a block, then an arrow's colour or a trident's loyalty and glint.
+const FLAGS: u8 = 8;
+const PIERCES: u8 = 9;
+const IN_GROUND: u8 = 10;
+const COLOUR: u8 = 11;
+const LOYALTY: u8 = 11;
+const GLINT: u8 = 12;
 
-/// The arrow in the `minecraft:entity_type` registry.
-const ARROW: i32 = 6;
-/// Ticks before an arrow that hit nothing is taken away.
-const LIFETIME: u32 = 100;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Arrow,
+    Spectral,
+    Trident,
+}
+
+impl Kind {
+    fn name(self) -> &'static str {
+        match self {
+            Kind::Arrow => "arrow",
+            Kind::Spectral => "spectral_arrow",
+            Kind::Trident => "trident",
+        }
+    }
+
+    /// The kind an item flies as.
+    pub fn of(stack: &Stack) -> Self {
+        match crate::drops::item_name(stack.item) {
+            Some("trident") => Kind::Trident,
+            Some("spectral_arrow") => Kind::Spectral,
+            _ => Kind::Arrow,
+        }
+    }
+
+    fn id(self) -> i32 {
+        match self {
+            Kind::Arrow => 6,
+            Kind::Spectral => 128,
+            Kind::Trident => 141,
+        }
+    }
+}
+
+/// Who may pick one up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pickup {
+    Nobody,
+    Anyone,
+    Creative,
+}
+
+/// Something about to be let fly.
+pub struct Launch {
+    /// The arrow or trident as an item.
+    pub stack: Stack,
+    /// What it was shot from, if that matters.
+    pub weapon: Stack,
+    pub from: Vec3,
+    pub vel: Vec3,
+    pub base: f64,
+    pub critical: bool,
+    pub pickup: Pickup,
+    /// The entity that shot it (0: none).
+    pub owner: i32,
+    /// The player, if it was one.
+    pub by: Option<(Uuid, i32)>,
+    /// What it does to whoever it hits, besides what the arrow itself has (a stray's slows them).
+    pub effect: Option<crate::effects::Effect>,
+    /// From a crossbow, which has a sound of its own.
+    pub bolt: bool,
+}
+
+impl Launch {
+    pub fn of(stack: Stack, from: Vec3, vel: Vec3) -> Self {
+        Self { stack, weapon: Stack::EMPTY, from, vel, base: 2.0, critical: false, pickup: Pickup::Nobody, owner: 0, by: None, effect: None, bolt: false }
+    }
+}
 
 pub struct Arrow {
     id: i32,
+    kind: Kind,
     pos: Vec3,
     vel: Vec3,
-    age: u32,
-    damage: f32,
-    /// The creature that shot it, which it cannot hit.
+    what: Launch,
     pub(crate) owner: i32,
-    /// What it does to whoever it hits (a stray's slows them).
-    effect: Option<crate::effects::Effect>,
-    /// The player who shot it, if one did: then it hits creatures too, and
-    /// (unless it came from creative or an infinity bow) can be picked up where it lands.
-    by: Option<(uuid::Uuid, i32)>,
-    pickup: bool,
+    age: u32,
+    /// The block it is in, how long it has been, and for how long it has lain about.
+    stuck: Option<u16>,
+    rested: u32,
+    /// Ticks it shakes, when nobody can take it.
+    shakes: u8,
+    /// How many it goes through, and those it has been through.
+    pierces: i32,
+    been: Vec<i32>,
+    /// Ticks it still burns.
+    lit: u32,
+    /// Whether it has got clear of whoever shot it.
+    clear: bool,
+    loyalty: i32,
+    /// A trident that has hit something hits nothing more.
+    spent: bool,
+    /// On its way back.
+    returning: bool,
 }
 
-/// Looses an arrow from `from` with velocity `vel` (blocks a tick).
-pub fn shoot(shared: &Shared, owner: i32, from: Vec3, vel: Vec3, damage: f32) {
-    shoot_with(shared, owner, from, vel, damage, None);
+fn length(v: Vec3) -> f64 {
+    (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt()
 }
 
-/// Looses an arrow that gives `effect` to the player it hits.
-pub fn shoot_with(shared: &Shared, owner: i32, from: Vec3, vel: Vec3, damage: f32, effect: Option<crate::effects::Effect>) {
+fn turned(vel: Vec3) -> (f32, f32) {
+    (vel.0.atan2(vel.2).to_degrees() as f32, vel.1.atan2(vel.0.hypot(vel.2)).to_degrees() as f32)
+}
+
+fn near(shared: &Shared, at: Vec3, packet: crate::players::Frame) {
+    shared.players.broadcast_near(packet, at.0.floor() as i32, at.2.floor() as i32);
+}
+
+/// Where the line from `from` along `d` first meets a box, as a share of the line.
+pub fn meets(from: Vec3, d: Vec3, lo: Vec3, hi: Vec3) -> Option<f64> {
+    let (mut near, mut far) = (0.0f64, 1.0f64);
+    for (f, d, lo, hi) in [(from.0, d.0, lo.0, hi.0), (from.1, d.1, lo.1, hi.1), (from.2, d.2, lo.2, hi.2)] {
+        if d.abs() < 1e-12 {
+            if f < lo || f > hi {
+                return None;
+            }
+            continue;
+        }
+        let (a, b) = ((lo - f) / d, (hi - f) / d);
+        near = near.max(a.min(b));
+        far = far.min(a.max(b));
+    }
+    (near <= far).then_some(near)
+}
+
+/// The first block in the way from `from` along `d`: how far along, which block and its state.
+pub fn blocked(shared: &Shared, from: Vec3, d: Vec3) -> Option<(f64, (i32, i32, i32), u16)> {
+    let start = (from.0.floor() as i32, from.1.floor() as i32, from.2.floor() as i32);
+    let axis = |f: f64, d: f64| {
+        let step = if d > 0.0 { 1 } else { -1 };
+        let first = if d == 0.0 { f64::INFINITY } else { (if d > 0.0 { f.floor() + 1.0 - f } else { f - f.floor() }) / d.abs() };
+        (step, first, if d == 0.0 { f64::INFINITY } else { 1.0 / d.abs() })
+    };
+    let (mut x, mut y, mut z) = (axis(from.0, d.0), axis(from.1, d.1), axis(from.2, d.2));
+    let mut cell = start;
+    loop {
+        // (A fence is taller than its block: the one below is looked at as well.)
+        let mut best: Option<(f64, (i32, i32, i32), u16)> = None;
+        for c in [cell, (cell.0, cell.1 - 1, cell.2)] {
+            let Some(state) = shared.world.block_at_resident(c.0, c.1, c.2) else { continue };
+            for b in crate::physics::boxes_of(state) {
+                if c != cell && b[4] <= 64 {
+                    continue;
+                }
+                let corner = |i: usize| (f64::from(c.0) + f64::from(b[i]) / 64.0, f64::from(c.1) + f64::from(b[i + 1]) / 64.0, f64::from(c.2) + f64::from(b[i + 2]) / 64.0);
+                if let Some(t) = meets(from, d, corner(0), corner(3)).filter(|t| best.is_none_or(|b| *t < b.0)) {
+                    best = Some((t, c, state));
+                }
+            }
+        }
+        if best.is_some() {
+            return best;
+        }
+        // On to the next block the line goes into.
+        let next = if x.1 <= y.1 && x.1 <= z.1 {
+            cell.0 += x.0;
+            &mut x
+        } else if y.1 <= z.1 {
+            cell.1 += y.0;
+            &mut y
+        } else {
+            cell.2 += z.0;
+            &mut z
+        };
+        if next.1 > 1.0 {
+            return None;
+        }
+        next.1 += next.2;
+    }
+}
+
+/// A speed towards `dir`, a little off as every shot is (`Projectile.getMovementToShoot`).
+pub fn scattered(shared: &Shared, dir: Vec3, power: f64, off: f64) -> Vec3 {
+    let l = length(dir).max(1e-9);
+    let stray = || (shared.drops.roll() - shared.drops.roll()) * 0.017_227_5 * off;
+    ((dir.0 / l + stray()) * power, (dir.1 / l + stray()) * power, (dir.2 / l + stray()) * power)
+}
+
+/// Lets an arrow or trident fly.
+pub fn send(shared: &Shared, what: Launch) {
     let id = shared.next_entity_id();
-    let (yaw, pitch) = ((vel.0.atan2(vel.2)).to_degrees() as f32, (vel.1.atan2((vel.0 * vel.0 + vel.2 * vel.2).sqrt())).to_degrees() as f32);
-    shared.players.broadcast_near(
-        frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::from_u128(0xA220_0000_0000_0000_0000_0000_0000_0000 | id as u128), kind: ARROW, x: from.0, y: from.1, z: from.2, data: 0, velocity: vel, yaw, pitch }),
-        from.0.floor() as i32,
-        from.2.floor() as i32,
-    );
-    shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).push(Arrow { id, pos: from, vel, age: 0, damage, owner, effect, by: None, pickup: false });
+    let kind = Kind::of(&what.stack);
+    let flying = Being::flying(kind.name(), id, what.from, shared.dim);
+    let by = (what.owner != 0).then_some(what.owner);
+    let weapon = if kind == Kind::Trident { &what.stack } else { &what.weapon };
+    // (Asked only for enchanted weapons, which creatures' are not: they shoot with the creatures held.)
+    let plain = crate::enchant::on(weapon).is_empty();
+    let pierces = if plain { 0 } else { crate::powers::of_item(shared, weapon, "projectile_piercing", 0.0, Some(&what.stack)).max(0.0) as i32 };
+    let loyalty = if plain { 0 } else { crate::powers::of_item(shared, weapon, "trident_return_acceleration", 0.0, None).clamp(0.0, 127.0) as i32 };
+    let lit = !plain && crate::powers::sent(shared, weapon, by, &flying);
+    let arrow = Arrow { id, kind, pos: what.from, vel: what.vel, owner: what.owner, age: 0, stuck: None, rested: 0, shakes: 0, pierces, been: Vec::new(), lit: if lit { 2000 } else { 0 }, clear: false, loyalty, spent: false, returning: false, what };
+    near(shared, arrow.pos, frame(&arrow.spawn()));
+    near(shared, arrow.pos, frame(&SetEntityData { entity_id: id, entries: arrow.looks() }));
+    shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).push(arrow);
 }
 
-/// A player lets an arrow go from a bow drawn for `held` seconds, looking
-/// `yaw`/`pitch` (`BowItem.releaseUsing`): the longer the draw the faster
-/// and harder it flies, a full draw is a critical hit, and power adds to the
-/// damage. Returns false if the bow was hardly drawn.
-#[allow(clippy::too_many_arguments)]
-pub fn loose(shared: &Shared, by: (uuid::Uuid, i32), eye: Vec3, yaw: f32, pitch: f32, held: f64, power: i32, pickup: bool) -> bool {
-    let t = held;
-    let pull = ((t * t + t * 2.0) / 3.0).min(1.0);
-    if pull < 0.1 {
-        return false;
-    }
-    let (yaw, pitch) = (f64::from(yaw).to_radians(), f64::from(pitch).to_radians());
-    let dir = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
-    let speed = pull * 3.0;
-    let vel = (dir.0 * speed, dir.1 * speed, dir.2 * speed);
-    let base = 2.0 + if power > 0 { 0.5 * f64::from(power) + 0.5 } else { 0.0 };
-    let mut damage = (speed * base).ceil();
-    if pull >= 1.0 {
-        // A critical hit: up to half as much again, and a little more.
-        damage += (shared.drops.roll() * (damage / 2.0 + 2.0)).floor();
-    }
-    let id = shared.next_entity_id();
-    let (a_yaw, a_pitch) = ((vel.0.atan2(vel.2)).to_degrees() as f32, (vel.1.atan2((vel.0 * vel.0 + vel.2 * vel.2).sqrt())).to_degrees() as f32);
-    shared.players.broadcast_near(
-        frame(&SpawnObject { entity_id: id, uuid: uuid::Uuid::from_u128(0xA220_0000_0000_0000_0000_0000_0000_0000 | id as u128), kind: ARROW, x: eye.0, y: eye.1, z: eye.2, data: by.1, velocity: vel, yaw: a_yaw, pitch: a_pitch }),
-        eye.0.floor() as i32,
-        eye.2.floor() as i32,
-    );
-    if let Some(sound) = crate::sounds::id("entity.arrow.shoot") {
-        shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: eye, volume: 1.0, pitch: 1.0 / (0.9 + 0.3 * shared.drops.roll() as f32) + pull as f32 * 0.5 }), eye.0.floor() as i32, eye.2.floor() as i32);
-    }
-    shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).push(Arrow { id, pos: eye, vel, age: 0, damage: damage as f32, owner: by.1, effect: None, by: Some(by), pickup });
-    true
+/// A creature looses an arrow that gives `effect` to whoever it hits, as hard as the
+/// difficulty has it (`setBaseDamageFromMob`).
+pub fn shoot_with(shared: &Shared, owner: i32, from: Vec3, vel: Vec3, effect: Option<crate::effects::Effect>) {
+    let Some(arrow) = crate::drops::item_named("arrow") else { return };
+    let base = 2.0 + f64::from(shared.rules.difficulty()) * 0.11 + (shared.drops.roll() - shared.drops.roll()) * 0.574_25;
+    send(shared, Launch { base, owner, effect, ..Launch::of(Stack::new(arrow, 1), from, vel) });
 }
 
 /// The velocity that sends an arrow from `from` towards `at`, the way a skeleton aims.
@@ -94,87 +238,417 @@ pub fn aim(from: Vec3, at: Vec3, speed: f64) -> Vec3 {
     (dx / length * speed, dy / length * speed, dz / length * speed)
 }
 
-/// One tick of flight for every arrow.
+/// Every arrow there is, for a player who joins.
+pub fn join_packets(shared: &Shared, out: &mut Vec<u8>) {
+    for a in shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+        let _ = titan_protocol::encode_typed(out, &a.spawn());
+        let _ = titan_protocol::encode_typed(out, &SetEntityData { entity_id: a.id, entries: a.looks() });
+    }
+}
+
+/// Somebody or something an arrow might hit.
+struct Body {
+    id: i32,
+    player: Option<Uuid>,
+    pos: Vec3,
+    width: f64,
+    height: f64,
+}
+
+impl Body {
+    /// Where the line from `from` along `d` meets them, given a margin round them.
+    fn met(&self, from: Vec3, d: Vec3, margin: f64) -> Option<f64> {
+        let half = self.width / 2.0 + margin;
+        let p = self.pos;
+        meets(from, d, (p.0 - half, p.1 - margin, p.2 - half), (p.0 + half, p.1 + self.height + margin, p.2 + half))
+    }
+}
+
+/// One tick for every arrow and trident.
 pub fn tick(shared: &Shared) {
-    let mut arrows = shared.arrows.lock().unwrap_or_else(|e| e.into_inner());
+    // (Taken out while they move: what they hit may well shoot back.)
+    let mut arrows = std::mem::take(&mut *shared.arrows.lock().unwrap_or_else(|e| e.into_inner()));
     if arrows.is_empty() {
         return;
     }
-    let targets = shared.players.targets();
-    // Players' arrows hit creatures as well.
-    let creatures = if arrows.iter().any(|a| a.by.is_some()) { shared.mobs.bodies() } else { Vec::new() };
-    let pvp = shared.rules.on(crate::gamerules::rule::PVP);
+    let flying = arrows.iter().any(|a| a.stuck.is_none() && !a.returning);
+    let bodies: Vec<Body> = if flying {
+        let pvp = shared.rules.on(crate::gamerules::rule::PVP);
+        let players = shared.players.targets().into_iter().filter_map(|(uuid, pos)| Some(Body { id: shared.players.entity_id_of(uuid)?, player: Some(uuid), pos, width: 0.6, height: 1.8 }));
+        let players: Vec<Body> = if pvp || arrows.iter().any(|a| a.what.by.is_none()) { players.collect() } else { Vec::new() };
+        players.into_iter().chain(shared.mobs.boxes().into_iter().map(|(id, pos, width, height)| Body { id, player: None, pos, width, height })).collect()
+    } else {
+        Vec::new()
+    };
     let mut gone = Vec::new();
-    let mut struck: Vec<Struck> = Vec::new();
-    let mut landed: Vec<Vec3> = Vec::new();
-    let mut broken = Vec::new();
     arrows.retain_mut(|a| {
-        a.age += 1;
-        // In a few short steps, so a fast arrow does not pass through things.
-        let steps = ((a.vel.0.abs().max(a.vel.1.abs()).max(a.vel.2.abs()) / 0.4).ceil() as i32).max(1);
-        for _ in 0..steps {
-            a.pos = (a.pos.0 + a.vel.0 / f64::from(steps), a.pos.1 + a.vel.1 / f64::from(steps), a.pos.2 + a.vel.2 / f64::from(steps));
-            let cell = (a.pos.0.floor() as i32, a.pos.1.floor() as i32, a.pos.2.floor() as i32);
-            let hit_player = targets.iter().filter(|(uuid, _)| a.by.is_none_or(|b| b.0 != *uuid && pvp)).find(|(_, p)| (p.0 - a.pos.0).abs() < 0.4 && (p.2 - a.pos.2).abs() < 0.4 && a.pos.1 >= p.1 && a.pos.1 <= p.1 + 1.8);
-            if a.by.is_some() {
-                if let Some((id, _, _)) = creatures.iter().find(|(_, p, h)| (p.0 - a.pos.0).abs() < 0.5 && (p.2 - a.pos.2).abs() < 0.5 && a.pos.1 >= p.1 - 0.1 && a.pos.1 <= p.1 + h) {
-                    struck.push((*id, a.pos, a.by, a.damage));
-                    gone.push(a.id);
-                    return false;
-                }
-            }
-            if let Some((uuid, _)) = hit_player {
-                let flat = (a.vel.0 * a.vel.0 + a.vel.2 * a.vel.2).sqrt().max(0.01);
-                shared.players.hit_player(*uuid, a.damage, a.owner, (a.vel.0 / flat, a.vel.2 / flat));
-                if let Some(effect) = a.effect {
-                    shared.players.give_effect(*uuid, effect);
-                }
-                gone.push(a.id);
-                return false;
-            }
-            if shared.props.struck(shared, a.pos) {
-                gone.push(a.id);
-                return false;
-            }
-            let blocked = shared.world.is_resident(cell.0 >> 4, cell.2 >> 4) && !crate::mobs::passable(shared, cell.0, cell.1, cell.2) && shared.world.block_at(cell.0, cell.1, cell.2).is_some_and(|s| shared.world.blocks().fluid_of(s).is_none());
-            if blocked {
-                // A target block gives a signal by how well it was hit.
-                crate::redstone::hit_target(shared, cell, a.pos);
-                broken.push((cell, a.by.map(|b| b.0)));
-            }
-            if blocked || a.age > LIFETIME {
-                if let Some(sound) = crate::sounds::id("entity.arrow.hit").filter(|_| blocked) {
-                    shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::NEUTRAL, pos: a.pos, volume: 1.0, pitch: 1.2 }), cell.0, cell.2);
-                }
-                // A player's arrow can be picked up where it fell.
-                if blocked && a.pickup {
-                    landed.push((a.pos.0 - a.vel.0 * 0.1, a.pos.1 - a.vel.1 * 0.1, a.pos.2 - a.vel.2 * 0.1));
-                }
-                gone.push(a.id);
-                return false;
-            }
+        let stays = a.tick(shared, &bodies);
+        if !stays {
+            gone.push(a.id);
         }
-        // Slowed by the air and pulled down, as the game does it.
-        a.vel = (a.vel.0 * 0.99, a.vel.1 * 0.99 - 0.05, a.vel.2 * 0.99);
-        true
+        stays
     });
-    drop(arrows);
-    for (cell, by) in broken {
-        crate::building::hit_by_projectile(shared, cell, by);
-    }
+    shared.arrows.lock().unwrap_or_else(|e| e.into_inner()).append(&mut arrows);
     if !gone.is_empty() {
         shared.players.broadcast(frame(&RemoveEntities { entity_ids: gone }));
     }
-    for (id, at, by, damage) in struck {
-        // The wither in its armour (at half health) is not hurt by arrows.
-        if !shared.mobs.arrow_proof(id) {
-            shared.mobs.shot(shared, id, at, by, damage);
+}
+
+impl Arrow {
+    fn spawn(&self) -> SpawnObject {
+        let (yaw, pitch) = turned(self.vel);
+        SpawnObject { entity_id: self.id, uuid: Uuid::from_u128(0xA220_0000_0000_0000_0000_0000_0000_0000 | self.id as u128), kind: self.kind.id(), x: self.pos.0, y: self.pos.1, z: self.pos.2, data: self.owner, velocity: self.vel, yaw, pitch }
+    }
+
+    fn looks(&self) -> Vec<DataEntry> {
+        let mut all = vec![
+            DataEntry::Byte(0, u8::from(self.lit > 0)),
+            DataEntry::Byte(FLAGS, u8::from(self.what.critical) | if self.returning { 2 } else { 0 }),
+            DataEntry::Byte(PIERCES, self.pierces as u8),
+            DataEntry::Bool(IN_GROUND, self.stuck.is_some()),
+        ];
+        match self.kind {
+            Kind::Trident => all.extend([DataEntry::Byte(LOYALTY, self.loyalty as u8), DataEntry::Bool(GLINT, !crate::enchant::on(&self.what.stack).is_empty())]),
+            Kind::Arrow => {
+                if let Some((_, potion)) = crate::effects::potion_of(&self.what.stack.to_raw()) {
+                    all.push(DataEntry::Int(COLOUR, crate::effects::potion_colour(potion)));
+                }
+            }
+            Kind::Spectral => {}
+        }
+        all
+    }
+
+    fn show(&self, shared: &Shared, entries: Vec<DataEntry>) {
+        near(shared, self.pos, frame(&SetEntityData { entity_id: self.id, entries }));
+    }
+
+    /// Tells those near where it is and where it is going, where their own guess would be off.
+    fn sync(&self, shared: &Shared) {
+        let (yaw, pitch) = turned(self.vel);
+        if self.stuck.is_none() {
+            near(shared, self.pos, frame(&EntityPositionSync { entity_id: self.id, x: self.pos.0, y: self.pos.1, z: self.pos.2, yaw, pitch, head_yaw: 0.0, on_ground: false }));
+        }
+        near(shared, self.pos, frame(&SetEntityMotion { entity_id: self.id, velocity: self.vel }));
+    }
+
+    fn weapon(&self) -> &Stack {
+        if self.kind == Kind::Trident { &self.what.stack } else { &self.what.weapon }
+    }
+
+    fn being(&self, shared: &Shared) -> Being {
+        Being::flying(self.kind.name(), self.id, self.pos, shared.dim)
+    }
+
+    /// Leaves it lying there as an item, if anyone might have it.
+    fn fall_as_item(&self, shared: &Shared) {
+        if self.what.pickup == Pickup::Anyone {
+            shared.drops.spawn(&shared.players, shared.next_entity_id(), (self.pos.0, self.pos.1 + 0.1, self.pos.2), self.what.stack.to_raw());
         }
     }
-    if let Some(arrow) = crate::drops::item_named("arrow") {
-        for at in landed {
-            shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(arrow, 1));
+
+    fn free(&mut self, shared: &Shared) {
+        let slow = |v: f64| v * shared.drops.roll() * 0.2;
+        self.vel = (slow(self.vel.0), slow(self.vel.1), slow(self.vel.2));
+        (self.stuck, self.age, self.rested) = (None, 0, 0);
+        self.show(shared, vec![DataEntry::Bool(IN_GROUND, false)]);
+        self.sync(shared);
+    }
+
+    /// Its tick. Whether it is still there.
+    fn tick(&mut self, shared: &Shared, bodies: &[Body]) -> bool {
+        let cell = (self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+        // (Where the land is put away it waits; below the world it is lost.)
+        if self.pos.1 < f64::from(crate::world::MIN_Y) - 64.0 {
+            return false;
         }
+        if !shared.world.is_resident(cell.0 >> 4, cell.2 >> 4) {
+            return true;
+        }
+        let state = shared.world.block_at_resident(cell.0, cell.1, cell.2).unwrap_or(0);
+        let blocks = shared.world.blocks();
+        let water = blocks.fluid_of(state).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+        self.shakes = self.shakes.saturating_sub(1);
+        if self.lit > 0 {
+            self.lit = if water || crate::weather::rain_on(shared, cell) { 0 } else { self.lit - 1 };
+            if self.lit == 0 {
+                self.show(shared, vec![DataEntry::Byte(0, 0)]);
+            }
+        }
+        if self.kind == Kind::Trident {
+            self.spent |= self.rested > 4;
+            if self.loyalty > 0 && (self.spent || self.returning) {
+                match self.come_back(shared) {
+                    Some(true) => return self.picked_up(shared),
+                    Some(false) => return false,
+                    None => {}
+                }
+            }
+        }
+        if let Some(held_by) = self.stuck {
+            if held_by != state && blocked(shared, (self.pos.0 - 0.06, self.pos.1 - 0.06, self.pos.2 - 0.06), (0.12, 0.12, 0.12)).is_none() {
+                self.free(shared);
+                return true;
+            }
+            self.rested += 1;
+            if self.kind != Kind::Trident || self.what.pickup != Pickup::Anyone || self.loyalty == 0 {
+                self.age += 1;
+                if self.age >= LIFETIME {
+                    return false;
+                }
+            }
+            // A tipped arrow's potion wears off it after half a minute.
+            if self.kind == Kind::Arrow && self.rested == 600 && crate::effects::potion_of(&self.what.stack.to_raw()).is_some() {
+                near(shared, self.pos, frame(&titan_protocol::packets::play::EntityEvent { entity_id: self.id, event: 0 }));
+                self.what.stack = Stack::new(crate::drops::item_named("arrow").unwrap_or(0), 1);
+                self.show(shared, vec![DataEntry::Int(COLOUR, -1)]);
+            }
+            return self.picked_up(shared);
+        }
+        self.age += 1;
+        if self.age > LIFETIME {
+            return false;
+        }
+        let drag = match (water, self.kind) {
+            (true, Kind::Trident) => 0.99,
+            (true, _) => 0.6,
+            _ => 0.99,
+        };
+        if water {
+            self.vel = (self.vel.0 * drag, self.vel.1 * drag, self.vel.2 * drag);
+        }
+        if !self.fly(shared, bodies) {
+            return false;
+        }
+        if self.stuck.is_none() {
+            if !water {
+                self.vel = (self.vel.0 * drag, self.vel.1 * drag, self.vel.2 * drag);
+            }
+            self.vel.1 -= 0.05;
+        }
+        true
+    }
+
+    /// A loyal trident on its way back to its owner. `Some`: it does no more this tick, and
+    /// whether it is still there. (Their game moves it the same way.)
+    fn come_back(&mut self, shared: &Shared) -> Option<bool> {
+        let (who, _) = self.what.by?;
+        let owner = crate::script::select::player_of(shared, who).filter(|p| p.dim == shared.dim)?;
+        if owner.mode == 3 || !shared.players.is_alive(who) {
+            self.fall_as_item(shared);
+            return Some(false);
+        }
+        if !self.returning {
+            self.returning = true;
+            self.stuck = None;
+            self.show(shared, self.looks());
+            crate::sounds::play(shared, "item.trident.return", sound_source::NEUTRAL, self.pos, 10.0, 1.0);
+        }
+        let to = (owner.pos.0 - self.pos.0, owner.pos.1 + owner.eye - self.pos.1, owner.pos.2 - self.pos.2);
+        let (far, pull) = (length(to).max(1e-6), 0.05 * f64::from(self.loyalty));
+        self.pos.1 += to.1 * 0.015 * f64::from(self.loyalty);
+        self.vel = (self.vel.0 * 0.95 + to.0 / far * pull, self.vel.1 * 0.95 + to.1 / far * pull, self.vel.2 * 0.95 + to.2 / far * pull);
+        self.pos = (self.pos.0 + self.vel.0, self.pos.1 + self.vel.1, self.pos.2 + self.vel.2);
+        self.vel = (self.vel.0 * 0.99, self.vel.1 * 0.99, self.vel.2 * 0.99);
+        self.age += 1;
+        if self.age % 5 == 0 {
+            self.sync(shared);
+        }
+        Some(true)
+    }
+
+    /// A player near enough takes it. Whether it is still there.
+    fn picked_up(&self, shared: &Shared) -> bool {
+        if self.shakes > 0 {
+            return true;
+        }
+        let Some((who, collector)) = shared.players.nearest_taker(self.pos, 1.55, (-0.75, 2.3)) else { return true };
+        // (A trident is only for whoever threw it.)
+        let theirs = self.what.by.is_some_and(|b| b.0 == who);
+        if self.kind == Kind::Trident && self.what.by.is_some() && !theirs {
+            return true;
+        }
+        let taken = match self.what.pickup {
+            Pickup::Anyone => shared.players.give(who, &self.what.stack.to_raw()),
+            Pickup::Creative => shared.players.in_creative(who),
+            Pickup::Nobody => false,
+        } || self.returning && theirs && shared.players.give(who, &self.what.stack.to_raw());
+        if taken {
+            near(shared, self.pos, frame(&TakeItemEntity { item: self.id, collector, count: 1 }));
+        }
+        !taken
+    }
+
+    /// Moves it along, into whatever is in its way. Whether it is still there.
+    fn fly(&mut self, shared: &Shared, bodies: &[Body]) -> bool {
+        let mut left = self.vel;
+        let wall = blocked(shared, self.pos, left);
+        if let Some((t, ..)) = wall {
+            left = (left.0 * t, left.1 * t, left.2 * t);
+        }
+        if !self.clear {
+            let mine = shared.players.targets_all().into_iter().find(|t| self.what.by.is_some_and(|b| b.0 == t.0)).map(|t| Body { id: self.owner, player: None, pos: t.1, width: 0.6, height: 1.8 });
+            let mine = mine.as_ref().or_else(|| bodies.iter().find(|b| b.id == self.owner));
+            self.clear = mine.is_none_or(|b| b.met(self.pos, left, 1.0).is_none());
+        }
+        // The nearest first; one that pierces goes on to the next.
+        let margin = ((f64::from(self.age) - 2.0) / 20.0).clamp(0.0, 0.3);
+        let mut met: Vec<(f64, &Body)> = if self.spent {
+            Vec::new()
+        } else {
+            bodies.iter().filter(|b| (b.id != self.owner || self.clear) && !self.been.contains(&b.id) && !(b.player.is_some() && self.what.by.is_some() && !self.may_hit(shared, b.player))).filter_map(|b| Some((b.met(self.pos, left, margin)?, b))).collect()
+        };
+        met.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let from = self.pos;
+        for (t, body) in met {
+            self.pos = (from.0 + left.0 * t, from.1 + left.1 * t, from.2 + left.2 * t);
+            match self.hits(shared, body) {
+                Some(stays) => return stays,
+                None => continue,
+            }
+        }
+        self.pos = (from.0 + left.0, from.1 + left.1, from.2 + left.2);
+        if shared.props.struck(shared, self.pos) {
+            return false;
+        }
+        if let Some((_, cell, state)) = wall {
+            self.lands(shared, cell, state);
+        }
+        true
+    }
+
+    fn may_hit(&self, shared: &Shared, victim: Option<Uuid>) -> bool {
+        let (Some(victim), Some(by)) = (victim, self.what.by) else { return true };
+        if by.0 == victim {
+            return true;
+        }
+        shared.rules.on(crate::gamerules::rule::PVP) && shared.players.name_of_uuid(by.0).zip(shared.players.name_of_uuid(victim)).is_none_or(|(a, b)| shared.scoreboard.may_hurt(&a, &b))
+    }
+
+    /// Hits somebody. `None`: it goes on; else whether it is still there.
+    fn hits(&mut self, shared: &Shared, body: &Body) -> Option<bool> {
+        let trident = self.kind == Kind::Trident;
+        let cause = if trident { "trident" } else { "arrow" };
+        let me = self.being(shared);
+        let weapon = self.weapon().clone();
+        let strike = if crate::enchant::on(&weapon).is_empty() { None } else { crate::powers::being(shared, body.id) }.map(|victim| crate::powers::Strike { cause, victim, by: crate::powers::being(shared, self.owner), direct: Some(me.clone()), weapon: &weapon });
+        let base = if trident { 8.0 } else { self.what.base };
+        let base = strike.as_ref().map_or(base, |s| s.weigh(shared, "damage", base));
+        let speed = length(self.vel);
+        let mut damage = if trident { base } else { (speed * base).max(0.0).ceil() };
+        if self.pierces > 0 {
+            if self.been.len() as i32 > self.pierces {
+                return Some(false);
+            }
+            self.been.push(body.id);
+        }
+        if self.what.critical && !trident {
+            // Up to half as much again, and a little more.
+            damage += (shared.drops.roll() * (damage / 2.0).floor() + shared.drops.roll() * 2.0).floor().min((damage / 2.0).floor() + 1.0);
+        }
+        let push = strike.as_ref().map_or(0.0, |s| s.weigh(shared, "knockback", 0.0)) * 0.6;
+        let flat = self.vel.0.hypot(self.vel.2).max(1e-6);
+        let away = (self.vel.0 / flat, self.vel.2 / flat);
+        self.spent |= trident;
+        let raw = self.what.stack.to_raw();
+        // (A tipped arrow's potion lasts an eighth of what a bottle's does.)
+        let mut effects: Vec<crate::effects::Effect> = if trident { Vec::new() } else { crate::effects::effects_of_stack(&raw) };
+        for e in &mut effects {
+            if e.ticks > 1 {
+                e.ticks = (e.ticks / 8).max(1);
+            }
+        }
+        effects.extend(self.what.effect);
+        if self.kind == Kind::Spectral {
+            effects.push(crate::effects::Effect { id: crate::effects::id::GLOWING, amplifier: 0, ticks: 200 });
+        }
+        let hurt = if let Some(who) = body.player {
+            let amount = if self.what.by.is_none() && self.owner != 0 { shared.rules.monster_damage(damage as f32) } else { damage as f32 };
+            let weapon = if strike.is_some() { weapon.to_raw() } else { Vec::new() };
+            shared.players.strike(who, Blow { amount, cause, by: self.owner, direct: Some(self.kind.name()), push: Some(away), weapon, ..Blow::default() });
+            if self.lit > 0 {
+                shared.players.ignite(who, 5);
+            }
+            if push > 0.0 {
+                let keeps = 1.0 - shared.players.attribute(who, "knockback_resistance");
+                shared.players.fling(who, (away.0 * push * keeps, 0.1, away.1 * push * keeps));
+            }
+            for e in &effects {
+                shared.players.give_effect(who, *e);
+            }
+            // Whoever shot it hears it land.
+            if let Some(by) = self.what.by.filter(|b| b.0 != who && !trident) {
+                shared.players.send_to(by.1, frame(&GameEvent { event: 6, value: 0.0 }));
+            }
+            true
+        } else {
+            let from = (self.pos.0 - away.0, self.pos.1, self.pos.2 - away.1);
+            let hurt = !shared.mobs.arrow_proof(body.id) && shared.mobs.struck(shared, body.id, &Wound { from, by: self.what.by, cause, damage: damage as f32, reach: f64::MAX, push: 0.0, weapon: Some(&weapon), direct: Some(me) }) == Hurt::Yes;
+            if hurt {
+                if self.lit > 0 {
+                    shared.mobs.ignite(shared, body.id, 100);
+                }
+                if push > 0.0 {
+                    shared.mobs.fling(body.id, (away.0 * push, 0.1, away.1 * push));
+                }
+                effects.iter().for_each(|e| shared.mobs.give_effect(shared, body.id, *e));
+            }
+            hurt
+        };
+        let pitch = 1.2 / (shared.drops.roll() as f32 * 0.2 + 0.9);
+        if trident {
+            crate::sounds::play(shared, "item.trident.hit", sound_source::NEUTRAL, self.pos, 1.0, 1.0);
+            self.vel = (-self.vel.0 * 0.01, -self.vel.1 * 0.1, -self.vel.2 * 0.01);
+            self.sync(shared);
+            return Some(true);
+        }
+        if hurt {
+            crate::sounds::play(shared, self.sound(), sound_source::NEUTRAL, self.pos, 1.0, pitch);
+            return if self.pierces > 0 { None } else { Some(false) };
+        }
+        // It glances off.
+        self.vel = (-self.vel.0 * 0.1, -self.vel.1 * 0.1, -self.vel.2 * 0.1);
+        self.sync(shared);
+        Some(true)
+    }
+
+    fn sound(&self) -> &'static str {
+        match (self.kind, self.what.bolt) {
+            (Kind::Trident, _) => "item.trident.hit_ground",
+            (_, true) => "item.crossbow.hit",
+            _ => "entity.arrow.hit",
+        }
+    }
+
+    /// Lands in a block.
+    fn lands(&mut self, shared: &Shared, cell: (i32, i32, i32), state: u16) {
+        // A target block gives a signal by how well it was hit; a pot goes to pieces.
+        crate::redstone::hit_target(shared, cell, self.pos);
+        crate::building::hit_by_projectile(shared, cell, self.what.by.map(|b| b.0));
+        let blocks = shared.world.blocks();
+        let name = blocks.name_of(state);
+        if self.lit > 0 {
+            // One that burns sets off TNT, and lights campfires and candles.
+            if name == "tnt" {
+                let _ = shared.edit_block(cell, 0);
+                crate::explosion::prime(shared, cell, 80);
+            } else if (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) && blocks.property(state, "lit") == Some("false") && blocks.property(state, "waterlogged") != Some("true") {
+                let _ = shared.edit_block(cell, blocks.changed(state, &[("lit", "true")]));
+            }
+        }
+        let weapon = self.weapon().clone();
+        crate::powers::hit_block(shared, &weapon, (self.owner != 0).then_some(self.owner), &self.being(shared), self.pos, state);
+        let back = |p: f64, v: f64| p - if v == 0.0 { 0.0 } else { v.signum() * 0.05 };
+        self.pos = (back(self.pos.0, self.vel.0), back(self.pos.1, self.vel.1), back(self.pos.2, self.vel.2));
+        crate::sounds::play(shared, self.sound(), sound_source::NEUTRAL, self.pos, 1.0, 1.2 / (shared.drops.roll() as f32 * 0.2 + 0.9));
+        let held_by = shared.world.block_at_resident(self.pos.0.floor() as i32, self.pos.1.floor() as i32, self.pos.2.floor() as i32);
+        // (A last word on where, before it stops: their game works out the rest.)
+        self.sync(shared);
+        self.vel = (0.0, 0.0, 0.0);
+        (self.stuck, self.shakes, self.pierces, self.what.critical, self.what.bolt) = (held_by.or(Some(state)), 7, 0, false, false);
+        (self.age, self.rested) = (0, 0);
+        self.been.clear();
+        self.show(shared, vec![DataEntry::Byte(FLAGS, 0), DataEntry::Byte(PIERCES, 0), DataEntry::Bool(IN_GROUND, true)]);
     }
 }
 
@@ -182,27 +656,66 @@ pub fn tick(shared: &Shared) {
 mod tests {
     use super::*;
 
+    fn item(name: &str) -> Stack {
+        Stack::new(crate::drops::item_named(name).unwrap(), 1)
+    }
+
     #[test]
-    fn a_players_arrow_hits_a_creature_and_a_short_draw_does_not_shoot() {
-        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
-        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
-        let by = (uuid::Uuid::from_u128(3), 77);
-        assert!(!loose(&shared, by, (0.5, -58.4, 0.5), 0.0, 0.0, 0.05, 0, true), "hardly drawn");
+    fn an_arrow_kills_a_pig_and_one_that_misses_can_be_picked_up() {
+        let shared = crate::script::tests::flat(None);
+        let who = crate::script::tests::player(&shared, "Amy", (0.5, -60.0, 0.5));
+        let by = (who, shared.players.entity_id_of(who).unwrap());
         shared.mobs.summon(&shared, "pig", (0.5, -60.0, 6.5));
-        let health = || shared.mobs.bodies().len();
-        assert_eq!(health(), 1);
-        // A full draw looking along +z, straight at the pig: six damage or more kills it in two.
-        assert!(loose(&shared, by, (0.5, -59.0, 0.5), 0.0, 0.0, 1.5, 0, true));
-        for _ in 0..10 {
+        let pig = shared.mobs.bodies()[0].0;
+        let full = shared.mobs.seen_health(pig);
+        let shoot = |vel| send(&shared, Launch { by: Some(by), owner: by.1, pickup: Pickup::Anyone, ..Launch::of(item("arrow"), (0.5, -59.2, 0.5), vel) });
+        shoot((0.0, 0.0, 3.0));
+        for _ in 0..5 {
             tick(&shared);
         }
-        assert!(shared.arrows.lock().unwrap().is_empty(), "the arrow hit something");
+        assert_eq!(shared.mobs.seen_health(pig), full.map(|h| h - 6.0));
+        assert!(shared.arrows.lock().unwrap().is_empty(), "it is in the pig");
+        // One shot into the ground stays there, till it is taken.
+        shoot((0.0, -1.0, 0.0));
+        for _ in 0..4 {
+            tick(&shared);
+        }
+        assert!(shared.arrows.lock().unwrap()[0].stuck.is_some());
+        for _ in 0..8 {
+            tick(&shared);
+        }
+        assert!(shared.arrows.lock().unwrap().is_empty() && shared.players.slot_of(who, 36).is_some_and(|s| crate::container::item_of(&s) == crate::drops::item_named("arrow")));
+    }
+
+    #[test]
+    fn a_loyal_trident_comes_back() {
+        let shared = crate::script::tests::flat(None);
+        let who = crate::script::tests::player(&shared, "Amy", (0.5, -60.0, 0.5));
+        let by = (who, shared.players.entity_id_of(who).unwrap());
+        let stack = crate::enchant::replace(&item("trident"), &[(crate::enchant::named("loyalty").unwrap().id, 3)]);
+        send(&shared, Launch { by: Some(by), owner: by.1, pickup: Pickup::Anyone, ..Launch::of(stack, (0.5, -58.4, 0.5), (0.0, 0.0, 2.5)) });
+        for _ in 0..200 {
+            tick(&shared);
+        }
+        assert!(shared.arrows.lock().unwrap().is_empty());
+        let back = Stack::from_raw(&shared.players.slot_of(who, 36).unwrap());
+        assert_eq!(crate::enchant::level(&back, "loyalty"), 3);
+    }
+
+    #[test]
+    fn a_line_meets_boxes_and_blocks() {
+        assert_eq!(meets((0.0, 0.5, 0.5), (10.0, 0.0, 0.0), (5.0, 0.0, 0.0), (6.0, 1.0, 1.0)), Some(0.5));
+        assert_eq!(meets((0.0, 2.0, 0.5), (10.0, 0.0, 0.0), (5.0, 0.0, 0.0), (6.0, 1.0, 1.0)), None);
+        let shared = crate::script::tests::flat(None);
+        let (t, cell, _) = blocked(&shared, (0.5, -58.0, 0.5), (0.0, -4.0, 0.0)).unwrap();
+        assert!((t - 0.5).abs() < 1e-9 && cell == (0, -61, 0));
+        assert!(blocked(&shared, (0.5, -58.0, 0.5), (3.0, 0.0, 3.0)).is_none());
     }
 
     #[test]
     fn an_arrow_is_aimed_at_its_target_and_a_little_above() {
         let v = aim((0.0, 64.0, 0.0), (10.0, 64.0, 0.0), 1.6);
         assert!(v.0 > 1.5 && v.1 > 0.2 && v.2.abs() < 1e-9);
-        assert!(((v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt() - 1.6).abs() < 1e-9);
+        assert!((length(v) - 1.6).abs() < 1e-9);
     }
 }
