@@ -82,10 +82,12 @@ pub const RULES: [(&str, Kind, i32); 59] = [
 ];
 
 /// The rules Titan acts on; the others are kept but change nothing yet.
-pub const USED: [&str; 25] = [
+pub const USED: [&str; 30] = [
     "advance_time",
     "allow_entering_nether_using_portals",
     "block_drops",
+    "command_block_output",
+    "command_blocks_work",
     "drowning_damage",
     "fall_damage",
     "fire_damage",
@@ -93,6 +95,8 @@ pub const USED: [&str; 25] = [
     "keep_inventory",
     "lava_source_conversion",
     "max_block_modifications",
+    "max_command_forks",
+    "max_command_sequence_length",
     "mob_drops",
     "mob_griefing",
     "natural_health_regeneration",
@@ -102,6 +106,7 @@ pub const USED: [&str; 25] = [
     "pvp",
     "random_tick_speed",
     "reduced_debug_info",
+    "send_command_feedback",
     "show_death_messages",
     "spawner_blocks_work",
     "spawn_mobs",
@@ -147,6 +152,11 @@ pub mod rule {
     pub const KEEP_INVENTORY: usize = index("keep_inventory");
     pub const LAVA_SOURCE_CONVERSION: usize = index("lava_source_conversion");
     pub const MAX_BLOCK_MODIFICATIONS: usize = index("max_block_modifications");
+    pub const MAX_COMMAND_FORKS: usize = index("max_command_forks");
+    pub const MAX_COMMAND_SEQUENCE_LENGTH: usize = index("max_command_sequence_length");
+    pub const COMMAND_BLOCKS_WORK: usize = index("command_blocks_work");
+    pub const COMMAND_BLOCK_OUTPUT: usize = index("command_block_output");
+    pub const SEND_COMMAND_FEEDBACK: usize = index("send_command_feedback");
     pub const MOB_DROPS: usize = index("mob_drops");
     pub const MOB_GRIEFING: usize = index("mob_griefing");
     pub const NATURAL_REGENERATION: usize = index("natural_health_regeneration");

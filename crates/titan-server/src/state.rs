@@ -144,6 +144,8 @@ pub struct Shared {
     pub bossbars: Arc<crate::bossbars::BossBars>,
     /// Scoreboard objectives, scores and teams (the same in every dimension).
     pub scoreboard: Arc<crate::scoreboard::Scoreboard>,
+    /// What commands keep, and how fast the world runs (the same in every dimension).
+    pub script: Arc<crate::script::Script>,
     /// Set by `/stop`: the server saves and stops.
     pub stop_requested: Arc<tokio::sync::Notify>,
     /// Set by `/save-all`: the world and players are saved now.
@@ -192,6 +194,7 @@ impl Shared {
         players.set_world_seed(world.seed() as i64);
         let config_plugins = config.plugins;
         let plugin_network = config.plugin_network.clone();
+        let next_id = Arc::new(AtomicI32::new(1));
         let world_folder = (!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone());
         let mobs = crate::mobs::Mobs::default();
         if !config.world_dir.as_os_str().is_empty() {
@@ -280,11 +283,12 @@ impl Shared {
             burning: std::sync::Mutex::default(),
             arrows: std::sync::Mutex::default(),
             stats: Arc::new(crate::stats::Stats::new()),
-            next_entity_id: Arc::new(AtomicI32::new(1)),
+            next_entity_id: next_id.clone(),
             border: Arc::new(crate::world_border::Border::load(world_folder.clone())),
             bossbars: Arc::new(crate::bossbars::BossBars::load(world_folder.clone())),
             scoreboard: Arc::new(crate::scoreboard::Scoreboard::load(world_folder.clone())),
             plugins: Arc::new(if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins"), &plugin_network) } else { crate::plugins::Plugins::none() }),
+            script: Arc::new(crate::script::Script::load(world_folder.clone(), &|| next_id.fetch_add(1, Ordering::Relaxed))),
             stop_requested: Arc::default(),
             save_requested: Arc::default(),
         })
@@ -300,6 +304,7 @@ impl Shared {
             let _ = dim.all.set(all.clone());
         }
         let _ = overworld.kept.set(vec![nether, end]);
+        crate::script::reload(&overworld);
         Ok(overworld)
     }
 
@@ -391,6 +396,7 @@ impl Shared {
             border: self.border.clone(),
             bossbars: self.bossbars.clone(),
             scoreboard: self.scoreboard.clone(),
+            script: self.script.clone(),
             stop_requested: self.stop_requested.clone(),
             save_requested: self.save_requested.clone(),
         })
@@ -404,6 +410,11 @@ impl Shared {
             1 => self.find(0),
             _ => None,
         }
+    }
+
+    /// This dimension, to be kept hold of, once the server has them all.
+    pub fn arc(&self) -> Option<Arc<Self>> {
+        self.find(self.dim)
     }
 
     fn find(&self, dim: u8) -> Option<Arc<Self>> {
@@ -546,6 +557,10 @@ impl Shared {
             let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) else { continue };
             if crate::gravity::falls(blocks.name_of(state)) {
                 crate::gravity::check(self, pos);
+            } else if crate::script::blocks::is_command_block(blocks.name_of(state)) {
+                if let Some(shared) = self.arc() {
+                    crate::script::blocks::tick(&shared, pos);
+                }
             } else if crate::redstone::scheduled(self, pos) {
                 // A redstone part's time came.
             } else if blocks.fluid_of(state).is_some() {

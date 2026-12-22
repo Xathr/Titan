@@ -346,6 +346,13 @@ where
         encode_typed(&mut out, &bar)?;
     }
     shared.scoreboard.join_packets(&mut out);
+    if let Some(pace) = shared.script.rate.join_packet() {
+        encode_typed(&mut out, &pace)?;
+    }
+    // Attributes changed by `/attribute`: the player's own, and those of everyone here.
+    for being in crate::script::select::everyone(&shared).into_iter().filter(|b| b.dim == shared.dim) {
+        out.extend(shared.script.attribute_packet(being.uuid, being.id, &|_| None).unwrap_or_default());
+    }
     w.write_all(&out).await.map_err(ProtocolError::from)?;
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
@@ -535,6 +542,8 @@ where
                             match moves.judge(&shared, &mover, mv.position, mv.on_ground, shared.world_ticks()) {
                                 crate::movement::Verdict::Fine => crate::movement::Verdict::Fine,
                                 _ if shared.vehicles.ridden_by(slot.uuid()).is_some() || shared.mobs.ridden_by(slot.uuid()).is_some() => crate::movement::Verdict::Fine,
+                                // Another size or step than usual: the server's own replay of the move does not hold.
+                                _ if ["scale", "step_height"].iter().any(|a| shared.script.attribute_of(slot.uuid(), a).is_some()) => crate::movement::Verdict::Fine,
                                 refused => refused,
                             }
                         }
@@ -683,6 +692,9 @@ where
                                 };
                                 // Jump boost lets each level fall a block further unharmed.
                                 let safe = 3.0 + vitals.effects.amplifier(crate::effects::id::JUMP_BOOST).map_or(0.0, |a| f64::from(a) + 1.0) - if spike { 2.5 } else { 0.0 };
+                                // And `/attribute` may set both.
+                                let safe = safe - 3.0 + shared.script.attribute_of(slot.uuid(), "safe_fall_distance").unwrap_or(3.0);
+                                let multiplier = multiplier * shared.script.attribute_of(slot.uuid(), "fall_damage_multiplier").unwrap_or(1.0);
                                 let fell = vitals.fallen(y);
                                 let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > -64.0, safe, multiplier);
                                 // A hard landing throws up dust from the block landed on, more the further the fall,
@@ -1134,6 +1146,7 @@ where
                     serverbound::CONTAINER_CLOSE => {
                         container::handle_close(&shared, slot, &hotbar, packet.decode::<titan_protocol::packets::play::ContainerCloseRequest>()?.window);
                     }
+                    serverbound::SET_COMMAND_BLOCK => crate::script::blocks::set(&shared, slot, &packet.decode()?),
                     serverbound::SIGN_UPDATE => {
                         building::handle_sign_update(&shared, slot, &packet.decode::<titan_protocol::packets::play::UpdateSign>()?);
                     }
@@ -1259,17 +1272,16 @@ where
                             info!("§e{name}§r issued server command: §b/{}", clean_chat(&command.command));
                         }
                         let lines = {
-                            let edit = |cells: &[((i32, i32, i32), u16)]| shared.edit_many(cells);
                             let ctx = commands::Context {
                                 players: &shared.players,
                                 name,
                                 world: &shared.world,
                                 position: slot.position(),
-                                edit: Some(&edit),
                                 stats: Some(&shared.stats),
                                 latency: slot.latency(),
                                 server: Some(&*shared),
                                 op: crate::access::is_op(name),
+                                source: None,
                             };
                             commands::run(clean_chat(&command.command).as_str(), &ctx)
                         };
@@ -1397,13 +1409,13 @@ where
                     }
                     _ => (dealt, hit_by),
                 };
-                // A creature's blow, or `/kill` (which nothing stops).
+                // A creature's blow, or `/kill` (which nothing stops, not even being in creative).
                 match hit_by {
                     Some(_) => harm.feel(dealt, "mob_attack"),
                     None if dealt > 0.0 => harm.feel(dealt, "generic_kill"),
                     None => {}
                 }
-                if let Some((dealt, cause)) = harm.worst.filter(|_| crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead()) {
+                if let Some((dealt, cause)) = harm.worst.filter(|h| (h.1 == "generic_kill" || crate::vitals::Vitals::vulnerable(slot.game_mode())) && !vitals.is_dead()) {
                     // For half a second after being hurt only a harder hit lands, and only what it has
                     // over the last one (the game's `invulnerableTime`); `/kill` goes through regardless.
                     let recent = last_hit.filter(|(t, _)| t.elapsed() < std::time::Duration::from_millis(500)).map(|(_, amount)| amount);
@@ -1939,6 +1951,9 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
     }
     if attributes {
         w.write_all(&vitals.effects.attributes(me)).await.map_err(ProtocolError::from)?;
+        if let Some(own) = shared.script.attribute_packet(slot.uuid(), me, &|_| None) {
+            w.write_all(&own).await.map_err(ProtocolError::from)?;
+        }
         slot.set_dig_speed(vitals.effects.dig_speed());
         write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: me, entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
     }

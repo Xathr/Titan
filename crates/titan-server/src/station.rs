@@ -79,9 +79,6 @@ pub fn cuts(item: i32) -> Vec<(i32, i32)> {
     data().cuts.iter().filter(|(from, _, _)| from.contains(&item)).map(|(_, result, count)| (*result, *count)).collect()
 }
 
-const DAMAGE: u8 = 3;
-const CUSTOM_NAME: u8 = 6;
-
 fn read_varint(bytes: &[u8]) -> Option<(u32, usize)> {
     let (mut value, mut at) = (0u32, 0);
     loop {
@@ -532,32 +529,6 @@ mod tests {
 /// The `minecraft:container` data component: what a shulker box item holds.
 const CONTAINER: u32 = 78;
 
-/// How many bytes the extra data at the start of `bytes` takes, if it is
-/// only what the server understands (nothing, wear, a name).
-fn patch_len(bytes: &[u8]) -> Option<usize> {
-    let (added, mut at) = read_varint(bytes)?;
-    let (removed, used) = read_varint(&bytes[at..])?;
-    at += used;
-    if removed != 0 {
-        return None;
-    }
-    for _ in 0..added {
-        let (kind, used) = read_varint(&bytes[at..])?;
-        at += used;
-        match u8::try_from(kind).ok()? {
-            DAMAGE => at += read_varint(&bytes[at..])?.1,
-            CUSTOM_NAME => {
-                if *bytes.get(at)? != 8 {
-                    return None;
-                }
-                at += 3 + usize::from(u16::from_be_bytes([*bytes.get(at + 1)?, *bytes.get(at + 2)?]));
-            }
-            _ => return None,
-        }
-    }
-    (at <= bytes.len()).then_some(at)
-}
-
 /// A shulker box item holding `contents`: one plain item if it is empty.
 pub fn pack_box(item: i32, contents: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
@@ -622,7 +593,7 @@ pub fn unpack_box(stack: &[u8], slots: usize) -> Option<Vec<Vec<u8>>> {
         at += used;
         let (count, used) = read_varint(&stack[at..])?;
         at += used;
-        let len = patch_len(&stack[at..])?;
+        let len = crate::components::patch_length(&stack[at..])?;
         if let Some(place) = out.get_mut(slot) {
             *place = Stack { item: item as i32, count: count as i32, data: stack[at..at + len].to_vec() }.to_raw();
         }

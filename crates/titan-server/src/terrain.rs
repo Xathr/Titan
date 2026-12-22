@@ -181,6 +181,141 @@ pub struct Generator {
 /// Looks for structures in a world made by the game's generator (see [`Generator::finder`]).
 pub struct Finder(std::sync::Arc<Vanilla>);
 
+/// What `/place` is to put down.
+pub enum Request<'a> {
+    Feature(&'a str),
+    Structure(&'a str),
+    Jigsaw { pool: &'a str, target: &'a str, depth: i32 },
+    Template { name: &'a str, rotation: u8 },
+}
+
+/// What it comes to: blocks, containers with their loot tables, and creatures.
+#[derive(Default)]
+pub struct Made {
+    pub blocks: Vec<((i32, i32, i32), u16)>,
+    pub loot: Vec<((i32, i32, i32), String)>,
+    pub creatures: Vec<((i32, i32, i32), String)>,
+}
+
+/// Why nothing could be placed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unplaced {
+    /// The world is not made by the game's generator.
+    NoWorld,
+    /// There is nothing of that name.
+    Unknown,
+    /// It does not go there.
+    NoRoom,
+    NotLoaded,
+}
+
+/// A chunk's blocks in the generator's numbers, with its biomes and heights.
+type Land = (Vec<u16>, std::sync::Arc<Vec<[u16; 64]>>, titan_worldgen::feature::Heights);
+
+impl Vanilla {
+    /// Places a feature, a structure or a template in the world as it is (`sections` gives
+    /// a chunk's blocks, where it is loaded).
+    fn place(&self, what: &Request<'_>, at: (i32, i32, i32), seed: i64, sections: &dyn Fn(i32, i32) -> Option<Vec<Section>>) -> Result<Made, Unplaced> {
+        use titan_worldgen::feature::{ChunkInput, Region};
+        let made = &self.overworld;
+        let decorator = made.decorator();
+        let flags = decorator.flags();
+        let palette = made.palette();
+        // The generator's number for each state; what it never makes counts as stone, or air
+        // where it is nothing solid.
+        let mut numbers: std::collections::HashMap<u16, u16> = std::collections::HashMap::new();
+        for (i, state) in self.states.iter().enumerate() {
+            numbers.entry(*state).or_insert(i as u16);
+        }
+        let stone = (0..palette.len()).find(|i| palette.name(*i as u16) == "stone").unwrap_or(0) as u16;
+        let number = |state: u16| numbers.get(&state).copied().unwrap_or_else(|| if crate::physics::boxes_of(state).is_empty() { 0 } else { stone });
+        let mut land: std::collections::HashMap<(i32, i32), Land> = std::collections::HashMap::new();
+        let read = |c: (i32, i32), land: &mut std::collections::HashMap<(i32, i32), Land>| {
+            land.entry(c).or_insert_with(|| {
+                let mut blocks = vec![0u16; 256 * HEIGHT as usize];
+                for (s, section) in sections(c.0, c.1).unwrap_or_default().iter().enumerate() {
+                    for (i, state) in section.to_dense().iter().enumerate() {
+                        let (y, z, x) = ((i >> 8) + s * 16, (i >> 4) & 15, i & 15);
+                        blocks[(z * 16 + x) * HEIGHT as usize + y] = number(*state);
+                    }
+                }
+                let heights = Region::heights_of(&blocks, &flags);
+                (blocks, std::sync::Arc::new(made.chunk_biomes(c.0, c.1)), heights)
+            });
+        };
+        let mut out = Made::default();
+        let mut put: std::collections::HashMap<(i32, i32, i32), u16> = std::collections::HashMap::new();
+        // One chunk's share: what is written goes into the land the next chunk's share sees.
+        let mut share = |c: (i32, i32), work: &mut dyn FnMut(&mut Region) -> bool| -> Result<bool, Unplaced> {
+            let around: Vec<(i32, i32)> = (-1..=1).flat_map(|dz| (-1..=1).map(move |dx| (c.0 + dx, c.1 + dz))).collect();
+            for a in &around {
+                read(*a, &mut land);
+            }
+            let inputs = around.iter().map(|a| { let l = &land[a]; ChunkInput { blocks: std::sync::Arc::new(l.0.clone()), biomes: l.1.clone(), heights: l.2 } }).collect();
+            let mut region = Region::new(c, inputs, decorator.zoom_seed(), flags.clone());
+            let worked = work(&mut region);
+            out.loot.extend(region.take_loot());
+            out.creatures.extend(region.take_creatures());
+            let mut touched = std::collections::HashSet::new();
+            for (slot, index, block) in region.into_changes() {
+                let chunk = around[usize::from(slot)];
+                let (column, y) = (index as i32 / HEIGHT, index as i32 % HEIGHT);
+                put.insert((chunk.0 * 16 + (column & 15), MIN_Y + y, chunk.1 * 16 + (column >> 4)), self.states[usize::from(block)]);
+                if let Some(l) = land.get_mut(&chunk) {
+                    l.0[index as usize] = block;
+                    touched.insert(chunk);
+                }
+            }
+            for chunk in touched {
+                if let Some(l) = land.get_mut(&chunk) {
+                    l.2 = Region::heights_of(&l.0, &flags);
+                }
+            }
+            Ok(worked)
+        };
+        let structures = made.structures();
+        let start = match what {
+            Request::Feature(name) => {
+                let mut known = true;
+                let took = share((at.0 >> 4, at.2 >> 4), &mut |region| match decorator.place_one(name, region, seed, at) {
+                    Some(took) => took,
+                    None => {
+                        known = false;
+                        false
+                    }
+                })?;
+                if !known {
+                    return Err(Unplaced::Unknown);
+                }
+                if !took {
+                    return Err(Unplaced::NoRoom);
+                }
+                out.blocks = put.into_iter().collect();
+                return Ok(out);
+            }
+            Request::Structure(name) => structures.start_anyway(name, at.0 >> 4, at.2 >> 4, &**made),
+            Request::Jigsaw { pool, target, depth } => structures.assembled(pool, target, *depth, at, seed, &**made),
+            Request::Template { name, rotation } => titan_worldgen::structure::Structures::template(name, at, *rotation).ok_or(titan_worldgen::structure::Unknown).map(Some),
+        };
+        let start = start.map_err(|_| Unplaced::Unknown)?.ok_or(Unplaced::NoRoom)?;
+        let edge = |i: usize, most: bool| { let all = start.pieces.iter().map(|p| p.bounds[i]); if most { all.max() } else { all.min() }.unwrap_or(0) >> 4 };
+        let (x0, z0, x1, z1) = (edge(0, false), edge(2, false), edge(3, true), edge(5, true));
+        if (x0..=x1).any(|x| (z0..=z1).any(|z| sections(x, z).is_none())) {
+            return Err(Unplaced::NotLoaded);
+        }
+        for x in x0..=x1 {
+            for z in z0..=z1 {
+                share((x, z), &mut |region| {
+                    decorator.place_structures(region, std::slice::from_ref(&start));
+                    true
+                })?;
+            }
+        }
+        out.blocks = put.into_iter().collect();
+        Ok(out)
+    }
+}
+
 impl Finder {
     /// The nearest structure of a kind, within about 6400 blocks: its middle, as x and z.
     pub fn nearest(&self, name: &str, x: i32, z: i32) -> Option<(i32, i32)> {
@@ -521,6 +656,11 @@ impl Generator {
         } else {
             Biome::Plains
         }
+    }
+
+    /// What `/place` would put at a spot (see [`Vanilla::place`]).
+    pub fn place(&self, what: &Request<'_>, at: (i32, i32, i32), seed: i64, sections: &dyn Fn(i32, i32) -> Option<Vec<Section>>) -> Result<Made, Unplaced> {
+        self.vanilla().ok_or(Unplaced::NoWorld)?.place(what, at, seed, sections)
     }
 
     /// The biome of every block of a chunk, as registry IDs: for each of the 24

@@ -118,17 +118,16 @@ pub(crate) fn run_console_command(shared: &Shared, line: &str) {
     if command.is_empty() {
         return;
     }
-    let edit = |cells: &[((i32, i32, i32), u16)]| shared.edit_many(cells);
     let ctx = crate::commands::Context {
         players: &shared.players,
         name: crate::commands::CONSOLE,
         world: &shared.world,
         position: shared.world.spawn(),
-        edit: Some(&edit),
         stats: Some(&shared.stats),
         latency: None,
         server: Some(shared),
         op: true,
+        source: None,
     };
     for answer in crate::commands::run(command, &ctx) {
         match (answer.strip_prefix("# "), answer.strip_prefix("! ")) {
@@ -201,6 +200,8 @@ async fn save_world(shared: &Arc<Shared>) {
         dim.frames.save();
     }
     shared.maps.save();
+    shared.script.save();
+    shared.scoreboard.save();
     shared.statistics.save();
     shared.advancements.save();
     // The creatures each dimension keeps, in its own folder.

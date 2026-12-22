@@ -6,18 +6,29 @@
 
 use std::sync::OnceLock;
 
-struct Recipe {
+#[derive(Clone)]
+pub struct Recipe {
     /// Width and height for a shaped recipe; `None` when the order does not matter.
-    shape: Option<(usize, usize)>,
-    count: u32,
-    result: i32,
+    pub shape: Option<(usize, usize)>,
+    pub count: u32,
+    pub result: i32,
     /// The item ids each cell accepts; empty for a cell that must stay empty.
-    cells: Vec<Vec<i32>>,
+    pub cells: Vec<Vec<i32>>,
 }
 
 fn recipes() -> &'static [Recipe] {
     static RECIPES: OnceLock<Vec<Recipe>> = OnceLock::new();
     RECIPES.get_or_init(|| include_str!("../data/recipes.txt").lines().filter_map(parse).collect())
+}
+
+/// The recipes of data packs, tried before the game's.
+static PACK: std::sync::RwLock<Vec<Recipe>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_pack_recipes(list: Vec<Recipe>) {
+    // Most worlds have none, and leave this as it is.
+    if !list.is_empty() || !PACK.read().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        *PACK.write().unwrap_or_else(|e| e.into_inner()) = list;
+    }
 }
 
 fn parse(line: &str) -> Option<Recipe> {
@@ -66,7 +77,8 @@ pub fn craft(grid: &[Option<i32>], width: usize, height: usize) -> Option<(i32, 
     let items: Vec<i32> = filled.iter().map(|f| f.2).collect();
     let cell = |x: usize, y: usize| grid[(min_y + y) * width + min_x + x];
     let _ = height;
-    recipes().iter().find_map(|r| {
+    let pack = PACK.read().unwrap_or_else(|e| e.into_inner());
+    pack.iter().chain(recipes()).find_map(|r| {
         let hit = match r.shape {
             Some((rw, rh)) => rw == w && rh == h && [false, true].iter().any(|mirror| {
                 (0..h).all(|y| {

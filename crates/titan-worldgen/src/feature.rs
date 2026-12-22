@@ -1420,8 +1420,24 @@ enum Modifier {
     Cuboid { xz: IntProvider, y: IntProvider, edges: bool, interior: bool },
 }
 
+impl Feature {
+    /// The features it may place in its stead.
+    fn within(&self) -> Vec<&Placed> {
+        match self {
+            Self::Selector { entries, default } => entries.iter().map(|e| &e.1).chain([&**default]).collect(),
+            Self::Sequence(list) | Self::Overlay(list) | Self::Random(list) => list.iter().collect(),
+            Self::Boolean(pair) => vec![&pair.0, &pair.1],
+            Self::Weighted(list, _) => list.iter().map(|e| &e.0).collect(),
+            Self::CoralTree(one) | Self::CoralClaw(one) => vec![one],
+            _ => Vec::new(),
+        }
+    }
+}
+
 struct Placed {
     name: String,
+    /// The feature it places, by name, where that is named rather than written out.
+    configured: String,
     modifiers: Vec<Modifier>,
     feature: Feature,
 }
@@ -1767,7 +1783,8 @@ fn parse_placed_def(data: &Data, name: &str, def: &Value, palette: &mut Palette)
         }
         _ => return None,
     };
-    Some(Placed { name: name.to_owned(), modifiers, feature })
+    let configured = def["feature"].as_str().map(|n| bare(n).to_owned()).unwrap_or_default();
+    Some(Placed { name: name.to_owned(), configured, modifiers, feature })
 }
 
 // --- ordering ---------------------------------------------------------------------
@@ -2093,9 +2110,44 @@ impl Decorator {
         self.decorate_with(region, &[]);
     }
 
+    /// Places one feature by name at a spot, whatever would keep it from there when the
+    /// world is made (`/place feature`). `None` if none of this world's is called that.
+    pub fn place_one(&self, name: &str, region: &mut Region, seed: i64, at: (i32, i32, i32)) -> Option<bool> {
+        fn find<'a>(name: &str, placed: &'a Placed) -> Option<&'a Placed> {
+            if placed.configured == name || placed.name == name {
+                return Some(placed);
+            }
+            placed.feature.within().into_iter().find_map(|p| find(name, p))
+        }
+        let all = self.steps.iter().flatten().filter_map(|(_, p)| p.as_ref()).chain(self.pool_features.values());
+        // One that is the feature itself, before one that only goes by its name.
+        let found = all.filter_map(|p| find(name, p)).min_by_key(|p| p.configured != name)?;
+        Some(self.run(found, found.modifiers.len(), region, &mut Wg::seeded(seed), at))
+    }
+
+    /// The names of the features [`place_one`](Self::place_one) knows.
+    pub fn feature_names(&self) -> BTreeSet<&str> {
+        let mut names = BTreeSet::new();
+        let mut left: Vec<&Placed> = self.steps.iter().flatten().filter_map(|(_, p)| p.as_ref()).chain(self.pool_features.values()).collect();
+        while let Some(p) = left.pop() {
+            names.extend([p.configured.as_str()].into_iter().filter(|n| !n.is_empty()));
+            left.extend(p.feature.within());
+        }
+        names
+    }
+
     /// Adds the features of the chunk at the middle of `region`, and the parts
     /// in it of the structures given (those with a piece reaching the chunk).
     pub fn decorate_with(&self, region: &mut Region, structures: &[std::sync::Arc<crate::structure::Start>]) {
+        self.decorate_by(region, structures, true);
+    }
+
+    /// Adds only the parts of structures that lie in the chunk at the middle of `region`.
+    pub fn place_structures(&self, region: &mut Region, structures: &[std::sync::Arc<crate::structure::Start>]) {
+        self.decorate_by(region, structures, false);
+    }
+
+    fn decorate_by(&self, region: &mut Region, structures: &[std::sync::Arc<crate::structure::Start>], features: bool) {
         let (origin_x, origin_z) = (region.center.0 * 16, region.center.1 * 16);
         let mut random = Wg::seeded(self.seed);
         let x_scale = random.next_long() | 1;
@@ -2160,7 +2212,7 @@ impl Decorator {
                 }
             }
             region.placing_structure = false;
-            if step >= self.steps.len() {
+            if step >= self.steps.len() || !features {
                 continue;
             }
             let mut indices = BTreeSet::new();

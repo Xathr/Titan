@@ -104,7 +104,7 @@ mod tests {
         let pick = item_named("diamond_pickaxe").unwrap();
         let mut odd = vec![1];
         varint(&mut odd, pick as u32);
-        odd.extend_from_slice(&[1, 0, 9, 1, 2]);
+        odd.extend_from_slice(&[1, 0, 23, 1, 2]);
         assert_eq!(wear(&odd, 1), Wear::Same, "data the server does not read is left alone");
         assert_eq!(wear(&[0], 1), Wear::Same);
     }

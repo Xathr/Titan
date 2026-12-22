@@ -107,7 +107,20 @@ world/
     r.0.0.mca.corrupt  a file Titan could not read, kept for inspection
   playerdata/          one <uuid>.dat per player (game NBT format)
   blockentities.json   sign text
+  datapacks/           data packs, as folders or zips
+  commands.dat         tags, forced chunks, scheduled functions and the like
+  biomes.dat           chunks whose biomes `/fillbiome` changed
+  scoreboard.txt       objectives, scores and teams
+  data/<namespace>/command_storage.dat   what `/data ... storage` keeps (the game's format)
 ```
+
+## Data packs
+
+Put a pack's folder or zip in `datapacks` in the world folder and run `/reload`
+(or restart). Titan reads its functions, tags, predicates, loot tables, recipes
+(crafting and smelting) and advancements. It does not read biomes, dimensions, structures or
+enchantments from packs. `/datapack list`, `enable` and `disable` work as in the
+game. Something in a pack Titan can't read is passed over and named in the log.
 
 Chunks are saved in the game's own Anvil format (`.mca`, NBT, data version
 5136 for Minecraft 26.4), the same as vanilla and Paper. Block states are saved
@@ -119,8 +132,7 @@ A world folder from the game or Paper loads as it is: point `world_dir` at it
 (finished chunks only; blocks Titan does not know become air). Titan saves its
 changed chunks back in the same format, with their blocks, their biomes and their
 block entities: signs, chests, barrels, hoppers, dispensers, droppers, shulker
-boxes, furnaces, spawners and banners (items keep their extra data in a
-Titan-only field as well, which the game passes over). Block entities saved by
+boxes, furnaces, spawners, banners and command blocks. Block entities saved by
 the game or Paper are read back too. The game recalculates light and height
 maps when it loads the chunks.
 
@@ -137,7 +149,7 @@ and offers. A world with no
 The nether and the end are kept in `DIM-1` and `DIM1` inside the world folder, as
 the game keeps them. A world from Paper, which keeps them beside it
 (`world_nether/DIM-1`, `world_the_end/DIM1`), has them read and saved there.
-Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too. Items carry their enchantments, damage, name and repair cost in the game's own `components`, so they survive Paper or the game saving the player (or a chest); anything else an item has is kept in a Titan-only field, which they drop.
+Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too. Items carry their data (enchantments, damage, names, lore, potions, dyes, banner patterns, trims, books, what is in a shulker box or bundle, and more) in the game's own `components`, so it survives Paper or the game saving the player (or a chest). The little Titan does not know is kept in a field of its own, which they drop.
 
 A region file covers 32 by 32 chunks. Each save writes only the chunks that
 changed, onto the end of their region's file, and then points the file's table at

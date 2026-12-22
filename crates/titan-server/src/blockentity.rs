@@ -192,9 +192,55 @@ impl Furnace {
     }
 }
 
+/// What a command block keeps.
+#[derive(Clone, Debug, PartialEq, Default)]
+pub struct Command {
+    pub command: String,
+    /// Whether it runs without redstone ("Always active").
+    pub auto: bool,
+    pub powered: bool,
+    pub condition_met: bool,
+    /// How many times its last run worked: what a comparator beside it reads.
+    pub success: i32,
+    pub track: bool,
+    pub output: Option<String>,
+    pub name: Option<String>,
+    /// The tick it last ran in.
+    pub last: i64,
+}
+
+impl Command {
+    fn to_game(&self) -> Vec<(String, crate::nbt::Tag)> {
+        use crate::nbt::Tag;
+        let flag = |b: bool| Tag::Byte(i8::from(b));
+        let mut out = vec![("Command".to_owned(), Tag::String(self.command.clone())), ("SuccessCount".to_owned(), Tag::Int(self.success)), ("TrackOutput".to_owned(), flag(self.track)), ("UpdateLastExecution".to_owned(), flag(true)), ("powered".to_owned(), flag(self.powered)), ("conditionMet".to_owned(), flag(self.condition_met)), ("auto".to_owned(), flag(self.auto))];
+        out.extend(self.name.clone().map(|n| ("CustomName".to_owned(), Tag::String(n))));
+        out.extend(self.output.clone().filter(|_| self.track).map(|o| ("LastOutput".to_owned(), Tag::String(o))));
+        if self.last > 0 {
+            out.push(("LastExecution".to_owned(), Tag::Long(self.last)));
+        }
+        out
+    }
+
+    fn from_game(tag: &crate::nbt::Tag) -> Self {
+        use crate::nbt::Tag;
+        let text = |k: &str| match tag.get(k) {
+            Some(Tag::String(s)) => Some(s.clone()),
+            Some(t) => t.get("text").and_then(Tag::as_str).map(str::to_owned),
+            None => None,
+        };
+        let flag = |k: &str, usual: bool| tag.get(k).and_then(Tag::as_int).map_or(usual, |v| v != 0);
+        Self { command: text("Command").unwrap_or_default(), auto: flag("auto", false), powered: flag("powered", false), condition_met: flag("conditionMet", false), success: tag.get("SuccessCount").and_then(Tag::as_int).unwrap_or(0), track: flag("TrackOutput", true), output: text("LastOutput"), name: text("CustomName"), last: if let Some(Tag::Long(l)) = tag.get("LastExecution") { *l } else { 0 } }
+    }
+}
+
+/// The id of command blocks in the `block_entity_type` registry.
+pub const COMMAND_TYPE: i32 = 23;
+
 /// Every block entity of the world.
 #[derive(Default)]
 pub struct BlockEntities {
+    commands: Mutex<BTreeMap<Pos, Command>>,
     signs: Mutex<BTreeMap<Pos, Sign>>,
     chests: Mutex<BTreeMap<Pos, Vec<Vec<u8>>>>,
     furnaces: Mutex<BTreeMap<Pos, Furnace>>,
@@ -220,6 +266,44 @@ impl BlockEntities {
         if pos.1 > -4096 {
             self.touched.lock().unwrap_or_else(|e| e.into_inner()).insert((pos.0 >> 4, pos.2 >> 4));
         }
+    }
+
+    fn commands(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Command>> {
+        self.commands.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Makes what a command block put down keeps, if it has nothing yet.
+    pub fn create_command(&self, pos: Pos, auto: bool, track: bool) {
+        self.commands().entry(pos).or_insert_with(|| Command { auto, track, ..Command::default() });
+        self.changed(pos);
+    }
+
+    pub fn command(&self, pos: Pos) -> Option<Command> {
+        self.commands().get(&pos).cloned()
+    }
+
+    /// Where the command blocks are.
+    pub fn commands_at(&self) -> Vec<Pos> {
+        self.commands().keys().copied().collect()
+    }
+
+    /// Changes what a command block keeps.
+    pub fn with_command<R>(&self, pos: Pos, f: impl FnOnce(&mut Command) -> R) -> Option<R> {
+        let out = self.commands().get_mut(&pos).map(f);
+        if out.is_some() {
+            self.changed(pos);
+        }
+        out
+    }
+
+    /// Forgets what a block holds, for it to be told anew ([`take_in_from_game`](Self::take_in_from_game)).
+    pub fn forget_data(&self, pos: Pos) {
+        self.remove(pos);
+    }
+
+    /// Notes that what is at `pos` changed.
+    pub fn touch(&self, pos: Pos) {
+        self.changed(pos);
     }
 
     /// The chunks whose block entities changed since this was last asked.
@@ -367,7 +451,7 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.banners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos) | self.spawners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos).is_some();
+        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.banners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos) | self.spawners.lock().unwrap_or_else(|e| e.into_inner()).remove(&pos).is_some();
         if gone {
             self.changed(pos);
         }
@@ -401,6 +485,11 @@ impl BlockEntities {
             let side = |lines: &[String; 4]| compound([("messages", Tag::List(lines.iter().map(|l| Tag::String(l.clone())).collect())), ("color", Tag::String("black".into())), ("has_glowing_text", Tag::Byte(0))]);
             let mut tag = head(if sign.hanging { "hanging_sign" } else { "sign" }, *pos);
             tag.extend([("front_text".to_owned(), side(&sign.front)), ("back_text".to_owned(), side(&sign.back)), ("is_waxed".to_owned(), Tag::Byte(i8::from(sign.waxed)))]);
+            out.push(Tag::Compound(tag));
+        }
+        for (pos, c) in self.commands().iter().filter(|(p, _)| inside(p)) {
+            let mut tag = head("command_block", *pos);
+            tag.extend(c.to_game());
             out.push(Tag::Compound(tag));
         }
         for (pos, stacks) in self.chests().iter().filter(|(p, _)| inside(p)) {
@@ -456,7 +545,7 @@ impl BlockEntities {
                 }
                 out
             };
-            let known = self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos);
+            let known = self.signs().contains_key(&pos) || self.chests().contains_key(&pos) || self.furnaces().contains_key(&pos) || self.commands().contains_key(&pos);
             if known {
                 continue;
             }
@@ -473,6 +562,9 @@ impl BlockEntities {
                     };
                     let sign = Sign { front: lines("front_text"), back: lines("back_text"), waxed: matches!(tag.get("is_waxed"), Some(Tag::Byte(1))), hanging: id == "hanging_sign" };
                     self.signs().insert(pos, sign);
+                }
+                "command_block" => {
+                    self.commands().insert(pos, Command::from_game(tag));
                 }
                 "chest" | "trapped_chest" | "barrel" | "shulker_box" => {
                     self.chests().insert(pos, stacks(CHEST_SLOTS));
@@ -515,6 +607,8 @@ impl BlockEntities {
         let high = (chunk.0 * 16 + 15, i32::MAX, chunk.1 * 16 + 15);
         let inside = |(x, _, z): &Pos| (low.0..=high.0).contains(x) && (low.2..=high.2).contains(z);
         let mut out: Vec<Entry> = signs.range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, s)| (*pos, s.kind(), s.nbt())).collect();
+        // A command block's command is only shown to one who opens it.
+        out.extend(self.commands().range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, _)| (*pos, COMMAND_TYPE, vec![10, 0])));
         // A banner with no patterns: an empty compound.
         out.extend(self.banners.lock().unwrap_or_else(|e| e.into_inner()).range(low..=high).filter(|pos| inside(pos)).map(|pos| (*pos, BANNER_TYPE, vec![10, 0])));
         out.extend(self.spawners.lock().unwrap_or_else(|e| e.into_inner()).range(low..=high).filter(|(pos, _)| inside(pos)).map(|(pos, c)| (*pos, SPAWNER_TYPE, spawner_nbt(c))));
@@ -556,6 +650,14 @@ impl BlockEntities {
                 this.chests().insert((x, y, z), items);
             }
         }
+        for entry in root.get("commands").and_then(Value::as_array).into_iter().flatten() {
+            let n = |k: &str| entry[k].as_i64().map(|v| v as i32);
+            if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
+                let flag = |k: &str| entry[k].as_bool().unwrap_or(false);
+                let text = |k: &str| entry[k].as_str().map(str::to_owned);
+                this.commands().insert((x, y, z), Command { command: text("command").unwrap_or_default(), auto: flag("auto"), powered: flag("powered"), condition_met: flag("met"), success: n("success").unwrap_or(0), track: flag("track"), output: text("output"), name: text("name"), last: entry["last"].as_i64().unwrap_or(0) });
+            }
+        }
         for entry in root.get("banners").and_then(Value::as_array).into_iter().flatten() {
             if let (Some(x), Some(y), Some(z)) = (entry[0].as_i64(), entry[1].as_i64(), entry[2].as_i64()) {
                 this.banners.lock().unwrap_or_else(|e| e.into_inner()).insert((x as i32, y as i32, z as i32));
@@ -588,7 +690,8 @@ impl BlockEntities {
         let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
         let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind })).collect();
         let ender: serde_json::Map<String, Value> = self.ender.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(player, items)| (player.clone(), json!(items.iter().map(|i| to_hex(i)).collect::<Vec<_>>()))).collect();
-        let text = serde_json::to_string(&json!({ "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "crops": self.crops().iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "banners": self.banners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "spawners": self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|((x, y, z), c)| json!([x, y, z, c])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
+        let commands: Vec<Value> = self.commands().iter().map(|((x, y, z), c)| json!({ "x": x, "y": y, "z": z, "command": c.command, "auto": c.auto, "powered": c.powered, "met": c.condition_met, "success": c.success, "track": c.track, "output": c.output, "name": c.name, "last": c.last })).collect();
+        let text = serde_json::to_string(&json!({ "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "crops": self.crops().iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "banners": self.banners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "spawners": self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|((x, y, z), c)| json!([x, y, z, c])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)

@@ -16,6 +16,8 @@ use crate::pathfind;
 use crate::physics;
 use crate::state::Shared;
 
+pub mod script;
+
 /// Animals farther than this from every player are removed.
 /// Beyond this a creature nobody is near goes at once (as in the game).
 const DESPAWN_DISTANCE: f64 = 128.0;
@@ -543,7 +545,7 @@ fn witch_drinks(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) {
         m.path.clear();
         if m.view.drinking == 0 {
             match m.view.drink {
-                HEALING => m.health = (m.health + 4.0).min(m.kind.health()),
+                HEALING => m.health = (m.health + 4.0).min(m.most_health()),
                 SWIFTNESS => m.view.swift_until = ticks + 3600,
                 FIRE_RESISTANCE => m.view.fireproof_until = ticks + 3600,
                 _ => {}
@@ -557,7 +559,7 @@ fn witch_drinks(shared: &Shared, m: &mut Mob, ticks: i64, rng: &mut Rng) {
         Some(WATER_BREATHING)
     } else if rng.unit() < 0.15 && m.burning > 0 && m.view.fireproof_until <= ticks {
         Some(FIRE_RESISTANCE)
-    } else if rng.unit() < 0.05 && m.health < m.kind.health() {
+    } else if rng.unit() < 0.05 && m.health < m.most_health() {
         Some(HEALING)
     } else if rng.unit() < 0.5 && far_target && m.view.swift_until <= ticks {
         Some(SWIFTNESS)
@@ -653,6 +655,7 @@ fn bow_user(kind: Kind) -> bool {
 /// near), draws for a second and looses, and waits two seconds (one on hard; the
 /// bogged and the parched longer) before drawing again.
 fn archer(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), sound_name: &str, rng: &mut Rng) {
+    let speed = m.speed();
     let v = &mut m.view;
     let eye = (m.pos.0, m.pos.1 + m.kind.attr().eye, m.pos.2);
     let seen = in_sight(shared, eye, (p.0, p.1 + 1.62, p.2));
@@ -686,7 +689,7 @@ fn archer(shared: &Shared, m: &mut Mob, p: (f64, f64, f64), sound_name: &str, rn
         } else if d2 < radius2 * 0.25 {
             v.strafe_back = true;
         }
-        v.strafe = Some((if v.strafe_cw { 0.5 } else { -0.5 }, if v.strafe_back { -0.5 } else { 0.5 }, m.kind.attr().speed * speed_mod));
+        v.strafe = Some((if v.strafe_cw { 0.5 } else { -0.5 }, if v.strafe_back { -0.5 } else { 0.5 }, speed * speed_mod));
         // It faces its target as it circles.
         m.yaw = (-(p.0 - m.pos.0)).atan2(p.2 - m.pos.2).to_degrees() as f32;
     }
@@ -799,7 +802,7 @@ fn gait_speed(m: &Mob, gait: Gait) -> f64 {
         Kind::Frog | Kind::Axolotl | Kind::Slime | Kind::MagmaCube | Kind::SulfurCube | Kind::Breeze | Kind::Giant | Kind::Guardian | Kind::ElderGuardian | Kind::Wither | Kind::Allay | Kind::Ghast | Kind::HappyGhast | Kind::Blaze | Kind::Shulker => 0.2,
         // An enderman after someone runs half as fast again.
         Kind::Enderman if gait == Gait::Chase => 0.45,
-        _ => m.kind.attr().speed,
+        _ => m.speed(),
     };
     // A baby monster is half as fast again.
     // Swiftness (a witch's own potion) is a fifth faster.
@@ -1687,6 +1690,8 @@ struct Mob {
     /// The name a name tag gave it, and a tamed wolf's or cat's collar colour.
     name: Option<String>,
     collar: u8,
+    /// What commands put on it.
+    marks: Marks,
     id: i32,
     uuid: Uuid,
     kind: Kind,
@@ -1907,6 +1912,60 @@ fn obituary(m: &Mob, (cause, by): Cause) -> Option<Obituary> {
     Some((m.owner?, called, cause, by))
 }
 
+/// What commands put on a creature: tags (`/tag`), and the switches of its NBT.
+#[derive(Clone, Debug, PartialEq, Default)]
+struct Marks {
+    tags: Vec<String>,
+    /// Bits of [`SWITCHES`], in order.
+    set: u8,
+    /// Its own movement speed, most health and scale, where not its kind's.
+    speed: Option<f64>,
+    most_health: Option<f64>,
+    scale: Option<f64>,
+}
+
+/// The switches: their names in a creature's NBT.
+const SWITCHES: [&str; 7] = ["NoAI", "Silent", "Invulnerable", "CustomNameVisible", "Glowing", "PersistenceRequired", "NoGravity"];
+const NO_AI: u8 = 1;
+const SILENT: u8 = 2;
+const INVULNERABLE: u8 = 4;
+const NAME_SHOWN: u8 = 8;
+const GLOWING: u8 = 16;
+const STAYS: u8 = 32;
+
+impl Marks {
+    /// These, without the attributes that are only what its kind has.
+    fn beside(self, kind: Kind) -> Self {
+        let attr = kind.attr();
+        Self { speed: self.speed.filter(|v| (v - attr.speed).abs() > 1e-6), most_health: self.most_health.filter(|v| (v - f64::from(kind.health())).abs() > 1e-6), scale: self.scale.filter(|v| *v != 1.0), ..self }
+    }
+
+    fn has(&self, switch: u8) -> bool {
+        self.set & switch != 0
+    }
+
+    fn to_game(&self) -> Vec<(String, crate::nbt::Tag)> {
+        use crate::nbt::Tag;
+        let mut out: Vec<(String, Tag)> = SWITCHES.iter().enumerate().filter(|(i, _)| self.set & (1 << i) != 0).map(|(_, n)| ((*n).to_owned(), Tag::Byte(1))).collect();
+        if !self.tags.is_empty() {
+            out.push(("Tags".to_owned(), Tag::List(self.tags.iter().cloned().map(Tag::String).collect())));
+        }
+        let own: Vec<Tag> = [("movement_speed", self.speed), ("max_health", self.most_health), ("scale", self.scale)].iter().filter_map(|(n, v)| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{n}"))), ("base", Tag::Double((*v)?))]))).collect();
+        if !own.is_empty() {
+            out.push(("attributes".to_owned(), Tag::List(own)));
+        }
+        out
+    }
+
+    fn from_game(tag: &crate::nbt::Tag) -> Self {
+        use crate::nbt::Tag;
+        let set = SWITCHES.iter().enumerate().filter(|(_, n)| tag.get(n).and_then(Tag::as_int).is_some_and(|v| v != 0)).map(|(i, _)| 1 << i).sum();
+        let tags = tag.get("Tags").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(Tag::as_str).map(str::to_owned).collect();
+        let own = |name: &str| tag.get("attributes").and_then(Tag::as_list).unwrap_or(&[]).iter().find(|a| a.get("id").and_then(Tag::as_str).is_some_and(|i| i.trim_start_matches("minecraft:") == name)).and_then(|a| a.get("base")).and_then(crate::script::snbt::number);
+        Self { tags, set, speed: own("movement_speed"), most_health: own("max_health"), scale: own("scale") }
+    }
+}
+
 /// A structure creature put away while nobody is near.
 #[derive(Clone, Debug, PartialEq)]
 struct Kept {
@@ -1930,11 +1989,13 @@ struct Kept {
     /// Its name from a name tag; a pet's collar colour.
     name: Option<String>,
     collar: u8,
+    uuid: Uuid,
+    marks: Marks,
 }
 
 impl Kept {
     fn of(m: &Mob) -> Self {
-        Self { kind: m.kind, pos: m.pos, health: m.health, look: m.look, trader: m.trader.clone(), saddled: m.saddled, sheared: m.sheared, tamed: m.tamed, owner: m.owner, bed: m.bed, work: m.work, gear: m.gear.clone(), carry: m.carry.clone(), baby: m.baby, name: m.name.clone(), collar: m.collar }
+        Self { kind: m.kind, pos: m.pos, health: m.health, look: m.look, trader: m.trader.clone(), saddled: m.saddled, sheared: m.sheared, tamed: m.tamed, owner: m.owner, bed: m.bed, work: m.work, gear: m.gear.clone(), carry: m.carry.clone(), baby: m.baby, name: m.name.clone(), collar: m.collar, uuid: m.uuid, marks: m.marks.clone() }
     }
 
     /// The creature as the game saves an entity.
@@ -1944,9 +2005,9 @@ impl Kept {
             let v = u.as_u128();
             Tag::IntArray(vec![(v >> 96) as i32, (v >> 64) as i32, (v >> 32) as i32, v as i32])
         };
-        // A steady id for the same creature in the same place, so a file with nothing new is not written again.
+        // One kept by an older Titan has no id of its own: a steady one by its place.
         let bits = (self.pos.0.to_bits() ^ self.pos.1.to_bits().rotate_left(21) ^ self.pos.2.to_bits().rotate_left(42)) as u128;
-        let uuid = Uuid::from_u128((bits << 64 | u128::from(self.kind as u32)) & !(0xF000u128 << 64) | (0x4000u128 << 64));
+        let uuid = if self.uuid.is_nil() { Uuid::from_u128((bits << 64 | u128::from(self.kind as u32)) & !(0xF000u128 << 64) | (0x4000u128 << 64)) } else { self.uuid };
         let mut tag = vec![
             ("id".to_owned(), Tag::String(format!("minecraft:{}", self.kind.name()))),
             ("Pos".to_owned(), Tag::List(vec![Tag::Double(self.pos.0), Tag::Double(self.pos.1), Tag::Double(self.pos.2)])),
@@ -1954,8 +2015,12 @@ impl Kept {
             ("Rotation".to_owned(), Tag::List(vec![Tag::Float(0.0), Tag::Float(0.0)])),
             ("UUID".to_owned(), int_uuid(uuid)),
             ("Health".to_owned(), Tag::Float(self.health)),
-            ("PersistenceRequired".to_owned(), Tag::Byte(1)),
         ];
+        tag.extend(self.marks.to_game());
+        // Those Titan keeps, the game is to keep too.
+        if !self.marks.has(STAYS) {
+            tag.push(("PersistenceRequired".to_owned(), Tag::Byte(1)));
+        }
         if let Some(name) = &self.name {
             tag.push(("CustomName".to_owned(), Tag::String(name.clone())));
         }
@@ -2121,7 +2186,7 @@ impl Kept {
             Some(Tag::Byte(c)) if (0..16).contains(c) => *c as u8,
             _ => RED,
         };
-        Some(Kept { kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some(), owner, bed: None, work: None, gear, carry: None, baby, name, collar })
+        Some(Kept { kind, pos: (x, y, z), health, look, trader, saddled, sheared, tamed: owner.is_some(), owner, bed: None, work: None, gear, carry: None, baby, name, collar, uuid: tag.get("UUID").and_then(uuid_of).unwrap_or_default(), marks: Marks { set: Marks::from_game(tag).set & !STAYS, ..Marks::from_game(tag).beside(kind) } })
     }
 
     /// The fields after the owner in `creatures.txt`: bed, workstation, gear, what is carried, baby time,
@@ -2132,7 +2197,8 @@ impl Kept {
         let carry = self.carry.as_ref().map_or_else(|| "-".to_owned(), |c| c.iter().map(|b| format!("{b:02x}")).collect());
         // The name is written as its bytes in hex, so spaces in it do not split the line.
         let name = self.name.as_ref().map_or_else(|| "-".to_owned(), |n| n.bytes().map(|b| format!("{b:02x}")).collect());
-        format!("{} {} {gear} {carry} {} {name} {}", spot(self.bed), spot(self.work), self.baby, self.collar)
+        let tags = if self.marks.tags.is_empty() { "-".to_owned() } else { self.marks.tags.iter().map(|t| t.bytes().map(|b| format!("{b:02x}")).collect::<String>()).collect::<Vec<_>>().join(",") };
+        format!("{} {} {gear} {carry} {} {name} {} {} {} {tags}", spot(self.bed), spot(self.work), self.baby, self.collar, self.uuid.simple(), self.marks.set) + &format!(" {}", [self.marks.speed, self.marks.most_health, self.marks.scale].map(|v| v.map_or_else(|| "-".to_owned(), |v| v.to_string())).join(","))
     }
 
     fn read_extra(&mut self, words: &[&str]) {
@@ -2150,7 +2216,12 @@ impl Kept {
         }).unwrap_or_default();
         self.carry = words.get(3).filter(|c| **c != "-" && c.len() % 2 == 0).and_then(|c| (0..c.len()).step_by(2).map(|i| u8::from_str_radix(&c[i..i + 2], 16).ok()).collect());
         self.baby = words.get(4).and_then(|b| b.parse().ok()).unwrap_or(0);
-        self.name = words.get(5).filter(|n| **n != "-" && n.len() % 2 == 0).and_then(|n| (0..n.len()).step_by(2).map(|i| u8::from_str_radix(&n[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()).and_then(|b| String::from_utf8(b).ok());
+        let text = |n: &str| (n.len() % 2 == 0 && n.is_ascii()).then(|| (0..n.len()).step_by(2).map(|i| u8::from_str_radix(&n[i..i + 2], 16).ok()).collect::<Option<Vec<u8>>>()).flatten().and_then(|b| String::from_utf8(b).ok());
+        self.name = words.get(5).filter(|n| **n != "-").and_then(|n| text(n));
+        self.uuid = words.get(7).and_then(|u| Uuid::parse_str(u).ok()).unwrap_or_default();
+        let mut own = words.get(10).map(|w| w.split(',').map(|v| v.parse::<f64>().ok()).collect::<Vec<_>>()).unwrap_or_default().into_iter();
+        let mut next = || own.next().flatten();
+        self.marks = Marks { speed: next(), most_health: next(), scale: next(), set: words.get(8).and_then(|s| s.parse().ok()).unwrap_or(0), tags: words.get(9).filter(|t| **t != "-").map(|t| t.split(',').filter_map(text).collect()).unwrap_or_default() };
         self.collar = words.get(6).and_then(|c| c.parse().ok()).filter(|c| *c < 16).unwrap_or(RED);
     }
 }
@@ -2222,7 +2293,7 @@ impl State {
                         let look = int(8).unwrap_or(2);
                         let trader = parts.get(9).and_then(|t| crate::trades::Trader::from_token(t)).map(Box::new);
                         let flags = parts.get(10).copied().unwrap_or("-");
-                        let mut kept = Kept { kind, pos: (x, y, z), health: health as f32, look, trader, saddled: flags.contains('s'), sheared: flags.contains('h'), tamed: flags.contains('t'), owner: parts.get(11).and_then(|o| Uuid::parse_str(o).ok()), bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED };
+                        let mut kept = Kept { kind, pos: (x, y, z), health: health as f32, look, trader, saddled: flags.contains('s'), sheared: flags.contains('h'), tamed: flags.contains('t'), owner: parts.get(11).and_then(|o| Uuid::parse_str(o).ok()), bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
                         kept.read_extra(parts.get(12..).unwrap_or(&[]));
                         self.away.entry((cx, cz)).or_default().push(kept);
                     }
@@ -2719,7 +2790,7 @@ impl Mobs {
             // Its food heals it when hurt; at full health it is ready to breed (the game's
             // `mobInteract`). A dye is for its collar, not for sitting down.
             if let Some(food) = held.filter(|f| m.kind.eats(f)) {
-                let most = if m.kind == Kind::Wolf { 40.0 } else { m.kind.health() };
+                let most = if m.kind == Kind::Wolf { 40.0 } else { m.most_health() };
                 if m.health < most {
                     let heal = if m.kind == Kind::Wolf { 2.0 * wolf_food(food).unwrap_or(1.0) } else { 2.0 };
                     m.health = (m.health + heal).min(most);
@@ -3200,6 +3271,9 @@ impl Mobs {
             if m.tamed {
                 titan_protocol::encode_typed(out, &tame_data(m))?;
             }
+            if let Some(scale) = m.marks.scale {
+                out.extend(crate::effects::attribute_packet(m.id, &[(30, scale, Vec::new())]));
+            }
             // Its variety: a sheep's colour (and whether it is shorn), a cat's coat and so on.
             let variety = variety_data(m);
             if !variety.is_empty() {
@@ -3406,6 +3480,10 @@ impl Mobs {
         if m.charge > 0 && m.kind == Kind::Wither {
             return true;
         }
+        // One made so by a command is hurt only by a player in creative and by `/kill`.
+        if m.marks.has(INVULNERABLE) && cause != "generic_kill" && !by.is_some_and(|b| shared.players.in_creative(b.0)) {
+            return true;
+        }
         // A warden climbing out or digging down cannot be hurt.
         if m.kind == Kind::Warden && m.view.pose.is_some_and(|(pose, _)| pose != POSE_ROARING) {
             return true;
@@ -3458,7 +3536,7 @@ impl Mobs {
         }
         if m.kind.boss() {
             use titan_protocol::packets::play::{BossChange, BossEvent};
-            let change = if m.health <= 0.0 { BossChange::Remove } else { BossChange::Progress((m.health / m.kind.health()).max(0.0)) };
+            let change = if m.health <= 0.0 { BossChange::Remove } else { BossChange::Progress((m.health / m.most_health()).max(0.0)) };
             shared.players.broadcast(frame(&BossEvent { id: m.uuid, change }));
         }
         if m.health <= 0.0 {
@@ -3721,7 +3799,7 @@ impl Mobs {
                 }
                 continue;
             }
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), name: None, collar: RED };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), name: None, collar: RED, marks: Marks::default() };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             let mut m = Mob { look, collar, ..m };
@@ -3845,10 +3923,15 @@ impl Mobs {
             }
             let nearest = players.iter().map(|p| (p.0 - m.pos.0).powi(2) + (p.1 - m.pos.1).powi(2) + (p.2 - m.pos.2).powi(2)).fold(f64::MAX, f64::min).sqrt();
             m.idle = if m.hunting || m.hurt > 0 { 0 } else { m.idle.saturating_add(1) };
+            // One told to think of nothing (`NoAI`) stays just as it is.
+            if m.marks.has(NO_AI) && nearest < DESPAWN_DISTANCE {
+                m.hurt = m.hurt.saturating_sub(1);
+                continue;
+            }
             // A wild, unnamed monster nobody is near, left idle for half a minute, may wander off now and
             // then (one chance in 800 a tick, as in the game), so the ones out of sight do not
             // use up the room for more.
-            if m.idle > 600 && m.home.is_none() && m.name.is_none() && m.dead == 0 && m.kind.category() != Category::Creature && !m.kind.boss() && m.kind != Kind::Warden && !m.kind.raider() && nearest > 32.0 && rng.next() % 800 == 0 {
+            if m.idle > 600 && m.home.is_none() && m.name.is_none() && !m.marks.has(STAYS) && m.dead == 0 && m.kind.category() != Category::Creature && !m.kind.boss() && m.kind != Kind::Warden && !m.kind.raider() && nearest > 32.0 && rng.next() % 800 == 0 {
                 gone.push(m.id);
                 continue;
             }
@@ -4690,14 +4773,14 @@ impl Mobs {
                     }
                 }
             }
-            if m.chatter == 0 {
+            if m.chatter == 0 && !m.marks.has(SILENT) {
                 m.chatter = rng.range(200.0, 600.0) as u32;
                 if let Some(sound) = crate::sounds::id(m.kind.ambient()) {
                     let source = if m.kind.hostile() { sound_source::HOSTILE } else { sound_source::NEUTRAL };
                     shared.players.broadcast_near(frame(&EntitySound { sound, source, entity_id: m.id, volume: 1.0, pitch: 1.0 }), cell(m.pos.0), cell(m.pos.2));
                 }
             } else {
-                m.chatter -= 1;
+                m.chatter = m.chatter.saturating_sub(1);
             }
             m.dirty = false;
             look_about(m, &players, rng);
@@ -4776,7 +4859,7 @@ impl Mobs {
         let mut turned: Vec<Infected> = Vec::new();
         for (id, damage, from, cause) in blows {
             let Some(m) = list.iter_mut().find(|m| m.id == id && m.dead == 0) else { continue };
-            if m.hurt > 0 || m.charge > 0 {
+            if m.hurt > 0 || m.charge > 0 || m.marks.has(INVULNERABLE) {
                 continue;
             }
             let (armor, toughness) = armor_of(&m.gear);
@@ -5081,7 +5164,7 @@ fn step(shared: &Shared, m: &mut Mob, rng: &mut Rng) {
                     m.repath -= 1;
                 }
                 let speed = match m.view.speed_mod {
-                    Some(f) => m.kind.attr().speed * f,
+                    Some(f) => m.speed() * f,
                     None => gait_speed(m, if m.panic > 0 { Gait::Panic } else if m.hunting { Gait::Chase } else { Gait::Stroll }),
                 };
                 // A point of the path is reached once the body is about over it (the game's
@@ -7341,7 +7424,7 @@ fn walker_of(shared: &Shared, m: &Mob) -> pathfind::Walker {
     // Willing to drop three blocks; one after a quarry more, the healthier it is
     // and the harder the game (the game's `getMaxFallDistance`).
     let max_fall = if m.hunting {
-        let spare = (m.health - m.kind.health() * 0.33) as i32 - (3 - i32::from(shared.rules.difficulty())) * 4;
+        let spare = (m.health - m.most_health() * 0.33) as i32 - (3 - i32::from(shared.rules.difficulty())) * 4;
         3 + spare.max(0)
     } else {
         3
@@ -8239,7 +8322,7 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 if let Some(kept) = state.away.remove(&(cx, cz)) {
                     for k in kept {
                         let m = make(shared, k.kind, k.pos, Some((cx, cz)), &mut state.rng);
-                        let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, sheared: k.sheared, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, baby: k.baby, name: k.name, collar: k.collar, ..m };
+                        let m = Mob { health: k.health, look: k.look, trader: k.trader, saddled: k.saddled, sheared: k.sheared, tamed: k.tamed, owner: k.owner, bed: k.bed, work: k.work, carry: k.carry, baby: k.baby, name: k.name, collar: k.collar, marks: k.marks, uuid: if k.uuid.is_nil() { m.uuid } else { k.uuid }, ..m };
                         let mut m = m;
                         if !k.gear.is_empty() {
                             m.gear = k.gear;
@@ -8455,13 +8538,23 @@ impl crate::trades::Origin for Homeland<'_> {
 }
 
 impl Mob {
+    /// How fast it goes, as the game counts it: its own or its kind's.
+    fn speed(&self) -> f64 {
+        self.marks.speed.unwrap_or(self.kind.attr().speed)
+    }
+
+    /// The most health it can have.
+    fn most_health(&self) -> f32 {
+        self.marks.most_health.map_or_else(|| self.kind.health(), |h| h as f32)
+    }
+
     /// Where it is kept while no player is near, if it is kept at all: a creature of a
     /// structure, or a tamed or saddled one, where it belongs; an animal the game keeps
     /// (see `Kind::kept_when_far`; a chicken carrying a jockey is not) or a named one, where it is.
     fn kept_home(&self) -> Option<(i32, i32)> {
         self.home.or_else(|| {
             let jockey = self.kind == Kind::Chicken && !self.passengers.is_empty();
-            (self.kind.kept_when_far() && !jockey || self.name.is_some()).then(|| (cell(self.pos.0) >> 4, cell(self.pos.2) >> 4))
+            (self.kind.kept_when_far() && !jockey || self.name.is_some() || self.marks.has(STAYS)).then(|| (cell(self.pos.0) >> 4, cell(self.pos.2) >> 4))
         })
     }
 }
@@ -8474,7 +8567,7 @@ const PANDA_GENES: [&str; 7] = ["normal", "lazy", "worried", "playful", "brown",
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), name: None, collar: RED };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), name: None, collar: RED, marks: Marks::default() };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     // A zombie villager has the look of the biome it is in and any job (a nitwit and none
@@ -8630,6 +8723,14 @@ fn variety_data(m: &Mob) -> Vec<DataEntry> {
     if m.name.is_some() {
         entries.push(DataEntry::Name(m.name.clone()));
     }
+    for (switch, place) in [(NAME_SHOWN, 3), (SILENT, 4)] {
+        if m.marks.has(switch) {
+            entries.push(DataEntry::Bool(place, true));
+        }
+    }
+    if m.marks.has(GLOWING) {
+        entries.push(DataEntry::Byte(0, 0x40));
+    }
     // A collar's colour (each of their own places in the data), when not the red it starts as.
     match m.kind {
         Kind::Wolf if m.collar != RED => entries.push(DataEntry::Int(21, i32::from(m.collar))),
@@ -8753,7 +8854,7 @@ fn equipment(kind: Kind, difficulty: u8, rng: &mut Rng) -> Vec<(u8, &'static str
 /// A boss's bar, shown to everyone in its dimension.
 fn boss_bar(m: &Mob) -> titan_protocol::packets::play::BossEvent {
     use titan_protocol::packets::play::{BossChange, BossEvent};
-    BossEvent { id: m.uuid, change: BossChange::Add { title: "Wither".to_owned(), progress: (m.health / m.kind.health()).clamp(0.0, 1.0), color: 5, notches: 0, flags: 1 } }
+    BossEvent { id: m.uuid, change: BossChange::Add { title: "Wither".to_owned(), progress: (m.health / m.most_health()).clamp(0.0, 1.0), color: 5, notches: 0, flags: 1 } }
 }
 
 /// How a tamed creature shows it: a horse's tamed flag, or a wolf's or cat's
@@ -9105,13 +9206,13 @@ mod tests {
     fn structure_creatures_and_spawners_are_kept_in_a_file() {
         let mut state = State { list: Vec::new(), rng: Rng(7), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default() };
         state.settled.insert((3, -4));
-        state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED }]);
+        state.away.insert((3, -4), vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() }]);
         state.spawners.insert((10, 20, 30), (Kind::CaveSpider, 5));
         let text = state.to_text();
         let mut back = State { list: Vec::new(), rng: Rng(9), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default() };
         back.read_text(&text);
         assert!(back.peopled.contains(&(3, -4)) && back.settled.contains(&(3, -4)));
-        assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED }]);
+        assert_eq!(back.away[&(3, -4)], vec![Kept { kind: Kind::Evoker, pos: (50.5, 70.0, -60.5), health: 12.0, look: 2, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(7)), bed: Some((1, -60, 2)), work: None, gear: vec![(6, "blue_harness"), (0, "iron_axe")], carry: Some(crate::drops::stack_of(crate::drops::item_named("bread").unwrap(), 12)), baby: 900, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() }]);
         assert_eq!(back.spawners[&(10, 20, 30)].0, Kind::CaveSpider);
     }
 
@@ -10675,7 +10776,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), name: None, collar: RED }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), name: None, collar: RED, marks: Marks::default() }
     }
 
     #[test]
@@ -11056,12 +11157,12 @@ mod tests {
         {
             let mut state = mobs.state();
             let trader = crate::trades::Trader::at_level(farmer, 3, &mut |n| n - 1, &mut crate::trades::Plains);
-            let villager = Kept { kind: Kind::Villager, pos: (40.5, 70.0, 50.5), health: 18.0, look: 3, trader: Some(Box::new(trader)), saddled: false, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED };
-            let wolf = Kept { kind: Kind::Wolf, pos: (-600.5, 64.0, 9.5), health: 8.0, look: 2, trader: None, saddled: false, sheared: false, tamed: true, owner: Some(owner), bed: None, work: None, gear: Vec::new(), carry: None, baby: 1200, name: None, collar: RED };
+            let villager = Kept { kind: Kind::Villager, pos: (40.5, 70.0, 50.5), health: 18.0, look: 3, trader: Some(Box::new(trader)), saddled: false, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
+            let wolf = Kept { kind: Kind::Wolf, pos: (-600.5, 64.0, 9.5), health: 8.0, look: 2, trader: None, saddled: false, sheared: false, tamed: true, owner: Some(owner), bed: None, work: None, gear: Vec::new(), carry: None, baby: 1200, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
             state.away.entry((2, 3)).or_default().push(villager);
             state.away.entry((-38, 0)).or_default().push(wolf);
-            let horse = Kept { kind: Kind::Horse, pos: (44.5, 70.0, 50.5), health: 25.0, look: 258, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(owner), bed: None, work: None, gear: vec![(6, "iron_horse_armor")], carry: None, baby: 0, name: None, collar: RED };
-            let sheep = Kept { kind: Kind::Sheep, pos: (46.5, 70.0, 50.5), health: 8.0, look: 14, trader: None, saddled: false, sheared: true, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED };
+            let horse = Kept { kind: Kind::Horse, pos: (44.5, 70.0, 50.5), health: 25.0, look: 258, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(owner), bed: None, work: None, gear: vec![(6, "iron_horse_armor")], carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
+            let sheep = Kept { kind: Kind::Sheep, pos: (46.5, 70.0, 50.5), health: 8.0, look: 14, trader: None, saddled: false, sheared: true, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
             state.away.entry((2, 3)).or_default().extend([horse, sheep]);
         }
         mobs.save_for_the_game(&dir).unwrap();
@@ -11182,7 +11283,7 @@ mod tests {
         assert_eq!(zombie.name.as_deref(), Some("Old Bones"), "the name, spaces and all, read back");
         // And in the game's files: the name and collar, and a named creature is taken in
         // even with nothing else marking it to stay.
-        let wolf = Kept { kind: Kind::Wolf, pos: (3.5, 70.0, 1.5), health: 20.0, look: 3, trader: None, saddled: false, sheared: false, tamed: true, owner: Some(owner), bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: Some("Rex".to_owned()), collar: 11 };
+        let wolf = Kept { kind: Kind::Wolf, pos: (3.5, 70.0, 1.5), health: 20.0, look: 3, trader: None, saddled: false, sheared: false, tamed: true, owner: Some(owner), bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: Some("Rex".to_owned()), collar: 11, uuid: Uuid::nil(), marks: Marks::default() };
         let mut rng = Rng(1);
         let tag = wolf.to_game();
         assert_eq!(tag.get("CollarColor"), Some(&crate::nbt::Tag::Byte(11)));
@@ -11201,7 +11302,7 @@ mod tests {
         let config = crate::config::Config { world_dir: dir.clone(), world_type: "flat".to_owned(), online_mode: false, plugins: false, ..Default::default() };
         let overworld = Shared::new(config.clone(), Default::default()).unwrap().with_nether().unwrap();
         let nether = overworld.other().unwrap();
-        let strider = Kept { kind: Kind::Strider, pos: (20.5, 40.0, 20.5), health: 15.0, look: 2, trader: None, saddled: true, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED };
+        let strider = Kept { kind: Kind::Strider, pos: (20.5, 40.0, 20.5), health: 15.0, look: 2, trader: None, saddled: true, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
         nether.mobs.state().away.entry((1, 1)).or_default().push(strider);
         let folder = nether.folder().unwrap();
         assert_eq!(folder, dir.join("DIM-1"));
@@ -11221,12 +11322,12 @@ mod tests {
         let librarian = crate::trades::PROFESSIONS.iter().position(|p| *p == "librarian").unwrap() as u8;
         let mut trader = crate::trades::Trader::at_level(librarian, 2, &mut roll, &mut crate::trades::Plains);
         trader.offers[0].uses = 3;
-        let villager = Kept { kind: Kind::Villager, pos: (1.5, 70.0, 1.5), health: 20.0, look: 4, trader: Some(Box::new(trader.clone())), saddled: false, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED };
-        let sheep = Kept { kind: Kind::Sheep, pos: (2.5, 70.0, 1.5), health: 8.0, look: 14, trader: None, saddled: false, sheared: true, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED };
-        let cat = Kept { kind: Kind::Cat, pos: (3.5, 70.0, 1.5), health: 10.0, look: 3, trader: None, saddled: false, sheared: false, tamed: true, owner: Some(Uuid::from_u128(9)), bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED };
-        let horse = Kept { kind: Kind::Horse, pos: (4.5, 70.0, 1.5), health: 25.0, look: 258, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(9)), bed: None, work: None, gear: vec![(6, "iron_horse_armor")], carry: None, baby: 0, name: None, collar: RED };
-        let panda = Kept { kind: Kind::Panda, pos: (5.5, 70.0, 1.5), health: 20.0, look: 1 | 6 << 8, trader: None, saddled: false, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED };
-        let zombie = Kept { kind: Kind::Zombie, pos: (6.5, 70.0, 1.5), health: 20.0, look: 0, trader: None, saddled: false, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: vec![(0, "iron_sword"), (5, "golden_helmet")], carry: None, baby: 0, name: None, collar: RED };
+        let villager = Kept { kind: Kind::Villager, pos: (1.5, 70.0, 1.5), health: 20.0, look: 4, trader: Some(Box::new(trader.clone())), saddled: false, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
+        let sheep = Kept { kind: Kind::Sheep, pos: (2.5, 70.0, 1.5), health: 8.0, look: 14, trader: None, saddled: false, sheared: true, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
+        let cat = Kept { kind: Kind::Cat, pos: (3.5, 70.0, 1.5), health: 10.0, look: 3, trader: None, saddled: false, sheared: false, tamed: true, owner: Some(Uuid::from_u128(9)), bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
+        let horse = Kept { kind: Kind::Horse, pos: (4.5, 70.0, 1.5), health: 25.0, look: 258, trader: None, saddled: true, sheared: false, tamed: true, owner: Some(Uuid::from_u128(9)), bed: None, work: None, gear: vec![(6, "iron_horse_armor")], carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
+        let panda = Kept { kind: Kind::Panda, pos: (5.5, 70.0, 1.5), health: 20.0, look: 1 | 6 << 8, trader: None, saddled: false, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
+        let zombie = Kept { kind: Kind::Zombie, pos: (6.5, 70.0, 1.5), health: 20.0, look: 0, trader: None, saddled: false, sheared: false, tamed: false, owner: None, bed: None, work: None, gear: vec![(0, "iron_sword"), (5, "golden_helmet")], carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
         let mut rng = Rng(1);
         for k in [villager, sheep, cat, horse, panda] {
             let back = Kept::from_game(&crate::nbt::read_root(&crate::nbt::write_root(&k.to_game())).unwrap(), &mut rng).unwrap();

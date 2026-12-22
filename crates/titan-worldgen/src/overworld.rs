@@ -713,6 +713,11 @@ impl Overworld {
         self.structures.nearest_for_map(names, x, z, rings, taken, self)
     }
 
+    /// What there is to place by name: structures, pools, templates and features.
+    pub fn structures(&self) -> &crate::structure::Structures {
+        &self.structures
+    }
+
     /// The structures that start in a chunk.
     pub fn structures_starting_in(&self, cx: i32, cz: i32) -> crate::structure::Starts {
         self.structures.starting_in(cx, cz, self)

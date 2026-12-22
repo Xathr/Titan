@@ -101,7 +101,9 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     // Survival digging takes the time the game says it does for this block and tool.
     let (mut breaks_now, mut start_digging) = (false, false);
     if mode == 1 {
-        breaks_now = action.action == BlockAction::StartDestroy;
+        breaks_now = action.action == BlockAction::StartDestroy
+            // Command blocks are only for operators to touch.
+            && !(shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| crate::script::blocks::is_command_block(shared.world.blocks().name_of(s))) && !crate::script::blocks::may(slot));
     } else if mode == 0 && matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) {
         let block = shared.world.block_at(pos.0, pos.1, pos.2).map(|s| shared.world.blocks().name_of(s));
         if let Some(block) = block.filter(|b| crate::mining::breakable(b)) {
@@ -300,6 +302,45 @@ fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), conte
 pub fn break_by_world(shared: &Shared, pos: (i32, i32, i32), state: u16) {
     if shared.edit_block(pos, 0).unwrap_or(false) && shared.world.blocks().fluid_of(state).is_none() {
         drop_for_break(shared, Some(state), pos, None, None, &crate::menu::Stack::EMPTY);
+    }
+}
+
+/// Breaks a block as a player would with nothing in hand: its pieces fly, and it drops
+/// what it would and what it holds (`/setblock ... destroy`).
+pub fn smash(shared: &Shared, pos: (i32, i32, i32), state: u16) {
+    let held = shared.world.entities().chest(pos).or_else(|| shared.world.entities().furnace(pos).map(|f| f.items.to_vec()));
+    shared.players.broadcast(frame(&titan_protocol::packets::play::LevelEvent { event: titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, data: i32::from(state) }));
+    if shared.edit_block(pos, AIR).unwrap_or(false) {
+        shared.world.entities().remove(pos);
+        if shared.world.blocks().fluid_of(state).is_none() {
+            drop_for_break(shared, Some(state), pos, held, None, &crate::menu::Stack::EMPTY);
+        }
+    }
+}
+
+/// Makes what a block just put down keeps besides itself, empty: a chest's slots, a
+/// furnace, a sign's text, a banner, a command block's command.
+pub fn furnish(shared: &Shared, pos: (i32, i32, i32), state: u16) {
+    let kept = shared.world.entities();
+    let name = shared.world.blocks().name_of(state);
+    let mut shown = false;
+    if matches!(name, "chest" | "trapped_chest") {
+        kept.create_chest(pos);
+    } else if let Some((slots, _, _)) = crate::container::box_of(name) {
+        kept.create_box(pos, slots);
+    } else if let Some(kind) = crate::container::furnace_kind(name) {
+        kept.create_furnace_kind(pos, kind);
+    } else if name.ends_with("_banner") {
+        kept.add_banner(pos);
+        shown = true;
+    } else if is_sign(shared.world.blocks(), state) {
+        kept.create(pos, name.contains("hanging"));
+        shown = true;
+    } else if crate::script::blocks::is_command_block(name) {
+        kept.create_command(pos, name == "chain_command_block", shared.rules.on(crate::gamerules::rule::SEND_COMMAND_FEEDBACK));
+    }
+    if shown {
+        shared.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));
     }
 }
 
@@ -636,6 +677,10 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
         }
         return true;
     }
+    if crate::script::blocks::is_command_block(name) && crate::script::blocks::may(slot) && within_reach(slot.position(), click.pos) {
+        crate::script::blocks::open(shared, slot, click.pos);
+        return true;
+    }
     let Some(def) = blocks.def_of(state) else { return false };
     // Redstone parts set by hand: a repeater's delay, a comparator's mode, a
     // note block's note, a daylight detector turned night-side up, dust as a
@@ -762,6 +807,7 @@ fn try_place(
     if !ok
         || !supported(shared, placement.pos, placement.state, false)
         || !shared.world.block_at(x, y - 1, z).is_none_or(|below| placement::ground_suits(blocks.name_of(placement.state), blocks.name_of(below)))
+        || (crate::script::blocks::is_command_block(blocks.name_of(placement.state)) && !crate::script::blocks::may(slot))
         || (solid(blocks, placement.state) && shared.players.occupies(placement.pos))
         || shared.plugins.on_block_place(shared, slot.name(), placement.pos, blocks.name_of(placement.state))
     {
@@ -816,6 +862,9 @@ fn try_place(
                     let _ = shared.edit_block(other, def.with(state, &[("type", container::partner_kind(kind))]));
                 }
             }
+        }
+        if crate::script::blocks::is_command_block(blocks.name_of(placement.state)) {
+            furnish(shared, placement.pos, placement.state);
         }
         // A banner's block entity, so clients draw it.
         if blocks.name_of(placement.state).ends_with("_banner") {

@@ -45,6 +45,15 @@ pub fn inputs(kind: usize) -> Vec<i32> {
     data().cook.get(kind).map(|m| m.keys().copied().collect()).unwrap_or_default()
 }
 
+/// The recipes of data packs, by kind of furnace and item: what it makes, in how many ticks.
+static PACK: std::sync::RwLock<Vec<(usize, i32, i32, u32)>> = std::sync::RwLock::new(Vec::new());
+
+pub fn set_pack_recipes(list: Vec<(usize, i32, i32, u32)>) {
+    if !list.is_empty() || !PACK.read().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        *PACK.write().unwrap_or_else(|e| e.into_inner()) = list;
+    }
+}
+
 /// How many ticks an item burns for, if it is fuel.
 pub fn burn_time(item: i32) -> Option<u32> {
     data().fuel.get(&item).copied()
@@ -52,6 +61,9 @@ pub fn burn_time(item: i32) -> Option<u32> {
 
 /// What a furnace makes of an item and how long that takes.
 pub fn smelts_to(item: i32, kind: u8) -> Option<(i32, u32)> {
+    if let Some((_, _, result, ticks)) = PACK.read().unwrap_or_else(|e| e.into_inner()).iter().find(|r| r.0 == usize::from(kind) && r.1 == item) {
+        return Some((*result, *ticks));
+    }
     // Blast furnaces and smokers cook twice as fast (the game's "fast cooking").
     let (result, ticks) = data().cook.get(usize::from(kind))?.get(&item).copied()?;
     Some((result, if kind == 0 { ticks } else { ticks.div_ceil(2) }))

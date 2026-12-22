@@ -180,23 +180,28 @@ impl WorldBlocks {
             None => (spec, None),
         };
         let name = name.strip_prefix("minecraft:").unwrap_or(name);
+        // (Air is not among the blocks that can be placed.)
+        if name.ends_with("air") {
+            return self.state_of(name).ok_or_else(|| format!("Unknown block: {name}"));
+        }
         let index = self
             .names
             .binary_search_by(|(n, _)| n.as_str().cmp(name))
             .map_err(|_| format!("Unknown block: {name}"))?;
         let state = self.names[index].1;
         let Some(props) = props.filter(|p| !p.is_empty()) else { return Ok(state) };
-        let def = self.def_of(state).ok_or_else(|| format!("{name} has no properties to set"))?;
+        let states = crate::anvil::States::get();
         let mut changes = Vec::new();
         for pair in props.split(',') {
             let (key, value) = pair.split_once('=').ok_or_else(|| format!("Expected property=value, got {pair:?}"))?;
-            let allowed = def.values(key).ok_or_else(|| format!("{name} has no property {key}"))?;
+            let (key, value) = (key.trim(), value.trim());
+            let allowed = states.values(state, key).ok_or_else(|| format!("{name} has no property {key}"))?;
             if !allowed.iter().any(|v| v == value) {
                 return Err(format!("{key} can be {}", allowed.join(", ")));
             }
             changes.push((key, value));
         }
-        Ok(def.with(state, &changes))
+        Ok(states.with(state, &changes))
     }
 
     /// Any block's usual state, by name.
@@ -491,6 +496,9 @@ pub struct World {
     reading: Mutex<()>,
     /// Signs and the like.
     entities: crate::blockentity::BlockEntities,
+    /// The chunks whose biomes `/fillbiome` changed: all of theirs, packed.
+    biome_changes: Mutex<HashMap<(i32, i32), Vec<u8>>>,
+    biomes_dirty: std::sync::atomic::AtomicBool,
     entities_path: Option<std::path::PathBuf>,
     /// Light and biomes worked out for chunks creatures may appear in.
     looked: Mutex<Looked>,
@@ -575,6 +583,8 @@ impl World {
             unloaded: RwLock::default(),
             saving: Mutex::default(),
             reading: Mutex::default(),
+            biome_changes: Mutex::default(),
+            biomes_dirty: std::sync::atomic::AtomicBool::new(false),
             entities: crate::blockentity::BlockEntities::default(),
             entities_path: None,
             looked: Mutex::default(),
@@ -633,6 +643,7 @@ impl World {
         let path = dir.join("blockentities.json");
         world.entities = crate::blockentity::BlockEntities::load(&path);
         world.entities_path = Some(path);
+        world.biome_changes = Mutex::new(Self::load_biome_changes(dir));
         Ok(world)
     }
 
@@ -770,6 +781,11 @@ impl World {
     /// The biome of every block of a chunk, by section: kept on disk with the
     /// chunk once worked out, so the generator is not needed to send it again.
     fn biomes_of(&self, x: i32, z: i32) -> Vec<Vec<i32>> {
+        if let Some(changed) = self.biome_changes.lock().unwrap_or_else(|e| e.into_inner()).get(&(x, z)) {
+            if let Some(biomes) = crate::genstore::decode_biomes(changed) {
+                return biomes;
+            }
+        }
         if let Some(store) = &self.gen_store {
             if let Some(kept) = store.biomes((x, z)) {
                 return kept;
@@ -942,6 +958,10 @@ impl World {
     pub fn save(&self) -> io::Result<SaveStats> {
         let Some(storage) = &self.storage else { return Ok(SaveStats::default()) };
         let _saving = self.saving.lock().unwrap_or_else(|e| e.into_inner());
+        if let Err(err) = self.save_biome_changes() {
+            self.biomes_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+            tracing::error!(%err, "could not save the changed biomes; will try again");
+        }
         if let Some(path) = &self.entities_path {
             if let Err(err) = self.entities.save(path) {
                 tracing::warn!(%err, "could not save the signs");
@@ -970,7 +990,7 @@ impl World {
                 let ground = self.generated(key);
                 let copied = self.read().get(&key).map(|c| c.sections.clone());
                 let block_entities = self.block_entities_of(key);
-                let data = copied.filter(|sections| !block_entities.is_empty() || !Chunk::from_sections(sections.clone()).matches(&ground)).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities));
+                let data = copied.filter(|sections| !block_entities.is_empty() || self.biomes_changed(key) || !Chunk::from_sections(sections.clone()).matches(&ground)).map(|sections| crate::anvil::chunk_data(key.0, key.1, &sections, &self.biomes_of(key.0, key.1), &block_entities));
                 partial.push((key, data));
             }
             match storage.update(region, &partial) {
@@ -1003,7 +1023,7 @@ impl World {
                     .iter()
                     // A chunk that was edited back to how it started needs no space (unless it
                     // holds a chest, a sign or the like).
-                    .filter(|(key, chunk)| block_entities.get(key).is_some_and(|b| !b.is_empty()) || grounds.get(key).is_none_or(|ground| !chunk.matches(ground)))
+                    .filter(|(key, chunk)| block_entities.get(key).is_some_and(|b| !b.is_empty()) || self.biomes_changed(*key) || grounds.get(key).is_none_or(|ground| !chunk.matches(ground)))
                     .map(|(key, chunk)| (key.0, key.1, chunk.sections.as_slice(), biomes.get(key).map_or(&[][..], |b| b.as_slice()), block_entities.get(key).map_or(&[][..], |b| b.as_slice())))
                     .collect();
                 selected.sort_unstable_by_key(|(x, z, _, _, _)| (*x, *z));
@@ -1267,6 +1287,100 @@ impl World {
         found
     }
 
+    /// `/fillbiome`: sets the biome of every block of a box (only where it is one of `only`,
+    /// if told). Returns how many changed.
+    pub fn fill_biome(&self, lo: (i32, i32, i32), hi: (i32, i32, i32), id: i32, only: Option<&[i32]>) -> usize {
+        let mut changed = 0;
+        for cx in lo.0 >> 4..=hi.0 >> 4 {
+            for cz in lo.2 >> 4..=hi.2 >> 4 {
+                let mut biomes = self.biomes_of(cx, cz);
+                let before = changed;
+                for x in lo.0.max(cx * 16)..=hi.0.min(cx * 16 + 15) {
+                    for z in lo.2.max(cz * 16)..=hi.2.min(cz * 16 + 15) {
+                        for y in lo.1..=hi.1 {
+                            let Some(cell) = biomes.get_mut(((y - MIN_Y) >> 4) as usize).and_then(|s| s.get_mut(block_index(x, y, z))) else { continue };
+                            if *cell != id && only.is_none_or(|o| o.contains(cell)) {
+                                *cell = id;
+                                changed += 1;
+                            }
+                        }
+                    }
+                }
+                if changed == before {
+                    continue;
+                }
+                self.biome_changes.lock().unwrap_or_else(|e| e.into_inner()).insert((cx, cz), crate::genstore::encode_biomes(&biomes));
+                self.biomes_dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+                self.looked.lock().unwrap_or_else(|e| e.into_inner()).biomes.remove(&(cx, cz));
+                // The chunk goes into the game's files as well, its biomes with it.
+                let made = self.generated((cx, cz));
+                self.write().entry((cx, cz)).or_insert_with(|| Chunk::from_sections((*made).clone()));
+                if self.storage.is_some() {
+                    self.dirty.lock().unwrap_or_else(|e| e.into_inner()).entry(region_of(cx, cz)).or_default().insert((cx, cz));
+                }
+                self.forget_encoding((cx, cz));
+            }
+        }
+        changed
+    }
+
+    fn biomes_changed(&self, key: (i32, i32)) -> bool {
+        self.biome_changes.lock().unwrap_or_else(|e| e.into_inner()).contains_key(&key)
+    }
+
+    /// What shows a player a chunk's biomes anew.
+    pub fn biome_packet(&self, (x, z): (i32, i32)) -> titan_protocol::packets::play::ChunkBiomes {
+        let mut sections = Vec::new();
+        for cells in self.biomes_of(x, z) {
+            write_biomes(&mut sections, &cells);
+        }
+        titan_protocol::packets::play::ChunkBiomes { chunk: (x, z), sections }
+    }
+
+    /// Reads the biomes `/fillbiome` changed (`biomes.dat`: a chunk, a length and its biomes, over and over).
+    fn load_biome_changes(dir: &Path) -> HashMap<(i32, i32), Vec<u8>> {
+        let Ok(raw) = std::fs::read(dir.join("biomes.dat")) else { return HashMap::new() };
+        let mut all = HashMap::new();
+        let mut at = &raw[..];
+        while let Some((head, rest)) = at.split_at_checked(12) {
+            let n = |i: usize| i32::from_le_bytes([head[i], head[i + 1], head[i + 2], head[i + 3]]);
+            let Some((body, rest)) = rest.split_at_checked(n(8).max(0) as usize) else { break };
+            all.insert((n(0), n(4)), body.to_vec());
+            at = rest;
+        }
+        all
+    }
+
+    fn save_biome_changes(&self) -> io::Result<()> {
+        let Some(path) = self.entities_path.as_ref().map(|p| p.with_file_name("biomes.dat")) else { return Ok(()) };
+        if !self.biomes_dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return Ok(());
+        }
+        let mut out = Vec::new();
+        for ((x, z), body) in self.biome_changes.lock().unwrap_or_else(|e| e.into_inner()).iter() {
+            for n in [*x, *z, body.len() as i32] {
+                out.extend_from_slice(&n.to_le_bytes());
+            }
+            out.extend_from_slice(body);
+        }
+        let temp = path.with_extension("tmp");
+        std::fs::write(&temp, out)?;
+        std::fs::rename(temp, path)
+    }
+
+    /// What `/place` would put at a spot, from the land as it is now.
+    pub fn placed(&self, what: &crate::terrain::Request<'_>, at: (i32, i32, i32), seed: i64) -> Result<crate::terrain::Made, crate::terrain::Unplaced> {
+        self.generator.place(what, at, seed, &|cx, cz| {
+            if !self.is_resident(cx, cz) {
+                return None;
+            }
+            if let Some(chunk) = self.read().get(&(cx, cz)) {
+                return Some(chunk.sections.clone());
+            }
+            Some((*self.generated((cx, cz))).clone())
+        })
+    }
+
     /// The name of the biome at a spot (without `minecraft:`).
     pub fn biome_at(&self, x: i32, y: i32, z: i32) -> String {
         let key = (x >> 4, z >> 4);
@@ -1275,12 +1389,14 @@ impl World {
             let slice = ((y - MIN_Y) >> 4).clamp(0, slices.max(1) as i32 - 1) as usize;
             slice * 64 + ((((y & 15) >> 2) * 4 + ((z & 15) >> 2)) * 4 + ((x & 15) >> 2)) as usize
         };
+        // A chunk whose biomes were changed by hand is kept block by block.
+        let exact = (((y - MIN_Y) >> 4).clamp(0, SECTIONS as i32 - 1) as usize) * SECTION_VOLUME + block_index(x, y, z);
         let kept = {
             let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
             let now = looked.now;
             looked.biomes.get_mut(&key).map(|(asked, biomes)| {
                 *asked = now;
-                biomes.get(cell(biomes.len() / 64)).copied()
+                biomes.get(if biomes.len() == SECTIONS * SECTION_VOLUME { exact } else { cell(biomes.len() / 64) }).copied()
             })
         };
         let id = match kept {
@@ -1288,14 +1404,18 @@ impl World {
             None => {
                 // Worked out once for the chunk, and kept small.
                 let sections = self.biomes_of(key.0, key.1);
+                let changed = self.biomes_changed(key);
                 let mut biomes = Vec::with_capacity(sections.len() * 64);
-                for section in &sections {
+                if changed {
+                    biomes.extend(sections.iter().flatten().map(|b| *b as u8));
+                }
+                for section in sections.iter().filter(|_| !changed) {
                     for q in 0..64usize {
                         let (qy, qz, qx) = (q >> 4, (q >> 2) & 3, q & 3);
                         biomes.push(section.get(((qy * 4) * 16 + qz * 4) * 16 + qx * 4).copied().unwrap_or(0) as u8);
                     }
                 }
-                let id = biomes.get(cell(sections.len())).copied();
+                let id = biomes.get(if changed { exact } else { cell(sections.len()) }).copied();
                 let mut looked = self.looked.lock().unwrap_or_else(|e| e.into_inner());
                 let now = looked.now;
                 looked.biomes.insert(key, (now, biomes));
@@ -1982,7 +2102,7 @@ fn write_light(
 fn set_aside_old_world(dir: &Path) -> io::Result<()> {
     let marker = dir.join("titan.game");
     let current = titan_protocol::GAME_VERSION;
-    let has_content = std::fs::read_dir(dir).map(|mut entries| entries.next().is_some()).unwrap_or(false);
+    let has_content = std::fs::read_dir(dir).map(|mut entries| entries.any(|e| e.is_ok_and(|e| e.file_name() != "datapacks"))).unwrap_or(false); // (packs put there for a new world are no world yet)
     // A world the game or Paper made (it keeps blocks by name, which any version reads)
     // is kept as it is; only Titan's own old files, which keep them by number, are not.
     let from_the_game = !marker.exists() && (dir.join("level.dat").exists() || dir.join("region").read_dir().is_ok_and(|mut d| d.any(|e| e.is_ok_and(|e| e.file_name().to_string_lossy().ends_with(".mca")))));

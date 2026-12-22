@@ -106,6 +106,11 @@ pub fn effect_id(name: &str) -> Option<u8> {
     EFFECTS.iter().position(|e| *e == name).map(|i| i as u8)
 }
 
+/// The potions, by number.
+pub fn potion_names() -> impl Iterator<Item = &'static str> {
+    POTIONS.iter().map(|p| p.0)
+}
+
 pub fn potion_id(name: &str) -> Option<u32> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     POTIONS.iter().position(|p| p.0 == name).map(|i| i as u32)
@@ -384,6 +389,29 @@ impl Active {
         titan_protocol::encode_frame(&mut out, UPDATE_ATTRIBUTES, &body).expect("encodes");
         out
     }
+}
+
+/// An attribute: the game's number for it, its base, and what is laid on it (id, amount, how).
+pub type Attribute = (i32, f64, Vec<(String, f64, i32)>);
+
+/// Tells games of an entity's attributes.
+pub fn attribute_packet(entity_id: i32, list: &[Attribute]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.write_varint(entity_id);
+    body.write_varint(list.len() as i32);
+    for (attribute, base, laid) in list {
+        body.write_varint(*attribute);
+        body.write_f64(*base);
+        body.write_varint(laid.len() as i32);
+        for (id, amount, op) in laid {
+            body.write_string(id);
+            body.write_f64(*amount);
+            body.write_varint(*op);
+        }
+    }
+    let mut out = Vec::new();
+    titan_protocol::encode_frame(&mut out, UPDATE_ATTRIBUTES, &body).expect("encodes");
+    out
 }
 
 /// Clientbound packet ids: an effect taken on or gone, and attributes.

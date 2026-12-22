@@ -10,6 +10,12 @@ use crate::players::frame;
 /// The players a target word means: a name, or `@a` (everyone), `@s` (whoever
 /// ran the command), `@p` (the nearest to them) or `@r` (one at random).
 pub fn targets(word: &str, ctx: &Context<'_>) -> Result<Vec<(Uuid, String)>, String> {
+    // Every selector there is, where a server runs to look in.
+    if word.starts_with('@') {
+        if let Some(src) = crate::script::Source::of(ctx) {
+            return crate::script::players(&src, &mut crate::script::snbt::Reader::new(word)).map(|l| l.into_iter().map(|b| (b.uuid, b.name)).collect());
+        }
+    }
     let everyone = || -> Vec<(Uuid, String)> { ctx.players.names().into_iter().filter_map(|n| ctx.players.uuid_of(&n)).collect() };
     match word {
         "@a" | "@e" => {
@@ -64,18 +70,6 @@ fn server<'a>(ctx: &'a Context<'_>) -> Result<&'a crate::state::Shared, String> 
 
 fn bare(name: &str) -> &str {
     name.strip_prefix("minecraft:").unwrap_or(name)
-}
-
-/// `/summon <creature> [x y z]`.
-pub fn summon(words: &[&str], ctx: &Context<'_>) -> Result<String, String> {
-    let shared = server(ctx)?;
-    let Some(name) = words.get(1).map(|n| bare(n)) else { return Err("! Usage: /summon <creature> [x y z]".to_owned()) };
-    if crate::mobs::entity_type_of(name).is_none() {
-        return Err(format!("! Titan cannot make a {name} (creatures only, by the game's name, e.g. zombie)"));
-    }
-    let at = position(&words[2..], ctx)?;
-    shared.mobs.summon(shared, name, at);
-    Ok(format!("Summoned a new §f{name}§r at {:.1} {:.1} {:.1}", at.0, at.1, at.2))
 }
 
 /// `/clear [targets] [item] [most]`.
@@ -207,8 +201,9 @@ fn colour_code(name: &str) -> String {
 
 /// `/tellraw <targets> <text>`.
 pub fn tellraw(command: &str, ctx: &Context<'_>) -> Result<String, String> {
-    let mut parts = command.splitn(3, char::is_whitespace);
-    let (_, Some(who), Some(raw)) = (parts.next(), parts.next(), parts.next()) else { return Err("! Usage: /tellraw <player> <text>".to_owned()) };
+    let words = crate::script::words(command);
+    let raw = words.get(2).and_then(|w| command.get(w.as_ptr() as usize - command.as_ptr() as usize..));
+    let (Some(who), Some(raw)) = (words.get(1).copied(), raw) else { return Err("! Usage: /tellraw <player> <text>".to_owned()) };
     let text = text_of(raw);
     for (uuid, _) in targets(who, ctx)? {
         if let Some(id) = ctx.players.entity_id_of(uuid) {
@@ -221,9 +216,9 @@ pub fn tellraw(command: &str, ctx: &Context<'_>) -> Result<String, String> {
 /// `/title <targets> <title|subtitle|actionbar> <text>`, `clear`, `reset` or `times <in> <stay> <out>`.
 pub fn title(command: &str, ctx: &Context<'_>) -> Result<String, String> {
     use titan_protocol::packets::play::{ClearTitles, SetSubtitleText, SetTitleText, SetTitlesAnimation, SystemChat};
-    let mut parts = command.splitn(4, char::is_whitespace);
-    let (_, Some(who), Some(what)) = (parts.next(), parts.next(), parts.next()) else { return Err("! Usage: /title <player> <title|subtitle|actionbar|clear|reset|times> ...".to_owned()) };
-    let rest = parts.next().unwrap_or("");
+    let words = crate::script::words(command);
+    let rest = words.get(3).and_then(|w| command.get(w.as_ptr() as usize - command.as_ptr() as usize..)).unwrap_or("");
+    let (Some(who), Some(what)) = (words.get(1).copied(), words.get(2).copied()) else { return Err("! Usage: /title <player> <title|subtitle|actionbar|clear|reset|times> ...".to_owned()) };
     let send = |packet: Vec<u8>| -> Result<usize, String> {
         let who = targets(who, ctx)?;
         for (uuid, _) in &who {
@@ -457,9 +452,9 @@ pub fn bossbar(command: &str, ctx: &Context<'_>) -> Result<String, String> {
 mod tests {
     use super::*;
 
-    fn server() -> crate::state::Shared {
+    fn server() -> std::sync::Arc<crate::state::Shared> {
         let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, spawn_monsters: false, spawn_animals: false, plugins: false, ..Default::default() };
-        crate::state::Shared::new(config, Default::default()).unwrap()
+        crate::state::Shared::new(config, Default::default()).unwrap().with_nether().unwrap()
     }
 
     #[test]
@@ -467,10 +462,10 @@ mod tests {
         let shared = server();
         let slot = shared.players.reserve(Uuid::from_u128(1), "Amy", 99).unwrap();
         let _ = slot.announce();
-        let ctx = Context { players: &shared.players, name: "Amy", world: &shared.world, position: (3.5, -60.0, 3.5), edit: None, stats: None, latency: None, server: Some(&shared), op: true };
+        let ctx = Context { players: &shared.players, name: "Amy", world: &shared.world, position: (3.5, -60.0, 3.5), stats: None, latency: None, server: Some(&shared), op: true, source: None };
         let run = |line: &str| crate::commands::run(line, &ctx);
         // /summon: a creature, where asked.
-        assert!(run("summon minecraft:pig ~2 ~ ~")[0].contains("pig"), "{:?}", run("summon pig"));
+        assert!(run("summon minecraft:pig ~2 ~ ~")[0].contains("Pig"), "{:?}", run("summon pig"));
         assert!(shared.mobs.bodies().iter().any(|b| (b.1 .0 - 5.5).abs() < 0.01 && shared.mobs.type_of(b.0) == crate::mobs::entity_type_of("pig")));
         assert!(run("summon dragon_of_doom")[0].starts_with('!'));
         // /give then /clear: some, then all; /enchant what is held.

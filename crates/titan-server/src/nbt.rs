@@ -88,6 +88,11 @@ fn put_str(out: &mut Vec<u8>, s: &str) {
     out.extend_from_slice(s.as_bytes());
 }
 
+/// Whether a compound is only a wrapping for something in a list of several kinds.
+fn wrapped(tag: &Tag) -> bool {
+    matches!(tag, Tag::Compound(f) if f.len() == 1 && f[0].0.is_empty())
+}
+
 fn put_payload(out: &mut Vec<u8>, tag: &Tag) {
     match tag {
         Tag::Byte(v) => out.push(*v as u8),
@@ -102,10 +107,21 @@ fn put_payload(out: &mut Vec<u8>, tag: &Tag) {
         }
         Tag::String(s) => put_str(out, s),
         Tag::List(items) => {
-            out.push(items.first().map_or(0, Tag::id));
+            // A list holds one kind of tag: where there are several, each is wrapped in a
+            // compound of its own (as the game does it), under no name.
+            let kind = items.first().map_or(0, Tag::id);
+            let mixed = items.iter().any(|i| i.id() != kind);
+            out.push(if mixed { 10 } else { kind });
             out.extend_from_slice(&(items.len() as i32).to_be_bytes());
             for item in items {
-                put_payload(out, item);
+                if mixed && (!matches!(item, Tag::Compound(_)) || wrapped(item)) {
+                    out.push(item.id());
+                    put_str(out, "");
+                    put_payload(out, item);
+                    out.push(0);
+                } else {
+                    put_payload(out, item);
+                }
             }
         }
         Tag::Compound(items) => {
@@ -132,6 +148,13 @@ fn put_payload(out: &mut Vec<u8>, tag: &Tag) {
 }
 
 /// Serialises a root compound the way chunk files store it (an empty root name).
+/// A tag as packets carry it: without a name.
+pub fn write_network(tag: &Tag) -> Vec<u8> {
+    let mut out = vec![tag.id()];
+    put_payload(&mut out, tag);
+    out
+}
+
 pub fn write_root(tag: &Tag) -> Vec<u8> {
     let mut out = vec![tag.id()];
     put_str(&mut out, "");
@@ -187,7 +210,10 @@ fn read_payload(c: &mut Cur, id: u8, depth: u32) -> Result<Tag, NbtError> {
             }
             let mut items = Vec::with_capacity(n.min(4096));
             for _ in 0..n {
-                items.push(read_payload(c, kind, depth + 1)?);
+                items.push(match read_payload(c, kind, depth + 1)? {
+                    Tag::Compound(mut f) if f.len() == 1 && f[0].0.is_empty() => f.remove(0).1,
+                    item => item,
+                });
             }
             Tag::List(items)
         }
@@ -215,6 +241,14 @@ fn read_payload(c: &mut Cur, id: u8, depth: u32) -> Result<Tag, NbtError> {
         }
         other => return Err(NbtError(format!("unknown tag type {other}"))),
     })
+}
+
+/// Reads a tag as packets carry it (without a name) from the start of the bytes, and how many it took.
+pub fn read_network(bytes: &[u8]) -> Option<(Tag, usize)> {
+    let mut c = Cur(bytes);
+    let id = c.arr::<1>().ok()?[0];
+    let tag = read_payload(&mut c, id, 0).ok()?;
+    Some((tag, bytes.len() - c.0.len()))
 }
 
 /// Parses a root compound (any root name).
@@ -270,6 +304,7 @@ mod tests {
             ("str", Tag::String("héllo".into())),
             ("list", Tag::List(vec![Tag::Int(1), Tag::Int(2)])),
             ("empty", Tag::List(vec![])),
+            ("mixed", Tag::List(vec![Tag::Int(1), Tag::String("a".into()), Tag::Compound(vec![("k".into(), Tag::Byte(1))])])),
             ("nest", compound([("x", Tag::Byte(1))])),
             ("ia", Tag::IntArray(vec![-1, 5])),
             ("la", Tag::LongArray(vec![i64::MIN, 7])),

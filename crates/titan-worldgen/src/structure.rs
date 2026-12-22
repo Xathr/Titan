@@ -73,6 +73,7 @@ pub enum PortalPlacement {
 }
 
 /// One of the ways a kind of ruined portal can come out.
+#[derive(Clone)]
 struct PortalSetup {
     placement: PortalPlacement,
     air_pocket: f32,
@@ -207,7 +208,7 @@ const SHIPWRECKS_OCEAN: [&str; 20] = [
 type IglooPart = (&'static str, (i32, i32), (i32, i32, i32), i32);
 
 /// A structure, laid out.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Start {
     pub name: String,
     /// The step of chunk making its blocks are placed in, and its place among that step's structures.
@@ -240,6 +241,7 @@ impl Start {
 }
 
 /// How a structure assembled from pools starts.
+#[derive(Clone)]
 struct JigsawStart {
     start_pool: String,
     size: i32,
@@ -428,6 +430,10 @@ pub struct Structures {
     /// shipwreck, whose height comes from the shaped land, would else ask for itself).
     set_starts: Mutex<HashMap<SetChunk, Option<Arc<Start>>>>,
 }
+
+/// There is no structure or pool of that name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unknown;
 
 /// The structures starting in one chunk.
 pub type Starts = Arc<Vec<Arc<Start>>>;
@@ -793,6 +799,46 @@ impl Structures {
         }
         cache.insert((chunk_x, chunk_z), made.clone());
         made
+    }
+
+    /// A structure starting in a chunk whatever the biome (`/place structure`). `Err` if there
+    /// is none of that name, `Ok(None)` if it cannot stand there.
+    pub fn start_anyway(&self, name: &str, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Result<Option<Arc<Start>>, Unknown> {
+        let found = self.definitions.iter().find(|d| d.name == name).ok_or(Unknown)?;
+        let anywhere = Definition { biomes: (0..=1024).collect(), name: found.name.clone(), setups: found.setups.clone(), jigsaw: found.jigsaw.clone(), ..*found };
+        Ok(self.start(&anywhere, chunk_x, chunk_z, land).map(Arc::new))
+    }
+
+    /// The names of the structures there are.
+    pub fn names(&self) -> Vec<&str> {
+        self.definitions.iter().map(|d| d.name.as_str()).collect()
+    }
+
+    /// Pieces assembled from a pool at a spot (`/place jigsaw`): the one with the
+    /// connector `target` first, set there.
+    pub fn assembled(&self, pool: &str, target: &str, depth: i32, at: (i32, i32, i32), seed: i64, land: &dyn Land) -> Result<Option<Arc<Start>>, Unknown> {
+        if !self.pools.contains_key(bare(pool)) {
+            return Err(Unknown);
+        }
+        let aliases = HashMap::new();
+        let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: pool, max_depth: depth, max_distance: 128, expansion_hack: false, project_to_surface: false, aliases: &aliases, start_jigsaw: Some(target), padding: (0, 0) };
+        let made = crate::jigsaw::assemble(&settings, at, &mut LegacyRandom::new(seed), land, &|_, _, _| true);
+        Ok(made.map(|(placed, _)| Arc::new(Self::of_pieces(placed, at))))
+    }
+
+    /// One template set down at a spot, turned (`/place template`).
+    pub fn template(name: &str, at: (i32, i32, i32), rotation: u8) -> Option<Arc<Start>> {
+        let size = crate::templates::raw(name)?.size;
+        let far = turn_about((size.0 - 1, size.1 - 1, size.2 - 1), rotation, (0, 0));
+        let bounds = [at.0 + far.0.min(0), at.1, at.2 + far.2.min(0), at.0 + far.0.max(0), at.1 + far.1, at.2 + far.2.max(0)];
+        let element = Arc::new(crate::jigsaw::Element::Template { location: bare(name).to_owned(), processors: serde_json::Value::Null, rigid: true, legacy: false });
+        let placed = crate::jigsaw::Placed { element, position: at, rotation, bounds, ground_level_delta: 0, junctions: Vec::new() };
+        Some(Arc::new(Self::of_pieces(vec![placed], at)))
+    }
+
+    fn of_pieces(placed: Vec<crate::jigsaw::Placed>, at: (i32, i32, i32)) -> Start {
+        let pieces = placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)), shaft: None, hall: None, monument: None, fortress: None }).collect();
+        Start { chunk: (at.0 >> 4, at.2 >> 4), pieces, index: 0, step: 4, name: String::new(), ..Default::default() }
     }
 
     /// The start of the set at `index` in a chunk, if the set places one there (kept once worked out).

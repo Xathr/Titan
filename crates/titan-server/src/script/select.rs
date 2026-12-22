@@ -1,0 +1,377 @@
+//! Target selectors (`@e[type=cow,distance=..8,limit=1]`), as the game reads them.
+
+use std::sync::Arc;
+
+use uuid::Uuid;
+
+use super::snbt::{self, Reader};
+use super::{Res, Source, V3, bare};
+use crate::state::Shared;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Who {
+    Player,
+    Creature,
+    Item,
+    /// A `marker`: a spot with a name and data, which nobody sees.
+    Marker,
+}
+
+/// A player, creature, dropped item or marker, as it was when it was found.
+#[derive(Clone, Debug)]
+pub struct Being {
+    pub who: Who,
+    pub id: i32,
+    pub uuid: Uuid,
+    /// Its entity type, without `minecraft:`.
+    pub kind: &'static str,
+    pub name: String,
+    pub pos: V3,
+    pub rot: (f32, f32),
+    /// How high its eyes are.
+    pub eye: f64,
+    pub size: (f64, f64),
+    pub dim: u8,
+    pub tags: Vec<String>,
+    pub owner: Option<Uuid>,
+    pub riders: Vec<i32>,
+    pub mount: Option<i32>,
+    pub prey: Option<Uuid>,
+    /// A player's game mode and points.
+    pub mode: i32,
+    pub xp: u32,
+}
+
+impl Being {
+    /// What its scores are kept under: a player's name, another's id.
+    pub fn holder(&self) -> String {
+        if self.who == Who::Player { self.name.clone() } else { self.uuid.to_string() }
+    }
+
+    pub fn home(&self, src: &Source) -> Arc<Shared> {
+        src.shared.dimension(self.dim)
+    }
+
+    fn bare(who: Who, id: i32, uuid: Uuid, kind: &'static str, pos: V3, dim: u8) -> Self {
+        Self { who, id, uuid, kind, name: title(kind), pos, rot: (0.0, 0.0), eye: 0.0, size: (0.25, 0.25), dim, tags: Vec::new(), owner: None, riders: Vec::new(), mount: None, prey: None, mode: 0, xp: 0 }
+    }
+}
+
+/// `iron_golem` as "Iron Golem".
+fn title(kind: &str) -> String {
+    kind.split('_').map(|w| w[..1].to_ascii_uppercase() + &w[1..]).collect::<Vec<_>>().join(" ")
+}
+
+/// Every player, wherever they are.
+pub fn everyone(shared: &Shared) -> Vec<Being> {
+    shared.players.everyone().into_iter().map(|(uuid, id, name, v, pos, xp)| Being {
+        name,
+        rot: (super::wrap(v.yaw), v.pitch),
+        eye: 1.62,
+        size: (0.6, 1.8),
+        tags: shared.script.tags_of(uuid),
+        mode: v.game_mode,
+        xp,
+        ..Being::bare(Who::Player, id, uuid, "player", pos, v.dim)
+    }).collect()
+}
+
+fn creature(m: crate::mobs::script::Seen, dim: u8) -> Being {
+    Being {
+        name: m.name.unwrap_or_else(|| title(m.kind)),
+        rot: (super::wrap(m.yaw), 0.0),
+        eye: m.eye,
+        size: m.size,
+        tags: m.tags,
+        owner: m.owner,
+        riders: m.riders,
+        mount: m.mount,
+        prey: m.prey,
+        ..Being::bare(Who::Creature, m.id, m.uuid, m.kind, m.pos, dim)
+    }
+}
+
+/// Everything but the players in a dimension.
+fn others(shared: &Shared) -> Vec<Being> {
+    let dim = shared.dim;
+    let mut out: Vec<Being> = shared.mobs.seen().into_iter().map(|m| creature(m, dim)).collect();
+    out.extend(shared.drops.seen().into_iter().map(|(id, uuid, pos)| Being::bare(Who::Item, id, uuid, "item", pos, dim)));
+    out.extend(shared.script.markers(dim).into_iter().map(|m| Being { tags: m.tags(), rot: m.rot, size: (0.0, 0.0), name: m.name(), ..Being::bare(Who::Marker, m.id, m.uuid, "marker", m.pos, dim) }));
+    out
+}
+
+/// A being as it is now, if it is still there.
+fn afresh(src: &Source, b: &Being) -> Option<Being> {
+    match b.who {
+        Who::Player => everyone(&src.shared).into_iter().find(|p| p.uuid == b.uuid),
+        Who::Creature => b.home(src).mobs.seen_one(b.id).map(|m| creature(m, b.dim)).or_else(|| again(src, b.uuid)),
+        _ => again(src, b.uuid),
+    }
+}
+
+/// Whatever has this entity id or uuid now, for those that need it afresh.
+pub fn again(src: &Source, uuid: Uuid) -> Option<Being> {
+    everyone(&src.shared).into_iter().chain(src.shared.dimensions().iter().flat_map(|d| others(d))).find(|b| b.uuid == uuid)
+}
+
+pub fn by_id(src: &Source, dim: u8, id: i32) -> Option<Being> {
+    everyone(&src.shared).into_iter().chain(others(&src.shared.dimension(dim))).find(|b| b.id == id)
+}
+
+/// A range such as `5`, `..8` or `1..`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range(pub Option<f64>, pub Option<f64>);
+
+impl Range {
+    pub fn parse(text: &str) -> Res<Self> {
+        let num = |t: &str| -> Res<Option<f64>> { if t.is_empty() { Ok(None) } else { t.parse().map(Some).map_err(|_| format!("! Not a range: {text}")) } };
+        let range = match text.split_once("..") {
+            Some((a, b)) => Self(num(a)?, num(b)?),
+            None => Self(num(text)?, num(text)?),
+        };
+        match range {
+            Self(None, None) => Err(format!("! Not a range: {text}")),
+            Self(Some(a), Some(b)) if a > b => Err(format!("! The range {text} is the wrong way round")),
+            _ => Ok(range),
+        }
+    }
+
+    pub fn holds(self, n: f64) -> bool {
+        self.0.is_none_or(|a| n >= a) && self.1.is_none_or(|b| n <= b)
+    }
+
+    /// The same for angles, which go round.
+    fn holds_angle(self, n: f64) -> bool {
+        let wrap = |a: f64| (a + 180.0).rem_euclid(360.0) - 180.0;
+        let (a, b, n) = (wrap(self.0.unwrap_or(0.0)), wrap(self.1.unwrap_or(359.0)), wrap(n));
+        if a > b { n >= a || n <= b } else { n >= a && n <= b }
+    }
+}
+
+type Test = Box<dyn Fn(&Being) -> bool>;
+
+fn draw(n: usize) -> usize {
+    crate::enchant::chance(n.max(1) as u32) as usize
+}
+
+/// Everything a selector, a name or a uuid means now (nothing, where it means nobody).
+pub fn read(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Being>> {
+    r.space();
+    if !r.eat('@') {
+        let name = match r.quoted()? {
+            Some(n) => n,
+            None => super::word(r, "Who it is for")?.to_owned(),
+        };
+        if let Ok(uuid) = Uuid::parse_str(&name) {
+            return Ok(again(src, uuid).into_iter().collect());
+        }
+        let found: Vec<Being> = everyone(&src.shared).into_iter().filter(|b| b.name.eq_ignore_ascii_case(&name)).collect();
+        return if found.is_empty() { Err(crate::lang::tr_with("no_player", &[("name", &name)])) } else { Ok(found) };
+    }
+    let kind = r.next().ok_or("! A selector is @a, @e, @n, @p, @r or @s")?;
+    if !matches!(kind, 'a' | 'e' | 'n' | 'p' | 'r' | 's') {
+        return Err(format!("! There is no selector @{kind}"));
+    }
+    let mut only_players = matches!(kind, 'a' | 'p' | 'r');
+    let mut limit = if matches!(kind, 'n' | 'p' | 'r' | 's') { 1 } else { usize::MAX };
+    let mut sort = match kind {
+        'n' | 'p' => "nearest",
+        'r' => "random",
+        _ => "arbitrary",
+    }.to_owned();
+    let (mut at, mut far, mut size) = ((None, None, None), None, (None, None, None));
+    // (Reading all of a creature's NBT is slow: only those that pass the rest are asked.)
+    let (mut tests, mut slow): (Vec<Test>, Vec<Test>) = Default::default();
+    if r.eat('[') {
+        loop {
+            r.space();
+            if r.eat(']') {
+                break;
+            }
+            let key = r.string()?;
+            r.space();
+            r.expect('=').map_err(|_| format!("! Expected a value for {key}"))?;
+            r.space();
+            let not = |r: &mut Reader<'_>| {
+                let no = r.eat('!');
+                r.space();
+                no
+            };
+            let num = |r: &mut Reader<'_>| -> Res<f64> { r.plain().parse().map_err(|_| format!("! {key} needs a number")) };
+            match key.as_str() {
+                "x" => at.0 = Some(num(r)?),
+                "y" => at.1 = Some(num(r)?),
+                "z" => at.2 = Some(num(r)?),
+                "dx" => size.0 = Some(num(r)?),
+                "dy" => size.1 = Some(num(r)?),
+                "dz" => size.2 = Some(num(r)?),
+                "distance" => far = Some(Range::parse(r.plain())?),
+                "limit" => limit = Some(num(r)? as usize).filter(|n| *n > 0).ok_or("! limit must be at least 1")?,
+                "sort" => {
+                    sort = r.plain().to_owned();
+                    if !matches!(sort.as_str(), "nearest" | "furthest" | "random" | "arbitrary") {
+                        return Err(format!("! There is no sort {sort} (nearest, furthest, random, arbitrary)"));
+                    }
+                }
+                "level" => {
+                    let range = Range::parse(r.plain())?;
+                    only_players = true;
+                    tests.push(Box::new(move |b| range.holds(f64::from(crate::xp::level_of(b.xp)))));
+                }
+                "x_rotation" => {
+                    let range = Range::parse(r.plain())?;
+                    tests.push(Box::new(move |b| range.holds_angle(f64::from(b.rot.1))));
+                }
+                "y_rotation" => {
+                    let range = Range::parse(r.plain())?;
+                    tests.push(Box::new(move |b| range.holds_angle(f64::from(b.rot.0))));
+                }
+                "gamemode" => {
+                    let no = not(r);
+                    let mode = r.plain();
+                    let mode = ["survival", "creative", "adventure", "spectator"].iter().position(|m| *m == mode).ok_or_else(|| format!("! There is no game mode {mode}"))? as i32;
+                    only_players = true;
+                    tests.push(Box::new(move |b| (b.mode == mode) != no));
+                }
+                "type" => {
+                    let no = not(r);
+                    let name = r.id();
+                    if let Some(tag) = name.strip_prefix('#') {
+                        let kinds = src.shared.script.packs().tag("entity_type", tag).ok_or_else(|| format!("! There is no entity type tag #{tag}"))?;
+                        tests.push(Box::new(move |b| kinds.iter().any(|k| k == b.kind) != no));
+                    } else {
+                        let name = bare(name).to_owned();
+                        if name.is_empty() {
+                            return Err("! type needs an entity type".to_owned());
+                        }
+                        if name != "player" && !no {
+                            only_players = false;
+                        }
+                        tests.push(Box::new(move |b| (b.kind == name) != no));
+                    }
+                }
+                "name" => {
+                    let no = not(r);
+                    let name = r.string()?;
+                    tests.push(Box::new(move |b| (b.name == name) != no));
+                }
+                "tag" => {
+                    let no = not(r);
+                    let tag = r.plain().to_owned();
+                    tests.push(Box::new(move |b| if tag.is_empty() { b.tags.is_empty() != no } else { b.tags.contains(&tag) != no }));
+                }
+                "team" => {
+                    let no = not(r);
+                    let (team, shared) = (r.plain().to_owned(), src.shared.clone());
+                    tests.push(Box::new(move |b| (shared.scoreboard.team_of(&b.holder()).map(|t| t.0).unwrap_or_default() == team) != no));
+                }
+                "nbt" => {
+                    let no = not(r);
+                    let (want, src) = (r.tag()?, src.clone());
+                    slow.push(Box::new(move |b| super::data::being_nbt(&src, b).is_some_and(|have| snbt::covers(&want, &have)) != no));
+                }
+                "scores" => {
+                    for (objective, range) in pairs(r, |r| Range::parse(r.plain()))? {
+                        let shared = src.shared.clone();
+                        tests.push(Box::new(move |b| shared.scoreboard.get(&b.holder(), &objective).is_some_and(|s| range.holds(f64::from(s)))));
+                    }
+                }
+                "advancements" => {
+                    only_players = true;
+                    let truth = |w: &str| match w {
+                        "true" => Ok(true),
+                        "false" => Ok(false),
+                        w => Err(format!("! {w}? Use true or false")),
+                    };
+                    let wanted = pairs(r, |r| if r.peek() == Some('{') { pairs(r, |r| truth(r.plain())).map(Err) } else { truth(r.plain()).map(Ok) })?;
+                    for (id, want) in wanted {
+                        let shared = src.shared.clone();
+                        tests.push(Box::new(move |b| match &want {
+                            Ok(want) => shared.advancements.has(b.uuid, bare(&id)) == Some(*want),
+                            Err(each) => each.iter().all(|(c, want)| shared.advancements.has_part(b.uuid, bare(&id), c) == *want),
+                        }));
+                    }
+                }
+                "predicate" => {
+                    let no = not(r);
+                    let id = super::full(r.id());
+                    let test = super::packs::predicate(&src.shared, &id).ok_or_else(|| format!("! There is no predicate {id}"))?;
+                    let src = src.clone();
+                    tests.push(Box::new(move |b| super::packs::holds(&test, &src.at(b)) != no));
+                }
+                other => return Err(format!("! There is no selector option {other}")),
+            }
+            r.space();
+            if !r.eat(',') {
+                r.expect(']').map_err(|_| "! The selector's bracket is never closed".to_owned())?;
+                break;
+            }
+        }
+    }
+    if r.peek().is_some_and(|c| !c.is_whitespace()) {
+        return Err(format!("! Not expected after the selector: {}", r.rest()));
+    }
+    let centre = (at.0.unwrap_or(src.pos.0), at.1.unwrap_or(src.pos.1), at.2.unwrap_or(src.pos.2));
+    let boxed = size.0.is_some() || size.1.is_some() || size.2.is_some();
+    // Naming a place keeps it to the source's own dimension.
+    let near = at.0.is_some() || at.1.is_some() || at.2.is_some() || far.is_some() || boxed || matches!(kind, 'p' | 'n');
+    let d2 = |b: &Being| (b.pos.0 - centre.0).powi(2) + (b.pos.1 - centre.1).powi(2) + (b.pos.2 - centre.2).powi(2);
+    let mut found: Vec<Being> = if kind == 's' {
+        src.being.as_ref().and_then(|b| afresh(src, b)).into_iter().collect()
+    } else {
+        let mut all = everyone(&src.shared);
+        if !only_players {
+            for dim in src.shared.dimensions().iter().filter(|d| !near || d.dim == src.shared.dim) {
+                all.extend(others(dim));
+            }
+        }
+        all
+    };
+    let span = |from: f64, by: Option<f64>| { let by = by.unwrap_or(0.0); (from + by.min(0.0), from + by.max(0.0) + 1.0) };
+    let (bx, by, bz) = (span(centre.0, size.0), span(centre.1, size.1), span(centre.2, size.2));
+    found.retain(|b| {
+        (!near || b.dim == src.shared.dim)
+            && far.is_none_or(|f: Range| f.holds(d2(b).sqrt()))
+            && (!boxed || (b.pos.0 + b.size.0 / 2.0 > bx.0 && b.pos.0 - b.size.0 / 2.0 < bx.1 && b.pos.1 + b.size.1 > by.0 && b.pos.1 < by.1 && b.pos.2 + b.size.0 / 2.0 > bz.0 && b.pos.2 - b.size.0 / 2.0 < bz.1))
+            && tests.iter().chain(&slow).all(|t| t(b))
+    });
+    match sort.as_str() {
+        "nearest" => found.sort_by(|a, b| d2(a).total_cmp(&d2(b))),
+        "furthest" => found.sort_by(|a, b| d2(b).total_cmp(&d2(a))),
+        "random" => for i in (1..found.len()).rev() {
+            found.swap(i, draw(i + 1));
+        },
+        _ => found.sort_by_key(|b| b.id),
+    }
+    found.truncate(limit);
+    Ok(found)
+}
+
+/// `{a=..5,b=true}`.
+fn pairs<T>(r: &mut Reader<'_>, value: impl Fn(&mut Reader<'_>) -> Res<T>) -> Res<Vec<(String, T)>> {
+    r.expect('{')?;
+    let mut out = Vec::new();
+    loop {
+        r.space();
+        if r.eat('}') {
+            return Ok(out);
+        }
+        let key = r.id().to_owned();
+        r.space();
+        r.expect('=')?;
+        r.space();
+        out.push((key, value(r)?));
+        r.space();
+        if !r.eat(',') {
+            r.expect('}')?;
+            return Ok(out);
+        }
+    }
+}
+
+impl Source {
+    /// This source where a being is, run by it.
+    pub fn at(&self, b: &Being) -> Self {
+        Self { shared: b.home(self), pos: b.pos, rot: b.rot, ..self.with(b.clone()) }
+    }
+}

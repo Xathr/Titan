@@ -88,6 +88,16 @@ impl States {
         None
     }
 
+    /// The name of a block by its place in the game's list of blocks.
+    pub fn block_name(&self, index: usize) -> Option<&str> {
+        self.blocks.get(index).map(|b| b.name.as_str())
+    }
+
+    /// What a property of a state's block can be, if it has it.
+    pub fn values(&self, state: u16, key: &str) -> Option<&[String]> {
+        self.block_of(state)?.props.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_slice())
+    }
+
     /// `state` with the given properties changed; ones the block does not have are skipped.
     pub fn with(&self, state: u16, changes: &[(&str, &str)]) -> u16 {
         let Some(block) = self.block_of(state) else { return state };

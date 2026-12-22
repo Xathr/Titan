@@ -100,6 +100,8 @@ enum Role {
     Tripwire,
     Target,
     Sensor,
+    /// Runs its command when powered.
+    Command,
 }
 
 impl Role {
@@ -135,6 +137,7 @@ impl Role {
             "tripwire_hook" => Role::Hook,
             "tripwire" => Role::Tripwire,
             "target" => Role::Target,
+            n if crate::script::blocks::is_command_block(n) => Role::Command,
             "sculk_sensor" | "calibrated_sculk_sensor" => Role::Sensor,
             // Whole, solid blocks carry power; light ones like glass and glowstone do not.
             _ if blocks.dampening(state) >= 15 && !matches!(name, "piston_head" | "moving_piston") => Role::Conductor,
@@ -206,7 +209,7 @@ impl Redstone {
 /// (or only a whole block carrying power on, like the one it replaces), and no comparator
 /// reads it (containers, and the blocks `state_signal` knows).
 fn plain_to_redstone(name: &str, role: Role) -> bool {
-    const READ: [&str; 17] = ["chest", "barrel", "shulker_box", "furnace", "smoker", "brewing_stand", "lectern", "jukebox", "bookshelf", "pot", "cake", "composter", "cauldron", "portal_frame", "hive", "nest", "anchor"];
+    const READ: [&str; 18] = ["command_block", "chest", "barrel", "shulker_box", "furnace", "smoker", "brewing_stand", "lectern", "jukebox", "bookshelf", "pot", "cake", "composter", "cauldron", "portal_frame", "hive", "nest", "anchor"];
     matches!(role, Role::None | Role::Conductor) && !READ.iter().any(|r| name.contains(r))
 }
 
@@ -496,6 +499,7 @@ fn observed(view: &View<'_>, pos: Pos) {
 fn update(v: &View<'_>, p: Pos) {
     let shared = v.shared;
     match v.role(p) {
+        Role::Command => crate::script::blocks::power(shared, p, v.input(p) > 0),
         Role::Wire => {
             let (power, shape) = v.wire_wanted(p);
             let power = power.to_string();
@@ -889,6 +893,7 @@ fn state_signal(v: &View<'_>, p: Pos) -> Option<u8> {
         "water_cauldron" | "powder_snow_cauldron" => int("level")?,
         "lava_cauldron" => 3,
         "cauldron" => 0,
+        n if crate::script::blocks::is_command_block(n) => v.shared.world.entities().command(p).map_or(0, |c| c.success.clamp(0, 15) as u8),
         "cake" => (7 - int("bites")?) * 2,
         n if n.ends_with("_cake") => 14,
         "end_portal_frame" => if blocks.property(state, "eye") == Some("true") { 15 } else { 0 },

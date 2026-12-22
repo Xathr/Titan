@@ -193,7 +193,7 @@ fn encode(sections: &[Section]) -> Vec<u8> {
     out
 }
 
-fn encode_biomes(biomes: &[Vec<i32>]) -> Vec<u8> {
+pub fn encode_biomes(biomes: &[Vec<i32>]) -> Vec<u8> {
     let mut out = Vec::new();
     for section in biomes {
         let mut palette: Vec<i32> = Vec::new();
@@ -215,7 +215,7 @@ fn encode_biomes(biomes: &[Vec<i32>]) -> Vec<u8> {
     out
 }
 
-fn decode_biomes(bytes: &[u8]) -> Option<Vec<Vec<i32>>> {
+pub fn decode_biomes(bytes: &[u8]) -> Option<Vec<Vec<i32>>> {
     let mut at = 0;
     let mut out = Vec::with_capacity(SECTIONS);
     for _ in 0..SECTIONS {

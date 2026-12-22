@@ -40,6 +40,8 @@ Other stuff that works:
 - Chat, the tab list, and the usual commands (`/gamemode`, `/give`, `/tp`,
   `/time`, `/weather`, `/fill`, `/setblock`, `/ban`, `/op`, ...). `/help`
   lists them all. You can type them in game or in the server console.
+- Command blocks, `/execute` and the game's selectors, and data packs with
+  functions, recipes, loot tables and advancements
 - Saving the world and player data on a timer and on shutdown
 - Online mode (Mojang account checks) or offline mode
 - Older clients, anything from 1.8 up to 26.3, can join too. The server

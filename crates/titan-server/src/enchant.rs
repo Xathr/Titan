@@ -235,26 +235,7 @@ fn components(stack: &Stack) -> Option<Vec<(u32, Vec<u8>)>> {
     for _ in 0..added {
         let kind = read_varint(data, &mut at)?;
         let start = at;
-        match kind {
-            DAMAGE | REPAIR_COST => {
-                read_varint(data, &mut at)?;
-            }
-            CUSTOM_NAME => {
-                // A plain text name: a string tag.
-                if *data.get(at)? != 8 {
-                    return None;
-                }
-                let len = usize::from(u16::from_be_bytes([*data.get(at + 1)?, *data.get(at + 2)?]));
-                at += 3 + len;
-            }
-            ENCHANTMENTS | STORED_ENCHANTMENTS => {
-                let n = read_varint(data, &mut at)?;
-                for _ in 0..2 * n {
-                    read_varint(data, &mut at)?;
-                }
-            }
-            _ => return None,
-        }
+        at += crate::components::length(kind, data.get(at..)?)?;
         out.push((kind, data.get(start..at)?.to_vec()));
     }
     (at == data.len()).then_some(out)
@@ -386,7 +367,11 @@ pub fn with_damage(stack: &Stack, value: u32) -> Stack {
 pub fn name(stack: &Stack) -> Option<String> {
     let list = components(stack)?;
     let (_, raw) = list.iter().find(|(k, _)| *k == CUSTOM_NAME)?;
-    String::from_utf8(raw.get(3..)?.to_vec()).ok()
+    // Plain, or a text with colours and the like: only its words here.
+    match crate::nbt::read_network(raw)?.0 {
+        crate::nbt::Tag::String(s) => Some(s),
+        t => t.get("text").and_then(crate::nbt::Tag::as_str).map(str::to_owned),
+    }
 }
 
 /// The stack with this name, or none.

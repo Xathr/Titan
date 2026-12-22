@@ -51,6 +51,7 @@ pub mod serverbound {
     pub const USE_ITEM_ON: i32 = 0x42;
     pub const USE_ITEM: i32 = 0x43;
     pub const SIGN_UPDATE: i32 = 0x3E;
+    pub const SET_COMMAND_BLOCK: i32 = 0x37;
     pub const ATTACK: i32 = 0x01;
     pub const PICK_ITEM_FROM_BLOCK: i32 = 0x24;
     pub const PICK_ITEM_FROM_ENTITY: i32 = 0x25;
@@ -2090,6 +2091,14 @@ mod tests {
         assert!(crate::RawPacket { id: Punch::ID, body: vec![] }.decode::<Punch>().is_ok());
         assert!(crate::RawPacket { id: Punch::ID, body: vec![0] }.decode::<Punch>().is_err());
     }
+
+    #[test]
+    fn a_command_block_set_reads_as_the_game_writes_it() {
+        // Written by the game itself.
+        let raw: Vec<u8> = [0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x3f, 0xc4, 0x06].into_iter().chain(*b"say hi").chain([1, 5]).collect();
+        let set = SetCommandBlock::decode(&mut Reader::new(&raw)).unwrap();
+        assert_eq!(set, SetCommandBlock { pos: (1, -60, 3), command: "say hi".to_owned(), mode: 1, track_output: true, conditional: false, automatic: true });
+    }
 }
 
 /// A stack as a click packet describes it: the item and count, with only a hash
@@ -3435,5 +3444,153 @@ impl Encode for BossEvent {
                 out.write_varint(*notches);
             }
         }
+    }
+}
+
+/// Clientbound, Play state, ID 0x83 (Ticking State): how fast the world runs, and whether it stands still.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TickingState {
+    pub rate: f32,
+    pub frozen: bool,
+}
+
+impl Packet for TickingState {
+    const ID: i32 = 0x83;
+}
+
+impl Encode for TickingState {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f32(self.rate);
+        out.write_bool(self.frozen);
+    }
+}
+
+/// Clientbound, Play state, ID 0x84 (Ticking Step): ticks a world standing still is to move on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickingStep {
+    pub steps: i32,
+}
+
+impl Packet for TickingStep {
+    const ID: i32 = 0x84;
+}
+
+impl Encode for TickingStep {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.steps);
+    }
+}
+
+/// Clientbound, Play state, ID 0x7A (Stop Sound): of a source, by name, or both; every sound with neither.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopSound {
+    pub source: Option<i32>,
+    pub name: Option<String>,
+}
+
+impl Packet for StopSound {
+    const ID: i32 = 0x7A;
+}
+
+impl Encode for StopSound {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_u8(u8::from(self.source.is_some()) | u8::from(self.name.is_some()) << 1);
+        if let Some(source) = self.source {
+            out.write_varint(source);
+        }
+        if let Some(name) = &self.name {
+            out.write_string(name);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x78 (Sound Effect), the sound by name: also one only a resource pack has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedSound {
+    pub name: String,
+    pub source: i32,
+    pub pos: (f64, f64, f64),
+    pub volume: f32,
+    pub pitch: f32,
+}
+
+impl Packet for NamedSound {
+    const ID: i32 = Sound::ID;
+}
+
+impl Encode for NamedSound {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(0); // not one of the list: written out
+        out.write_string(&self.name);
+        out.write_bool(false); // no range of its own
+        out.write_varint(self.source);
+        for v in [self.pos.0, self.pos.1, self.pos.2] {
+            out.write_i32((v * 8.0) as i32);
+        }
+        out.write_f32(self.volume);
+        out.write_f32(self.pitch);
+        out.write_i64(0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x60 (Set Camera): whose eyes a player sees with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetCamera {
+    pub entity_id: i32,
+}
+
+impl Packet for SetCamera {
+    const ID: i32 = 0x60;
+}
+
+impl Encode for SetCamera {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+    }
+}
+
+/// Clientbound, Play state, ID 0x0E (Chunk Biomes): one chunk's biomes, each section's container in turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkBiomes {
+    pub chunk: (i32, i32),
+    pub sections: Vec<u8>,
+}
+
+impl Packet for ChunkBiomes {
+    const ID: i32 = 0x0E;
+}
+
+impl Encode for ChunkBiomes {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(1);
+        out.write_i64(i64::from(self.chunk.0) & 0xFFFF_FFFF | i64::from(self.chunk.1) << 32);
+        out.write_varint(self.sections.len() as i32);
+        out.extend_from_slice(&self.sections);
+    }
+}
+
+/// Serverbound, Play state, ID 0x37 (Set Command Block): the command block screen was closed with Done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetCommandBlock {
+    pub pos: (i32, i32, i32),
+    pub command: String,
+    /// 0 chain, 1 repeating, 2 impulse.
+    pub mode: i32,
+    pub track_output: bool,
+    pub conditional: bool,
+    pub automatic: bool,
+}
+
+impl Packet for SetCommandBlock {
+    const ID: i32 = serverbound::SET_COMMAND_BLOCK;
+}
+
+impl Decode for SetCommandBlock {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let pos = unpack_position(r.read_i64()?);
+        let command = r.read_string(32767)?;
+        let mode = r.read_varint()?;
+        let flags = r.read_u8()?;
+        Ok(Self { pos, command, mode, track_output: flags & 1 != 0, conditional: flags & 2 != 0, automatic: flags & 4 != 0 })
     }
 }

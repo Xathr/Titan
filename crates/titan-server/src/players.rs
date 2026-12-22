@@ -331,6 +331,9 @@ struct Member {
     health: f32,
 }
 
+/// A player as commands see them: uuid, entity id, name, how they are, where, and their experience.
+pub type Someone = (Uuid, i32, String, PluginView, (f64, f64, f64), u32);
+
 /// What a plugin may know of a player.
 pub struct PluginView {
     pub uuid: Uuid,
@@ -343,6 +346,10 @@ pub struct PluginView {
 }
 
 impl Member {
+    fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
+        crate::playerdata::PlayerData { position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, world_seed, dim: self.dim }
+    }
+
     /// What they hold and wear, if anything.
     fn equipment(&self) -> Option<SetEquipment> {
         // Inventory slot for each equipment slot: main hand, off hand, feet, legs, chest, head.
@@ -483,7 +490,7 @@ impl Players {
             .members()
             .iter()
             .filter(|(_, m)| m.announced)
-            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: m.spawn_forced, world_seed: self.world_seed(), dim: m.dim }))
+            .map(|(id, m)| (*id, m.data(self.world_seed())))
             .collect();
         let mut written = 0;
         for (id, data) in &all {
@@ -658,6 +665,50 @@ impl Players {
     /// How much health a player has.
     pub fn health_of(&self, uuid: Uuid) -> Option<f32> {
         self.members().get(&uuid).map(|m| m.health)
+    }
+
+    /// Moves a player, turning them too if told.
+    pub fn place(&self, uuid: Uuid, to: (f64, f64, f64), look: Option<(f32, f32)>) {
+        let Some(name) = self.name_of_uuid(uuid) else { return };
+        let Some((yaw, pitch)) = look else {
+            self.teleport(&name, to);
+            return;
+        };
+        let id = {
+            let mut members = self.members();
+            let Some(m) = members.get_mut(&uuid) else { return };
+            (m.motion.x, m.motion.y, m.motion.z, m.motion.yaw, m.motion.pitch, m.put) = (to.0, to.1, to.2, yaw, pitch, true);
+            m.entity_id
+        };
+        self.send_to(id, frame(&titan_protocol::packets::play::SyncPlayerPosition { teleport_id: 900, x: to.0, y: to.1, z: to.2, yaw, pitch, keep_look: false }));
+    }
+
+    /// Sets how much experience a player has in all.
+    pub fn set_xp(&self, uuid: Uuid, points: u32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.xp = points;
+            m.xp_changed = true;
+        }
+    }
+
+    /// A player's data as it would be saved now.
+    pub fn data_of(&self, uuid: Uuid) -> Option<crate::playerdata::PlayerData> {
+        let seed = self.world_seed();
+        self.members().get(&uuid).map(|m| m.data(seed))
+    }
+
+    /// Whether a player is in creative.
+    pub fn in_creative(&self, uuid: Uuid) -> bool {
+        self.members().get(&uuid).is_some_and(|m| m.game_mode == 1)
+    }
+
+    /// Everyone in the world, in every dimension, as commands see them.
+    pub fn everyone(&self) -> Vec<Someone> {
+        self.members()
+            .iter()
+            .filter(|(_, m)| m.announced)
+            .map(|(uuid, m)| (*uuid, m.entity_id, m.name.clone(), PluginView { uuid: *uuid, dim: m.dim, yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, health: m.health, food: m.food }, (m.motion.x, m.motion.y, m.motion.z), m.xp))
+            .collect()
     }
 
     /// A player, by name, as plugins see them.
@@ -845,12 +896,6 @@ impl Players {
     /// The name of the player with an entity id.
     pub fn name_of(&self, entity_id: i32) -> Option<String> {
         self.members().values().find(|m| m.entity_id == entity_id).map(|m| m.name.clone())
-    }
-
-    pub fn hurt_player(&self, uuid: Uuid, amount: f32) {
-        if let Some(m) = self.members().get_mut(&uuid) {
-            m.damage += amount;
-        }
     }
 
     /// A player's id and their name as spelt.

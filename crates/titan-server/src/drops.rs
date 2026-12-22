@@ -231,6 +231,39 @@ impl Drops {
         self.list().iter().map(|d| d.pos).collect()
     }
 
+    /// Every dropped item: its entity id, uuid and place.
+    pub fn seen(&self) -> Vec<(i32, Uuid, (f64, f64, f64))> {
+        self.list().iter().map(|d| (d.id, d.uuid, d.pos)).collect()
+    }
+
+    /// What lies there under an entity id.
+    pub fn stack(&self, id: i32) -> Option<Vec<u8>> {
+        self.list().iter().find(|d| d.id == id).map(|d| d.stack.clone())
+    }
+
+    /// Takes a dropped item away.
+    pub fn remove(&self, players: &Players, id: i32) {
+        self.list().retain(|d| d.id != id);
+        players.broadcast(frame(&RemoveEntities { entity_ids: vec![id] }));
+    }
+
+    /// Puts another stack in a dropped item's place. False if it is gone.
+    pub fn replace(&self, players: &Players, id: i32, stack: Vec<u8>) -> bool {
+        let mut list = self.list();
+        let Some(d) = list.iter_mut().find(|d| d.id == id) else { return false };
+        d.stack.clone_from(&stack);
+        players.broadcast(frame(&ItemEntityData { entity_id: id, stack }));
+        true
+    }
+
+    /// Moves a dropped item.
+    pub fn move_to(&self, players: &Players, id: i32, pos: (f64, f64, f64)) {
+        if let Some(d) = self.list().iter_mut().find(|d| d.id == id) {
+            (d.pos, d.vel, d.resting) = (pos, (0.0, 0.0, 0.0), false);
+            players.broadcast(frame(&titan_protocol::packets::play::EntityPositionSync { entity_id: id, x: pos.0, y: pos.1, z: pos.2, yaw: 0.0, pitch: 0.0, head_yaw: 0.0, on_ground: false }));
+        }
+    }
+
     /// A number from 0 to 1, different each time.
     pub fn roll(&self) -> f64 {
         (self.toss() + 1.0) / 2.0

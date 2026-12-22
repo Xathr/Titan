@@ -1,0 +1,314 @@
+//! Creatures as commands see and change them: found by selectors, moved,
+//! hurt, tagged, and read and written as NBT.
+
+use super::*;
+use crate::nbt::Tag;
+
+/// A creature, as a selector finds it.
+pub struct Seen {
+    pub id: i32,
+    pub uuid: Uuid,
+    pub kind: &'static str,
+    pub name: Option<String>,
+    pub pos: (f64, f64, f64),
+    pub yaw: f32,
+    pub eye: f64,
+    pub size: (f64, f64),
+    pub tags: Vec<String>,
+    pub owner: Option<Uuid>,
+    /// Who rides it (entity ids), and the creature it rides.
+    pub riders: Vec<i32>,
+    pub mount: Option<i32>,
+    /// The player it is after.
+    pub prey: Option<Uuid>,
+}
+
+fn see(m: &Mob, on_it: Vec<i32>) -> Seen {
+    let attr = m.kind.attr();
+    let grown = if m.baby > 0 { 0.5 } else { 1.0 };
+    let mut riders = riders_of(m);
+    riders.extend(on_it);
+    Seen { id: m.id, uuid: m.uuid, kind: m.kind.name(), name: m.name.clone(), pos: m.pos, yaw: m.yaw, eye: attr.eye * grown, size: (attr.width * grown, attr.height * grown), tags: m.marks.tags.clone(), owner: m.owner, riders, mount: m.mount, prey: m.prey }
+}
+
+impl Mobs {
+    /// Every living creature.
+    pub fn seen(&self) -> Vec<Seen> {
+        let state = self.state();
+        // Who rides whom is gone through once for all of them.
+        let mut mounted: std::collections::HashMap<i32, Vec<i32>> = std::collections::HashMap::new();
+        for m in state.list.iter().filter(|m| m.dead == 0) {
+            if let Some(mount) = m.mount {
+                mounted.entry(mount).or_default().push(m.id);
+            }
+        }
+        state.list.iter().filter(|m| m.dead == 0).map(|m| see(m, mounted.remove(&m.id).unwrap_or_default())).collect()
+    }
+
+    /// One creature, if it is there and alive.
+    pub fn seen_one(&self, id: i32) -> Option<Seen> {
+        let state = self.state();
+        let m = state.list.iter().find(|m| m.id == id && m.dead == 0)?;
+        Some(see(m, state.list.iter().filter(|o| o.mount == Some(id) && o.dead == 0).map(|o| o.id).collect()))
+    }
+
+    fn with<R>(&self, id: i32, f: impl FnOnce(&mut Mob) -> R) -> Option<R> {
+        self.state().list.iter_mut().find(|m| m.id == id && m.dead == 0).map(f)
+    }
+
+    /// Puts a creature somewhere, facing that way if told.
+    pub fn put_at(&self, shared: &Shared, id: i32, pos: (f64, f64, f64), yaw: Option<f32>) -> bool {
+        self.with(id, |m| {
+            m.pos = pos;
+            m.sent = pos;
+            m.yaw = yaw.unwrap_or(m.yaw);
+            m.sent_yaw = m.yaw;
+            m.vel = (0.0, 0.0, 0.0);
+            m.fall = 0.0;
+            m.path.clear();
+            m.target = None;
+            if m.home.is_some() {
+                m.home = Some((cell(pos.0) >> 4, cell(pos.2) >> 4));
+            }
+            shared.players.broadcast(frame(&EntityPositionSync { entity_id: id, x: pos.0, y: pos.1, z: pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }));
+            shared.players.broadcast(frame(&RotateHead { entity_id: id, yaw: m.yaw }));
+        }).is_some()
+    }
+
+    /// Hurts a creature from where it stands. True if it was there to be hurt.
+    pub fn harm(&self, shared: &Shared, id: i32, damage: f32, cause: &'static str, by: Option<(Uuid, i32)>, from: Option<(f64, f64, f64)>) -> bool {
+        let Some(at) = self.position_of(id) else { return false };
+        self.hurt(shared, from.unwrap_or(at), (by, cause), id, damage, f64::MAX);
+        true
+    }
+
+    /// Kills a creature whatever protects it (`/kill`).
+    pub fn slay(&self, shared: &Shared, id: i32) -> bool {
+        let Some(at) = self.with(id, |m| {
+            m.charge = 0;
+            m.hurt = 0;
+            m.view.pose = None;
+            m.pos
+        }) else {
+            return false;
+        };
+        self.hurt(shared, at, (None, "generic_kill"), id, 1.0e30, f64::MAX);
+        // What nothing hurts (a creaking) goes all the same.
+        if self.alive(id) {
+            self.despawn(shared, id);
+        }
+        true
+    }
+
+    /// Adds or takes away a tag. False if there was nothing to do.
+    pub fn tag(&self, id: i32, tag: &str, add: bool) -> bool {
+        self.with(id, |m| retag(&mut m.marks.tags, tag, add)).unwrap_or(false)
+    }
+
+    /// A creature's NBT, as the game would save it now.
+    pub fn nbt_of(&self, id: i32) -> Option<Tag> {
+        self.with(id, |m| {
+            let Tag::Compound(mut fields) = Kept::of(m).to_game() else { return Tag::Compound(Vec::new()) };
+            let put = crate::script::snbt::put;
+            put(&mut fields, "Motion", Tag::List(vec![Tag::Double(m.vel.0), Tag::Double(m.vel.1), Tag::Double(m.vel.2)]));
+            put(&mut fields, "Rotation", Tag::List(vec![Tag::Float(m.yaw), Tag::Float(0.0)]));
+            put(&mut fields, "OnGround", Tag::Byte(i8::from(m.on_ground)));
+            put(&mut fields, "Fire", Tag::Short(m.burning as i16));
+            put(&mut fields, "HurtTime", Tag::Short(m.hurt.min(10) as i16));
+            put(&mut fields, "PersistenceRequired", Tag::Byte(i8::from(m.marks.has(STAYS))));
+            if m.size > 0 {
+                put(&mut fields, "Size", Tag::Int(i32::from(m.size) - 1));
+            }
+            if matches!(m.kind, Kind::Wolf | Kind::Cat | Kind::Parrot) {
+                put(&mut fields, "Sitting", Tag::Byte(i8::from(m.sitting)));
+            }
+            Tag::Compound(fields)
+        })
+    }
+
+    /// Makes a creature what this NBT says, as far as Titan has it.
+    pub fn set_nbt(&self, shared: &Shared, id: i32, tag: &Tag) -> bool {
+        self.with(id, |m| dress(shared, m, tag)).is_some()
+    }
+
+    /// `/summon`: a creature at a spot, with NBT of its own. Its id.
+    pub fn summon_with(&self, shared: &Shared, name: &str, at: (f64, f64, f64), nbt: Option<&Tag>) -> Option<i32> {
+        Kind::of_structure(name)?;
+        let id = shared.next_entity_id();
+        if !self.summon_as(shared, name, at, id) {
+            return None;
+        }
+        if let Some(nbt) = nbt {
+            // What it has been given goes over what it came with.
+            let mut whole = self.nbt_of(id)?;
+            crate::script::snbt::merge(&mut whole, nbt);
+            if let (Tag::Compound(fields), None) = (&mut whole, nbt.get("Pos")) {
+                fields.retain(|(k, _)| k != "Pos");
+            }
+            self.set_nbt(shared, id, &whole);
+        }
+        Some(id)
+    }
+
+    /// Sets a player riding a creature, or one creature another.
+    pub fn seat(&self, shared: &Shared, rider: Option<(Uuid, i32)>, mount_of: Option<i32>, vehicle: i32) -> bool {
+        let mut state = self.state();
+        if !state.list.iter().any(|m| m.id == vehicle && m.dead == 0) {
+            return false;
+        }
+        let passengers = if let Some(rider) = rider {
+            let Some(m) = state.list.iter_mut().find(|m| m.id == vehicle) else { return false };
+            if m.rider.is_some() {
+                return false;
+            }
+            m.rider = Some(rider);
+            m.target = None;
+            riders_of(m)
+        } else {
+            let Some(m) = state.list.iter_mut().find(|m| Some(m.id) == mount_of && m.mount.is_none()) else { return false };
+            m.mount = Some(vehicle);
+            vec![m.id]
+        };
+        shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle, passengers }));
+        true
+    }
+
+    /// Takes a creature off the one it rides.
+    pub fn unseat(&self, shared: &Shared, id: i32) -> bool {
+        let Some(Some(vehicle)) = self.with(id, |m| m.mount.take()) else { return false };
+        shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle, passengers: Vec::new() }));
+        true
+    }
+
+    /// What a creature's kind has of an attribute.
+    pub fn usual(&self, id: i32, name: &str) -> Option<f64> {
+        self.with(id, |m| match name {
+            "movement_speed" => Some(m.kind.attr().speed),
+            "max_health" => Some(f64::from(if m.size > 0 { cube_health(m.kind, m.size) } else { m.kind.health() })),
+            _ => None,
+        }).flatten()
+    }
+
+    /// Gives a creature an attribute of its own.
+    pub fn set_attribute(&self, id: i32, name: &str, value: f64) {
+        self.with(id, |m| {
+            match name {
+                "movement_speed" => m.marks.speed = Some(value),
+                "max_health" => m.marks.most_health = Some(value),
+                "scale" => m.marks.scale = Some(value),
+                _ => return,
+            }
+            m.marks = std::mem::take(&mut m.marks).beside(m.kind);
+            m.health = m.health.min(m.most_health());
+        });
+    }
+
+    /// Gives a creature something to hold or wear (by the slot's number), or takes it.
+    pub fn equip(&self, shared: &Shared, id: i32, slot: u8, item: Option<&'static str>) -> bool {
+        self.with(id, |m| {
+            m.gear.retain(|g| g.0 != slot);
+            m.gear.extend(item.map(|i| (slot, i)));
+            show_gear(shared, m, &[slot]);
+        }).is_some()
+    }
+}
+
+/// Adds or takes away a tag in a list. False if there was nothing to do.
+pub fn retag(tags: &mut Vec<String>, tag: &str, add: bool) -> bool {
+    let at = tags.iter().position(|t| t == tag);
+    match (at, add) {
+        // The game stops at 1024.
+        (None, true) if tags.len() < 1024 => tags.push(tag.to_owned()),
+        (Some(i), false) => {
+            tags.remove(i);
+        }
+        _ => return false,
+    }
+    true
+}
+
+fn show_gear(shared: &Shared, m: &Mob, emptied: &[u8]) {
+    let mut packet = gear_packet(m);
+    packet.entries.extend(emptied.iter().filter(|s| !m.gear.iter().any(|g| g.0 == **s)).map(|s| (*s, vec![0])));
+    if !packet.entries.is_empty() {
+        shared.players.broadcast(frame(&packet));
+    }
+}
+
+/// Changes a creature to what its NBT says and shows it.
+fn dress(shared: &Shared, m: &mut Mob, tag: &Tag) {
+    let number = |key: &str| tag.get(key).and_then(crate::script::snbt::number);
+    let triple = |key: &str| -> Option<(f64, f64, f64)> {
+        let n: Vec<f64> = tag.get(key)?.as_list()?.iter().filter_map(crate::script::snbt::number).collect();
+        (n.len() == 3 && n.iter().all(|v| v.is_finite())).then(|| (n[0], n[1], n[2]))
+    };
+    // Read the way a saved creature is, whatever kind it says and wherever it is.
+    let mut whole = tag.clone();
+    if let Tag::Compound(fields) = &mut whole {
+        let put = crate::script::snbt::put;
+        put(fields, "id", Tag::String(m.kind.name().to_owned()));
+        put(fields, "PersistenceRequired", Tag::Byte(1));
+        put(fields, "Pos", Tag::List(vec![Tag::Double(m.pos.0), Tag::Double(m.pos.1), Tag::Double(m.pos.2)]));
+        if let Some(health) = number("Health") {
+            put(fields, "Health", Tag::Float(health as f32));
+        }
+    }
+    let before: Vec<u8> = m.gear.iter().map(|g| g.0).collect();
+    let was_baby = m.baby > 0;
+    if let Some(k) = Kept::from_game(&whole, &mut Rng(m.id as u64 | 1)) {
+        m.marks = Marks::from_game(tag).beside(m.kind);
+        m.health = k.health.clamp(0.0, m.most_health().max(m.health));
+        m.look = if matches!(m.kind, Kind::ZombieVillager) { m.look } else { k.look };
+        if m.kind == Kind::Villager {
+            m.trader = k.trader;
+        }
+        (m.gear, m.saddled, m.sheared, m.owner, m.baby, m.name, m.collar) = (k.gear, k.saddled, k.sheared, k.owner, k.baby, k.name, k.collar);
+        m.tamed = m.owner.is_some() || tag.get("Tame").and_then(Tag::as_int).is_some_and(|t| t != 0);
+    }
+    if let Some(scale) = m.marks.scale {
+        shared.players.broadcast(crate::effects::attribute_packet(m.id, &[(30, scale, Vec::new())]).into());
+    }
+    m.sitting = number("Sitting").is_some_and(|s| s != 0.0);
+    m.burning = number("Fire").map_or(m.burning, |f| f.clamp(0.0, 32_000.0) as u16);
+    if let Some(vel) = triple("Motion") {
+        m.vel = vel;
+    }
+    if let Some(yaw) = tag.get("Rotation").and_then(Tag::as_list).and_then(|r| r.first()).and_then(crate::script::snbt::number) {
+        m.yaw = yaw as f32;
+    }
+    if let Some(at) = triple("Pos") {
+        m.pos = at;
+        m.sent = at;
+    }
+    if let Some(size) = number("Size").filter(|_| m.size > 0) {
+        let health = m.health;
+        set_size(shared, m, (size as i64).clamp(0, 126) as u8 + 1);
+        m.health = if number("Health").is_some() { health.min(m.health) } else { m.health };
+    }
+    // Shown whole: what was switched off is said too.
+    let mut entries = variety_data(m);
+    if was_baby != (m.baby > 0) {
+        entries.push(DataEntry::Bool(BABY, m.baby > 0));
+    }
+    if m.name.is_none() {
+        entries.push(DataEntry::Name(None));
+    }
+    for (switch, place) in [(NAME_SHOWN, 3), (SILENT, 4)] {
+        if !m.marks.has(switch) {
+            entries.push(DataEntry::Bool(place, false));
+        }
+    }
+    if !m.marks.has(GLOWING) {
+        entries.push(DataEntry::Byte(0, 0));
+    }
+    shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries }));
+    show_gear(shared, m, &before);
+    show_villager(shared, m);
+    if m.tamed {
+        shared.players.broadcast(frame(&tame_data(m)));
+    }
+    if m.saddled {
+        shared.players.broadcast(frame(&saddle_packet(m)));
+    }
+    shared.players.broadcast(frame(&EntityPositionSync { entity_id: m.id, x: m.pos.0, y: m.pos.1, z: m.pos.2, yaw: m.yaw, pitch: 0.0, head_yaw: m.yaw, on_ground: m.on_ground }));
+}

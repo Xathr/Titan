@@ -132,7 +132,6 @@ fn roll_table(name: &str, roll: &mut Roll, out: &mut Vec<crate::menu::Stack>, de
 }
 
 /// Whether a loot table of this name is known.
-#[cfg(test)]
 pub fn known(table: &str) -> bool {
     tables().contains_key(table)
 }
