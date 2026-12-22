@@ -556,12 +556,19 @@ fn use_crystal(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> boo
     true
 }
 
-/// An item frame put against a block's face.
+/// What a block put in the same place takes the place of.
+fn replaceable(name: &str) -> bool {
+    matches!(name, "air" | "short_grass" | "fern" | "tall_grass" | "large_fern" | "dead_bush" | "short_dry_grass" | "tall_dry_grass" | "snow" | "vine" | "seagrass" | "tall_seagrass" | "glow_lichen" | "fire" | "leaf_litter")
+}
+
+/// An item frame or painting put against a block's face, or an armor stand put on the ground.
 fn use_frame(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
-    let Some(held) = slot.held_item().and_then(crate::drops::item_name).filter(|n| matches!(*n, "item_frame" | "glow_item_frame")) else { return false };
+    let Some(held) = slot.held_item().and_then(crate::drops::item_name).filter(|n| matches!(*n, "item_frame" | "glow_item_frame" | "painting" | "armor_stand")) else { return false };
     let Some((dx, dy, dz)) = face_offset(click.face) else { return false };
-    let beside = (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz);
-    if !within_reach(slot.position(), click.pos) || !shared.frames.place(shared, held, beside, click.face) {
+    // (An armor stand takes the place of grass, as a block does.)
+    let soft = held == "armor_stand" && shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| replaceable(shared.world.blocks().name_of(s)));
+    let beside = if soft { click.pos } else { (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz) };
+    if !within_reach(slot.position(), click.pos) || slot.game_mode() == 2 || !shared.props.place(shared, &slot.held_stack().to_raw(), beside, click.face, slot.rotation().0) {
         return false;
     }
     if slot.spends() {
@@ -794,7 +801,6 @@ fn try_place(
         }
     }
     // Clicking grass, a fern or thin snow puts the block in its place, not beside it.
-    let replaceable = |name: &str| matches!(name, "short_grass" | "fern" | "tall_grass" | "large_fern" | "dead_bush" | "short_dry_grass" | "tall_dry_grass" | "snow" | "vine" | "seagrass" | "tall_seagrass" | "glow_lichen" | "fire" | "leaf_litter");
     if placement.extra.is_none() && placement.pos != click.pos && replaceable(blocks.name_of(clicked)) && blocks.name_of(clicked) != blocks.name_of(placement.state) {
         placement.pos = click.pos;
     }

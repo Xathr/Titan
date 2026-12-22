@@ -15,6 +15,8 @@ pub enum Who {
     Item,
     /// A `marker`: a spot with a name and data, which nobody sees.
     Marker,
+    /// A frame, painting, armor stand, display or interaction.
+    Prop,
 }
 
 /// A player, creature, dropped item or marker, as it was when it was found.
@@ -91,10 +93,18 @@ fn creature(m: crate::mobs::script::Seen, dim: u8) -> Being {
     }
 }
 
-/// Everything but the players in a dimension.
-fn others(shared: &Shared) -> Vec<Being> {
+fn prop(p: crate::props::Seen, dim: u8) -> Being {
+    Being { name: p.name.unwrap_or_else(|| title(p.kind)), rot: (super::wrap(p.rot.0), p.rot.1), eye: p.eye, size: p.size, tags: p.tags, riders: p.riders, mount: p.mount, ..Being::bare(Who::Prop, p.id, p.uuid, p.kind, p.pos, dim) }
+}
+
+/// Everything but the players in a dimension, or all of one entity type.
+fn others(shared: &Shared, only: Option<&str>) -> Vec<Being> {
     let dim = shared.dim;
-    let mut out: Vec<Being> = shared.mobs.seen().into_iter().map(|m| creature(m, dim)).collect();
+    let mut out: Vec<Being> = shared.props.seen(only).into_iter().map(|p| prop(p, dim)).collect();
+    if only.is_some_and(|k| crate::props::Kind::named(k).is_some()) {
+        return out;
+    }
+    out.extend(shared.mobs.seen().into_iter().map(|m| creature(m, dim)));
     out.extend(shared.drops.seen().into_iter().map(|(id, uuid, pos)| Being::bare(Who::Item, id, uuid, "item", pos, dim)));
     out.extend(shared.script.markers(dim).into_iter().map(|m| Being { tags: m.tags(), rot: m.rot, size: (0.0, 0.0), name: m.name(), ..Being::bare(Who::Marker, m.id, m.uuid, "marker", m.pos, dim) }));
     out
@@ -105,17 +115,18 @@ fn afresh(src: &Source, b: &Being) -> Option<Being> {
     match b.who {
         Who::Player => everyone(&src.shared).into_iter().find(|p| p.uuid == b.uuid),
         Who::Creature => b.home(src).mobs.seen_one(b.id).map(|m| creature(m, b.dim)).or_else(|| again(src, b.uuid)),
+        Who::Prop => b.home(src).props.seen_one(b.id).map(|p| prop(p, b.dim)).or_else(|| again(src, b.uuid)),
         _ => again(src, b.uuid),
     }
 }
 
 /// Whatever has this entity id or uuid now, for those that need it afresh.
 pub fn again(src: &Source, uuid: Uuid) -> Option<Being> {
-    everyone(&src.shared).into_iter().chain(src.shared.dimensions().iter().flat_map(|d| others(d))).find(|b| b.uuid == uuid)
+    everyone(&src.shared).into_iter().chain(src.shared.dimensions().iter().flat_map(|d| others(d, None))).find(|b| b.uuid == uuid)
 }
 
 pub fn by_id(src: &Source, dim: u8, id: i32) -> Option<Being> {
-    everyone(&src.shared).into_iter().chain(others(&src.shared.dimension(dim))).find(|b| b.id == id)
+    everyone(&src.shared).into_iter().chain(others(&src.shared.dimension(dim), None)).find(|b| b.id == id)
 }
 
 /// A range such as `5`, `..8` or `1..`.
@@ -179,6 +190,7 @@ pub fn read(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Being>> {
         'r' => "random",
         _ => "arbitrary",
     }.to_owned();
+    let mut only: Option<String> = None;
     let (mut at, mut far, mut size) = ((None, None, None), None, (None, None, None));
     // (Reading all of a creature's NBT is slow: only those that pass the rest are asked.)
     let (mut tests, mut slow): (Vec<Test>, Vec<Test>) = Default::default();
@@ -246,6 +258,7 @@ pub fn read(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Being>> {
                         }
                         if name != "player" && !no {
                             only_players = false;
+                            only = Some(name.clone());
                         }
                         tests.push(Box::new(move |b| (b.kind == name) != no));
                     }
@@ -322,7 +335,7 @@ pub fn read(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Being>> {
         let mut all = everyone(&src.shared);
         if !only_players {
             for dim in src.shared.dimensions().iter().filter(|d| !near || d.dim == src.shared.dim) {
-                all.extend(others(dim));
+                all.extend(others(dim, only.as_deref()));
             }
         }
         all

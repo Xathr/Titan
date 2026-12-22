@@ -197,7 +197,7 @@ async fn save_world(shared: &Arc<Shared>) {
     let _ = tokio::task::spawn_blocking(move || players.players.save_all()).await;
     for dim in shared.dimensions() {
         dim.vehicles.save();
-        dim.frames.save();
+        dim.props.save();
     }
     shared.maps.save();
     shared.script.save();
@@ -207,7 +207,7 @@ async fn save_world(shared: &Arc<Shared>) {
     // The creatures each dimension keeps, in its own folder.
     for dim in shared.dimensions() {
         let Some(folder) = dim.folder() else { continue };
-        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.mobs.save(&folder).and_then(|()| dim.mobs.save_for_the_game(&folder))).await {
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.mobs.save(&folder).and_then(|()| dim.mobs.save_for_the_game(&folder, dim.props.for_the_game()))).await {
             error!(%err, "could not save the creatures of structures");
         }
     }

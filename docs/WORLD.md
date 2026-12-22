@@ -107,6 +107,7 @@ world/
     r.0.0.mca.corrupt  a file Titan could not read, kept for inspection
   playerdata/          one <uuid>.dat per player (game NBT format)
   blockentities.json   sign text
+  props.dat            item frames, paintings, armor stands and displays
   datapacks/           data packs, as folders or zips
   commands.dat         tags, forced chunks, scheduled functions and the like
   biomes.dat           chunks whose biomes `/fillbiome` changed
@@ -145,6 +146,10 @@ has to grow, their owner, name and collar colour, and a villager's kind, job, le
 and offers. A world with no
 `creatures.txt` (one from the game or Paper) has its creatures read from the
 `entities` files instead.
+
+Item frames, paintings, armor stands, displays and interactions are kept in
+`props.dat`, and written to the `entities` files as well. A world with no
+`props.dat` has them read from the `entities` files.
 
 The nether and the end are kept in `DIM-1` and `DIM1` inside the world folder, as
 the game keeps them. A world from Paper, which keeps them beside it

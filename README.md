@@ -36,6 +36,8 @@ Other stuff that works:
 - Animals, villagers with trading, and the usual hostile mobs, plus the ones
   that live in structures
 - Nether portals, End portals, the dragon fight and end gateways
+- Item frames, paintings, armor stands, and the text, item and block displays
+  data packs use
 - Signs, banners, light, water and lava
 - Chat, the tab list, and the usual commands (`/gamemode`, `/give`, `/tp`,
   `/time`, `/weather`, `/fill`, `/setblock`, `/ban`, `/op`, ...). `/help`

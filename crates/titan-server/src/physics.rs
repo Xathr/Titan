@@ -73,6 +73,13 @@ pub fn boxes_of(state: u16) -> &'static [[u8; 6]] {
     s.index.get(usize::from(state)).and_then(|&i| s.shapes.get(usize::from(i))).map_or(&[[0, 0, 0, 64, 64, 64]], Vec::as_slice)
 }
 
+/// The box round all of a state's collision boxes, if it has any.
+pub fn bounds_of(state: u16) -> Option<Aabb> {
+    let boxes = boxes_of(state);
+    let edge = |i: usize, far: bool| boxes.iter().map(|b| f64::from(b[i]) / 64.0).reduce(if far { f64::max } else { f64::min });
+    Some(Aabb { min: [edge(0, false)?, edge(1, false)?, edge(2, false)?], max: [edge(3, true)?, edge(4, true)?, edge(5, true)?] })
+}
+
 /// Whether a state is an open door or fence gate, which bodies walk through: worked out
 /// once for every state, a bit each.
 fn open_way(state: u16) -> bool {

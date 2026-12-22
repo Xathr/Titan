@@ -205,6 +205,7 @@ where
             for dim in self.0.dimensions() {
                 dim.vehicles.dismount(&dim, self.1);
                 dim.mobs.dismount(&dim, self.1);
+                dim.props.dismount(&dim, self.1);
                 dim.fishing.reel_away(&dim, self.1);
             }
             self.0.statistics.add(self.1, crate::statistics::kind::CUSTOM, crate::statistics::custom::LEAVE_GAME, 1);
@@ -334,7 +335,6 @@ where
     shared.throws.join_packets(&mut out);
     shared.orbs.join_packets(&mut out);
     shared.vehicles.join_packets(&mut out)?;
-    shared.frames.join_packets(&mut out)?;
     out.extend_from_slice(&shared.advancements.join_packet(slot.uuid()));
     shared.shots.join_packets(&mut out);
     if let Some(bar) = shared.raids.join_packets() {
@@ -398,6 +398,8 @@ where
     let mut shield_ready = Instant::now();
     // Maps this player has been sent in full, and when a held map was last drawn.
     let mut maps_seen: std::collections::HashSet<i32> = std::collections::HashSet::new();
+    // The framed maps sent, each as it was then.
+    let mut maps_hung: std::collections::HashMap<i32, u64> = std::collections::HashMap::new();
     let mut map_drawn = Instant::now();
     // What the player carried when advancements last looked, and whether this half second looks.
     let mut carried: Vec<&'static str> = Vec::new();
@@ -472,6 +474,12 @@ where
                 let group: Vec<(i32, i32)> = to_send.drain(..take).collect();
                 ready -= take;
                 send_batch(w, &shared.world, &group).await?;
+                // What stands and hangs in those chunks: armor stands, frames, displays.
+                let mut placed = Vec::new();
+                shared.props.chunk_packets(&shared, &group, &mut placed);
+                if !placed.is_empty() {
+                    w.write_all(&placed).await.map_err(ProtocolError::from)?;
+                }
             }
             message = broadcasts.recv() => {
                 // Gather everything already queued and send it in one write:
@@ -483,7 +491,8 @@ where
                         Ok(message) => {
                             // Entity packets about this very player are not for them.
                             let mine = slot.entity_id();
-                            let in_sight = message.dim.is_none_or(|d| d == shared.dim) && message.near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) <= radius + 1);
+                            let in_sight = message.dim.is_none_or(|d| d == shared.dim) && message.near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) <= radius + 1)
+                                && message.not_near.is_none_or(|(cx, cz)| (cx - center.0).abs().max((cz - center.1).abs()) > radius);
                             if in_sight && message.except != Some(mine) && message.only.is_none_or(|e| e == mine) {
                                 scratch.extend_from_slice(&message.frame);
                             }
@@ -737,6 +746,10 @@ where
                                     .collect();
                                 let mut out = Vec::new();
                                 encode_typed(&mut out, &SetCenterChunk { x: center.0, z: center.1 })?;
+                                let left = shared.props.left_behind(old, center, radius);
+                                if !left.is_empty() {
+                                    encode_typed(&mut out, &titan_protocol::packets::play::RemoveEntities { entity_ids: left })?;
+                                }
                                 w.write_all(&out).await.map_err(ProtocolError::from)?;
                                 // What the player moved away from is no longer needed.
                                 to_send.retain(|&c| in_square(center, radius, c));
@@ -855,7 +868,7 @@ where
                                 // A firework rocket while gliding pulls the player along.
                                 Some("firework_rocket") if slot.is_gliding() => {
                                     if let Some(rocket) = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
-                                        shared.frames.boost(&shared, slot.entity_id(), slot.position(), &rocket);
+                                        shared.rockets.boost(&shared, slot.entity_id(), slot.position(), &rocket);
                                         if slot.spends() {
                                             let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                             write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
@@ -960,7 +973,8 @@ where
                             let weapon = slot.held_stack();
                             // Half a block of push for each level of knockback, and half for a sprint, in tenths.
                             let push = crate::enchant::level(&weapon, "knockback").max(0) as u32 * 5 + if sprint_blow { 5 } else { 0 };
-                            let mut landed = shared.shots.attack(&shared, (me.0, me.1 + 1.62, me.2), (slot.uuid(), slot.entity_id()), hit.entity_id) || shared.frames.attack(&shared, hit.entity_id, slot.game_mode() == 1) || shared.vehicles.attack(&shared, me, slot.game_mode() == 1, hit.entity_id) || shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, base) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, base, &weapon, strength, push);
+                            let placed = shared.props.attack(&shared, hit.entity_id, (slot.uuid(), me), slot.game_mode());
+                            let mut landed = placed.unwrap_or(false) || shared.shots.attack(&shared, (me.0, me.1 + 1.62, me.2), (slot.uuid(), slot.entity_id()), hit.entity_id) || shared.vehicles.attack(&shared, me, slot.game_mode() == 1, hit.entity_id) || shared.fight.attack(&shared, (slot.uuid(), slot.entity_id()), me, hit.entity_id, base) || shared.mobs.attack_with(&shared, me, (slot.uuid(), slot.entity_id()), hit.entity_id, base, &weapon, strength, push);
                             if !landed && shared.rules.on(crate::gamerules::rule::PVP) {
                                 // Another player, if fighting is allowed and they are in reach.
                                 if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
@@ -1012,7 +1026,8 @@ where
                             let pos = titan_protocol::packets::play::unpack_position(r.read_i64()?);
                             building::within_reach(slot.position(), pos).then(|| shared.world.block_at(pos.0, pos.1, pos.2)).flatten().and_then(|state| crate::drops::item_of_block(shared.world.blocks().name_of(state)))
                         } else {
-                            shared.mobs.spawn_egg(r.read_varint()?)
+                            let entity = r.read_varint()?;
+                            shared.props.picked(entity).or_else(|| shared.mobs.spawn_egg(entity))
                         };
                         if let Some(item) = wanted {
                             for (index, stack) in slot.pick_item(item) {
@@ -1063,12 +1078,21 @@ where
                         let (entity, hand) = (r.read_varint()?, r.read_varint()?);
                         let trader = if hand == 0 && slot.game_mode() != 3 { shared.mobs.trader(entity) } else { None };
                         let held = slot.inventory().map(|inv| inv[36 + usize::from(slot.selected_hotbar())].clone()).unwrap_or_else(|| vec![0]);
-                        let framed = if hand == 0 && slot.game_mode() != 3 { shared.frames.interact(&shared, entity, &held) } else { None };
-                        if let Some(took) = framed {
-                            // Put in a frame (one of what was in hand), or turned in it.
-                            if took && slot.spends() {
-                                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-                                write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }).await?;
+                        let spot = titan_protocol::packets::play::read_lp_vec3(&mut r).unwrap_or_default();
+                        // The other hand has a go only where the first had nothing to do.
+                        let key = if hand == 0 { 36 + slot.selected_hotbar() } else { 45 };
+                        let with = if hand == 0 { held.clone() } else { shared.players.slot_of(slot.uuid(), key).unwrap_or_else(|| vec![0]) };
+                        let placed = if slot.game_mode() == 3 { None } else { shared.props.interact(&shared, entity, &with, spot, (slot.uuid(), slot.position()), slot.game_mode() == 1) };
+                        if let Some(used) = placed {
+                            // Put in a frame or on an armor stand, or taken from it, or turned.
+                            match used {
+                                crate::props::Used::One if slot.spends() => {
+                                    let mut left = crate::menu::Stack::from_raw(&with);
+                                    left.count -= 1;
+                                    shared.players.set_slot(slot.uuid(), key, if left.count > 0 { left.to_raw() } else { vec![0] });
+                                }
+                                crate::props::Used::Swapped(stack) => shared.players.set_slot(slot.uuid(), key, stack),
+                                _ => {}
                             }
                         } else if let Some((store, kind)) = (hand == 0 && slot.game_mode() != 3).then(|| shared.vehicles.storage(entity)).flatten() {
                             // A chest or hopper minecart is opened.
@@ -1167,7 +1191,7 @@ where
                         slot.set_sneaking(input.sneaking());
                         // Sneaking gets a rider out; walking forward sets a minecart going.
                         if input.sneaking() {
-                            if let Some(at) = shared.vehicles.dismount(&shared, slot.uuid()).or_else(|| shared.mobs.dismount(&shared, slot.uuid())) {
+                            if let Some(at) = shared.vehicles.dismount(&shared, slot.uuid()).or_else(|| shared.mobs.dismount(&shared, slot.uuid())).or_else(|| shared.props.dismount(&shared, slot.uuid())) {
                                 shared.players.teleport(slot.name(), at);
                             }
                         } else {
@@ -1303,7 +1327,7 @@ where
             _ = heal_ticker.tick() => {
                 let now = Instant::now();
                 // Riding a minecart: the player goes where it goes, and chunks follow.
-                if let Some(at) = shared.vehicles.ridden_by(slot.uuid()).or_else(|| shared.mobs.ridden_by(slot.uuid())) {
+                if let Some(at) = shared.vehicles.ridden_by(slot.uuid()).or_else(|| shared.mobs.ridden_by(slot.uuid())).or_else(|| shared.props.ridden_by(slot.uuid())) {
                     slot.apply_move(&PlayerMove { position: Some(at), rotation: None, on_ground: true });
                     vitals.forget_fall();
                     let moved = ((at.0 / 16.0).floor() as i32, (at.2 / 16.0).floor() as i32);
@@ -1312,6 +1336,10 @@ where
                         center = moved;
                         let fresh: Vec<_> = square(center, radius).into_iter().filter(|&c| !in_square(old, radius, c)).collect();
                         write_typed(w, &SetCenterChunk { x: center.0, z: center.1 }).await?;
+                        let left = shared.props.left_behind(old, center, radius);
+                        if !left.is_empty() {
+                            write_typed(w, &titan_protocol::packets::play::RemoveEntities { entity_ids: left }).await?;
+                        }
                         to_send.retain(|&c| in_square(center, radius, c));
                         to_send.extend(fresh);
                         ready = 0;
@@ -1321,6 +1349,7 @@ where
                 let mut changed = false;
                 // What hurts the player this time round, the worst of it.
                 let mut harm = Harm::default();
+                let hung = shared.props.maps_near(center, radius);
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) && !vitals.is_dead() {
                     surroundings(&shared, slot, &mut harm, &mut frozen, &mut stood);
                 }
@@ -1500,11 +1529,21 @@ where
                     for stack in hands.into_iter().flatten() {
                         if let Some(id) = crate::maps::id_of(&stack) {
                             let first = maps_seen.insert(id);
-                            if let Some(packet) = shared.maps.update(&shared, id, slot.position(), slot.rotation().0, first) {
+                            if let Some(mut packet) = shared.maps.update(&shared, id, slot.position(), slot.rotation().0, first) {
+                                if let Some(m) = &mut packet.markers {
+                                    m.extend(shared.maps.frames(id, &hung));
+                                }
+                                maps_hung.remove(&id);
                                 write_typed(w, &packet).await?;
                             }
                         }
                     }
+                }
+                // Maps in frames they can see, whenever there is something new on them.
+                for id in hung.iter().map(|m| m.0).collect::<std::collections::BTreeSet<i32>>() {
+                    let Some((version, packet)) = shared.maps.hung(id, &hung, maps_hung.get(&id).copied()) else { continue };
+                    maps_hung.insert(id, version);
+                    write_typed(w, &packet).await?;
                 }
                 // A player with the bad omen who comes near a trial spawner has it turned into the
                 // trial omen (fifteen minutes), and the spawners near a player with that turn ominous.
@@ -1771,6 +1810,7 @@ where
             };
             shared.vehicles.dismount(&shared, slot.uuid());
             shared.mobs.dismount(&shared, slot.uuid());
+            shared.props.dismount(&shared, slot.uuid());
             let changed = there.dim != shared.dim;
             if changed {
                 info!("§7{name} went to {}", there.dimension_name().trim_start_matches("minecraft:"));
@@ -1865,7 +1905,6 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     shared.throws.join_packets(&mut out);
     shared.orbs.join_packets(&mut out);
     shared.vehicles.join_packets(&mut out)?;
-    shared.frames.join_packets(&mut out)?;
     shared.shots.join_packets(&mut out);
     if let Some(bar) = shared.raids.join_packets() {
         encode_typed(&mut out, &bar)?;
@@ -2334,6 +2373,7 @@ async fn hurt<W: AsyncWrite + Unpin>(
         let name = slot.name();
         shared.vehicles.dismount(shared, slot.uuid());
         shared.mobs.dismount(shared, slot.uuid());
+        shared.props.dismount(shared, slot.uuid());
         // The game's own message for how they died, which each player's game shows in their language.
         let (key, args) = death_message(shared, name, cause, hit_by.map(|h| h.0));
         write_typed(w, &titan_protocol::packets::play::PlayerDiedTranslated { entity_id: slot.entity_id(), key: key.clone(), args: args.clone() }).await?;

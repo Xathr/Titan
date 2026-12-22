@@ -1474,6 +1474,8 @@ pub enum DataEntry {
     Listed(u8, i32, i32),
     /// The name a creature was given with a name tag, if any.
     Name(Option<String>),
+    /// Anything else: the place, the number of its data type, and its bytes.
+    Raw(u8, i32, Vec<u8>),
 }
 
 impl DataEntry {
@@ -1631,6 +1633,11 @@ impl Encode for SetEntityData {
                         text::write_component_nbt(out, name, None);
                     }
                 }
+                DataEntry::Raw(index, kind, ref bytes) => {
+                    out.write_u8(index);
+                    out.write_varint(kind);
+                    out.extend_from_slice(bytes);
+                }
                 DataEntry::OptionalBlock(index, v) => {
                     out.write_u8(index);
                     out.write_varint(15);
@@ -1683,6 +1690,17 @@ pub fn read_move_xz(body: &[u8]) -> Result<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packed_vector_reads_back_as_it_was() {
+        for v in [(0.0, 0.0, 0.0), (0.25, 1.5, -0.3), (7.9, -3.0, 12.25)] {
+            let mut out = Vec::new();
+            write_lp_vec3(&mut out, v);
+            let mut r = Reader::new(&out);
+            let got = read_lp_vec3(&mut r).unwrap();
+            assert!(r.is_empty() && (got.0 - v.0).abs() < 0.001 && (got.1 - v.1).abs() < 0.001 && (got.2 - v.2).abs() < 0.001, "{v:?} {got:?}");
+        }
+    }
 
     #[test]
     fn a_signed_command_keeps_only_the_command() {
@@ -2750,6 +2768,52 @@ impl Encode for SetTitleText {
     }
 }
 
+/// Text whose NBT is ready made, in the chat window or above the hotbar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemChatNbt {
+    pub nbt: Vec<u8>,
+    pub overlay: bool,
+}
+
+impl Packet for SystemChatNbt {
+    const ID: i32 = SystemChat::ID;
+}
+
+impl Encode for SystemChatNbt {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.nbt);
+        out.write_bool(self.overlay);
+    }
+}
+
+/// A title whose text's NBT is ready made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetTitleNbt(pub Vec<u8>);
+
+impl Packet for SetTitleNbt {
+    const ID: i32 = SetTitleText::ID;
+}
+
+impl Encode for SetTitleNbt {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+}
+
+/// The smaller line under a title, its text's NBT ready made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetSubtitleNbt(pub Vec<u8>);
+
+impl Packet for SetSubtitleNbt {
+    const ID: i32 = SetSubtitleText::ID;
+}
+
+impl Encode for SetSubtitleNbt {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+}
+
 /// Clientbound, Play state (Set Subtitle Text): the smaller line under a title, shown with the next title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetSubtitleText {
@@ -3152,6 +3216,22 @@ pub fn write_lp_vec3(out: &mut Vec<u8>, (x, y, z): (f64, f64, f64)) {
     if partial {
         out.write_varint((scale >> 2) as i32);
     }
+}
+
+/// Reads a vector [`write_lp_vec3`] wrote.
+pub fn read_lp_vec3(r: &mut Reader<'_>) -> Result<(f64, f64, f64)> {
+    let first = u64::from(r.read_u8()?);
+    if first == 0 {
+        return Ok((0.0, 0.0, 0.0));
+    }
+    let buffer = first | u64::from(r.read_u8()?) << 8 | u64::from(r.read_i32()? as u32) << 16;
+    let mut scale = first & 3;
+    if first & 4 != 0 {
+        scale |= u64::from(r.read_varint()? as u32) << 2;
+    }
+    let unpack = |v: u64| ((v & 32767) as f64).min(32766.0) * 2.0 / 32766.0 - 1.0;
+    let scale = scale as f64;
+    Ok((unpack(buffer >> 3) * scale, unpack(buffer >> 18) * scale, unpack(buffer >> 33) * scale))
 }
 
 impl Encode for SetEntityMotion {

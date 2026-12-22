@@ -64,6 +64,8 @@ struct MapData {
     targets: Vec<(i32, i32, i32)>,
     /// The next strip to draw.
     strip: i32,
+    /// Goes up whenever a pixel changes, for those who see it in a frame.
+    version: u64,
     changed: bool,
 }
 
@@ -73,7 +75,7 @@ impl MapData {
     fn fresh(x: f64, z: f64, scale: u8, dim: u8) -> Self {
         let span = 128 << scale;
         let on_grid = |v: f64| ((v + 64.0) / f64::from(span)).floor() as i32 * span + span / 2 - 64;
-        MapData { center: (on_grid(x), on_grid(z)), scale, dim, colors: vec![0; SIZE * SIZE], targets: Vec::new(), strip: 0, changed: true }
+        MapData { center: (on_grid(x), on_grid(z)), scale, dim, colors: vec![0; SIZE * SIZE], targets: Vec::new(), strip: 0, version: 0, changed: true }
     }
 
     /// Where a block is on it, in half pixels from its middle (as markers are placed), if it is on it.
@@ -115,7 +117,7 @@ impl Maps {
             let after = 10 + SIZE * SIZE;
             let count = bytes.get(after).copied().unwrap_or(0) as usize;
             let targets = (0..count).map(|i| after + 1 + i * 12).filter(|&at| at + 12 <= bytes.len()).map(|at| (int(at), int(at + 4), int(at + 8))).collect();
-            maps.insert(id, MapData { center: (int(0), int(4)), scale: bytes[8], dim: bytes[9], colors: bytes[10..after].to_vec(), targets, strip: 0, changed: false });
+            maps.insert(id, MapData { center: (int(0), int(4)), scale: bytes[8], dim: bytes[9], colors: bytes[10..after].to_vec(), targets, strip: 0, version: 0, changed: false });
             next = next.max(id + 1);
         }
         self.next.store(next, Ordering::Relaxed);
@@ -245,6 +247,7 @@ impl Maps {
                     let changed: Vec<usize> = (0..SIZE * SIZE).filter(|&i| map.colors[i] != before[i]).collect();
                     if let (Some(lo), Some(hi)) = (changed.iter().map(|i| i / SIZE).min(), changed.iter().map(|i| i / SIZE).max()) {
                         map.changed = true;
+                        map.version += 1;
                         let (cx0, cx1) = (changed.iter().map(|i| i % SIZE).min().unwrap_or(0), changed.iter().map(|i| i % SIZE).max().unwrap_or(0));
                         let mut colors = Vec::with_capacity((cx1 - cx0 + 1) * (hi - lo + 1));
                         for z in lo..=hi {
@@ -266,6 +269,30 @@ impl Maps {
             markers.push((0, (px * 2 - 128).clamp(-128, 127) as i8, (pz * 2 - 128).clamp(-128, 127) as i8, rotation));
         }
         Some(MapItemData { map_id: id, scale: map.scale, locked: false, markers: Some(markers), patch })
+    }
+}
+
+impl Maps {
+    /// The markers for the frames a map hangs in: which map, where, and which way each faces.
+    pub fn frames(&self, id: i32, hung: &[(i32, (i32, i32, i32), i32)]) -> Vec<(i32, i8, i8, u8)> {
+        let maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(map) = maps.get(&id) else { return Vec::new() };
+        hung.iter().filter(|h| h.0 == id).filter_map(|h| map.marker_at(h.1.0, h.1.2).map(|(x, z)| (1, x, z, (((h.2 + 8) * 16 / 360) & 15) as u8))).collect()
+    }
+
+    /// A map as it is seen in a frame, whole, if it has changed since it was last sent (its
+    /// frames being part of that).
+    pub fn hung(&self, id: i32, hung: &[(i32, (i32, i32, i32), i32)], sent: Option<u64>) -> Option<(u64, MapItemData)> {
+        let frames = self.frames(id, hung);
+        let maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
+        let map = maps.get(&id)?;
+        let version = frames.iter().fold(map.version, |v, f| v.wrapping_mul(31).wrapping_add((f.1 as u8 as u64) << 16 | (f.2 as u8 as u64) << 8 | u64::from(f.3)).wrapping_add(1));
+        if sent == Some(version) {
+            return None;
+        }
+        let mut markers: Vec<(i32, i8, i8, u8)> = map.targets.iter().filter_map(|&(kind, x, z)| map.marker_at(x, z).map(|(mx, mz)| (kind, mx, mz, 8))).collect();
+        markers.extend(frames);
+        Some((version, MapItemData { map_id: id, scale: map.scale, locked: false, markers: Some(markers), patch: Some((SIZE as u8, SIZE as u8, 0, 0, map.colors.clone())) }))
     }
 }
 

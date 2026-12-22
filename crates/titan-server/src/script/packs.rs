@@ -443,7 +443,7 @@ fn change(stack: &mut Vec<u8>, f: &Value, dice: &mut dyn FnMut() -> f64) {
 }
 
 /// JSON as NBT.
-fn from_json(v: &Value) -> crate::nbt::Tag {
+pub fn from_json(v: &Value) -> crate::nbt::Tag {
     use crate::nbt::Tag;
     match v {
         Value::Null => Tag::Compound(Vec::new()),

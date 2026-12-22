@@ -52,6 +52,21 @@ impl Mobs {
         Some(see(m, state.list.iter().filter(|o| o.mount == Some(id) && o.dead == 0).map(|o| o.id).collect()))
     }
 
+    /// Everyone and everything riding a creature. (`None` where there is no such creature.)
+    pub fn riders(&self, id: i32) -> Option<Vec<i32>> {
+        self.seen_one(id).map(|m| m.riders)
+    }
+
+    /// The displays, stands and such that ride a creature now, for all to see. False if it is not there.
+    pub fn carry_props(&self, shared: &Shared, id: i32, props: Vec<i32>) -> bool {
+        if self.with(id, |m| m.props = props).is_none() {
+            return false;
+        }
+        let passengers = self.riders(id).unwrap_or_default();
+        shared.players.broadcast(frame(&titan_protocol::packets::play::SetPassengers { vehicle: id, passengers }));
+        true
+    }
+
     fn with<R>(&self, id: i32, f: impl FnOnce(&mut Mob) -> R) -> Option<R> {
         self.state().list.iter_mut().find(|m| m.id == id && m.dead == 0).map(f)
     }

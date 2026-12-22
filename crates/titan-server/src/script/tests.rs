@@ -419,3 +419,49 @@ fn commands_packets_for_the_game_to_read() {
     ];
     std::fs::write(std::env::var("TITAN_PACKETS_OUT").unwrap(), lines.join("\n")).unwrap();
 }
+
+#[test]
+fn placed_things_answer_to_commands() {
+    let shared = flat(None);
+    shared.world.block_at(0, 0, 0);
+    player(&shared, "Amy", (2.5, -60.0, 0.5));
+    let say = |line: &str| say(&shared, line);
+    say("scoreboard players set Amy n 7").unwrap();
+    say("summon text_display 4 -58 4 {Tags:[t],text:{score:{name:Amy,objective:n}},Passengers:[{id:item_display,Tags:[on],item:{id:clock}}]}").unwrap();
+    assert_eq!(say("execute if entity @e[tag=t,nbt={text:{text:'7'}}]"), Ok(1));
+    assert_eq!(say("execute as @e[tag=on] on vehicle if entity @s[type=text_display]"), Ok(1));
+    assert_eq!(say("execute as @e[tag=t] on passengers if entity @s[tag=on]"), Ok(1));
+    say("data merge entity @e[tag=t,limit=1] {text:'new',background:5,transformation:{scale:[3f,3f,3f]}}").unwrap();
+    assert_eq!(say("data get entity @e[tag=t,limit=1] background"), Ok(5));
+    assert_eq!(say("data get entity @e[tag=t,limit=1] transformation.scale[1]"), Ok(3));
+    say("data merge entity @e[tag=t,limit=1] {text:{text:a,color:nope}}").unwrap_err();
+    say("tp @e[tag=t] 40 -58 4").unwrap();
+    assert_eq!(say("execute if entity @e[tag=t,x=40,y=-58,z=4,distance=..1]"), Ok(1));
+    assert_eq!(say("execute if entity @e[tag=on,x=40,y=-58,z=4,distance=..1]"), Ok(1), "what rides it comes along");
+    say("ride @e[tag=on,limit=1] dismount").unwrap();
+    say("ride Amy mount @e[tag=t,limit=1]").unwrap();
+    say("ride Amy dismount").unwrap();
+    say("item replace entity @e[tag=on] contents with stick").unwrap();
+    assert_eq!(say("execute if items entity @e[tag=on] contents stick"), Ok(1));
+    say("summon armor_stand 5 -60 5 {Tags:[s]}").unwrap();
+    say("item replace entity @e[tag=s] armor.head with diamond_helmet").unwrap();
+    assert_eq!(say("execute if data entity @e[tag=s,limit=1] equipment.head{id:'minecraft:diamond_helmet'}"), Ok(1));
+    say("tag @e[tag=s] add more").unwrap();
+    // One a creature carries goes where it goes.
+    say("summon pig 6 -60 6 {Tags:[p],NoAI:1b}").unwrap();
+    say("ride @e[tag=on,limit=1] mount @e[tag=p,limit=1]").unwrap();
+    say("tp @e[tag=p] 60 -60 6").unwrap();
+    shared.props.tick(&shared, 1);
+    assert_eq!(say("execute if entity @e[tag=on,x=60,y=-60,z=6,distance=..2]"), Ok(1));
+    say("kill @e[tag=p]").unwrap();
+    shared.props.tick(&shared, 2);
+    assert_eq!(say("execute if data entity @e[tag=on,limit=1] item"), Ok(1));
+    say("execute in the_nether run tp @e[tag=more] 0 80 0").unwrap();
+    assert_eq!(say("execute in the_nether if entity @e[tag=more,x=0,distance=..200]"), Ok(1));
+    assert_eq!(say("kill @e[type=!player,type=!pig,type=!item]"), Ok(3));
+    say("tellraw Amy [{selector:'@a'},{text:' hi',hover_event:{action:show_text,value:x}}]").unwrap();
+    say("tellraw Amy {nothing:1}").unwrap_err();
+    say("title Amy title {\"text\":\"Hi\"}").unwrap();
+    say("title Amy times 1 2 3").unwrap();
+    say("title Amy clear").unwrap();
+}

@@ -94,7 +94,8 @@ pub struct Shared {
     pub orbs: crate::orbs::Orbs,
     pub fishing: crate::fishing::Fishing,
     pub eyes: crate::portal::Eyes,
-    pub frames: crate::frames::Frames,
+    pub props: crate::props::Props,
+    pub rockets: crate::rockets::Rockets,
     pub vaults: crate::archaeology::Vaults,
     /// Fireballs and shulker bullets in flight.
     pub shots: crate::shots::Shots,
@@ -222,12 +223,13 @@ impl Shared {
                 }
                 vehicles
             },
-            frames: {
-                let frames = crate::frames::Frames::default();
+            rockets: Default::default(),
+            props: {
+                let props = crate::props::Props::default();
                 if !config.world_dir.as_os_str().is_empty() {
-                    frames.set_folder(&config.world_dir);
+                    props.set_folder(&config.world_dir);
                 }
-                frames
+                props
             },
             shots: Default::default(),
             sculk: Default::default(),
@@ -336,12 +338,13 @@ impl Shared {
                 }
                 vehicles
             },
-            frames: {
-                let frames = crate::frames::Frames::default();
+            rockets: Default::default(),
+            props: {
+                let props = crate::props::Props::default();
                 if saved {
-                    frames.set_folder(&dimension_dir(&self.config.world_dir, folder));
+                    props.set_folder(&dimension_dir(&self.config.world_dir, folder));
                 }
-                frames
+                props
             },
             shots: Default::default(),
             sculk: Default::default(),

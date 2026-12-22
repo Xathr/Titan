@@ -844,8 +844,9 @@ fn comparator_output(v: &View<'_>, p: Pos) -> u8 {
     if let Some(fill) = container_signal(v, behind) {
         input = fill;
     } else if v.conductor(behind) && input < 15 {
-        if let Some(fill) = container_signal(v, add(behind, back)) {
-            input = input.max(fill);
+        // A container behind the block, or an item frame hung on its far side.
+        if let Some(fill) = container_signal(v, add(behind, back)).max(v.shared.props.signal(behind, back)) {
+            input = fill;
         }
     }
     let side = v.side_input(p);
@@ -1324,6 +1325,14 @@ fn dispense(v: &View<'_>, p: Pos) {
         let vel = (f64::from(face.0) * 1.1, f64::from(face.1) * 1.1 + 0.1, f64::from(face.2) * 1.1);
         crate::arrows::shoot(shared, 0, centre, vel, 2.0);
         sound(shared, "block.dispenser.launch", p, 1.0, 1.2);
+    } else if dispenser && name == "armor_stand" && front_air {
+        let yaw = match face {
+            (1, _, _) => -90.0,
+            (-1, _, _) => 90.0,
+            (_, _, -1) => 180.0,
+            _ => 0.0,
+        };
+        used_up = shared.props.dispense(shared, &stack, front, yaw);
     } else if dispenser && name == "tnt" && front_air {
         crate::explosion::prime(shared, front, 80);
     } else if dispenser && matches!(name, "water_bucket" | "lava_bucket") && front_air {

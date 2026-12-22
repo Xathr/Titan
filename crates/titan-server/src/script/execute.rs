@@ -212,7 +212,7 @@ fn related(src: &Source, how: &str) -> Res<Vec<Being>> {
     let Some(me) = &src.being else { return Ok(Vec::new()) };
     let Some(me) = super::select::again(src, me.uuid) else { return Ok(Vec::new()) };
     let id = |id: i32| super::select::by_id(src, me.dim, id);
-    let ridden = || me.mount.and_then(id).or_else(|| if me.who == Who::Player { me.home(src).mobs.seen().into_iter().find(|m| m.riders.contains(&me.id)).and_then(|m| id(m.id)) } else { None });
+    let ridden = || me.mount.and_then(id).or_else(|| if me.who == Who::Player { me.home(src).mobs.seen().into_iter().find(|m| m.riders.contains(&me.id)).and_then(|m| id(m.id)).or_else(|| me.home(src).props.seen(None).into_iter().find(|p| p.riders.contains(&me.id)).and_then(|p| id(p.id))) } else { None });
     Ok(match how {
         "owner" => me.owner.and_then(|o| super::select::again(src, o)).into_iter().collect(),
         "vehicle" => ridden().into_iter().collect(),

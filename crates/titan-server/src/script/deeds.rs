@@ -34,6 +34,7 @@ pub fn tag(src: &Source, r: &mut Reader<'_>) -> Deed {
     let changed = who.iter().filter(|b| match b.who {
         Who::Player => src.shared.script.tag_player(b.uuid, name, add),
         Who::Creature => b.home(src).mobs.tag(b.id, name, add),
+        Who::Prop => b.home(src).props.tag(b.id, name, add),
         Who::Marker => src.shared.script.change_marker(b.uuid, |m| {
             let mut tags = m.tags();
             let new = crate::mobs::script::retag(&mut tags, name, add);
@@ -63,6 +64,7 @@ fn send(src: &Source, b: &Being, to: V3, rot: Option<(f32, f32)>) {
         Who::Player => {
             home.mobs.dismount(&home, b.uuid);
             home.vehicles.dismount(&home, b.uuid);
+            home.props.dismount(&home, b.uuid);
             home.players.place(b.uuid, to, rot);
         }
         Who::Creature if b.dim != there.dim => {
@@ -80,6 +82,19 @@ fn send(src: &Source, b: &Being, to: V3, rot: Option<(f32, f32)>) {
         }
         Who::Marker => {
             src.shared.script.change_marker(b.uuid, |m| (m.pos, m.dim, m.rot) = (to, there.dim, rot.unwrap_or(m.rot)));
+        }
+        Who::Prop if b.dim != there.dim => {
+            if let (Some(mut nbt), Some(kind)) = (home.props.nbt_of(b.id), crate::props::Kind::named(b.kind)) {
+                home.props.remove(&home, b.id);
+                if let Tag::Compound(f) = &mut nbt {
+                    f.retain(|(k, _)| !matches!(k.as_str(), "Pos" | "block_pos") && (k != "Rotation" || rot.is_none()));
+                    f.extend(rot.map(|r| ("Rotation".to_owned(), Tag::List(vec![Tag::Float(r.0), Tag::Float(r.1)]))));
+                }
+                there.props.summon(there, kind, to, &nbt);
+            }
+        }
+        Who::Prop => {
+            home.props.move_to(&home, b.id, to, rot);
         }
         Who::Item => home.drops.move_to(&home.players, b.id, to),
     }
@@ -154,6 +169,9 @@ pub fn kill(src: &Source, r: &mut Reader<'_>) -> Deed {
             }
             Who::Marker => {
                 src.shared.script.drop_marker(b.uuid);
+            }
+            Who::Prop => {
+                home.props.remove(&home, b.id);
             }
             Who::Item => home.drops.remove(&home.players, b.id),
         }
@@ -411,6 +429,7 @@ pub fn damage(src: &Source, r: &mut Reader<'_>) -> Deed {
             let by = by.filter(|b| b.who == Who::Player).map(|b| (b.uuid, b.id));
             home.mobs.harm(&home, b.id, amount, cause, by, from);
         }
+        Who::Prop if home.props.harm(&home, b.id) => {}
         _ => return Err("! Target is invulnerable to the given damage type".to_owned()),
     }
     Ok((1, format!("Applied {amount:.1} damage to {}", b.name)))
@@ -434,6 +453,8 @@ pub fn ride(src: &Source, r: &mut Reader<'_>) -> Deed {
                 return Err("! Can't mount entity in different dimension".to_owned());
             }
             let seated = match b.who {
+                Who::Player if on.who == Who::Prop => home.props.seat(&home, (b.uuid, b.id), on.id),
+                Who::Prop if matches!(on.who, Who::Creature | Who::Prop) => home.props.mount(&home, b.id, on.id),
                 Who::Player => home.mobs.seat(&home, Some((b.uuid, b.id)), None, on.id),
                 Who::Creature => home.mobs.seat(&home, None, Some(b.id), on.id),
                 _ => false,
@@ -443,7 +464,8 @@ pub fn ride(src: &Source, r: &mut Reader<'_>) -> Deed {
         "dismount" => {
             end(r)?;
             let off = match b.who {
-                Who::Player => home.mobs.dismount(&home, b.uuid).is_some() || home.vehicles.dismount(&home, b.uuid).is_some(),
+                Who::Player => home.mobs.dismount(&home, b.uuid).is_some() || home.vehicles.dismount(&home, b.uuid).is_some() || home.props.dismount(&home, b.uuid).is_some(),
+                Who::Prop => home.props.climb_down(&home, b.id),
                 _ => home.mobs.unseat(&home, b.id),
             };
             if off { Ok((1, format!("{} stopped riding", b.name))) } else { Err(format!("! {} is not riding any vehicle", b.name)) }
@@ -583,7 +605,7 @@ pub fn spectate(src: &Source, r: &mut Reader<'_>) -> Deed {
     let camera = |id: i32| src.shared.players.send_to(who.id, frame(&titan_protocol::packets::play::SetCamera { entity_id: id }));
     match to {
         Some(to) if to.uuid == who.uuid => Err("! Cannot spectate yourself".to_owned()),
-        Some(to) if !matches!(to.who, Who::Player | Who::Creature) => Err(format!("! {} cannot be spectated", to.name)),
+        Some(to) if !matches!(to.who, Who::Player | Who::Creature | Who::Prop) => Err(format!("! {} cannot be spectated", to.name)),
         Some(to) => {
             let there = Source { shared: to.home(src), ..src.clone() };
             send(&there, &who, to.pos, Some(to.rot));
@@ -830,11 +852,35 @@ pub fn make(src: &Source, kind: &str, at: V3, nbt: Option<&Tag>) -> Res<Being> {
         shared.script.add_marker(m);
         return super::select::again(src, uuid).ok_or_else(|| "! It could not be made".to_owned());
     }
-    if crate::mobs::entity_type_of(kind).is_none() {
-        return Err(format!("! Titan cannot make a {kind} (creatures and markers, by the game's name, e.g. zombie)"));
+    let placed = crate::props::Kind::named(kind);
+    if placed.is_none() && crate::mobs::entity_type_of(kind).is_none() {
+        return Err(format!("! Titan cannot make a {kind} (creatures, armor stands, frames, paintings, displays, interactions and markers, by the game's name, e.g. zombie)"));
     }
-    let id = shared.mobs.summon_with(shared, kind, at, nbt).ok_or("! It could not be made")?;
+    // What the text of a display or a name stands for is told now, for whoever runs this.
+    let nbt = nbt.map(|t| words_of(src, t)).transpose()?;
+    let id = match placed {
+        Some(k) => shared.props.summon(shared, k, at, nbt.as_ref().unwrap_or(&Tag::Compound(Vec::new()))),
+        None => shared.mobs.summon_with(shared, kind, at, nbt.as_ref()).ok_or("! It could not be made")?,
+    };
+    // Those that ride it, and those that ride them.
+    for t in nbt.as_ref().and_then(|t| t.get("Passengers")).and_then(Tag::as_list).unwrap_or(&[]) {
+        let Some(kind) = t.get("id").and_then(Tag::as_str) else { continue };
+        if let Ok(on) = make(src, kind, at, Some(t)) {
+            match on.who {
+                Who::Prop => { shared.props.mount(shared, on.id, id); }
+                Who::Creature if placed.is_none() => { shared.mobs.seat(shared, None, Some(on.id), id); }
+                _ => {}
+            }
+        }
+    }
     super::select::by_id(src, shared.dim, id).ok_or_else(|| "! It could not be made".to_owned())
+}
+
+/// An entity's NBT with its texts gone through: an error where the game would not take one.
+pub fn words_of(src: &Source, tag: &Tag) -> Res<Tag> {
+    let Tag::Compound(f) = tag else { return Ok(tag.clone()) };
+    let eyes = super::rich::Eyes { src: Some(src), reader: None };
+    f.iter().map(|(k, v)| Ok((k.clone(), if matches!(k.as_str(), "text" | "CustomName") { super::rich::tidy(v, eyes)? } else { v.clone() }))).collect::<Res<_>>().map(Tag::Compound)
 }
 
 /// `/summon <entity> [place] [nbt]`.
@@ -964,6 +1010,10 @@ fn stacks_of(src: &Source, b: &Being) -> Stacks {
                 out.extend(worn.as_ref().and_then(|w| w.get(name)).and_then(crate::playerdata::item_from_tag).map(|s| (300 + i, s)));
             }
         }
+        Who::Prop => {
+            let slots = if b.kind == "armor_stand" { (0..6).map(|i| (300 + i, i)).collect() } else { vec![(0, 0), (300, 0)] };
+            out.extend(slots.into_iter().map(|(at, i)| (at, home.props.stack(b.id, i))).filter(|(_, s)| crate::drops::count_of(s) > 0));
+        }
         Who::Item => {
             out.extend(home.drops.stack(b.id).map(|s| (300, s)));
         }
@@ -998,6 +1048,8 @@ fn put_stack(src: &Source, b: &Being, slot: usize, stack: &[u8]) -> bool {
             true
         }
         (Who::Creature, 300..=307) => home.mobs.equip(&home, b.id, (slot - 300) as u8, if empty { None } else { crate::container::item_of(stack).and_then(crate::drops::item_name) }),
+        (Who::Prop, 300..=305) if b.kind == "armor_stand" => home.props.set_stack(&home, b.id, slot - 300, if empty { &[0] } else { stack }),
+        (Who::Prop, 0 | 300) if b.kind != "armor_stand" => home.props.set_stack(&home, b.id, 0, if empty { &[0] } else { stack }),
         (Who::Item, 300) if !empty => home.drops.replace(&home.players, b.id, stack.to_vec()),
         _ => false,
     }

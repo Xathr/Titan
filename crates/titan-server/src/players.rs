@@ -33,6 +33,8 @@ pub struct Message {
     /// If set, the chunk the message is about: players who are too far away
     /// to have that chunk are not sent it.
     pub near: Option<(i32, i32)>,
+    /// If set as well, a chunk: players who have that one are not sent it.
+    pub not_near: Option<(i32, i32)>,
     /// If set, only players in this dimension are sent it.
     pub dim: Option<u8>,
 }
@@ -447,7 +449,7 @@ impl Players {
 
     /// Sends to everyone, in every dimension (chat, the player list, the clock).
     pub fn broadcast_everywhere(&self, frame: Frame) {
-        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, dim: None });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, not_near: None, dim: None });
     }
 
     /// The dimension a player is in.
@@ -761,10 +763,10 @@ impl Players {
         let equipment = m.equipment().unwrap_or_else(|| SetEquipment { entity_id: entity, entries: vec![(0, vec![0])] });
         drop(members);
         if let Some(index) = inventory_index(key) {
-            let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: index, stack }), except: None, only: Some(entity), near: None, dim: Some(dim) });
+            let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: index, stack }), except: None, only: Some(entity), near: None, not_near: None, dim: Some(dim) });
         }
         if seen {
-            let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, dim: Some(dim) });
+            let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, not_near: None, dim: Some(dim) });
         }
     }
 
@@ -961,17 +963,22 @@ impl Players {
 
     pub fn broadcast(&self, frame: Frame) {
         // Fails only when nobody is listening, which is fine.
-        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, dim: self.dim });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, not_near: None, dim: self.dim });
     }
 
     /// Sends to everyone close enough to see the block column at `(x, z)`.
     pub fn broadcast_near(&self, frame: Frame, x: i32, z: i32) {
-        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some((x >> 4, z >> 4)), dim: self.dim });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some((x >> 4, z >> 4)), not_near: None, dim: self.dim });
+    }
+
+    /// Sends to those who have the chunk `near` but not the chunk `far`.
+    pub fn broadcast_between(&self, frame: Frame, near: (i32, i32), far: (i32, i32)) {
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some(near), not_near: Some(far), dim: self.dim });
     }
 
     /// Sends to everyone except the player with this entity ID.
     pub fn broadcast_except(&self, frame: Frame, entity_id: i32) {
-        let _ = self.inner.tx.send(Message { frame, except: Some(entity_id), only: None, near: None, dim: self.dim });
+        let _ = self.inner.tx.send(Message { frame, except: Some(entity_id), only: None, near: None, not_near: None, dim: self.dim });
     }
 
     /// The entity id of a player in this server, by their UUID.
@@ -981,7 +988,7 @@ impl Players {
 
     /// Sends to one player only, in order with everything else that is broadcast.
     pub fn send_to(&self, entity_id: i32, frame: Frame) {
-        let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, dim: None });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, not_near: None, dim: None });
     }
 
     /// The closest player (not a spectator) within reach of an item lying at `pos`.
@@ -1014,10 +1021,10 @@ impl Players {
         let (entity, announced, dim) = (m.entity_id, m.announced, m.dim);
         if selected_hand && announced {
             if let Some(equipment) = m.equipment() {
-                let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, dim: Some(dim) });
+                let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, not_near: None, dim: Some(dim) });
             }
         }
-        let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity), near: None, dim: None });
+        let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity), near: None, not_near: None, dim: None });
         true
     }
 
@@ -1038,7 +1045,7 @@ impl Players {
     pub fn sync_entities(&self) {
         for member in self.members().values_mut().filter(|m| m.announced) {
             for frame in member.motion.sync(member.entity_id) {
-                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near: None, dim: Some(member.dim) });
+                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near: None, not_near: None, dim: Some(member.dim) });
             }
         }
     }
@@ -1657,7 +1664,7 @@ impl PlayerSlot<'_> {
         me.dim = dim;
         me.motion = Motion::at(pos.0, pos.1, pos.2);
         let gone = frame(&RemoveEntities { entity_ids: vec![self.entity_id] });
-        let _ = self.players.inner.tx.send(Message { frame: gone, except: Some(self.entity_id), only: None, near: None, dim: Some(old) });
+        let _ = self.players.inner.tx.send(Message { frame: gone, except: Some(self.entity_id), only: None, near: None, not_near: None, dim: Some(old) });
         let spawn = SpawnPlayer { entity_id: me.entity_id, uuid: self.uuid, x: pos.0, y: pos.1, z: pos.2, yaw: 0.0, pitch: 0.0 };
         let there = self.players.in_dim(dim);
         there.broadcast_except(frame(&spawn), self.entity_id);

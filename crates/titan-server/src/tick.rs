@@ -156,7 +156,8 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
         shared.orbs.tick(shared, ticks);
         shared.fishing.tick(shared);
         shared.eyes.tick(shared);
-        shared.frames.tick(shared);
+        shared.rockets.tick(shared);
+        shared.props.tick(shared, ticks as u64);
         shared.vaults.tick(shared);
         crate::brewing::tick(shared);
         lap.mark("projectiles and blocks");

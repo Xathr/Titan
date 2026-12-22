@@ -13,6 +13,7 @@ mod execute;
 mod function;
 mod land;
 pub mod packs;
+pub mod rich;
 pub mod select;
 pub mod snbt;
 mod state;
@@ -218,6 +219,22 @@ fn ahead(at: V3, (yaw, pitch): (f32, f32), [left, up, front]: [f64; 3]) -> V3 {
     (at.0 + f.0 * front + u.0 * up + l.0 * left, at.1 + f.1 * front + u.1 * up + l.1 * left, at.2 + f.2 * front + u.2 * up + l.2 * left)
 }
 
+/// A uuid from NBT: four whole numbers.
+pub fn uuid_of(tag: &crate::nbt::Tag) -> Option<uuid::Uuid> {
+    let v: Vec<i32> = match tag {
+        crate::nbt::Tag::IntArray(v) => v.clone(),
+        crate::nbt::Tag::List(l) => l.iter().filter_map(crate::nbt::Tag::as_int).collect(),
+        _ => return None,
+    };
+    let [a, b, c, d] = v[..] else { return None };
+    Some(uuid::Uuid::from_u128([a, b, c, d].iter().fold(0, |n, v| n << 32 | u128::from(*v as u32))))
+}
+
+pub fn uuid_tag(uuid: uuid::Uuid) -> crate::nbt::Tag {
+    let v = uuid.as_u128();
+    crate::nbt::Tag::IntArray(vec![(v >> 96) as i32, (v >> 64) as i32, (v >> 32) as i32, v as i32])
+}
+
 pub type Cell = (i32, i32, i32);
 
 /// A block's coordinates.
@@ -313,10 +330,10 @@ pub fn words(command: &str) -> Vec<&str> {
 }
 
 /// The commands run here rather than in `commands.rs`.
-pub const NAMES: [&str; 48] = [
+pub const NAMES: [&str; 50] = [
     "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack",
     // These were there before, and take every selector and tell their number from here.
-    "tp", "teleport", "kill", "give", "xp", "experience", "effect", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "summon", "setblock", "fill", "say", "me", "seed", "time",
+    "tp", "teleport", "kill", "give", "xp", "experience", "effect", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "summon", "setblock", "fill", "say", "me", "seed", "time", "tellraw", "title",
 ];
 
 /// Every attribute of the game.
@@ -370,6 +387,8 @@ pub fn run(src: &Source, line: &str) -> Out {
         "loot" => deeds::loot(src, r),
         "spreadplayers" => deeds::spread(src, r),
         "summon" => deeds::summon(src, r),
+        "tellraw" => rich::tellraw(src, r),
+        "title" if !r.rest().contains(" times ") && !r.rest().ends_with(" clear") && !r.rest().ends_with(" reset") => rich::title(src, r),
         "stopwatch" => state::stopwatch(src, r),
         "tick" => state::tick(src, r),
         "forceload" => state::forceload(src, r),

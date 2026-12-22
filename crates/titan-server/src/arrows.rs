@@ -131,6 +131,10 @@ pub fn tick(shared: &Shared) {
                 gone.push(a.id);
                 return false;
             }
+            if shared.props.struck(shared, a.pos) {
+                gone.push(a.id);
+                return false;
+            }
             let blocked = shared.world.is_resident(cell.0 >> 4, cell.2 >> 4) && !crate::mobs::passable(shared, cell.0, cell.1, cell.2) && shared.world.block_at(cell.0, cell.1, cell.2).is_some_and(|s| shared.world.blocks().fluid_of(s).is_none());
             if blocked {
                 // A target block gives a signal by how well it was hit.

@@ -116,7 +116,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                 name,
                 vec![Spec::arg_then("from", ArgType::BlockPos, vec![Spec::arg_then("to", ArgType::BlockPos, vec![Spec::arg("block", ArgType::BlockState, vec![])])])],
             ),
-            "summon" => Spec::word_then(name, vec![Spec::arg_then("creature", ArgType::Word, vec![position("x y z")])]),
+            "summon" => Spec::word_then(name, vec![Spec::arg_then("entity", ArgType::Word, vec![Spec::arg_then("x y z", ArgType::Position, vec![Spec::arg("nbt", ArgType::Text, vec![])])])]),
             "clear" => Spec::word(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg_then("item", ArgType::Word, vec![Spec::arg("most", ArgType::Integer, vec![])])])]),
             "enchant" => Spec::word_then(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg_then("enchantment", ArgType::Word, vec![Spec::arg("level", ArgType::Integer, vec![])])])]),
             "title" => Spec::word_then(

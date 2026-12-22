@@ -164,6 +164,9 @@ fn blow(shared: &Shared, center: (f64, f64, f64), power: f32, breaks_blocks: boo
         }
     }
     shared.mobs.blast(shared, center, power);
+    if !by_monster || shared.rules.on(crate::gamerules::rule::MOB_GRIEFING) {
+        shared.props.blast(shared, center, power);
+    }
 }
 
 /// Lights TNT at `pos` (the block is already gone): it flashes, then goes off after `fuse` ticks.

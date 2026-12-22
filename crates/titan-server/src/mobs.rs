@@ -268,7 +268,7 @@ fn soak_dried_ghasts(shared: &Shared, dried: &mut std::collections::HashMap<(i32
 
 /// Everyone riding a creature, the one who steers first.
 fn riders_of(m: &Mob) -> Vec<i32> {
-    m.rider.iter().chain(m.passengers.iter()).map(|r| r.1).collect()
+    m.rider.iter().chain(m.passengers.iter()).map(|r| r.1).chain(m.props.iter().copied()).collect()
 }
 
 /// A zombie villager just cured: where, its job and trades, its look, and who cured it.
@@ -1687,6 +1687,8 @@ struct View {
 
 struct Mob {
     view: View,
+    /// The displays, stands and such that ride it.
+    props: Vec<i32>,
     /// The name a name tag gave it, and a tamed wolf's or cat's collar colour.
     name: Option<String>,
     collar: u8,
@@ -2546,8 +2548,9 @@ impl Mobs {
 
     /// Writes the creatures that are kept (those of `creatures.txt`) as the game keeps
     /// creatures too, in `entities/r.X.Z.mca` in `dir`, so a world taken to the game or Paper
-    /// has its villagers, golems and pets. Only files whose creatures changed are written.
-    pub fn save_for_the_game(&self, dir: &std::path::Path) -> std::io::Result<()> {
+    /// has its villagers, golems and pets; `others` (frames, armor stands and the like) go in
+    /// with them. Only files whose creatures changed are written.
+    pub fn save_for_the_game(&self, dir: &std::path::Path, others: Vec<((i32, i32), crate::nbt::Tag)>) -> std::io::Result<()> {
         let mut regions: std::collections::BTreeMap<(i32, i32), EntityChunks> = Default::default();
         {
             let state = self.state();
@@ -2557,6 +2560,9 @@ impl Mobs {
                 let chunk = (cell(k.pos.0) >> 4, cell(k.pos.2) >> 4);
                 regions.entry((chunk.0 >> 5, chunk.1 >> 5)).or_default().entry(chunk).or_default().push(k.to_game());
             }
+        }
+        for (chunk, tag) in others {
+            regions.entry((chunk.0 >> 5, chunk.1 >> 5)).or_default().entry(chunk).or_default().push(tag);
         }
         let mut written = self.game_files.lock().unwrap_or_else(|e| e.into_inner());
         let folder = dir.join("entities");
@@ -3283,7 +3289,7 @@ impl Mobs {
                 // A bee carrying nectar.
                 titan_protocol::encode_typed(out, &SetEntityData { entity_id: m.id, entries: vec![DataEntry::Byte(BEE_FLAGS, BEE_NECTAR)] })?;
             }
-            if m.rider.is_some() {
+            if m.rider.is_some() || !m.props.is_empty() {
                 titan_protocol::encode_typed(out, &titan_protocol::packets::play::SetPassengers { vehicle: m.id, passengers: riders_of(m) })?;
             }
         }
@@ -3799,7 +3805,7 @@ impl Mobs {
                 }
                 continue;
             }
-            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), name: None, collar: RED, marks: Marks::default() };
+            let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: true, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: 0, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: GROW_TICKS, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() };
             shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
             shared.players.broadcast(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Bool(BABY, true)] }));
             let mut m = Mob { look, collar, ..m };
@@ -8374,7 +8380,7 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                     }
                     // An end city ship's elytra, in its frame.
                     if name == "elytra_frame" {
-                        shared.frames.add_elytra(shared, (*x, *y, *z));
+                        shared.props.add_elytra(shared, (*x, *y, *z));
                         continue;
                     }
                     // A spawn egg may have given it another creature since.
@@ -8567,7 +8573,7 @@ const PANDA_GENES: [&str; 7] = ["normal", "lazy", "worried", "playful", "brown",
 
 /// A new creature, shown to everyone.
 fn make(shared: &Shared, kind: Kind, at: (f64, f64, f64), home: Option<(i32, i32)>, rng: &mut Rng) -> Mob {
-    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), name: None, collar: RED, marks: Marks::default() };
+    let m = Mob { id: shared.next_entity_id(), uuid: Uuid::new_v4(), kind, pos: at, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: at, sent_yaw: 0.0, chatter: rng.range(40.0, 400.0) as u32, path: Vec::new(), repath: 0, yaw: rng.range(0.0, 360.0) as f32, health: kind.health(), target: None, wait: rng.range(0.0, 60.0) as u32, panic: 0, dead: 0, dirty: false, cooldown: HIT_EVERY, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() };
     shared.players.broadcast(frame(&SpawnMob { entity_id: m.id, uuid: m.uuid, kind: kind.entity_type(), x: at.0, y: at.1, z: at.2, yaw: m.yaw }));
     let mut m = m;
     // A zombie villager has the look of the biome it is in and any job (a nitwit and none
@@ -10776,7 +10782,7 @@ mod tests {
     }
 
     fn pig(pos: (f64, f64, f64)) -> Mob {
-        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), name: None, collar: RED, marks: Marks::default() }
+        Mob { id: 1, uuid: Uuid::from_u128(1), kind: Kind::Pig, pos, vel: (0.0, 0.0, 0.0), on_ground: false, hurt: 0, sent: pos, sent_yaw: 0.0, chatter: 100, path: Vec::new(), repath: 0, yaw: 0.0, health: 10.0, target: None, wait: 1000, panic: 0, dead: 0, dirty: false, cooldown: 0, hunting: false, fuse: 0, love: 0, baby: 0, rest: 0, home: None, trader: None, look: 2, looting: 0, knockback: 0, angry: 0, admire: 0, burst: 0, high: 0.0, size: 0, gear: Vec::new(), rider: None, saddled: false, tamed: false, temper: 0, charge: 0, sheared: false, owner: None, sitting: false, door: None, carried: None, hive: None, mount: None, bed: None, work: None, meet: None, asleep: false, searched: 0, food: 0, hide: 0, gossip: 0, passengers: Vec::new(), restocks: (0, 0), weak: 0, curing: 0, curer: None, carry: None, chest: None, glow: 0, prey: None, unseen: 0, burning: 0, fall: 0.0, harm: 0.0, timer: 0, idle: 0, view: View::default(), props: Vec::new(), name: None, collar: RED, marks: Marks::default() }
     }
 
     #[test]
@@ -11165,7 +11171,7 @@ mod tests {
             let sheep = Kept { kind: Kind::Sheep, pos: (46.5, 70.0, 50.5), health: 8.0, look: 14, trader: None, saddled: false, sheared: true, tamed: false, owner: None, bed: None, work: None, gear: Vec::new(), carry: None, baby: 0, name: None, collar: RED, uuid: Uuid::nil(), marks: Marks::default() };
             state.away.entry((2, 3)).or_default().extend([horse, sheep]);
         }
-        mobs.save_for_the_game(&dir).unwrap();
+        mobs.save_for_the_game(&dir, Vec::new()).unwrap();
         assert!(dir.join("entities").join("r.0.0.mca").exists() && dir.join("entities").join("r.-2.0.mca").exists());
         if let Ok(keep) = std::env::var("KEEP_ENTITIES") {
             std::fs::copy(dir.join("entities").join("r.0.0.mca"), keep).unwrap();
@@ -11185,7 +11191,7 @@ mod tests {
         // Writing again with nothing changed leaves the files alone.
         let before = std::fs::metadata(dir.join("entities").join("r.0.0.mca")).unwrap().modified().unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
-        mobs.save_for_the_game(&dir).unwrap();
+        mobs.save_for_the_game(&dir, Vec::new()).unwrap();
         assert_eq!(std::fs::metadata(dir.join("entities").join("r.0.0.mca")).unwrap().modified().unwrap(), before);
         let _ = std::fs::remove_dir_all(&dir);
     }

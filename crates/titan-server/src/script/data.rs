@@ -17,6 +17,7 @@ pub fn being_nbt(src: &Source, b: &Being) -> Option<Tag> {
     let home = b.home(src);
     match b.who {
         Who::Creature => home.mobs.nbt_of(b.id),
+        Who::Prop => home.props.nbt_of(b.id),
         Who::Marker => src.shared.script.marker(b.uuid).map(|m| {
             let Tag::Compound(mut f) = m.nbt.clone() else { return m.nbt.clone() };
             common(&mut f, b);
@@ -107,9 +108,11 @@ impl Place {
             }
             Self::Entity(b) => {
                 let gone = || "! That entity is gone".to_owned();
+                let tag = &super::deeds::words_of(src, tag)?;
                 match b.who {
                     Who::Player => Err("! Unable to modify player data".to_owned()),
                     Who::Creature => b.home(src).mobs.set_nbt(&b.home(src), b.id, tag).then_some(()).ok_or_else(gone),
+                    Who::Prop => b.home(src).props.set_nbt(&b.home(src), b.id, tag).then_some(()).ok_or_else(gone),
                     Who::Marker => src.shared.script.change_marker(b.uuid, |m| super::deeds::dress_marker(m, tag)).ok_or_else(gone),
                     Who::Item => {
                         let stack = tag.get("Item").and_then(crate::playerdata::item_from_tag).ok_or("! That is not an item")?;

@@ -115,7 +115,7 @@ impl States {
     }
 
     /// A state as a palette entry: `{id, properties} (older worlds say Name and Properties)`.
-    fn entry(&self, state: u16) -> Tag {
+    pub fn entry(&self, state: u16) -> Tag {
         let id = u32::from(state);
         let index = self.blocks.partition_point(|b| b.first <= id).saturating_sub(1);
         let block = &self.blocks[index];
@@ -135,7 +135,7 @@ impl States {
     }
 
     /// The state for a palette entry; blocks Titan does not know become air.
-    fn lookup(&self, entry: &Tag) -> u16 {
+    pub fn lookup(&self, entry: &Tag) -> u16 {
         let Some(name) = entry.get("id").or_else(|| entry.get("Name")).and_then(Tag::as_str) else { return 0 };
         let Some(&index) = self.by_name.get(name.strip_prefix("minecraft:").unwrap_or(name)) else { return 0 };
         let block = &self.blocks[index];

@@ -208,7 +208,7 @@ impl Menu {
         }
     }
 
-    fn armor_slot(item: i32) -> Option<usize> {
+    pub fn armor_slot(item: i32) -> Option<usize> {
         let name = crate::drops::item_name(item)?;
         if name.ends_with("_helmet") || name == "turtle_helmet" || name == "carved_pumpkin" || name.ends_with("_head") || name.ends_with("_skull") {
             Some(5)

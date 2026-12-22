@@ -84,8 +84,35 @@ pub fn compound<const N: usize>(items: [(&str, Tag); N]) -> Tag {
 }
 
 fn put_str(out: &mut Vec<u8>, s: &str) {
-    out.extend_from_slice(&(s.len() as u16).to_be_bytes());
-    out.extend_from_slice(s.as_bytes());
+    // The game writes strings the way Java does (which only differs for emoji and the like),
+    // and none may be longer than a two-byte length can say.
+    let plain = s.len() <= usize::from(u16::MAX) && s.bytes().all(|b| b != 0 && b < 0xF0);
+    let bytes = if plain { std::borrow::Cow::Borrowed(s.as_bytes()) } else { titan_protocol::text::modified_utf8(s).into() };
+    let mut n = bytes.len().min(usize::from(u16::MAX));
+    while n < bytes.len() && bytes[n] & 0xC0 == 0x80 {
+        n -= 1;
+    }
+    out.extend_from_slice(&(n as u16).to_be_bytes());
+    out.extend_from_slice(&bytes[..n]);
+}
+
+/// A string the way Java writes it: emoji in two halves of three bytes each, and no zero byte.
+fn from_java(bytes: &[u8]) -> Option<String> {
+    let mut units = Vec::with_capacity(bytes.len());
+    let mut at = 0;
+    while at < bytes.len() {
+        let next = |i: usize| bytes.get(at + i).filter(|b| **b & 0xC0 == 0x80).map(|b| u16::from(b & 0x3F));
+        let first = u16::from(bytes[at]);
+        let (unit, long) = match first {
+            0..=0x7F => (first, 1),
+            0xC0..=0xDF => ((first & 0x1F) << 6 | next(1)?, 2),
+            0xE0..=0xEF => ((first & 0x0F) << 12 | next(1)? << 6 | next(2)?, 3),
+            _ => return None,
+        };
+        units.push(unit);
+        at += long;
+    }
+    Some(String::from_utf16_lossy(&units))
 }
 
 /// Whether a compound is only a wrapping for something in a list of several kinds.
@@ -182,7 +209,9 @@ impl<'a> Cur<'a> {
     }
     fn string(&mut self) -> Result<String, NbtError> {
         let n = u16::from_be_bytes(self.arr()?) as usize;
-        String::from_utf8(self.take(n)?.to_vec()).map_err(|_| NbtError("string is not UTF-8".into()))
+        let bytes = self.take(n)?;
+        // (Titan's own older files have plain UTF-8.)
+        String::from_utf8(bytes.to_vec()).ok().or_else(|| from_java(bytes)).ok_or_else(|| NbtError("string is not UTF-8".into()))
     }
 }
 
@@ -302,6 +331,7 @@ mod tests {
             ("d", Tag::Double(-2.25)),
             ("ba", Tag::ByteArray(vec![1, 2, 3])),
             ("str", Tag::String("héllo".into())),
+            ("emoji", Tag::String("a😀\0b".into())),
             ("list", Tag::List(vec![Tag::Int(1), Tag::Int(2)])),
             ("empty", Tag::List(vec![])),
             ("mixed", Tag::List(vec![Tag::Int(1), Tag::String("a".into()), Tag::Compound(vec![("k".into(), Tag::Byte(1))])])),
