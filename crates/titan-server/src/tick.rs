@@ -224,6 +224,13 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             }
         }
         lap.mark("creatures");
+        let left = shared.mobs.take_left();
+        if !left.is_empty() {
+            let src = crate::script::Source::server(shared, "Server");
+            for (at, note) in &left {
+                crate::script::template::left(&src, *at, note);
+            }
+        }
         // The light and biomes creatures asked about, likewise.
         crate::mobs::Mobs::work_out_wanted(shared);
         // The creatures of new chunks' structures are worked out in the background.

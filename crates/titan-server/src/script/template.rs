@@ -68,13 +68,13 @@ impl Template {
     fn read(raw: &[u8]) -> Option<Self> {
         let raw = if raw.starts_with(&[0x1F, 0x8B]) { crate::nbt::ungzip(raw).ok()? } else { raw.to_vec() };
         let root = crate::nbt::read_root(&raw).ok()?;
-        let known = crate::anvil::States::get();
-        let states = |list: &Tag| list.as_list().unwrap_or(&[]).iter().map(|e| known.lookup(e)).collect::<Vec<u16>>();
+        let version = root.get("DataVersion").and_then(Tag::as_int).unwrap_or(crate::upgrade::UNKNOWN);
+        let states = |list: &Tag| list.as_list().unwrap_or(&[]).iter().map(|e| crate::upgrade::state(e, version)).collect::<Vec<u16>>();
         let palettes = match root.get("palettes").and_then(Tag::as_list) {
             Some(all) if !all.is_empty() => all.iter().map(states).collect(),
             _ => vec![states(root.get("palette")?)],
         };
-        let blocks = root.get("blocks")?.as_list()?.iter().filter_map(|b| Some((cell(b.get("pos"))?, usize::try_from(b.get("state")?.as_int()?).ok()?, b.get("nbt").cloned()))).collect();
+        let blocks = root.get("blocks")?.as_list()?.iter().filter_map(|b| Some((cell(b.get("pos"))?, usize::try_from(b.get("state")?.as_int()?).ok()?, b.get("nbt").cloned().map(|mut d| { crate::upgrade::held(&mut d, version); d })))).collect();
         let entities = root.get("entities").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|e| {
             let at = e.get("pos")?.as_list()?;
             Some(((number(at.first()?), number(at.get(1)?), number(at.get(2)?)), cell(e.get("blockPos"))?, e.get("nbt")?.clone()))
@@ -196,6 +196,65 @@ fn waterlog(src: &Source, placed: &mut [(Cell, u16)]) {
     }
 }
 
+/// Makes an entity a template comes with, turned as it is.
+fn come(src: &Source, tag: &Tag, block: Cell, pos: (f64, f64, f64), how: &How) {
+    let Tag::Compound(mut fields) = tag.clone() else { return };
+    let Some(kind) = tag.get("id").and_then(Tag::as_str) else { return };
+    fields.retain(|(k, _)| k != "UUID" && k != "Pos");
+    for (key, value) in &mut fields {
+        match (key.as_str(), &value) {
+            ("block_pos", _) => *value = Tag::IntArray(vec![block.0, block.1, block.2]),
+            ("Rotation", Tag::List(r)) if !r.is_empty() => {
+                let yaw = number(&r[0]);
+                let flipped = match how.mirror { 1 => 180.0 - yaw, 2 => -yaw, _ => yaw };
+                let mut r = r.clone();
+                r[0] = Tag::Float((flipped + 90.0 * f64::from(how.rotation)) as f32);
+                *value = Tag::List(r);
+            }
+            // A painting's way is a turn; an item frame's a side (2 north, 3 south, 4 west, 5 east).
+            ("facing", v) => *value = Tag::Byte(moved_side(v.as_int().unwrap_or(0), how) as i8),
+            ("Facing", v) => {
+                const SIDES: [i32; 4] = [3, 4, 2, 5];
+                if let Some(i) = v.as_int().and_then(|f| SIDES.iter().position(|s| *s == f)) {
+                    *value = Tag::Byte(SIDES[moved_side(i as i32, how) as usize] as i8);
+                }
+            }
+            _ => {}
+        }
+    }
+    // One that cannot be made there is left out, as in the game.
+    let _ = super::deeds::make(src, kind, pos, Some(&Tag::Compound(fields)));
+}
+
+/// What a structure of a pack left word of as its chunk was made (see `titan_worldgen::feature::Region::note_creature`):
+/// `=<nbt>` what the block there holds, `+<turns> <x> <y> <z> <nbt>` an entity at a spot within the block.
+pub fn left(src: &Source, at: Cell, note: &str) {
+    if let Some(held) = note.strip_prefix('=') {
+        let Ok(tag) = super::snbt::parse(held) else { return };
+        // Only what is still as it was made: a sign written on since keeps its words.
+        let kind = tag.get("id").and_then(Tag::as_str).map(super::bare).unwrap_or_default();
+        let there = src.shared.world.block_at(at.0, at.1, at.2).map_or("", |s| src.shared.world.blocks().name_of(s));
+        let fits = match kind {
+            "sign" => there.ends_with("_sign"),
+            "hanging_sign" => there.ends_with("_hanging_sign"),
+            "command_block" => super::blocks::is_command_block(there),
+            "shulker_box" => there.ends_with("shulker_box"),
+            kind => there == kind,
+        };
+        if fits && super::data::block_nbt(&src.shared, at).is_none() {
+            super::data::set_block_nbt(&src.shared, at, &tag);
+        }
+        return;
+    }
+    let mut parts = note.trim_start_matches('+').splitn(5, ' ');
+    let mut number = || parts.next().and_then(|n| n.parse::<f64>().ok()).unwrap_or(0.0);
+    let (turns, spot) = (number(), (number(), number(), number()));
+    let Some(Ok(tag)) = parts.next().map(super::snbt::parse) else { return };
+    let how = How { rotation: turns as u8 % 4, mirror: 0, whole: 1.0, seed: 0 };
+    let spot = moved_spot(spot, &how);
+    come(src, &tag, at, (f64::from(at.0) + spot.0, f64::from(at.1) + spot.1, f64::from(at.2) + spot.2), &how);
+}
+
 /// Puts a template down with its corner at a spot.
 pub fn place(src: &Source, name: &str, at: Cell, how: &How) -> Res<()> {
     let shared = &src.shared;
@@ -245,35 +304,9 @@ pub fn place(src: &Source, name: &str, at: Cell, how: &How) -> Res<()> {
         }
     }
     for (spot, block, tag) in &template.entities {
-        let spot = moved_spot(*spot, how);
-        let Tag::Compound(mut fields) = tag.clone() else { continue };
-        let Some(kind) = tag.get("id").and_then(Tag::as_str) else { continue };
-        let block = there(*block);
-        fields.retain(|(k, _)| k != "UUID" && k != "Pos");
-        for (key, value) in &mut fields {
-            match (key.as_str(), &value) {
-                ("block_pos", _) => *value = Tag::IntArray(vec![block.0, block.1, block.2]),
-                ("Rotation", Tag::List(r)) if !r.is_empty() => {
-                    let yaw = number(&r[0]);
-                    let flipped = match how.mirror { 1 => 180.0 - yaw, 2 => -yaw, _ => yaw };
-                    let mut r = r.clone();
-                    r[0] = Tag::Float((flipped + 90.0 * f64::from(how.rotation)) as f32);
-                    *value = Tag::List(r);
-                }
-                // A painting's way is a turn; an item frame's a side (2 north, 3 south, 4 west, 5 east).
-                ("facing", v) => *value = Tag::Byte(moved_side(v.as_int().unwrap_or(0), how) as i8),
-                ("Facing", v) => {
-                    const SIDES: [i32; 4] = [3, 4, 2, 5];
-                    if let Some(i) = v.as_int().and_then(|f| SIDES.iter().position(|s| *s == f)) {
-                        *value = Tag::Byte(SIDES[moved_side(i as i32, how) as usize] as i8);
-                    }
-                }
-                _ => {}
-            }
-        }
+        let (spot, block) = (moved_spot(*spot, how), there(*block));
         let pos = (f64::from(at.0) + spot.0, f64::from(at.1) + spot.1, f64::from(at.2) + spot.2);
-        // One that cannot be made there is left out, as in the game.
-        let _ = super::deeds::make(src, kind, pos, Some(&Tag::Compound(fields)));
+        come(src, tag, block, pos, how);
     }
     if placed.is_empty() && template.entities.is_empty() { failed() } else { Ok(()) }
 }

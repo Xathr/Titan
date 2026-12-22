@@ -299,7 +299,7 @@ fn kept(tag: &Tag, eyes: Eyes<'_>) -> Res<Vec<Tag>> {
     } else if let Some(who) = string("entity") {
         super::select::read(src, &mut Reader::new(who)).unwrap_or_default().iter().filter_map(|b| data::being_nbt(src, b)).collect()
     } else if let Some(id) = string("storage") {
-        vec![src.shared.script.storage(&super::full(id))]
+        return Ok(src.shared.script.look_at_storage(&super::full(id), |tag| path.get(tag)));
     } else {
         return Err("! The text's nbt needs a block, entity or storage".to_owned());
     };

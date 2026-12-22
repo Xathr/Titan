@@ -652,6 +652,8 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     let (mut placed, mut configured) = (serde_json::Map::new(), serde_json::Map::new());
     collect_json(&base.join("placed_feature"), "", &mut placed)?;
     collect_json(&base.join("feature"), "", &mut configured)?;
+    let mut carvers = serde_json::Map::new();
+    collect_json(&base.join("carver"), "", &mut carvers)?;
     let mut providers = serde_json::Map::new();
     collect_json(&base.join("block_state_provider"), "", &mut providers)?;
     let mut block_tags = serde_json::Map::new();
@@ -701,7 +703,7 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     let mut pools = serde_json::Map::new();
     collect_json(&base.join("template_pool"), "", &mut pools)?;
     pools.retain(|name, _| ["minecraft:village/", "minecraft:pillager_outpost/", "minecraft:abandoned_camp/", "minecraft:trail_ruins/", "minecraft:trial_chambers/", "minecraft:ancient_city/", "minecraft:bastion/"].iter().any(|p| name.starts_with(p)) || name == "minecraft:empty");
-    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers, "processor_list": processors, "template_pool": pools, "structure_set": structure_sets, "structure": structures, "structure_biomes": structure_biomes });
+    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers, "processor_list": processors, "template_pool": pools, "structure_set": structure_sets, "structure": structures, "structure_biomes": structure_biomes, "carver": carvers });
     let text = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     std::fs::write(output.join("worldgen.json"), text).map_err(|e| e.to_string())?;

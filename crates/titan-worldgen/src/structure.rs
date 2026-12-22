@@ -249,7 +249,8 @@ struct JigsawStart {
     expansion_hack: bool,
     project_to_surface: bool,
     /// The heights it may start at (below the surface, for one projected to it).
-    start_height: (i32, i32),
+    start_height: crate::feature::HeightProvider,
+    dry: bool,
     /// The connector of the first piece it is set by, if it is set by one.
     start_jigsaw: Option<String>,
     /// Pools that stand for others, picked once for each start.
@@ -311,26 +312,6 @@ impl Alias {
                 }
             }
         }
-    }
-}
-
-/// A height of the data (`VerticalAnchor`): absolute, or above the bottom or below the top of the world.
-fn anchor(v: &Value) -> Option<i32> {
-    if let Some(a) = v.get("absolute").and_then(Value::as_i64) {
-        return Some(a as i32);
-    }
-    if let Some(a) = v.get("above_bottom").and_then(Value::as_i64) {
-        return Some(MIN_Y + a as i32);
-    }
-    v.get("below_top").and_then(Value::as_i64).map(|a| MAX_Y - a as i32)
-}
-
-/// `HeightProvider`: a fixed height or a range picked from evenly.
-fn height_range(v: &Value) -> Option<(i32, i32)> {
-    match bare(v.get("type").and_then(Value::as_str).unwrap_or("constant")) {
-        "uniform" => Some((anchor(&v["min_inclusive"])?, anchor(&v["max_inclusive"])?)),
-        "constant" if v.get("value").is_some() => anchor(&v["value"]).map(|h| (h, h)),
-        _ => anchor(v).map(|h| (h, h)),
     }
 }
 
@@ -462,7 +443,7 @@ impl Structures {
     }
 
     /// `biomes` are the biome names in the order of the biome table.
-    pub fn new(data: &Data, seed: i64, biomes: &[String]) -> Self {
+    pub fn new(data: &Data, seed: i64, biomes: &[String], layers: (i32, i32), sea_level: i32) -> Self {
         // The game keeps structures in the order of their names; a structure's
         // place among those of its step seeds the random its blocks are placed with.
         let mut names: Vec<&String> = data.structures().keys().collect();
@@ -479,16 +460,17 @@ impl Structures {
                 let allowed: HashSet<&str> = data.structure_biomes(name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
                 let start_pool = bare(def["start_pool"].as_str().unwrap_or("")).to_owned();
                 // Assemblies whose pools are in the data, starting at a height Titan understands.
-                let start_height = height_range(&def["start_height"]);
-                let jigsaw = (def["type"] == "minecraft:jigsaw" && pools.contains_key(&start_pool) && start_height.is_some()).then(|| JigsawStart {
+                let start_height = crate::feature::within(layers, sea_level, || crate::feature::HeightProvider::parse(&def["start_height"]));
+                let jigsaw = start_height.filter(|_| def["type"].as_str().map(bare) == Some("jigsaw") && pools.contains_key(&start_pool)).map(|start_height| JigsawStart {
                     start_pool,
                     size: def["size"].as_i64().unwrap_or(0) as i32,
                     max_distance: def["max_distance_from_center"].as_i64().unwrap_or(80) as i32,
                     expansion_hack: def["use_expansion_hack"].as_bool().unwrap_or(false),
                     project_to_surface: def.get("project_start_to_heightmap").is_some(),
-                    start_height: start_height.unwrap_or((0, 0)),
+                    start_height,
                     start_jigsaw: def.get("start_jigsaw_name").and_then(Value::as_str).map(str::to_owned),
                     aliases: def.get("pool_aliases").and_then(Value::as_array).into_iter().flatten().filter_map(Alias::parse).collect(),
+                    dry: def.get("liquid_settings").is_some_and(|v| v == "ignore_waterlogging"),
                     padding: match def.get("dimension_padding") {
                         Some(Value::Object(m)) => (m.get("bottom").and_then(Value::as_i64).unwrap_or(0) as i32, m.get("top").and_then(Value::as_i64).unwrap_or(0) as i32),
                         Some(v) => (v.as_i64().unwrap_or(0) as i32, v.as_i64().unwrap_or(0) as i32),
@@ -824,7 +806,7 @@ impl Structures {
             return Err(Unknown);
         }
         let aliases = HashMap::new();
-        let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: pool, max_depth: depth, max_distance: 128, expansion_hack: false, project_to_surface: false, aliases: &aliases, start_jigsaw: Some(target), padding: (0, 0) };
+        let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: pool, max_depth: depth, max_distance: 128, expansion_hack: false, project_to_surface: false, aliases: &aliases, start_jigsaw: Some(target), padding: (0, 0), dry: false };
         let made = crate::jigsaw::assemble(&settings, at, &mut LegacyRandom::new(seed), land, &|_, _, _| true);
         Ok(made.map(|(placed, _)| Arc::new(Self::of_pieces(placed, at))))
     }
@@ -886,8 +868,7 @@ impl Structures {
             Kind::Jigsaw => {
                 let start = definition.jigsaw.as_ref()?;
                 // `JigsawStructure.findGenerationPoint`: the height first, then the pools' aliases for this start.
-                let (low, high) = start.start_height;
-                let height = if low == high { low } else { low + random.next_int_bounded(high - low + 1) };
+                let height = start.start_height.sample(&mut random);
                 let mut aliases = HashMap::new();
                 if !start.aliases.is_empty() {
                     let mut roll = LegacyRandom::new(self.seed).fork_positional().at(min_x, height, min_z);
@@ -895,7 +876,7 @@ impl Structures {
                         binding.resolve(&mut roll, &mut aliases);
                     }
                 }
-                let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: &start.start_pool, max_depth: start.size, max_distance: start.max_distance, expansion_hack: start.expansion_hack, project_to_surface: start.project_to_surface, aliases: &aliases, start_jigsaw: start.start_jigsaw.as_deref(), padding: start.padding };
+                let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: &start.start_pool, max_depth: start.size, max_distance: start.max_distance, expansion_hack: start.expansion_hack, project_to_surface: start.project_to_surface, aliases: &aliases, start_jigsaw: start.start_jigsaw.as_deref(), padding: start.padding, dry: start.dry };
                 let biome_ok = |x: i32, y: i32, z: i32| definition.biomes.contains(&land.biome(x, y, z));
                 let (placed, judged_at) = crate::jigsaw::assemble(&settings, (min_x, height, min_z), &mut random, land, &biome_ok)?;
                 if !biome_ok(judged_at.0, judged_at.1, judged_at.2) {

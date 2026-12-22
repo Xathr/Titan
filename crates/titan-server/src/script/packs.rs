@@ -52,20 +52,73 @@ fn nested() -> impl Iterator<Item = (&'static str, &'static str, std::str::Split
     })
 }
 
-/// The files of a pack: `data/...` and what is in each.
+/// The version of data packs the game reads (`data_major` in its `version.json`).
+const FORMAT: i64 = 129;
+
+/// The files of a pack: `data/...` and what is in each, with the folders it keeps for this
+/// version of the game (`overlays`) laid over the rest.
 fn files(path: &Path) -> Vec<(String, Vec<u8>)> {
-    if path.is_file() {
-        return std::fs::read(path).ok().and_then(|raw| unzip(&raw)).unwrap_or_default();
+    let all = if path.is_file() { std::fs::read(path).ok().and_then(|raw| unzip(&raw, &of_use)).unwrap_or_default() } else { folder(path) };
+    let meta: Value = all.iter().find(|(p, _)| p == "pack.mcmeta").and_then(|(_, raw)| serde_json::from_slice(raw).ok()).unwrap_or_default();
+    lay_over(all, &overlays(&meta))
+}
+
+/// The folders of a pack that are for this version of the game, in the order they are laid.
+fn overlays(meta: &Value) -> Vec<String> {
+    let fits = |e: &Value| {
+        // A version is a number, or that and the smaller one after it.
+        let major = |v: &Value| v.as_i64().or_else(|| v.get(0)?.as_i64());
+        let old = &e["formats"];
+        let (low, high) = match old {
+            Value::Object(o) => (o.get("min_inclusive").and_then(major), o.get("max_inclusive").and_then(major)),
+            Value::Array(a) => (a.first().and_then(major), a.get(1).and_then(major)),
+            one => (one.as_i64(), one.as_i64()),
+        };
+        let (low, high) = (major(&e["min_format"]).or(low), major(&e["max_format"]).or(high));
+        low.is_some_and(|l| l <= FORMAT) && high.is_some_and(|h| h >= FORMAT)
+    };
+    meta["overlays"]["entries"].as_array().into_iter().flatten().filter(|e| fits(e)).filter_map(|e| Some(e["directory"].as_str()?.to_owned())).collect()
+}
+
+fn lay_over(all: Vec<(String, Vec<u8>)>, folders: &[String]) -> Vec<(String, Vec<u8>)> {
+    let mut out: BTreeMap<(bool, String), (usize, Vec<u8>)> = BTreeMap::new();
+    for (path, raw) in all {
+        let (rank, path) = if path.starts_with("data/") {
+            (0, path)
+        } else {
+            let Some((rank, inside)) = folders.iter().enumerate().find_map(|(i, f)| Some((i + 1, path.strip_prefix(f.as_str())?.strip_prefix('/')?))) else { continue };
+            if !inside.starts_with("data/") {
+                continue;
+            }
+            (rank, inside.to_owned())
+        };
+        // Folders by their older names go first, so that the ones of today have the last word.
+        let today = !path.split('/').nth(2).is_some_and(|kind| matches!(kind, "functions" | "structures" | "predicates" | "loot_tables" | "item_modifiers" | "recipes" | "advancements"));
+        let at = out.entry((today, path)).or_default();
+        if rank >= at.0 {
+            *at = (rank, raw);
+        }
     }
+    out.into_iter().map(|((_, path), (_, raw))| (path, raw)).collect()
+}
+
+/// Whether a file of a pack is one that may be read at all.
+fn of_use(path: &str) -> bool {
+    path == "pack.mcmeta" || path.starts_with("data/") || path.split('/').nth(1) == Some("data")
+}
+
+fn folder(path: &Path) -> Vec<(String, Vec<u8>)> {
     let mut out = Vec::new();
-    let mut left = vec![path.join("data")];
+    let mut left = vec![path.to_owned()];
     while let Some(dir) = left.pop() {
         for entry in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
             let at = entry.path();
             if at.is_dir() {
                 left.push(at);
-            } else if let (Ok(inside), Ok(raw)) = (at.strip_prefix(path), std::fs::read(&at)) {
-                out.push((inside.to_string_lossy().replace('\\', "/"), raw));
+            } else if let Some(inside) = at.strip_prefix(path).ok().map(|p| p.to_string_lossy().replace('\\', "/")).filter(|p| of_use(p))
+                && let Ok(raw) = std::fs::read(&at)
+            {
+                out.push((inside, raw));
             }
         }
     }
@@ -76,7 +129,7 @@ fn files(path: &Path) -> Vec<(String, Vec<u8>)> {
 const LARGEST: u64 = 16 << 20;
 
 /// The files of a zip, stored or deflated, from its list at the end.
-fn unzip(raw: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
+fn unzip(raw: &[u8], wanted: &dyn Fn(&str) -> bool) -> Option<Vec<(String, Vec<u8>)>> {
     let u16_at = |at: usize| Some(usize::from(u16::from_le_bytes(raw.get(at..at + 2)?.try_into().ok()?)));
     let u32_at = |at: usize| Some(u32::from_le_bytes(raw.get(at..at + 4)?.try_into().ok()?) as usize);
     let end = (0..=raw.len().checked_sub(22)?).rev().take(70_000).find(|&i| raw[i..].starts_with(b"PK\x05\x06"))?;
@@ -90,7 +143,7 @@ fn unzip(raw: &[u8]) -> Option<Vec<(String, Vec<u8>)>> {
         let (name, extra, note, local) = (u16_at(at + 28)?, u16_at(at + 30)?, u16_at(at + 32)?, u32_at(at + 42)?);
         let path = String::from_utf8_lossy(raw.get(at + 46..at + 46 + name)?).into_owned();
         at += 46 + name + extra + note;
-        if path.ends_with('/') || !path.starts_with("data/") {
+        if path.ends_with('/') || !wanted(&path) {
             continue;
         }
         let from = local + 30 + u16_at(local + 26)? + u16_at(local + 28)?;
@@ -461,6 +514,21 @@ pub fn holds(c: &Value, src: &Source) -> bool {
 #[cfg(test)]
 mod nested_tag_tests {
     use super::*;
+
+    #[test]
+    fn the_folders_for_this_version_are_laid_over_the_rest() {
+        let meta = serde_json::json!({"overlays": {"entries": [
+            {"formats": [15, 48], "directory": "old"},
+            {"formats": {"min_inclusive": 90, "max_inclusive": 500}, "directory": "a"},
+            {"min_format": [121, 0], "max_format": [129, 5], "directory": "b"},
+            {"min_format": 130, "max_format": 140, "directory": "later"}
+        ]}});
+        let folders = overlays(&meta);
+        assert_eq!(folders, ["a", "b"]);
+        let file = |p: &str, t: &str| (p.to_owned(), t.as_bytes().to_vec());
+        let got = lay_over(vec![file("b/data/x/function/f.mcfunction", "b"), file("a/data/x/function/f.mcfunction", "a"), file("data/x/function/f.mcfunction", "base"), file("old/data/x/function/g.mcfunction", "old"), file("a/data/x/function/h.mcfunction", "a")], &folders);
+        assert_eq!(got, [file("data/x/function/f.mcfunction", "b"), file("data/x/function/h.mcfunction", "a")]);
+    }
 
     #[test]
     fn a_tag_grows_with_the_ones_in_it() {

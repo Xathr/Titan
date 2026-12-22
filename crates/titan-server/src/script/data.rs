@@ -99,6 +99,28 @@ impl Place {
         }
     }
 
+    /// Looks at what is there. A storage may hold a great deal (a pack keeps its whole
+    /// world in one), so nothing of it is copied; `f` must not ask the script's state for anything.
+    pub fn look<R>(&self, src: &Source, f: impl FnOnce(&Tag) -> R) -> Res<R> {
+        match self {
+            Self::Storage(id) => Ok(src.shared.script.look_at_storage(id, f)),
+            _ => self.get(src).map(|tag| f(&tag)),
+        }
+    }
+
+    /// Changes what is there; `f` says how many things it changed. As with [`look`](Self::look), in place.
+    pub fn alter(&self, src: &Source, f: impl FnOnce(&mut Tag) -> Res<usize>) -> Res<usize> {
+        if let Self::Storage(id) = self {
+            return src.shared.script.alter_storage(id, f);
+        }
+        let mut tag = self.get(src)?;
+        let changed = f(&mut tag)?;
+        if changed > 0 {
+            self.set(src, &tag)?;
+        }
+        Ok(changed)
+    }
+
     pub fn set(&self, src: &Source, tag: &Tag) -> Res<()> {
         match self {
             Self::Block(dim, at) => {
@@ -193,12 +215,11 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
     let at = Place::read(src, kind, r)?;
     match what {
         "get" => {
-            let data = at.get(src)?;
             if done(r) {
-                return Ok((1, format!("{} has the following data: {}", at.name(), print(&data))));
+                return at.look(src, |data| (1, format!("{} has the following data: {}", at.name(), print(data))));
             }
             let path = Path::read(r)?;
-            let found = path.get(&data);
+            let found: Vec<Tag> = at.look(src, |data| path.get(data))?;
             let [tag] = &found[..] else {
                 return Err(if found.is_empty() { "! No elements were found at that path".to_owned() } else { "! That path leads to more than one thing; this takes one".to_owned() });
             };
@@ -233,12 +254,10 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
         }
         "remove" => {
             let path = Path::read(r)?;
-            let mut data = at.get(src)?;
-            let gone = path.remove(&mut data);
+            let gone = at.alter(src, |data| Ok(path.remove(data)))?;
             if gone == 0 {
                 return Err("! Nothing changed: there is nothing at that path".to_owned());
             }
-            at.set(src, &data)?;
             Ok((gone as i32, format!("Modified {}'s data", at.name())))
         }
         "modify" => {
@@ -250,9 +269,8 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
                 _ => -1,
             };
             let values = values(src, r)?;
-            let mut data = at.get(src)?;
-            let changed = match how {
-                "set" => path.set(&mut data, values.last().ok_or("! There is nothing to set it to")?),
+            let changed = at.alter(src, |data| Ok(match how {
+                "set" => path.set(data, values.last().ok_or("! There is nothing to set it to")?),
                 "merge" => {
                     let mut all = Tag::Compound(Vec::new());
                     for v in &values {
@@ -261,7 +279,7 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
                         }
                         snbt::merge(&mut all, v);
                     }
-                    path.edit(&mut data, Some(&Tag::Compound(Vec::new())), &mut |tag| {
+                    path.edit(data, Some(&Tag::Compound(Vec::new())), &mut |tag| {
                         let before = tag.clone();
                         snbt::merge(tag, &all);
                         *tag != before
@@ -269,15 +287,16 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
                 }
                 "append" | "prepend" | "insert" => {
                     let mut wrong = None;
-                    let n = path.edit(&mut data, Some(&Tag::List(Vec::new())), &mut |tag| {
+                    let n = path.edit(data, Some(&Tag::List(Vec::new())), &mut |tag| {
                         if !matches!(tag, Tag::List(_) | Tag::ByteArray(_) | Tag::IntArray(_) | Tag::LongArray(_)) {
                             wrong = Some(format!("! That is no list: {}", print(tag)));
                             return false;
                         }
-                        let mut all = entries(tag);
+                        let mut all = snbt::take_entries(tag);
                         let at = if index < 0 { all.len() as i64 + i64::from(index) + 1 } else { i64::from(index) };
                         let Some(at) = usize::try_from(at).ok().filter(|i| *i <= all.len()) else {
                             wrong = Some(format!("! There is no place {index} in a list of {}", all.len()));
+                            snbt::rebuild(tag, all);
                             return false;
                         };
                         all.splice(at..at, values.iter().cloned());
@@ -290,11 +309,10 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Res<(i32, String)> {
                     n
                 }
                 other => return Err(format!("! {other}? Use set, merge, append, prepend or insert")),
-            };
+            }))?;
             if changed == 0 {
                 return Err("! Nothing changed: it has those values already".to_owned());
             }
-            at.set(src, &data)?;
             Ok((changed as i32, format!("Modified {}'s data", at.name())))
         }
         other => Err(format!("! {other}? Use get, merge, modify or remove")),
@@ -313,9 +331,10 @@ fn values(src: &Source, r: &mut Reader<'_>) -> Res<Vec<Tag>> {
         return Err(format!("! {how}? Use value, from or string"));
     }
     let kind = word(r, "block, entity or storage")?;
-    let from = Place::read(src, kind, r)?.get(src)?;
-    let found = if done(r) { vec![from] } else {
-        let found = Path::read(r)?.get(&from);
+    let from = Place::read(src, kind, r)?;
+    let found = if done(r) { vec![from.get(src)?] } else {
+        let path = Path::read(r)?;
+        let found: Vec<Tag> = from.look(src, |tag| path.get(tag))?;
         if found.is_empty() {
             return Err("! No elements were found at that path".to_owned());
         }

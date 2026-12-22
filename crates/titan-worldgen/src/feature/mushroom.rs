@@ -31,7 +31,7 @@ fn variant(base: &str, props: &BTreeMap<String, String>, palette: &mut Palette) 
 }
 
 fn properties(state: &Value) -> BTreeMap<String, String> {
-    state.get("properties").and_then(Value::as_object).map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect()).unwrap_or_default()
+    super::plainly(state).get("properties").and_then(Value::as_object).map(|o| o.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_owned())).collect()).unwrap_or_default()
 }
 
 pub(super) fn parse(data: &Data, config: &Value, palette: &mut Palette) -> Option<Mushroom> {

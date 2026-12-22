@@ -297,10 +297,7 @@ fn keep(src: &Source, stores: &[(Store, bool)], ok: bool, value: i32) {
                     "float" => Tag::Float(v as f32),
                     _ => Tag::Double(v),
                 };
-                if let Ok(mut data) = at.get(src) {
-                    path.set(&mut data, &tag);
-                    let _ = at.set(src, &data);
-                }
+                let _ = at.alter(src, |data| Ok(path.set(data, &tag)));
             }
         }
     }
@@ -396,7 +393,7 @@ fn test(src: &Source, r: &mut Reader<'_>) -> Res<i32> {
             kind => Place::read(src, kind, r)?,
         };
         let path = Path::read(r)?;
-        return Ok(at.get(src).map_or(0, |d| path.get(&d).len() as i32));
+        return Ok(at.look(src, |d| path.get(d).len() as i32).unwrap_or(0));
     }
     match word(r, "What to test")? {
         "entity" => Ok(super::select::read(src, r)?.len() as i32),

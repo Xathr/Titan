@@ -2,7 +2,9 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
-- **Worlds from data packs.** Packs can now change the land: biomes, features, structures, noise and noise settings, and the overworld, nether and end themselves. They can add worlds of their own too, which you reach with `/execute in <name> run tp`. Put a pack that changes the land in before the world is first made. Worlds still reach from y -64 to 319, and a pack's own cave carvers are left out. See `docs/WORLD.md`.
+- **Big terrain packs work.** Terralith, Tectonic, Incendium, Nullscape, Dungeons and Taverns, Towns and Towers and fifteen others were run, and what they were missing was added: a pack's own cave and canyon shapes, the folders packs keep for each version of the game, structures saved by older versions, what their blocks and creatures hold, and many more kinds of tree, rock, lake and ruin.
+- **Packs that keep a lot of data are much faster.** `/data` and `/execute` no longer copy a whole storage to read or change one thing in it. One pack froze the server for a second when it loaded; now it takes about 30 ms.
+- **Worlds from data packs.** Packs can now change the land: biomes, features, structures, noise and noise settings, and the overworld, nether and end themselves. They can add worlds of their own too, which you reach with `/execute in <name> run tp`. Put a pack that changes the land in before the world is first made. Worlds still reach from y -64 to 319. See `docs/WORLD.md`.
 - **Enchantments and more from data packs.** A pack's enchantments work like the game's: at the enchanting table and anvil, with `/enchant`, and with their effects. Damage types, paintings, banner patterns, trims and the rest of the game's lists are read as well. They are read when the server starts, not by `/reload`.
 - **Tags in tags.** When a pack adds to one of the game's tags, the tags that contain it change as well, and `"replace": true` is followed.
 - **`/locate biome`**, and `#tags` for both biomes and structures.

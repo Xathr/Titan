@@ -36,6 +36,26 @@ pub(crate) fn has(table: &str, name: &str) -> bool {
 }
 
 thread_local! {
+    /// The first part of what is being read that is not known.
+    static WHY: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Passes on what was read, remembering what could not be if it is the first.
+pub(crate) fn known<T>(made: Option<T>, json: &Value) -> Option<T> {
+    if made.is_none() && get().is_some() {
+        WHY.with_borrow_mut(|why| {
+            why.get_or_insert_with(|| short(json));
+        });
+    }
+    made
+}
+
+/// What was remembered, as the end of a sentence; nothing is afterwards.
+pub(crate) fn why() -> String {
+    WHY.take().map_or_else(|| "it is not there".to_owned(), |w| format!("not known: {w}"))
+}
+
+thread_local! {
     static FAULTS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 

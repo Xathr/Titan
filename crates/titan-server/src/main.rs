@@ -95,6 +95,7 @@ mod status;
 mod terrain;
 mod throwables;
 mod tick;
+mod upgrade;
 mod vitals;
 mod wear;
 mod weapons;

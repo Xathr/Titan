@@ -23,6 +23,10 @@ pub(super) struct Leaves {
 impl Leaves {
     pub(super) fn register(spec: &Value, palette: &mut Palette) -> Option<Self> {
         let name = super::block_name(spec)?;
+        // (A stump's are air, and a pack's may be any block.)
+        if !name.ends_with("leaves") {
+            return Some(Self { states: [[palette.id(&super::spec_of_state(spec)?); 8]; 2] });
+        }
         let mut states = [[0u16; 8]; 2];
         for (water, row) in states.iter_mut().enumerate() {
             for (distance, slot) in row.iter_mut().enumerate().skip(1) {
@@ -41,6 +45,9 @@ impl Leaves {
 pub(super) type LeafInfo = HashMap<u16, (usize, bool, Leaves)>;
 
 pub(super) fn register_leaf_info(info: &mut LeafInfo, leaves: Leaves) {
+    if leaves.states[0][1] == leaves.states[0][7] {
+        return;
+    }
     for (water, row) in leaves.states.iter().enumerate() {
         for (distance, &id) in row.iter().enumerate().skip(1) {
             info.insert(id, (distance, water == 1, leaves));
@@ -65,8 +72,9 @@ enum Decor {
     AttachedToLeaves { probability: f32, radius_xz: i32, radius_y: i32, empty: i32, directions: Vec<(i32, i32, i32)>, source: std::sync::Arc<super::StateSource> },
     /// Blocks scattered on the ground around the trunk, picked by weight.
     /// Replaces the ground around the trunk's foot (podzol under giant spruces).
-    AlterGround { tag: HashSet<String>, block: u16 },
-    PlaceOnGround { tries: i32, radius: i32, height: i32, states: Vec<(u16, u32)>, total: u32 },
+    AlterGround(std::sync::Arc<super::StateSource>),
+    PlaceOnGround { tries: i32, radius: i32, height: i32, source: std::sync::Arc<super::StateSource> },
+    AttachedToLogs(std::sync::Arc<OnLogs>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -168,6 +176,8 @@ pub(super) struct Tree {
     ignore_vines: bool,
     /// Whether a block of dirt goes under the trunk (the `soil_beneath_tree` provider).
     soil: Option<u16>,
+    /// What goes there otherwise, by the place.
+    soil_by: Option<super::StateSource>,
     bee_nest: u16,
     /// Vines with one side set: on the east, west, south and north side.
     vines: [u16; 4],
@@ -290,63 +300,36 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
                 radius_xz: int(decorator, "exclusion_radius_xz", 0),
                 radius_y: int(decorator, "exclusion_radius_y", 0),
                 empty: int(decorator, "required_empty_blocks", 0),
-                directions: decorator["directions"]
-                    .as_array()?
-                    .iter()
-                    .map(|d| match d.as_str()? {
-                        "down" => Some((0, -1, 0)),
-                        "up" => Some((0, 1, 0)),
-                        "north" => Some((0, 0, -1)),
-                        "south" => Some((0, 0, 1)),
-                        "west" => Some((-1, 0, 0)),
-                        "east" => Some((1, 0, 0)),
-                        _ => None,
-                    })
-                    .collect::<Option<Vec<_>>>()?,
+                directions: decorator["directions"].as_array()?.iter().map(super::direction).collect::<Option<Vec<_>>>()?,
                 source: std::sync::Arc::new(super::StateSource::parse(data, &decorator["block_provider"], palette)?),
             },
             "alter_ground" => {
-                let mut provider = decorator["provider"].clone();
-                if let Some(name) = provider.as_str() {
-                    provider = data.state_provider(name)?.clone();
-                }
-                if type_of(&provider) != "rule_based" || provider["rules"].as_array()?.len() != 1 || provider.get("fallback").is_some() {
-                    return None;
-                }
-                let rule = &provider["rules"][0];
-                if type_of(&rule["if_true"]) != "matching_block_tag" {
-                    return None;
-                }
-                let mut tag = HashSet::new();
-                super::tag_members(data, rule["if_true"]["tag"].as_str()?, &mut tag);
-                Decor::AlterGround { tag, block: palette.id(&super::state_spec(&rule["then"])?) }
+                Decor::AlterGround(std::sync::Arc::new(super::StateSource::parse(data, &decorator["provider"], palette)?))
             }
-            "place_on_ground" => {
-                let provider = &decorator["block_state_provider"];
-                if type_of(provider) != "weighted" {
-                    return None;
-                }
-                let states = provider["entries"]
-                    .as_array()?
-                    .iter()
-                    .map(|e| Some((palette.id(&super::state_spec(&e["data"])?), e["weight"].as_u64()? as u32)))
-                    .collect::<Option<Vec<_>>>()?;
-                let total = states.iter().map(|s| s.1).sum();
-                Decor::PlaceOnGround { tries: int(decorator, "tries", 128), radius: int(decorator, "radius", 2), height: int(decorator, "height", 1), states, total }
-            }
+            "place_on_ground" => Decor::PlaceOnGround {
+                tries: int(decorator, "tries", 128),
+                radius: int(decorator, "radius", 2),
+                height: int(decorator, "height", 1),
+                source: std::sync::Arc::new(super::StateSource::parse(data, &decorator["block_state_provider"], palette)?),
+            },
+            "attached_to_logs" => Decor::AttachedToLogs(std::sync::Arc::new(OnLogs::parse(data, decorator, palette)?)),
             _ => return None,
         });
     }
     let mut soil_always = false;
+    let mut soil_by = None;
     let soil = match config.get("below_trunk_provider") {
         Some(Value::String(name)) if bare(name) == "soil_beneath_tree" => Some(palette.id("dirt")),
         // A plain block goes under the trunk whatever was there.
-        Some(block @ Value::Object(_)) if block.get("type").is_none() => {
+        Some(block @ Value::Object(_)) if super::plainly(block).get("type").is_none() => {
             soil_always = true;
             Some(palette.id(&super::state_spec(block)?))
         }
         None => None,
-        _ => return None,
+        Some(other) => {
+            soil_by = Some(super::StateSource::parse(data, other, palette)?);
+            None
+        }
     };
     // Leaves may be one block, or several picked by weight.
     let foliage_provider = &config["foliage_provider"];
@@ -411,6 +394,7 @@ pub(super) fn parse_tree(data: &Data, config: &Value, palette: &mut Palette) -> 
         cocoa: std::array::from_fn(|i| palette.id(&format!("cocoa[age={},facing={}]", i / 4, ["north", "east", "south", "west"][i % 4]))),
         ignore_vines: config["ignore_vines"].as_bool().unwrap_or(false),
         soil,
+        soil_by,
         bee_nest: palette.id("bee_nest[facing=south]"),
     })
 }
@@ -660,6 +644,14 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
             }
         }
     }
+    if let Some(source) = tree.soil_by.as_ref().filter(|_| tree.trunk != Trunk::Upwards) {
+        for &(dx, dz) in below_spots {
+            let below = (origin.0 + dx, origin.1 - 1, origin.2 + dz);
+            if let Some(block) = source.pick(random, p.region, p.ctx, below) {
+                p.set_trunk(below, block);
+            }
+        }
+    }
     let attachments: Vec<(Pos, i32, bool)> = if tree.trunk == Trunk::Fancy {
         fancy_trunk(tree, &mut p, random, clipped, origin).into_iter().map(|pos| (pos, 0, false)).collect()
     } else if tree.trunk == Trunk::Forking {
@@ -815,8 +807,13 @@ pub(super) fn place_tree(tree: &Tree, region: &mut Region, random: &mut Wg, orig
     }
     for decorator in &tree.decorators {
         match decorator {
-            Decor::AlterGround { tag, block } => alter_ground(&mut p, random, tag, *block),
-            Decor::PlaceOnGround { tries, radius, height, states, total } => place_on_ground(&mut p, random, *tries, *radius, *height, states, *total),
+            Decor::AlterGround(source) => alter_ground(&mut p, random, source),
+            Decor::PlaceOnGround { tries, radius, height, source } => place_on_ground(&mut p, random, *tries, *radius, *height, source),
+            Decor::AttachedToLogs(on) => {
+                let logs = sorted_logs(&p);
+                let placed = on.place(p.region, p.ctx, random, logs);
+                p.decorations.extend(placed);
+            }
             Decor::Beehive(probability) => beehive(tree, &mut p, random, *probability),
             Decor::Cocoa(probability) => cocoa(tree, &mut p, random, *probability),
             Decor::TrunkVine => trunk_vine(tree, &mut p, random),
@@ -1297,7 +1294,7 @@ fn attached_to_leaves(p: &mut Placement<'_>, random: &mut Wg, probability: f32, 
                 }
             }
         }
-        let block = source.get(random);
+        let block = source.get(random, p.region, p.ctx, spot);
         p.set_decoration(spot, block);
     }
 }
@@ -1720,55 +1717,104 @@ fn fancy_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_height:
 
 // --- fallen trees ---------------------------------------------------------------
 
-/// The chance of a mushroom on a fallen log, the mushrooms with their weights, and whether they are picked by weight.
-type LogMushrooms = (f32, Vec<(u16, u32)>, bool);
+/// Blocks beside some of the logs (`AttachedToLogsDecorator`): mushrooms, moss, a pack's own.
+#[derive(Debug)]
+struct OnLogs {
+    probability: f32,
+    directions: Vec<Pos>,
+    source: super::StateSource,
+}
+
+impl OnLogs {
+    fn parse(data: &Data, v: &Value, palette: &mut Palette) -> Option<Self> {
+        let directions = v["directions"].as_array().filter(|l| !l.is_empty())?.iter().map(super::direction).collect::<Option<Vec<_>>>()?;
+        Some(Self { probability: v["probability"].as_f64()? as f32, directions, source: super::StateSource::parse(data, &v["block_provider"], palette)? })
+    }
+
+    /// Puts them there; where they went.
+    fn place(&self, region: &mut Region, ctx: &Ctx, random: &mut Wg, mut logs: Vec<Pos>) -> Vec<Pos> {
+        for i in (2..=logs.len()).rev() {
+            let swap_to = random.next_int_bounded(i as i32) as usize;
+            logs.swap(i - 1, swap_to);
+        }
+        let mut placed = Vec::new();
+        for (x, y, z) in logs {
+            let (dx, dy, dz) = self.directions[random.next_int_bounded(self.directions.len() as i32) as usize];
+            let spot = (x + dx, y + dy, z + dz);
+            if random.next_float() <= self.probability && region.get(spot.0, spot.1, spot.2) == AIR {
+                let block = self.source.get(random, region, ctx, spot);
+                region.set(spot.0, spot.1, spot.2, block);
+                placed.push(spot);
+            }
+        }
+        placed
+    }
+}
+
+/// What is done to the stump or the log of a fallen tree.
+#[derive(Debug)]
+enum FallenDecor {
+    Vine,
+    /// Shelf mushrooms on its sides.
+    Shelf(f32, [u16; 8]),
+    Attached(OnLogs),
+}
+
+impl FallenDecor {
+    fn parse(data: &Data, v: &Value, palette: &mut Palette) -> Option<Self> {
+        Some(match type_of(v) {
+            "trunk_vine" => Self::Vine,
+            "shelf_mushroom" => Self::Shelf(v["probability"].as_f64()? as f32, shelf_states(palette)),
+            "attached_to_logs" => Self::Attached(OnLogs::parse(data, v, palette)?),
+            _ => return None,
+        })
+    }
+
+    fn place(&self, vines: &[u16; 4], region: &mut Region, ctx: &Ctx, random: &mut Wg, logs: &[Pos]) {
+        let mut list = hash_set_order(logs);
+        list.sort_by_key(|pos| pos.1);
+        match self {
+            Self::Vine => {
+                for (x, y, z) in list {
+                    for (spot, vine) in [((x - 1, y, z), vines[0]), ((x + 1, y, z), vines[1]), ((x, y, z - 1), vines[2]), ((x, y, z + 1), vines[3])] {
+                        if random.next_int_bounded(3) > 0 && region.get(spot.0, spot.1, spot.2) == AIR {
+                            region.set(spot.0, spot.1, spot.2, vine);
+                        }
+                    }
+                }
+            }
+            Self::Shelf(probability, states) => {
+                shelf_mushrooms(region, ctx, random, &list, *probability, states);
+            }
+            Self::Attached(on) => {
+                on.place(region, ctx, random, list);
+            }
+        }
+    }
+}
 
 #[derive(Debug)]
 pub(super) struct Fallen {
     /// The log standing upright, and lying along the x and z axes.
     log: [u16; 3],
     length: IntProvider,
-    trunk_vine: bool,
-    /// `(probability, mushrooms with weights, whether they are picked by weight)` for the logs.
-    mushrooms: Option<LogMushrooms>,
-    /// Shelf mushrooms on the log's sides.
-    shelf: Option<(f32, [u16; 8])>,
+    stump_decor: Vec<FallenDecor>,
+    log_decor: Vec<FallenDecor>,
     vines: [u16; 4],
 }
 
-pub(super) fn parse_fallen(config: &Value, palette: &mut Palette) -> Option<Fallen> {
+pub(super) fn parse_fallen(data: &Data, config: &Value, palette: &mut Palette) -> Option<Fallen> {
     let log_spec = config["trunk_provider"].clone();
     let name = super::block_name(&log_spec)?.to_owned();
     let log = [palette.id(&format!("{name}[axis=y]")), palette.id(&format!("{name}[axis=x]")), palette.id(&format!("{name}[axis=z]"))];
-    let mut trunk_vine = false;
-    for decorator in config["stump_decorators"].as_array()? {
-        match type_of(decorator) {
-            "trunk_vine" => trunk_vine = true,
-            _ => return None,
-        }
-    }
-    let (mut mushrooms, mut shelf) = (None, None);
-    for decorator in config["log_decorators"].as_array()? {
-        match type_of(decorator) {
-            "shelf_mushroom" => shelf = Some((decorator["probability"].as_f64()? as f32, shelf_states(palette))),
-            "attached_to_logs" if decorator["directions"].as_array()?.iter().all(|d| d == "up") => {
-                let provider = &decorator["block_provider"];
-                let (entries, weighted) = if type_of(provider) == "weighted" {
-                    (provider["entries"].as_array()?.iter().map(|e| Some((palette.id(&super::state_spec(&e["data"])?), e["weight"].as_u64()? as u32))).collect::<Option<Vec<_>>>()?, true)
-                } else {
-                    (vec![(palette.id(&super::state_spec(provider)?), 1)], false)
-                };
-                mushrooms = Some((decorator["probability"].as_f64()? as f32, entries, weighted));
-            }
-            _ => return None,
-        }
-    }
+    let decor = |key: &str, palette: &mut Palette| config[key].as_array()?.iter().map(|d| crate::packs::known(FallenDecor::parse(data, d, palette), d)).collect::<Option<Vec<_>>>();
+    let (stump_decor, log_decor) = (decor("stump_decorators", palette)?, decor("log_decorators", palette)?);
     let vine = |dir: &str, palette: &mut Palette| {
         let flags: Vec<String> = ["east", "north", "south", "up", "west"].iter().map(|d| format!("{d}={}", *d == dir)).collect();
         palette.id(&format!("vine[{}]", flags.join(",")))
     };
     let vines = [vine("east", palette), vine("west", palette), vine("south", palette), vine("north", palette)];
-    Some(Fallen { log, length: IntProvider::parse(&config["log_length"])?, trunk_vine, mushrooms, shelf, vines })
+    Some(Fallen { log, length: IntProvider::parse(&config["log_length"])?, stump_decor, log_decor, vines })
 }
 
 /// Java's `HashSet` order for block positions: by bucket of the hash table,
@@ -1797,13 +1843,8 @@ pub(super) fn place_fallen(tree: &Fallen, region: &mut Region, random: &mut Wg, 
     let over_solid = |region: &Region, (x, y, z): Pos| ctx.flags[usize::from(region.get(x, y - 1, z))] & super::FLAG_GROUND != 0;
     // The stump.
     region.set(origin.0, origin.1, origin.2, tree.log[0]);
-    if tree.trunk_vine {
-        let (x, y, z) = origin;
-        for (spot, vine) in [((x - 1, y, z), tree.vines[0]), ((x + 1, y, z), tree.vines[1]), ((x, y, z - 1), tree.vines[2]), ((x, y, z + 1), tree.vines[3])] {
-            if random.next_int_bounded(3) > 0 && region.get(spot.0, spot.1, spot.2) == AIR {
-                region.set(spot.0, spot.1, spot.2, vine);
-            }
-        }
+    for decor in &tree.stump_decor {
+        decor.place(&tree.vines, region, ctx, random, &[origin]);
     }
     // The log: a random side, a bit away from the stump.
     let (dx, dz) = [(0, -1), (1, 0), (0, 1), (-1, 0)][random.next_int_bounded(4) as usize];
@@ -1841,35 +1882,8 @@ pub(super) fn place_fallen(tree: &Fallen, region: &mut Region, random: &mut Wg, 
         logs.push(at);
         at = (at.0 + dx, at.1, at.2 + dz);
     }
-    if let Some((probability, mushrooms, weighted)) = &tree.mushrooms {
-        let mut list = hash_set_order(&logs);
-        list.sort_by_key(|pos| pos.1);
-        for i in (2..=list.len()).rev() {
-            let swap_to = random.next_int_bounded(i as i32) as usize;
-            list.swap(i - 1, swap_to);
-        }
-        for pos in list {
-            // Util.getRandom over the single direction "up" still draws a number.
-            random.next_int_bounded(1);
-            let above = (pos.0, pos.1 + 1, pos.2);
-            if random.next_float() <= *probability && region.get(above.0, above.1, above.2) == AIR {
-                let total: u32 = mushrooms.iter().map(|m| m.1).sum();
-                // A single block is not picked, so nothing is drawn for it.
-                let mut pick = if *weighted { random.next_int_bounded(total as i32) } else { 0 };
-                let chosen = mushrooms.iter().find(|m| {
-                    pick -= m.1 as i32;
-                    pick < 0
-                });
-                if let Some(&(block, _)) = chosen {
-                    region.set(above.0, above.1, above.2, block);
-                }
-            }
-        }
-    }
-    if let Some((probability, states)) = &tree.shelf {
-        let mut list = hash_set_order(&logs);
-        list.sort_by_key(|pos| pos.1);
-        shelf_mushrooms(region, ctx, random, &list, *probability, states);
+    for decor in &tree.log_decor {
+        decor.place(&tree.vines, region, ctx, random, &logs);
     }
     true
 }
@@ -1934,7 +1948,7 @@ fn dark_oak_trunk(tree: &Tree, p: &mut Placement<'_>, random: &mut Wg, tree_heig
 
 /// The game's `PlaceOnGroundDecorator`: tries a number of random spots around the
 /// lowest logs, and puts a block on the ground where the air above is open to the sky.
-fn place_on_ground(p: &mut Placement<'_>, random: &mut Wg, tries: i32, radius: i32, height: i32, states: &[(u16, u32)], total: u32) {
+fn place_on_ground(p: &mut Placement<'_>, random: &mut Wg, tries: i32, radius: i32, height: i32, source: &super::StateSource) {
     let logs = sorted_logs(p);
     let Some(&first) = logs.first() else { return };
     let min_y = first.1;
@@ -1961,15 +1975,7 @@ fn place_on_ground(p: &mut Placement<'_>, random: &mut Wg, tries: i32, radius: i
         if p.region.height(super::Heightmap::MotionBlockingNoLeaves, x, z) > above.1 {
             continue;
         }
-        let mut pick = random.next_int_bounded(total as i32);
-        let mut block = states[0].0;
-        for &(id, weight) in states {
-            pick -= weight as i32;
-            if pick < 0 {
-                block = id;
-                break;
-            }
-        }
+        let block = source.get(random, p.region, p.ctx, above);
         p.decorations.push(above);
         p.region.set(above.0, above.1, above.2, block);
     }
@@ -1990,13 +1996,13 @@ pub(super) fn solid_render(ctx: &Ctx, id: u16) -> bool {
 
 /// The game's `AlterGroundDecorator`: circles of a different ground (podzol) round the
 /// foot of the trunk and a few places further out.
-fn alter_ground(p: &mut Placement<'_>, random: &mut Wg, tag: &HashSet<String>, block: u16) {
+fn alter_ground(p: &mut Placement<'_>, random: &mut Wg, source: &super::StateSource) {
     let logs = sorted_logs(p);
     let Some(first) = logs.first() else { return };
     let min_y = first.1;
     for &(x, y, z) in logs.iter().filter(|pos| pos.1 == min_y) {
         for (cx, cz) in [(x - 1, z - 1), (x + 2, z - 1), (x - 1, z + 2), (x + 2, z + 2)] {
-            place_circle(p, tag, block, (cx, y, cz));
+            place_circle(p, random, source, (cx, y, cz));
         }
         for _ in 0..5 {
             let placement = random.next_int_bounded(64);
@@ -2004,12 +2010,12 @@ fn alter_ground(p: &mut Placement<'_>, random: &mut Wg, tag: &HashSet<String>, b
             if xx != 0 && xx != 7 && zz != 0 && zz != 7 {
                 continue;
             }
-            place_circle(p, tag, block, (x - 3 + xx, y, z - 3 + zz));
+            place_circle(p, random, source, (x - 3 + xx, y, z - 3 + zz));
         }
     }
 }
 
-fn place_circle(p: &mut Placement<'_>, tag: &HashSet<String>, block: u16, (x, y, z): Pos) {
+fn place_circle(p: &mut Placement<'_>, random: &mut Wg, source: &super::StateSource, (x, y, z): Pos) {
     for xx in -2..=2i32 {
         for zz in -2..=2i32 {
             if xx.abs() == 2 && zz.abs() == 2 {
@@ -2019,7 +2025,7 @@ fn place_circle(p: &mut Placement<'_>, tag: &HashSet<String>, block: u16, (x, y,
             for dy in (-3..=2).rev() {
                 let cursor = (px, y + dy, pz);
                 let id = p.region.get(cursor.0, cursor.1, cursor.2);
-                if tag.contains(p.ctx.name(id)) {
+                if let Some(block) = source.pick(random, p.region, p.ctx, cursor) {
                     p.decorations.push(cursor);
                     p.region.set(cursor.0, cursor.1, cursor.2, block);
                     break;

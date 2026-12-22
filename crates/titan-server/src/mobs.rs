@@ -2332,6 +2332,8 @@ pub struct Mobs {
     slowest: Mutex<(&'static str, std::time::Duration)>,
     /// The creatures in the raid under way, as it was at the start of the tick.
     raiders: Mutex<std::collections::HashSet<i32>>,
+    /// What packs' structures come with besides creatures, not yet made.
+    left: Mutex<Vec<StructureCreature>>,
 }
 
 /// How long creatures may spend a tick searching out paths (the first search always
@@ -2354,7 +2356,7 @@ impl Default for Mobs {
         // Different each time the server runs; the same in every test, so a test plays out
         // the same way each time it is run.
         let seed = if cfg!(test) { 0x5EED } else { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(1, |d| d.as_nanos() as u64) | 1 };
-        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), game_files: Default::default() }
+        Self { state: Mutex::new(State { list: Vec::new(), rng: Rng(seed), peopled: Default::default(), settled: Default::default(), away: Default::default(), spawners: Default::default(), trials: Default::default(), claimed: Default::default(), dried: Default::default(), beds: Default::default(), awake: Default::default(), visits: (24_000, 25), patrol: 12_000, ready: Default::default(), asked: Default::default(), queue: Vec::new(), foes: Default::default(), hearts: Default::default(), lovers: Default::default(), earned: Vec::new(), obituaries: Vec::new(), fangs: Vec::new(), hived: Default::default() }), wanted: Default::default(), working: Default::default(), paths_until: Default::default(), pathed: Default::default(), slowest: Mutex::new(("", std::time::Duration::ZERO)), raiders: Default::default(), left: Default::default(), game_files: Default::default() }
     }
 }
 
@@ -3350,6 +3352,11 @@ impl Mobs {
     }
 
     /// The creatures of a chunk's structures, worked out.
+    /// What packs' structures left word of, to be made now (see `script::template::left`).
+    pub fn take_left(&self) -> Vec<StructureCreature> {
+        std::mem::take(&mut *self.left.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn creatures_found(&self, chunk: (i32, i32), creatures: Vec<StructureCreature>) {
         let mut state = self.state();
         state.asked.remove(&chunk);
@@ -8597,6 +8604,11 @@ fn people_structures(shared: &Shared, players: &[(f64, f64, f64)], state: &mut S
                 };
                 state.peopled.insert((cx, cz));
                 for ((x, y, z), name) in &creatures {
+                    // What a pack's structure left: made once this is done.
+                    if name.starts_with(['=', '+']) {
+                        shared.mobs.left.lock().unwrap_or_else(|e| e.into_inner()).push(((*x, *y, *z), name.clone()));
+                        continue;
+                    }
                     // A mineshaft's chest minecart, with its loot.
                     if name == "chest_minecart" {
                         shared.vehicles.add_loot_cart(shared, (*x, *y, *z), "chests/abandoned_mineshaft");

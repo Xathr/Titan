@@ -22,7 +22,7 @@ type Pos = (i32, i32, i32);
 #[derive(Debug)]
 pub enum Element {
     /// A template, placed with a list of processors.
-    Template { location: String, processors: Value, rigid: bool, legacy: bool },
+    Template { location: String, processors: Value, rigid: bool, legacy: bool, dry: Option<bool> },
     /// A feature placed at the spot.
     Feature { feature: String, rigid: bool },
     /// Several elements placed together; the first gives the connectors.
@@ -151,7 +151,7 @@ fn element_of(element: &Value, list_rigid: Option<bool>) -> Element {
     let rigid = list_rigid.unwrap_or(element["projection"].as_str() != Some("terrain_matching"));
     let kind = bare(element["element_type"].as_str().unwrap_or(""));
     match kind {
-        "legacy_single_pool_element" | "single_pool_element" => Element::Template { location: bare(element["location"].as_str().unwrap_or("")).to_owned(), processors: element["processors"].clone(), rigid, legacy: kind.starts_with("legacy") },
+        "legacy_single_pool_element" | "single_pool_element" => Element::Template { location: bare(element["location"].as_str().unwrap_or("")).to_owned(), processors: element["processors"].clone(), rigid, legacy: kind.starts_with("legacy"), dry: element.get("override_liquid_settings").map(|v| v == "ignore_waterlogging") },
         "feature_pool_element" => Element::Feature { feature: bare(element["feature"].as_str().unwrap_or("")).to_owned(), rigid },
         "list_pool_element" => Element::List { elements: element["elements"].as_array().into_iter().flatten().map(|e| Arc::new(element_of(e, Some(rigid)))).collect(), rigid },
         _ => Element::Empty,
@@ -195,6 +195,8 @@ pub struct Placed {
     pub rotation: u8,
     pub bounds: Bounds,
     pub ground_level_delta: i32,
+    /// Whether its blocks stay dry where they are put into water.
+    pub dry: bool,
     pub junctions: Vec<Junction>,
 }
 
@@ -241,6 +243,8 @@ pub struct Settings<'a> {
     pub start_jigsaw: Option<&'a str>,
     /// Room kept free at the bottom and the top of the world.
     pub padding: (i32, i32),
+    /// `liquid_settings` of `ignore_waterlogging`.
+    pub dry: bool,
 }
 
 impl Settings<'_> {
@@ -290,7 +294,7 @@ pub fn assemble(settings: &Settings<'_>, position: Pos, random: &mut LegacyRando
     if settings.padding != (0, 0) && (bounds[1] < crate::structure::MIN_Y + settings.padding.0 || bounds[4] > crate::structure::MAX_Y - settings.padding.1) {
         return None;
     }
-    let center = Placed { element, position: (position.0, position.1 + lift, position.2), rotation, bounds, ground_level_delta: 1, junctions: Vec::new() };
+    let center = Placed { element, position: (position.0, position.1 + lift, position.2), rotation, bounds, ground_level_delta: 1, dry: settings.dry, junctions: Vec::new() };
     let center_y = bottom_y + anchor.1;
     let mut pieces = vec![center];
     if settings.max_depth > 0 {
@@ -402,7 +406,7 @@ fn place_children(settings: &Settings<'_>, pieces: &mut Vec<Placed>, source_inde
                     };
                     pieces[source_index].junctions.push(Junction { x: target_pos.0, ground_y: junction_y - local_y + source.ground_level_delta, z: target_pos.2, delta_y, rigid: target_rigid });
                     let junction = Junction { x: jigsaw.pos.0, ground_y: junction_y - target.pos.1 + ground_level_delta, z: jigsaw.pos.2, delta_y: -delta_y, rigid: source_rigid };
-                    pieces.push(Placed { element: candidate.clone(), position, rotation, bounds, ground_level_delta, junctions: vec![junction] });
+                    pieces.push(Placed { element: candidate.clone(), position, rotation, bounds, ground_level_delta, dry: settings.dry, junctions: vec![junction] });
                     if depth < settings.max_depth {
                         waiting.push(Waiting { piece: pieces.len() - 1, free: free.clone(), depth: depth + 1, priority: jigsaw.placement_priority });
                     }

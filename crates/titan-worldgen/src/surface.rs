@@ -213,7 +213,7 @@ impl Compiler<'_, '_> {
         match kind {
             "sequence" => Rule::Sequence(list(json, "sequence").iter().map(|r| self.rule(r)).collect()),
             "condition" => Rule::If(self.condition(&json["if_true"]), Box::new(self.rule(&json["then_run"]))),
-            "block" => Rule::Block(self.palette.id(text(json, "result_state"))),
+            "block" => Rule::Block(self.palette.id(&crate::feature::spec_of(&json["result_state"]))),
             "bandlands" => Rule::Bandlands,
             "ore_vein" => {
                 let mut node = |key: &str| match &json[key] {

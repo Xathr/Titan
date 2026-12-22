@@ -370,23 +370,8 @@ impl Path {
 
     /// Everything the path leads to.
     pub fn get(&self, root: &Tag) -> Vec<Tag> {
-        let mut found = vec![root.clone()];
-        for step in &self.0 {
-            found = found.into_iter().flat_map(|tag| match step {
-                Step::Key(k) => tag.get(k).cloned().into_iter().collect(),
-                Step::KeyLike(k, like) => tag.get(k).filter(|t| covers(like, t)).cloned().into_iter().collect(),
-                Step::Root(like) => if covers(like, &tag) { vec![tag] } else { Vec::new() },
-                Step::All => entries(&tag),
-                Step::Like(like) => entries(&tag).into_iter().filter(|t| covers(like, t)).collect(),
-                Step::Index(i) => {
-                    let mut all = entries(&tag);
-                    match place(*i, all.len()) {
-                        Some(i) => vec![all.swap_remove(i)],
-                        None => Vec::new(),
-                    }
-                }
-            }).collect::<Vec<Tag>>();
-        }
+        let mut found = Vec::new();
+        walk(root, &self.0, &mut found);
         found
     }
 
@@ -460,6 +445,52 @@ pub fn entries(tag: &Tag) -> Vec<Tag> {
     }
 }
 
+/// As [`entries`], but out of a list rather than copied from it: [`rebuild`] puts them back.
+pub fn take_entries(tag: &mut Tag) -> Vec<Tag> {
+    match tag {
+        Tag::List(l) => std::mem::take(l),
+        other => entries(other),
+    }
+}
+
+/// Copies what a path leads to, and only that.
+fn walk(tag: &Tag, steps: &[Step], found: &mut Vec<Tag>) {
+    let Some((step, rest)) = steps.split_first() else {
+        found.push(tag.clone());
+        return;
+    };
+    let each = |all: &[Tag], found: &mut Vec<Tag>| match step {
+        Step::Index(i) => {
+            if let Some(i) = place(*i, all.len()) {
+                walk(&all[i], rest, found);
+            }
+        }
+        Step::Like(like) => all.iter().filter(|t| covers(like, t)).for_each(|t| walk(t, rest, found)),
+        _ => all.iter().for_each(|t| walk(t, rest, found)),
+    };
+    match step {
+        Step::Key(k) => {
+            if let Some(t) = tag.get(k) {
+                walk(t, rest, found);
+            }
+        }
+        Step::KeyLike(k, like) => {
+            if let Some(t) = tag.get(k).filter(|t| covers(like, t)) {
+                walk(t, rest, found);
+            }
+        }
+        Step::Root(like) => {
+            if covers(like, tag) {
+                walk(tag, rest, found);
+            }
+        }
+        _ => match tag {
+            Tag::List(all) => each(all, found),
+            other => each(&entries(other), found),
+        },
+    }
+}
+
 /// A list or array with new contents, an array still where they fit it.
 pub fn rebuild(tag: &mut Tag, all: Vec<Tag>) {
     let whole = |t: &Tag| number(t).unwrap_or(0.0) as i64;
@@ -497,7 +528,8 @@ fn edit(tag: &mut Tag, steps: &[Step], make: Option<&Tag>, f: &mut dyn FnMut(&mu
             if !matches!(tag, Tag::List(_) | Tag::ByteArray(_) | Tag::IntArray(_) | Tag::LongArray(_)) {
                 return 0;
             }
-            let mut all = entries(tag);
+            let is_list = matches!(tag, Tag::List(_));
+            let mut all = take_entries(tag);
             let mut changed = 0;
             let which: Vec<usize> = match step {
                 Step::Index(i) => place(*i, all.len()).into_iter().collect(),
@@ -509,7 +541,12 @@ fn edit(tag: &mut Tag, steps: &[Step], make: Option<&Tag>, f: &mut dyn FnMut(&mu
                 let new = match (step, make) {
                     (Step::Like(like), Some(_)) => like.clone(),
                     (Step::All, Some(make)) => fresh(make),
-                    _ => return 0,
+                    _ => {
+                        if is_list {
+                            *tag = Tag::List(all);
+                        }
+                        return 0;
+                    }
                 };
                 all.push(new);
                 let last = all.len() - 1;
@@ -518,7 +555,7 @@ fn edit(tag: &mut Tag, steps: &[Step], make: Option<&Tag>, f: &mut dyn FnMut(&mu
             for i in which {
                 changed += edit(&mut all[i], rest, make, f);
             }
-            if changed > 0 {
+            if changed > 0 || is_list {
                 rebuild(tag, all);
             }
             changed

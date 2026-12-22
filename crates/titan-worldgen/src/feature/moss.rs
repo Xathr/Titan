@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 
 use serde_json::Value;
 
-use super::{Ctx, IntProvider, Placed, Region, StateSource, Wg, bare};
+use super::{Ctx, IntProvider, Placed, Region, StateSource, Wg};
 use crate::density::Data;
 use crate::surface::{AIR, Palette};
 
@@ -143,8 +143,7 @@ impl std::fmt::Debug for Patch {
 }
 
 pub(super) fn parse_patch(data: &Data, config: &Value, palette: &mut Palette, pool: bool) -> Option<Patch> {
-    let mut replaceable = HashSet::new();
-    super::tag_members(data, bare(config["replaceable"].as_str()?.trim_start_matches('#')), &mut replaceable);
+    let replaceable = super::block_set(data, &config["replaceable"]);
     Some(Patch {
         replaceable,
         ground: StateSource::parse(data, &config["ground_state"], palette)?,
@@ -202,7 +201,7 @@ pub(super) fn place_patch(patch: &Patch, region: &mut Region, random: &mut Wg, o
             let ground_pos = below;
             let mut placed = true;
             for i in 0..depth {
-                let state = patch.ground.get(random);
+                let state = patch.ground.get(random, region, ctx, below);
                 let existing = region.get(below.0, below.1, below.2);
                 if ctx.name(state) == ctx.name(existing) {
                     continue;
@@ -271,8 +270,7 @@ pub(super) struct RootSystem {
 }
 
 pub(super) fn parse_roots(data: &Data, config: &Value, palette: &mut Palette) -> Option<RootSystem> {
-    let mut root_replaceable = HashSet::new();
-    super::tag_members(data, bare(config["root_replaceable"].as_str()?.trim_start_matches('#')), &mut root_replaceable);
+    let root_replaceable = super::block_set(data, &config["root_replaceable"]);
     let int = |key: &str| config[key].as_i64().map(|v| v as i32);
     Some(RootSystem {
         level_distance: config.get("level_test_distance").and_then(Value::as_i64).unwrap_or(0) as i32,

@@ -140,8 +140,15 @@ like, and everything about the land.
   `/execute in <namespace>:<name> run tp @s 0 100 0`.
 
 What isn't there: worlds reach from y -64 to 319 whatever a pack's dimension
-type says, caves are always dug the game's way (a pack's own carvers are left
-out), and flat worlds get their layers but no features or structures.
+type says, flat worlds get their layers but no features or structures, and a
+pack's own villager trades and trial spawner settings are left out. If something
+in a pack can't be used, the log names it when the server starts, and the rest of
+the pack still works.
+
+These packs were run and loaded cleanly, or with one or two small things left out
+that the log names: Terralith, Tectonic, Incendium, Nullscape, Amplified Nether,
+Geophilic, Trek, Structory, Towns and Towers, Tidal Towns, Dungeons and Taverns,
+Decubed Dungeons and the Hopo structure packs.
 
 Chunks are saved in the game's own Anvil format (`.mca`, NBT, data version
 5136 for Minecraft 26.4), the same as vanilla and Paper. Block states are saved

@@ -150,7 +150,7 @@ pub(super) struct Multiface {
     sculk: bool,
 }
 
-pub(super) fn parse_multiface(config: &Value, palette: &mut Palette) -> Option<Multiface> {
+pub(super) fn parse_multiface(data: &Data, config: &Value, palette: &mut Palette) -> Option<Multiface> {
     let block = bare(config["block"].as_str()?).to_owned();
     let flag = |key: &str| config.get(key).and_then(Value::as_bool).unwrap_or(false);
     let mut directions = Vec::new();
@@ -164,7 +164,7 @@ pub(super) fn parse_multiface(config: &Value, palette: &mut Palette) -> Option<M
         directions.extend(HORIZONTAL);
     }
     let mut multiface = Multiface::of(&block, palette);
-    multiface.placed_on = config["can_be_placed_on"].as_array()?.iter().filter_map(|n| n.as_str().map(|n| bare(n).to_owned())).collect();
+    multiface.placed_on = super::block_set(data, &config["can_be_placed_on"]);
     multiface.search_range = config["search_range"].as_i64().unwrap_or(10) as i32;
     multiface.directions = directions;
     multiface.spread_chance = config.get("chance_of_spreading").and_then(Value::as_f64).unwrap_or(0.5) as f32;

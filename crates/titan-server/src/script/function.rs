@@ -86,8 +86,11 @@ pub fn command(src: &Source, r: &mut Reader<'_>) -> Out {
             Some(tag)
         } else if super::take(r, "with") {
             let kind = word(r, "block, entity or storage")?;
-            let from = Place::read(src, kind, r)?.get(src)?;
-            let found = if done(r) { vec![from] } else { Path::read(r)?.get(&from) };
+            let from = Place::read(src, kind, r)?;
+            let found: Vec<Tag> = if done(r) { vec![from.get(src)?] } else {
+                let path = Path::read(r)?;
+                from.look(src, |tag| path.get(tag))?
+            };
             match &found[..] {
                 [tag @ Tag::Compound(_)] => Some(tag.clone()),
                 [] => return Err("! No elements were found at that path".to_owned()),

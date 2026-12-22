@@ -117,7 +117,7 @@ pub fn store_name(kind: Kind) -> String {
 // --- the generator's tables ---------------------------------------------------
 
 /// The kinds of thing whose files the generator reads as they are.
-const AS_WRITTEN: [&str; 11] = ["noise", "density_function", "noise_settings", "material_rule", "material_condition", "placed_feature", "block_state_provider", "processor_list", "template_pool", "structure", "structure_set"];
+const AS_WRITTEN: [&str; 12] = ["carver", "noise", "density_function", "noise_settings", "material_rule", "material_condition", "placed_feature", "block_state_provider", "processor_list", "template_pool", "structure", "structure_set"];
 
 type Tables = HashMap<String, HashMap<String, Value>>;
 
@@ -139,9 +139,6 @@ fn overlay(extras: &Extras) -> (Tables, HashMap<String, String>) {
                 "dimension" if json["generator"]["settings"]["noise_router"].is_object() => put("noise_settings", &written_out(name), json["generator"]["settings"].clone()),
                 _ => {}
             }
-        }
-        if matches!(kind.as_str(), "carver" | "configured_carver") {
-            tracing::warn!("Data packs have caves of their own (worldgen/{kind}): Titan digs the game's instead");
         }
     }
     for name in extras.changed_tags("block") {
@@ -204,6 +201,23 @@ fn written_out(dimension: &str) -> String {
     format!("titan:{}", dimension.replace(':', "/"))
 }
 
+/// A block state as the generator names it: every property, in order.
+fn written(state: u16) -> String {
+    let states = crate::anvil::States::get();
+    let name = states.name(state);
+    let mut props: Vec<String> = match states.entry(state).get("properties") {
+        Some(Tag::Compound(c)) => c.iter().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default())).collect(),
+        _ => Vec::new(),
+    };
+    props.sort_unstable();
+    if props.is_empty() { name.to_owned() } else { format!("{name}[{}]", props.join(",")) }
+}
+
+/// NBT as text on one line.
+fn line_of(tag: &Tag) -> String {
+    crate::script::snbt::print(tag).replace('\n', "\\n").replace('\r', "")
+}
+
 /// A structure template, from the game's file to the lines the generator reads (see `titan-datagen`).
 fn template(name: &str, raw: &[u8]) -> Option<String> {
     use std::fmt::Write;
@@ -221,6 +235,7 @@ fn template(name: &str, raw: &[u8]) -> Option<String> {
     if size.iter().any(|n| !(0..=1024).contains(n)) {
         return None;
     }
+    let version = root.get("DataVersion").and_then(Tag::as_int).unwrap_or(crate::upgrade::UNKNOWN);
     let mut out = format!("T {name} {} {} {}\n", size[0], size[1], size[2]);
     let palettes = match root.get("palettes") {
         Some(Tag::List(l)) if !l.is_empty() => l.clone(),
@@ -239,13 +254,7 @@ fn template(name: &str, raw: &[u8]) -> Option<String> {
             return None;
         }
         for state in &palette {
-            let id = text(state, "id").or_else(|| text(state, "Name")).unwrap_or_else(|| "air".to_owned());
-            let mut props: Vec<String> = match state.get("properties").or_else(|| state.get("Properties")) {
-                Some(Tag::Compound(c)) => c.iter().map(|(k, v)| format!("{k}={}", v.as_str().unwrap_or_default())).collect(),
-                _ => Vec::new(),
-            };
-            props.sort_unstable();
-            let _ = if props.is_empty() { writeln!(out, "P {id}") } else { writeln!(out, "P {id}[{}]", props.join(",")) };
+            let _ = writeln!(out, "P {}", written(crate::upgrade::state(state, version)));
         }
     }
     for block in list(root.get("blocks")) {
@@ -254,27 +263,34 @@ fn template(name: &str, raw: &[u8]) -> Option<String> {
         if state < 0 || state as usize >= states {
             return None;
         }
-        let data = block.get("nbt");
-        match data.map(|d| (d, word(d, "id", ""))) {
+        let data = block.get("nbt").cloned().map(|mut d| {
+            crate::upgrade::held(&mut d, version);
+            d
+        });
+        match data.as_ref().map(|d| (d, word(d, "id", ""))) {
             Some((d, id)) if id == "jigsaw" => {
                 let last = word(d, "final_state", "air");
-                let last = match last.split_once('[') {
-                    Some((id, rest)) => {
-                        let mut props: Vec<&str> = rest.trim_end_matches(']').split(',').collect();
-                        props.sort_unstable();
-                        format!("{id}[{}]", props.join(","))
-                    }
-                    None => last,
-                };
+                // (Structure void means no block at all, which the generator looks for by name.)
+                let last = if last.starts_with("structure_void") { last } else { written(crate::upgrade::written(&last, version)) };
                 let number = |key: &str| d.get(key).and_then(Tag::as_int).unwrap_or(0);
                 let _ = writeln!(out, "J {x} {y} {z} {state} {} {} {} {} {} {} {last}", word(d, "joint", "-"), word(d, "name", "empty"), word(d, "pool", "empty"), word(d, "target", "empty"), number("placement_priority"), number("selection_priority"));
             }
             Some((d, id)) if id == "structure_block" => {
                 let _ = writeln!(out, "M {x} {y} {z} {}", word(d, "metadata", ""));
             }
-            Some((d, _)) => {
+            Some((d, id)) => {
                 let table = word(d, "LootTable", "");
                 let _ = if table.is_empty() { writeln!(out, "B {x} {y} {z} {state} n") } else { writeln!(out, "B {x} {y} {z} {state} n {table}") };
+                // What a spawner turns out, and what else is kept in a block.
+                let spawns = d.get("SpawnData").and_then(|d| d.get("entity")).and_then(|e| text(e, "id"));
+                let trial = d.get("normal_config").and_then(Tag::as_str).and_then(|c| c.rsplit('/').nth(1).map(|m| bare(m).to_owned()));
+                if let Some(kind) = spawns.or(trial).filter(|k| !k.contains(char::is_whitespace)) {
+                    let _ = writeln!(out, "E {x} {y} {z} {kind}_spawner");
+                }
+                let filled = d.get("Items").and_then(Tag::as_list).is_some_and(|l| !l.is_empty());
+                if filled || matches!(id.as_str(), "sign" | "hanging_sign" | "command_block") {
+                    let _ = writeln!(out, "D {x} {y} {z} {}", line_of(d));
+                }
             }
             None => {
                 let _ = writeln!(out, "B {x} {y} {z} {state}");
@@ -282,10 +298,20 @@ fn template(name: &str, raw: &[u8]) -> Option<String> {
         }
     }
     for entity in list(root.get("entities")) {
-        let kind = entity.get("nbt").and_then(|n| text(n, "id")).unwrap_or_default();
-        if matches!(kind.as_str(), "villager" | "zombie_villager" | "cat" | "horse" | "sheep" | "cow" | "pig" | "iron_golem") {
-            let [x, y, z] = ints(entity.get("blockPos"));
+        let Some(nbt) = entity.get("nbt") else { continue };
+        let kind = text(nbt, "id").unwrap_or_default();
+        let [x, y, z] = ints(entity.get("blockPos"));
+        // A villager or an animal with nothing of its own is made as the game's own are.
+        if matches!(kind.as_str(), "villager" | "zombie_villager" | "cat" | "horse" | "sheep" | "cow" | "pig" | "iron_golem") && nbt.get("CustomName").is_none() {
             let _ = writeln!(out, "E {x} {y} {z} {kind}");
+        } else if !kind.is_empty() {
+            let mut at = list(entity.get("pos")).into_iter().map(|n| match n {
+                Tag::Double(n) => n,
+                Tag::Float(n) => f64::from(n),
+                other => f64::from(other.as_int().unwrap_or(0)),
+            });
+            let mut next = |block: i32| at.next().filter(|n| n.is_finite()).unwrap_or(f64::from(block) + 0.5) - f64::from(block);
+            let _ = writeln!(out, "C {x} {y} {z} {} {} {} {}", next(x), next(y), next(z), line_of(nbt));
         }
     }
     Some(out)
@@ -508,15 +534,19 @@ mod tests {
         let s = |t: &str| Tag::String(t.into());
         let ints = |l: [i32; 3]| Tag::List(l.into_iter().map(Tag::Int).collect());
         let root = compound(vec![
+            ("DataVersion", Tag::Int(4600)),
             ("size", ints([2, 1, 1])),
             ("palette", Tag::List(vec![compound(vec![("Name", s("minecraft:oak_log")), ("Properties", compound(vec![("axis", s("y"))]))]), compound(vec![("Name", s("minecraft:jigsaw")), ("Properties", compound(vec![("orientation", s("up_north"))]))])])),
             ("blocks", Tag::List(vec![
                 compound(vec![("pos", ints([0, 0, 0])), ("state", Tag::Int(0))]),
                 compound(vec![("pos", ints([1, 0, 0])), ("state", Tag::Int(1)), ("nbt", compound(vec![("id", s("minecraft:jigsaw")), ("name", s("mine:door")), ("pool", s("mine:rooms")), ("target", s("minecraft:in")), ("final_state", s("minecraft:oak_log[axis=x]"))]))]),
+                compound(vec![("pos", ints([0, 0, 1])), ("state", Tag::Int(0)), ("nbt", compound(vec![("id", s("minecraft:mob_spawner")), ("SpawnData", compound(vec![("entity", compound(vec![("id", s("minecraft:husk"))]))]))]))]),
+                compound(vec![("pos", ints([0, 1, 1])), ("state", Tag::Int(0)), ("nbt", compound(vec![("id", s("minecraft:sign")), ("is_waxed", Tag::Byte(1))]))]),
             ])),
+            ("entities", Tag::List(vec![compound(vec![("blockPos", ints([1, 0, 0])), ("pos", Tag::List(vec![Tag::Double(1.25), Tag::Double(0.0), Tag::Double(0.5)])), ("nbt", compound(vec![("id", s("minecraft:armor_stand"))]))])])),
         ]);
         let text = template("mine:hut", &crate::nbt::gzip(&crate::nbt::write_root(&root))).unwrap();
-        assert_eq!(text, "T mine:hut 2 1 1\nP oak_log[axis=y]\nP jigsaw[orientation=up_north]\nB 0 0 0 0\nJ 1 0 0 1 - mine:door mine:rooms in 0 0 oak_log[axis=x]\n");
+        assert_eq!(text, "T mine:hut 2 1 1\nP oak_log[axis=y]\nP jigsaw[orientation=up_north]\nB 0 0 0 0\nJ 1 0 0 1 - mine:door mine:rooms in 0 0 oak_log[axis=x]\nB 0 0 1 0 n\nE 0 0 1 husk_spawner\nB 0 1 1 0 n\nD 0 1 1 {id: \"minecraft:sign\", is_waxed: 1b}\nC 1 0 0 0.25 0 0.5 {id: \"minecraft:armor_stand\"}\n");
         assert!(template("mine:hut", b"nonsense").is_none());
     }
 }

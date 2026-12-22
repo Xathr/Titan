@@ -24,7 +24,7 @@ pub(super) fn parse(config: &Value, palette: &mut Palette) -> Option<Pile> {
         state => Some(palette.id(&state_spec(state)?)),
     };
     let blocks = match provider.get("type").and_then(Value::as_str).map(bare) {
-        None | Some("simple_state_provider") => Blocks::One(id(palette, provider.get("state").unwrap_or(provider))?),
+        None | Some("simple") => Blocks::One(id(palette, provider.get("state").unwrap_or(provider))?),
         Some("rotated") if provider.get("direction").is_none() => {
             let spec = state_spec(&provider["state"])?;
             if !spec.contains("axis=y") {

@@ -58,14 +58,6 @@ impl BiomeAt for BiomeSource {
     }
 }
 
-/// The caves a world is dug with.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Caves {
-    None,
-    Overworld,
-    Nether,
-}
-
 /// Where a world's biomes come from.
 pub enum Biomes {
     /// The one whose climate is nearest.
@@ -91,7 +83,7 @@ pub struct Overworld {
     aquifer_random: crate::random::PositionalFactory,
     global: GlobalFluid,
     seed: i64,
-    caves: Caves,
+    carvers: carver::Carvers,
     /// Whether water and lava lie at different heights underground (the overworld).
     aquifers: bool,
     /// The lowest layer it is generated in, and how many there are.
@@ -376,15 +368,14 @@ impl Overworld {
             Biomes::End => (Arc::new(BiomeTable::end()), Picker::End(world.inline(&router["erosion"]))),
         };
         let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
-        // The game digs each chunk by its biome's carvers; those of a world's biomes are all alike.
-        let caves = biome_names.iter().map(|b| data.caves(b)).find(|c| *c != Caves::None).unwrap_or(Caves::None);
+        let carvers = carver::Carvers::new(data, &biome_names, (bottom, top - bottom + 1), sea_level);
         let bounds = crate::feature::Bounds { generated: (bottom, top), level: (level.0.max(MIN_Y), level.1.min(MIN_Y + HEIGHT - 1)), sea_level };
         let decorator = crate::feature::Decorator::in_range(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut(), bounds);
-        let structures = crate::structure::Structures::new(data, seed, &biome_names);
+        let structures = crate::structure::Structures::new(data, seed, &biome_names, (bottom, top), sea_level);
         let biomes = BiomeSource { climate: Climate::of(data, &mut world, name), table, zoom_seed: zoom::zoom_seed(seed) };
         let fluid = settings["default_fluid"].as_str().unwrap_or("");
         let global = GlobalFluid { sea_level, lava_sea: fluid.contains("lava") };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global, seed, caves, aquifers, range: (bottom, top - bottom + 1), dry: fluid.contains("air"), picker, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global, seed, carvers, aquifers, range: (bottom, top - bottom + 1), dry: fluid.contains("air"), picker, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
     }
 
     /// The biome of a cell where the climate does not choose it.
@@ -423,7 +414,7 @@ impl Overworld {
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
     #[must_use]
     pub fn without_caves(mut self) -> Self {
-        self.caves = Caves::None;
+        self.carvers = carver::Carvers::new(&Data::load(), &[], self.range, 0);
         self
     }
 
@@ -473,8 +464,8 @@ impl Overworld {
         let (fills, mut aquifer, _, mut marked) = self.shape_chunk(chunk_x, chunk_z, beard.as_ref());
         // The caves and canyons are worked out first; the layers are then made
         // in one pass that knows which blocks were dug.
-        let carved = if self.caves != Caves::None {
-            let mask = if self.caves == Caves::Nether { carver::carve_nether_chunk(self.seed, chunk_x, chunk_z) } else { carver::carve_chunk(self.seed, chunk_x, chunk_z) };
+        let carved = if !self.carvers.is_empty() {
+            let mask = self.carvers.carve(self.seed, chunk_x, chunk_z, &|x, z| crate::structure::Land::noise_biome(self, x * 4, 0, z * 4));
             (!mask.is_empty()).then(|| {
                 let mut bits = vec![false; 256 * HEIGHT as usize];
                 for (x, z, bottom, top) in mask.runs() {
@@ -1180,7 +1171,7 @@ mod tests {
     fn dump_mask() {
         let (seed, cx, cz): (i64, i32, i32) = (std::env::var("SEED").unwrap().parse().unwrap(), std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
         let (lx, lz): (i32, i32) = (std::env::var("LX").unwrap().parse().unwrap(), std::env::var("LZ").unwrap().parse().unwrap());
-        let mask = carver::carve_chunk(seed, cx, cz);
+        let mask = Overworld::new(&Data::load(), seed).carvers.carve(seed, cx, cz, &|_, _| 0);
         for (x, z, bottom, top) in mask.runs() {
             if x == lx && z == lz {
                 println!("RUN {bottom} {top}");
@@ -1426,7 +1417,7 @@ mod tests {
         let t = std::time::Instant::now();
         for cz in 0..n {
             for cx in 0..n {
-                let _ = crate::carver::carve_chunk(42, cx, cz);
+                let _ = world.carvers.carve(42, cx, cz, &|_, _| 0);
             }
         }
         let carve = t.elapsed();

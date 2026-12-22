@@ -437,6 +437,11 @@ impl Vanilla {
                 "air" => 0,
                 name => blocks.parse_state(name).or_else(|e| state_by_properties(name).ok_or(e)).unwrap_or_else(|e| {
                     // The game's own are all known (a test sees to it); a data pack may name anything.
+                    // A block with something set on it that it does not have is that block all the same.
+                    let known = crate::upgrade::written(name, i32::MAX);
+                    if known != 0 || name.starts_with("cave_air") || name.starts_with("void_air") {
+                        return known;
+                    }
                     tracing::warn!("The land has blocks of {name}, which there are not ({e}): they are left out");
                     0
                 }),

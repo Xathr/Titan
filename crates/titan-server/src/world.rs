@@ -1595,6 +1595,11 @@ impl World {
         self.generator.creatures_in(cx, cz)
     }
 
+    /// The loot table the land being made gave a block, if any.
+    pub fn loot_table_at(&self, pos: (i32, i32, i32)) -> Option<String> {
+        self.generator.loot_table_at(pos)
+    }
+
     /// Fills the chest, barrel or dispenser at a spot with its loot, if a
     /// generated structure put it there and nobody has looked inside yet.
     pub fn fill_loot(&self, shared: &crate::state::Shared, pos: (i32, i32, i32), slots: usize) {

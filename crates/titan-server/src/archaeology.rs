@@ -135,7 +135,11 @@ pub fn brush(shared: &Shared, pos: Pos, stage: Option<u8>) -> bool {
         }
         None => {
             // What was buried, by the place it was buried in.
-            let table = match shared.world.structure_at(pos).as_deref() {
+            // (A pack's structure says so itself.)
+            let own = if crate::extras::get().templates().is_empty() { None } else { shared.world.loot_table_at(pos) };
+            let place = shared.world.structure_at(pos);
+            let table = match place.as_deref() {
+                _ if own.is_some() => own.as_deref().unwrap_or_default(),
                 Some("desert_pyramid") => "archaeology/desert_pyramid",
                 Some("ocean_ruin_cold") => "archaeology/ocean_ruin_cold",
                 Some("ocean_ruin_warm") => "archaeology/ocean_ruin_warm",

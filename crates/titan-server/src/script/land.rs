@@ -308,7 +308,9 @@ pub fn place(src: &Source, r: &mut Reader<'_>) -> Deed {
         }
     }
     for (pos, kind) in &made.creatures {
-        if let Some(kind) = kind.strip_suffix("_spawner") {
+        if kind.starts_with(['=', '+']) {
+            super::template::left(src, *pos, kind);
+        } else if let Some(kind) = kind.strip_suffix("_spawner") {
             world.entities().set_spawner(*pos, kind);
             super::blocks::show(&src.shared, *pos);
         } else {

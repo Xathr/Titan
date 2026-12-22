@@ -6,7 +6,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::{Ctx, Heightmap, MAX_GEN_Y, MIN_Y, Region, Wg, bare, state_spec, tag_members};
+use super::{Ctx, Heightmap, IntProvider, MAX_GEN_Y, MIN_Y, Region, Wg, bare, tag_members};
 use crate::density::Data;
 use crate::surface::{AIR, Palette};
 
@@ -165,6 +165,8 @@ struct Block {
     container: bool,
     /// The loot table it is filled from, if it has one.
     loot: Option<std::sync::Arc<str>>,
+    /// What else it holds, for the server to put in it.
+    data: Option<std::sync::Arc<str>>,
 }
 
 pub(super) struct Template {
@@ -172,6 +174,8 @@ pub(super) struct Template {
     blocks: Vec<Block>,
     /// The creatures it comes with.
     creatures: Vec<(Pos, String)>,
+    /// Entities spelled out, of a pack's template: the block, and the rest.
+    entities: Vec<(Pos, String)>,
     markers: Vec<(Pos, String)>,
     /// For a template whose connectors are placed as they are: what each turns into afterwards.
     finals: Vec<(Pos, u16)>,
@@ -197,7 +201,7 @@ impl Template {
         };
         let plain = ctx.ids.get("bedrock").copied().unwrap_or(AIR);
         let wet_of = |spec: &str| (spec.contains("waterlogged=false") && !spec.contains("type=double")).then(|| id(&spec.replace("waterlogged=false", "waterlogged=true")));
-        let container = |spec: &str| matches!(super::base_name(spec), "chest" | "trapped_chest" | "barrel" | "dispenser" | "dropper" | "hopper") || super::base_name(spec).ends_with("shulker_box");
+        let container = |spec: &str| is_container(super::base_name(spec));
         // Full blocks first, then the rest, then those with data (connectors among them); each by height, then x, then z.
         let mut blocks: Vec<(u8, Pos, Block)> = raw
             .blocks
@@ -205,10 +209,10 @@ impl Template {
             .map(|&(pos, state, data)| {
                 let spec = &states[state];
                 let group = if data { 2 } else if full_block(super::base_name(spec)) { 0 } else { 1 };
-                (group, pos, Block { pos: place(pos), states: id(spec), wet: wet_of(spec), container: data && container(spec), loot: raw.loot.get(&pos).map(|t| t.as_str().into()) })
+                (group, pos, Block { pos: place(pos), states: id(spec), wet: wet_of(spec), container: data && container(spec), loot: raw.loot.get(&pos).map(|t| t.as_str().into()), data: raw.data.get(&pos).cloned() })
             })
             // A connector that turns into structure void is no block at all (`JigsawReplacementProcessor`).
-            .chain(raw.jigsaws.iter().filter(|j| hold || j.final_state.trim_start_matches("minecraft:") != "structure_void").map(|j| (2, j.pos, if hold { Block { pos: place(j.pos), states: [plain; 4], wet: None, container: false, loot: None } } else { Block { pos: place(j.pos), states: id(&j.final_state), wet: wet_of(&j.final_state), container: false, loot: None } })))
+            .chain(raw.jigsaws.iter().filter(|j| hold || j.final_state.trim_start_matches("minecraft:") != "structure_void").map(|j| (2, j.pos, if hold { Block { pos: place(j.pos), states: [plain; 4], wet: None, container: false, loot: None, data: None } } else { Block { pos: place(j.pos), states: id(&j.final_state), wet: wet_of(&j.final_state), container: false, loot: None, data: None } })))
             .collect();
         blocks.sort_by_key(|(group, pos, _)| (*group, pos.1, pos.0, pos.2));
         let finals = if hold { raw.jigsaws.iter().map(|j| (place(j.pos), if j.final_state == "air" { AIR } else { ctx.ids.get(j.final_state.as_str()).copied().unwrap_or(AIR) })).collect() } else { Vec::new() };
@@ -217,7 +221,7 @@ impl Template {
         let mut markers: Vec<(Pos, Pos, String)> = raw.markers.iter().map(|(pos, note)| (*pos, place(*pos), note.clone())).collect();
         markers.sort_by_key(|(pos, _, _)| (pos.1, pos.0, pos.2));
         let markers = markers.into_iter().map(|(_, at, note)| (at, note)).collect();
-        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, _, b)| b).collect(), creatures, markers, finals })
+        Some(Self { size: raw.size, blocks: blocks.into_iter().map(|(_, _, b)| b).collect(), creatures, entities: raw.entities.clone(), markers, finals })
     }
 
     fn load(name: &str, palette: &mut Palette) -> Option<Self> {
@@ -247,7 +251,7 @@ impl Template {
         let mut order: Vec<&(Pos, usize, bool)> = raw.blocks.iter().collect();
         let group = |b: &(Pos, usize, bool)| if b.2 { 2 } else if full_block(super::base_name(&raw.palette[b.1])) { 0 } else { 1 };
         order.sort_by_key(|b| (group(b), b.0.1, b.0.0, b.0.2));
-        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false, loot: None }).collect(), creatures: Vec::new(), markers: Vec::new(), finals: Vec::new() })
+        Some(Self { size: raw.size, blocks: order.into_iter().map(|&(pos, state, _)| Block { pos, states: states[state].0, wet: states[state].1, container: false, loot: raw.loot.get(&pos).map(|t| t.as_str().into()), data: raw.data.get(&pos).cloned() }).collect(), creatures: Vec::new(), entities: raw.entities.clone(), markers: Vec::new(), finals: Vec::new() })
     }
 
     fn size(&self, rotation: usize) -> Pos {
@@ -273,13 +277,42 @@ enum Input {
     RandomBlock(String, f32),
     /// Exactly this state.
     State(u16),
+    /// This state, a share of the time.
+    RandomState(u16, f32),
     Tag(HashSet<String>),
 }
 
-/// What a rule looks for in the world where the block will go.
-enum Location {
-    Always,
-    Block(String),
+impl Input {
+    fn test(&self, ctx: &Ctx, state: u16, roll: &mut crate::random::LegacyRandom) -> bool {
+        match self {
+            Self::Always => true,
+            Self::Block(block) => block == ctx.name(state),
+            Self::RandomBlock(block, share) => block == ctx.name(state) && roll.next_float() < *share,
+            Self::State(s) => *s == state,
+            Self::RandomState(s, share) => *s == state && roll.next_float() < *share,
+            Self::Tag(set) => set.contains(ctx.name(state)),
+        }
+    }
+
+    fn parse(data: &Data, v: &Value, palette: &mut Palette) -> Option<Self> {
+        let block = || v["block"].as_str().map(|b| bare(b).to_owned());
+        let share = || v["probability"].as_f64().map(|p| p as f32);
+        let state = |palette: &mut Palette| Some(palette.id(&super::spec_of_state(&v["block_state"])?));
+        let made = match bare(v["predicate_type"].as_str()?) {
+            "always_true" => Some(Self::Always),
+            "block_match" => block().map(Self::Block),
+            "random_block_match" => block().zip(share()).map(|(b, p)| Self::RandomBlock(b, p)),
+            "blockstate_match" => state(palette).map(Self::State),
+            "random_blockstate_match" => state(palette).zip(share()).map(|(s, p)| Self::RandomState(s, p)),
+            "tag_match" => {
+                let mut set = HashSet::new();
+                tag_members(data, bare(v["tag"].as_str()?.trim_start_matches('#')), &mut set);
+                Some(Self::Tag(set))
+            }
+            _ => None,
+        };
+        crate::packs::known(made, v)
+    }
 }
 
 /// The game's `axis_aligned_linear_pos`: a chance that grows from `chance.0`
@@ -288,13 +321,14 @@ enum Location {
 struct LinearPos {
     chance: (f32, f32),
     dist: (i32, i32),
-    /// 0 x, 1 y, 2 z.
-    axis: usize,
+    /// 0 x, 1 y, 2 z; none counts all three together (`linear_pos`).
+    axis: Option<usize>,
 }
 
 impl LinearPos {
     fn test(&self, at: (i32, i32, i32), reference: (i32, i32, i32), roll: &mut crate::random::LegacyRandom) -> bool {
-        let along = [at.0 - reference.0, at.1 - reference.1, at.2 - reference.2][self.axis];
+        let away = [at.0 - reference.0, at.1 - reference.1, at.2 - reference.2];
+        let along = self.axis.map_or_else(|| away.iter().map(|n| n.abs()).sum(), |axis| away[axis]);
         let dist = along.abs() as f32 as i32;
         let r = roll.next_float();
         let delta = (dist as f32 - self.dist.0 as f32) / (self.dist.1 as f32 - self.dist.0 as f32);
@@ -305,10 +339,24 @@ impl LinearPos {
 
 pub(super) struct Rule {
     input: Input,
-    location: Location,
+    /// What must be in the world where the block will go.
+    location: Input,
     position: Option<LinearPos>,
     /// The block put in its place, for each of the four turns.
     output: [u16; 4],
+    /// The loot table it is given to hold, and what else.
+    loot: Option<std::sync::Arc<str>>,
+    data: Option<std::sync::Arc<str>>,
+}
+
+/// The first of the rules that fits a block, as it is in the template, where it will go.
+fn rule_for<'a>(rules: &'a [Rule], ctx: &Ctx, region: &Region, state: u16, pos: Pos, reference: Pos) -> Option<&'a Rule> {
+    let mut roll = crate::random::LegacyRandom::new(crate::random::position_seed(pos.0, pos.1, pos.2));
+    rules.iter().find(|rule| {
+        rule.input.test(ctx, state, &mut roll)
+            && (matches!(rule.location, Input::Always) || rule.location.test(ctx, region.get(pos.0, pos.1, pos.2), &mut roll))
+            && rule.position.as_ref().is_none_or(|p| p.test(pos, reference, &mut roll))
+    })
 }
 
 /// What the game does to each block of a template before placing it.
@@ -323,6 +371,10 @@ pub(super) enum Processor {
     Rule(Vec<Rule>),
     /// Sets each block on the ground of its column, keeping its height within the template.
     Gravity,
+    /// The same by another of the world's heights, and so far above it.
+    Fall(Heightmap, i32),
+    /// Leaves blocks of these kinds out.
+    Ignore(HashSet<String>),
     /// Leaves the template's air out.
     IgnoreAir,
     /// Turns up to five blocks of one kind, picked by the seed and the place, into another (sand that hides something).
@@ -335,7 +387,7 @@ pub(super) enum Processor {
     /// Once all is placed, stairs, walls and bars take the shape the blocks round them give.
     Reshape,
     /// A rule list put to only some of the blocks: from `limit.0` to `limit.1` of them, picked by the world's seed and the template's place.
-    Capped { limit: (i32, i32), rules: Vec<Rule>, seed: i64 },
+    Capped { limit: IntProvider, rules: Vec<Rule>, seed: i64 },
     /// Stone made blackstone (the nether's ruined portals): the game's `BlackstoneReplaceProcessor`.
     Blackstone,
 }
@@ -586,38 +638,47 @@ pub(super) fn parse_processors(data: &Data, value: &Value, palette: &mut Palette
         Value::String(name) => data.processor_list(name)?,
         inline => inline,
     };
-    list["processors"]
-        .as_array()?
-        .iter()
-        .map(|p| {
-            Some(match bare(p["processor_type"].as_str()?) {
-                "block_rot" if p.get("rottable_blocks").is_none() => Processor::Rot(p["integrity"].as_f64()? as f32),
-                "block_rot" => {
-                    let mut set = HashSet::new();
-                    tag_members(data, bare(p["rottable_blocks"].as_str()?.trim_start_matches('#')), &mut set);
-                    Processor::RotOnly(p["integrity"].as_f64()? as f32, set)
-                }
-                "protected_blocks" => {
-                    let mut set = HashSet::new();
-                    tag_members(data, bare(p["value"].as_str()?.trim_start_matches('#')), &mut set);
-                    Processor::Protected(set)
-                }
-                "rule" => Processor::Rule(parse_rules(data, p, palette)?),
-                // `CappedProcessor`: a rule list put to a few of the blocks only, picked once all are decided.
-                "capped" if bare(p["delegate"]["processor_type"].as_str()?) == "rule" => {
-                    let limit = match &p["limit"] {
-                        Value::Object(m) => (m.get("min_inclusive").or_else(|| m.get("value")).and_then(Value::as_i64)? as i32, m.get("max_inclusive").or_else(|| m.get("value")).and_then(Value::as_i64)? as i32),
-                        v => {
-                            let n = v.as_i64()? as i32;
-                            (n, n)
-                        }
-                    };
-                    Processor::Capped { limit, rules: parse_rules(data, &p["delegate"], palette)?, seed: 0 }
-                }
-                _ => return None,
-            })
-        })
-        .collect()
+    // (A list is its processors, or holds them.)
+    let all = list.as_array().or_else(|| list["processors"].as_array())?;
+    let mut out = Vec::with_capacity(all.len());
+    for p in all {
+        match bare(p["processor_type"].as_str()?) {
+            // Neither does anything here: connectors are the blocks they turn into from the start.
+            "nop" | "jigsaw_replacement" => {}
+            _ => out.push(crate::packs::known(parse_processor(data, p, palette), p)?),
+        }
+    }
+    Some(out)
+}
+
+fn parse_processor(data: &Data, p: &Value, palette: &mut Palette) -> Option<Processor> {
+    Some(match bare(p["processor_type"].as_str()?) {
+        "block_rot" => {
+            let integrity = p["integrity"].as_f64()? as f32;
+            match p.get("rottable_blocks") {
+                None => Processor::Rot(integrity),
+                Some(kinds) => Processor::RotOnly(integrity, super::block_set(data, kinds)),
+            }
+        }
+        // (A tag, written with or without its `#`.)
+        "protected_blocks" => {
+            let mut set = super::block_set(data, &p["value"]);
+            if let Some(tag) = p["value"].as_str().filter(|t| !t.starts_with('#')) {
+                set.clear();
+                tag_members(data, bare(tag), &mut set);
+            }
+            Processor::Protected(set)
+        }
+        "block_ignore" => Processor::Ignore(p["blocks"].as_array()?.iter().map(|b| Some(super::base_name(&super::spec_of_state(b)?).to_owned())).collect::<Option<_>>()?),
+        "gravity" => Processor::Fall(Heightmap::parse(p.get("heightmap").and_then(Value::as_str).unwrap_or("WORLD_SURFACE_WG"))?, p.get("offset").and_then(Value::as_i64).unwrap_or(0) as i32),
+        "block_age" => Processor::Age { mossiness: p["mossiness"].as_f64()? as f32, mirror: 0 },
+        "lava_submerged_block" => Processor::KeepLava,
+        "blackstone_replace" => Processor::Blackstone,
+        "rule" => Processor::Rule(parse_rules(data, p, palette)?),
+        // `CappedProcessor`: a rule list put to a few of the blocks only, picked once all are decided.
+        "capped" if bare(p["delegate"]["processor_type"].as_str()?) == "rule" => Processor::Capped { limit: IntProvider::parse(&p["limit"])?, rules: parse_rules(data, &p["delegate"], palette)?, seed: 0 },
+        _ => return None,
+    })
 }
 
 /// The rules of a `rule` processor.
@@ -630,45 +691,29 @@ fn parse_rules(data: &Data, p: &Value, palette: &mut Palette) -> Option<Vec<Rule
                 None => None,
                 Some(p) => match bare(p["predicate_type"].as_str().unwrap_or("")) {
                     "always_true" => None,
-                    "axis_aligned_linear_pos" => Some(LinearPos {
+                    kind @ ("axis_aligned_linear_pos" | "linear_pos") => Some(LinearPos {
                         chance: (p.get("min_chance").and_then(Value::as_f64).unwrap_or(0.0) as f32, p.get("max_chance").and_then(Value::as_f64).unwrap_or(0.0) as f32),
                         dist: (p.get("min_dist").and_then(Value::as_i64).unwrap_or(0) as i32, p.get("max_dist").and_then(Value::as_i64).unwrap_or(0) as i32),
-                        axis: match p.get("axis").and_then(Value::as_str).unwrap_or("y") {
+                        axis: (kind != "linear_pos").then(|| match p.get("axis").and_then(Value::as_str).unwrap_or("y") {
                             "x" => 0,
                             "z" => 2,
                             _ => 1,
-                        },
+                        }),
                     }),
                     _ => return None,
                 },
             };
-            let spec_of = |state: &Value| match state {
-                Value::String(name) => Some(bare(name).to_owned()),
-                state => state_spec(state),
+            let input = Input::parse(data, &rule["input_predicate"], palette)?;
+            let location = Input::parse(data, &rule["location_predicate"], palette)?;
+            let output = super::spec_of_state(&rule["output_state"])?;
+            // A buried block of the game's own keeps its table by the structure it is in.
+            let modifier = &rule["block_entity_modifier"];
+            let (loot, held) = match modifier["type"].as_str().map(bare) {
+                Some("append_loot") => (modifier["loot_table"].as_str().map(|t| t.strip_prefix("minecraft:").unwrap_or(t).into()), None),
+                Some("append_static") => (modifier["data"]["LootTable"].as_str().map(|t| t.strip_prefix("minecraft:").unwrap_or(t).into()), Some(format!("={}", modifier["data"]).into())),
+                _ => (None, None),
             };
-            let block = |v: &Value| v["block"].as_str().map(|b| bare(b).to_owned());
-            let input = &rule["input_predicate"];
-            let input = match bare(input["predicate_type"].as_str()?) {
-                "always_true" => Input::Always,
-                "block_match" => Input::Block(block(input)?),
-                "random_block_match" => Input::RandomBlock(block(input)?, input["probability"].as_f64()? as f32),
-                "blockstate_match" => Input::State(palette.id(&spec_of(&input["block_state"])?)),
-                "tag_match" => {
-                    let mut set = HashSet::new();
-                    tag_members(data, bare(input["tag"].as_str()?.trim_start_matches('#')), &mut set);
-                    Input::Tag(set)
-                }
-                _ => return None,
-            };
-            let location = &rule["location_predicate"];
-            let location = match bare(location["predicate_type"].as_str()?) {
-                "always_true" => Location::Always,
-                "block_match" => Location::Block(block(location)?),
-                _ => return None,
-            };
-            let output = spec_of(&rule["output_state"])?;
-            let output = output.strip_suffix("[level=0]").unwrap_or(&output);
-            Some(Rule { input, location, position, output: [0, 1, 2, 3].map(|r| palette.id(&rotated(output, r))) })
+            Some(Rule { input, location, position, output: [0, 1, 2, 3].map(|r| palette.id(&rotated(&output, r))), loot, data: held })
         })
         .collect::<Option<_>>()
 }
@@ -789,6 +834,31 @@ fn stamp_with(template: &Template, region: &mut Region, ctx: &Ctx, position: Pos
     stamp_about(template, region, ctx, position, rotation, (0, 0), true, bounds, processors, random, piece)
 }
 
+/// What a block of a template holds as it is placed.
+struct Held {
+    container: bool,
+    loot: Option<std::sync::Arc<str>>,
+    data: Option<std::sync::Arc<str>>,
+}
+
+impl Held {
+    /// What a rule gives it to hold.
+    fn given(&mut self, rule: &Rule, ctx: &Ctx) {
+        if rule.loot.is_some() {
+            self.loot.clone_from(&rule.loot);
+            self.container = is_container(ctx.name(rule.output[0]));
+        }
+        if rule.data.is_some() {
+            self.data.clone_from(&rule.data);
+        }
+    }
+}
+
+/// Whether what a block holds may come of a loot table, which the game seeds as it is placed.
+fn is_container(name: &str) -> bool {
+    matches!(name, "chest" | "trapped_chest" | "barrel" | "dispenser" | "dropper" | "hopper") || name.ends_with("shulker_box")
+}
+
 /// A spot of a template turned about a pivot.
 fn turn_about(pos: Pos, rotation: usize, pivot: (i32, i32)) -> Pos {
     let (px, pz) = pivot;
@@ -813,7 +883,8 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
     }
     // First decide every block, then place them: the choices do not see the blocks placed.
     let whole = processors.iter().any(|p| matches!(p, Processor::Hide { .. } | Processor::Capped { .. }));
-    let mut chosen: Vec<(Pos, u16, Option<u16>, &Block)> = Vec::with_capacity(template.blocks.len());
+    let reference = region.structure_reference.unwrap_or(position);
+    let mut chosen: Vec<(Pos, u16, Option<u16>, Held)> = Vec::with_capacity(template.blocks.len());
     'blocks: for block in &template.blocks {
         let turned = turn_about(block.pos, rotation, pivot);
         let mut pos = (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2);
@@ -823,6 +894,7 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
         }
         // Rules judge the block as the template has it, before it is turned.
         let (mut states, mut wets) = (block.states, block.wet);
+        let mut held = Held { container: block.container, loot: block.loot.clone(), data: block.data.clone() };
         for processor in processors {
             match processor {
                 Processor::Rot(integrity) => {
@@ -844,25 +916,15 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
                     }
                 }
                 Processor::Rule(rules) => {
-                    let mut roll = crate::random::LegacyRandom::new(crate::random::position_seed(pos.0, pos.1, pos.2));
-                    let name = ctx.name(states[0]);
-                    let fits = |rule: &&Rule| {
-                        let input = match &rule.input {
-                            Input::Always => true,
-                            Input::Block(block) => block == name,
-                            Input::RandomBlock(block, share) => block == name && roll.next_float() < *share,
-                            Input::State(state) => *state == states[0],
-                            Input::Tag(set) => set.contains(name),
-                        };
-                        input
-                            && match &rule.location {
-                                Location::Always => true,
-                                Location::Block(block) => block == ctx.name(region.get(pos.0, pos.1, pos.2)),
-                            }
-                            && rule.position.as_ref().is_none_or(|p| p.test(pos, region.structure_reference.unwrap_or(position), &mut roll))
-                    };
-                    if let Some(rule) = rules.iter().find(fits) {
+                    if let Some(rule) = rule_for(rules, ctx, region, states[0], pos, reference) {
                         (states, wets) = (rule.output, None);
+                        held.given(rule, ctx);
+                    }
+                }
+                Processor::Fall(map, above) => pos.1 = region.height(*map, pos.0, pos.2) + above + block.pos.1,
+                Processor::Ignore(kinds) => {
+                    if kinds.contains(ctx.name(states[0])) {
+                        continue 'blocks;
                     }
                 }
                 Processor::Gravity => pos.1 = region.height(Heightmap::SurfaceWg, pos.0, pos.2) - 1 + block.pos.1,
@@ -896,12 +958,12 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
                 Processor::Hide { .. } | Processor::Reshape | Processor::Capped { .. } => {}
             }
         }
-        chosen.push((pos, states[rotation], wets.map(|w| w[rotation]), block));
+        chosen.push((pos, states[rotation], wets.map(|w| w[rotation]), held));
     }
     for processor in processors {
         if let Processor::Capped { limit, rules, seed } = processor {
             let mut roll = crate::random::LegacyRandom::new(*seed).fork_positional().at(position.0, position.1, position.2);
-            let limit = if limit.0 == limit.1 { limit.0 } else { limit.0 + roll.next_int_bounded(limit.1 - limit.0 + 1) };
+            let limit = limit.sample(&mut roll);
             let count = usize::try_from(limit).unwrap_or(0).min(chosen.len());
             if count == 0 {
                 continue;
@@ -917,25 +979,12 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
                     break;
                 }
                 let (pos, state, ..) = chosen[index];
-                let mut rule_roll = crate::random::LegacyRandom::new(crate::random::position_seed(pos.0, pos.1, pos.2));
-                let name = ctx.name(state);
-                let fits = |rule: &&Rule| {
-                    (match &rule.input {
-                        Input::Always => true,
-                        Input::Block(block) => block == name,
-                        Input::RandomBlock(block, share) => block == name && rule_roll.next_float() < *share,
-                        Input::State(s) => *s == state,
-                        Input::Tag(set) => set.contains(name),
-                    }) && match &rule.location {
-                        Location::Always => true,
-                        Location::Block(block) => block == ctx.name(region.get(pos.0, pos.1, pos.2)),
-                    }
-                };
-                if let Some(rule) = rules.iter().find(fits) {
+                if let Some(rule) = rule_for(rules, ctx, region, state, pos, reference) {
                     let new = rule.output[rotation];
-                    if new != state {
+                    if new != state || rule.loot.is_some() || rule.data.is_some() {
                         chosen[index].1 = new;
                         chosen[index].2 = None;
+                        chosen[index].3.given(rule, ctx);
                         applied += 1;
                     }
                 }
@@ -964,7 +1013,7 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
     let mut placed: Vec<Pos> = Vec::with_capacity(chosen.len());
     let mut to_fill: Vec<(Pos, u16)> = Vec::new();
     let mut locked: HashSet<Pos> = HashSet::new();
-    for (pos, state, wet, block) in chosen {
+    for (pos, state, wet, held) in chosen {
         if !(MIN_Y..=MAX_GEN_Y).contains(&pos.1) || bounds.is_some_and(|b| pos.0 < b[0] || pos.2 < b[1] || pos.0 > b[2] || pos.2 > b[3]) {
             continue;
         }
@@ -973,10 +1022,13 @@ fn stamp_about(template: &Template, region: &mut Region, ctx: &Ctx, position: Po
             continue;
         }
         placed.push(pos);
-        if let Some(table) = &block.loot {
+        if let Some(table) = &held.loot {
             region.note_loot(pos, table);
         }
-        if block.container {
+        if let Some(data) = &held.data {
+            region.note_creature(pos, data);
+        }
+        if held.container {
             // The seed of what it will hold. (The comparison harness has no
             // containers to seed in a village, so it does not roll.)
             #[cfg(test)]
@@ -1232,16 +1284,16 @@ impl PieceTemplates {
 pub(super) fn portal_processors(ctx: &Ctx, air_pocket: bool, ocean: bool, cold: bool, mossiness: f32, mirror: u8, blackstone: bool) -> Vec<Processor> {
     let all = |name: &str| ctx.ids.get(name).map_or([AIR; 4], |id| [*id; 4]);
     // Some of the gold is gone; lava has cooled, all of it under the sea or in the cold; netherrack still glows here and there.
-    let mut rules = vec![Rule { input: Input::RandomBlock("gold_block".to_owned(), 0.3), location: Location::Always, position: None, output: [AIR; 4] }];
+    let mut rules = vec![Rule { input: Input::RandomBlock("gold_block".to_owned(), 0.3), location: Input::Always, position: None, output: [AIR; 4], loot: None, data: None }];
     rules.push(if ocean {
-        Rule { input: Input::Block("lava".to_owned()), location: Location::Always, position: None, output: all("magma_block") }
+        Rule { input: Input::Block("lava".to_owned()), location: Input::Always, position: None, output: all("magma_block"), loot: None, data: None }
     } else if cold {
-        Rule { input: Input::Block("lava".to_owned()), location: Location::Always, position: None, output: all("netherrack") }
+        Rule { input: Input::Block("lava".to_owned()), location: Input::Always, position: None, output: all("netherrack"), loot: None, data: None }
     } else {
-        Rule { input: Input::RandomBlock("lava".to_owned(), 0.2), location: Location::Always, position: None, output: all("magma_block") }
+        Rule { input: Input::RandomBlock("lava".to_owned(), 0.2), location: Input::Always, position: None, output: all("magma_block"), loot: None, data: None }
     });
     if !cold {
-        rules.push(Rule { input: Input::RandomBlock("netherrack".to_owned(), 0.07), location: Location::Always, position: None, output: all("magma_block") });
+        rules.push(Rule { input: Input::RandomBlock("netherrack".to_owned(), 0.07), location: Input::Always, position: None, output: all("magma_block"), loot: None, data: None });
     }
     let mut processors = Vec::new();
     if !air_pocket {
@@ -1282,7 +1334,7 @@ pub(super) fn place_portal(templates: &PieceTemplates, location: &str, position:
 
 /// Places the part of a template piece that lies in the chunk at `chunk` (its corner block).
 #[allow(clippy::too_many_arguments)]
-pub(super) fn place_piece(templates: &PieceTemplates, location: &str, processors: &[Processor], rigid: bool, legacy: bool, position: Pos, rotation: u8, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) {
+pub(super) fn place_piece(templates: &PieceTemplates, location: &str, processors: &[Processor], rigid: bool, legacy: bool, wet: bool, position: Pos, rotation: u8, region: &mut Region, ctx: &Ctx, chunk: (i32, i32), random: &mut Wg) {
     let Some(template) = templates.get(location, ctx) else { return };
     // Connectors are already the blocks they turn into; then the piece's own
     // processors, the ground-following of pieces that are not rigid, and (for
@@ -1295,12 +1347,19 @@ pub(super) fn place_piece(templates: &PieceTemplates, location: &str, processors
     if legacy {
         all.push(&ignore_air);
     }
-    stamp_with(&template, region, ctx, position, usize::from(rotation), Some([chunk.0, chunk.1, chunk.0 + 15, chunk.1 + 15]), &all, random, true);
+    stamp_about(&template, region, ctx, position, usize::from(rotation), (0, 0), wet, Some([chunk.0, chunk.1, chunk.0 + 15, chunk.1 + 15]), &all, random, true);
     for (at, kind) in &template.creatures {
         let turned = turn(*at, usize::from(rotation));
         let pos = (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2);
         if pos.0 >= chunk.0 && pos.0 <= chunk.0 + 15 && pos.2 >= chunk.1 && pos.2 <= chunk.1 + 15 {
             region.note_creature(pos, kind);
+        }
+    }
+    for (at, rest) in &template.entities {
+        let turned = turn(*at, usize::from(rotation));
+        let pos = (turned.0 + position.0, turned.1 + position.1, turned.2 + position.2);
+        if pos.0 >= chunk.0 && pos.0 <= chunk.0 + 15 && pos.2 >= chunk.1 && pos.2 <= chunk.1 + 15 {
+            region.note_creature(pos, &format!("+{rotation} {rest}"));
         }
     }
 }

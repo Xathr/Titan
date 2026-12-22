@@ -351,6 +351,29 @@ impl Script {
         self.kept().storage.get(id).cloned().unwrap_or_else(|| Tag::Compound(Vec::new()))
     }
 
+    /// Looks at a storage without copying it. Its owner is held for that long: `f` may ask nothing else of it.
+    pub fn look_at_storage<R>(&self, id: &str, f: impl FnOnce(&Tag) -> R) -> R {
+        match self.kept().storage.get(id) {
+            Some(tag) => f(tag),
+            None => f(&Tag::Compound(Vec::new())),
+        }
+    }
+
+    /// Changes a storage where it is; `f` says how many things it changed.
+    pub fn alter_storage(&self, id: &str, f: impl FnOnce(&mut Tag) -> super::Res<usize>) -> super::Res<usize> {
+        self.change(|k| match k.storage.get_mut(id) {
+            Some(tag) => f(tag),
+            None => {
+                let mut tag = Tag::Compound(Vec::new());
+                let changed = f(&mut tag)?;
+                if changed > 0 {
+                    k.storage.insert(id.to_owned(), tag);
+                }
+                Ok(changed)
+            }
+        })
+    }
+
     pub fn store(&self, id: &str, tag: Tag) {
         self.change(|k| k.storage.insert(id.to_owned(), tag));
     }

@@ -265,6 +265,21 @@ mod tests {
 pub trait Rng {
     fn next_double(&mut self) -> f64;
     fn next_int_bounded(&mut self, bound: i32) -> i32;
+    /// A number of the normal distribution (the polar method; a generator that keeps the
+    /// second of each pair for later has its own).
+    fn next_gaussian(&mut self) -> f64 {
+        self.gaussian_pair().0
+    }
+    fn gaussian_pair(&mut self) -> (f64, f64) {
+        loop {
+            let (a, b) = (2.0 * self.next_double() - 1.0, 2.0 * self.next_double() - 1.0);
+            let square = a * a + b * b;
+            if square < 1.0 && square != 0.0 {
+                let scale = (-2.0 * square.ln() / square).sqrt();
+                return (a * scale, b * scale);
+            }
+        }
+    }
 }
 
 impl Rng for Random {

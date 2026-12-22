@@ -35,6 +35,7 @@ pub struct Data {
     structure_biomes: HashMap<String, Value>,
     /// The carvers of the biomes packs have (the game's are known by name).
     carvers: HashMap<String, Value>,
+    dug_by: HashMap<String, Value>,
 }
 
 fn qualified(name: &str) -> String {
@@ -60,7 +61,7 @@ impl Data {
             }
             own
         };
-        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider"), processors: table("processor_list"), structure_sets: table("structure_set"), pools: table("template_pool"), structures: table("structure"), structure_biomes: table("structure_biomes"), carvers: table("biome_carvers") }
+        Self { noise: table("noise"), density: table("density_function"), settings: table("noise_settings"), rules: table("material_rule"), conditions: table("material_condition"), climates: table("biome_climate"), placed: table("placed_feature"), configured: table("configured_feature"), biome_features: table("biome_features"), block_tags: table("block_tags"), providers: table("block_state_provider"), processors: table("processor_list"), structure_sets: table("structure_set"), pools: table("template_pool"), structures: table("structure"), structure_biomes: table("structure_biomes"), carvers: table("biome_carvers"), dug_by: table("carver") }
     }
 
     /// The blocks the game calls solid (`BlockState.isSolid`: a big enough collision box).
@@ -138,18 +139,26 @@ impl Data {
         self.block_tags.get(&qualified(name))
     }
 
-    /// Which caves a biome is dug with: the overworld's, the nether's, or none.
-    pub fn caves(&self, biome: &str) -> crate::overworld::Caves {
-        use crate::overworld::Caves;
+    /// The carvers of a biome: names, or written out.
+    pub(crate) fn biome_carvers(&self, biome: &str) -> Vec<Value> {
         if let Some(list) = self.carvers.get(&qualified(biome)) {
-            let names: Vec<&str> = list.as_array().into_iter().flatten().chain(list.is_string().then_some(list)).filter_map(Value::as_str).collect();
-            return if names.is_empty() { Caves::None } else if names.iter().any(|n| n.ends_with("nether_cave")) { Caves::Nether } else { Caves::Overworld };
+            // (A list, or one on its own.)
+            return match list {
+                Value::Array(list) => list.clone(),
+                Value::Null => Vec::new(),
+                one => vec![one.clone()],
+            };
         }
-        match biome.strip_prefix("minecraft:").unwrap_or(biome) {
-            "nether_wastes" | "soul_sand_valley" | "crimson_forest" | "warped_forest" | "basalt_deltas" => Caves::Nether,
-            "the_end" | "end_highlands" | "end_midlands" | "small_end_islands" | "end_barrens" | "the_void" => Caves::None,
-            _ => Caves::Overworld,
-        }
+        let usual: &[&str] = match biome.strip_prefix("minecraft:").unwrap_or(biome) {
+            "nether_wastes" | "soul_sand_valley" | "crimson_forest" | "warped_forest" | "basalt_deltas" => &["nether_cave"],
+            "the_end" | "end_highlands" | "end_midlands" | "small_end_islands" | "end_barrens" | "the_void" => &[],
+            _ => &["cave", "cave_extra_underground", "canyon"],
+        };
+        usual.iter().map(|n| Value::from(*n)).collect()
+    }
+
+    pub(crate) fn carver(&self, name: &str) -> Option<&Value> {
+        self.dug_by.get(&qualified(name))
     }
 
     pub fn rule(&self, name: &str) -> Option<&Value> {
@@ -171,6 +180,8 @@ pub enum Node {
     Binary(Binary, Arc<Node>, Arc<Node>),
     Unary(Unary, Arc<Node>),
     Clamp(Arc<Node>, f32, f32),
+    /// Read some blocks away, as far as the three say (`DomainWarpFunction`).
+    Warp(Arc<Node>, [Arc<Node>; 3]),
     Gradient { axis: Axis, from: i32, to: i32, from_value: f32, factor: f32 },
     Lerp(Arc<Node>, Arc<Node>, Arc<Node>),
     Spline(Spline),
@@ -237,6 +248,9 @@ pub enum Binary {
     Div,
     Min,
     Max,
+    Pow,
+    /// The left to a multiple of the right.
+    Round(Round),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -248,6 +262,45 @@ pub enum Unary {
     QuarterNegative,
     Squeeze,
     Negate,
+    Sqrt,
+    Reciprocal,
+    Log,
+    Sign,
+}
+
+/// Which way `RoundFunction` rounds.
+#[derive(Debug, Clone, Copy)]
+pub enum Round {
+    Floor,
+    Nearest,
+    Ceil,
+    Truncate,
+}
+
+impl Round {
+    /// `input` to a multiple of `multiple`.
+    fn apply(self, input: f32, multiple: f32) -> f32 {
+        if multiple == 0.0 {
+            return input;
+        }
+        let v = input / multiple;
+        let whole = match self {
+            Self::Floor => v.floor(),
+            Self::Nearest => (v + 0.5).floor(),
+            Self::Ceil => v.ceil(),
+            Self::Truncate => v.trunc(),
+        };
+        whole * multiple
+    }
+}
+
+/// `Math.pow`, as the game takes it.
+fn pow(base: f32, exponent: f32) -> f32 {
+    f64::from(base).powf(f64::from(exponent)) as f32
+}
+
+fn sign(x: f32) -> f32 {
+    if x > 0.0 { 1.0 } else if x < 0.0 { -1.0 } else { x }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -334,6 +387,8 @@ impl Node {
                 }
                 Binary::Min => l.sample(x, y, z).min(r.sample(x, y, z)),
                 Binary::Max => l.sample(x, y, z).max(r.sample(x, y, z)),
+                Binary::Pow => pow(l.sample(x, y, z), r.sample(x, y, z)),
+                Binary::Round(how) => how.apply(l.sample(x, y, z), r.sample(x, y, z)),
             },
             Self::Unary(op, input) => {
                 let v = input.sample(x, y, z);
@@ -348,11 +403,19 @@ impl Node {
                         c / 2.0 - c * c * c / 24.0
                     }
                     Unary::Negate => -v,
+                    Unary::Sqrt => v.sqrt(),
+                    Unary::Reciprocal => 1.0 / v,
+                    Unary::Log => f64::from(v).ln() as f32,
+                    Unary::Sign => sign(v),
                 }
             }
             Self::Clamp(input, min, max) => {
                 let v = input.sample(x, y, z);
                 if v < *min { *min } else { v.min(*max) }
+            }
+            Self::Warp(input, away) => {
+                let [dx, dy, dz] = [0, 1, 2].map(|i| away[i].sample(x, y, z) as i32);
+                input.sample(x.wrapping_add(dx), y.wrapping_add(dy), z.wrapping_add(dz))
             }
             Self::EndIslands(noise) => end_islands(noise, x, z),
             Self::DistanceToPoint { point, metric } => distance(*metric, (point[0] - x) as f32, (point[1] - y) as f32, (point[2] - z) as f32),
@@ -526,6 +589,8 @@ impl Node {
                     Binary::Div => pairs.map(|(a, b)| a / b).collect(),
                     Binary::Min => pairs.map(|(a, b)| if *b < *a { *b } else { *a }).collect(),
                     Binary::Max => pairs.map(|(a, b)| if *b > *a { *b } else { *a }).collect(),
+                    Binary::Pow => pairs.map(|(a, b)| pow(*a, *b)).collect(),
+                    Binary::Round(how) => pairs.map(|(a, b)| how.apply(*a, *b)).collect(),
                 }
             }
             Self::Unary(op, input) => {
@@ -544,6 +609,10 @@ impl Node {
                         })
                         .collect(),
                     Unary::Negate => values.map(|x| -x).collect(),
+                    Unary::Sqrt => values.map(f32::sqrt).collect(),
+                    Unary::Reciprocal => values.map(|x| 1.0 / x).collect(),
+                    Unary::Log => values.map(|x| f64::from(x).ln() as f32).collect(),
+                    Unary::Sign => values.map(sign).collect(),
                 }
             }
             Self::Clamp(input, min, max) => input.volume(vol, memo).iter().map(|v| clamp(*v, *min, *max)).collect(),
@@ -562,7 +631,7 @@ impl Node {
                 }
                 out
             }
-            Self::DistanceToPoint { .. } | Self::Slice { .. } => {
+            Self::DistanceToPoint { .. } | Self::Slice { .. } | Self::Warp(..) => {
                 let mut out = vec![0.0; len];
                 let mut index = 0;
                 for iz in 0..vol.size[2] {
@@ -914,7 +983,7 @@ impl<'a> World<'a> {
                 };
                 Node::Binary(op, self.child(json, "left"), self.child(json, "right"))
             }
-            "abs" | "square" | "cube" | "half_negative" | "quarter_negative" | "squeeze" | "negate" => {
+            "abs" | "square" | "cube" | "half_negative" | "quarter_negative" | "squeeze" | "negate" | "sqrt" | "reciprocal" | "log" | "sign" => {
                 let op = match kind {
                     "abs" => Unary::Abs,
                     "square" => Unary::Square,
@@ -922,9 +991,28 @@ impl<'a> World<'a> {
                     "half_negative" => Unary::HalfNegative,
                     "quarter_negative" => Unary::QuarterNegative,
                     "squeeze" => Unary::Squeeze,
+                    "sqrt" => Unary::Sqrt,
+                    "reciprocal" => Unary::Reciprocal,
+                    "log" => Unary::Log,
+                    "sign" => Unary::Sign,
                     _ => Unary::Negate,
                 };
                 Node::Unary(op, self.child(json, "input"))
+            }
+            "pow" => Node::Binary(Binary::Pow, self.child(json, "base"), self.child(json, "exponent")),
+            "floor" | "round" | "ceil" | "truncate" => {
+                let how = match kind {
+                    "floor" => Round::Floor,
+                    "round" => Round::Nearest,
+                    "ceil" => Round::Ceil,
+                    _ => Round::Truncate,
+                };
+                let multiple = json.get("multiple").map_or_else(|| Arc::new(Node::Const(1.0)), |v| self.build(v));
+                Node::Binary(Binary::Round(how), self.child(json, "input"), multiple)
+            }
+            "domain_warp" => {
+                let away = ["offset_x", "offset_y", "offset_z"].map(|k| json.get(k).map_or_else(|| Arc::new(Node::Const(0.0)), |v| self.build(v)));
+                Node::Warp(self.child(json, "input"), away)
             }
             "clamp" => Node::Clamp(self.child(json, "input"), Self::number(json, "min"), Self::number(json, "max")),
             "end_outer_islands" => {
