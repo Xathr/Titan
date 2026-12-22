@@ -24,6 +24,9 @@ struct Criterion {
     /// Varieties of a creature it asks for (which cat, which wolf); any when empty.
     #[serde(default)]
     variants: Vec<String>,
+    /// The recipes it asks for; any when empty.
+    #[serde(default)]
+    recipes: Vec<String>,
     /// False when it has conditions the server doesn't check: then it is never met.
     exact: bool,
 }
@@ -37,22 +40,93 @@ struct Advancement {
     icon: String,
     frame: String,
     toast: bool,
+    /// Whether everyone is told in chat.
+    chat: bool,
     hidden: bool,
     background: Option<String>,
     criteria: BTreeMap<String, Criterion>,
     requirements: Vec<Vec<String>>,
+    /// Of a data pack: its texts are as written rather than keys to translate.
+    #[serde(skip)]
+    pack: bool,
+    /// Has no icon and is not shown (a data pack's way of noticing things).
+    #[serde(skip)]
+    unseen: bool,
+    /// The function and points it gives.
+    #[serde(skip)]
+    reward: (Option<String>, u32),
+    /// The recipes it teaches.
+    #[serde(skip)]
+    teaches: Vec<String>,
     /// Where it sits in its tab, worked out once loaded.
     #[serde(skip)]
     at: (f32, f32),
 }
 
-fn all() -> &'static Vec<Advancement> {
+/// The game's own advancements.
+fn games() -> &'static Vec<Advancement> {
     static ALL: OnceLock<Vec<Advancement>> = OnceLock::new();
     ALL.get_or_init(|| {
         let mut list: Vec<Advancement> = serde_json::from_str(include_str!("../data/advancements.json")).unwrap_or_default();
         layout(&mut list);
         list
     })
+}
+
+impl Advancement {
+    /// An advancement as a data pack writes it.
+    fn of_pack(id: &str, json: &serde_json::Value) -> Self {
+        use serde_json::Value;
+        let bare = |s: &str| s.trim_start_matches("minecraft:").to_owned();
+        let shown = &json["display"];
+        let text = |v: &Value| titan_protocol::text::strip_codes(&crate::admin::text_of(&match v { Value::String(s) => s.clone(), v => v.to_string() }));
+        let names = |v: &Value| -> Vec<String> { match v { Value::String(s) => vec![bare(s)], Value::Array(l) => l.iter().filter_map(Value::as_str).map(bare).collect(), _ => Vec::new() } };
+        let criteria: BTreeMap<String, Criterion> = json["criteria"].as_object().into_iter().flatten().map(|(name, c)| {
+            let trigger = c["trigger"].as_str().map(bare).unwrap_or_default();
+            let asks = &c["conditions"];
+            let (mut items, mut entities) = (Vec::new(), Vec::new());
+            let mut recipes = Vec::new();
+            // Only what Titan can tell is asked; anything more and it is never met by itself.
+            let exact = match asks {
+                Value::Null => true,
+                Value::Object(all) => all.iter().all(|(key, v)| match key.as_str() {
+                    "items" => v.as_array().is_some_and(|l| l.iter().all(|i| { items.push(names(&i["items"])); i.as_object().is_some_and(|o| o.keys().all(|k| k == "items")) })),
+                    "recipe" | "recipes" => { recipes = names(v); !recipes.iter().any(|r| r.starts_with('#')) }
+                    "ingredients" => v.as_array().is_some_and(|l| l.iter().all(|i| { items.push(names(&i["items"])); i.as_object().is_some_and(|o| o.keys().all(|k| k == "items")) })),
+                    "item" => { items.push(names(&v["items"])); v.as_object().is_some_and(|o| o.keys().all(|k| k == "items")) }
+                    "entity" if v["type"].is_string() || v["type"].is_array() => { entities = names(&v["type"]); v.as_object().is_some_and(|o| o.len() == 1) }
+                    _ => false,
+                }),
+                _ => false,
+            };
+            (name.clone(), Criterion { trigger, items, entities, biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), recipes, exact })
+        }).collect();
+        let requirements = json["requirements"].as_array().map(|l| l.iter().map(|g| g.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()).collect()).unwrap_or_else(|| criteria.keys().map(|k| vec![k.clone()]).collect());
+        Self {
+            id: id.to_owned(),
+            parent: json["parent"].as_str().map(bare),
+            title: text(&shown["title"]),
+            description: text(&shown["description"]),
+            icon: shown["icon"]["id"].as_str().map(bare).unwrap_or_default(),
+            frame: shown["frame"].as_str().unwrap_or("task").to_owned(),
+            toast: shown["show_toast"].as_bool().unwrap_or(true),
+            chat: shown["announce_to_chat"].as_bool().unwrap_or(true),
+            hidden: shown["hidden"].as_bool().unwrap_or(false),
+            background: shown["background"].as_str().map(str::to_owned),
+            criteria,
+            requirements,
+            at: (0.0, 0.0),
+            pack: true,
+            unseen: shown.is_null(),
+            reward: (json["rewards"]["function"].as_str().map(str::to_owned), json["rewards"]["experience"].as_u64().unwrap_or(0) as u32),
+            teaches: json["rewards"]["recipes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
+        }
+    }
+}
+
+/// An advancement's name in full (those of the game are kept without `minecraft:`).
+fn full(id: &str) -> String {
+    if id.contains(':') { id.to_owned() } else { format!("minecraft:{id}") }
 }
 
 /// Lays each tab's tree out as the game does (a tidy tree: children to the
@@ -237,7 +311,9 @@ pub struct Event<'a> {
     pub dimension: Option<&'a str>,
     /// The variety of the creature (a cat's `tabby`).
     pub variant: Option<&'a str>,
-    /// What the player carries (for `inventory_changed`).
+    /// The recipe learnt or made.
+    pub recipe: Option<&'a str>,
+    /// What the player carries (for `inventory_changed`), or made something with.
     pub inventory: &'a [&'a str],
 }
 
@@ -246,6 +322,8 @@ type Progress = HashMap<String, BTreeMap<String, i64>>;
 
 #[derive(Default)]
 pub struct Advancements {
+    /// The list with the data packs' in it, where there are any.
+    list: std::sync::RwLock<Option<&'static Vec<Advancement>>>,
     folder: Mutex<Option<std::path::PathBuf>>,
     players: Mutex<HashMap<Uuid, Progress>>,
     /// Players whose progress changed since it was last saved.
@@ -287,6 +365,14 @@ impl Criterion {
         if trigger == "inventory_changed" {
             return !self.items.is_empty() && self.items.iter().all(|group| group.is_empty() || e.inventory.iter().any(|have| group.iter().any(|w| matches(w, have))));
         }
+        if !any(&self.recipes, e.recipe) {
+            return false;
+        }
+        if trigger == "recipe_crafted" {
+            // Each thing it asks for is another of those that went in.
+            let mut left = e.inventory.to_vec();
+            return self.items.iter().all(|group| left.iter().position(|have| group.iter().any(|w| matches(w, have))).map(|i| left.swap_remove(i)).is_some());
+        }
         let item_ok = self.items.iter().all(|group| any(group, e.item));
         item_ok && any(&self.entities, e.entity) && any(&self.biomes, e.biome) && any(&self.structures, e.structure) && any(&self.dimensions, e.dimension) && any(&self.variants, e.variant)
     }
@@ -319,7 +405,7 @@ fn translated(out: &mut Vec<u8>, key: &str) {
 fn progress_entries(out: &mut Vec<u8>, entries: &[(&str, &BTreeMap<String, i64>, &Advancement)]) {
     out.write_varint(entries.len() as i32);
     for (id, done, a) in entries {
-        out.write_string(&format!("minecraft:{id}"));
+        out.write_string(&full(id));
         out.write_varint(a.criteria.len() as i32);
         for name in a.criteria.keys() {
             out.write_string(name);
@@ -335,6 +421,32 @@ fn progress_entries(out: &mut Vec<u8>, entries: &[(&str, &BTreeMap<String, i64>,
 }
 
 impl Advancements {
+    /// Every advancement there is: the game's and the data packs'.
+    fn all(&self) -> &'static Vec<Advancement> {
+        self.list.read().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(games)
+    }
+
+    /// Takes in the advancements of data packs (over the game's of the same name).
+    pub fn set_pack(&self, pack: &[(String, serde_json::Value)]) {
+        let list = if pack.is_empty() { None } else {
+            let mut all: Vec<Advancement> = serde_json::from_str(include_str!("../data/advancements.json")).unwrap_or_default();
+            for (id, json) in pack {
+                let id = id.trim_start_matches("minecraft:");
+                all.retain(|a| a.id != id);
+                all.push(Advancement::of_pack(id, json));
+            }
+            // One whose parent is not there is a tab of its own.
+            let ids: std::collections::HashSet<String> = all.iter().map(|a| a.id.clone()).collect();
+            for a in &mut all {
+                a.parent = a.parent.take().filter(|p| ids.contains(p));
+            }
+            layout(&mut all);
+            // Kept for good: packs are read again only when an operator says so.
+            Some(&*Box::leak(Box::new(all)))
+        };
+        *self.list.write().unwrap_or_else(|e| e.into_inner()) = list;
+    }
+
     pub fn set_folder(&self, world: &std::path::Path) {
         *self.folder.lock().unwrap_or_else(|e| e.into_inner()) = Some(world.join("advancements"));
     }
@@ -369,8 +481,8 @@ impl Advancements {
             let root: serde_json::Map<String, serde_json::Value> = progress
                 .iter()
                 .map(|(id, criteria)| {
-                    let done = all().iter().find(|a| a.id == *id).is_some_and(|a| done(a, criteria));
-                    (format!("minecraft:{id}"), serde_json::json!({ "criteria": criteria, "done": done }))
+                    let done = self.all().iter().find(|a| a.id == *id).is_some_and(|a| done(a, criteria));
+                    (full(id), serde_json::json!({ "criteria": criteria, "done": done }))
                 })
                 .collect();
             if let Err(err) = std::fs::write(dir.join(format!("{player}.json")), serde_json::Value::Object(root).to_string()) {
@@ -379,35 +491,81 @@ impl Advancements {
         }
     }
 
+    pub fn known(&self, id: &str) -> bool {
+        self.all().iter().any(|a| a.id == id)
+    }
+
+    /// An advancement with those before it, after it or both (every one there is, for no name).
+    pub fn branch(&self, id: &str, before: bool, after: bool) -> Vec<String> {
+        if id.is_empty() {
+            return self.all().iter().map(|a| a.id.clone()).collect();
+        }
+        let parent = |id: &str| self.all().iter().find(|a| a.id == id).and_then(|a| a.parent.as_deref());
+        let mut out = vec![id.to_owned()];
+        let mut up = id;
+        while let Some(p) = parent(up).filter(|_| before) {
+            out.push(p.to_owned());
+            up = p;
+        }
+        if after {
+            let mut at = 0;
+            let mut found = vec![id];
+            while at < found.len() {
+                let of = found[at];
+                found.extend(self.all().iter().filter(|a| a.parent.as_deref() == Some(of)).map(|a| a.id.as_str()));
+                at += 1;
+            }
+            out.extend(found.into_iter().skip(1).map(str::to_owned));
+        }
+        out
+    }
+
+    /// Whether a player has an advancement (`None` where there is none of that name).
+    pub fn has(&self, player: Uuid, id: &str) -> Option<bool> {
+        let a = self.all().iter().find(|a| a.id == id)?;
+        Some(self.with_player(player, |p| p.get(id).is_some_and(|met| done(a, met))))
+    }
+
+    pub fn has_part(&self, player: Uuid, id: &str, criterion: &str) -> bool {
+        self.with_player(player, |p| p.get(id).is_some_and(|met| met.contains_key(criterion)))
+    }
+
     /// Everything, for a player who joins: the whole tree and their progress.
     pub fn join_packet(&self, player: Uuid) -> Vec<u8> {
         let mut body = Vec::new();
         body.write_bool(true); // start afresh
-        let list = all();
+        let list = self.all();
         body.write_varint(list.len() as i32);
         for a in list {
-            body.write_string(&format!("minecraft:{}", a.id));
+            body.write_string(&full(&a.id));
             body.write_bool(a.parent.is_some());
             if let Some(p) = &a.parent {
-                body.write_string(&format!("minecraft:{p}"));
+                body.write_string(&full(p));
             }
-            body.write_bool(true); // shown
-            translated(&mut body, &a.title);
-            translated(&mut body, &a.description);
-            // The icon, as an item template: the item, how many, and no changes to it.
-            body.write_varint(crate::drops::item_named(&a.icon).unwrap_or(1));
-            body.write_varint(1);
-            body.write_varint(0);
-            body.write_varint(0);
-            body.write_varint(match a.frame.as_str() {
-                "challenge" => 1,
-                "goal" => 2,
-                _ => 0,
-            });
-            let flags = i32::from(a.background.is_some()) | if a.toast { 2 } else { 0 } | if a.hidden { 4 } else { 0 };
-            body.write_i32(flags);
-            if let Some(bg) = &a.background {
-                body.write_string(bg);
+            body.write_bool(!a.unseen);
+            if !a.unseen {
+                for text in [&a.title, &a.description] {
+                    if a.pack {
+                        titan_protocol::text::write_component_nbt(&mut body, text, None);
+                    } else {
+                        translated(&mut body, text);
+                    }
+                }
+                // The icon, as an item template: the item, how many, and no changes to it.
+                body.write_varint(crate::drops::item_named(&a.icon).unwrap_or(1));
+                body.write_varint(1);
+                body.write_varint(0);
+                body.write_varint(0);
+                body.write_varint(match a.frame.as_str() {
+                    "challenge" => 1,
+                    "goal" => 2,
+                    _ => 0,
+                });
+                let flags = i32::from(a.background.is_some()) | if a.toast { 2 } else { 0 } | if a.hidden { 4 } else { 0 };
+                body.write_i32(flags);
+                if let Some(bg) = &a.background {
+                    body.write_string(bg);
+                }
             }
             body.write_varint(a.requirements.len() as i32);
             for group in &a.requirements {
@@ -435,7 +593,7 @@ impl Advancements {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
         let changed: Vec<&'static Advancement> = self.with_player(player, |progress| {
             let mut changed = Vec::new();
-            for a in all() {
+            for a in self.all() {
                 let done = progress.get(&a.id).cloned().unwrap_or_default();
                 let mut met = done.clone();
                 for (name, c) in &a.criteria {
@@ -471,6 +629,48 @@ impl Advancements {
     }
 }
 
+/// `/advancement`: grants or takes away advancements, or one criterion of them, whatever
+/// the player did. Returns how many changed.
+pub fn change(shared: &crate::state::Shared, player: Uuid, ids: &[String], criterion: Option<&str>, grant: bool) -> usize {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as i64);
+    let changed: Vec<&'static Advancement> = shared.advancements.with_player(player, |progress| {
+        shared.advancements.all().iter().filter(|a| ids.contains(&a.id)).filter(|a| {
+            let met = progress.entry(a.id.clone()).or_default();
+            let before = met.len();
+            let had = done(a, met);
+            for name in a.criteria.keys().filter(|n| criterion.is_none_or(|c| c == *n)) {
+                if grant {
+                    met.entry(name.clone()).or_insert(now);
+                } else {
+                    met.remove(name);
+                }
+            }
+            if !had && done(a, met) {
+                shared.advancements.completed.lock().unwrap_or_else(|e| e.into_inner()).push((player, a.id.clone()));
+            }
+            met.len() != before
+        }).collect()
+    });
+    completed(shared);
+    if changed.is_empty() {
+        return 0;
+    }
+    shared.advancements.dirty.lock().unwrap_or_else(|e| e.into_inner()).insert(player);
+    let mut body = Vec::new();
+    body.write_bool(false);
+    body.write_varint(0);
+    body.write_varint(0);
+    shared.advancements.with_player(player, |progress| {
+        let entries: Vec<(&str, &BTreeMap<String, i64>, &Advancement)> = changed.iter().filter_map(|a| Some((a.id.as_str(), progress.get(&a.id)?, *a))).collect();
+        progress_entries(&mut body, &entries);
+    });
+    body.write_bool(false);
+    if let Some(id) = shared.players.entity_id_of(player) {
+        shared.players.send_to(id, crate::players::frame(&Update(body)));
+    }
+    changed.len()
+}
+
 /// Something happened to a player: grants what it earns and tells them.
 pub fn award(shared: &crate::state::Shared, player: Uuid, trigger: &str, e: &Event<'_>) {
     if let Some(frame) = shared.advancements.trigger(player, trigger, e)
@@ -478,8 +678,53 @@ pub fn award(shared: &crate::state::Shared, player: Uuid, trigger: &str, e: &Eve
     {
         shared.players.send_to(id, frame.into());
     }
-    // Plugins hear of what was completed (recipes, which every player unlocks, are left out).
+    completed(shared);
+}
+
+#[cfg(test)]
+pub fn announcement_sample() -> Vec<u8> {
+    let a = games().iter().find(|a| a.id == "story/mine_stone").unwrap();
+    crate::nbt::write_network(&announcement(a, "Amy"))
+}
+
+/// "Amy has made the advancement [Stone Age]", with what it is about on the name.
+fn announcement(a: &Advancement, name: &str) -> crate::nbt::Tag {
+    use crate::nbt::Tag;
+    let field = |k: &str, v: Tag| (k.to_owned(), v);
+    let say = |s: &str| Tag::String(s.to_owned());
+    // The game's own texts are keys each player's game translates; a pack's are as written.
+    let text = |s: &str| field(if a.pack { "text" } else { "translate" }, say(s));
+    let kind = if matches!(a.frame.as_str(), "challenge" | "goal") { a.frame.as_str() } else { "task" };
+    let color = field("color", say(if kind == "challenge" { "dark_purple" } else { "green" }));
+    let tip = Tag::Compound(vec![field("text", say("")), field("extra", Tag::List(vec![
+        Tag::Compound(vec![text(&a.title), color.clone()]),
+        Tag::Compound(vec![field("text", say("\n"))]),
+        Tag::Compound(vec![text(&a.description)]),
+    ]))]);
+    let title = Tag::Compound(vec![text(&a.title), field("hover_event", Tag::Compound(vec![field("action", say("show_text")), field("value", tip)]))]);
+    let bracketed = Tag::Compound(vec![field("translate", say("chat.square_brackets")), field("with", Tag::List(vec![title])), color]);
+    Tag::Compound(vec![field("translate", say(&format!("chat.type.advancement.{kind}"))), field("with", Tag::List(vec![Tag::Compound(vec![field("text", say(name))]), bracketed]))])
+}
+
+/// What follows from advancements just completed: a data pack's rewards, and plugins hearing of them.
+fn completed(shared: &crate::state::Shared) {
+    // (Recipes, which every player unlocks, are left out.)
     let done: Vec<(Uuid, String)> = std::mem::take(&mut *shared.advancements.completed.lock().unwrap_or_else(|e| e.into_inner()));
+    for (who, id) in &done {
+        let Some(a) = shared.advancements.all().iter().find(|a| a.id == *id) else { continue };
+        if a.reward.1 > 0 {
+            shared.players.award_xp(*who, a.reward.1);
+        }
+        crate::recipebook::learn_named(shared, *who, &a.teaches);
+        if a.chat && !a.unseen && !a.title.is_empty() && shared.rules.on(crate::gamerules::rule::SHOW_ADVANCEMENTS) {
+            if let Some(name) = shared.players.name_of_uuid(*who) {
+                shared.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::SystemChatNbt { nbt: crate::nbt::write_network(&announcement(a, &name)), overlay: false }));
+            }
+        }
+        if let (Some(function), Some(shared)) = (&a.reward.0, shared.arc()) {
+            shared.script.reward(*who, function);
+        }
+    }
     if shared.plugins.wants("on_advancement") {
         for (who, id) in done {
             if let Some(name) = shared.players.name_of_uuid(who).filter(|_| !id.starts_with("recipes/")) {
@@ -500,7 +745,7 @@ mod tests {
 
     #[test]
     fn the_tree_is_laid_out_and_criteria_are_met() {
-        let list = all();
+        let list = games();
         assert_eq!(list.len(), 127);
         let root = list.iter().find(|a| a.id == "story/root").unwrap();
         assert_eq!(root.at.0, 0.0);

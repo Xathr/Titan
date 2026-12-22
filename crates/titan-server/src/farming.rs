@@ -14,20 +14,16 @@ fn crop_of(item: &str) -> Option<&'static str> {
         "carrot" => Some("carrots"),
         "potato" => Some("potatoes"),
         "beetroot_seeds" => Some("beetroots"),
+        "pumpkin_seeds" => Some("pumpkin_stem"),
+        "melon_seeds" => Some("melon_stem"),
+        "torchflower_seeds" => Some("torchflower_crop"),
+        "pitcher_pod" => Some("pitcher_crop"),
         _ => None,
     }
 }
 
-/// The last growth stage of a crop block, if it is one.
-pub fn full_age(block: &str) -> Option<u32> {
-    match block {
-        "wheat" | "carrots" | "potatoes" => Some(7),
-        "beetroots" => Some(3),
-        _ => None,
-    }
-}
-
-fn play(shared: &Shared, name: &str, pos: Pos) {
+/// A block's sound, for everyone.
+pub fn play(shared: &Shared, name: &str, pos: Pos) {
     if let Some(sound) = crate::sounds::id(name) {
         let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
         shared.players.broadcast(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume: 1.0, pitch: 1.0 }));
@@ -46,34 +42,61 @@ fn roll(shared: &Shared, pos: Pos, salt: u64) -> u64 {
 /// Whether there is water within four blocks of farmland at `pos` (level with it or one above).
 pub fn water_near(shared: &Shared, pos: Pos) -> bool {
     let blocks = shared.world.blocks();
-    (-4..=4).any(|dx| (-4..=4).any(|dz| (0..=1).any(|dy| shared.world.block_at(pos.0 + dx, pos.1 + dy, pos.2 + dz).is_some_and(|s| blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)))))
+    (-4..=4).any(|dx| (-4..=4).any(|dz| (0..=1).any(|dy| shared.world.block_at_resident(pos.0 + dx, pos.1 + dy, pos.2 + dz).is_some_and(|s| blocks.fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water)))))
 }
 
-/// Moves a crop on by `stages` (not past fully grown). True if it grew.
-fn grow(shared: &Shared, pos: Pos, stages: u32) -> bool {
+/// The chance something put in a composter raises its level (the game's `compostable` data).
+pub fn compost_chance(item: &str) -> Option<f64> {
+    static LISTS: std::sync::OnceLock<std::collections::HashMap<&'static str, f64>> = std::sync::OnceLock::new();
+    let lists = LISTS.get_or_init(|| {
+        let mut all = std::collections::HashMap::new();
+        for line in include_str!("../data/compostable.txt").lines() {
+            let mut words = line.split(' ');
+            let chance = match words.next() {
+                Some("low") => 0.3,
+                Some("low_medium") => 0.5,
+                Some("medium") => 0.65,
+                Some("medium_high") => 0.85,
+                _ => 1.0,
+            };
+            all.extend(words.map(|w| (w, chance)));
+        }
+        all
+    });
+    lists.get(item).copied()
+}
+
+/// Something goes into a composter, which may raise its level.
+pub fn fill_composter(shared: &Shared, at: (i32, i32, i32), held: &str) {
     let blocks = shared.world.blocks();
-    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return false };
-    let Some(full) = full_age(blocks.name_of(state)) else { return false };
-    let age: u32 = blocks.property(state, "age").and_then(|a| a.parse().ok()).unwrap_or(0);
-    if age >= full {
-        return false;
+    let Some(state) = shared.world.block_at(at.0, at.1, at.2) else { return };
+    let (Some(level), Some(chance)) = (blocks.property(state, "level").and_then(|l| l.parse::<i32>().ok()), compost_chance(held)) else { return };
+    // The first always takes.
+    let rose = level < 7 && (level == 0 || roll(shared, at, shared.world_ticks() as u64) % 1000 < (chance * 1000.0) as u64);
+    if rose {
+        let _ = shared.edit_block(at, blocks.changed(state, &[("level", &(level + 1).to_string())]));
+        // A seventh level is ready a second later.
+        if level + 1 == 7 {
+            shared.schedule(20, at);
+        }
     }
-    let next = (age + stages).min(full).to_string();
-    shared.edit_block(pos, blocks.changed(state, &[("age", &next)])).is_ok()
+    shared.players.broadcast_near(frame(&LevelEvent { event: 1500, pos: at, data: i32::from(rose) }), at.0, at.2);
 }
 
-/// The chance something put in a composter raises its level (`ComposterBlock.COMPOSTABLES`).
-fn compost_chance(item: &str) -> Option<f64> {
-    Some(match item {
-        n if n.ends_with("_seeds") || n.ends_with("_leaves") || n.ends_with("_sapling") || n.ends_with("propagule") => 0.3,
-        "short_grass" | "kelp" | "dried_kelp" | "sweet_berries" | "glow_berries" | "hanging_roots" | "mangrove_roots" | "moss_carpet" | "pink_petals" | "small_dripleaf" | "seagrass" | "leaf_litter" | "short_dry_grass" => 0.3,
-        "cactus" | "dried_kelp_block" | "melon_slice" | "sugar_cane" | "tall_grass" | "vine" | "nether_sprouts" | "twisting_vines" | "weeping_vines" | "glow_lichen" | "tall_dry_grass" => 0.5,
-        "apple" | "beetroot" | "carrot" | "cocoa_beans" | "potato" | "wheat" | "fern" | "large_fern" | "lily_pad" | "melon" | "pumpkin" | "carved_pumpkin" | "sea_pickle" | "spore_blossom" | "moss_block" | "big_dripleaf" | "brown_mushroom" | "red_mushroom" | "nether_wart" | "crimson_fungus" | "warped_fungus" | "crimson_roots" | "warped_roots" | "shroomlight" | "mushroom_stem" | "azalea" | "torchflower" | "pitcher_plant" => 0.65,
-        n if crate::farming::flower(n) => 0.65,
-        "baked_potato" | "bread" | "cookie" | "hay_block" | "brown_mushroom_block" | "red_mushroom_block" | "nether_wart_block" | "warped_wart_block" | "flowering_azalea" => 0.85,
-        "cake" | "pumpkin_pie" => 1.0,
-        _ => return None,
-    })
+/// A composter seven levels full is ready.
+pub fn composter_ready(shared: &Shared, at: (i32, i32, i32)) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at(at.0, at.1, at.2).filter(|s| blocks.name_of(*s) == "composter" && blocks.property(*s, "level") == Some("7")) else { return };
+    let _ = shared.edit_block(at, blocks.changed(state, &[("level", "8")]));
+    play(shared, "block.composter.ready", at);
+}
+
+/// Bone meal was taken out of a composter.
+pub fn empty_composter(shared: &Shared, at: (i32, i32, i32)) {
+    let blocks = shared.world.blocks();
+    if let Some(state) = shared.world.block_at(at.0, at.1, at.2) {
+        let _ = shared.edit_block(at, blocks.changed(state, &[("level", "0")]));
+    }
 }
 
 /// A composter, cauldron, cake or respawn anchor used: what each does with
@@ -88,7 +111,7 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
     let use_up = || {
         if !creative {
             let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }));
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }));
         }
     };
     // Swaps the held item for another (a bucket for a full one, a bottle for a potion).
@@ -99,9 +122,9 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
         let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
         if crate::container::item_of(&left).is_none() {
             slot.record_stack(36 + i16::from(slot.selected_hotbar()), &into);
-            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: into }));
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: into }));
         } else {
-            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }));
+            shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }));
             if !slot.give(&into) {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), into);
             }
@@ -116,23 +139,16 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 if let Some(meal) = stack("bone_meal") {
                     shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 1.1, f64::from(click.pos.2) + 0.5), meal);
                 }
-                set(blocks.changed(state, &[("level", "0")]));
+                empty_composter(shared, click.pos);
                 play(shared, "block.composter.empty", click.pos);
                 return Some(true);
             }
-            let chance = compost_chance(held)?;
+            compost_chance(held)?;
             if level >= 7 {
                 return Some(true);
             }
             use_up();
-            let rose = roll(shared, click.pos, shared.world_ticks() as u64) % 1000 < (chance * 1000.0) as u64;
-            if rose {
-                // A seventh level fills to ready at once.
-                let next = if level + 1 >= 7 { 8 } else { level + 1 };
-                set(blocks.changed(state, &[("level", &next.to_string())]));
-            }
-            play(shared, if rose { "block.composter.fill_success" } else { "block.composter.fill" }, click.pos);
-            shared.players.broadcast(frame(&LevelEvent { event: 1500, pos: click.pos, data: i32::from(rose) }));
+            fill_composter(shared, click.pos, held);
             Some(true)
         }
         "cauldron" | "water_cauldron" | "lava_cauldron" | "powder_snow_cauldron" => {
@@ -197,10 +213,21 @@ fn use_on_vessel(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn, stat
                 return Some(true);
             }
             // Charged, outside the nether, it blows up.
-            if charges > 0 && shared.dim != 1 {
+            if charges > 0 && shared.like() != 1 {
                 set(0);
                 let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1) + 0.5, f64::from(click.pos.2) + 0.5);
-                crate::explosion::explode(shared, at, 5.0);
+                crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
+                return Some(true);
+            }
+            // In the nether it is where they come back to.
+            if charges > 0 {
+                let at = (f64::from(click.pos.0) + 0.5, f64::from(click.pos.1), f64::from(click.pos.2) + 0.5);
+                let already = slot.bed_dim() == shared.dim && !slot.spawn_forced() && slot.bed().is_some_and(|b| (b.0.floor(), b.1.floor(), b.2.floor()) == (at.0.floor(), at.1, at.2.floor()));
+                if !already {
+                    slot.set_bed(Some(at), shared.dim);
+                    play(shared, "block.respawn_anchor.set_spawn", click.pos);
+                    shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
+                }
                 return Some(true);
             }
             None
@@ -217,35 +244,111 @@ pub fn flower(name: &str) -> bool {
     )
 }
 
-/// Using the held item on a block: a hoe tills, seeds are planted, bone meal
-/// feeds a crop, a bed is slept in. True if the click was used up.
-pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
+/// Using a block that does something of its own with a click: a bed is slept in, TNT lit,
+/// a cauldron or composter filled, a hive emptied, a pumpkin carved. True if the click was used up.
+pub fn use_block(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
     let blocks = shared.world.blocks();
     let (x, y, z) = click.pos;
     let Some(state) = shared.world.block_at(x, y, z) else { return false };
     let name = blocks.name_of(state);
     if name.ends_with("_bed") {
+        if click.off_hand {
+            return false;
+        }
         sleep(shared, slot, click.pos);
         return true;
     }
-    let Some(held) = slot.held_item().and_then(crate::drops::item_name) else { return false };
+    let held = slot.held_item().and_then(crate::drops::item_name).unwrap_or("");
     if crate::explosion::ignite(shared, held, click.pos) {
-        if slot.game_mode() == 0 {
-            crate::building::wear_held_tool(shared, slot, |_| 1);
+        burn_up(shared, slot, held);
+        return true;
+    }
+    if let Some(done) = use_on_vessel(shared, slot, click, state, name, held) {
+        return done;
+    }
+    // A full nest or hive gives three honeycomb to shears and a honey bottle to a glass bottle;
+    // its bees go for whoever took it, unless a campfire smokes them out below.
+    if matches!(name, "bee_nest" | "beehive") && blocks.property(state, "honey_level") == Some("5") && matches!(held, "shears" | "glass_bottle") {
+        let _ = shared.edit_block(click.pos, blocks.changed(state, &[("honey_level", "0")]));
+        if held == "shears" {
+            if let Some(comb) = crate::drops::item_named("honeycomb") {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5), crate::drops::stack_of(comb, 3));
+            }
+            play(shared, "block.beehive.shear", click.pos);
+            if slot.spends() {
+                crate::building::wear_held_tool(shared, slot, |_| 1);
+            }
+        } else if let Some(honey) = crate::drops::item_named("honey_bottle").map(|h| crate::drops::stack_of(h, 1)) {
+            play(shared, "item.bottle.fill", click.pos);
+            if slot.spends() {
+                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
+                if crate::container::item_of(&left).is_none() {
+                    slot.record_stack(36 + i16::from(slot.selected_hotbar()), &honey);
+                    shared.players.send_to(slot.entity_id(), crate::players::frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: honey }));
+                } else {
+                    shared.players.send_to(slot.entity_id(), crate::players::frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }));
+                    if !slot.give(&honey) {
+                        shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), honey);
+                    }
+                }
+            }
+        }
+        let smoked = (1..=5).any(|d| shared.world.block_at(x, y - d, z).is_some_and(|s| blocks.name_of(s).ends_with("campfire") && blocks.property(s, "lit") == Some("true")));
+        if !smoked && slot.game_mode() != 1 {
+            shared.mobs.anger_hive(shared, click.pos, slot.position());
         }
         return true;
     }
+    // Shears carve a face into a pumpkin, and four seeds fall out.
+    if held == "shears" && name == "pumpkin" && click.face >= 2 {
+        let facing = ["down", "up", "north", "south", "west", "east"][usize::from(click.face)];
+        if let Ok(carved) = blocks.parse_state(&format!("carved_pumpkin[facing={facing}]")) {
+            if shared.edit_block(click.pos, carved).is_ok() {
+                play(shared, "block.pumpkin.carve", click.pos);
+                if let Some(seeds) = crate::drops::item_named("pumpkin_seeds") {
+                    let face = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][usize::from(click.face)];
+                    let at = (f64::from(x) + 0.5 + f64::from(face.0) * 0.65, f64::from(y) + 0.1, f64::from(z) + 0.5 + f64::from(face.2) * 0.65);
+                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(seeds, 4));
+                }
+                if slot.spends() {
+                    crate::building::wear_held_tool(shared, slot, |_| 1);
+                }
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// What lights a fire wears, or is gone (a fire charge).
+fn burn_up(shared: &Shared, slot: &PlayerSlot<'_>, held: &str) {
+    if held == "fire_charge" {
+        crate::books::take_one(shared, slot);
+    } else if slot.spends() {
+        crate::building::wear_held_tool(shared, slot, |_| 1);
+    }
+}
+
+/// Using the held item on a block: a hoe tills, seeds are planted, bone meal
+/// feeds a crop. True if the click was used up.
+pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
+    let blocks = shared.world.blocks();
+    let (x, y, z) = click.pos;
+    let Some(state) = shared.world.block_at(x, y, z) else { return false };
+    let name = blocks.name_of(state);
+    let Some(held) = slot.held_item().and_then(crate::drops::item_name) else { return false };
+    if crate::hands::use_on(shared, slot, click, state, name, held) {
+        return true;
+    }
     if crate::portal::insert_eye(shared, held, click.pos) {
-        if slot.game_mode() == 0 {
+        if slot.spends() {
             let stack = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-            shared.players.send_to(slot.entity_id(), crate::players::frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack }));
+            shared.players.send_to(slot.entity_id(), crate::players::frame(&titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack }));
         }
         return true;
     }
     if crate::fire::ignite(shared, held, click.pos, click.face) {
-        if slot.game_mode() == 0 {
-            crate::building::wear_held_tool(shared, slot, |_| 1);
-        }
+        burn_up(shared, slot, held);
         return true;
     }
     let above = (x, y + 1, z);
@@ -281,7 +384,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
                     if event != 0 {
                         shared.players.broadcast(frame(&LevelEvent { event, pos: click.pos, data: 0 }));
                     }
-                    if slot.game_mode() == 0 {
+                    if slot.spends() {
                         crate::building::wear_held_tool(shared, slot, |_| 1);
                     }
                 }
@@ -294,61 +397,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         if let Some(path) = blocks.state_of("dirt_path") {
             if shared.edit_block(click.pos, path).is_ok() {
                 play(shared, "item.shovel.flatten", click.pos);
-                if slot.game_mode() == 0 {
-                    crate::building::wear_held_tool(shared, slot, |_| 1);
-                }
-            }
-            return true;
-        }
-    }
-    if let Some(done) = use_on_vessel(shared, slot, click, state, name, held) {
-        return done;
-    }
-    // A full nest or hive gives three honeycomb to shears and a honey bottle to a glass bottle;
-    // its bees go for whoever took it, unless a campfire smokes them out below.
-    if matches!(name, "bee_nest" | "beehive") && blocks.property(state, "honey_level") == Some("5") && matches!(held, "shears" | "glass_bottle") {
-        let _ = shared.edit_block(click.pos, blocks.changed(state, &[("honey_level", "0")]));
-        if held == "shears" {
-            if let Some(comb) = crate::drops::item_named("honeycomb") {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(x) + 0.5, f64::from(y) + 1.0, f64::from(z) + 0.5), crate::drops::stack_of(comb, 3));
-            }
-            play(shared, "block.beehive.shear", click.pos);
-            if slot.game_mode() == 0 {
-                crate::building::wear_held_tool(shared, slot, |_| 1);
-            }
-        } else if let Some(honey) = crate::drops::item_named("honey_bottle").map(|h| crate::drops::stack_of(h, 1)) {
-            play(shared, "item.bottle.fill", click.pos);
-            if slot.game_mode() == 0 {
-                let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
-                if crate::container::item_of(&left).is_none() {
-                    slot.record_stack(36 + i16::from(slot.selected_hotbar()), &honey);
-                    shared.players.send_to(slot.entity_id(), crate::players::frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: honey }));
-                } else {
-                    shared.players.send_to(slot.entity_id(), crate::players::frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(slot.selected_hotbar()), stack: left }));
-                    if !slot.give(&honey) {
-                        shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), honey);
-                    }
-                }
-            }
-        }
-        let smoked = (1..=5).any(|d| shared.world.block_at(x, y - d, z).is_some_and(|s| blocks.name_of(s).ends_with("campfire") && blocks.property(s, "lit") == Some("true")));
-        if !smoked && slot.game_mode() != 1 {
-            shared.mobs.anger_hive(shared, click.pos, slot.position());
-        }
-        return true;
-    }
-    // Shears carve a face into a pumpkin, and four seeds fall out.
-    if held == "shears" && name == "pumpkin" && click.face >= 2 {
-        let facing = ["down", "up", "north", "south", "west", "east"][usize::from(click.face)];
-        if let Ok(carved) = blocks.parse_state(&format!("carved_pumpkin[facing={facing}]")) {
-            if shared.edit_block(click.pos, carved).is_ok() {
-                play(shared, "block.pumpkin.carve", click.pos);
-                if let Some(seeds) = crate::drops::item_named("pumpkin_seeds") {
-                    let face = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][usize::from(click.face)];
-                    let at = (f64::from(x) + 0.5 + f64::from(face.0) * 0.65, f64::from(y) + 0.1, f64::from(z) + 0.5 + f64::from(face.2) * 0.65);
-                    shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(seeds, 4));
-                }
-                if slot.game_mode() == 0 {
+                if slot.spends() {
                     crate::building::wear_held_tool(shared, slot, |_| 1);
                 }
             }
@@ -367,7 +416,7 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
         if let Some(tilled) = tilled {
             if shared.edit_block(click.pos, tilled).is_ok() {
                 play(shared, "item.hoe.till", click.pos);
-                if slot.game_mode() == 0 {
+                if slot.spends() {
                     crate::building::wear_held_tool(shared, slot, |_| 1);
                 }
             }
@@ -376,11 +425,10 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
     }
     if let Some(crop) = crop_of(held) {
         if name == "farmland" && click.face == 1 && air_above {
-            if let Some(planted) = blocks.state_of(crop) {
+            if let Ok(planted) = blocks.parse_state(if crop == "pitcher_crop" { "pitcher_crop[half=lower]" } else { crop }) {
                 if shared.edit_block(above, planted).is_ok() {
-                    shared.world.entities().add_crop(above);
                     play(shared, "item.crop.plant", above);
-                    if slot.game_mode() == 0 {
+                    if slot.spends() {
                         let _ = slot.use_one(slot.selected_hotbar());
                     }
                 }
@@ -388,42 +436,32 @@ pub fn use_on(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool
             return true;
         }
     }
-    if held == "bone_meal" && name.ends_with("_sapling") {
-        // Bone meal moves a sapling on a little under half the time.
-        if roll(shared, click.pos, 11) % 100 < 45 {
-            crate::nature::advance_sapling(shared, click.pos);
-        }
-        shared.players.broadcast(frame(&LevelEvent { event: 1505, pos: click.pos, data: 15 }));
-        if slot.game_mode() == 0 {
+    if held == "bone_meal" {
+        let on = match crate::nature::feed(shared, click.pos) {
+            Some(true) => click.pos,
+            _ if crate::nature::feed_water(shared, click.pos, click.face) => beside(click),
+            // (What takes bone meal but cannot grow now lets it be.)
+            other => return other.is_some(),
+        };
+        shared.players.broadcast_near(frame(&LevelEvent { event: 1505, pos: on, data: 15 }), on.0, on.2);
+        if slot.spends() {
             let _ = slot.use_one(slot.selected_hotbar());
-        }
-        return true;
-    }
-    if held == "bone_meal" && full_age(name).is_some() {
-        if grow(shared, click.pos, 2 + (roll(shared, click.pos, 7) % 4) as u32) {
-            shared.players.broadcast(frame(&LevelEvent { event: 1505, pos: click.pos, data: 15 }));
-            if slot.game_mode() == 0 {
-                let _ = slot.use_one(slot.selected_hotbar());
-            }
         }
         return true;
     }
     false
 }
 
+/// The spot before the clicked face of a block.
+fn beside(click: &UseItemOn) -> Pos {
+    let d = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)][usize::from(click.face).min(5)];
+    (click.pos.0 + d.0, click.pos.1 + d.1, click.pos.2 + d.2)
+}
+
 /// Bone meal from a dispenser: grows the crop or sapling at `pos`. Returns
 /// whether it did anything.
 pub fn bone_meal_at(shared: &Shared, pos: Pos) -> bool {
-    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return false };
-    let name = shared.world.blocks().name_of(state);
-    let grew = if name.ends_with("_sapling") {
-        if roll(shared, pos, 11) % 100 < 45 {
-            crate::nature::advance_sapling(shared, pos);
-        }
-        true
-    } else {
-        full_age(name).is_some() && grow(shared, pos, 2 + (roll(shared, pos, 7) % 4) as u32)
-    };
+    let grew = crate::nature::feed(shared, pos) == Some(true) || crate::nature::feed_water(shared, (pos.0, pos.1 - 1, pos.2), 1);
     if grew {
         shared.players.broadcast(frame(&LevelEvent { event: 1505, pos, data: 15 }));
     }
@@ -435,12 +473,9 @@ pub fn trample(shared: &Shared, feet: Pos) {
     let blocks = shared.world.blocks();
     let Some(pos) = [feet, (feet.0, feet.1 - 1, feet.2)].into_iter().find(|p| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.name_of(s) == "farmland")) else { return };
     let above = (pos.0, pos.1 + 1, pos.2);
-    if let Some(crop) = shared.world.block_at(above.0, above.1, above.2).filter(|s| full_age(blocks.name_of(*s)).is_some()) {
-        if shared.edit_block(above, 0).is_ok() {
-            let at = (f64::from(above.0) + 0.5, f64::from(above.1) + 0.25, f64::from(above.2) + 0.5);
-            for (item, count) in crate::drops::drops_for_block(blocks.name_of(crop), |p| blocks.property(crop, p).map(str::to_owned), || shared.drops.roll()) {
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::drops::stack_of(item, count));
-            }
+    if let Some(crop) = shared.world.block_at(above.0, above.1, above.2).filter(|s| crate::script::packs::in_tag("block", "maintains_farmland", blocks.name_of(*s)) && !blocks.name_of(*s).contains("_gate")) {
+        if shared.take_block(above).is_ok() {
+            crate::building::let_fall(shared, above, crop);
         }
     }
     if let Some(dirt) = blocks.state_of("dirt") {
@@ -458,7 +493,16 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     let step = match facing { "north" => (0, -1), "south" => (0, 1), "east" => (1, 0), _ => (-1, 0) };
     let head = if blocks.property(state, "part") == Some("foot") { (bed.0 + step.0, bed.1, bed.2 + step.1) } else { bed };
     let foot = (head.0 - step.0, head.1, head.2 - step.1);
-    slot.set_bed(Some((f64::from(bed.0) + 0.5, f64::from(bed.1) + 0.6, f64::from(bed.2) + 0.5)));
+    // No bed is safe where there is no day (the nether, the end, and worlds like them).
+    if shared.like() != 0 {
+        for part in [foot, head] {
+            let _ = shared.edit_block(part, 0);
+        }
+        let at = (f64::from(head.0) + 0.5, f64::from(head.1) + 0.5, f64::from(head.2) + 0.5);
+        crate::explosion::explode(shared, at, 5.0, crate::explosion::By::Block);
+        return;
+    }
+    slot.set_bed(Some((f64::from(bed.0) + 0.5, f64::from(bed.1) + 0.6, f64::from(bed.2) + 0.5)), shared.dim);
     if slot.sleeping().is_some() {
         return;
     }
@@ -475,6 +519,7 @@ fn sleep(shared: &Shared, slot: &PlayerSlot<'_>, bed: Pos) {
     set_occupied(shared, &[head, foot], true);
     slot.set_sleeping(Some(head));
     shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::SLEEP_IN_BED, 1);
+    shared.statistics.set(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TIME_SINCE_REST, 0);
     crate::advancements::award(shared, slot.uuid(), "slept_in_bed", &crate::advancements::Event::default());
     shared.players.send_to(slot.entity_id(), frame(&SystemChat::styled(crate::lang::tr("bed_spawn_set"))));
 }
@@ -521,38 +566,11 @@ pub fn pass_night(shared: &Shared) {
         return;
     }
     shared.set_day_time(0);
-    if shared.weather() > 0 {
-        shared.set_weather(0);
+    if shared.raining() && shared.rules.on(crate::gamerules::rule::ADVANCE_WEATHER) {
+        shared.skies.reset();
     }
     for (_, head) in shared.players.wake_all() {
         leave_bed(shared, head);
-    }
-}
-
-/// Once a second: each planted crop has a small chance to grow a stage.
-pub fn tick(shared: &Shared) {
-    let crops = shared.world.entities().crops();
-    for (i, pos) in crops.into_iter().enumerate() {
-        if !shared.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
-            continue;
-        }
-        let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { continue };
-        let name = shared.world.blocks().name_of(state);
-        let Some(full) = full_age(name) else {
-            shared.world.entities().remove_crop(pos);
-            continue;
-        };
-        // About one stage every minute and a half; beetroots have fewer stages, so they take longer over each.
-        // Faster or slower with the random_tick_speed rule (3 is the game's own), and not at all at 0.
-        let speed = shared.rules.number(crate::gamerules::rule::RANDOM_TICK_SPEED).max(0) as u64;
-        if speed == 0 {
-            return;
-        }
-        let chance = (if full == 3 { 200 } else { 90 } * 3 / speed).max(1);
-        if roll(shared, pos, i as u64) % chance == 0 && !grow(shared, pos, 1) {
-            // Fully grown: nothing more to do until it is replanted.
-            shared.world.entities().remove_crop(pos);
-        }
     }
 }
 
@@ -565,6 +583,5 @@ mod tests {
         assert_eq!(crop_of("wheat_seeds"), Some("wheat"));
         assert_eq!(crop_of("potato"), Some("potatoes"));
         assert_eq!(crop_of("stone"), None);
-        assert_eq!((full_age("wheat"), full_age("beetroots"), full_age("dirt")), (Some(7), Some(3), None));
     }
 }

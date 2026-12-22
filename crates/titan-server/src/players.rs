@@ -33,6 +33,8 @@ pub struct Message {
     /// If set, the chunk the message is about: players who are too far away
     /// to have that chunk are not sent it.
     pub near: Option<(i32, i32)>,
+    /// If set as well, a chunk: players who have that one are not sent it.
+    pub not_near: Option<(i32, i32)>,
     /// If set, only players in this dimension are sent it.
     pub dim: Option<u8>,
 }
@@ -77,6 +79,8 @@ struct Motion {
     base: [f64; 3],
     base_yaw: f32,
     base_pitch: f32,
+    /// How far their last step took them, and when that was.
+    moved: Option<((f64, f64, f64), std::time::Instant)>,
 }
 
 impl Motion {
@@ -92,11 +96,13 @@ impl Motion {
             base: [x, y, z],
             base_yaw: 0.0,
             base_pitch: 0.0,
+            moved: None,
         }
     }
 
     fn apply(&mut self, mv: &PlayerMove) {
         if let Some((x, y, z)) = mv.position {
+            self.moved = Some(((x - self.x, y - self.y, z - self.z), std::time::Instant::now()));
             (self.x, self.y, self.z) = (x, y, z);
         }
         if let Some((yaw, pitch)) = mv.rotation {
@@ -180,6 +186,10 @@ struct Look {
     sprinting: bool,
     /// Spectators cannot be seen by other players.
     invisible: bool,
+    /// Nor those under an invisibility effect, but for what they wear and hold.
+    veiled: bool,
+    /// Outlined through walls, by a glowing effect.
+    glowing: bool,
     /// Burning: flames are drawn round the player.
     burning: bool,
     /// Which parts of the skin to show (cape, jacket, sleeves, legs, hat).
@@ -195,11 +205,13 @@ struct Look {
     /// The pose they are pressed into where the one they want does not fit (crouching,
     /// or crawling), as the game's `Player.updatePlayerPose` works it out.
     squeezed: Option<i32>,
+    /// The kinds of parrot on their left and right shoulders.
+    parrots: [Option<i32>; 2],
 }
 
 impl Default for Look {
     fn default() -> Self {
-        Self { sneaking: false, sprinting: false, invisible: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false, swimming: false, squeezed: None }
+        Self { sneaking: false, sprinting: false, invisible: false, veiled: false, glowing: false, burning: false, skin_parts: 0, main_hand: 1, sleeping: None, gliding: false, swimming: false, squeezed: None, parrots: [None, None] }
     }
 }
 
@@ -207,7 +219,8 @@ impl Look {
     fn flags(&self) -> u8 {
         (if self.sneaking { entity_data::SNEAKING } else { 0 })
             | (if self.sprinting { entity_data::SPRINTING } else { 0 })
-            | (if self.invisible { entity_data::INVISIBLE } else { 0 })
+            | (if self.invisible || self.veiled { entity_data::INVISIBLE } else { 0 })
+            | (if self.glowing { entity_data::GLOWING } else { 0 })
             | (if self.burning { entity_data::ON_FIRE } else { 0 })
             | (if self.gliding { entity_data::FALL_FLYING } else { 0 })
             | (if self.swimming { entity_data::SWIMMING } else { 0 })
@@ -232,6 +245,11 @@ impl Look {
         self.squeezed.unwrap_or_else(|| self.wanted_pose())
     }
 
+    /// The parrots on their shoulders, where that is not as it was.
+    fn parrot_entries(&self, old: &[Option<i32>; 2]) -> Vec<DataEntry> {
+        (0..2).filter(|i| self.parrots[*i] != old[*i]).map(|i| DataEntry::OptionalUnsigned(19 + i as u8, self.parrots[i])).collect()
+    }
+
     /// Every value, for someone who has not seen this player before.
     fn entries(&self) -> Vec<DataEntry> {
         let mut entries = vec![
@@ -244,6 +262,7 @@ impl Look {
         if self.sleeping.is_some() {
             entries.push(DataEntry::SleepingAt(self.sleeping));
         }
+        entries.extend(self.parrot_entries(&[None, None]));
         entries
     }
 
@@ -265,6 +284,7 @@ impl Look {
         if self.sleeping != old.sleeping {
             changes.push(DataEntry::SleepingAt(self.sleeping));
         }
+        changes.extend(self.parrot_entries(&old.parrots));
         changes
     }
 }
@@ -277,6 +297,9 @@ struct Member {
     announced: bool,
     motion: Motion,
     look: Look,
+    /// The parrots on their left and right shoulders, as the game saves them, and since when.
+    shoulders: [Option<crate::nbt::Tag>; 2],
+    perched: std::time::Instant,
     /// Skin textures from Mojang, empty for offline players.
     properties: Arc<[Property]>,
     /// Milliseconds a keep-alive took to come back, once one has.
@@ -290,16 +313,18 @@ struct Member {
     slots: std::collections::BTreeMap<u8, Vec<u8>>,
     /// The hotbar slot (0 to 8) the player holds.
     selected: u8,
-    /// Damage dealt by creatures, waiting for the player's connection.
-    damage: f32,
-    /// Harm of a named kind waiting for the connection (see `harm_player`).
-    harm: Option<(f32, &'static str)>,
-    /// Whether the blow waiting is from an axe (see `axe_blow`).
-    axe: bool,
+    /// The hardest blow waiting for the player's connection.
+    blow: Option<Blow>,
+    /// How they were last thrown (`fling`), and when.
+    flung: Option<((f64, f64, f64), std::time::Instant)>,
+    /// How far they have fallen so far.
+    fell: f64,
+    /// What has tired them, for their connection to take.
+    tired: f32,
+    /// Where a gust of wind (or a mace) caught them: they fall from no higher than that.
+    softened: Option<f64>,
     /// A move to another dimension a plugin asked for, for the player's connection to make.
     travel: Option<(u8, (f64, f64, f64))>,
-    /// Who dealt it (an entity id) and which way it pushes, for a creature's hit.
-    hit_by: Option<(i32, (f64, f64))>,
     /// Experience points earned in all, and whether the client has yet to be told.
     xp: u32,
     xp_changed: bool,
@@ -311,6 +336,10 @@ struct Member {
     bed: Option<(f64, f64, f64)>,
     /// Whether that spot was set by `/spawnpoint` (no bed needed there).
     spawn_forced: bool,
+    /// The dimension that spot is in.
+    bed_dim: u8,
+    /// Where they last died.
+    died: Option<(u8, (i32, i32, i32))>,
     /// The block being dug and when the player started.
     dig: Option<((i32, i32, i32), std::time::Instant)>,
     /// The dimension they are in: 0 the overworld, 1 the nether.
@@ -321,6 +350,13 @@ struct Member {
     effects_in: Vec<crate::effects::Effect>,
     /// How fast they dig, from their effects (1 normally).
     dig_speed: f32,
+    /// What their effects lay on their attributes, all of those as last worked out, and a
+    /// mark of what they were worked out from (0 to have them worked out afresh).
+    laid: Vec<(&'static str, crate::attributes::Laid)>,
+    sheet: crate::attributes::Sheet,
+    worked_from: u64,
+    /// Their health, hunger and effects, as their connection last told them, to be saved.
+    body: Option<crate::vitals::Body>,
     /// Seconds to set the player burning for (a blaze's fireball), for their connection to take.
     ignite: u32,
     /// How full the player is (as their connection last said), and food given
@@ -329,6 +365,28 @@ struct Member {
     fed: (i32, f32),
     /// Their health, as their connection last told them.
     health: f32,
+    /// The recipes they know.
+    book: crate::recipebook::Book,
+    /// Here for the first time: they start somewhere round the spawn.
+    fresh: bool,
+}
+
+/// A player as commands see them: uuid, entity id, name, how they are, where, and their experience.
+pub type Someone = (Uuid, i32, String, PluginView, (f64, f64, f64), u32);
+
+/// A player as the locator bar knows them.
+pub struct Seen {
+    pub uuid: Uuid,
+    pub id: i32,
+    pub name: String,
+    pub dim: u8,
+    pub pos: (f64, f64, f64),
+    pub spectator: bool,
+    /// Crouching, invisible, or with a head or carved pumpkin on.
+    pub hidden: bool,
+    /// How far they are seen, and see others.
+    pub transmits: f64,
+    pub receives: f64,
 }
 
 /// What a plugin may know of a player.
@@ -340,9 +398,67 @@ pub struct PluginView {
     pub game_mode: i32,
     pub health: f32,
     pub food: i32,
+    pub goes: crate::script::select::Goes,
+}
+
+/// A blow for a player, which their connection takes when it next looks.
+#[derive(Clone, Debug)]
+pub struct Blow {
+    pub amount: f32,
+    /// The kind of harm, by the game's name for it.
+    pub cause: &'static str,
+    /// Who is behind it (an entity id, 0 for nobody).
+    pub by: i32,
+    /// What struck, where that is not whoever is behind it: an arrow, say.
+    pub direct: Option<&'static str>,
+    /// Which way it came from (none for harm that comes from nowhere) and how hard it pushes:
+    /// a length of 1 is the usual 0.4.
+    pub push: Option<(f64, f64)>,
+    /// The enchanted weapon it was dealt with, for what that does once it lands.
+    pub weapon: Vec<u8>,
+    /// Whoever is behind it, as they were as they struck, if a player.
+    pub striker: Option<Box<crate::script::Being>>,
+    /// For how many seconds it knocks a raised shield aside, as an axe does.
+    pub aside: f32,
+    /// A creature's blow with an enchanted weapon: how hard it is before that and the difficulty
+    /// have been reckoned in, which is done where it lands.
+    pub unweighed: Option<f32>,
+}
+
+impl Blow {
+    /// Harm of a kind, from nobody.
+    pub fn of(cause: &'static str) -> Self {
+        Self { cause, ..Self::default() }
+    }
+}
+
+impl Default for Blow {
+    fn default() -> Self {
+        Self { amount: 0.0, cause: "generic", by: 0, direct: None, push: None, weapon: Vec::new(), striker: None, aside: 0.0, unweighed: None }
+    }
+}
+
+/// Which parrot one kept as the game saves it is.
+fn variant_of(tag: &crate::nbt::Tag) -> i32 {
+    tag.get("Variant").and_then(crate::nbt::Tag::as_int).unwrap_or(0)
 }
 
 impl Member {
+    fn someone(&self, uuid: Uuid) -> Someone {
+        (uuid, self.entity_id, self.name.clone(), self.view(uuid), (self.motion.x, self.motion.y, self.motion.z), self.xp)
+    }
+
+    fn view(&self, uuid: Uuid) -> PluginView {
+        let (motion, look) = (&self.motion, &self.look);
+        let speed = motion.moved.filter(|m| m.1.elapsed() < std::time::Duration::from_millis(100)).map_or((0.0, 0.0, 0.0), |m| m.0);
+        let goes = crate::script::select::Goes { speed, fell: self.fell, on_ground: motion.on_ground, flying: self.flying, gliding: look.gliding, sprinting: look.sprinting, swimming: look.swimming };
+        PluginView { uuid, dim: self.dim, yaw: motion.yaw, pitch: motion.pitch, game_mode: self.game_mode, health: self.health, food: self.food, goes }
+    }
+
+    fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
+        crate::playerdata::PlayerData { died: self.died, position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, bed_dim: self.bed_dim, world_seed, dim: self.dim, book: self.book.clone(), shoulders: self.shoulders.clone(), body: self.body.clone() }
+    }
+
     /// What they hold and wear, if anything.
     fn equipment(&self) -> Option<SetEquipment> {
         // Inventory slot for each equipment slot: main hand, off hand, feet, legs, chest, head.
@@ -384,6 +500,8 @@ const FLAT_SPAWN: (f64, f64, f64) = (0.5, crate::world::SURFACE_Y as f64, 0.5);
 pub struct Peer {
     pub entry: PlayerListEntry,
     pub spawn: SpawnPlayer,
+    /// What others see of their attributes, if any of it is not as usual.
+    pub attributes: Option<Vec<u8>>,
     /// Their sneaking, skin layers and so on.
     pub data: SetEntityData,
     /// What they hold and wear.
@@ -420,6 +538,15 @@ pub struct Players {
     dim: Option<u8>,
 }
 
+/// Instead of seconds to burn for: out goes the fire.
+pub const DOUSE: u32 = u32::MAX;
+
+/// What the cold lays on a player's speed.
+const COLD: &str = "minecraft:powder_snow";
+
+/// A player with parrots on their shoulders: who, where, how many, and whether those are to take off.
+pub type Perched = (Uuid, (f64, f64, f64), usize, bool);
+
 /// A player with what is in their hands: who, where, and the names of the items in the main hand and the other.
 pub type Holding = (Uuid, (f64, f64, f64), [Option<&'static str>; 2]);
 
@@ -440,7 +567,7 @@ impl Players {
 
     /// Sends to everyone, in every dimension (chat, the player list, the clock).
     pub fn broadcast_everywhere(&self, frame: Frame) {
-        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, dim: None });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, not_near: None, dim: None });
     }
 
     /// The dimension a player is in.
@@ -483,7 +610,7 @@ impl Players {
             .members()
             .iter()
             .filter(|(_, m)| m.announced)
-            .map(|(id, m)| (*id, crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: m.spawn_forced, world_seed: self.world_seed(), dim: m.dim }))
+            .map(|(id, m)| (*id, m.data(self.world_seed())))
             .collect();
         let mut written = 0;
         for (id, data) in &all {
@@ -660,11 +787,190 @@ impl Players {
         self.members().get(&uuid).map(|m| m.health)
     }
 
+    /// Moves a player, turning them too if told.
+    pub fn place(&self, uuid: Uuid, to: (f64, f64, f64), look: Option<(f32, f32)>) {
+        let Some(name) = self.name_of_uuid(uuid) else { return };
+        let Some((yaw, pitch)) = look else {
+            self.teleport(&name, to);
+            return;
+        };
+        let id = {
+            let mut members = self.members();
+            let Some(m) = members.get_mut(&uuid) else { return };
+            (m.motion.x, m.motion.y, m.motion.z, m.motion.yaw, m.motion.pitch, m.put) = (to.0, to.1, to.2, yaw, pitch, true);
+            m.entity_id
+        };
+        self.send_to(id, frame(&titan_protocol::packets::play::SyncPlayerPosition { teleport_id: 900, x: to.0, y: to.1, z: to.2, yaw, pitch, keep_look: false }));
+    }
+
+    /// Sets how much experience a player has in all.
+    pub fn set_xp(&self, uuid: Uuid, points: u32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.xp = points;
+            m.xp_changed = true;
+        }
+    }
+
+    /// A player's data as it would be saved now.
+    pub fn data_of(&self, uuid: Uuid) -> Option<crate::playerdata::PlayerData> {
+        let seed = self.world_seed();
+        self.members().get(&uuid).map(|m| m.data(seed))
+    }
+
+    /// Looks at, or changes, the recipes a player knows.
+    pub fn with_book<R>(&self, uuid: Uuid, what: impl FnOnce(&mut crate::recipebook::Book) -> R) -> Option<R> {
+        self.members().get_mut(&uuid).map(|m| what(&mut m.book))
+    }
+
+    /// Whether a player is in creative.
+    pub fn in_creative(&self, uuid: Uuid) -> bool {
+        self.members().get(&uuid).is_some_and(|m| m.game_mode == 1)
+    }
+
+    /// Everyone in the world, in every dimension, as commands see them.
+    pub fn everyone(&self) -> Vec<Someone> {
+        self.members()
+            .iter()
+            .filter(|(_, m)| m.announced)
+            .map(|(uuid, m)| m.someone(*uuid))
+            .collect()
+    }
+
+    /// One of them.
+    pub fn someone(&self, uuid: Uuid) -> Option<Someone> {
+        self.members().get(&uuid).filter(|m| m.announced).map(|m| m.someone(uuid))
+    }
+
+    /// Whose entity id this is, if a player's.
+    /// Everybody's entity id and their id for good.
+    pub fn names_now(&self) -> Vec<(i32, Uuid)> {
+        self.members().iter().filter(|(_, m)| m.announced).map(|(id, m)| (m.entity_id, *id)).collect()
+    }
+
+    pub fn uuid_of_entity(&self, entity_id: i32) -> Option<Uuid> {
+        self.members().iter().find(|(_, m)| m.entity_id == entity_id && m.announced).map(|(id, _)| *id)
+    }
+
+    /// Everyone in the world, as the locator bar knows them.
+    pub fn seen_by_all(&self) -> Vec<Seen> {
+        let masked = |m: &Member| m.slots.get(&5).and_then(|raw| crate::container::item_of(raw)).and_then(crate::drops::item_name).is_some_and(|n| n == "carved_pumpkin" || n.ends_with("_head") || n.ends_with("_skull"));
+        self.members()
+            .iter()
+            .filter(|(_, m)| m.announced)
+            .map(|(uuid, m)| Seen { uuid: *uuid, id: m.entity_id, name: m.name.clone(), dim: m.dim, pos: (m.motion.x, m.motion.y, m.motion.z), spectator: m.game_mode == 3, hidden: m.look.sneaking || m.look.veiled || masked(m), transmits: 0.0, receives: 0.0 })
+            .collect()
+    }
+
+    /// Everyone here that can be pushed: who, where, and whether they are crouching.
+    pub fn solid_bodies(&self) -> Vec<(Uuid, (f64, f64, f64), bool)> {
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), m.look.sneaking)).collect()
+    }
+
+    /// Everyone about, with where they are and how far their last step took them.
+    pub fn strides(&self) -> Vec<(Uuid, crate::things::V3, crate::things::V3)> {
+        let step = |m: &Motion| m.moved.filter(|s| s.1.elapsed() < std::time::Duration::from_millis(100)).map_or((0.0, 0.0, 0.0), |s| s.0);
+        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), step(&m.motion))).collect()
+    }
+
+    /// The way a player looks, from side to side.
+    pub fn yaw_of(&self, who: Uuid) -> f32 {
+        self.members().get(&who).map_or(0.0, |m| m.motion.yaw)
+    }
+
+    /// What an attribute of a player comes to.
+    pub fn attribute(&self, who: Uuid, name: &str) -> f64 {
+        match self.members().get(&who) {
+            Some(m) => m.sheet.value(name),
+            None => crate::attributes::Sheet::default().value(name),
+        }
+    }
+
+    /// All there is of one attribute of a player.
+    pub fn instance(&self, who: Uuid, which: usize) -> Option<crate::attributes::Instance> {
+        self.members().get(&who)?.sheet.0.get(&which).cloned()
+    }
+
+    /// What a player's attributes go by.
+    pub fn look_of(&self, who: Uuid) -> Option<crate::attributes::Look> {
+        self.members().get(&who).map(|m| crate::attributes::Look {
+            entity_id: m.entity_id,
+            gear: crate::attributes::SLOTS.map(|(_, key)| m.slots.get(&key.unwrap_or(36 + m.selected)).map_or(crate::menu::Stack::EMPTY, |raw| crate::menu::Stack::from_raw(raw))),
+            creative: m.game_mode == 1,
+            sprinting: m.look.sprinting,
+            sneaking: m.look.sneaking,
+            effects: m.laid.clone(),
+        })
+    }
+
+    /// Takes on a player's attributes as worked out; what they were before, if they are here.
+    pub fn set_sheet(&self, who: Uuid, sheet: &crate::attributes::Sheet) -> Option<crate::attributes::Sheet> {
+        let mut members = self.members();
+        let m = members.get_mut(&who).filter(|m| m.announced)?;
+        Some(if m.sheet == *sheet { sheet.clone() } else { std::mem::replace(&mut m.sheet, sheet.clone()) })
+    }
+
+    /// The players whose attributes may have changed since this was last asked.
+    pub fn changed_looks(&self) -> Vec<Uuid> {
+        use std::hash::{Hash, Hasher};
+        let mut changed = Vec::new();
+        for (who, m) in self.members().iter_mut().filter(|(_, m)| m.announced) {
+            let mut mark = std::collections::hash_map::DefaultHasher::new();
+            for (_, key) in crate::attributes::SLOTS {
+                m.slots.get(&key.unwrap_or(36 + m.selected)).hash(&mut mark);
+            }
+            (m.game_mode == 1, m.look.sprinting, m.look.sneaking).hash(&mut mark);
+            let mark = mark.finish().max(1);
+            if m.worked_from != mark {
+                m.worked_from = mark;
+                changed.push(*who);
+            }
+        }
+        changed
+    }
+
+    pub fn game_mode_of(&self, uuid: Uuid) -> Option<i32> {
+        self.members().get(&uuid).map(|m| m.game_mode)
+    }
+
+    /// Whether a player is here and alive.
+    pub fn is_alive(&self, uuid: Uuid) -> bool {
+        self.members().get(&uuid).is_some_and(|m| m.health > 0.0)
+    }
+
+    /// Something everybody on the server hears, wherever they are (the wither appearing, say):
+    /// from no further off than 32 blocks, or beside them in another dimension. With the
+    /// `global_sound_events` rule off, only those near it.
+    pub fn global_event(&self, rules: &crate::gamerules::Rules, event: i32, pos: (i32, i32, i32)) {
+        use titan_protocol::packets::play::{GlobalLevelEvent, LevelEvent};
+        if !rules.on(crate::gamerules::rule::GLOBAL_SOUND_EVENTS) {
+            self.broadcast_near(frame(&LevelEvent { event, pos, data: 0 }), pos.0, pos.2);
+            return;
+        }
+        let centre = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5);
+        let heard: Vec<(i32, (f64, f64, f64))> = self.members().values().filter(|m| m.announced).map(|m| {
+            let at = (m.motion.x, m.motion.y, m.motion.z);
+            let way = (centre.0 - at.0, centre.1 - at.1, centre.2 - at.2);
+            let far = (way.0 * way.0 + way.1 * way.1 + way.2 * way.2).sqrt();
+            let from = if !self.sees(m) {
+                at
+            } else if far < 32.0 {
+                centre
+            } else {
+                (at.0 + way.0 / far * 32.0, at.1 + way.1 / far * 32.0, at.2 + way.2 / far * 32.0)
+            };
+            (m.entity_id, from)
+        }).collect();
+        for (id, from) in heard {
+            let pos = (from.0.floor() as i32, from.1.floor() as i32, from.2.floor() as i32);
+            self.send_to(id, frame(&GlobalLevelEvent(LevelEvent { event, pos, data: 0 })));
+        }
+    }
+
     /// A player, by name, as plugins see them.
     pub fn plugin_view(&self, name: &str) -> Option<PluginView> {
         let members = self.members();
         let (uuid, m) = members.iter().find(|(_, m)| m.announced && m.name.eq_ignore_ascii_case(name))?;
-        Some(PluginView { uuid: *uuid, dim: m.dim, yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, health: m.health, food: m.food })
+        Some(m.view(*uuid))
     }
 
     /// Where players with nowhere saved appear.
@@ -678,11 +984,12 @@ impl Players {
     }
 
     /// Where a player comes back to after dying, set by `/spawnpoint`.
-    pub fn set_spawn_point(&self, uuid: Uuid, at: (f64, f64, f64)) -> bool {
+    pub fn set_spawn_point(&self, uuid: Uuid, at: (f64, f64, f64), dim: u8) -> bool {
         let mut members = self.members();
         let Some(m) = members.get_mut(&uuid) else { return false };
         m.bed = Some(at);
         m.spawn_forced = true;
+        m.bed_dim = dim;
         true
     }
 
@@ -710,10 +1017,10 @@ impl Players {
         let equipment = m.equipment().unwrap_or_else(|| SetEquipment { entity_id: entity, entries: vec![(0, vec![0])] });
         drop(members);
         if let Some(index) = inventory_index(key) {
-            let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: index, stack }), except: None, only: Some(entity), near: None, dim: Some(dim) });
+            let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: index, stack }), except: None, only: Some(entity), near: None, not_near: None, dim: Some(dim) });
         }
         if seen {
-            let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, dim: Some(dim) });
+            let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, not_near: None, dim: Some(dim) });
         }
     }
 
@@ -758,39 +1065,29 @@ impl Players {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
     }
 
-    pub fn targets(&self) -> Vec<(Uuid, (f64, f64, f64))> {
-        self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+    /// Where a player in survival or creative stands, for a creature that is fond of them.
+    pub fn friend(&self, uuid: Uuid) -> Option<(f64, f64, f64)> {
+        self.members().get(&uuid).filter(|m| m.announced && self.sees(m) && matches!(m.game_mode, 0 | 1)).map(|m| (m.motion.x, m.motion.y, m.motion.z))
     }
 
-    /// Gives a player experience points; their connection tells them.
-    /// Experience for a player. Mending gear in hand, in the off hand or worn
-    /// takes it first: each point mends two uses of it.
+    /// Everyone who is swimming (not just wading), and where.
+    pub fn swimmers(&self) -> Vec<(Uuid, (f64, f64, f64))> {
+        self.members().iter().filter(|(_, m)| m.announced && m.look.swimming && self.sees(m) && m.game_mode != 3).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+    }
+
+    pub fn targets(&self) -> Vec<(Uuid, (f64, f64, f64))> {
+        self.members().iter().filter(|(_, m)| m.announced && m.health > 0.0 && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z))).collect()
+    }
+
+    /// Gives a player experience points; their connection tells them. (What they have that
+    /// mends with it takes its share first: `powers::award_xp`.)
     pub fn award_xp(&self, uuid: Uuid, amount: u32) {
         if let Some(m) = self.members().get_mut(&uuid) {
-            let mut left = amount;
-            let held = 36 + m.selected;
-            for key in [held, 45, 5, 6, 7, 8] {
-                if left == 0 {
-                    break;
-                }
-                let Some(raw) = m.slots.get(&key) else { continue };
-                let stack = crate::menu::Stack::from_raw(raw);
-                let damage = crate::enchant::damage(&stack);
-                if damage == 0 || crate::enchant::level(&stack, "mending") == 0 {
-                    continue;
-                }
-                let mended = damage.min(left * 2);
-                left -= mended.div_ceil(2);
-                m.slots.insert(key, crate::enchant::with_damage(&stack, damage - mended).to_raw());
-                m.slots_changed.push(key);
-            }
-            m.xp = m.xp.saturating_add(left);
+            m.xp = m.xp.saturating_add(amount);
             m.xp_changed = true;
         }
     }
 
-    /// Damage dealt to a player by something other than themselves; their
-    /// connection picks it up on its next tick.
     /// The player with this entity id who can be hurt, and where they stand.
     pub fn target_by_entity(&self, entity_id: i32) -> Option<(Uuid, (f64, f64, f64))> {
         self.members().iter().find(|(_, m)| m.entity_id == entity_id && m.announced && self.sees(m) && matches!(m.game_mode, 0 | 2)).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z)))
@@ -798,12 +1095,156 @@ impl Players {
 
     /// A creature hit a player: damage, who did it, and the direction of the push.
     pub fn hit_player(&self, uuid: Uuid, amount: f32, attacker: i32, push: (f64, f64)) {
+        self.strike(uuid, Blow { amount, cause: "mob_attack", by: attacker, push: Some(push), ..Blow::default() });
+    }
+
+    /// Something struck a player. Blows landing together count as the strongest of them.
+    pub fn strike(&self, uuid: Uuid, blow: Blow) {
         if let Some(m) = self.members().get_mut(&uuid) {
-            // Blows landing together count as the strongest of them, as in the game.
-            if m.hit_by.is_none() || amount >= m.damage {
-                m.hit_by = Some((attacker, push));
+            if m.blow.as_ref().is_none_or(|b| blow.amount > b.amount || (blow.amount == b.amount && blow.push.is_some())) {
+                m.blow = Some(blow);
             }
-            m.damage = m.damage.max(amount);
+        }
+    }
+
+    /// What the last blow they were dealt was (and forgets it).
+    #[cfg(test)]
+    pub fn last_blow(&self, uuid: Uuid) -> Option<&'static str> {
+        self.members().get_mut(&uuid).and_then(|m| m.blow.take()).map(|b| b.cause)
+    }
+
+    /// Where a player stands, if a parrot could land on them.
+    pub fn shoulder_free(&self, uuid: Uuid) -> Option<(f64, f64, f64)> {
+        self.members().get(&uuid).filter(|m| m.announced && self.sees(m) && m.game_mode != 3 && !m.flying && m.motion.on_ground && m.health > 0.0 && m.shoulders.iter().any(Option::is_none)).map(|m| (m.motion.x, m.motion.y, m.motion.z))
+    }
+
+    /// A parrot lands on a player's free shoulder, the left one first.
+    pub fn perch(&self, uuid: Uuid, parrot: crate::nbt::Tag, variant: i32) -> bool {
+        self.set_shoulders(uuid, |m| {
+            let Some(i) = m.shoulders.iter().position(Option::is_none) else { return false };
+            m.shoulders[i] = Some(parrot);
+            m.look.parrots[i] = Some(variant);
+            m.perched = std::time::Instant::now();
+            true
+        })
+    }
+
+    /// The players here with parrots on them: where they are, how many, and whether those are to take off.
+    pub fn perched(&self) -> Vec<Perched> {
+        let members = self.members();
+        let with = members.iter().map(|(id, m)| (id, m, m.shoulders.iter().flatten().count()));
+        with.filter(|(_, m, n)| *n > 0 && m.announced && self.sees(m)).map(|(id, m, n)| (*id, (m.motion.x, m.motion.y, m.motion.z), n, m.fell > 0.5 || m.flying || m.look.sleeping.is_some() || m.game_mode == 3)).collect()
+    }
+
+    /// Takes the parrots off a player's shoulders, unless one landed there within the last second.
+    pub fn shake_off(&self, uuid: Uuid) -> Option<((f64, f64, f64), Vec<crate::nbt::Tag>)> {
+        let mut off = None;
+        self.set_shoulders(uuid, |m| {
+            if m.perched.elapsed() < std::time::Duration::from_secs(1) {
+                return false;
+            }
+            off = Some(((m.motion.x, m.motion.y, m.motion.z), std::mem::take(&mut m.shoulders).into_iter().flatten().collect()));
+            m.look.parrots = [None, None];
+            true
+        });
+        off
+    }
+
+    /// Changes what is on a player's shoulders, and shows everyone (them too).
+    fn set_shoulders(&self, uuid: Uuid, change: impl FnOnce(&mut Member) -> bool) -> bool {
+        let (dim, data) = {
+            let mut members = self.members();
+            let Some(m) = members.get_mut(&uuid) else { return false };
+            let old = m.look;
+            if !change(m) {
+                return false;
+            }
+            (m.dim, SetEntityData { entity_id: m.entity_id, entries: m.look.changes_from(&old) })
+        };
+        self.in_dim(dim).broadcast(frame(&data));
+        true
+    }
+
+    #[cfg(test)]
+    pub fn set_game_mode_for_tests(&self, uuid: Uuid, mode: i32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.game_mode = mode;
+            m.motion.on_ground = true;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn fallen(&self, uuid: Uuid, far: f64) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.fell = far;
+        }
+    }
+
+    #[cfg(test)]
+    pub fn flung_of(&self, uuid: Uuid) -> Option<(f64, f64, f64)> {
+        self.members().get(&uuid).and_then(|m| m.flung).map(|f| f.0)
+    }
+
+    /// Throws a player, in blocks a tick: their own game does the moving. (Throws that come
+    /// together count together.)
+    pub fn fling(&self, uuid: Uuid, by: (f64, f64, f64)) {
+        let told = self.members().get_mut(&uuid).map(|m| {
+            let was = m.flung.filter(|f| f.1.elapsed() < std::time::Duration::from_millis(40)).map_or((0.0, 0.0, 0.0), |f| f.0);
+            let now = (was.0 + by.0, was.1 + by.1, was.2 + by.2);
+            m.flung = Some((now, std::time::Instant::now()));
+            (m.entity_id, now)
+        });
+        if let Some((entity_id, velocity)) = told {
+            self.send_to(entity_id, frame(&titan_protocol::packets::play::SetEntityMotion { entity_id, velocity }));
+        }
+    }
+
+    /// The hotbar slot (0 to 8) a player has selected.
+    pub fn selected_of(&self, uuid: Uuid) -> u8 {
+        self.members().get(&uuid).map_or(0, |m| m.selected)
+    }
+
+    /// Where a player is.
+    pub fn target_of(&self, uuid: Uuid) -> Option<(f64, f64, f64)> {
+        self.members().get(&uuid).map(|m| (m.motion.x, m.motion.y, m.motion.z))
+    }
+
+    /// A gust throws a player up from here: the fall back down to here does no harm.
+    pub fn soften(&self, uuid: Uuid) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.softened = Some(m.motion.y);
+        }
+    }
+
+    /// Tires a player (`causeFoodExhaustion`).
+    pub fn tire(&self, uuid: Uuid, by: f32) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.tired += by;
+        }
+    }
+
+    /// Puts what has worn back in its slot, and shows them. (Others see it only once it is gone.)
+    pub fn set_worn(&self, uuid: Uuid, key: u8, stack: &[u8]) {
+        if stack.first().is_none_or(|c| *c == 0) {
+            self.set_slot(uuid, key, vec![0]);
+            return;
+        }
+        let entity = {
+            let mut members = self.members();
+            let Some(m) = members.get_mut(&uuid) else { return };
+            m.slots.insert(key, stack.to_vec());
+            m.entity_id
+        };
+        if let Some(slot) = inventory_index(key) {
+            self.send_to(entity, frame(&titan_protocol::packets::play::SetPlayerInventory { slot, stack: stack.to_vec() }));
+        }
+    }
+
+    /// Puts a mended thing back where it was.
+    pub fn mend(&self, uuid: Uuid, key: u8, stack: Vec<u8>) {
+        if let Some(m) = self.members().get_mut(&uuid) {
+            m.slots.insert(key, stack);
+            m.slots_changed.push(key);
         }
     }
 
@@ -814,43 +1255,30 @@ impl Players {
         }
     }
 
+    /// Whether a player is in this dimension, as others see them.
+    pub fn is_here(&self, uuid: Uuid) -> bool {
+        self.members().get(&uuid).is_some_and(|m| m.announced && self.sees(m))
+    }
+
     /// Sends a player to a dimension (0 overworld, 1 nether, 2 end) and a spot; their connection makes the move.
     pub fn send_to_dimension(&self, uuid: Uuid, dim: u8, at: (f64, f64, f64)) -> bool {
         self.members().get_mut(&uuid).map(|m| m.travel = Some((dim, at))).is_some()
     }
 
-    /// The next blow this player takes is from an axe, which knocks a raised shield aside.
-    pub fn axe_blow(&self, uuid: Uuid) {
-        if let Some(m) = self.members().get_mut(&uuid) {
-            m.axe = true;
-        }
-    }
-
-    /// Harm of a kind for a player, dealt by their connection when it next looks
-    /// (an ender pearl's landing, and the like).
     /// What harm is waiting for a player, taken (for tests).
     #[cfg(test)]
     pub fn take_harm_of(&self, uuid: Uuid) -> Option<(f32, &'static str)> {
-        self.members().get_mut(&uuid).and_then(|m| m.harm.take())
+        self.members().get_mut(&uuid).and_then(|m| m.blow.take()).map(|b| (b.amount, b.cause))
     }
 
+    /// Harm of a kind for a player, dealt by nobody (an ender pearl's landing, and the like).
     pub fn harm_player(&self, uuid: Uuid, amount: f32, cause: &'static str) {
-        if let Some(m) = self.members().get_mut(&uuid) {
-            if m.harm.is_none_or(|(a, _)| amount > a) {
-                m.harm = Some((amount, cause));
-            }
-        }
+        self.strike(uuid, Blow { amount, cause, ..Blow::default() });
     }
 
     /// The name of the player with an entity id.
     pub fn name_of(&self, entity_id: i32) -> Option<String> {
         self.members().values().find(|m| m.entity_id == entity_id).map(|m| m.name.clone())
-    }
-
-    pub fn hurt_player(&self, uuid: Uuid, amount: f32) {
-        if let Some(m) = self.members().get_mut(&uuid) {
-            m.damage += amount;
-        }
     }
 
     /// A player's id and their name as spelt.
@@ -878,6 +1306,11 @@ impl Players {
     /// Where every visible player stands.
     pub fn positions(&self) -> Vec<(f64, f64, f64)> {
         self.members().values().filter(|m| m.announced && self.sees(m)).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()
+    }
+
+    /// Where everyone who is not a spectator is.
+    pub fn lively(&self) -> Vec<(f64, f64, f64)> {
+        self.members().values().filter(|m| m.announced && self.sees(m) && m.game_mode != 3).map(|m| (m.motion.x, m.motion.y, m.motion.z)).collect()
     }
 
     /// Where a player is, with their name as spelt.
@@ -916,17 +1349,22 @@ impl Players {
 
     pub fn broadcast(&self, frame: Frame) {
         // Fails only when nobody is listening, which is fine.
-        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, dim: self.dim });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: None, not_near: None, dim: self.dim });
     }
 
     /// Sends to everyone close enough to see the block column at `(x, z)`.
     pub fn broadcast_near(&self, frame: Frame, x: i32, z: i32) {
-        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some((x >> 4, z >> 4)), dim: self.dim });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some((x >> 4, z >> 4)), not_near: None, dim: self.dim });
+    }
+
+    /// Sends to those who have the chunk `near` but not the chunk `far`.
+    pub fn broadcast_between(&self, frame: Frame, near: (i32, i32), far: (i32, i32)) {
+        let _ = self.inner.tx.send(Message { frame, except: None, only: None, near: Some(near), not_near: Some(far), dim: self.dim });
     }
 
     /// Sends to everyone except the player with this entity ID.
     pub fn broadcast_except(&self, frame: Frame, entity_id: i32) {
-        let _ = self.inner.tx.send(Message { frame, except: Some(entity_id), only: None, near: None, dim: self.dim });
+        let _ = self.inner.tx.send(Message { frame, except: Some(entity_id), only: None, near: None, not_near: None, dim: self.dim });
     }
 
     /// The entity id of a player in this server, by their UUID.
@@ -936,7 +1374,7 @@ impl Players {
 
     /// Sends to one player only, in order with everything else that is broadcast.
     pub fn send_to(&self, entity_id: i32, frame: Frame) {
-        let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, dim: None });
+        let _ = self.inner.tx.send(Message { frame, except: None, only: Some(entity_id), near: None, not_near: None, dim: None });
     }
 
     /// The closest player (not a spectator) within reach of an item lying at `pos`.
@@ -944,7 +1382,7 @@ impl Players {
         let members = self.members();
         members
             .iter()
-            .filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3)
+            .filter(|(_, m)| m.announced && m.health > 0.0 && self.sees(m) && m.game_mode != 3)
             .filter(|(_, m)| (m.motion.x - pos.0).abs() <= xz && (m.motion.z - pos.2).abs() <= xz && (dy.0..=dy.1).contains(&(pos.1 - m.motion.y)))
             .min_by(|a, b| {
                 let d = |m: &Member| (m.motion.x - pos.0).powi(2) + (m.motion.z - pos.2).powi(2);
@@ -969,10 +1407,10 @@ impl Players {
         let (entity, announced, dim) = (m.entity_id, m.announced, m.dim);
         if selected_hand && announced {
             if let Some(equipment) = m.equipment() {
-                let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, dim: Some(dim) });
+                let _ = self.inner.tx.send(Message { frame: frame(&equipment), except: Some(entity), only: None, near: None, not_near: None, dim: Some(dim) });
             }
         }
-        let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity), near: None, dim: None });
+        let _ = self.inner.tx.send(Message { frame: frame(&titan_protocol::packets::play::SetPlayerInventory { slot: i32::from(index), stack: new }), except: None, only: Some(entity), near: None, not_near: None, dim: None });
         true
     }
 
@@ -993,7 +1431,7 @@ impl Players {
     pub fn sync_entities(&self) {
         for member in self.members().values_mut().filter(|m| m.announced) {
             for frame in member.motion.sync(member.entity_id) {
-                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near: None, dim: Some(member.dim) });
+                let _ = self.inner.tx.send(Message { frame, except: Some(member.entity_id), only: None, near: None, not_near: None, dim: Some(member.dim) });
             }
         }
     }
@@ -1026,13 +1464,21 @@ impl Players {
         let (mut game_mode, mut slots, mut xp) = (self.inner.default_mode.load(std::sync::atomic::Ordering::Relaxed), std::collections::BTreeMap::new(), 0);
         let mut bed = None;
         let mut spawn_forced = false;
+        let mut bed_dim = 0;
+        let mut died = None;
         let mut saved_dim = 0;
+        let mut book = crate::recipebook::Book::default();
+        let mut body = None;
+        let mut shoulders = [None, None];
         // A place saved in another world (one made again with another seed) would put them anywhere, even underground.
+        let mut fresh = saved.is_none();
         let saved = saved.map(|mut data| {
             if data.world_seed.is_some_and(|seed| Some(seed) != self.world_seed()) {
                 tracing::info!("§7{name}'s saved place is from another world; they start at the spawn");
                 data.position = spawn;
+                fresh = true;
                 data.bed = None;
+                data.died = None;
                 data.dim = 0;
             }
             data
@@ -1048,7 +1494,12 @@ impl Players {
             xp = data.xp;
             bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));
             spawn_forced = data.respawn_forced;
+            bed_dim = data.bed_dim;
+            died = data.died;
             saved_dim = data.dim;
+            book = data.book;
+            body = data.body;
+            shoulders = data.shoulders;
         }
         members.insert(
             uuid,
@@ -1058,7 +1509,9 @@ impl Players {
                 entity_id,
                 announced: false,
                 motion,
-                look: Look::default(),
+                look: Look { parrots: [0, 1].map(|i: usize| shoulders[i].as_ref().map(variant_of)), ..Look::default() },
+                shoulders,
+                perched: std::time::Instant::now(),
                 properties: Arc::from([]),
                 latency: None,
                 walk_speed: 1.0,
@@ -1066,36 +1519,42 @@ impl Players {
                 flying: false,
                 slots,
                 selected: 0,
-                damage: 0.0,
-                harm: None,
-                axe: false,
+                blow: None,
+                flung: None,
+                fell: 0.0,
+                tired: 0.0,
+                softened: None,
                 travel: None,
-                hit_by: None,
                 xp,
                 xp_changed: false,
                 put: false,
                 slots_changed: Vec::new(),
                 bed,
                 spawn_forced,
+                bed_dim,
+                died,
                 dig: None,
                 dim: saved_dim,
+                fresh,
                 asleep_since: None,
                 effects_in: Vec::new(),
                 dig_speed: 1.0,
+                laid: Vec::new(),
+                sheet: crate::attributes::Sheet::default(),
+                worked_from: 0,
+                body,
                 ignite: 0,
                 food: 20,
                 fed: (0, 0.0),
                 health: 20.0,
+                book,
             },
         );
         drop(members);
         self.inner.wake.notify_one();
-        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None), last_packet: std::sync::atomic::AtomicI32::new(-1), game_protocol: std::sync::atomic::AtomicI32::new(titan_protocol::PROTOCOL_VERSION) })
+        Ok(PlayerSlot { players: self, uuid, name: name.to_owned(), entity_id, joined: std::time::Instant::now(), address: Mutex::new(None), last_packet: std::sync::atomic::AtomicI32::new(-1), game_protocol: std::sync::atomic::AtomicI32::new(titan_protocol::PROTOCOL_VERSION), off_hand: std::sync::atomic::AtomicBool::new(false) })
     }
 }
-
-/// Who hit a player (an entity id) and the direction of the push.
-pub type Hit = (i32, (f64, f64));
 
 /// A player's place on the server, held from login until disconnect.
 pub struct PlayerSlot<'a> {
@@ -1109,6 +1568,25 @@ pub struct PlayerSlot<'a> {
     last_packet: std::sync::atomic::AtomicI32,
     /// The protocol of the player's own game (another version's, when it is translated).
     game_protocol: std::sync::atomic::AtomicI32,
+    /// Whether what is being done is done with the off hand (see [`PlayerSlot::using`]).
+    off_hand: std::sync::atomic::AtomicBool,
+}
+
+/// The hotbar number that stands for the off hand: its key (45) follows on from the ninth slot's.
+pub const OFF_HAND: u8 = 9;
+
+/// How a player's own inventory numbers a hand: the hotbar from 0, the off hand 40.
+pub fn shown_slot(hand: u8) -> i32 {
+    if hand >= OFF_HAND { 40 } else { i32::from(hand) }
+}
+
+/// While it lives, what the player "holds" is what the hand it was made for holds.
+pub struct Using<'a>(&'a PlayerSlot<'a>);
+
+impl Drop for Using<'_> {
+    fn drop(&mut self) {
+        self.0.off_hand.store(false, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 impl PlayerSlot<'_> {
@@ -1140,6 +1618,13 @@ impl PlayerSlot<'_> {
     /// 0 survival, 1 creative, 2 adventure, 3 spectator.
     pub fn game_mode(&self) -> i32 {
         self.players.members().get(&self.uuid).map_or(1, |m| m.game_mode)
+    }
+
+    /// Whether what the player uses is used up, worn or tiring: in survival and adventure,
+    /// not in creative or spectator (the game's `hasInfiniteMaterials`, and for tiring, its
+    /// invulnerable players).
+    pub fn spends(&self) -> bool {
+        matches!(self.game_mode(), 0 | 2)
     }
 
     /// Sets the skin textures other players will see.
@@ -1223,6 +1708,60 @@ impl PlayerSlot<'_> {
         self.players.members().get_mut(&self.uuid).map(|m| std::mem::take(&mut m.effects_in)).unwrap_or_default()
     }
 
+    /// What an attribute of theirs comes to.
+    pub fn attribute(&self, name: &str) -> f64 {
+        self.players.attribute(self.uuid, name)
+    }
+
+    /// Whether a block is in their reach.
+    pub fn reaches(&self, block: (i32, i32, i32)) -> bool {
+        crate::building::within_reach(self.position(), block, self.attribute("block_interaction_range") - 4.5)
+    }
+
+    pub fn on_ground(&self) -> bool {
+        self.players.members().get(&self.uuid).is_none_or(|m| m.motion.on_ground)
+    }
+
+    /// Takes on what their effects lay on their attributes.
+    pub fn lay_effects(&self, laid: Vec<(&'static str, crate::attributes::Laid)>) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            let cold = m.laid.iter().find(|l| l.1.0 == COLD).cloned();
+            m.laid = laid;
+            m.laid.extend(cold);
+            m.worked_from = 0;
+        }
+    }
+
+    /// How far they are frozen through (0 to 1), which slows them.
+    pub fn set_frozen(&self, part: f64) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.laid.retain(|l| l.1.0 != COLD);
+            if part > 0.0 {
+                m.laid.push(("movement_speed", (COLD.to_owned(), -0.05 * part, 0)));
+            }
+            m.worked_from = 0;
+        }
+    }
+
+    /// Their game starts afresh (another dimension, or after dying) and has to be told of all their attributes again.
+    pub fn forget_attributes(&self) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.sheet = crate::attributes::Sheet::default();
+            m.worked_from = 0;
+        }
+    }
+
+    /// Their health, hunger and effects as they were saved.
+    pub fn body(&self) -> Option<crate::vitals::Body> {
+        self.players.members().get(&self.uuid).and_then(|m| m.body.clone())
+    }
+
+    pub fn set_body(&self, body: crate::vitals::Body) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.body = Some(body);
+        }
+    }
+
     /// How fast the player digs, from their effects.
     pub fn dig_speed(&self) -> f32 {
         self.players.members().get(&self.uuid).map_or(1.0, |m| m.dig_speed)
@@ -1262,6 +1801,14 @@ impl PlayerSlot<'_> {
         self.uuid
     }
 
+    /// The items the player has that are not in `seen` yet (they are put in it), and in
+    /// how many places they have anything.
+    pub fn new_items(&self, seen: &mut std::collections::HashSet<i32>) -> (Vec<i32>, usize) {
+        let members = self.players.members();
+        let Some(m) = members.get(&self.uuid) else { return (Vec::new(), 0) };
+        (m.slots.values().filter_map(|s| crate::container::item_of(s)).filter(|i| seen.insert(*i)).collect(), m.slots.len())
+    }
+
     /// Inventory slots the server changed, with what is in them now, for the client.
     pub fn take_slot_changes(&self) -> Vec<(u8, Vec<u8>)> {
         let mut members = self.players.members();
@@ -1288,15 +1835,35 @@ impl PlayerSlot<'_> {
         self.players.members().get(&self.uuid).map_or(0, |m| m.xp)
     }
 
-    pub fn set_bed(&self, bed: Option<(f64, f64, f64)>) {
+    /// The bed or respawn anchor they come back to, and the dimension it is in.
+    pub fn set_bed(&self, bed: Option<(f64, f64, f64)>, dim: u8) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.bed = bed;
+            m.bed_dim = dim;
             m.spawn_forced = false;
         }
     }
 
     pub fn bed(&self) -> Option<(f64, f64, f64)> {
         self.players.members().get(&self.uuid).and_then(|m| m.bed)
+    }
+
+    /// The player died here, in dimension `dim`.
+    pub fn died_at(&self, dim: u8) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.died = Some((dim, (m.motion.x.floor() as i32, m.motion.y.floor() as i32, m.motion.z.floor() as i32)));
+        }
+    }
+
+    /// Where the player last died, as clients are told.
+    pub fn last_death(&self) -> Option<(String, (i32, i32, i32))> {
+        let (dim, at) = self.players.members().get(&self.uuid)?.died?;
+        Some((crate::land::name_of(dim).to_owned(), at))
+    }
+
+    /// The dimension the place they come back to is in.
+    pub fn bed_dim(&self) -> u8 {
+        self.players.members().get(&self.uuid).map_or(0, |m| m.bed_dim)
     }
 
     /// Whether the spot they come back to was set by `/spawnpoint`, so no bed need be there.
@@ -1325,7 +1892,7 @@ impl PlayerSlot<'_> {
     pub fn armour(&self) -> (f32, f32) {
         let members = self.players.members();
         let Some(m) = members.get(&self.uuid) else { return (0.0, 0.0) };
-        crate::combat::armour((5..=8u8).filter_map(|s| m.slots.get(&s)).filter_map(|raw| crate::container::item_of(raw)).filter_map(crate::drops::item_name))
+        (m.sheet.value("armor").floor() as f32, m.sheet.value("armor_toughness") as f32)
     }
 
     /// The names of what the player wears.
@@ -1342,17 +1909,28 @@ impl PlayerSlot<'_> {
     }
 
     /// Whether the blow just taken was from an axe (and forgets it).
-    pub fn take_axe(&self) -> bool {
-        self.players.members().get_mut(&self.uuid).is_some_and(|m| std::mem::take(&mut m.axe))
+    /// What has struck them since the last call.
+    pub fn take_blow(&self) -> Option<Blow> {
+        self.players.members().get_mut(&self.uuid).and_then(|m| m.blow.take())
     }
 
+    #[cfg(test)]
     pub fn take_harm(&self) -> Option<(f32, &'static str)> {
-        self.players.members().get_mut(&self.uuid).and_then(|m| m.harm.take())
+        self.take_blow().map(|b| (b.amount, b.cause))
     }
 
-    /// Damage others have dealt since the last call.
-    pub fn take_damage(&self) -> (f32, Option<Hit>) {
-        self.players.members().get_mut(&self.uuid).map_or((0.0, None), |m| (std::mem::take(&mut m.damage), m.hit_by.take()))
+    pub fn take_softened(&self) -> Option<f64> {
+        self.players.members().get_mut(&self.uuid).and_then(|m| m.softened.take())
+    }
+
+    pub fn take_tired(&self) -> f32 {
+        self.players.members().get_mut(&self.uuid).map_or(0.0, |m| std::mem::take(&mut m.tired))
+    }
+
+    pub fn set_fell(&self, fell: f64) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.fell = fell;
+        }
     }
 
     /// The player started or stopped swimming.
@@ -1379,33 +1957,17 @@ impl PlayerSlot<'_> {
         self.players.members().get(&self.uuid).is_some_and(|m| m.look.sprinting)
     }
 
-    /// Wears the tool in hand by `uses`; returns the stack to show in that slot
-    /// (empty if it broke) and whether it broke, or `None` if nothing changed.
-    pub fn wear_selected(&self, uses: u32) -> Option<(Vec<u8>, bool)> {
-        let key = 36 + self.selected_hotbar();
-        self.wear_slot(key, uses)
+    /// Uses the off hand (or not) for all that asks what is held, until the result is dropped.
+    pub fn using(&self, off_hand: bool) -> Using<'_> {
+        self.off_hand.store(off_hand, std::sync::atomic::Ordering::Relaxed);
+        Using(self)
     }
 
-    /// Wears what is in an inventory slot (36 to 44 the hotbar, 45 the other hand) by `uses`,
-    /// as [`wear_selected`](Self::wear_selected).
-    pub fn wear_slot(&self, key: u8, uses: u32) -> Option<(Vec<u8>, bool)> {
-        let mut members = self.players.members();
-        let m = members.get_mut(&self.uuid)?;
-        match crate::wear::wear(m.slots.get(&key)?, uses) {
-            crate::wear::Wear::Same => None,
-            crate::wear::Wear::Worn(stack) => {
-                m.slots.insert(key, stack.clone());
-                Some((stack, false))
-            }
-            crate::wear::Wear::Broken => {
-                m.slots.remove(&key);
-                Some((vec![0], true))
-            }
-        }
-    }
-
-    /// The hotbar slot (0 to 8) the player has selected.
+    /// The hotbar slot (0 to 8) the player has selected, or [`OFF_HAND`] while that is used.
     pub fn selected_hotbar(&self) -> u8 {
+        if self.off_hand.load(std::sync::atomic::Ordering::Relaxed) {
+            return OFF_HAND;
+        }
         self.players.members().get(&self.uuid).map_or(0, |m| m.selected)
     }
 
@@ -1486,39 +2048,6 @@ impl PlayerSlot<'_> {
         }
     }
 
-    /// Takes one of the first stack of any of `names`: the off hand first,
-    /// then the hotbar, then the rest of the inventory (as a bow finds its
-    /// arrows). Returns the slot as `SetPlayerInventory` numbers it, what is
-    /// left there, and the item's name.
-    pub fn take_one_of(&self, names: &[&str]) -> Option<(i32, Vec<u8>, &'static str)> {
-        let mut members = self.players.members();
-        let member = members.get_mut(&self.uuid)?;
-        for key in std::iter::once(45u8).chain(36..=44).chain(9..=35) {
-            let Some(stack) = member.slots.get(&key) else { continue };
-            let Some(name) = crate::container::item_of(stack).and_then(crate::drops::item_name) else { continue };
-            if !names.contains(&name) {
-                continue;
-            }
-            let left = crate::drops::one_less(stack)?;
-            match &left {
-                Some(rest) => member.slots.insert(key, rest.clone()),
-                None => member.slots.remove(&key),
-            };
-            let slot = match key {
-                45 => 40,
-                36..=44 => i32::from(key - 36),
-                k => i32::from(k),
-            };
-            return Some((slot, left.unwrap_or_else(|| vec![0]), name));
-        }
-        None
-    }
-
-    /// Whether the player carries any of `names`.
-    pub fn carries(&self, names: &[&str]) -> bool {
-        self.players.members().get(&self.uuid).is_some_and(|m| m.slots.values().any(|s| crate::container::item_of(s).and_then(crate::drops::item_name).is_some_and(|n| names.contains(&n))))
-    }
-
     /// Takes one item out of a hotbar slot; returns the stack that is left, as the client writes it.
     pub fn use_one(&self, hotbar: u8) -> Option<Vec<u8>> {
         let mut members = self.players.members();
@@ -1550,6 +2079,12 @@ impl PlayerSlot<'_> {
         self.send_own_look();
     }
 
+    /// Whether an effect hides the player, or outlines them, for everyone to see.
+    pub fn set_veiled(&self, veiled: bool, glowing: bool) {
+        self.update_look(|look| (look.veiled, look.glowing) = (veiled, glowing));
+        self.send_own_look();
+    }
+
     /// The player's settings say which skin layers to show and which hand is main.
     pub fn set_client_info(&self, skin_parts: u8, main_hand: i32) {
         self.update_look(|look| {
@@ -1569,7 +2104,8 @@ impl PlayerSlot<'_> {
                 _ => return,
             }
         };
-        let entries = vec![DataEntry::MainHand(look.main_hand), DataEntry::SkinParts(look.skin_parts)];
+        let mut entries = vec![DataEntry::MainHand(look.main_hand), DataEntry::SkinParts(look.skin_parts)];
+        entries.extend(look.parrot_entries(&[None, None]));
         self.players.send_to(self.entity_id, frame(&SetEntityData { entity_id: self.entity_id, entries }));
     }
 
@@ -1605,7 +2141,7 @@ impl PlayerSlot<'_> {
         me.dim = dim;
         me.motion = Motion::at(pos.0, pos.1, pos.2);
         let gone = frame(&RemoveEntities { entity_ids: vec![self.entity_id] });
-        let _ = self.players.inner.tx.send(Message { frame: gone, except: Some(self.entity_id), only: None, near: None, dim: Some(old) });
+        let _ = self.players.inner.tx.send(Message { frame: gone, except: Some(self.entity_id), only: None, near: None, not_near: None, dim: Some(old) });
         let spawn = SpawnPlayer { entity_id: me.entity_id, uuid: self.uuid, x: pos.0, y: pos.1, z: pos.2, yaw: 0.0, pitch: 0.0 };
         let there = self.players.in_dim(dim);
         there.broadcast_except(frame(&spawn), self.entity_id);
@@ -1621,6 +2157,7 @@ impl PlayerSlot<'_> {
                 spawn: SpawnPlayer { entity_id: m.entity_id, uuid: *id, x: m.motion.base[0], y: m.motion.base[1], z: m.motion.base[2], yaw: m.motion.base_yaw, pitch: m.motion.base_pitch },
                 data: SetEntityData { entity_id: m.entity_id, entries: m.look.entries() },
                 equipment: m.equipment(),
+                attributes: crate::attributes::seen_packet(&m.sheet, m.entity_id),
                 here: true,
             })
             .collect()
@@ -1641,6 +2178,17 @@ impl PlayerSlot<'_> {
 
     /// Where the player's feet are, as last reported by the client.
     /// Moves the player before they have joined (to a safe place to stand).
+    /// Whether the player has never been here before (asked once).
+    pub fn take_fresh(&self) -> bool {
+        self.players.members().get_mut(&self.uuid).is_some_and(|m| std::mem::take(&mut m.fresh))
+    }
+
+    pub fn set_start(&self, at: (f64, f64, f64)) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            (m.motion.x, m.motion.y, m.motion.z) = at;
+        }
+    }
+
     pub fn set_start_height(&self, y: f64) {
         if let Some(m) = self.players.members().get_mut(&self.uuid) {
             m.motion.y = y;
@@ -1656,22 +2204,14 @@ impl PlayerSlot<'_> {
 
     /// The whole stack in the hand the player is holding.
     pub fn held_stack(&self) -> crate::menu::Stack {
-        let members = self.players.members();
-        members.get(&self.uuid).and_then(|m| m.slots.get(&(36 + m.selected))).map_or(crate::menu::Stack::EMPTY, |raw| crate::menu::Stack::from_raw(raw))
-    }
-
-    /// The levels of an enchantment on everything the player wears, added up.
-    pub fn armour_enchantment(&self, name: &str) -> i32 {
-        let members = self.players.members();
-        let Some(m) = members.get(&self.uuid) else { return 0 };
-        (5..=8u8).filter_map(|s| m.slots.get(&s)).map(|raw| crate::enchant::level(&crate::menu::Stack::from_raw(raw), name)).sum()
+        let key = 36 + self.selected_hotbar();
+        self.players.members().get(&self.uuid).and_then(|m| m.slots.get(&key)).map_or(crate::menu::Stack::EMPTY, |raw| crate::menu::Stack::from_raw(raw))
     }
 
     /// The item id in the hand the player is holding, if any.
     pub fn held_item(&self) -> Option<i32> {
-        let members = self.players.members();
-        let m = members.get(&self.uuid)?;
-        crate::container::item_of(m.slots.get(&(36 + m.selected))?)
+        let key = 36 + self.selected_hotbar();
+        crate::container::item_of(self.players.members().get(&self.uuid)?.slots.get(&key)?)
     }
 
     /// Remembers what the client says is in an inventory slot.
@@ -1759,6 +2299,7 @@ impl PlayerSlot<'_> {
                 },
                 data: SetEntityData { entity_id: m.entity_id, entries: m.look.entries() },
                 equipment: m.equipment(),
+                attributes: crate::attributes::seen_packet(&m.sheet, m.entity_id),
                 here: m.dim == mine,
             })
             .collect();
@@ -1799,7 +2340,7 @@ impl Drop for PlayerSlot<'_> {
         let announced = gone.as_ref().is_some_and(|m| m.announced);
         if let (Some(m), Some(dir)) = (&gone, self.players.data_dir()) {
             if m.announced {
-                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: m.spawn_forced, world_seed: self.players.world_seed(), dim: m.dim };
+                let data = m.data(self.players.world_seed());
                 if let Err(e) = data.save(&dir, self.uuid) {
                     warn!("could not save the data of {}: {e}", self.name);
                 }
@@ -1840,22 +2381,6 @@ mod tests {
         let spot = players.members().get(&id(1)).map(|m| (m.motion.x, m.motion.y, m.motion.z)).unwrap();
         assert!(players.nearest_taker(spot, 1.0, (-1.0, 2.0)).is_some());
         assert!(players.nearest_taker((spot.0 + 5.0, spot.1, spot.2), 1.0, (-1.0, 2.0)).is_none());
-    }
-
-    #[test]
-    fn experience_mends_a_mending_tool_first() {
-        let players = Players::new(2);
-        let a = players.reserve(id(1), "A", 1).unwrap();
-        a.announce();
-        let pick = crate::menu::Stack::new(crate::drops::item_named("diamond_pickaxe").unwrap(), 1);
-        let worn = crate::enchant::with_damage(&crate::enchant::apply(&pick, &[(crate::enchant::named("mending").unwrap().id, 1)]), 10);
-        a.record_stack(36, &worn.to_raw());
-        players.award_xp(id(1), 3);
-        let now = crate::menu::Stack::from_raw(&a.inventory().unwrap()[36]);
-        assert_eq!((crate::enchant::damage(&now), a.xp()), (4, 0), "three points mend six uses");
-        players.award_xp(id(1), 5);
-        assert_eq!((crate::enchant::damage(&crate::menu::Stack::from_raw(&a.inventory().unwrap()[36])), a.xp()), (0, 3), "what is left over is kept");
-        assert_eq!(a.take_slot_changes().len(), 2);
     }
 
     #[test]

@@ -145,6 +145,16 @@ impl std::fmt::Debug for Section {
 }
 
 impl Section {
+    /// Whether any block of it may be in one of these states (a bit for each).
+    pub fn may_hold(&self, states: &[u64]) -> bool {
+        let holds = |s: &u16| states[usize::from(*s) / 64] & (1 << (s % 64)) != 0;
+        match self {
+            Self::Uniform(state) => holds(state),
+            Self::Packed(p) => p.palette.iter().any(holds),
+            Self::Raw(_) => true,
+        }
+    }
+
     pub fn get(&self, index: usize) -> u16 {
         match self {
             Self::Uniform(state) => *state,

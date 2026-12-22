@@ -4,12 +4,6 @@ use crate::players::Players;
 use titan_protocol::packets::play::{ArgType, Spec};
 use crate::world::World;
 
-/// One block change: where, and the new state.
-pub type Edit = ((i32, i32, i32), u16);
-
-/// Applies block changes and returns how many changed.
-pub type Editor<'a> = dyn Fn(&[Edit]) -> usize + 'a;
-
 /// What a command may look at.
 pub struct Context<'a> {
     pub players: &'a Players,
@@ -18,8 +12,6 @@ pub struct Context<'a> {
     pub world: &'a World,
     /// Where the player who ran the command is standing.
     pub position: (f64, f64, f64),
-    /// Changes blocks (and tells everyone); returns how many changed.
-    pub edit: Option<&'a Editor<'a>>,
     /// How the server is running, when the command runs on a live server.
     pub stats: Option<&'a crate::stats::Stats>,
     /// The keep-alive round trip of whoever ran the command, in milliseconds.
@@ -28,53 +20,12 @@ pub struct Context<'a> {
     pub server: Option<&'a crate::state::Shared>,
     /// Whether whoever ran the command may use every command (an operator, or the console).
     pub op: bool,
+    /// Who runs it, from where, where a command block, a function or `/execute` does.
+    pub source: Option<&'a crate::script::Source>,
 }
 
 /// The name the console goes by.
 pub const CONSOLE: &str = "Server";
-
-/// `/give <player> <item> [count]`.
-fn give(command: &str, ctx: &Context) -> Vec<String> {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    let (Some(who), Some(item)) = (words.get(1), words.get(2)) else { return vec!["! Usage: /give <player> <item> [count]".to_owned()] };
-    let name = item.strip_prefix("minecraft:").unwrap_or(item);
-    let Some(id) = crate::drops::item_named(name) else { return vec![format!("! There is no item called {item}")] };
-    let count: u32 = match words.get(3).map(|c| c.parse::<u32>()) {
-        None => 1,
-        Some(Ok(n)) if (1..=2304).contains(&n) => n,
-        Some(_) => return vec!["! The count must be between 1 and 2304".to_owned()],
-    };
-    let Some((uuid, spelt)) = ctx.players.uuid_of(who) else { return vec![crate::lang::tr_with("no_player", &[("name", who)])] };
-    let (mut left, size) = (count, crate::iteminfo::max_stack(id));
-    while left > 0 {
-        let n = left.min(size);
-        if !ctx.players.give(uuid, &crate::drops::stack_of(id, n)) {
-            return vec![format!("! {spelt} has no room for {left} more {name}")];
-        }
-        left -= n;
-    }
-    vec![format!("Gave §a{count}§r §f{name}§r to §f{spelt}")]
-}
-
-/// `/xp <player> <points>`.
-fn xp(command: &str, ctx: &Context) -> Vec<String> {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    let (Some(who), Some(points)) = (words.get(1), words.get(2).and_then(|p| p.parse::<u32>().ok().filter(|p| *p <= 1_000_000))) else { return vec!["! Usage: /xp <player> <points up to 1000000>".to_owned()] };
-    let Some((uuid, spelt)) = ctx.players.uuid_of(who) else { return vec![crate::lang::tr_with("no_player", &[("name", who)])] };
-    ctx.players.award_xp(uuid, points);
-    vec![format!("Gave §a{points}§r experience points to §f{spelt}")]
-}
-
-/// `/kill [player]`.
-fn kill(command: &str, ctx: &Context) -> Vec<String> {
-    let who = command.split_whitespace().nth(1).unwrap_or(ctx.name);
-    let Some((uuid, spelt)) = ctx.players.uuid_of(who) else { return vec![crate::lang::tr_with("no_player", &[("name", who)])] };
-    ctx.players.hurt_player(uuid, 1000.0);
-    vec![format!("Killed §f{spelt}")]
-}
-
-/// The most blocks one `/fill` may change.
-const FILL_LIMIT: i64 = 32_768;
 
 /// What each command takes, for tab completion: the client suggests the words
 /// and the kind of value that comes next.
@@ -101,6 +52,8 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
     let position = |name| Spec::arg(name, ArgType::Position, vec![]);
     let simple = |name| Spec::word(name, vec![]);
     let one_player = |name| Spec::word(name, vec![player()]);
+    let rest = || vec![Spec::arg("...", ArgType::Text, vec![])];
+    let then = |name| Spec::word_then(name, rest());
     let player_then_text = |name, text| Spec::word_then(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg(text, ArgType::Text, vec![])])]);
     NAMES
         .iter()
@@ -163,7 +116,7 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                 name,
                 vec![Spec::arg_then("from", ArgType::BlockPos, vec![Spec::arg_then("to", ArgType::BlockPos, vec![Spec::arg("block", ArgType::BlockState, vec![])])])],
             ),
-            "summon" => Spec::word_then(name, vec![Spec::arg_then("creature", ArgType::Word, vec![position("x y z")])]),
+            "summon" => Spec::word_then(name, vec![Spec::arg_then("entity", ArgType::Word, vec![Spec::arg_then("x y z", ArgType::Position, vec![Spec::arg("nbt", ArgType::Text, vec![])])])]),
             "clear" => Spec::word(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg_then("item", ArgType::Word, vec![Spec::arg("most", ArgType::Integer, vec![])])])]),
             "enchant" => Spec::word_then(name, vec![Spec::arg_then("player", ArgType::Player, vec![Spec::arg_then("enchantment", ArgType::Word, vec![Spec::arg("level", ArgType::Integer, vec![])])])]),
             "title" => Spec::word_then(
@@ -184,7 +137,11 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
             "tellraw" => player_then_text(name, "text"),
             "spawnpoint" => Spec::word(name, vec![Spec::arg("player", ArgType::Player, vec![position("x y z")])]),
             "setworldspawn" => Spec::word(name, vec![position("x y z")]),
-            "locate" => Spec::word_then(name, ["village", "stronghold", "monument", "mansion", "fortress", "bastion_remnant", "ancient_city", "trial_chambers", "pillager_outpost", "desert_pyramid", "jungle_pyramid", "swamp_hut", "igloo", "shipwreck", "ocean_ruin", "ruined_portal", "mineshaft", "trail_ruins", "end_city", "buried_treasure"].into_iter().map(simple).collect()),
+            "locate" => {
+                let mut next = vec![Spec::word_then("biome", crate::config_data::registry_names("worldgen/biome").iter().map(|b| simple(b)).collect()), Spec::word_then("structure", vec![Spec::arg("name", ArgType::Text, vec![])])];
+                next.extend(["village", "stronghold", "monument", "mansion", "fortress", "bastion_remnant", "ancient_city", "trial_chambers", "pillager_outpost", "desert_pyramid", "jungle_pyramid", "swamp_hut", "igloo", "shipwreck", "ocean_ruin", "ruined_portal", "mineshaft", "trail_ruins", "end_city", "buried_treasure"].into_iter().map(simple));
+                Spec::word_then(name, next)
+            }
             "worldborder" => Spec::word_then(
                 name,
                 vec![
@@ -244,16 +201,35 @@ pub fn tree(allowed: &dyn Fn(&str) -> bool) -> Vec<Spec> {
                     Spec::word_then("set", vec![Spec::arg_then("id", ArgType::Word, ["name", "color", "style", "value", "max", "visible", "players"].into_iter().map(|f| Spec::word_then(f, vec![Spec::arg("value", ArgType::Text, vec![])])).collect())]),
                 ],
             ),
+            // Those with a grammar of their own: the first words, then the rest as text.
+            "execute" => Spec::word_then(name, ["run", "if", "unless", "as", "at", "store", "positioned", "rotated", "facing", "align", "anchored", "in", "on", "summon"].into_iter().map(then).collect()),
+            "data" => Spec::word_then(name, ["get", "merge", "modify", "remove"].into_iter().map(then).collect()),
+            "schedule" => Spec::word_then(name, ["function", "clear"].into_iter().map(then).collect()),
+            "return" => Spec::word_then(name, vec![Spec::arg("value", ArgType::Integer, vec![]), simple("fail"), then("run")]),
+            "tick" => Spec::word_then(name, vec![simple("query"), simple("freeze"), simple("unfreeze"), then("rate"), Spec::word("step", rest()), Spec::word_then("sprint", rest())]),
+            "random" => Spec::word_then(name, ["value", "roll", "reset"].into_iter().map(then).collect()),
+            "forceload" => Spec::word_then(name, vec![then("add"), then("remove"), Spec::word("query", rest())]),
+            "loot" => Spec::word_then(name, ["give", "insert", "spawn", "replace"].into_iter().map(then).collect()),
+            "advancement" => Spec::word_then(name, ["grant", "revoke"].into_iter().map(then).collect()),
+            "recipe" => Spec::word_then(name, ["give", "take"].into_iter().map(then).collect()),
+            "place" => Spec::word_then(name, ["feature", "jigsaw", "structure", "template"].into_iter().map(then).collect()),
+            "stopwatch" => Spec::word_then(name, ["create", "query", "restart", "remove"].into_iter().map(then).collect()),
+            "waypoint" => Spec::word_then(name, vec![simple("list"), then("modify")]),
+            "item" => Spec::word_then(name, vec![then("replace")]),
+            "datapack" => Spec::word_then(name, vec![simple("list"), then("enable"), then("disable")]),
+            "experience" => Spec::word_then(name, ["add", "set", "query"].into_iter().map(then).collect()),
+            "clone" | "fillbiome" | "tag" | "damage" | "ride" | "rotate" | "playsound" | "stopsound" | "trigger" | "attribute" | "function" | "spreadplayers" => Spec::word_then(name, rest()),
+            "spectate" | "swing" => Spec::word(name, rest()),
             _ => Spec::word(name, vec![]),
         })
         .collect()
 }
 
 /// The commands announced to clients; keep in sync with [`run`].
-pub const NAMES: [&str; 72] = ["op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team"];
+pub const NAMES: [&str; 102] = ["waypoint", "op", "deop", "kick", "ban", "pardon", "unban", "banlist", "whitelist", "msg", "tell", "w", "r", "broadcast", "bc", "stop", "save-all", "reload", "plugins", "pl", "ops", "xp", "give", "kill", "time", "day", "night", "noon", "midnight", "weather", "sun", "rain", "thunder", "speed", "tp", "teleport", "say", "me", "help", "list", "light", "seed", "tps", "mspt", "lag", "memory", "uptime", "ping", "version", "gamemode", "gm", "gmc", "gms", "gmsp", "gma", "setblock", "fill", "particle", "gamerule", "difficulty", "effect", "summon", "clear", "enchant", "title", "tellraw", "spawnpoint", "setworldspawn", "locate", "worldborder", "bossbar", "scoreboard", "team", "execute", "data", "function", "schedule", "return", "tag", "damage", "tick", "random", "ride", "rotate", "clone", "playsound", "stopsound", "forceload", "loot", "trigger", "attribute", "advancement", "recipe", "spectate", "fillbiome", "place", "swing", "stopwatch", "spreadplayers", "item", "datapack", "experience"];
 
 /// What `/help` lists: the topic, how to type it, what it does, and other names it goes by.
-const HELP: [(&str, &str, &str, &str); 52] = [
+const HELP: [(&str, &str, &str, &str); 81] = [
     ("Chat", "/help [page | topic | command]", "this list, or one topic or command in full", "/?"),
     ("Chat", "/list", "who is online", ""),
     ("Chat", "/msg <player> <message>", "tell one player something privately", "/tell, /w"),
@@ -265,7 +241,7 @@ const HELP: [(&str, &str, &str, &str); 52] = [
     ("Player", "/tp <x y z | player> [x y z | player]", "teleport yourself or another player (~ means here)", "/teleport"),
     ("Player", "/speed <0-10> [walk|fly] [player]", "how fast a player walks or flies (1 is normal)", ""),
     ("Player", "/give <player> <item> [count]", "put items in a player's inventory", ""),
-    ("Player", "/xp <player> <points>", "give a player experience points", ""),
+    ("Player", "/xp <add|set|query> <player> <amount> [points|levels]", "give a player experience, or ask how much they have", "/experience"),
     ("Player", "/effect <give|clear> <player> [effect] [seconds] [level]", "give a player an effect (e.g. speed 60 2), or take them away", ""),
     ("Player", "/kill [player]", "kill a player in survival or adventure", ""),
     ("Player", "/clear [player] [item] [most]", "take items out of a player's inventory", ""),
@@ -281,7 +257,7 @@ const HELP: [(&str, &str, &str, &str); 52] = [
     ("World", "/scoreboard <objectives|players> ...", "scores, shown in the sidebar, the player list or below names", ""),
     ("World", "/team <list|add|remove|empty|join|leave|modify> ...", "teams: colours, prefixes, friendly fire, name tags", ""),
     ("World", "/time <set|add|query> [value]", "day, noon, night, midnight or a number of ticks", "/day, /noon, /night, /midnight"),
-    ("World", "/weather <clear|rain|thunder>", "change the weather", "/sun, /rain, /thunder"),
+    ("World", "/weather <clear|rain|thunder> [time]", "change the weather", "/sun, /rain, /thunder"),
     ("World", "/setblock <x y z> <block>", "change one block, e.g. oak_stairs[facing=east]", ""),
     ("World", "/fill <x y z> <x y z> <block>", "fill a box with a block (up to 32768)", ""),
     ("World", "/particle <name> [x y z] [dx dy dz] [speed] [count] [details]", "show particles, e.g. /particle dust ~ ~1 ~ 0.5 0.5 0.5 0 40 ff0000", ""),
@@ -289,6 +265,35 @@ const HELP: [(&str, &str, &str, &str); 52] = [
     ("World", "/difficulty [peaceful|easy|normal|hard]", "show or set the difficulty", ""),
     ("World", "/seed", "the number this world was made from", ""),
     ("World", "/light", "the light level where you stand", ""),
+    ("World", "/clone <from> <to> <destination> [masked|filtered <block>] [force|move]", "copy a box of blocks, with what they hold", ""),
+    ("World", "/fillbiome <from> <to> <biome> [replace <biome>]", "change the biome of a box", ""),
+    ("World", "/place <feature|structure|jigsaw|template> <name> [x y z]", "put down a tree, a village... e.g. /place structure igloo", ""),
+    ("World", "/forceload <add|remove|query> [x z] [x z]", "keep chunks loaded with nobody near", ""),
+    ("World", "/loot <give|insert|spawn|replace> ... <loot|kill|mine|fish> ...", "drop or give what a loot table gives", ""),
+    ("Player", "/tag <targets> <add|remove|list> [tag]", "mark players and creatures, for selectors (@e[tag=...])", ""),
+    ("Player", "/damage <target> <amount> [type]", "hurt a player or a creature", ""),
+    ("Player", "/attribute <target> <attribute> <get|base|modifier> ...", "speed, scale, gravity and such", ""),
+    ("Player", "/advancement <grant|revoke> <targets> <only|everything|...> ...", "give or take advancements", ""),
+    ("Player", "/item replace <block|entity> ... <slot> with <item>", "put an item in a slot", ""),
+    ("Player", "/ride <target> <mount|dismount> [vehicle]", "seat a player or a creature on another", ""),
+    ("Player", "/rotate <target> <rotation | facing ...>", "turn a player or a creature", ""),
+    ("Player", "/spectate [target] [player]", "see with another's eyes (spectators)", ""),
+    ("Player", "/spreadplayers <x z> <apart> <range> <teams together> <targets>", "scatter players or creatures", ""),
+    ("Player", "/swing [targets] [hand]", "swing an arm", ""),
+    ("Player", "/recipe <give|take> <players> <recipe|*>", "Put recipes in players' recipe books, or take them out", ""),
+    ("Chat", "/playsound <sound> [source] [players] [x y z] [volume] [pitch]", "play a sound", ""),
+    ("Chat", "/stopsound <players> [source] [sound]", "stop sounds", ""),
+    ("Chat", "/trigger <objective> [add|set <value>]", "change a trigger score of your own", ""),
+    ("Scripts", "/execute <as|at|if|store|...> ... run <command>", "run a command as, at or if something", ""),
+    ("Scripts", "/data <get|merge|modify|remove> <block|entity|storage> ...", "read and change NBT", ""),
+    ("Scripts", "/function <name> [arguments]", "run a data pack's function", ""),
+    ("Scripts", "/schedule <function|clear> <name> [time]", "run a function later", ""),
+    ("Scripts", "/return <value|fail|run ...>", "end a function", ""),
+    ("Scripts", "/datapack <list|enable|disable> [name]", "the data packs of this world", ""),
+    ("Scripts", "/random <value|roll> <range>", "a random number, e.g. /random value 1..6", ""),
+    ("Scripts", "/waypoint <list|modify <player> <color|style>>", "how players show on the locator bar", ""),
+    ("Scripts", "/stopwatch <create|query|restart|remove> <id>", "time things", ""),
+    ("Server", "/tick <query|rate|freeze|unfreeze|step|sprint> ...", "slow, stop or speed up the world", ""),
     ("Server", "/tps", "ticks per second, last 1, 5 and 15 minutes (20 is perfect)", ""),
     ("Server", "/mspt", "how long ticks take (under 50 ms keeps up)", ""),
     ("Server", "/lag", "tick rate, tick time, memory and uptime together", ""),
@@ -367,32 +372,45 @@ fn help(command: &str, ctx: &Context<'_>) -> Vec<String> {
     lines
 }
 
-/// `/gamemode <mode> [player]`, `/gm <mode> [player]` and the shortcuts
-/// `/gmc`, `/gms`, `/gmsp` and `/gma` (which take just a player).
-fn gamemode(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let mut words = command.split_whitespace();
-    let used = words.next().unwrap_or_default().to_ascii_lowercase();
-    let wanted = match used.as_str() {
-        "gmc" => "c",
-        "gms" => "s",
-        "gmsp" => "sp",
-        "gma" => "a",
-        _ => match words.next() {
-            Some(word) => word,
-            None => return vec!["! Usage: /gamemode <creative|survival|spectator|adventure> [player], or /gm c|s|sp|a".to_owned()],
-        },
-    };
-    let (mode, label) = match wanted.to_ascii_lowercase().as_str() {
-        "creative" | "c" => (1, "Creative"),
-        "survival" | "s" => (0, "Survival"),
-        "spectator" | "sp" => (3, "Spectator"),
-        "adventure" | "a" => (2, "Adventure"),
-        other => return vec![format!("! Unknown game mode: {other} (use creative or c, survival or s, spectator or sp, adventure or a)")],
-    };
-    let target = words.next().unwrap_or(ctx.name);
-    match ctx.players.set_game_mode(target, mode) {
-        Some(name) => vec![format!("Set §f{name}§r's game mode to §a{label}§r")],
-        None => vec![crate::lang::tr_with("no_player", &[("name", target)])],
+/// Commands of the game that change something, which other operators hear of.
+const TOLD: [&str; 47] = ["advancement", "ban", "bossbar", "clear", "clone", "damage", "data", "datapack", "deop", "difficulty", "effect", "enchant", "experience", "xp", "fill", "fillbiome", "forceload", "gamemode", "gamerule", "give", "item", "kick", "kill", "op", "pardon", "place", "playsound", "recipe", "reload", "ride", "save-all", "schedule", "scoreboard", "setblock", "setworldspawn", "spawnpoint", "spreadplayers", "stopsound", "summon", "tag", "team", "teleport", "tp", "tick", "time", "weather", "whitelist"];
+
+/// Tells the other operators, and the console with the `log_admin_commands` rule on, what a
+/// player's command did. Returns what the player is to see: nothing of success, with the
+/// `send_command_feedback` rule off.
+pub fn tell_admins(shared: &crate::state::Shared, name: &str, command: &str, lines: Vec<String>) -> Vec<String> {
+    use crate::gamerules::rule;
+    let mut words = command.trim_start_matches('/').split_whitespace().map(str::to_ascii_lowercase);
+    let first = words.next().unwrap_or_default();
+    let first = crate::script::bare(&first).to_owned();
+    let second = words.next();
+    // Only asking changes nothing.
+    let asks = matches!(second.as_deref(), Some("query" | "list" | "get")) || matches!(first.as_str(), "gamerule" | "difficulty") && words.next().is_none() && (first == "gamerule" || second.is_none());
+    let done = TOLD.contains(&first.as_str()) && !asks;
+    let feedback = shared.rules.on(rule::SEND_COMMAND_FEEDBACK);
+    if done {
+        if let Some(line) = lines.iter().find(|l| !l.is_empty() && !l.starts_with("! ") && !l.starts_with("# ")) {
+            let line = titan_protocol::text::strip_codes(line);
+            if feedback {
+                tell_operators(shared, name, &line, Some(name));
+            }
+            if shared.rules.on(rule::LOG_ADMIN_COMMANDS) {
+                tracing::info!("§7[{name}: {line}]");
+            }
+        }
+    }
+    if feedback || !(done || crate::script::NAMES.contains(&first.as_str())) {
+        return lines;
+    }
+    lines.into_iter().filter(|l| l.starts_with("! ")).collect()
+}
+
+/// `[Amy: Set the time to 1000]`, in grey, to every operator but `except`.
+pub fn tell_operators(shared: &crate::state::Shared, name: &str, line: &str, except: Option<&str>) {
+    for player in shared.players.names().into_iter().filter(|n| except != Some(n.as_str()) && crate::access::is_op(n)) {
+        if let Some((id, _)) = shared.players.entity_of(&player) {
+            shared.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::SystemChat::styled(format!("§7§o[{name}: {line}]"))));
+        }
     }
 }
 
@@ -408,6 +426,11 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
     }
     match name.as_str() {
         _ if !allowed(&name, ctx) && !name.is_empty() && NAMES.contains(&name.as_str()) => vec![format!("! You may not use /{name}. Ask an operator (operators are listed in ops.txt).")],
+        // Those that work with one another, for whatever runs them.
+        used if ctx.source.is_none() && (crate::script::NAMES.contains(&crate::script::bare(used)) || used == "scoreboard") => match crate::script::Source::of(ctx) {
+            Some(src) => crate::script::run(&src, command).lines,
+            None => needs_server(),
+        },
         "help" | "?" => help(command, ctx),
         "op" | "deop" => op(command, ctx),
         "ops" => {
@@ -469,8 +492,11 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             Ok(()) => {
                 if let Some(server) = ctx.server {
                     server.plugins.reload(server);
+                    if let Some(server) = server.arc() {
+                        crate::script::reload(&server);
+                    }
                 }
-                vec!["Read ops.txt, banned.txt and whitelist.txt again, and loaded the plugins again. §7(titan.toml is read when the server starts.)".to_owned()]
+                vec!["Read ops.txt, banned.txt and whitelist.txt again, and loaded the plugins and data packs again. §7(titan.toml is read when the server starts.)".to_owned()]
             }
             Err(err) => vec![format!("! {err}")],
         },
@@ -507,16 +533,9 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
             None => vec!["Your ping has not been measured yet; try again in a few seconds.".to_owned()],
         },
         "version" | "about" | "ver" => version(ctx),
-        "gamemode" | "gm" | "gmc" | "gms" | "gmsp" | "gma" => gamemode(command, ctx),
-        "seed" => vec![format!("Seed: §a{}§r (§7{} world§r)", ctx.world.seed() as i64, ctx.world.kind().name())],
-        "setblock" | "fill" => build(command, ctx),
         "particle" => particle(command, ctx),
         "gamerule" => gamerule(command, ctx),
         "difficulty" => difficulty(command, ctx),
-        "effect" => effect(command, ctx),
-        "give" => give(command, ctx),
-        "kill" => kill(command, ctx),
-        "xp" => xp(command, ctx),
         "time" => time(command, ctx),
         "day" => time("time set day", ctx),
         "noon" => time("time set noon", ctx),
@@ -527,12 +546,9 @@ pub fn run(command: &str, ctx: &Context<'_>) -> Vec<String> {
         "rain" => weather("weather rain", ctx),
         "thunder" => weather("weather thunder", ctx),
         "speed" => speed(command, ctx),
-        "tp" | "teleport" => teleport(command, ctx),
-        "say" | "me" => say(command, ctx),
-        "summon" | "clear" | "enchant" | "title" | "tellraw" | "spawnpoint" | "setworldspawn" | "locate" | "worldborder" | "bossbar" | "scoreboard" | "team" => {
-            let words: Vec<&str> = command.split_whitespace().collect();
+        "clear" | "enchant" | "title" | "tellraw" | "spawnpoint" | "setworldspawn" | "locate" | "worldborder" | "bossbar" | "scoreboard" | "team" => {
+            let words: Vec<&str> = crate::script::words(command);
             let done = match name.as_str() {
-                "summon" => crate::admin::summon(&words, ctx),
                 "clear" => crate::admin::clear(&words, ctx),
                 "enchant" => crate::admin::enchant(&words, ctx),
                 "title" => crate::admin::title(command, ctx),
@@ -776,22 +792,22 @@ fn time(command: &str, ctx: &Context<'_>) -> Vec<String> {
 }
 
 fn weather(command: &str, ctx: &Context<'_>) -> Vec<String> {
+    const USAGE: &str = "! Usage: /weather <clear|rain|thunder> [how long, such as 600, 30s or 1d]";
     let Some(server) = ctx.server else { return needs_server() };
-    match command.split_whitespace().nth(1).map(str::to_ascii_lowercase).as_deref() {
-        Some("clear" | "sun") => {
-            server.set_weather(0);
-            vec!["Set the weather to §aclear".to_owned()]
-        }
-        Some("rain") => {
-            server.set_weather(1);
-            vec!["Set the weather to §arain".to_owned()]
-        }
-        Some("thunder") => {
-            server.set_weather(2);
-            vec!["Set the weather to §athunder".to_owned()]
-        }
-        _ => vec!["! Usage: /weather <clear|rain|thunder>".to_owned()],
-    }
+    let mut words = command.split_whitespace().skip(1);
+    let (kind, name) = match words.next().map(str::to_ascii_lowercase).as_deref() {
+        Some("clear" | "sun") => (0, "clear"),
+        Some("rain") => (1, "rain"),
+        Some("thunder") => (2, "thunder"),
+        _ => return vec![USAGE.to_owned()],
+    };
+    let ticks = match words.next().map(|w| crate::script::ticks(&mut crate::script::Reader::new(w), "How long")) {
+        None => None,
+        Some(Ok(n)) => Some(n.clamp(1, i64::from(i32::MAX)) as i32),
+        Some(Err(line)) => return vec![line],
+    };
+    server.skies.set(kind, ticks);
+    vec![format!("Set the weather to §a{name}")]
 }
 
 fn speed(command: &str, ctx: &Context<'_>) -> Vec<String> {
@@ -828,12 +844,12 @@ fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let words: Vec<&str> = command.split_whitespace().skip(1).collect();
     match words.as_slice() {
         [] => {
-            let mut out = vec!["Game rules (§7grey: kept, but not used by Titan yet§r):".to_owned()];
+            let mut out = vec!["Game rules:".to_owned()];
             let listed: Vec<String> = crate::gamerules::RULES
                 .iter()
                 .map(|(rule, ..)| {
                     let value = rules.get(rule).unwrap_or_default();
-                    if crate::gamerules::USED.contains(rule) { format!("{rule}=§a{value}§r") } else { format!("§7{rule}={value}§r") }
+                    format!("{rule}=§a{value}§r")
                 })
                 .collect();
             out.extend(listed.chunks(4).map(|c| c.join(", ")));
@@ -853,50 +869,17 @@ fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 if rule == "immediate_respawn" {
                     server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event: 11, value: if now == "true" { 1.0 } else { 0.0 } }));
                 }
+                if rule == "limited_crafting" {
+                    server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event: 12, value: if now == "true" { 1.0 } else { 0.0 } }));
+                }
                 if rule == "advance_time" {
                     server.players.broadcast_everywhere(server.time_frame());
                 }
-                tracing::info!("§7[{}: set the game rule {rule} to {now}]", ctx.name);
-                let note = if crate::gamerules::USED.contains(&rule) { "" } else { " §7(kept, but Titan does not use it yet)" };
-                vec![format!("Game rule {rule} is now set to: §a{now}§r{note}")]
+                vec![format!("Game rule {rule} is now set to: §a{now}§r")]
             }
             Err(e) => vec![format!("! {e}")],
         },
         _ => vec!["! Usage: /gamerule [rule] [value]".to_owned()],
-    }
-}
-
-/// `/effect give <player> <effect> [seconds] [level]` and `/effect clear <player> [effect]`.
-fn effect(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    const USAGE: &str = "! Usage: /effect give <player> <effect> [seconds] [level], or /effect clear <player> [effect]";
-    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
-    let (action, who) = match words.as_slice() {
-        [action, who, ..] => (*action, *who),
-        _ => return vec![USAGE.to_owned()],
-    };
-    let who = if who == "@s" { ctx.name } else { who };
-    let Some((uuid, name)) = ctx.players.uuid_of(who) else { return vec![format!("! No player called {who}")] };
-    match (action, words.get(2)) {
-        ("give", Some(effect)) => {
-            let Some(id) = crate::effects::effect_id(effect) else { return vec![format!("! No effect called {effect}")] };
-            let seconds: i32 = words.get(3).and_then(|s| s.parse().ok()).unwrap_or(30);
-            let level: u8 = words.get(4).and_then(|s| s.parse::<u8>().ok()).unwrap_or(1).clamp(1, 255);
-            let ticks = if seconds <= 0 { -1 } else { seconds.saturating_mul(20) };
-            ctx.players.give_effect(uuid, crate::effects::Effect { id, amplifier: level - 1, ticks });
-            vec![format!("Gave {} {} to {name}", crate::effects::EFFECTS[usize::from(id)], level)]
-        }
-        ("clear", effect) => {
-            let id = match effect {
-                Some(e) => match crate::effects::effect_id(e) {
-                    Some(id) => id,
-                    None => return vec![format!("! No effect called {e}")],
-                },
-                None => 255,
-            };
-            ctx.players.give_effect(uuid, crate::effects::Effect { id, amplifier: 0, ticks: 0 });
-            vec![format!("Took effects away from {name}")]
-        }
-        _ => vec![USAGE.to_owned()],
     }
 }
 
@@ -956,59 +939,6 @@ fn particle(command: &str, ctx: &Context<'_>) -> Vec<String> {
     let Some(options) = crate::particles::options(server, name, details) else { return vec![format!("! {name} needs details /particle cannot give")] };
     crate::particles::show_with(server, id, options, pos, spread, speed, count);
     vec![format!("Showing {count} {name}")]
-}
-
-fn teleport(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    const USAGE: &str = "! Usage: /tp <x> <y> <z>, /tp <player>, /tp <player> <x> <y> <z> or /tp <player> <player>";
-    let words: Vec<&str> = command.split_whitespace().skip(1).collect();
-    let spot = |args: &[&str], here: (f64, f64, f64)| -> Result<(f64, f64, f64), String> {
-        let one = |text: &str, at: f64| -> Result<f64, String> {
-            match text.strip_prefix('~') {
-                Some("") => Ok(at),
-                Some(rest) => rest.parse::<f64>().map(|d| at + d).map_err(|_| format!("! Not a number: {text}")),
-                None => text.parse::<f64>().map_err(|_| format!("! Not a number: {text}")),
-            }
-        };
-        Ok((one(args[0], here.0)?, one(args[1], here.1)?, one(args[2], here.2)?))
-    };
-    let (who, to): (&str, (f64, f64, f64)) = match words.as_slice() {
-        [x, y, z] => match spot(&[x, y, z], ctx.position) {
-            Ok(p) => (ctx.name, p),
-            Err(e) => return vec![e],
-        },
-        [name] => match ctx.players.position_of(name) {
-            Some((_, p)) => (ctx.name, p),
-            None => return vec![crate::lang::tr_with("no_player", &[("name", name)])],
-        },
-        [who, other] => match ctx.players.position_of(other) {
-            Some((_, p)) => (*who, p),
-            None => return vec![crate::lang::tr_with("no_player", &[("name", other)])],
-        },
-        [who, x, y, z] => {
-            let here = ctx.players.position_of(who).map_or(ctx.position, |p| p.1);
-            match spot(&[x, y, z], here) {
-                Ok(p) => (*who, p),
-                Err(e) => return vec![e],
-            }
-        }
-        _ => return vec![USAGE.to_owned()],
-    };
-    match ctx.players.teleport(who, to) {
-        Some(name) => vec![format!("Teleported §f{name}§r to §a{:.1} {:.1} {:.1}", to.0, to.1, to.2)],
-        None => vec![crate::lang::tr_with("no_player", &[("name", who)])],
-    }
-}
-
-fn say(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let text = command.split_once(char::is_whitespace).map_or("", |(_, rest)| rest.trim());
-    if text.is_empty() {
-        return vec!["! Usage: /say <message>".to_owned()];
-    }
-    let used = command.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
-    let line = if used == "me" { format!("* {} {text}", ctx.name) } else { format!("[{}] {text}", ctx.name) };
-    tracing::info!("{line}");
-    ctx.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::SystemChat::new(line)));
-    Vec::new()
 }
 
 fn needs_server() -> Vec<String> {
@@ -1116,67 +1046,25 @@ fn lag(ctx: &Context<'_>) -> Vec<String> {
     lines
 }
 
-/// One coordinate: a number, or `~` / `~n` relative to where the player stands.
-fn coordinate(text: &str, here: f64) -> Result<i32, String> {
-    let bad = || format!("Not a coordinate: {text}");
-    match text.strip_prefix('~') {
-        Some("") => Ok(here.floor() as i32),
-        Some(offset) => Ok(here.floor() as i32 + offset.parse::<i32>().map_err(|_| bad())?),
-        None => text.parse().map_err(|_| bad()),
-    }
-}
-
-fn corner(args: &[&str], at: (f64, f64, f64)) -> Result<(i32, i32, i32), String> {
-    Ok((coordinate(args[0], at.0)?, coordinate(args[1], at.1)?, coordinate(args[2], at.2)?))
-}
-
-/// `/setblock x y z block` and `/fill x1 y1 z1 x2 y2 z2 block`.
-fn build(command: &str, ctx: &Context<'_>) -> Vec<String> {
-    let words: Vec<&str> = command.split_whitespace().collect();
-    let fill = words[0] == "fill";
-    let (usage, count) = if fill {
-        ("Usage: /fill <x1> <y1> <z1> <x2> <y2> <z2> <block>", 8)
-    } else {
-        ("Usage: /setblock <x> <y> <z> <block>", 5)
-    };
-    if words.len() != count {
-        return vec![format!("! {usage}")];
-    }
-    let Some(edit) = ctx.edit else { return vec!["! Building commands are not available here.".to_owned()] };
-    let run = || -> Result<String, String> {
-        let from = corner(&words[1..4], ctx.position)?;
-        let to = if fill { corner(&words[4..7], ctx.position)? } else { from };
-        let state = ctx.world.blocks().parse_state(words[count - 1])?;
-        let span = |a: i32, b: i32| (a.min(b), a.max(b));
-        let ((x0, x1), (y0, y1), (z0, z1)) = (span(from.0, to.0), span(from.1, to.1), span(from.2, to.2));
-        let volume = i64::from(x1 - x0 + 1) * i64::from(y1 - y0 + 1) * i64::from(z1 - z0 + 1);
-        let limit = ctx.server.map_or(FILL_LIMIT, |s| i64::from(s.rules.number(crate::gamerules::rule::MAX_BLOCK_MODIFICATIONS)));
-        if volume > limit {
-            return Err(format!("That is {volume} blocks; the limit is {limit} (the max_block_modifications rule)."));
-        }
-        let mut cells = Vec::with_capacity(volume as usize);
-        for x in x0..=x1 {
-            for y in y0..=y1 {
-                for z in z0..=z1 {
-                    cells.push(((x, y, z), state));
-                }
-            }
-        }
-        let changed = edit(&cells);
-        Ok(if changed == 0 { "§eNothing changed: those blocks already match.".to_owned() } else { format!("§aChanged §f{changed}§a blocks.") })
-    };
-    vec![run().unwrap_or_else(|e| format!("! {e}"))]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
+    fn what_a_player_hears_of_a_command_goes_by_the_rules() {
+        let shared = crate::script::tests::flat(None);
+        let said = |command: &str| tell_admins(&shared, "Amy", command, vec!["Done".to_owned(), "! But not that".to_owned()]).len();
+        assert_eq!(said("time set day"), 2);
+        shared.rules.set("send_command_feedback", "false").unwrap();
+        assert_eq!(said("time set day"), 1, "only what went wrong");
+        assert_eq!(said("tps"), 2, "Titan's own still answer");
+    }
+
+    #[test]
     fn players_who_are_not_operators_get_only_the_public_commands() {
         let players = Players::new(4);
         let world = World::new(0, crate::world::WorldBlocks::load());
-        let ctx = Context { players: &players, name: "Guest", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: false };
+        let ctx = Context { players: &players, name: "Guest", world: &world, position: (0.5, -60.0, 0.5), stats: None, latency: None, server: None, op: false, source: None };
         assert!(run("give Guest diamond 64", &ctx)[0].contains("You may not use /give"));
         assert!(run("stop", &ctx)[0].contains("You may not use /stop"));
         assert!(run("list", &ctx)[0].contains("players online"));
@@ -1191,7 +1079,7 @@ mod tests {
     fn private_messages_go_to_the_one_player_and_can_be_answered() {
         let players = Players::new(4);
         let world = World::new(0, crate::world::WorldBlocks::load());
-        let ctx = Context { players: &players, name: "Amy", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: false };
+        let ctx = Context { players: &players, name: "Amy", world: &world, position: (0.5, -60.0, 0.5), stats: None, latency: None, server: None, op: false, source: None };
         assert!(run("msg Nobody hi", &ctx)[0].contains("Nobody"));
         assert_eq!(run("msg Server hello there", &ctx), vec!["§7§oYou whisper to Server: hello there".to_owned()]);
         let console = Context { name: CONSOLE, op: true, ..ctx };
@@ -1200,6 +1088,22 @@ mod tests {
     }
     use crate::world::WorldBlocks;
     use uuid::Uuid;
+
+    /// A running flat server with a player on it, for commands that need one.
+    fn server(name: &str) -> std::sync::Arc<crate::state::Shared> {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, plugins: false, ..Default::default() };
+        let shared = crate::state::Shared::new(config, Default::default()).unwrap().with_nether().unwrap();
+        let slot = shared.players.reserve(Uuid::from_u128(1), name, 1).unwrap();
+        slot.announce();
+        std::mem::forget(slot);
+        shared
+    }
+
+    /// Runs a command there as an operator of that name.
+    fn on(shared: &crate::state::Shared, name: &str, position: (f64, f64, f64), command: &str) -> String {
+        let ctx = Context { players: &shared.players, name, world: &shared.world, position, stats: None, latency: None, server: Some(shared), op: true, source: None };
+        plain(run(command, &ctx)).join(" ")
+    }
 
     /// Reply lines without their colour codes.
     fn plain(lines: Vec<String>) -> Vec<String> {
@@ -1210,7 +1114,7 @@ mod tests {
     fn list_and_help_and_unknown() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: true };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), stats: None, latency: None, server: None, op: true, source: None };
         let a = players.reserve(Uuid::from_u128(1), "Zed", 1).unwrap();
         let b = players.reserve(Uuid::from_u128(2), "Amy", 2).unwrap();
         let _rx = players.subscribe();
@@ -1236,14 +1140,16 @@ mod tests {
     fn new_commands_check_their_words() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: true };
+        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), stats: None, latency: None, server: None, op: true, source: None };
         assert!(run("speed", &ctx)[0].starts_with("! Usage"));
         assert!(run("speed 11", &ctx)[0].starts_with("! Usage"));
         assert!(run("speed 2 nobody", &ctx)[0].contains("No player called nobody"));
-        assert!(run("tp 1 2 3 4 5", &ctx)[0].starts_with("! Usage"));
-        assert!(run("tp a b c", &ctx)[0].contains("Not a number"));
-        assert!(run("tp nobody", &ctx)[0].contains("No player called nobody"));
-        assert!(run("say", &ctx)[0].starts_with("! Usage"));
+        let shared = server("Zed");
+        let zed = |line: &str| on(&shared, "Zed", (0.5, -60.0, 0.5), line);
+        assert!(zed("tp").starts_with("! Usage"));
+        assert!(zed("tp 1 2 x").contains("Not a coordinate"));
+        assert!(zed("tp nobody").contains("No player called nobody"));
+        assert!(zed("say").starts_with("! Usage"));
         assert!(run("time set day", &ctx)[0].contains("running server") || run("time set day", &ctx)[0].starts_with('!'));
     }
 
@@ -1251,7 +1157,7 @@ mod tests {
     fn light_reports_the_light_at_the_players_feet() {
         let players = Players::new(8);
         let world = World::new(0, WorldBlocks::load());
-        let at = |position| Context { players: &players, name: "Tester", world: &world, position, edit: None, stats: None, latency: None, server: None, op: true };
+        let at = |position| Context { players: &players, name: "Tester", world: &world, position, stats: None, latency: None, server: None, op: true, source: None };
         let outside = run("light", &at((0.5, -60.0, 0.5)));
         assert!(plain(outside.clone())[0].contains("-60") && plain(outside.clone())[0].contains("sky 15, block 0"), "{outside:?}");
         let buried = run("light", &at((0.5, -62.5, 0.5)));
@@ -1261,67 +1167,52 @@ mod tests {
 
     #[test]
     fn setblock_and_fill_parse_and_limit() {
-        let players = Players::new(8);
-        let world = World::new(0, WorldBlocks::load());
-        let log = std::cell::RefCell::new(Vec::new());
-        let edit = |cells: &[((i32, i32, i32), u16)]| {
-            log.borrow_mut().extend_from_slice(cells);
-            cells.len()
-        };
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (10.5, -60.0, 20.5), edit: Some(&edit), stats: None, latency: None, server: None, op: true };
-        assert_eq!(plain(run("setblock ~ ~1 ~-2 stone", &ctx)), ["Changed 1 blocks."]);
-        assert_eq!(log.borrow().as_slice(), [((10, -59, 18), 1)]);
-        log.borrow_mut().clear();
-        assert_eq!(plain(run("fill 0 0 0 1 1 1 minecraft:stone", &ctx)), ["Changed 8 blocks."]);
-        assert!(run("fill 0 0 0 100 100 100 stone", &ctx)[0].contains("limit"));
-        assert!(run("setblock 0 0 0 nonsense", &ctx)[0].contains("Unknown block"));
-        assert!(run("setblock 0 0 x stone", &ctx)[0].contains("Not a coordinate"));
-        assert!(run("fill 1 2", &ctx)[0].starts_with("! Usage"));
-        let stairs = run("setblock 0 0 0 oak_stairs[facing=east,half=top]", &ctx);
-        assert_eq!(plain(stairs), ["Changed 1 blocks."]);
-        let state = log.borrow().last().unwrap().1;
-        let b = world.blocks();
-        assert_eq!(b.def_of(state).unwrap().get(state, "facing"), Some("east"));
-        assert!(run("setblock 0 0 0 oak_stairs[facing=up]", &ctx)[0].contains("can be"));
-        assert!(run("setblock 0 0 0 stone[a=b]", &ctx)[0].contains("no properties"));
+        let shared = server("Zed");
+        let zed = |line: &str| on(&shared, "Zed", (10.5, -40.0, 20.5), line);
+        let blocks = shared.world.blocks();
+        assert_eq!(zed("setblock ~ ~1 ~-2 stone"), "Changed the block at 10, -39, 18");
+        assert_eq!(shared.world.block_at(10, -39, 18), Some(1));
+        assert_eq!(zed("fill 0 0 0 1 1 1 minecraft:stone"), "Changed 8 blocks.");
+        assert!(zed("fill 0 0 0 100 100 100 stone").contains("limit"));
+        assert!(zed("setblock 0 0 0 nonsense").contains("Unknown block"));
+        assert!(zed("setblock 0 0 x stone").contains("Not a coordinate"));
+        assert!(zed("fill 1 2").starts_with('!'));
+        zed("setblock 0 0 0 oak_stairs[facing=east,half=top]");
+        let state = shared.world.block_at(0, 0, 0).unwrap();
+        assert_eq!((blocks.name_of(state), blocks.property(state, "facing"), blocks.property(state, "half")), ("oak_stairs", Some("east"), Some("top")));
+        assert!(zed("setblock 0 0 0 oak_stairs[facing=up]").contains("can be"));
+        assert!(zed("setblock 0 0 0 stone[a=b]").contains("no property a"));
+        assert_eq!(zed("setblock 0 0 0 air"), "Changed the block at 0, 0, 0");
     }
 
     #[test]
     fn gamemode_checks_its_words() {
-        let players = Players::new(2);
-        let world = World::new(0, WorldBlocks::load());
-        let ctx = Context { players: &players, name: "Tester", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: true };
-        assert!(run("gamemode", &ctx)[0].starts_with("! Usage"));
-        assert!(run("GAMEMODE C", &ctx)[0].contains("No player called Tester"), "any letter case");
-        assert!(run("GmSp", &ctx)[0].contains("No player called Tester"));
-        assert!(run("HELP", &ctx).len() > 4);
-        assert!(run("gm banana", &ctx)[0].starts_with("! Unknown game mode: banana"));
-        assert!(run("gm 1", &ctx)[0].starts_with("! Unknown game mode: 1"), "only the names and letters");
-        for shortcut in ["gmc", "gms", "gmsp", "gma"] {
-            assert!(run(shortcut, &ctx)[0].contains("No player called Tester"), "{shortcut} is a command");
+        let shared = server("Zed");
+        let zed = |line: &str| on(&shared, "Zed", (0.5, -60.0, 0.5), line);
+        assert!(zed("gamemode").starts_with("! Usage"));
+        for (line, mode) in [("GAMEMODE C", 1), ("GmSp", 3), ("gma", 2), ("gamemode survival Zed", 0), ("gmc @a", 1)] {
+            assert!(zed(line).starts_with("Set Zed's game mode"), "{line}");
+            assert_eq!(shared.players.plugin_view("Zed").unwrap().game_mode, mode, "{line}");
         }
-        assert!(run("gamemode creative", &ctx)[0].contains("No player called Tester"), "the runner must be online");
+        assert!(zed("gm banana").starts_with("! Unknown game mode: banana"));
+        assert!(zed("gm 1").starts_with("! Unknown game mode: 1"), "only the names and letters");
+        assert!(on(&shared, "Tester", (0.5, -60.0, 0.5), "gmc").starts_with('!'), "the runner must be online");
     }
 
     #[test]
     fn give_fills_the_inventory_by_stack_size_and_checks_its_words() {
-        let world = World::new(5, crate::world::WorldBlocks::load());
-        let players = Players::new(8);
-        let ctx = Context { players: &players, name: "Zed", world: &world, position: (0.5, -60.0, 0.5), edit: None, stats: None, latency: None, server: None, op: true };
-        let a = players.reserve(Uuid::from_u128(1), "Zed", 1).unwrap();
-        let _rx = players.subscribe();
-        a.announce();
-        assert!(run("give Zed stone", &ctx)[0].starts_with("Gave"));
-        assert!(run("give zed minecraft:ender_pearl 20", &ctx)[0].starts_with("Gave"));
-        let inv = a.inventory().unwrap();
+        let shared = server("Zed");
+        let zed = |line: &str| on(&shared, "Zed", (0.5, -60.0, 0.5), line);
+        assert!(zed("give Zed stone").starts_with("Gave"));
+        assert!(zed("give zed minecraft:ender_pearl 20").starts_with("Gave"));
         // One stone in the first hotbar slot, then pearls 16 + 4.
-        assert_eq!(inv[36], crate::drops::stack_of(crate::drops::item_named("stone").unwrap(), 1));
-        assert_eq!(inv[37], crate::drops::stack_of(crate::drops::item_named("ender_pearl").unwrap(), 16));
-        assert_eq!(inv[38], crate::drops::stack_of(crate::drops::item_named("ender_pearl").unwrap(), 4));
-        assert!(run("give Zed notanitem", &ctx)[0].starts_with("! There is no item"));
-        assert!(run("give Zed stone 0", &ctx)[0].starts_with("! The count"));
-        assert!(run("give Nobody stone", &ctx)[0].starts_with("! No player"));
-        assert!(run("give", &ctx)[0].starts_with("! Usage"));
-        assert!(run("give Zed stone 99999", &ctx)[0].starts_with("! The count"));
+        for (key, item, n) in [(36, "stone", 1), (37, "ender_pearl", 16), (38, "ender_pearl", 4)] {
+            assert_eq!(shared.players.slot_of(Uuid::from_u128(1), key), Some(crate::drops::stack_of(crate::drops::item_named(item).unwrap(), n)));
+        }
+        assert!(zed("give Zed notanitem").starts_with("! There is no item"));
+        assert!(zed("give Zed stone 0").starts_with("! The count"));
+        assert!(zed("give Nobody stone").starts_with("! No player"));
+        assert!(zed("give").starts_with("! Usage"));
+        assert!(zed("give Zed stone 99999").starts_with("! The count"));
     }
 }

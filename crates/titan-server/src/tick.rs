@@ -6,7 +6,7 @@
 use std::sync::Arc;
 use std::time::Instant;
 
-use tokio::time::{MissedTickBehavior, interval};
+use tokio::time::interval;
 use tracing::warn;
 
 use crate::state::Shared;
@@ -20,10 +20,42 @@ const IDLE_CHECK_TICKS: i64 = 200;
 /// How long the fluids of newly made chunks may take to look over a tick.
 const NEW_FLUIDS_BUDGET: std::time::Duration = std::time::Duration::from_millis(4);
 
-pub async fn run(shared: Arc<Shared>) {
-    let mut ticker = interval(shared.timing.tick_interval);
-    // If the server falls behind, skip ticks instead of bursting to catch up.
-    ticker.set_missed_tick_behavior(MissedTickBehavior::Skip);
+/// The tick's own thread, so that no connection's work and no land being made can keep it waiting.
+pub struct Ticker {
+    halt: tokio::sync::oneshot::Sender<()>,
+    halted: tokio::sync::oneshot::Receiver<()>,
+}
+
+impl Ticker {
+    /// Starts it, from within the runtime.
+    pub fn start(shared: Arc<Shared>) -> std::io::Result<Self> {
+        let (halt, mut stop) = tokio::sync::oneshot::channel();
+        let (over, halted) = tokio::sync::oneshot::channel();
+        let runtime = tokio::runtime::Handle::current();
+        std::thread::Builder::new().name("tick".to_owned()).spawn(move || {
+            runtime.block_on(async {
+                tokio::select! {
+                    biased;
+                    _ = &mut stop => {}
+                    () = run(shared) => {}
+                }
+            });
+            let _ = over.send(());
+        })?;
+        Ok(Self { halt, halted })
+    }
+
+    /// Stops it, once the tick it is at is done.
+    pub async fn stop(self) {
+        drop(self.halt);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(5), self.halted).await;
+    }
+}
+
+/// Runs the world. This waits by putting its thread to sleep, so it needs one of its own.
+async fn run(shared: Arc<Shared>) {
+    let mut period = shared.timing.tick_interval;
+    let mut due = Instant::now();
     // When the last tick began, and when the server last said it was falling behind.
     let (mut last_tick, mut last_warning): (Option<Instant>, Option<Instant>) = (None, None);
     loop {
@@ -46,13 +78,35 @@ pub async fn run(shared: Arc<Shared>) {
             } else {
                 shared.players.wait_for_players().await;
             }
-            ticker.reset();
+            // What `/forceload` holds is wanted at once.
+            shared.dimensions().iter().for_each(crate::script::keep_forced);
+            due = Instant::now() + period;
             last_tick = None;
         }
-        ticker.tick().await;
+        // `/tick rate` and `/tick sprint`: another pace, or none.
+        let rate = &shared.script.rate;
+        if rate.is_sprinting() {
+            tokio::task::yield_now().await;
+        } else {
+            let pace = if rate.rate() == 20.0 { shared.timing.tick_interval } else { std::time::Duration::from_secs_f32(1.0 / rate.rate()) };
+            if pace != period {
+                period = pace;
+                due = Instant::now();
+                last_tick = None;
+            }
+            // (Stopping the server is noticed here.)
+            tokio::task::yield_now().await;
+            std::thread::sleep(due.saturating_duration_since(Instant::now()));
+            due += period;
+            // If the server falls behind, ticks are skipped instead of run in a burst to catch up.
+            let late = Instant::now().saturating_duration_since(due);
+            if !late.is_zero() {
+                due += period * (late.as_nanos() / period.as_nanos().max(1) + 1) as u32;
+            }
+        }
         let now = Instant::now();
         if let Some(previous) = last_tick.replace(now) {
-            let behind = now.duration_since(previous).saturating_sub(shared.timing.tick_interval);
+            let behind = now.duration_since(previous).saturating_sub(period);
             let limit = shared.config.slow_tick_warning_ms;
             if limit > 0 && behind.as_millis() >= u128::from(limit) && last_warning.is_none_or(|w| now.duration_since(w).as_secs() >= 15) {
                 last_warning = Some(now);
@@ -62,14 +116,32 @@ pub async fn run(shared: Arc<Shared>) {
         }
 
         let started = Instant::now();
-        let ticks = shared.advance_world();
         let mut lap = Lap::new();
-        for dim in shared.dimensions() {
-            tick_dimension(&dim, ticks, &mut lap);
+        // Frozen by `/tick freeze`, only the players move.
+        let ticks = if shared.script.rate.moves(&shared) {
+            let ticks = shared.advance_world();
+            crate::script::run_functions(&shared, ticks);
+            lap.mark("functions");
+            for dim in shared.dimensions() {
+                tick_dimension(&dim, ticks, &mut lap);
+            }
+            ticks
+        } else {
+            shared.world_ticks()
+        };
+        shared.statistics.tell(&shared.scoreboard, &shared.players);
+        for (who, function) in shared.script.take_rewards() {
+            crate::script::run_for(&shared, &function, Some(who));
         }
         shared.plugins.deliver_network(&shared);
         lap.mark("plugin network");
         shared.players.sync_entities();
+        for dim in shared.dimensions() {
+            crate::attributes::tick(&dim);
+            crate::powers::tick(&dim);
+            dim.weapons.tick(&dim);
+        }
+        shared.locator.tick(&shared, ticks);
         lap.mark("entity sync");
         if ticks % CLOCK_SYNC_TICKS == 0 {
             shared.players.broadcast_everywhere(shared.time_frame());
@@ -110,8 +182,7 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
                     continue;
                 }
                 let open = [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)].iter().any(|d| {
-                    let (x, y, z) = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
-                    shared.world.is_resident(x >> 4, z >> 4) && shared.world.block_at(x, y, z).is_some_and(|s| blocks.is_air(s))
+                    shared.world.block_at_resident(pos.0 + d.0, pos.1 + d.1, pos.2 + d.2).is_some_and(|s| blocks.is_air(s))
                 });
                 if open {
                     crate::fluid::touch(shared, pos);
@@ -119,35 +190,46 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             }
         }
         lap.mark("fluids of new chunks");
+        if ticks % 20 == 0 {
+            crate::script::blocks::wake(shared);
+        }
+        crate::dwell::tick(shared, ticks);
+        crate::weather::tick(shared, ticks);
+        lap.mark("weather");
         shared.run_scheduled(ticks);
         lap.mark("scheduled blocks");
         crate::redstone::tick(shared, ticks);
         lap.mark("redstone");
+        shared.keep.load(shared);
         shared.vehicles.tick(shared);
+        crate::crossing::tick(shared);
         lap.mark("vehicles");
         shared.splashes.tick(shared);
+        shared.clouds.tick(shared);
+        shared.omens.tick(shared);
         shared.throws.tick(shared);
         shared.orbs.tick(shared, ticks);
         shared.fishing.tick(shared);
         shared.eyes.tick(shared);
-        shared.frames.tick(shared);
+        shared.rockets.tick(shared);
+        shared.props.tick(shared, ticks as u64);
         shared.vaults.tick(shared);
         crate::brewing::tick(shared);
         lap.mark("projectiles and blocks");
         crate::nature::tick(shared);
         lap.mark("random ticks");
-        crate::gravity::tick(shared, ticks);
+        crate::gravity::tick(shared);
         lap.mark("falling blocks");
         crate::leaves::tick(shared, ticks);
         lap.mark("leaves");
-        crate::explosion::tick(shared, ticks);
+        crate::explosion::tick(shared);
         lap.mark("explosions");
-        crate::fire::tick(shared, ticks);
-        lap.mark("fire");
         crate::arrows::tick(shared);
         shared.shots.tick(shared);
         lap.mark("arrows and shots");
         shared.sculk.tick(shared, ticks);
+        shared.creeping.tick(shared, ticks);
+        shared.geysers.tick(shared, ticks);
         lap.mark("sculk");
         shared.raids.tick(shared, ticks);
         lap.mark("raids");
@@ -156,12 +238,9 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             shared.plugins.on_second(shared);
         }
         lap.mark("plugins");
-        if ticks % crate::hopper::EVERY == 0 {
-            crate::hopper::tick(shared);
-        }
+        crate::hopper::tick(shared, ticks);
         lap.mark("hoppers");
         if ticks % 20 == 0 {
-            crate::farming::tick(shared);
             crate::farming::pass_night(shared);
         }
         lap.mark("farming");
@@ -178,7 +257,26 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
                 world.world.block_at(cx * 16, 64, cz * 16);
             });
         }
+        shared.mobs.crowd(shared);
+        shared.mobs.push_cubes(shared);
+        // Owners hear of their pets' deaths, as players hear of each other's.
+        for (owner, called, cause, killer) in shared.mobs.take_obituaries() {
+            if !shared.rules.on(crate::gamerules::rule::SHOW_DEATH_MESSAGES) {
+                continue;
+            }
+            if let Some(id) = shared.players.entity_id_of(owner) {
+                let (key, args) = crate::play::death_message_of(shared, called, cause, killer);
+                shared.players.send_to(id, crate::players::frame(&titan_protocol::packets::play::SystemChatTranslated { key, args }));
+            }
+        }
         lap.mark("creatures");
+        let left = shared.mobs.take_left();
+        if !left.is_empty() {
+            let src = crate::script::Source::server(shared, "Server");
+            for (at, note) in &left {
+                crate::script::template::left(&src, *at, note);
+            }
+        }
         // The light and biomes creatures asked about, likewise.
         crate::mobs::Mobs::work_out_wanted(shared);
         // The creatures of new chunks' structures are worked out in the background.
@@ -194,15 +292,32 @@ fn tick_dimension(shared: &Arc<Shared>, ticks: i64, lap: &mut Lap) {
             });
         }
         shared.tick_furnaces();
+        crate::blockuse::tick_campfires(shared);
+        crate::blockuse::tick_jukeboxes(shared);
         lap.mark("furnaces");
         shared.fight.tick(shared, ticks);
         lap.mark("fights");
+        if ticks % 20 == 0 {
+            for dim in shared.dimensions() {
+                let missing = dim.world.keep_near(&dim.players.positions());
+                if !missing.is_empty() {
+                    dim.world.fetching(true);
+                    let there = dim.clone();
+                    if std::thread::Builder::new().name("land near".to_owned()).stack_size(512 << 10).spawn(move || there.world.fetch(missing)).is_err() {
+                        dim.world.fetching(false);
+                    }
+                }
+            }
+        }
         if ticks % IDLE_CHECK_TICKS == 0 {
             shared.world.trim_idle_generation();
             // Saved chunks nobody is near are let go of; they are read again when needed.
             let radius = i32::from(shared.config.view_distance) + 2;
             for dim in shared.dimensions() {
-                dim.world.unload_far(&dim.players.positions(), radius);
+                let mut near = dim.players.positions();
+                near.extend(dim.script.forced(dim.dim).iter().map(|c| (f64::from(c.0) * 16.0 + 8.0, 0.0, f64::from(c.1) * 16.0 + 8.0)));
+                dim.world.unload_far(&near, radius);
+                crate::script::keep_forced(&dim);
             }
         }
         lap.mark("generator caches");

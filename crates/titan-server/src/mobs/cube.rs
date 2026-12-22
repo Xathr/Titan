@@ -1,0 +1,335 @@
+//! Sulfur cubes: they swallow a block and become a ball of it, which rolls, bounces or
+//! slides by what it is made of, and with TNT inside goes off.
+
+use super::copper::heard;
+use super::*;
+use crate::menu::Stack;
+
+const FROM_BUCKET: u8 = 19;
+const MAX_FUSE: u8 = 20;
+const FUSE: u32 = 120;
+
+/// What a cube keeps for itself: ticks until it goes off, until it takes in another block,
+/// and until it may be heard being pushed again.
+#[derive(Debug, Clone, Copy, Default)]
+pub(super) struct Cube {
+    pub fuse: Option<u32>,
+    pub pickup: u32,
+    hush: u32,
+}
+
+/// How a cube goes with a block of some sort in it (the game's `sulfur_cube_archetype`).
+struct Sort {
+    name: &'static str,
+    /// Knockback resistance, bounciness, and what its friction and air drag are multiplied by.
+    resist: f64,
+    bounce: f64,
+    friction: f64,
+    drag: f64,
+    floats: bool,
+    /// How hard a blow sends it off, along and up.
+    knock: (f64, f64),
+    /// Seconds between the sounds of being pushed, and how fast it must be for one.
+    push: (f64, f64),
+    /// The sounds it borrows, if not its own.
+    sounds: &'static str,
+}
+
+const fn sort(name: &'static str, [resist, bounce, friction, drag]: [f64; 4], floats: bool, knock: (f64, f64), push: (f64, f64)) -> Sort {
+    Sort { name, resist, bounce, friction, drag, floats, knock, push, sounds: name }
+}
+
+const SORTS: [Sort; 13] = [
+    sort("bouncy", [-2.0, 0.9, 0.3, 0.01], true, (0.4125, 0.105), (0.7, 0.3)),
+    Sort { sounds: "fast_sliding", ..sort("cold", [0.5, 0.1, 0.05, 0.01], false, (0.6625, 0.09), (1.0, 0.05)) },
+    sort("explosive", [-1.0, 0.5, 0.3, 0.3], true, (0.4125, 0.09), (0.7, 0.1)),
+    sort("fast_flat", [-1.0, 0.5, 0.2, 0.01], false, (0.9125, 0.09), (0.9, 0.03)),
+    sort("fast_sliding", [0.5, 0.1, 0.05, 0.01], false, (0.6625, 0.09), (1.0, 0.05)),
+    sort("high_resistance", [0.7, 0.2, 1.0, 0.01], false, (0.4125, 0.09), (0.7, 0.03)),
+    sort("hot", [-1.0, 0.5, 0.3, 0.1], true, (0.4125, 0.09), (0.7, 0.2)),
+    sort("light", [-1.0, 1.0, 0.3, 1.8], true, (0.4125, 0.18), (0.7, 0.2)),
+    sort("regular", [-1.0, 0.5, 0.3, 0.1], true, (0.4125, 0.09), (0.5, 0.2)),
+    sort("slow_bouncy", [0.4, 0.6, 0.3, 0.05], false, (0.4125, 0.24), (0.5, 0.05)),
+    sort("slow_flat", [0.5, 0.4, 0.4, 0.1], false, (0.4125, 0.105), (0.9, 0.03)),
+    sort("slow_sliding", [0.8, 0.1, 0.05, 0.01], false, (0.4125, 0.09), (1.0, 0.02)),
+    sort("sticky", [-2.0, 0.0, 2.0, 0.01], false, (0.4125, 0.09), (0.5, 0.05)),
+];
+
+/// The sort a block makes of a cube, if cubes swallow it. (Read from the game's tags once.)
+fn sort_of(block: &str) -> Option<&'static Sort> {
+    static ALL: std::sync::OnceLock<std::collections::HashMap<&'static str, usize>> = std::sync::OnceLock::new();
+    let all = ALL.get_or_init(|| {
+        let of = |(i, s): (usize, &Sort)| crate::script::packs::game_item_tag(&format!("sulfur_cube_archetype/{}", s.name)).unwrap_or_default().into_iter().filter_map(crate::drops::item_name).map(move |n| (n, i)).collect::<Vec<_>>();
+        SORTS.iter().enumerate().flat_map(of).collect()
+    });
+    all.get(block).map(|i| &SORTS[*i])
+}
+
+/// Whether cubes swallow this block.
+pub(super) fn swallows(item: &str) -> bool {
+    sort_of(item).is_some()
+}
+
+/// What a cube has in it.
+fn inside(m: &Mob) -> Option<&'static str> {
+    (m.kind == Kind::SulfurCube).then(|| m.gear.iter().find(|g| g.0 == BODY_SLOT).map(|g| g.1)).flatten()
+}
+
+pub(super) fn full(m: &Mob) -> bool {
+    inside(m).is_some()
+}
+
+/// How it moves with a block in it, for the physics.
+pub(super) fn ball(m: &Mob) -> Option<physics::Ball> {
+    let sort = inside(m).map(sort_of)??;
+    Some(physics::Ball { bounce: sort.bounce, friction: sort.friction, drag: sort.drag, floats: sort.floats })
+}
+
+/// What players are told of a cube.
+pub(super) fn look(m: &Mob) -> Vec<DataEntry> {
+    m.view.cube.fuse.map(|f| DataEntry::Int(MAX_FUSE, f as i32)).into_iter().collect()
+}
+
+/// How big one is: a grown one two, a small one one.
+pub(super) fn size_of(baby: bool) -> u8 {
+    if baby { 1 } else { 2 }
+}
+
+/// Swallows one of a block; what was in it before comes out.
+pub(super) fn swallow(shared: &Shared, m: &mut Mob, block: &Stack) -> bool {
+    let name = crate::drops::item_name(block.item).unwrap_or("");
+    if m.kind != Kind::SulfurCube || m.baby > 0 || m.view.cube.fuse.is_some() || !swallows(name) || inside(m) == Some(name) {
+        return false;
+    }
+    if let Some(i) = m.gear.iter().position(|g| g.0 == BODY_SLOT) {
+        let old = m.gear.remove(i).stack();
+        spit(shared, m, &old);
+    }
+    m.gear.extend(Piece::of(BODY_SLOT, Stack { count: 1, ..block.clone() }, gear::KEPT));
+    m.marks.set |= STAYS;
+    m.target = None;
+    m.path.clear();
+    script::show_gear(shared, m, &[]);
+    heard(shared, m, "entity.sulfur_cube.absorb");
+    true
+}
+
+fn spit(shared: &Shared, m: &Mob, stack: &Stack) {
+    shared.drops.spawn(&shared.players, shared.next_entity_id(), (m.pos.0, m.pos.1 + 0.95, m.pos.2), stack.to_raw());
+}
+
+/// Shears take the block out again.
+pub(super) fn shorn(shared: &Shared, m: &mut Mob) -> bool {
+    if m.kind != Kind::SulfurCube || m.view.cube.fuse.is_some() {
+        return false;
+    }
+    let Some(i) = m.gear.iter().position(|g| g.0 == BODY_SLOT) else { return false };
+    let stack = m.gear.remove(i).stack();
+    spit(shared, m, &stack);
+    script::show_gear(shared, m, &[BODY_SLOT]);
+    heard(shared, m, "entity.sulfur_cube.eject");
+    m.view.cube.pickup = 100;
+    true
+}
+
+/// Sets off the TNT in it (sooner, if another explosion did).
+pub(super) fn prime(shared: &Shared, m: &mut Mob, soon: bool) -> bool {
+    if inside(m) != Some("tnt") || m.view.cube.fuse.is_some() || m.dead > 0 || !shared.rules.on(crate::gamerules::rule::TNT_EXPLODES) {
+        return false;
+    }
+    let fuse = if soon { FUSE / 8 + crate::enchant::chance(FUSE / 4) } else { FUSE };
+    m.view.cube.fuse = Some(fuse);
+    shared.players.broadcast_near(frame(&SetEntityData { entity_id: m.id, entries: vec![DataEntry::Int(MAX_FUSE, fuse as i32)] }), cell(m.pos.0), cell(m.pos.2));
+    heard(shared, m, "entity.tnt.primed");
+    true
+}
+
+/// A cube's own tick. True when it goes off.
+pub(super) fn tick(shared: &Shared, m: &mut Mob) -> bool {
+    let cube = &mut m.view.cube;
+    cube.pickup = cube.pickup.saturating_sub(1);
+    cube.hush = cube.hush.saturating_sub(1);
+    if let Some(fuse) = &mut cube.fuse {
+        *fuse = fuse.saturating_sub(1);
+        return *fuse == 0;
+    }
+    match inside(m) {
+        Some("tnt") if crate::redstone::fed(shared, (cell(m.pos.0), cell(m.pos.1), cell(m.pos.2))) => {
+            prime(shared, m, false);
+        }
+        // Blue ice freezes the water it is over.
+        Some("blue_ice") if m.on_ground => freeze(shared, m.pos),
+        Some(_) => {}
+        // An empty one makes for blocks lying about, and takes one in.
+        None if m.baby == 0 && m.view.cube.pickup == 0 => {
+            if let Some((id, at)) = shared.drops.nearest_wanted(m.pos, 8.0, swallows) {
+                m.target = Some((at.0, at.2));
+                m.high = at.1;
+                m.hunting = true;
+                if (at.0 - m.pos.0).abs() < 1.5 && (at.2 - m.pos.2).abs() < 1.5 && (at.1 - m.pos.1).abs() < 1.5 && let Some(one) = shared.drops.take_one(&shared.players, id) {
+                    swallow(shared, m, &Stack::from_raw(&one));
+                }
+            }
+        }
+        None => {}
+    }
+    false
+}
+
+/// Ice over still water, three blocks round (as frost walker makes it).
+fn freeze(shared: &Shared, at: (f64, f64, f64)) {
+    let blocks = shared.world.blocks();
+    let (x, y, z) = (cell(at.0), cell(at.1) - 1, cell(at.2));
+    let Some(ice) = blocks.state_of("frosted_ice") else { return };
+    for (dx, dz) in (-3..=3).flat_map(|dx| (-3..=3).map(move |dz| (dx, dz))).filter(|(dx, dz)| dx * dx + dz * dz <= 9) {
+        let p = (x + dx, y, z + dz);
+        let still = |s: u16| blocks.name_of(s) == "water" && blocks.liquid_of(s).is_some_and(|l| l.1 == 0);
+        if shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(still) && shared.world.block_at_resident(p.0, y + 1, p.2).is_some_and(|s| blocks.is_air(s)) && !shared.players.occupies(p) && shared.edit_block(p, ice).unwrap_or(false) {
+            shared.schedule(60 + i64::from(crate::enchant::chance(61)), p);
+        }
+    }
+}
+
+/// Who struck a cube: where they stand, how high their eyes are, and which way they look.
+pub(super) struct Striker {
+    pub at: (f64, f64, f64),
+    pub eye: f64,
+    pub look: (f32, f32),
+}
+
+/// A blow on a cube with a block in it. `None` where it hurts as it would any creature.
+pub(super) fn struck(shared: &Shared, m: &mut Mob, cause: &str, damage: f32, push: f64, by: Option<&Striker>, from: (f64, f64, f64)) -> Option<Hurt> {
+    let sort = inside(m).map(sort_of)??;
+    let is = |tag: &str| crate::powers::harm_is(shared, cause, tag);
+    if m.view.cube.fuse.is_some() && !is("bypasses_invulnerability") {
+        return Some(Hurt::No);
+    }
+    if is("is_fire") {
+        prime(shared, m, false);
+    } else if is("is_explosion") {
+        prime(shared, m, true);
+    }
+    if !is("sulfur_cube_with_block_immune_to") {
+        return None;
+    }
+    if is("no_knockback") {
+        return Some(Hurt::Yes);
+    }
+    match by {
+        Some(by) => {
+            let mut go = kicked(m, sort, by, damage, 1.0);
+            if push > 0.0 {
+                let more = kicked(m, sort, by, damage, push * 0.25);
+                go = (go.0 + more.0, go.1 + more.1, go.2 + more.2);
+            }
+            m.vel = (m.vel.0 + go.0, m.vel.1 + go.1, m.vel.2 + go.2);
+            heard(shared, m, &format!("entity.sulfur_cube.{}.hit", sort.sounds));
+        }
+        None => {
+            let mut body = physics::Body { pos: m.pos, vel: m.vel, on_ground: m.on_ground, ..Default::default() };
+            physics::knockback(&mut body, 0.4, m.pos.0 - from.0, m.pos.2 - from.2, sort.resist);
+            m.vel = body.vel;
+        }
+    }
+    if m.vel.1 > 0.0 {
+        m.on_ground = false;
+    }
+    Some(Hurt::Yes)
+}
+
+/// Which way and how fast a blow sends it: hit off its middle it goes off to the side, hit
+/// low it goes high, and from above it goes flat.
+fn kicked(m: &Mob, sort: &Sort, by: &Striker, damage: f32, strength: f64) -> (f64, f64, f64) {
+    let tall = m.kind.attr().height;
+    let eyes = (by.at.0, by.at.1 + by.eye, by.at.2);
+    let (yaw, pitch) = (f64::from(by.look.0).to_radians(), f64::from(by.look.1).to_radians());
+    let look = (-yaw.sin() * pitch.cos(), -pitch.sin(), yaw.cos() * pitch.cos());
+    let unit = |v: (f64, f64, f64)| {
+        let l = (v.0 * v.0 + v.1 * v.1 + v.2 * v.2).sqrt().max(1e-4);
+        (v.0 / l, v.1 / l, v.2 / l)
+    };
+    let to = |up: f64| unit((m.pos.0 - eyes.0, m.pos.1 + up - eyes.1, m.pos.2 - eyes.2));
+    let turn = |(x, y): (f64, f64), a: f64| (x * a.cos() - y * a.sin(), x * a.sin() + y * a.cos());
+    // How far to the side of it they aimed.
+    let middle = to(tall / 2.0);
+    let off = (look.0 * middle.2 - look.2 * middle.0).atan2(look.0 * middle.0 + look.2 * middle.2);
+    let away = turn((by.at.0 - m.pos.0, by.at.2 - m.pos.2), off * 1.6);
+    // How far above or below its middle they aimed.
+    let (top, foot) = (to(tall).1, to(0.0).1);
+    let height = if top == foot { 0.0 } else { ((look.1 - top) / (foot - top)).clamp(0.0, 1.0) * 2.0 - 1.0 };
+    let (along, up) = (sort.knock.0 * (1.0 - height * 0.5), sort.knock.1 * (1.0 + height * 0.5));
+    // From above or below it, the push turns with the slope.
+    let slope = (by.at.1 - m.pos.1).atan2((m.pos.0 - by.at.0).hypot(m.pos.2 - by.at.2));
+    let (mut along, mut up) = turn((along, up), -slope * 0.8);
+    let most = (along.abs() / sort.knock.0).max(up.abs() / sort.knock.1);
+    if most > 1.0 {
+        (along, up) = (along / most, up / most);
+    }
+    let power = f64::from(damage).max(0.0).sqrt() * strength * (1.0 - sort.resist);
+    let along = (along * power * 0.4).clamp(-128.0, 128.0);
+    let far = away.0.hypot(away.1).max(1e-4);
+    (-away.0 / far * along, (up * power).clamp(-128.0, 128.0) * 1.2, -away.1 / far * along)
+}
+
+fn within(m: &Mob, at: (i32, i32, i32)) -> bool {
+    let (half, tall) = (m.kind.attr().width / 2.0, m.kind.attr().height);
+    let (x, y, z) = (f64::from(at.0), f64::from(at.1), f64::from(at.2));
+    m.dead == 0 && m.pos.0 + half > x && m.pos.0 - half < x + 1.0 && m.pos.2 + half > z && m.pos.2 - half < z + 1.0 && m.pos.1 + tall > y && m.pos.1 < y + 1.0
+}
+
+impl Mobs {
+    /// A dispenser gives a cube in front of it a block to swallow.
+    pub fn fed_cube(&self, shared: &Shared, at: (i32, i32, i32), stack: &Stack) -> bool {
+        if !swallows(crate::drops::item_name(stack.item).unwrap_or("")) {
+            return false;
+        }
+        self.state().list.iter_mut().filter(|m| m.kind == Kind::SulfurCube && within(m, at)).any(|m| swallow(shared, m, stack))
+    }
+
+    /// Flint and steel from a dispenser sets off the TNT in a cube.
+    pub fn light_cube(&self, shared: &Shared, at: (i32, i32, i32)) -> bool {
+        self.state().list.iter_mut().filter(|m| m.kind == Kind::SulfurCube && within(m, at)).any(|m| prime(shared, m, false))
+    }
+
+    /// Players who walk into a cube with a block in it push it along; a hot one burns them.
+    pub fn push_cubes(&self, shared: &Shared) {
+        let mut burnt = Vec::new();
+        {
+            let mut state = self.state();
+            if !state.list.iter().any(full) {
+                return;
+            }
+            let players = shared.players.strides();
+            for m in state.list.iter_mut().filter(|m| m.dead == 0) {
+                let Some(sort) = inside(m).and_then(sort_of) else { continue };
+                let tall = m.kind.attr().height;
+                for (who, at, stride) in &players {
+                    let (dx, dz) = (m.pos.0 - at.0, m.pos.2 - at.2);
+                    let far = dx.hypot(dz);
+                    if !(1e-4..1.3).contains(&far) || at.1 > m.pos.1 + tall || at.1 + 1.8 <= m.pos.1 {
+                        continue;
+                    }
+                    let knock = (1.0 - sort.resist).max(0.0);
+                    let speed = ((stride.0 * stride.0 + stride.1 * stride.1 + stride.2 * stride.2).sqrt() * 2.0 * 0.3).clamp(0.0, 0.5);
+                    let go = (dx / far * knock * speed, if m.on_ground { knock * 0.3 * speed } else { 0.0 }, dz / far * knock * speed);
+                    if go.0 * go.0 + go.1 * go.1 + go.2 * go.2 > sort.push.1 * sort.push.1 && m.view.cube.hush == 0 {
+                        m.view.cube.hush = (sort.push.0 * 20.0) as u32;
+                        heard(shared, m, &format!("entity.sulfur_cube.{}.push", sort.sounds));
+                    }
+                    m.vel = (m.vel.0 + go.0, m.vel.1 + go.1, m.vel.2 + go.2);
+                    if sort.name == "hot" {
+                        burnt.push(*who);
+                    }
+                }
+            }
+        }
+        for who in burnt {
+            shared.players.harm_player(who, 1.0, "sulfur_cube_hot");
+        }
+    }
+}
+
+/// Told of one let out of a bucket.
+pub(super) fn from_bucket() -> DataEntry {
+    DataEntry::Bool(FROM_BUCKET, true)
+}

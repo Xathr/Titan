@@ -267,7 +267,7 @@ impl Builder<'_> {
 /// in a chunk, and the height (of the chunk's middle, at the north edge) its
 /// biome is judged at. `surface` gives the first free height of the bare land
 /// in a column, which the badlands kind rises toward.
-pub fn layout(random: &mut LegacyRandom, chunk_x: i32, chunk_z: i32, mesa: bool, surface: &dyn Fn(i32, i32) -> i32) -> (Vec<Laid>, i32) {
+pub fn layout(random: &mut LegacyRandom, chunk_x: i32, chunk_z: i32, mesa: bool, bottom: i32, surface: &dyn Fn(i32, i32) -> i32) -> (Vec<Laid>, i32) {
     random.next_double();
     let (west, north) = (chunk_x * 16 + 2, chunk_z * 16 + 2);
     let east = west + 7 + random.next_int_bounded(6);
@@ -292,7 +292,7 @@ pub fn layout(random: &mut LegacyRandom, chunk_x: i32, chunk_z: i32, mesa: bool,
     } else {
         // `moveBelowSeaLevel`: its top somewhere below ten under the sea, above the bottom of the world.
         let highest = SEA_LEVEL - 10;
-        let mut top = whole[4] - whole[1] + 1 + crate::structure::MIN_Y + 1;
+        let mut top = whole[4] - whole[1] + 1 + bottom + 1;
         if top < highest {
             top += builder.random.next_int_bounded(highest - top);
         }

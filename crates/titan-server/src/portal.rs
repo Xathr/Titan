@@ -153,7 +153,7 @@ fn shape_at(shared: &Shared, pos: Pos, axis: char) -> Option<Shape> {
     let left = (-rx, -rz);
     // Down to the bottom of the inside.
     let mut p = pos;
-    let lowest = (pos.1 - MAX_SIZE).max(crate::world::MIN_Y);
+    let lowest = (pos.1 - MAX_SIZE).max(crate::world::low_y());
     while p.1 > lowest && empty(name_at(shared, (p.0, p.1 - 1, p.2))) {
         p.1 -= 1;
     }
@@ -296,9 +296,9 @@ fn known_near(shared: &Shared, target: Pos, radius: i32) -> Option<Shape> {
 fn build(shared: &Shared, target: Pos, axis: char) -> Shape {
     let (rx, rz) = right(axis);
     let (side_x, side_z) = (rz.abs(), rx.abs());
-    let (low, high) = if shared.dim == 1 { (32, 120 - 5) } else { (crate::world::MIN_Y + 2, 310) };
+    let (low, high) = if shared.dim == 1 { (32, 120 - 5) } else { (shared.limits().0 + 2, shared.limits().1 - 9) };
     let blocks = shared.world.blocks();
-    let solid = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| !blocks.is_air(s) && blocks.fluid_of(s).is_none() && !crate::mobs::walk_through(blocks.name_of(s)));
+    let solid = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| !blocks.is_air(s) && blocks.liquid_of(s).is_none() && !crate::mobs::walk_through(blocks.name_of(s)));
     let open = |p: Pos| shared.world.block_at(p.0, p.1, p.2).is_some_and(|s| blocks.is_air(s));
     // A frame 4 wide and 5 tall, standing on solid ground, with air where it
     // goes and a step of air on either side to walk out onto.
@@ -415,7 +415,7 @@ fn open_end_portal(shared: &Shared, frame_pos: Pos) {
             let Some(portal) = blocks.state_of("end_portal") else { return };
             let edits: Vec<(Pos, u16)> = (-1..=1).flat_map(|dx| (-1..=1).map(move |dz| ((centre.0 + dx, centre.1, centre.2 + dz), portal))).collect();
             shared.edit_many(&edits);
-            sound(shared, "block.end_portal.spawn", centre);
+            shared.players.global_event(&shared.rules, 1038, centre);
             return;
         }
     }

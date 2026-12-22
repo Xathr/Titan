@@ -316,7 +316,7 @@ pub fn plain_json(text: &str) -> String {
 
 /// Java's "modified UTF-8": NUL becomes `C0 80` and supplementary characters
 /// are written as two three-byte surrogates.
-fn modified_utf8(s: &str) -> Vec<u8> {
+pub fn modified_utf8(s: &str) -> Vec<u8> {
     let mut out = Vec::with_capacity(s.len());
     for unit in s.encode_utf16() {
         match unit {

@@ -11,42 +11,28 @@ use std::sync::Arc;
 use crate::aquifer::Fill;
 use crate::density::Node;
 use crate::noise::Volume;
-use crate::overworld::{HEIGHT, MIN_Y};
+use crate::overworld::{tall, low_y};
 
 /// The lowest layer the nether is generated in, and how many.
 pub const BOTTOM: i32 = 0;
 pub const DEPTH: i32 = 128;
-/// Lava fills what is open below this.
-pub const SEA_LEVEL: i32 = 32;
-
-/// The nether's land before its surface and caves: rock where the density is
-/// above nothing, else lava below the sea level and air above, over the
-/// overworld's grid (air outside the nether's layers).
-pub fn shape(final_density: &Arc<Node>, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>) -> Vec<Fill> {
-    shape_with_sea(final_density, chunk_x, chunk_z, beard, SEA_LEVEL)
-}
-
-/// Like [`shape`], with the given level the lava sea fills to (0 for the end, which has none).
-pub fn shape_with_sea(final_density: &Arc<Node>, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>, sea_level: i32) -> Vec<Fill> {
-    let shape = Volume::new([16, DEPTH, 16], [chunk_x * 16, BOTTOM, chunk_z * 16], [1, 1, 1]);
+/// The land of a world without aquifers before its surface and caves: rock where the density
+/// is above nothing, else its fluid below the sea level and air above, from `bottom` up for
+/// `depth` layers, over the overworld's grid (air outside those layers).
+pub fn shape(final_density: &Arc<Node>, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>, (bottom, depth): (i32, i32), fluid: impl Fn(i32) -> Fill) -> Vec<Fill> {
+    let shape = Volume::new([16, depth, 16], [chunk_x * 16, bottom, chunk_z * 16], [1, 1, 1]);
     let density = final_density.sample_volume(&shape);
-    let grid = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
+    let grid = Volume::new([16, tall(), 16], [chunk_x * 16, low_y(), chunk_z * 16], [1, 1, 1]);
     let mut fills = vec![Fill::Air; grid.len()];
     for z in 0..16 {
         for x in 0..16 {
-            for y in 0..DEPTH {
+            for y in 0..depth {
                 let at = shape.index(x, y, z);
                 let d = match beard {
                     Some(beard) => density[at] + beard.at(shape.block(0, x), shape.block(1, y), shape.block(2, z)),
                     None => density[at],
                 };
-                fills[grid.index(x, y + BOTTOM - MIN_Y, z)] = if d > 0.0 {
-                    Fill::Stone
-                } else if BOTTOM + y < sea_level {
-                    Fill::Lava
-                } else {
-                    Fill::Air
-                };
+                fills[grid.index(x, y + bottom - low_y(), z)] = if d > 0.0 { Fill::Stone } else { fluid(bottom + y) };
             }
         }
     }
@@ -68,13 +54,13 @@ mod tests {
         let data = crate::density::Data::load();
         let nether = crate::overworld::Overworld::nether(&data, seed).without_land_shaping();
         let blocks = nether.generate_chunk(cx, cz);
-        let grid = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        let grid = Volume::new([16, tall(), 16], [cx * 16, low_y(), cz * 16], [1, 1, 1]);
         for x in 0..16 {
             for z in 0..16 {
                 let mut line = format!("NC {} {}", cx * 16 + x, cz * 16 + z);
                 let mut last = String::new();
                 for y in 0..256 {
-                    let name = nether.palette().name(blocks[grid.index(x, y - MIN_Y, z)]).to_owned();
+                    let name = nether.palette().name(blocks[grid.index(x, y - low_y(), z)]).to_owned();
                     if name != last {
                         line.push_str(&format!(" {y}:{name}"));
                         last = name;
@@ -87,7 +73,7 @@ mod tests {
         for qx in 0..4 {
             for qz in 0..4 {
                 let names: Vec<&str> = (0..64).step_by(8).map(|qy| {
-                    let rel = qy - (MIN_Y >> 2);
+                    let rel = qy - (low_y() >> 2);
                     nether.biome_name(biomes[(rel >> 2) as usize][((rel & 3) * 16 + qz * 4 + qx) as usize])
                 }).collect();
                 println!("NB {} {} {}", cx * 4 + qx, cz * 4 + qz, names.join(" "));
@@ -107,6 +93,7 @@ mod feature_tests {
         let supported = decorator.supported();
         let missing: Vec<String> = (0..decorator.step_count()).flat_map(|s| decorator.step_names(s).into_iter().map(move |n| (s, n))).filter(|(_, n)| !supported.contains(n)).map(|(s, n)| format!("{s}:{n}")).collect();
         assert!(missing.is_empty(), "not made: {missing:?}");
+        assert!(decorator.knows_all_that_grows());
     }
 }
 
@@ -135,6 +122,7 @@ mod end_feature_tests {
         let supported = decorator.supported();
         let missing: Vec<String> = (0..decorator.step_count()).flat_map(|s| decorator.step_names(s).into_iter().map(move |n| (s, n))).filter(|(_, n)| !supported.contains(n)).map(|(s, n)| format!("{s}:{n}")).collect();
         assert!(missing.is_empty(), "not made: {missing:?}");
+        assert!(decorator.knows_all_that_grows());
     }
 }
 
@@ -149,6 +137,7 @@ mod overworld_feature_tests {
         let supported = decorator.supported();
         let missing: Vec<String> = (0..decorator.step_count()).flat_map(|s| decorator.step_names(s).into_iter().map(move |n| (s, n))).filter(|(_, n)| !supported.contains(n)).map(|(s, n)| format!("{s}:{n}")).collect();
         assert!(missing.is_empty(), "not made: {missing:?}");
+        assert!(decorator.knows_all_that_grows());
     }
 }
 

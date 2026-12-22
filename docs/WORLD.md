@@ -19,10 +19,8 @@ New worlds use Minecraft's own world generator, rewritten in Rust and checked
 against the game block by block (see [VANILLA_TERRAIN.md](VANILLA_TERRAIN.md)):
 the same continents, oceans, mountains, rivers, biomes, surface layers, ore
 veins, underground water and lava, and bedrock and deepslate that the real
-game makes from the same seed. Two things are still missing: caves and
-canyons are not carved yet (the large cave systems that come from the terrain
-shape itself are there), and trees, flowers, grass and other plants are not
-placed yet.
+game makes from the same seed, along with its caves, canyons, trees, plants and
+structures. What is left is listed in [TERRAIN_TODO.md](TERRAIN_TODO.md).
 
 It costs more than the simple generators: roughly a tenth of a second per
 chunk and core, so a player's first view takes a few seconds, spread over all
@@ -65,21 +63,23 @@ depths they have in vanilla.
 
 ## Water and lava
 
-Water and lava flow. A source spreads sideways (water 7 blocks, lava 3),
-falls over edges and drops, and dries up when its source is removed. Two water
+Water and lava flow by the game's own rules. A source spreads sideways (water
+7 blocks, lava 3), towards the nearest way down if there is one close by, falls
+over edges and drops, and dries up when its source is removed. Two water
 sources with a gap between them fill it with a third, so pools refill. Lava
-turns to obsidian or cobblestone where it meets water. Water takes 5 ticks to
-react to a change, lava 30, as in vanilla.
+turns to obsidian, cobblestone or stone where it meets water, and to basalt
+over soul soil beside blue ice. Water takes 5 ticks to react to a change, lava
+30, as in vanilla.
+
+Slabs, stairs, fences and other blocks that can hold water do, and it flows out
+of them. What is in the way of a flow and not solid (torches, plants, redstone)
+is washed off and drops. Sponges soak water up, and soul sand and magma make
+bubble columns.
 
 Buckets work: right-click with an empty bucket to scoop up a source, or with a
 full one to pour it where you are looking. `/setblock x y z water` and
-`/fill` start flows too. Large floods are spread over several ticks (up to
-1500 blocks a tick), so they cost the server very little: 27,000 blocks of
-water settle in 36 ticks with the worst tick at about 1.4 ms.
-
-Not there yet: rivers, lava lakes and villages. Water does not yet put out
-fire (there is no fire), push players, or replace torches and plants it flows
-over.
+`/fill` start flows too. Large floods are spread over several ticks, so they
+don't hold the server up.
 
 Generating a chunk takes about 2 ms. Recently made chunks are kept (up to a
 few MB) and dropped when the last player leaves.
@@ -109,7 +109,49 @@ world/
     r.0.0.mca.corrupt  a file Titan could not read, kept for inspection
   playerdata/          one <uuid>.dat per player (game NBT format)
   blockentities.json   sign text
+  props.dat            item frames, paintings, armor stands and displays
+  datapacks/           data packs, as folders or zips
+  dimensions/          the worlds data packs add, a folder each
+  titan.dimensions     the number each of those worlds has (keep it with the world)
+  commands.dat         tags, forced chunks, scheduled functions and the like
+  biomes.dat           chunks whose biomes `/fillbiome` changed
+  scoreboard.txt       objectives, scores and teams
+  data/<namespace>/command_storage.dat   what `/data ... storage` keeps (the game's format)
 ```
+
+## Data packs
+
+Put a pack's folder or zip in `datapacks` in the world folder and run `/reload`
+(or restart). Titan reads its functions, tags, predicates, loot tables, recipes
+(crafting and smelting) and advancements. `/datapack list`, `enable` and `disable` work as in the
+game. Something in a pack Titan can't read is passed over and named in the log.
+
+Some things are read only when the server starts, as in the game, so they need a
+restart rather than `/reload`: enchantments, damage types, paintings and the
+like, and everything about the land.
+
+* **The land.** Biomes, features, structures (with their templates and pools),
+  noise, density functions and noise settings, and packs that write over the
+  game's own overworld, nether or end. Put such a pack in before the world is
+  first made. Chunks nobody has changed aren't saved by Titan but made again,
+  so adding or removing the pack later changes the land everywhere except where
+  something was built.
+* **More worlds.** Each `dimension/<name>.json` with a `noise` or `flat`
+  generator becomes a world of its own, saved in
+  `dimensions/<namespace>/<name>`. Go there with
+  `/execute in <namespace>:<name> run tp @s 0 100 0`.
+* **Heights.** A world goes as deep and as high as its dimension type says, up to
+  2016 blocks in all. Every world of the server then keeps room for the tallest
+  one, so each chunk takes a little more memory.
+* **Flat worlds** have the structures, features and lakes their settings ask for.
+
+If something in a pack can't be used, the log names it when the server starts,
+and the rest of the pack still works.
+
+These packs were run and loaded cleanly, or with one or two small things left out
+that the log names: Terralith, Tectonic, Incendium, Nullscape, Amplified Nether,
+Geophilic, Trek, Structory, Towns and Towers, Tidal Towns, Dungeons and Taverns,
+Decubed Dungeons and the Hopo structure packs.
 
 Chunks are saved in the game's own Anvil format (`.mca`, NBT, data version
 5136 for Minecraft 26.4), the same as vanilla and Paper. Block states are saved
@@ -121,8 +163,7 @@ A world folder from the game or Paper loads as it is: point `world_dir` at it
 (finished chunks only; blocks Titan does not know become air). Titan saves its
 changed chunks back in the same format, with their blocks, their biomes and their
 block entities: signs, chests, barrels, hoppers, dispensers, droppers, shulker
-boxes, furnaces, spawners and banners (items keep their extra data in a
-Titan-only field as well, which the game passes over). Block entities saved by
+boxes, furnaces, spawners, banners, heads, decorated pots, campfires, jukeboxes and command blocks. Block entities saved by
 the game or Paper are read back too. The game recalculates light and height
 maps when it loads the chunks.
 
@@ -136,10 +177,14 @@ and offers. A world with no
 `creatures.txt` (one from the game or Paper) has its creatures read from the
 `entities` files instead.
 
+Item frames, paintings, armor stands, displays and interactions are kept in
+`props.dat`, and written to the `entities` files as well. A world with no
+`props.dat` has them read from the `entities` files.
+
 The nether and the end are kept in `DIM-1` and `DIM1` inside the world folder, as
 the game keeps them. A world from Paper, which keeps them beside it
 (`world_nether/DIM-1`, `world_the_end/DIM1`), has them read and saved there.
-Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too (items keep their extra data in a Titan-only field; Paper ignores it, so enchantments and names are lost if Paper saves the player).
+Titan also writes `level.dat` and `data/minecraft/world_gen_settings.dat` when they are missing, and reads the seed from a Paper world's file. Player files are in the game's format too. Items carry their data (enchantments, damage, names, lore, potions, dyes, banner patterns, trims, books, what is in a shulker box or bundle, and more) in the game's own `components`, so it survives Paper or the game saving the player (or a chest). The little Titan does not know is kept in a field of its own, which they drop.
 
 A region file covers 32 by 32 chunks. Each save writes only the chunks that
 changed, onto the end of their region's file, and then points the file's table at

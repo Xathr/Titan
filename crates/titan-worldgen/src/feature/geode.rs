@@ -5,18 +5,18 @@ use std::sync::OnceLock;
 
 use serde_json::Value;
 
-use super::{Ctx, IntProvider, Region, Wg, bare, state_spec, tag_members};
+use super::{Ctx, IntProvider, Region, StateSource, Wg};
 use crate::density::Data;
 use crate::noise::{NoiseParameters, NoiseStack, NormalNoise};
 use crate::random::LegacyRandom;
 use crate::surface::{AIR, Palette};
 
 pub(super) struct Geode {
-    filling: u16,
-    inner: u16,
-    alternate_inner: u16,
-    middle: u16,
-    outer: u16,
+    filling: StateSource,
+    inner: StateSource,
+    alternate_inner: StateSource,
+    middle: StateSource,
+    outer: StateSource,
     invalid: HashSet<String>,
     cannot_replace: HashSet<String>,
     /// The four crystal growths: for each, the block by facing (down, up, north, south, west, east) and waterlogged.
@@ -41,24 +41,6 @@ pub(super) struct Geode {
 
 pub(super) fn parse_geode(data: &Data, config: &Value, palette: &mut Palette) -> Option<Geode> {
     let blocks = &config["blocks"];
-    let tag_or_list = |v: &Value| -> HashSet<String> {
-        let mut set = HashSet::new();
-        match v {
-            Value::String(s) => match s.strip_prefix('#') {
-                Some(tag) => tag_members(data, tag, &mut set),
-                None => {
-                    set.insert(bare(s).to_owned());
-                }
-            },
-            Value::Array(list) => {
-                for s in list.iter().filter_map(Value::as_str) {
-                    set.insert(bare(s).to_owned());
-                }
-            }
-            _ => {}
-        }
-        set
-    };
     let num = |v: &Value, key: &str, default: f64| v.get(key).and_then(Value::as_f64).unwrap_or(default);
     let layers = &config["layers"];
     let crack = &config["crack"];
@@ -67,7 +49,7 @@ pub(super) fn parse_geode(data: &Data, config: &Value, palette: &mut Palette) ->
         .as_array()?
         .iter()
         .map(|b| {
-            let name = bare(b.as_str().or_else(|| b["Name"].as_str())?).to_owned();
+            let name = super::block_name(b)?.to_owned();
             let mut out = [[0u16; 2]; 6];
             for (i, facing) in facings.iter().enumerate() {
                 for (w, waterlogged) in [false, true].iter().enumerate() {
@@ -80,13 +62,13 @@ pub(super) fn parse_geode(data: &Data, config: &Value, palette: &mut Palette) ->
     let outer_wall = config.get("outer_wall_distance").map_or(Some(IntProvider::Uniform(4, 5)), IntProvider::parse)?;
     let (_, outer_wall_max) = outer_wall.bounds()?;
     Some(Geode {
-        filling: palette.id(&state_spec(&blocks["filling_provider"])?),
-        inner: palette.id(&state_spec(&blocks["inner_layer_provider"])?),
-        alternate_inner: palette.id(&state_spec(&blocks["alternate_inner_layer_provider"])?),
-        middle: palette.id(&state_spec(&blocks["middle_layer_provider"])?),
-        outer: palette.id(&state_spec(&blocks["outer_layer_provider"])?),
-        invalid: tag_or_list(&blocks["invalid_blocks"]),
-        cannot_replace: tag_or_list(&blocks["cannot_replace"]),
+        filling: StateSource::parse(data, &blocks["filling_provider"], palette)?,
+        inner: StateSource::parse(data, &blocks["inner_layer_provider"], palette)?,
+        alternate_inner: StateSource::parse(data, &blocks["alternate_inner_layer_provider"], palette)?,
+        middle: StateSource::parse(data, &blocks["middle_layer_provider"], palette)?,
+        outer: StateSource::parse(data, &blocks["outer_layer_provider"], palette)?,
+        invalid: super::block_set(data, &blocks["invalid_blocks"]),
+        cannot_replace: super::block_set(data, &blocks["cannot_replace"]),
         buds,
         layers: [num(layers, "filling", 1.7), num(layers, "inner_layer", 2.2), num(layers, "middle_layer", 3.2), num(layers, "outer_layer", 4.2)],
         crack_chance: num(crack, "generate_crack_chance", 1.0),
@@ -174,7 +156,8 @@ pub(super) fn place_geode(g: &Geode, region: &mut Region, random: &mut Wg, origi
                     continue;
                 }
                 if shell >= inner_air {
-                    safe_set(region, ctx, pos, g.filling);
+                    let block = g.filling.get(random, region, ctx, pos);
+                    safe_set(region, ctx, pos, block);
                     continue;
                 }
                 let mut crack_sum = 0.0;
@@ -187,7 +170,8 @@ pub(super) fn place_geode(g: &Geode, region: &mut Region, random: &mut Wg, origi
                 }
                 if shell >= innermost {
                     let alternate = f64::from(random.next_float()) < g.alternate_chance;
-                    safe_set(region, ctx, pos, if alternate { g.alternate_inner } else { g.inner });
+                    let block = if alternate { &g.alternate_inner } else { &g.inner }.get(random, region, ctx, pos);
+                    safe_set(region, ctx, pos, block);
                     if (g.requires_alternate && !alternate) || !(f64::from(random.next_float()) < g.potential_chance) {
                         continue;
                     }
@@ -195,10 +179,12 @@ pub(super) fn place_geode(g: &Geode, region: &mut Region, random: &mut Wg, origi
                     continue;
                 }
                 if shell >= inner_crust {
-                    safe_set(region, ctx, pos, g.middle);
+                    let block = g.middle.get(random, region, ctx, pos);
+                    safe_set(region, ctx, pos, block);
                     continue;
                 }
-                safe_set(region, ctx, pos, g.outer);
+                let block = g.outer.get(random, region, ctx, pos);
+                safe_set(region, ctx, pos, block);
             }
         }
     }

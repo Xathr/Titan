@@ -3,40 +3,51 @@ mod admin;
 mod bossbars;
 mod world_border;
 mod arrows;
+mod attributes;
+mod powers;
 mod anvil;
 mod blockdef;
 mod blockentity;
+mod blockuse;
+mod books;
 mod building;
+mod clouds;
 mod combat;
 mod commands;
+mod components;
 mod config;
 mod drops;
 mod enchant;
 mod explosion;
+mod extras;
 mod container;
 mod connect;
 mod crafting;
+mod crossing;
 mod config_data;
 mod connection;
 mod farming;
 mod fire;
 mod fluid;
 mod gravity;
+mod hands;
 mod hopper;
 mod leaves;
 mod lang;
 mod leveldat;
 mod iteminfo;
+mod locator;
+mod land;
 mod light;
 mod mobs;
 mod movement;
 mod multiversion;
 mod logging;
 mod login;
-mod loot;
 mod nature;
 mod nbt;
 mod orbs;
+mod melee;
 mod menu;
 mod mining;
 mod net;
@@ -51,43 +62,56 @@ mod updates;
 mod placement;
 mod playerdata;
 mod dragon;
+mod omens;
 mod particles;
 mod gamerules;
 mod players;
 mod redstone;
+mod respawn;
+mod rockets;
 mod brewing;
+mod bundle;
+mod dispenser;
+mod dwell;
 mod effects;
 mod archaeology;
 mod fishing;
-mod frames;
 mod shots;
 mod golems;
 mod scoreboard;
+mod script;
 mod sculk;
 mod maps;
 mod raids;
+mod recipebook;
 mod statistics;
 mod advancements;
 mod spawns;
-mod mob_drops;
 mod genstore;
 mod vehicles;
 mod portal;
+mod props;
 mod section;
 mod server;
 mod smelting;
 mod sounds;
 mod state;
+mod store;
 mod station;
 mod trades;
 mod storage;
 mod stats;
 mod status;
 mod terrain;
+mod things;
 mod throwables;
 mod tick;
+mod upgrade;
 mod vitals;
+mod uses;
 mod wear;
+mod weapons;
+mod weather;
 mod world;
 mod xp;
 
@@ -146,9 +170,13 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
+    if !config.world_dir.as_os_str().is_empty() {
+        extras::load(&config.world_dir);
+    }
+
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .worker_threads(config.effective_worker_threads())
-        .max_blocking_threads(2)
+        .max_blocking_threads(4)
         .enable_all()
         .build()
     {
@@ -163,11 +191,10 @@ fn main() -> ExitCode {
 
 /// The logo printed once at start-up.
 fn banner(colour: bool) {
-    let (on, off) = if colour { ("\x1b[36;1m", "\x1b[0m") } else { ("", "") };
-    println!("{on}  _____ _ _              {off}");
-    println!("{on} |_   _(_) |_ __ _ _ _    {off}  Minecraft {} server", titan_protocol::GAME_VERSION);
-    println!("{on}   | | | |  _/ _` | ' \\   {off}  version {}", updates::VERSION);
-    println!("{on}   |_| |_|\\__\\__,_|_||_|  {off}");
+    let info = [format!("Minecraft {} server", titan_protocol::GAME_VERSION), format!("version {}", updates::VERSION)];
+    for line in titan_protocol::banner::lines(false, colour, [&info[0], &info[1]]) {
+        println!("{line}");
+    }
     println!();
 }
 

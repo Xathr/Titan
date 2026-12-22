@@ -4,6 +4,7 @@
 //! framing) but nothing about how a server behaves. It performs no logging and
 //! owns no sockets, which keeps it easy to test and reuse.
 
+pub mod banner;
 pub mod compress;
 pub mod crypto;
 pub mod error;

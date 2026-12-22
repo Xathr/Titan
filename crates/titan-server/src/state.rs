@@ -1,6 +1,6 @@
 //! State shared by every connection.
 
-use std::sync::atomic::{AtomicI32, AtomicI64, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -66,6 +66,7 @@ fn random_seed() -> u64 {
 pub struct Shared {
     /// Which dimension: 0 the overworld, 1 the nether.
     pub dim: u8,
+    like: u8,
     pub config: Arc<Config>,
     pub config_data: Arc<ConfigData>,
     pub world: World,
@@ -82,24 +83,35 @@ pub struct Shared {
     kept: OnceLock<Vec<Arc<Shared>>>,
     /// The nether portals of this dimension.
     pub portals: crate::portal::Portals,
+    pub crossings: crate::crossing::Crossings,
     /// The fight with the dragon (in the end).
     pub fight: crate::dragon::Fight,
     pub redstone: crate::redstone::Redstone,
     pub vehicles: crate::vehicles::Vehicles,
     pub brewing: crate::brewing::Brewing,
+    pub hoppers: crate::hopper::Hoppers,
     pub splashes: crate::effects::Splashes,
+    /// The clouds of effects lying about.
+    pub clouds: crate::clouds::Clouds,
+    /// What hangs over players in ominous trials.
+    pub omens: crate::omens::Omens,
     /// Snowballs, eggs, ender pearls and bottles o' enchanting in flight.
     pub throws: crate::throwables::Throwables,
     /// Experience orbs lying about.
     pub orbs: crate::orbs::Orbs,
     pub fishing: crate::fishing::Fishing,
     pub eyes: crate::portal::Eyes,
-    pub frames: crate::frames::Frames,
+    pub props: crate::props::Props,
+    pub rockets: crate::rockets::Rockets,
     pub vaults: crate::archaeology::Vaults,
     /// Fireballs and shulker bullets in flight.
     pub shots: crate::shots::Shots,
+    /// Who shows on whose locator bar, in every dimension.
+    pub locator: Arc<crate::locator::Locator>,
     /// Sculk shriekers, their warnings, and the warden they call.
     pub sculk: crate::sculk::Sculk,
+    pub geysers: crate::nature::changing::Geysers,
+    pub creeping: crate::nature::creeping::Creeping,
     /// A raid on a village, if one is on.
     pub raids: crate::raids::Raids,
     /// The game rules and difficulty, the same in every dimension.
@@ -108,6 +120,10 @@ pub struct Shared {
     pub maps: Arc<crate::maps::Maps>,
     /// Players' statistics, the same in each dimension.
     pub statistics: Arc<crate::statistics::Statistics>,
+    /// The enchantments that go by where their wearers are.
+    pub powers: Arc<crate::powers::Powers>,
+    /// The bows, crossbows, tridents and spears held in use.
+    pub weapons: Arc<crate::weapons::Weapons>,
     /// Players' advancements, the same in each dimension.
     pub advancements: Arc<crate::advancements::Advancements>,
     /// Index of the overworld clock in the `world_clock` registry.
@@ -119,7 +135,8 @@ pub struct Shared {
     /// Ticks the clock has been moved by `/time`.
     time_offset: Arc<AtomicI64>,
     /// 0 clear, 1 rain, 2 thunder.
-    weather: Arc<AtomicU8>,
+    /// The weather, and lightning on its way.
+    pub skies: Arc<crate::weather::Skies>,
     next_entity_id: Arc<AtomicI32>,
     pub stats: Arc<crate::stats::Stats>,
     /// Present when `online_mode` is on.
@@ -128,13 +145,15 @@ pub struct Shared {
     /// Block changes waiting for a later tick: `(due tick, block)`.
     scheduled: std::sync::Mutex<Schedule>,
     /// Sand, gravel and the like on their way down.
-    pub falling: std::sync::Mutex<Vec<crate::gravity::Falling>>,
+    pub falling: crate::gravity::Falling,
     /// Arrows in flight.
     pub arrows: std::sync::Mutex<Vec<crate::arrows::Arrow>>,
-    /// Fires that are burning.
-    pub burning: std::sync::Mutex<Vec<crate::fire::Burning>>,
     /// TNT that has been lit.
-    pub primed: std::sync::Mutex<Vec<crate::explosion::Primed>>,
+    pub primed: crate::explosion::Primed,
+    /// Held while things in flight are out of their lists, being moved.
+    pub flight: std::sync::Mutex<()>,
+    /// Where all the loose things are kept over a restart.
+    pub keep: crate::things::Keep,
     /// Leaves that have lost their tree, and when each goes.
     pub decaying: std::sync::Mutex<Vec<crate::leaves::Decaying>>,
     /// The WebAssembly plugins loaded from the `plugins` folder.
@@ -144,6 +163,8 @@ pub struct Shared {
     pub bossbars: Arc<crate::bossbars::BossBars>,
     /// Scoreboard objectives, scores and teams (the same in every dimension).
     pub scoreboard: Arc<crate::scoreboard::Scoreboard>,
+    /// What commands keep, and how fast the world runs (the same in every dimension).
+    pub script: Arc<crate::script::Script>,
     /// Set by `/stop`: the server saves and stops.
     pub stop_requested: Arc<tokio::sync::Notify>,
     /// Set by `/save-all`: the world and players are saved now.
@@ -192,6 +213,7 @@ impl Shared {
         players.set_world_seed(world.seed() as i64);
         let config_plugins = config.plugins;
         let plugin_network = config.plugin_network.clone();
+        let next_id = Arc::new(AtomicI32::new(1));
         let world_folder = (!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone());
         let mobs = crate::mobs::Mobs::default();
         if !config.world_dir.as_os_str().is_empty() {
@@ -202,32 +224,41 @@ impl Shared {
             #[cfg(feature = "online")]
             auth,
             dim: 0,
+            like: crate::land::like(0),
             all: OnceLock::new(),
             kept: OnceLock::new(),
             fight: crate::dragon::Fight::default(),
             redstone: crate::redstone::Redstone::default(),
             brewing: Default::default(),
+            hoppers: Default::default(),
             splashes: Default::default(),
+            clouds: Default::default(),
+            omens: Default::default(),
             throws: Default::default(),
             orbs: Default::default(),
             fishing: Default::default(),
             eyes: Default::default(),
-            vehicles: {
-                let vehicles = crate::vehicles::Vehicles::default();
+            vehicles: Default::default(),
+            keep: {
+                let keep = crate::things::Keep::default();
                 if !config.world_dir.as_os_str().is_empty() {
-                    vehicles.set_folder(&config.world_dir);
+                    keep.set_folder(&config.world_dir);
                 }
-                vehicles
+                keep
             },
-            frames: {
-                let frames = crate::frames::Frames::default();
+            rockets: Default::default(),
+            props: {
+                let props = crate::props::Props::default();
                 if !config.world_dir.as_os_str().is_empty() {
-                    frames.set_folder(&config.world_dir);
+                    props.set_folder(&config.world_dir);
                 }
-                frames
+                props
             },
             shots: Default::default(),
+            locator: Default::default(),
             sculk: Default::default(),
+            geysers: Default::default(),
+            creeping: Default::default(),
             raids: crate::raids::Raids::load(world_folder.clone()),
             vaults: {
                 let vaults = crate::archaeology::Vaults::default();
@@ -236,6 +267,8 @@ impl Shared {
                 }
                 vaults
             },
+            powers: Arc::default(),
+            weapons: Arc::default(),
             statistics: {
                 let statistics = crate::statistics::Statistics::default();
                 if !config.world_dir.as_os_str().is_empty() {
@@ -259,6 +292,7 @@ impl Shared {
             },
             rules: Arc::new(crate::gamerules::Rules::load((!config.world_dir.as_os_str().is_empty()).then_some(config.world_dir.as_path()), &config)),
             portals: crate::portal::Portals::load((!config.world_dir.as_os_str().is_empty()).then(|| config.world_dir.clone())),
+            crossings: Default::default(),
             players,
             drops: crate::drops::Drops::default(),
             mobs,
@@ -272,19 +306,20 @@ impl Shared {
             overworld_clock,
             world_ticks: Arc::default(),
             time_offset: Arc::default(),
-            weather: Arc::default(),
+            skies: Arc::new(crate::weather::Skies::load(world_folder.clone())),
             scheduled: std::sync::Mutex::default(),
-            falling: std::sync::Mutex::default(),
+            falling: Default::default(),
+            flight: std::sync::Mutex::default(),
             decaying: std::sync::Mutex::default(),
-            primed: std::sync::Mutex::default(),
-            burning: std::sync::Mutex::default(),
+            primed: Default::default(),
             arrows: std::sync::Mutex::default(),
             stats: Arc::new(crate::stats::Stats::new()),
-            next_entity_id: Arc::new(AtomicI32::new(1)),
+            next_entity_id: next_id.clone(),
             border: Arc::new(crate::world_border::Border::load(world_folder.clone())),
             bossbars: Arc::new(crate::bossbars::BossBars::load(world_folder.clone())),
             scoreboard: Arc::new(crate::scoreboard::Scoreboard::load(world_folder.clone())),
             plugins: Arc::new(if config_plugins { crate::plugins::Plugins::load(std::path::Path::new("plugins"), &plugin_network) } else { crate::plugins::Plugins::none() }),
+            script: Arc::new(crate::script::Script::load(world_folder.clone(), &|| next_id.fetch_add(1, Ordering::Relaxed))),
             stop_requested: Arc::default(),
             save_requested: Arc::default(),
         })
@@ -294,12 +329,21 @@ impl Shared {
     pub fn with_nether(self) -> std::io::Result<Arc<Self>> {
         let nether = Arc::new(self.sibling(1, crate::terrain::Kind::Nether, "DIM-1", "nether_wastes")?);
         let end = Arc::new(self.sibling(2, crate::terrain::Kind::End, "DIM1", "the_end")?);
+        let mut kept = vec![nether, end];
+        for (dim, name) in crate::land::worlds() {
+            kept.push(Arc::new(self.sibling(dim, crate::land::kind_of(dim), &pack_folder(name), "plains")?));
+        }
         let overworld = Arc::new(self);
-        let all = vec![Arc::downgrade(&overworld), Arc::downgrade(&nether), Arc::downgrade(&end)];
-        for dim in [&overworld, &nether, &end] {
+        // Each in the place of its number; a number whose world is gone leaves a gap.
+        let mut all: Vec<Weak<Self>> = (0..=kept.iter().map(|d| d.dim).max().unwrap_or(0)).map(|_| Weak::new()).collect();
+        for dim in kept.iter().chain([&overworld]) {
+            all[usize::from(dim.dim)] = Arc::downgrade(dim);
+        }
+        for dim in kept.iter().chain([&overworld]) {
             let _ = dim.all.set(all.clone());
         }
-        let _ = overworld.kept.set(vec![nether, end]);
+        let _ = overworld.kept.set(kept);
+        crate::script::reload(&overworld);
         Ok(overworld)
     }
 
@@ -319,27 +363,35 @@ impl Shared {
             fight,
             redstone: crate::redstone::Redstone::default(),
             brewing: Default::default(),
+            hoppers: Default::default(),
             splashes: Default::default(),
+            clouds: Default::default(),
+            omens: Default::default(),
             throws: Default::default(),
             orbs: Default::default(),
             fishing: Default::default(),
             eyes: Default::default(),
-            vehicles: {
-                let vehicles = crate::vehicles::Vehicles::default();
+            vehicles: Default::default(),
+            keep: {
+                let keep = crate::things::Keep::default();
                 if saved {
-                    vehicles.set_folder(&dimension_dir(&self.config.world_dir, folder));
+                    keep.set_folder(&dimension_dir(&self.config.world_dir, folder));
                 }
-                vehicles
+                keep
             },
-            frames: {
-                let frames = crate::frames::Frames::default();
+            rockets: Default::default(),
+            props: {
+                let props = crate::props::Props::default();
                 if saved {
-                    frames.set_folder(&dimension_dir(&self.config.world_dir, folder));
+                    props.set_folder(&dimension_dir(&self.config.world_dir, folder));
                 }
-                frames
+                props
             },
             shots: Default::default(),
+            locator: self.locator.clone(),
             sculk: Default::default(),
+            geysers: Default::default(),
+            creeping: Default::default(),
             raids: Default::default(),
             vaults: {
                 let vaults = crate::archaeology::Vaults::default();
@@ -351,13 +403,17 @@ impl Shared {
             rules: self.rules.clone(),
             maps: self.maps.clone(),
             statistics: self.statistics.clone(),
+            powers: self.powers.clone(),
+            weapons: self.weapons.clone(),
             advancements: self.advancements.clone(),
             #[cfg(feature = "online")]
             auth: None,
             dim,
+            like: crate::land::like(dim),
             all: OnceLock::new(),
             kept: OnceLock::new(),
             portals: crate::portal::Portals::load(saved.then(|| dimension_dir(&self.config.world_dir, folder))),
+            crossings: Default::default(),
             players: self.players.in_dim(dim),
             drops: crate::drops::Drops::default(),
             mobs: {
@@ -378,12 +434,12 @@ impl Shared {
             overworld_clock: self.overworld_clock,
             world_ticks: self.world_ticks.clone(),
             time_offset: self.time_offset.clone(),
-            weather: self.weather.clone(),
+            skies: self.skies.clone(),
             scheduled: std::sync::Mutex::default(),
-            falling: std::sync::Mutex::default(),
+            falling: Default::default(),
+            flight: std::sync::Mutex::default(),
             decaying: std::sync::Mutex::default(),
-            primed: std::sync::Mutex::default(),
-            burning: std::sync::Mutex::default(),
+            primed: Default::default(),
             arrows: std::sync::Mutex::default(),
             stats: self.stats.clone(),
             next_entity_id: self.next_entity_id.clone(),
@@ -391,6 +447,7 @@ impl Shared {
             border: self.border.clone(),
             bossbars: self.bossbars.clone(),
             scoreboard: self.scoreboard.clone(),
+            script: self.script.clone(),
             stop_requested: self.stop_requested.clone(),
             save_requested: self.save_requested.clone(),
         })
@@ -404,6 +461,16 @@ impl Shared {
             1 => self.find(0),
             _ => None,
         }
+    }
+
+    /// What a player rides, if anything: its entity id, and its kind where that is a creature.
+    pub fn mount_of(&self, who: uuid::Uuid) -> Option<(i32, Option<&'static str>)> {
+        self.vehicles.mount_id(who).or_else(|| self.props.mount_id(who)).map(|id| (id, None)).or_else(|| self.mobs.mount_id(who).map(|(id, kind)| (id, Some(kind))))
+    }
+
+    /// This dimension, to be kept hold of, once the server has them all.
+    pub fn arc(&self) -> Option<Arc<Self>> {
+        self.find(self.dim)
     }
 
     fn find(&self, dim: u8) -> Option<Arc<Self>> {
@@ -430,11 +497,31 @@ impl Shared {
 
     /// This dimension's index in the `dimension_type` registry.
     pub fn dimension_type(&self) -> i32 {
-        match self.dim {
+        crate::land::type_id(self.dim).unwrap_or(match self.dim {
             1 => self.nether_type,
             2 => self.end_type,
             _ => self.overworld_type,
-        }
+        })
+    }
+
+    /// Which of the game's worlds this one is like, by its type: the overworld (0), the nether (1) or the end (2).
+    /// The lowest and the highest layer that may be built in here.
+    pub fn limits(&self) -> (i32, i32) {
+        crate::land::limits(self.dim)
+    }
+
+    /// Whether a place is within this world, up to the height that may be built to.
+    pub fn in_world(&self, (x, y, z): (i32, i32, i32)) -> bool {
+        crate::world::World::in_bounds(x, y, z) && (self.limits().0..=self.limits().1).contains(&y)
+    }
+
+    /// Where the void begins to hurt, or takes what falls into it.
+    pub fn void_y(&self) -> f64 {
+        f64::from(self.limits().0) - 64.0
+    }
+
+    pub fn like(&self) -> u8 {
+        self.like
     }
 
     /// Asks the server to save and stop.
@@ -463,12 +550,17 @@ impl Shared {
         let changed: Vec<_> = edits
             .iter()
             .copied()
-            .filter(|&(pos, state)| matches!(self.world.set_block(pos, state, |_| {}), Ok(true)))
+            .filter_map(|(pos, state)| {
+                let mut old = state;
+                matches!(self.world.set_block(pos, state, |was| old = was), Ok(true)).then_some((pos, state, old))
+            })
             .collect();
+        let olds: Vec<u16> = changed.iter().map(|c| c.2).collect();
+        let changed: Vec<_> = changed.into_iter().map(|(pos, state, _)| (pos, state)).collect();
         self.announce(&changed);
-        for (pos, _) in &changed {
-            crate::fluid::touch(self, *pos);
-            self.redstone.changed(*pos);
+        for (&(pos, state), &old) in changed.iter().zip(&olds) {
+            crate::fluid::touch(self, pos);
+            self.redstone.changed_from(self, pos, old, state);
         }
         changed.len()
     }
@@ -496,10 +588,9 @@ impl Shared {
         }
     }
 
-    /// The recipes packet every joining player is sent, made once.
-    pub fn recipes(&self) -> &[u8] {
-        static BODY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        BODY.get_or_init(crate::station::recipes_packet)
+    /// Whether the block at `pos` is waiting to be looked at again.
+    pub fn awaits(&self, pos: (i32, i32, i32)) -> bool {
+        self.scheduled.lock().unwrap_or_else(|e| e.into_inner()).pending.contains(&pos)
     }
 
     /// Cooks in every furnace one tick and lights or darkens the ones that changed.
@@ -535,19 +626,51 @@ impl Shared {
                 pos
             };
             // Chunks already let go of are left alone: reading them would mean making them again.
+            // (What waits there is found again when somebody comes back.)
             if !self.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
+                self.sculk.forget((pos.0 >> 4, pos.2 >> 4));
                 continue;
             }
             let Some(state) = self.world.block_at(pos.0, pos.1, pos.2) else { continue };
+            if blocks.liquid_of(state).is_some() {
+                crate::fluid::tick(self, pos, &mut changed);
+                continue;
+            }
+            // (Water round a block flows from it, whatever else the block has to do.)
+            if blocks.fluid_of(state).is_some() {
+                crate::fluid::tick(self, pos, &mut changed);
+            }
             if crate::gravity::falls(blocks.name_of(state)) {
                 crate::gravity::check(self, pos);
+            } else if crate::script::blocks::is_command_block(blocks.name_of(state)) {
+                if let Some(shared) = self.arc() {
+                    crate::script::blocks::tick(&shared, pos);
+                }
             } else if crate::redstone::scheduled(self, pos) {
                 // A redstone part's time came.
-            } else if blocks.fluid_of(state).is_some() {
-                crate::fluid::tick(self, pos, &mut changed);
+            } else if crate::fire::burns(state) {
+                crate::fire::tick(self, pos, state);
+            } else if blocks.name_of(state) == "composter" {
+                crate::farming::composter_ready(self, pos);
+            } else if blocks.name_of(state) == "frosted_ice" {
+                crate::nature::frosted_ice(self, pos, state);
+            } else if crate::nature::changing::due(self, pos, state) {
+                // It hatched, died, tipped or faded.
+            }
+        }
+        // (What changed more than once is told as it is now.)
+        for (pos, state) in &mut changed {
+            *state = self.world.block_at_resident(pos.0, pos.1, pos.2).unwrap_or(*state);
+            if crate::fluid::holds_water(blocks, *state) {
+                crate::gravity::wetted(self, *pos);
             }
         }
         self.announce(&changed);
+    }
+
+    #[cfg(test)]
+    pub fn age_for_tests(&self, ticks: i64) {
+        self.world_ticks.store(ticks, Ordering::Relaxed);
     }
 
     pub fn world_ticks(&self) -> i64 {
@@ -563,20 +686,48 @@ impl Shared {
         self.world_ticks.fetch_add(1, Ordering::Relaxed) + 1
     }
 
+    /// Takes a block away, as breaking it does: water that was round it stays.
+    pub fn take_block(&self, pos: (i32, i32, i32)) -> Result<bool, EditError> {
+        let left = self.world.block_at(pos.0, pos.1, pos.2).map_or(0, |s| crate::fluid::left_behind(self.world.blocks(), s));
+        self.edit_block(pos, left)
+    }
+
     /// Changes a block and tells every player about it. Returns whether the
     /// block actually changed.
     pub fn edit_block(&self, pos: (i32, i32, i32), state: u16) -> Result<bool, EditError> {
+        if !(self.limits().0..=self.limits().1).contains(&pos.1) {
+            return Err(EditError::OutOfWorld);
+        }
         // Whether a log is being taken away (leaves may then have nothing to hang on).
         let log_before = self.world.is_resident(pos.0 >> 4, pos.2 >> 4) && self.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| crate::leaves::is_log(self.world.blocks().name_of(s)));
-        let changed = self.world.set_block(pos, state, |_| {
+        let mut old = state;
+        let changed = self.world.set_block(pos, state, |was| {
+            old = was;
             self.players.broadcast_near(frame(&BlockUpdate { pos, state: i32::from(state) }), pos.0, pos.2);
         })?;
         if changed {
             crate::fluid::touch(self, pos);
-            self.redstone.changed(pos);
+            self.redstone.changed_from(self, pos, old, state);
             crate::portal::neighbour_changed(self, pos);
+            crate::fire::neighbour_changed(self, pos, state);
+            crate::nature::changing::changed(self, pos, old, state);
+            if self.world.blocks().name_of(old) == "frosted_ice" && self.world.blocks().name_of(state) != "frosted_ice" {
+                crate::nature::frost_gone(self, pos);
+            }
             if log_before && !crate::leaves::is_log(self.world.blocks().name_of(state)) {
                 crate::leaves::log_removed(self, pos);
+            }
+            // Concrete powder hardens when water comes to it, or it to water.
+            if self.world.blocks().name_of(state).ends_with("_concrete_powder") {
+                crate::gravity::harden(self, pos);
+            }
+            if crate::fluid::holds_water(self.world.blocks(), state) {
+                crate::gravity::wetted(self, pos);
+            }
+            // A spike hanging from what is gone falls.
+            let under = (pos.0, pos.1 - 1, pos.2);
+            if self.world.block_at_resident(under.0, under.1, under.2).is_some_and(|s| crate::gravity::hangs(self.world.blocks(), s)) {
+                self.schedule(2, under);
             }
             // Sand and gravel fall when put over nothing, or when what held them goes.
             for p in [pos, (pos.0, pos.1 + 1, pos.2)] {
@@ -590,7 +741,18 @@ impl Shared {
             let sign_gone = entities.get(pos).is_some() && !kind.is_some_and(|n| n.ends_with("_sign"));
             let chest_gone = entities.chest(pos).is_some() && !kind.is_some_and(crate::container::holds_items);
             let furnace_gone = entities.furnace(pos).is_some() && !kind.is_some_and(|n| crate::container::furnace_kind(n).is_some());
-            if sign_gone || chest_gone || furnace_gone {
+            if furnace_gone {
+                crate::container::furnace_experience(self, pos, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
+            }
+            if crate::books::is_shelf(self.world.blocks().name_of(old)) && !kind.is_some_and(crate::books::is_shelf) {
+                crate::books::shelf_gone(self, pos, old);
+            }
+            let shown_gone = entities.shows(pos).is_some_and(|had| kind.and_then(crate::blockentity::kind_of) != Some(had));
+            let fire_gone = entities.campfire(pos).is_some() && !kind.is_some_and(|n| n.ends_with("campfire"));
+            if entities.jukebox(pos).is_some_and(|j| j.since.is_some()) && kind != Some("jukebox") {
+                self.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1011, pos, data: 0 }), pos.0, pos.2);
+            }
+            if sign_gone || chest_gone || furnace_gone || shown_gone || fire_gone {
                 self.world.entities().remove(pos);
                 self.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));
             }
@@ -633,31 +795,20 @@ impl Shared {
     }
 
     pub fn weather(&self) -> u8 {
-        self.weather.load(Ordering::Relaxed)
+        self.skies.shown()
     }
 
-    /// What a client must be told to show the weather: 0 clear, 1 rain, 2 thunder.
+    /// What a client must be told to show the weather as it is.
     pub fn weather_frames(&self) -> Vec<Frame> {
         use titan_protocol::packets::play::GameEvent;
-        let weather = self.weather();
+        let (rain, thunder) = self.skies.levels();
         let mut frames = Vec::new();
-        if weather > 0 {
+        if self.weather() > 0 {
             frames.push(frame(&GameEvent { event: GameEvent::BEGIN_RAINING, value: 0.0 }));
         }
-        frames.push(frame(&GameEvent { event: GameEvent::RAIN_LEVEL, value: if weather > 0 { 1.0 } else { 0.0 } }));
-        frames.push(frame(&GameEvent { event: GameEvent::THUNDER_LEVEL, value: if weather > 1 { 1.0 } else { 0.0 } }));
+        frames.push(frame(&GameEvent { event: GameEvent::RAIN_LEVEL, value: rain }));
+        frames.push(frame(&GameEvent { event: GameEvent::THUNDER_LEVEL, value: thunder }));
         frames
-    }
-
-    pub fn set_weather(&self, weather: u8) {
-        use titan_protocol::packets::play::GameEvent;
-        let before = self.weather.swap(weather, Ordering::Relaxed);
-        if before > 0 && weather == 0 {
-            self.players.broadcast_everywhere(frame(&GameEvent { event: GameEvent::END_RAINING, value: 0.0 }));
-        }
-        for f in self.weather_frames() {
-            self.players.broadcast_everywhere(f);
-        }
     }
 }
 
@@ -670,9 +821,18 @@ impl Shared {
         Some(match self.dim {
             0 => self.config.world_dir.clone(),
             1 => dimension_dir(&self.config.world_dir, "DIM-1"),
-            _ => dimension_dir(&self.config.world_dir, "DIM1"),
+            2 => dimension_dir(&self.config.world_dir, "DIM1"),
+            n => self.config.world_dir.join(pack_folder(crate::land::name_of(n))),
         })
     }
+}
+
+/// The folder of a data pack's world within the world's.
+fn pack_folder(name: &str) -> String {
+    let (space, path) = name.split_once(':').unwrap_or(("minecraft", name));
+    // (A pack's names come from its files; none may lead out of the folder.)
+    let safe = |t: &str| t.split('/').filter(|p| !p.is_empty() && *p != "." && *p != "..").collect::<Vec<_>>().join("/");
+    format!("dimensions/{}/{}", safe(space), safe(path))
 }
 
 /// Where a dimension's folder is: inside the world folder (`DIM-1` for the nether, `DIM1`
@@ -680,6 +840,9 @@ impl Shared {
 /// them in folders beside it (`world_nether/DIM-1`, `world_the_end/DIM1`), there.
 pub fn dimension_dir(world: &std::path::Path, folder: &str) -> std::path::PathBuf {
     let ours = world.join(folder);
+    if !folder.starts_with("DIM") {
+        return ours;
+    }
     let name = world.file_name().map_or_else(|| "world".to_owned(), |n| n.to_string_lossy().into_owned());
     let paper = world.with_file_name(format!("{name}_{}", if folder == "DIM-1" { "nether" } else { "the_end" })).join(folder);
     if !ours.join("region").exists() && paper.join("region").exists() { paper } else { ours }

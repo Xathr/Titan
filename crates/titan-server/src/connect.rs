@@ -123,6 +123,32 @@ pub fn refresh(shared: &Shared, pos: (i32, i32, i32)) {
             let _ = shared.edit_block((px, y, pz), wanted);
         }
     }
+    let blocks = shared.world.blocks();
+    // Chorus plants join each other, their flowers and the end stone under them.
+    for (dx, dy, dz) in [(0, 0, 0), (0, 1, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
+        let at = (x + dx, y + dy, z + dz);
+        let Some(state) = shared.world.block_at_resident(at.0, at.1, at.2).filter(|s| blocks.name_of(*s) == "chorus_plant") else { continue };
+        let joins = |d: (i32, i32, i32)| {
+            shared.world.block_at_resident(at.0 + d.0, at.1 + d.1, at.2 + d.2).is_some_and(|s| {
+                let name = blocks.name_of(s);
+                matches!(name, "chorus_plant" | "chorus_flower") || d.1 < 0 && crate::script::packs::in_tag("block", "supports_chorus_plant", name)
+            })
+        };
+        let sides = [("down", (0, -1, 0)), ("up", (0, 1, 0)), ("north", (0, 0, -1)), ("south", (0, 0, 1)), ("west", (-1, 0, 0)), ("east", (1, 0, 0))].map(|(side, d)| (side, if joins(d) { "true" } else { "false" }));
+        let wanted = blocks.changed(state, &sides);
+        if wanted != state {
+            let _ = shared.edit_block(at, wanted);
+        }
+    }
+    // The smoke of a campfire rises higher over hay.
+    for up in [y, y + 1] {
+        let Some(state) = shared.world.block_at(x, up, z).filter(|s| blocks.name_of(*s).ends_with("campfire")) else { continue };
+        let hay = shared.world.block_at(x, up - 1, z).is_some_and(|s| blocks.name_of(s) == "hay_block");
+        let wanted = blocks.changed(state, &[("signal_fire", if hay { "true" } else { "false" })]);
+        if wanted != state {
+            let _ = shared.edit_block((x, up, z), wanted);
+        }
+    }
 }
 
 #[cfg(test)]

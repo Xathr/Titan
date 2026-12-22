@@ -68,7 +68,13 @@ impl Server {
             info!("§7Press Ctrl+C to stop and save");
         }
         self.shared.plugins.start(&self.shared);
-        let ticker = tokio::spawn(tick::run(self.shared.clone()));
+        let ticker = match tick::Ticker::start(self.shared.clone()) {
+            Ok(ticker) => ticker,
+            Err(err) => {
+                tracing::error!(%err, "could not start the tick's thread");
+                return;
+            }
+        };
         let autosave = match self.shared.config.autosave_seconds {
             0 => None,
             seconds => Some(tokio::spawn(autosave(self.shared.clone(), Duration::from_secs(seconds)))),
@@ -80,7 +86,7 @@ impl Server {
                 () = self.shared.stop_requested.notified() => break,
                 () = self.shared.save_requested.notified() => {
                     info!("Saving the game...");
-                    save_world(&self.shared).await;
+                    save_world(&self.shared, true).await;
                     info!("Saved the game");
                 }
                 line = async { match console.as_mut() { Some(lines) => lines.recv().await, None => std::future::pending().await } } => match line {
@@ -96,7 +102,7 @@ impl Server {
                 },
             }
         }
-        ticker.abort();
+        ticker.stop().await;
         if let Some(autosave) = autosave {
             autosave.abort();
         }
@@ -107,7 +113,7 @@ impl Server {
             self.shared.players.kick(&name, "Server closed");
         }
         info!("Saving players and worlds");
-        save_world(&self.shared).await;
+        save_world(&self.shared, true).await;
         info!("Shutting down...");
     }
 }
@@ -118,17 +124,16 @@ pub(crate) fn run_console_command(shared: &Shared, line: &str) {
     if command.is_empty() {
         return;
     }
-    let edit = |cells: &[((i32, i32, i32), u16)]| shared.edit_many(cells);
     let ctx = crate::commands::Context {
         players: &shared.players,
         name: crate::commands::CONSOLE,
         world: &shared.world,
         position: shared.world.spawn(),
-        edit: Some(&edit),
         stats: Some(&shared.stats),
         latency: None,
         server: Some(shared),
         op: true,
+        source: None,
     };
     for answer in crate::commands::run(command, &ctx) {
         match (answer.strip_prefix("# "), answer.strip_prefix("! ")) {
@@ -167,12 +172,13 @@ async fn autosave(shared: Arc<Shared>, every: Duration) {
     ticker.tick().await; // the first tick is immediate
     loop {
         ticker.tick().await;
-        save_world(&shared).await;
+        save_world(&shared, false).await;
     }
 }
 
-/// Writes changed chunks to disk without holding up the async threads.
-async fn save_world(shared: &Arc<Shared>) {
+/// Writes changed chunks to disk without holding up the async threads: `all` of them, or those
+/// that need it now.
+async fn save_world(shared: &Arc<Shared>, all: bool) {
     for dim in shared.dimensions() {
         if let Err(err) = dim.portals.save() {
             error!(%err, "could not save the list of portals");
@@ -182,36 +188,40 @@ async fn save_world(shared: &Arc<Shared>) {
         let world = dim.clone();
         match tokio::task::spawn_blocking(move || {
             crate::stats::background_thread();
-            world.world.save()
+            if all { world.world.save() } else { world.world.save_now_and_then() }
         })
         .await
         {
             Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
-                info!("The nether saved ({} chunks in {} regions)", stats.chunks, stats.regions);
+                info!("The land of {} saved ({} chunks in {} regions)", dim.dimension_name().trim_start_matches("minecraft:"), stats.chunks, stats.regions);
             }
             Ok(Ok(_)) => {}
-            Ok(Err(err)) => error!(%err, "could not save the nether; will try again"),
+            Ok(Err(err)) => error!(%err, "could not save the land of {}; will try again", dim.dimension_name()),
             Err(err) => error!(%err, "the save task failed"),
         }
     }
     let players = shared.clone();
     let _ = tokio::task::spawn_blocking(move || players.players.save_all()).await;
     for dim in shared.dimensions() {
-        dim.vehicles.save();
-        dim.frames.save();
+        dim.keep.save(&dim);
+        dim.props.save();
     }
     shared.maps.save();
+    shared.script.save();
+    shared.scoreboard.save();
+    shared.skies.save();
     shared.statistics.save();
     shared.advancements.save();
     // The creatures each dimension keeps, in its own folder.
     for dim in shared.dimensions() {
         let Some(folder) = dim.folder() else { continue };
-        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.mobs.save(&folder).and_then(|()| dim.mobs.save_for_the_game(&folder))).await {
+        let others = dim.props.for_the_game().into_iter().chain(crate::things::for_the_game(&dim)).collect();
+        if let Ok(Err(err)) = tokio::task::spawn_blocking(move || dim.mobs.save(&folder).and_then(|()| dim.mobs.save_for_the_game(&folder, others))).await {
             error!(%err, "could not save the creatures of structures");
         }
     }
     let world = shared.clone();
-    match tokio::task::spawn_blocking(move || world.world.save()).await {
+    match tokio::task::spawn_blocking(move || if all { world.world.save() } else { world.world.save_now_and_then() }).await {
         Ok(Ok(stats)) if stats.chunks > 0 || stats.regions > 0 => {
             info!("World saved ({} chunks in {} regions)", stats.chunks, stats.regions);
         }
@@ -840,6 +850,10 @@ mod tests {
             .unwrap();
     }
 
+    async fn sneak(s: &mut TcpStream, on: bool) {
+        write_packet(s, titan_protocol::packets::play::serverbound::PLAYER_INPUT, &[if on { 0x20 } else { 0 }]).await.unwrap();
+    }
+
     async fn right_click(s: &mut TcpStream, pos: (i32, i32, i32), face: i32, sequence: i32) {
         use titan_protocol::WriteExt;
         use titan_protocol::packets::play::{pack_position, serverbound::USE_ITEM_ON};
@@ -1005,7 +1019,7 @@ mod tests {
         click(&mut s, window, 0, &[(0, Some((stone, 1)))], None).await;
         next_of(&mut s, &[ContainerSetSlot::ID]).await;
         // Choose slabs.
-        let pick = crate::station::cuts(stone).iter().position(|o| o.0 == slab).unwrap() as i32;
+        let pick = crate::station::cuts(stone).iter().position(|r| r.made.item == Some(slab)).unwrap() as i32;
         let mut body = Vec::new();
         body.write_varint(window);
         body.write_varint(pick);
@@ -1127,14 +1141,14 @@ mod tests {
         let air = |pos: (i32, i32, i32)| shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| blocks.is_air(s));
         assert!(air((30, -60, 30)), "the lit block is gone at once");
         for _ in 0..200 {
-            if air((30, -61, 30)) && air((32, -60, 30)) && shared.primed.lock().unwrap().is_empty() {
+            if air((30, -61, 30)) && air((32, -60, 30)) && shared.primed.is_empty() {
                 break;
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         assert!(air((30, -61, 30)), "the grass under it was blown away");
         assert!(air((32, -60, 30)), "the second TNT was set off");
-        assert!(shared.primed.lock().unwrap().is_empty(), "and has gone off too");
+        assert!(shared.primed.is_empty(), "and has gone off too");
     }
 
     /// A hoe tills grass, seeds go in, bone meal makes them grow, and ripe wheat gives wheat.
@@ -1171,8 +1185,8 @@ mod tests {
         let ripe = at((3, -60, 3));
         assert_eq!(blocks.property(ripe, "age"), Some("7"), "bone meal brought it all the way");
         // Ripe wheat gives wheat (and seeds); young wheat would give only a seed.
-        let loot = crate::drops::drops_for_block("wheat", |p| blocks.property(ripe, p).map(str::to_owned), || 0.5);
-        assert!(loot.iter().any(|(i, _)| *i == item("wheat")), "{loot:?}");
+        let loot = crate::script::loot::block(&shared, (3, -60, 3), ripe, None, None, None);
+        assert!(loot.iter().any(|s| crate::container::item_of(s) == Some(item("wheat"))), "{loot:?}");
         // Grass on grass and wheat on farmland go when the ground under them is broken.
         let grass = blocks.parse_state("short_grass").unwrap();
         shared.edit_block((2, -60, 1), grass).unwrap();
@@ -1182,6 +1196,67 @@ mod tests {
         assert!(blocks.is_air(at((2, -61, 1))), "ground broken: {}", blocks.name_of(at((2, -61, 1))));
         assert!(blocks.is_air(at((2, -60, 1))), "the grass went with its ground: {}", blocks.name_of(at((2, -60, 1))));
         assert!(blocks.is_air(at((3, -60, 3))), "the wheat went with its farmland: {}", blocks.name_of(at((3, -60, 3))));
+    }
+
+    /// Books, shelves, candles, wax, signs and lodestones are used as in the game, from
+    /// either hand, and sneaking with something in hand uses that instead of the block.
+    #[tokio::test]
+    async fn blocks_take_what_is_used_on_them() {
+        let server = Server::bind_with_timing(test_config(), PlayTiming::default()).await.unwrap();
+        let shared = server.shared.clone();
+        let addr = server.local_addr().unwrap();
+        let (_stop, rx) = oneshot::channel::<()>();
+        tokio::spawn(server.run(async {
+            let _ = rx.await;
+        }));
+        let mut s = login_and_join(addr, "Alice").await;
+        let blocks = shared.world.blocks();
+        let at = |pos: (i32, i32, i32)| shared.world.block_at(pos.0, pos.1, pos.2).unwrap();
+        let has = |pos, key: &str| blocks.property(at(pos), key).unwrap_or("").to_owned();
+        let settle = || tokio::time::sleep(Duration::from_millis(150));
+        let put = |pos, what: &str| {
+            let state = blocks.parse_state(what).unwrap();
+            shared.edit_block(pos, state).unwrap();
+            crate::building::furnish(&shared, pos, state);
+        };
+        let mut sequence = 0;
+        // Puts a thing in the hand and clicks a block with it.
+        macro_rules! used {
+            ($item:expr, $pos:expr, $face:expr) => {{
+                pick_item(&mut s, 36, crate::drops::item_named($item).unwrap()).await;
+                select_slot(&mut s, 0).await;
+                sequence += 1;
+                right_click(&mut s, $pos, $face, sequence).await;
+                settle().await;
+            }};
+        }
+        put((2, -60, 0), "lectern[facing=north]");
+        used!("writable_book", (2, -60, 0), 2);
+        assert_eq!(has((2, -60, 0), "has_book"), "true");
+        put((3, -60, 0), "chiseled_bookshelf[facing=north]");
+        used!("book", (3, -60, 0), 2);
+        assert!((0..6).any(|i| has((3, -60, 0), &format!("slot_{i}_occupied")) == "true"));
+        put((2, -60, 2), "cake");
+        used!("red_candle", (2, -60, 2), 1);
+        assert_eq!(blocks.name_of(at((2, -60, 2))), "red_candle_cake");
+        put((0, -60, 3), "copper_block");
+        used!("honeycomb", (0, -60, 3), 1);
+        assert_eq!(blocks.name_of(at((0, -60, 3))), "waxed_copper_block");
+        put((3, -60, 2), "flower_pot");
+        used!("poppy", (3, -60, 2), 1);
+        assert_eq!(blocks.name_of(at((3, -60, 2))), "potted_poppy");
+        put((-2, -60, 0), "lodestone");
+        used!("compass", (-2, -60, 0), 1);
+        // (In creative the plain compass stays, and the other goes beside it.)
+        let (uuid, _) = shared.players.uuid_of("Alice").unwrap();
+        let follows = |raw: Vec<u8>| crate::components::to_nbt(&crate::menu::Stack::from_raw(&raw).data).iter().any(|(k, _)| k.ends_with("lodestone_tracker"));
+        assert!((9..45).any(|key| shared.players.slot_of(uuid, key).is_some_and(follows)));
+        // A chest opens, but not to somebody sneaking with a block in hand: that is put down.
+        put((-2, -60, 2), "chest[facing=north]");
+        sneak(&mut s, true).await;
+        used!("stone", (-2, -60, 2), 1);
+        assert_eq!(blocks.name_of(at((-2, -59, 2))), "stone");
+        sneak(&mut s, false).await;
     }
 
     /// A sapling gets ready, then becomes a tree: a trunk with leaves round its top.
@@ -1527,14 +1602,16 @@ mod tests {
         assert!(crate::fire::ignite(&shared, "flint_and_steel", (50, -61, 50), 1));
         assert_eq!(name((50, -60, 50)), "fire");
         assert_eq!(crate::fire::heat(&shared, (50, -60, 50)), 1.0);
-        for _ in 0..200 {
+        // On grass it goes out once it is old enough, which its turns decide by chance: far
+        // more of them than it needs, without waiting for the clock.
+        for _ in 0..500 {
             if name((50, -60, 50)) == "air" {
                 break;
             }
-            tokio::time::sleep(Duration::from_millis(50)).await;
+            let fire = shared.world.block_at(50, -60, 50).unwrap();
+            crate::fire::tick(&shared, (50, -60, 50), fire);
         }
         assert_eq!(name((50, -60, 50)), "air", "it went out");
-        assert!(shared.burning.lock().unwrap().is_empty());
         assert!(!crate::fire::ignite(&shared, "stick", (50, -61, 50), 1), "a stick lights nothing");
     }
 
@@ -1618,6 +1695,36 @@ mod tests {
         click(&mut s, 0, 0, &[(1, None)], Some((planks, 4))).await;
         let (_, body) = next_of(&mut s, &[ContainerSetSlot::ID]).await;
         assert_eq!(body.last(), Some(&0));
+    }
+
+    #[tokio::test]
+    async fn the_recipe_book_learns_and_fills_the_grid() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{ContainerSetContent, serverbound};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        let (log, planks) = (crate::drops::item_named("oak_log").unwrap(), crate::drops::item_named("oak_planks").unwrap());
+        pick_item(&mut s, 36, log).await;
+        // Having a log teaches planks (76 adds to the book).
+        let table = crate::crafting::table();
+        let shown = table.first_show[table.named("oak_planks").unwrap()] as i32;
+        let mut entry = Vec::new();
+        entry.write_varint(shown);
+        crate::recipebook::write_display(&mut entry, &table.list[table.named("oak_planks").unwrap()], 0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !next_of(&mut s, &[76]).await.1.windows(entry.len()).any(|w| w == entry) {
+            assert!(tokio::time::Instant::now() < deadline, "planks were not learnt");
+        }
+        // Clicking it moves the log to the grid, and planks can be taken.
+        let mut body = Vec::new();
+        body.write_varint(0);
+        body.write_varint(shown);
+        body.write_u8(0);
+        write_packet(&mut s, serverbound::PLACE_RECIPE, &body).await.unwrap();
+        let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
+        let slots = window_contents(&body).1;
+        assert_eq!(slots[0], Some((planks, 4)));
+        assert!(slots[1..5].contains(&Some((log, 1))) && slots[36].is_none());
     }
 
     async fn command(s: &mut TcpStream, text: &str) {
@@ -3036,6 +3143,22 @@ mod tests {
         assert_eq!(r.read_varint().unwrap(), 27, "a 3x3x3 box in one section");
         let reply = wait_for_chat(&mut alice, "Changed").await;
         assert!(reply.contains("27"), "{reply}");
+    }
+
+    #[tokio::test]
+    async fn players_show_on_each_others_locator_bars_and_advancements_are_told() {
+        use titan_protocol::packets::play::TrackedWaypoint;
+        let (addr, _shutdown) = start().await;
+        let mut alice = login_and_join(addr, "Alice").await;
+        let _bob = login_and_join(addr, "Bob").await;
+        let shown = next_with_id(&mut alice, TrackedWaypoint::ID).await;
+        // Added, by an id, in the default style, no colour, by the block.
+        assert_eq!((shown[0], shown[1]), (0, 1));
+        assert_eq!(&shown[18..18 + 18], b"\x11minecraft:default");
+        assert_eq!(&shown[36..38], [0, 1]);
+        drop(_bob);
+        let gone = next_with_id(&mut alice, TrackedWaypoint::ID).await;
+        assert_eq!(gone[0], 1);
     }
 
     #[tokio::test]

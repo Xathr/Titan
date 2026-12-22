@@ -16,6 +16,7 @@ use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashMap};
 
 use crate::physics::{self, Aabb};
+use crate::world::{ChunkHash, Sight};
 
 /// The game's path types, by their number.
 #[allow(dead_code)]
@@ -59,8 +60,8 @@ fn type_of_state(state: u16) -> u8 {
     TYPES.get(usize::from(state)).copied().unwrap_or(BLOCKED)
 }
 
-fn state_type(shared: &crate::state::Shared, x: i32, y: i32, z: i32) -> u8 {
-    match shared.world.block_at_resident(x, y, z) {
+fn state_type(sight: &Sight<'_>, x: i32, y: i32, z: i32) -> u8 {
+    match sight.block(x, y, z) {
         Some(s) => type_of_state(s),
         None => BLOCKED,
     }
@@ -68,12 +69,12 @@ fn state_type(shared: &crate::state::Shared, x: i32, y: i32, z: i32) -> u8 {
 
 /// The type of a cell for a body standing in it (the game's `getPathTypeStatic`):
 /// open air over something walkable is walkable, or less, next to danger.
-pub fn type_at(shared: &crate::state::Shared, x: i32, y: i32, z: i32) -> u8 {
-    let t = state_type(shared, x, y, z);
+pub fn type_at(sight: &Sight<'_>, x: i32, y: i32, z: i32) -> u8 {
+    let t = state_type(sight, x, y, z);
     if t != OPEN {
         return t;
     }
-    match state_type(shared, x, y - 1, z) {
+    match state_type(sight, x, y - 1, z) {
         OPEN | WATER | LAVA | WALKABLE => OPEN,
         FIRE => FIRE,
         DAMAGING => DAMAGING,
@@ -89,7 +90,7 @@ pub fn type_at(shared: &crate::state::Shared, x: i32, y: i32, z: i32) -> u8 {
                         if dx == 0 && dz == 0 {
                             continue;
                         }
-                        match state_type(shared, x + dx, y + dy, z + dz) {
+                        match state_type(sight, x + dx, y + dy, z + dz) {
                             DAMAGING => return DAMAGING_IN_NEIGHBOR,
                             FIRE | LAVA => return FIRE_IN_NEIGHBOR,
                             WATER => return WATER_BORDER,
@@ -167,11 +168,14 @@ impl Ord for Open {
 
 struct Search<'a> {
     world: physics::World<'a>,
+    sight: Sight<'a>,
     walker: &'a Walker,
     nodes: Vec<Node>,
-    at: HashMap<(i32, i32, i32), usize>,
+    at: HashMap<(i32, i32, i32), usize, ChunkHash>,
     /// The path type of each cell as this creature finds it.
-    types: HashMap<(i32, i32, i32), u8>,
+    types: HashMap<(i32, i32, i32), u8, ChunkHash>,
+    /// The path type of each cell on its own.
+    cells_types: std::cell::RefCell<HashMap<(i32, i32, i32), u8, ChunkHash>>,
     /// The creature's size in cells.
     cells: (i32, i32),
     mob_block: (i32, i32, i32),
@@ -179,11 +183,11 @@ struct Search<'a> {
 
 impl<'a> Search<'a> {
     fn state_type(&self, x: i32, y: i32, z: i32) -> u8 {
-        state_type(self.world.shared, x, y, z)
+        state_type(&self.sight, x, y, z)
     }
 
     fn static_type(&self, x: i32, y: i32, z: i32) -> u8 {
-        type_at(self.world.shared, x, y, z)
+        *self.cells_types.borrow_mut().entry((x, y, z)).or_insert_with(|| type_at(&self.sight, x, y, z))
     }
 
     fn malus(&self, t: u8) -> f32 {
@@ -287,13 +291,13 @@ impl<'a> Search<'a> {
         if self.walker.floats && self.water_at(x, y, z) {
             return f64::from(y) + 0.5;
         }
-        let below = self.world.shared.world.block_at_resident(x, y - 1, z);
+        let below = self.sight.block(x, y - 1, z);
         let top = below.map_or(64, |s| physics::boxes_of(s).iter().map(|b| b[4]).max().unwrap_or(0));
         f64::from(y - 1) + if below.is_some_and(|s| physics::boxes_of(s).is_empty()) { 0.0 } else { f64::from(top) / 64.0 }
     }
 
     fn water_at(&self, x: i32, y: i32, z: i32) -> bool {
-        self.world.shared.world.block_at_resident(x, y, z).is_some_and(|s| self.world.shared.world.blocks().fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water))
+        self.sight.block(x, y, z).is_some_and(|s| self.world.shared.world.blocks().fluid_of(s).is_some_and(|f| f.0 == crate::fluid::Fluid::Water))
     }
 
     fn collides(&self, area: &Aabb) -> bool {
@@ -348,7 +352,7 @@ impl<'a> Search<'a> {
         if t == WATER && !self.walker.floats {
             // Down through the water to its bottom.
             let mut y = y - 1;
-            while y > -64 {
+            while y > crate::world::low_y() {
                 let t = self.cached_type(x, y, z);
                 if t != WATER {
                     return best;
@@ -361,7 +365,7 @@ impl<'a> Search<'a> {
         if t == OPEN {
             // Down to the ground, no further than it is willing to fall.
             let mut down = y - 1;
-            while down >= -64 {
+            while down >= crate::world::low_y() {
                 if y - down > self.walker.max_fall {
                     return Some(self.blocked_node(x, down, z));
                 }
@@ -462,9 +466,9 @@ impl<'a> Search<'a> {
         let w = self.walker.clone();
         let (bx, bz) = (w.pos.0.floor() as i32, w.pos.2.floor() as i32);
         let mut y = w.pos.1.floor() as i32;
-        if w.on_lava && self.world.shared.world.block_at_resident(bx, y, bz).is_some_and(|s| self.state_type_of(s) == LAVA) {
+        if w.on_lava && self.sight.block(bx, y, bz).is_some_and(|s| self.state_type_of(s) == LAVA) {
             // A strider's path goes along the top of the lava.
-            while self.world.shared.world.block_at_resident(bx, y, bz).is_some_and(|s| self.state_type_of(s) == LAVA) {
+            while self.sight.block(bx, y, bz).is_some_and(|s| self.state_type_of(s) == LAVA) {
                 y += 1;
             }
             y -= 1;
@@ -478,7 +482,7 @@ impl<'a> Search<'a> {
         } else {
             // In the air: the first cell above something to stand on.
             let mut at = (w.pos.1 + 1.0).floor() as i32;
-            while at > -64 {
+            while at > crate::world::low_y() {
                 y = at;
                 at -= 1;
                 let below = self.state_type(bx, at, bz);
@@ -519,7 +523,7 @@ pub type Found = (Vec<(i32, i32, i32)>, bool);
 pub fn find(shared: &crate::state::Shared, walker: &Walker, target: (i32, i32, i32), reach: i32) -> Option<Found> {
     let cells = ((walker.width + 1.0).floor() as i32, (walker.height + 1.0).floor() as i32);
     let mob_block = (walker.pos.0.floor() as i32, walker.pos.1.floor() as i32, walker.pos.2.floor() as i32);
-    let mut s = Search { world: physics::World { shared, on_lava: walker.on_lava }, walker, nodes: Vec::new(), at: HashMap::new(), types: HashMap::new(), cells, mob_block };
+    let mut s = Search { world: physics::World { shared, on_lava: walker.on_lava }, sight: shared.world.sight(), walker, nodes: Vec::new(), at: HashMap::default(), types: HashMap::default(), cells_types: Default::default(), cells, mob_block };
     let from = s.start()?;
     let max_visited = (walker.range * 16.0).floor() as usize;
     let max_length = walker.range as f32;

@@ -22,25 +22,47 @@ pub struct Stand {
     /// Ticks left of the brew under way (0: none).
     pub brew: i16,
     pub fuel: i16,
-    /// The ingredient the brew was started with.
+}
+
+impl Stand {
+    /// As it is kept with the stand's block.
+    pub fn to_mark(self) -> i32 {
+        i32::from(self.fuel) | i32::from(self.brew) << 8
+    }
+
+    pub fn from_mark(mark: i32) -> Self {
+        Self { brew: (mark >> 8).clamp(0, BREW_TICKS.into()) as i16, fuel: (mark & 0xFF) as i16 }
+    }
+}
+
+/// A stand at work: how it stands, and the ingredient the brew was started with (0 where
+/// that is not known, after a restart).
+#[derive(Clone, Copy)]
+struct Working {
+    stand: Stand,
     ingredient: i32,
 }
 
 #[derive(Default)]
 pub struct Brewing {
-    stands: Mutex<HashMap<Pos, Stand>>,
+    stands: Mutex<HashMap<Pos, Working>>,
 }
 
 impl Brewing {
     /// How far along a stand is (for its window): brew ticks left and fuel.
     pub fn of(&self, pos: Pos) -> Stand {
-        self.stands.lock().unwrap_or_else(|e| e.into_inner()).get(&pos).copied().unwrap_or_default()
+        self.stands.lock().unwrap_or_else(|e| e.into_inner()).get(&pos).map(|w| w.stand).unwrap_or_default()
     }
 }
 
 /// What a bottle in the stand becomes with this ingredient, if anything.
 fn brewed(bottle: &[u8], ingredient: i32) -> Option<Vec<u8>> {
     crate::effects::brew(bottle, ingredient)
+}
+
+/// Whether anything is brewed with this item.
+pub fn is_ingredient(item: i32) -> bool {
+    crate::effects::reagent(item)
 }
 
 /// One tick of every brewing stand near players.
@@ -56,7 +78,8 @@ pub fn tick(shared: &Shared) {
     stands.retain(|p, _| positions.contains(p));
     for pos in positions {
         let Some(mut items) = entities.chest(pos) else { continue };
-        let stand = stands.entry(pos).or_default();
+        let Working { stand, ingredient: started } = stands.entry(pos).or_insert_with(|| Working { stand: Stand::from_mark(entities.mark(pos).unwrap_or(0)), ingredient: 0 });
+        let before = *stand;
         let mut changed = false;
         // Out of fuel: a blaze powder is used.
         if stand.fuel <= 0 && crate::container::item_of(&items[4]).and_then(crate::drops::item_name) == Some("blaze_powder") {
@@ -68,23 +91,40 @@ pub fn tick(shared: &Shared) {
         let brewable = ingredient.is_some_and(|i| items[..3].iter().any(|b| brewed(b, i).is_some()));
         if stand.brew > 0 {
             stand.brew -= 1;
-            if !brewable || ingredient != Some(stand.ingredient) {
+            if *started == 0 {
+                *started = ingredient.unwrap_or(0);
+            }
+            if !brewable || ingredient != Some(*started) {
                 stand.brew = 0;
             } else if stand.brew == 0 {
-                let ingredient = stand.ingredient;
+                let ingredient = *started;
                 for bottle in items.iter_mut().take(3) {
                     if let Some(out) = brewed(bottle, ingredient) {
                         *bottle = out;
                     }
                 }
-                items[3] = crate::drops::one_less(&items[3]).flatten().unwrap_or_else(|| vec![0]);
+                // Dragon's breath leaves its bottle.
+                let bottle = crate::drops::item_named("glass_bottle").filter(|_| crate::drops::item_name(ingredient) == Some("dragon_breath")).map(|i| crate::drops::stack_of(i, 1));
+                match (crate::drops::one_less(&items[3]).flatten(), bottle) {
+                    (None, Some(bottle)) => items[3] = bottle,
+                    (left, bottle) => {
+                        items[3] = left.unwrap_or_else(|| vec![0]);
+                        if let Some(bottle) = bottle {
+                            shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), bottle);
+                        }
+                    }
+                }
                 changed = true;
                 shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::LevelEvent { event: 1035, pos, data: 0 }), pos.0, pos.2);
             }
         } else if brewable && stand.fuel > 0 {
             stand.fuel -= 1;
             stand.brew = BREW_TICKS;
-            stand.ingredient = ingredient.unwrap_or(0);
+            *started = ingredient.unwrap_or(0);
+        }
+        // (Its fuel is kept as it changes, the time left of a brew now and then.)
+        if stand.fuel != before.fuel || stand.brew != before.brew && (stand.brew % 100 == 0 || before.brew == 0) {
+            entities.set_mark(pos, stand.to_mark());
         }
         if changed {
             entities.set_chest(pos, items.clone());

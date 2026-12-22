@@ -7,6 +7,7 @@
 //! heights always come from the chunk the structure starts in, so a world
 //! comes out the same whatever order it is explored in.
 
+pub use crate::reach::{high_y, low_y};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
@@ -36,6 +37,8 @@ pub trait Land {
     fn bare_column(&self, x: i32, z: i32) -> Vec<u8>;
     /// The biome of one 4 by 4 by 4 cell, straight from the climate (no smoothing between cells).
     fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u16;
+    /// The lowest and the highest layer of the world.
+    fn level(&self) -> (i32, i32);
 }
 
 /// The kinds of structure made so far.
@@ -73,6 +76,7 @@ pub enum PortalPlacement {
 }
 
 /// One of the ways a kind of ruined portal can come out.
+#[derive(Clone)]
 struct PortalSetup {
     placement: PortalPlacement,
     air_pocket: f32,
@@ -207,7 +211,7 @@ const SHIPWRECKS_OCEAN: [&str; 20] = [
 type IglooPart = (&'static str, (i32, i32), (i32, i32, i32), i32);
 
 /// A structure, laid out.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Start {
     pub name: String,
     /// The step of chunk making its blocks are placed in, and its place among that step's structures.
@@ -240,6 +244,7 @@ impl Start {
 }
 
 /// How a structure assembled from pools starts.
+#[derive(Clone)]
 struct JigsawStart {
     start_pool: String,
     size: i32,
@@ -247,7 +252,8 @@ struct JigsawStart {
     expansion_hack: bool,
     project_to_surface: bool,
     /// The heights it may start at (below the surface, for one projected to it).
-    start_height: (i32, i32),
+    start_height: crate::feature::HeightProvider,
+    dry: bool,
     /// The connector of the first piece it is set by, if it is set by one.
     start_jigsaw: Option<String>,
     /// Pools that stand for others, picked once for each start.
@@ -309,26 +315,6 @@ impl Alias {
                 }
             }
         }
-    }
-}
-
-/// A height of the data (`VerticalAnchor`): absolute, or above the bottom or below the top of the world.
-fn anchor(v: &Value) -> Option<i32> {
-    if let Some(a) = v.get("absolute").and_then(Value::as_i64) {
-        return Some(a as i32);
-    }
-    if let Some(a) = v.get("above_bottom").and_then(Value::as_i64) {
-        return Some(MIN_Y + a as i32);
-    }
-    v.get("below_top").and_then(Value::as_i64).map(|a| MAX_Y - a as i32)
-}
-
-/// `HeightProvider`: a fixed height or a range picked from evenly.
-fn height_range(v: &Value) -> Option<(i32, i32)> {
-    match bare(v.get("type").and_then(Value::as_str).unwrap_or("constant")) {
-        "uniform" => Some((anchor(&v["min_inclusive"])?, anchor(&v["max_inclusive"])?)),
-        "constant" if v.get("value").is_some() => anchor(&v["value"]).map(|h| (h, h)),
-        _ => anchor(v).map(|h| (h, h)),
     }
 }
 
@@ -429,6 +415,10 @@ pub struct Structures {
     set_starts: Mutex<HashMap<SetChunk, Option<Arc<Start>>>>,
 }
 
+/// There is no structure or pool of that name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Unknown;
+
 /// The structures starting in one chunk.
 pub type Starts = Arc<Vec<Arc<Start>>>;
 
@@ -456,7 +446,7 @@ impl Structures {
     }
 
     /// `biomes` are the biome names in the order of the biome table.
-    pub fn new(data: &Data, seed: i64, biomes: &[String]) -> Self {
+    pub fn new(data: &Data, seed: i64, biomes: &[String], layers: (i32, i32), sea_level: i32) -> Self {
         // The game keeps structures in the order of their names; a structure's
         // place among those of its step seeds the random its blocks are placed with.
         let mut names: Vec<&String> = data.structures().keys().collect();
@@ -473,16 +463,17 @@ impl Structures {
                 let allowed: HashSet<&str> = data.structure_biomes(name).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
                 let start_pool = bare(def["start_pool"].as_str().unwrap_or("")).to_owned();
                 // Assemblies whose pools are in the data, starting at a height Titan understands.
-                let start_height = height_range(&def["start_height"]);
-                let jigsaw = (def["type"] == "minecraft:jigsaw" && pools.contains_key(&start_pool) && start_height.is_some()).then(|| JigsawStart {
+                let start_height = crate::feature::within(layers, sea_level, || crate::feature::HeightProvider::parse(&def["start_height"]));
+                let jigsaw = start_height.filter(|_| def["type"].as_str().map(bare) == Some("jigsaw") && pools.contains_key(&start_pool)).map(|start_height| JigsawStart {
                     start_pool,
                     size: def["size"].as_i64().unwrap_or(0) as i32,
                     max_distance: def["max_distance_from_center"].as_i64().unwrap_or(80) as i32,
                     expansion_hack: def["use_expansion_hack"].as_bool().unwrap_or(false),
                     project_to_surface: def.get("project_start_to_heightmap").is_some(),
-                    start_height: start_height.unwrap_or((0, 0)),
+                    start_height,
                     start_jigsaw: def.get("start_jigsaw_name").and_then(Value::as_str).map(str::to_owned),
                     aliases: def.get("pool_aliases").and_then(Value::as_array).into_iter().flatten().filter_map(Alias::parse).collect(),
+                    dry: def.get("liquid_settings").is_some_and(|v| v == "ignore_waterlogging"),
                     padding: match def.get("dimension_padding") {
                         Some(Value::Object(m)) => (m.get("bottom").and_then(Value::as_i64).unwrap_or(0) as i32, m.get("top").and_then(Value::as_i64).unwrap_or(0) as i32),
                         Some(v) => (v.as_i64().unwrap_or(0) as i32, v.as_i64().unwrap_or(0) as i32),
@@ -538,6 +529,9 @@ impl Structures {
                 }, jigsaw, kind, step, index, biomes: biomes.iter().enumerate().filter(|(_, b)| allowed.contains(bare(b))).map(|(i, _)| i as u16).collect() }
             })
             .collect();
+        for d in definitions.iter().filter(|d| d.kind.is_none() && crate::packs::has("structure", &d.name)) {
+            crate::packs::fault(format!("the structure {} is of a kind, or has a part, that is not known", d.name));
+        }
         let mut set_names: Vec<&String> = data.structure_sets().keys().collect();
         set_names.sort();
         let sets = set_names
@@ -562,8 +556,8 @@ impl Structures {
                         "legacy_type_3" => 3,
                         _ => 0,
                     },
-                    spacing: placement["spacing"].as_i64()? as i32,
-                    separation: placement["separation"].as_i64()? as i32,
+                    spacing: placement["spacing"].as_i64().filter(|n| (1..=4096).contains(n))? as i32,
+                    separation: placement["separation"].as_i64().filter(|n| *n >= 0 && Some(*n) < placement["spacing"].as_i64())? as i32,
                     salt: placement["salt"].as_i64()? as i32,
                     triangular: placement.get("spread_type").is_some_and(|t| t == "triangular"),
                     frequency: placement.get("frequency").and_then(Value::as_f64).unwrap_or(1.0) as f32,
@@ -600,6 +594,18 @@ impl Structures {
         let around: HashSet<&str> = data.structure_biomes("minecraft:tag/required_ocean_monument_surrounding").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(bare).collect();
         let monument_surroundings = biomes.iter().enumerate().filter(|(_, b)| around.contains(bare(b))).map(|(i, _)| i as u16).collect();
         Self { seed, definitions, sets, pools, rings, monument_surroundings, starts: Mutex::new(HashMap::new()), set_starts: Mutex::new(HashMap::new()) }
+    }
+
+    /// The structures of a flat world (`ChunkGeneratorStructureState.createForFlat`): only those
+    /// of the sets named, if any are, and the rings laid out alike whatever the seed.
+    pub fn of_flat(mut self, data: &Data, biomes: &[String], only: Option<&[String]>) -> Self {
+        let wanted = |name: &str| only.is_none_or(|o| o.iter().any(|n| bare(n) == bare(name)));
+        self.rings = Rings::new(data, 0, &self.definitions, biomes).filter(|r| wanted(&r.set));
+        for set in self.sets.iter_mut().filter(|s| !wanted(&s.name)) {
+            // (The set itself stays: another may have to keep away from its places.)
+            set.entries.clear();
+        }
+        self
     }
 
     /// The structures with a piece in a chunk.
@@ -795,6 +801,36 @@ impl Structures {
         made
     }
 
+    /// A structure starting in a chunk whatever the biome (`/place structure`). `Err` if there
+    /// is none of that name, `Ok(None)` if it cannot stand there.
+    pub fn start_anyway(&self, name: &str, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Result<Option<Arc<Start>>, Unknown> {
+        let found = self.definitions.iter().find(|d| d.name == name).ok_or(Unknown)?;
+        let anywhere = Definition { biomes: (0..=1024).collect(), name: found.name.clone(), setups: found.setups.clone(), jigsaw: found.jigsaw.clone(), ..*found };
+        Ok(self.start(&anywhere, chunk_x, chunk_z, land).map(Arc::new))
+    }
+
+    /// The names of the structures there are.
+    pub fn names(&self) -> Vec<&str> {
+        self.definitions.iter().map(|d| d.name.as_str()).collect()
+    }
+
+    /// Pieces assembled from a pool at a spot (`/place jigsaw`): the one with the
+    /// connector `target` first, set there.
+    pub fn assembled(&self, pool: &str, target: &str, depth: i32, at: (i32, i32, i32), seed: i64, land: &dyn Land) -> Result<Option<Arc<Start>>, Unknown> {
+        if !self.pools.contains_key(bare(pool)) {
+            return Err(Unknown);
+        }
+        let aliases = HashMap::new();
+        let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: pool, max_depth: depth, max_distance: 128, expansion_hack: false, project_to_surface: false, aliases: &aliases, start_jigsaw: Some(target), padding: (0, 0), dry: false };
+        let made = crate::jigsaw::assemble(&settings, at, &mut LegacyRandom::new(seed), land, &|_, _, _| true);
+        Ok(made.map(|(placed, _)| Arc::new(Self::of_pieces(placed, at))))
+    }
+
+    fn of_pieces(placed: Vec<crate::jigsaw::Placed>, at: (i32, i32, i32)) -> Start {
+        let pieces = placed.into_iter().map(|p| Piece { kind: Kind::Jigsaw, bounds: p.bounds, orientation: p.rotation, lowest_ground: None, quiet_roll: false, built: None, pool: Some(Arc::new(p)), shaft: None, hall: None, monument: None, fortress: None }).collect();
+        Start { chunk: (at.0 >> 4, at.2 >> 4), pieces, index: 0, step: 4, name: String::new(), ..Default::default() }
+    }
+
     /// The start of the set at `index` in a chunk, if the set places one there (kept once worked out).
     fn set_start(&self, index: usize, chunk_x: i32, chunk_z: i32, land: &dyn Land) -> Option<Arc<Start>> {
         if let Some(known) = self.set_starts.lock().unwrap_or_else(|e| e.into_inner()).get(&(index, chunk_x, chunk_z)) {
@@ -817,6 +853,7 @@ impl Structures {
         }
         let mut options = set.entries.clone();
         let mut random = large_feature_random(self.seed, chunk_x, chunk_z);
+        // (`options` is empty for a set a flat world has no use for.)
         let mut total: i32 = options.iter().map(|o| o.1).sum();
         while !options.is_empty() {
             let mut choice = random.next_int_bounded(total);
@@ -847,8 +884,7 @@ impl Structures {
             Kind::Jigsaw => {
                 let start = definition.jigsaw.as_ref()?;
                 // `JigsawStructure.findGenerationPoint`: the height first, then the pools' aliases for this start.
-                let (low, high) = start.start_height;
-                let height = if low == high { low } else { low + random.next_int_bounded(high - low + 1) };
+                let height = start.start_height.sample(&mut random);
                 let mut aliases = HashMap::new();
                 if !start.aliases.is_empty() {
                     let mut roll = LegacyRandom::new(self.seed).fork_positional().at(min_x, height, min_z);
@@ -856,7 +892,7 @@ impl Structures {
                         binding.resolve(&mut roll, &mut aliases);
                     }
                 }
-                let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: &start.start_pool, max_depth: start.size, max_distance: start.max_distance, expansion_hack: start.expansion_hack, project_to_surface: start.project_to_surface, aliases: &aliases, start_jigsaw: start.start_jigsaw.as_deref(), padding: start.padding };
+                let settings = crate::jigsaw::Settings { pools: &self.pools, start_pool: &start.start_pool, max_depth: start.size, max_distance: start.max_distance, expansion_hack: start.expansion_hack, project_to_surface: start.project_to_surface, aliases: &aliases, start_jigsaw: start.start_jigsaw.as_deref(), padding: start.padding, dry: start.dry };
                 let biome_ok = |x: i32, y: i32, z: i32| definition.biomes.contains(&land.biome(x, y, z));
                 let (placed, judged_at) = crate::jigsaw::assemble(&settings, (min_x, height, min_z), &mut random, land, &biome_ok)?;
                 if !biome_ok(judged_at.0, judged_at.1, judged_at.2) {
@@ -923,7 +959,7 @@ impl Structures {
                 vec![piece]
             }
             Kind::Mineshaft => {
-                let (laid, judged_y) = crate::mineshaft::layout(&mut random, chunk_x, chunk_z, definition.mesa, &|x, z| land.top_y(x, z) + 1);
+                let (laid, judged_y) = crate::mineshaft::layout(&mut random, chunk_x, chunk_z, definition.mesa, land.level().0, &|x, z| land.top_y(x, z) + 1);
                 if !definition.biomes.contains(&land.biome(min_x + 7, judged_y, min_z)) {
                     return None;
                 }
@@ -952,7 +988,7 @@ impl Structures {
             Kind::Mansion => {
                 // Somewhere in the column the climate must make a dark forest.
                 let (x, z) = (min_x + 7, min_z + 7);
-                if !((crate::overworld::MIN_Y - 1) >> 2..=(crate::overworld::MIN_Y + crate::overworld::HEIGHT - 1) >> 2).any(|qy| definition.biomes.contains(&land.noise_biome(x >> 2, qy, z >> 2))) {
+                if !((land.level().0 - 1) >> 2..=land.level().1 >> 2).any(|qy| definition.biomes.contains(&land.noise_biome(x >> 2, qy, z >> 2))) {
                     return None;
                 }
                 let rotation = random.next_int_bounded(4) as u8;
@@ -1006,7 +1042,7 @@ impl Structures {
                 let z = min_z + random.next_int_bounded(16);
                 let mut y = 32 + random.next_int_bounded(125 - 32 + 1);
                 let column = land.bare_column(x, z);
-                let at = |y: i32| column.get((y - MIN_Y) as usize).copied().unwrap_or(0);
+                let at = |y: i32| column.get((y - low_y()) as usize).copied().unwrap_or(0);
                 loop {
                     if y <= NETHER_SEA_LEVEL {
                         return None;
@@ -1036,7 +1072,7 @@ impl Structures {
                 if !definition.biomes.contains(&land.biome(min_x, 0, min_z)) {
                     return None;
                 }
-                crate::stronghold::layout(self.seed, chunk_x, chunk_z)
+                crate::stronghold::layout(self.seed, chunk_x, chunk_z, land.level().0)
                     .into_iter()
                     .map(|l| Piece { kind: Kind::Stronghold, bounds: l.bounds, orientation: l.hall.orientation, lowest_ground: None, quiet_roll: false, built: None, pool: None, shaft: None, hall: Some(Arc::new(l.hall)), monument: None, fortress: None })
                     .collect()
@@ -1071,7 +1107,7 @@ impl Structures {
                 let surface = if ocean { land.floor_y(middle.0, middle.1) } else { land.top_y(middle.0, middle.1) };
                 let nether = setup.placement == PortalPlacement::InNether;
                 // Fifteen above the bottom of the world (the nether's is at 0).
-                let lowest = if nether { 15 } else { MIN_Y + 15 };
+                let lowest = if nether { 15 } else { land.level().0 + 15 };
                 let between = |random: &mut LegacyRandom, low: i32, high: i32| low + random.next_int_bounded(high - low + 1);
                 let within = |random: &mut LegacyRandom, low: i32, high: i32| if low < high { between(random, low, high) } else { high };
                 let mut y = match setup.placement {
@@ -1094,7 +1130,7 @@ impl Structures {
                     let held = columns
                         .iter()
                         .filter(|column| {
-                            let block = usize::try_from(y - MIN_Y).ok().and_then(|i| column.get(i)).copied().unwrap_or(0);
+                            let block = usize::try_from(y - low_y()).ok().and_then(|i| column.get(i)).copied().unwrap_or(0);
                             if ocean { block == 2 } else { block != 0 }
                         })
                         .count();
@@ -1238,8 +1274,6 @@ impl Structures {
 }
 
 const SEA_LEVEL: i32 = 63;
-pub const MIN_Y: i32 = -64;
-pub const MAX_Y: i32 = 319;
 
 /// The lowest ground under any column of a piece.
 fn lowest_ground(piece: &Piece, land: &dyn Land) -> i32 {
@@ -1347,6 +1381,8 @@ fn settle_on_ground(piece: &mut Piece, chunk_x: i32, chunk_z: i32, land: &dyn La
 /// Structures placed in rings round the middle of the world (`ConcentricRingsStructurePlacement`):
 /// each place is first guessed on its ring, then moved to a preferred biome nearby.
 struct Rings {
+    /// The name of the set.
+    set: String,
     definition: usize,
     preferred: HashSet<u16>,
     /// Each place's first guess (a chunk) and the seed of the search round it.
@@ -1357,7 +1393,7 @@ struct Rings {
 
 impl Rings {
     fn new(data: &Data, seed: i64, definitions: &[Definition], biomes: &[String]) -> Option<Self> {
-        let (_, set) = data.structure_sets().iter().find(|(_, set)| set["placement"]["type"].as_str().map(bare) == Some("concentric_rings"))?;
+        let (name, set) = data.structure_sets().iter().find(|(_, set)| set["placement"]["type"].as_str().map(bare) == Some("concentric_rings"))?;
         let placement = &set["placement"];
         let structure = bare(set["structures"].as_array()?.first()?["structure"].as_str()?);
         let definition = definitions.iter().position(|d| d.name == structure && d.kind.is_some())?;
@@ -1384,7 +1420,7 @@ impl Rings {
                 angle += random.next_double() * std::f64::consts::PI * 2.0;
             }
         }
-        Some(Self { definition, preferred, guesses, found: Mutex::new(HashMap::new()) })
+        Some(Self { set: name.clone(), definition, preferred, guesses, found: Mutex::new(HashMap::new()) })
     }
 
     /// `BiomeSource.findBiomeHorizontal` round a guess: one of the cells of a

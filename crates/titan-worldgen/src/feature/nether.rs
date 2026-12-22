@@ -100,7 +100,7 @@ pub(super) fn parse_pillar(data: &Data, v: &Value, palette: &mut Palette) -> Opt
 pub(super) fn place_pillar(p: &Pillar, region: &mut Region, random: &mut Wg, origin: Pos, ctx: &Ctx) -> Pos {
     let mut pos = origin;
     while p.can_replace.test(ctx, region, pos.0, pos.1, pos.2) && random.next_float() < p.chance && (ctx.level.0..=ctx.level.1).contains(&pos.1) {
-        let state = p.block.get(random);
+        let state = p.block.get(random, region, ctx, pos);
         region.set(pos.0, pos.1, pos.2, state);
         pos.1 += p.step;
     }
@@ -182,7 +182,7 @@ pub(super) fn parse_spread(data: &Data, v: &Value, palette: &mut Palette) -> Opt
 }
 
 pub(super) fn place_spread(s: &Spread, region: &mut Region, random: &mut Wg, origin: Pos, ctx: &Ctx) -> bool {
-    let state = s.block.get(random);
+    let state = s.block.get(random, region, ctx, origin);
     region.set(origin.0, origin.1, origin.2, state);
     let attempts = s.attempts.sample(random);
     for _ in 0..attempts {
@@ -203,7 +203,7 @@ pub(super) fn place_spread(s: &Spread, region: &mut Region, random: &mut Wg, ori
         if neighbours != 1 {
             continue;
         }
-        let state = s.block.get(random);
+        let state = s.block.get(random, region, ctx, at);
         region.set(at.0, at.1, at.2, state);
     }
     true
@@ -281,7 +281,7 @@ impl Columns {
                 let mut blocks_y = height - step_limit / 2;
                 while blocks_y >= 0 {
                     if self.can_replace.test(ctx, region, cursor.0, cursor.1, cursor.2) {
-                        let state = self.block.get(random);
+                        let state = self.block.get(random, region, ctx, cursor);
                         region.set(cursor.0, cursor.1, cursor.2, state);
                         cursor.1 += 1;
                         placed = true;

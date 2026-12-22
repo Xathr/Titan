@@ -7,7 +7,11 @@
 
 use std::sync::OnceLock;
 
+use serde_json::Value;
+
+use crate::components::Patch;
 use crate::menu::Stack;
+use crate::script::loot::{self, Case};
 
 /// The professions, as the `minecraft:villager_profession` registry numbers them.
 pub const PROFESSIONS: [&str; 16] = ["none", "armorer", "butcher", "cartographer", "cleric", "farmer", "fisherman", "fletcher", "leatherworker", "librarian", "mason", "nitwit", "shepherd", "toolsmith", "weaponsmith", "wandering_trader"];
@@ -44,12 +48,13 @@ pub fn profession_of_workstation(block: &str) -> Option<u8> {
 pub const KINDS: [&str; 7] = ["desert", "jungle", "plains", "savanna", "snow", "swamp", "taiga"];
 
 /// One trade from the list.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct Trade {
     pub name: String,
     pub wants: (i32, i32),
-    /// The potion the item wanted must hold (a water bottle), if one.
-    pub wants_potion: Option<u32>,
+    /// The data the items wanted must have (that of a water bottle, say), as a stack keeps it;
+    /// empty for any.
+    pub needs: [Vec<u8>; 2],
     pub also: Option<(i32, i32)>,
     pub gives: (i32, i32),
     pub max_uses: i32,
@@ -60,6 +65,104 @@ pub struct Trade {
     pub enchant: Option<String>,
     /// The kinds of villager that offer it (all, if none are named).
     pub when: Vec<u8>,
+    /// How a data pack writes it, if it is a pack's: its offers are made by that.
+    pub own: Option<&'static Value>,
+}
+
+impl Trade {
+    /// Whether a stack has the data its first (0) or second (1) price asks for.
+    pub fn takes(&self, which: usize, stack: &Stack) -> bool {
+        let needs = &self.needs[which];
+        needs.is_empty() || Patch::of(needs).zip(Patch::of(&stack.data)).is_some_and(|(want, have)| want.added.iter().all(|w| have.added.contains(w)))
+    }
+
+    /// The data a price asks for, as the game sends an exact match: how many, then each.
+    fn asked(&self, which: usize) -> Vec<u8> {
+        let Some(want) = Patch::of(&self.needs[which]).filter(|p| !p.added.is_empty()) else { return Vec::new() };
+        let mut out = Vec::new();
+        titan_protocol::WriteExt::write_varint(&mut out, want.added.len() as i32);
+        for (kind, value) in want.added {
+            titan_protocol::WriteExt::write_varint(&mut out, kind as i32);
+            out.extend(value);
+        }
+        out
+    }
+}
+
+/// The trades of a level of a job.
+#[derive(Default)]
+struct Level {
+    /// How many offers it brings, and how a pack says so, if one does.
+    amount: usize,
+    by: Option<&'static Value>,
+    /// Whether the same trade may come more than once.
+    twice: bool,
+    pool: Vec<Trade>,
+}
+
+/// The game's name for the trades of a level of a job (`trade_set`, and the tag they are in).
+fn set_name(profession: usize, level: usize) -> String {
+    let name = PROFESSIONS[profession];
+    if profession == usize::from(WANDERING) { format!("{name}/{}", ["buying", "common", "uncommon"].get(level).unwrap_or(&"none")) } else { format!("{name}/level_{}", level + 1) }
+}
+
+/// What is in one of the game's tags of trades.
+pub fn game_tag(name: &str) -> Option<Vec<String>> {
+    if let Some(level) = name.strip_prefix("common_smith/level_") {
+        let with = format!("smith/{level}/");
+        let mut all: Vec<String> = games().iter().flatten().flat_map(|l| &l.pool).filter(|t| t.name.starts_with(&with)).map(|t| t.name.clone()).collect();
+        all.sort_unstable();
+        all.dedup();
+        return (!all.is_empty()).then_some(all);
+    }
+    games().iter().enumerate().find_map(|(p, levels)| levels.iter().enumerate().find(|(l, _)| set_name(p, *l) == name)).map(|(_, l)| l.pool.iter().map(|t| t.name.clone()).collect())
+}
+
+/// A pack's trade, as far as it is known before an offer is made of it.
+fn read(name: &str, v: &'static Value) -> Option<Trade> {
+    let item = |v: &Value| crate::drops::item_named(crate::script::bare(v.as_str().or_else(|| v["id"].as_str())?));
+    let count = |v: &Value| if v["count"].is_null() { 1 } else { v["count"].as_i64().unwrap_or(0) as i32 };
+    let needs = |v: &Value| v.get("components").map(|c| crate::components::from_nbt(Some(&crate::script::from_json(c)))).unwrap_or_default();
+    let (wants, also, gives) = (&v["wants"], &v["additional_wants"], &v["gives"]);
+    let read = item(wants).zip(item(gives)).filter(|_| also.is_null() || item(also).is_some());
+    let Some((first, given)) = read else {
+        tracing::warn!("A data pack's trade {name} is left out: it wants or gives something there is not");
+        return None;
+    };
+    Some(Trade { name: name.to_owned(), wants: (first, count(wants)), needs: [needs(wants), needs(also)], also: item(also).map(|i| (i, count(also))), gives: (given, count(gives)), max_uses: 4, xp: 1, own: Some(v), ..Trade::default() })
+}
+
+/// Makes an offer of a pack's trade (`VillagerTrade.getOffer`).
+fn own_offer(trade: &Trade, v: &Value, case: &Case<'_>) -> Option<Offer> {
+    if v.get("merchant_predicate").is_some_and(|p| !loot::holds(p, case)) {
+        return None;
+    }
+    let whole = |v: &Value, usual: i32| if v.is_null() { usual } else { loot::number(v, case, true) as i32 };
+    let mut result = Stack { item: trade.gives.0, count: trade.gives.1, data: v["gives"].get("components").map_or_else(|| vec![0, 0], |c| crate::components::from_nbt(Some(&crate::script::from_json(c)))) }.to_raw();
+    if let Some(f) = v.get("given_item_modifier") {
+        result = loot::change(&result, f, case);
+    }
+    let result = Stack::from_raw(&result);
+    if result.is_empty() {
+        return None;
+    }
+    let mut extra = case.price.get();
+    let twice = &v["double_trade_price_enchantments"];
+    if !twice.is_null() && extra != 0 {
+        let names = crate::extras::get().names_in("enchantment", twice);
+        if crate::enchant::of(&result).iter().any(|(id, _)| crate::enchant::get(*id).is_some_and(|e| names.iter().any(|n| crate::script::bare(n) == e.name))) {
+            extra *= 2;
+        }
+    }
+    let cost = |v: &Value, item: i32, extra: i32| Some((item, whole(&v["count"], 1).saturating_add(extra).clamp(0, crate::iteminfo::max_stack(item) as i32))).filter(|c| c.1 > 0);
+    let wants = cost(&v["wants"], trade.wants.0, extra)?;
+    let also = match trade.also {
+        Some((item, _)) => Some(cost(&v["additional_wants"], item, 0)?),
+        None => None,
+    };
+    let discount = if v["reputation_discount"].is_null() { 0.0 } else { loot::number(&v["reputation_discount"], case, false).max(0.0) as f32 };
+    let trade = Trade { wants, also, max_uses: whole(&v["max_uses"], 4).max(1), xp: whole(&v["xp"], 1).max(0), discount, ..trade.clone() };
+    Some(Offer { trade, uses: 0, result, extra: 0 })
 }
 
 /// What a villager's offers depend on besides chance: its kind, and the maps it can draw.
@@ -69,6 +172,10 @@ pub trait Origin {
     /// A map of the nearest structure it names that is not on a map yet
     /// (`ExplorationMapFunction`), or `None` when there is none near enough.
     fn explorer_map(&mut self, map: &MapSpec<'_>) -> Option<Stack>;
+    /// What data packs' trades go by: who trades, and where.
+    fn case(&self, _profession: u8, _level: u8) -> Option<Case<'_>> {
+        None
+    }
 }
 
 /// An explorer map to draw: the item it is, the marker it shows, the structures it may lead
@@ -110,15 +217,47 @@ impl Origin for Plains {
     }
 }
 
-struct Table {
-    /// By profession and level (0 to 4): how many offers, and the trades to draw them from.
-    levels: Vec<[(usize, Vec<Trade>); 5]>,
-}
+/// The trades, by job and level (0 to 4).
+type Table = Vec<[Level; 5]>;
 
+/// The trades there are: the game's, with what data packs make of them.
 fn table() -> &'static Table {
     static TABLE: OnceLock<Table> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut levels: Vec<[(usize, Vec<Trade>); 5]> = (0..PROFESSIONS.len()).map(|_| Default::default()).collect();
+    let packs = crate::extras::get();
+    if !["villager_trade", "trade_set"].iter().any(|k| packs.has_rules(k)) && !packs.has_tags("villager_trade") {
+        return games();
+    }
+    TABLE.get_or_init(|| with_packs(packs))
+}
+
+fn with_packs(packs: &'static crate::extras::Extras) -> Table {
+    let known: std::collections::HashMap<&str, &Trade> = games().iter().flatten().flat_map(|l| &l.pool).map(|t| (t.name.as_str(), t)).collect();
+    games()
+        .iter()
+        .enumerate()
+        .map(|(profession, levels)| {
+            std::array::from_fn(|i| {
+                let name = set_name(profession, i);
+                let set = packs.rule("trade_set", &crate::script::full(&name));
+                let from = set.map_or_else(|| Value::from(format!("#{name}")), |s| s["trades"].clone());
+                let pool = packs.names_in("villager_trade", &from).into_iter().filter_map(|n| {
+                    let short = crate::script::bare(&n);
+                    match packs.rule("villager_trade", &n) {
+                        Some(v) => read(short, v),
+                        None => known.get(short).map(|t| (*t).clone()),
+                    }
+                });
+                Level { amount: levels[i].amount, by: set.map(|s| &s["amount"]), twice: set.is_some_and(|s| s["allow_duplicates"] == true), pool: pool.collect() }
+            })
+        })
+        .collect()
+}
+
+/// The game's own trades.
+fn games() -> &'static Table {
+    static GAMES: OnceLock<Table> = OnceLock::new();
+    GAMES.get_or_init(|| {
+        let mut levels: Table = (0..PROFESSIONS.len()).map(|_| Default::default()).collect();
         let item = |name: &str| crate::drops::item_named(name);
         for line in include_str!("../data/trades.txt").lines() {
             let p: Vec<&str> = line.split_whitespace().collect();
@@ -127,32 +266,32 @@ fn table() -> &'static Table {
                 ["L", prof, level, amount] => {
                     if let (Some(prof), Ok(level), Ok(amount)) = (profession(prof), level.parse::<usize>(), amount.parse()) {
                         if (1..=5).contains(&level) {
-                            levels[prof][level - 1].0 = amount;
+                            levels[prof][level - 1].amount = amount;
                         }
                     }
                 }
                 ["T", prof, level, name, wants, wc, also, ac, gives, gc, max_uses, xp, discount, enchant, when] => {
                     let (Some(prof), Ok(level)) = (profession(prof), level.parse::<usize>()) else { continue };
-                    let (wants, wants_potion) = match wants.split_once('@') {
-                        Some((wants, potion)) => (wants, crate::effects::potion_id(potion)),
-                        None => (*wants, None),
+                    let (wants, needs) = match wants.split_once('@') {
+                        Some((wants, potion)) => (wants, crate::effects::potion_id(potion).map(|p| [&[1, 0], &crate::effects::potion_component(p)[..]].concat()).unwrap_or_default()),
+                        None => (*wants, Vec::new()),
                     };
                     let (Some(wants), Some(gives)) = (item(wants), item(gives)) else { continue };
                     let also = if *also == "-" { None } else { item(also).map(|a| (a, ac.parse().unwrap_or(1))) };
                     let when = when.split(',').filter_map(|k| KINDS.iter().position(|x| x == &k).map(|i| i as u8)).collect();
                     if (1..=5).contains(&level) {
-                        levels[prof][level - 1].1.push(Trade { name: (*name).to_owned(), wants: (wants, wc.parse().unwrap_or(1)), wants_potion, also, gives: (gives, gc.parse().unwrap_or(1)), max_uses: max_uses.parse().unwrap_or(4), xp: xp.parse().unwrap_or(1), discount: discount.parse().unwrap_or(0.0), enchant: (*enchant != "-").then(|| (*enchant).to_owned()), when });
+                        levels[prof][level - 1].pool.push(Trade { name: (*name).to_owned(), wants: (wants, wc.parse().unwrap_or(1)), needs: [needs, Vec::new()], also, gives: (gives, gc.parse().unwrap_or(1)), max_uses: max_uses.parse().unwrap_or(4), xp: xp.parse().unwrap_or(1), discount: discount.parse().unwrap_or(0.0), enchant: (*enchant != "-").then(|| (*enchant).to_owned()), when, own: None });
                     }
                 }
                 _ => {}
             }
         }
-        Table { levels }
+        levels
     })
 }
 
 fn find(name: &str) -> Option<Trade> {
-    table().levels.iter().flatten().flat_map(|(_, trades)| trades).find(|t| t.name == name).cloned()
+    table().iter().flatten().flat_map(|l| &l.pool).find(|t| t.name == name).cloned()
 }
 
 /// An offer a villager makes: the trade and how often it has been taken.
@@ -176,15 +315,11 @@ impl Offer {
         if a.is_empty() || a.item != item || a.count < count {
             return false;
         }
-        let right_kind = match self.trade.wants_potion {
-            Some(potion) => crate::effects::potion_of(&a.to_raw()) == Some((item, potion)),
-            None => a.data == [0, 0],
-        };
-        if !right_kind {
+        if !self.trade.takes(0, a) {
             return false;
         }
         match self.trade.also {
-            Some((item, count)) => !b.is_empty() && b.item == item && b.count >= count,
+            Some((item, count)) => !b.is_empty() && b.item == item && b.count >= count && self.trade.takes(1, b),
             None => b.is_empty(),
         }
     }
@@ -201,9 +336,12 @@ impl Offer {
     /// A new offer of a trade (`VillagerTrade.getOffer`), its item made now: enchanted, dyed,
     /// filled or drawn. `None` if this villager does not offer it (it is of another kind, or
     /// there is nothing to draw a map of).
-    fn of(trade: &Trade, roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) -> Option<Self> {
+    fn of(trade: &Trade, (profession, level): (u8, u8), roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) -> Option<Self> {
         if !trade.when.is_empty() && !trade.when.contains(&origin.kind()) {
             return None;
+        }
+        if let Some(v) = trade.own {
+            return own_offer(trade, v, &origin.case(profession, level)?);
         }
         let plain = Stack::new(trade.gives.0, trade.gives.1);
         let spec = trade.enchant.as_deref().unwrap_or("");
@@ -277,6 +415,7 @@ fn stew(plain: &Stack, effect: u8, ticks: i32) -> Stack {
 }
 
 /// The effect a suspicious stew gives, if it has one: its number and how many ticks.
+#[cfg(test)]
 pub fn stew_effect(stack: &Stack) -> Option<(u8, i32)> {
     let mut r = titan_protocol::Reader::new(&stack.data);
     let (added, _removed) = (r.read_varint().ok()?, r.read_varint().ok()?);
@@ -335,11 +474,11 @@ impl Trader {
     }
 
     /// A wandering trader: two things it buys, five common wares and two rarer ones, for good.
-    pub fn wandering(roll: &mut dyn FnMut(usize) -> usize) -> Self {
+    pub fn wandering(roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) -> Self {
         let mut trader = Self { profession: WANDERING, level: 1, xp: 0, offers: Vec::new(), cured_by: Vec::new() };
         for part in 1..=3 {
             trader.level = part;
-            trader.add_offers(roll, &mut Plains);
+            trader.add_offers(roll, origin);
         }
         trader.level = 1;
         trader
@@ -353,14 +492,27 @@ impl Trader {
     /// `addOffersFromTradeSet`: a few trades of its level it does not offer yet, drawn at
     /// random; one this villager cannot offer is passed over for another.
     fn add_offers(&mut self, roll: &mut dyn FnMut(usize) -> usize, origin: &mut dyn Origin) {
-        let Some((amount, pool)) = table().levels.get(usize::from(self.profession)).and_then(|l| l.get(usize::from(self.level) - 1)) else { return };
-        let mut left: Vec<&Trade> = pool.iter().filter(|t| !self.offers.iter().any(|o| o.trade.name == t.name)).collect();
+        let Some(set) = table().get(usize::from(self.profession)).and_then(|l| l.get(usize::from(self.level) - 1)) else { return };
+        let who = (self.profession, self.level);
+        let amount = match set.by {
+            Some(v) => origin.case(who.0, who.1).map_or(0, |case| loot::number(v, &case, true).clamp(0.0, 256.0) as usize),
+            None => set.amount,
+        };
+        let mut left: Vec<&Trade> = set.pool.iter().filter(|t| set.twice || !self.offers.iter().any(|o| o.trade.name == t.name)).collect();
         let mut found = 0;
-        while found < *amount && !left.is_empty() {
-            let trade = left.remove(roll(left.len()));
-            if let Some(offer) = Offer::of(trade, roll, origin) {
-                self.offers.push(offer);
-                found += 1;
+        while found < amount && !left.is_empty() {
+            let i = roll(left.len());
+            match Offer::of(left[i], who, roll, origin) {
+                Some(offer) => {
+                    self.offers.push(offer);
+                    found += 1;
+                    if !set.twice {
+                        left.remove(i);
+                    }
+                }
+                None => {
+                    left.remove(i);
+                }
             }
         }
     }
@@ -399,6 +551,12 @@ impl Trader {
             .iter()
             .map(|o| {
                 let enchantments: Vec<String> = crate::enchant::of(&o.result).iter().map(|(id, level)| format!("{id}.{level}")).collect();
+                // A pack's is kept with all it came to, for its numbers may be drawn too.
+                if o.trade.own.is_some() {
+                    let whole: String = o.result.to_raw().iter().map(|b| format!("{b:02x}")).collect();
+                    let t = &o.trade;
+                    return format!("{}={}={}=={whole}={}/{}/{}/{}/{}", t.name.replace(':', "!"), o.uses, o.extra, t.wants.1, t.also.map_or(0, |a| a.1), t.max_uses, t.xp, t.discount);
+                }
                 // What was made with data of its own (dyed, a potion, a map) is kept whole.
                 let made: String = if o.made() { o.result.data.iter().map(|b| format!("{b:02x}")).collect() } else { String::new() };
                 format!("{}={}={}={}={made}", o.trade.name, o.uses, o.extra, enchantments.join("/"))
@@ -428,7 +586,7 @@ impl Trader {
         let xp = parts.next()?.parse().ok()?;
         let offers = parts.next().unwrap_or("").split(',').filter(|s| !s.is_empty()).filter_map(|o| {
             let mut fields = o.split('=');
-            let trade = find(fields.next()?)?;
+            let mut trade = find(&fields.next()?.replace('!', ":"))?;
             let uses = fields.next().and_then(|u| u.parse().ok()).unwrap_or(0);
             let extra = fields.next().and_then(|u| u.parse().ok()).unwrap_or(0);
             let enchantments: Vec<(i32, i32)> = fields.next().unwrap_or("").split('/').filter_map(|e| {
@@ -436,7 +594,14 @@ impl Trader {
                 Some((id.parse().ok()?, level.parse().ok()?))
             }).collect();
             let made: Vec<u8> = fields.next().unwrap_or("").as_bytes().chunks(2).filter_map(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok()).collect();
-            let result = if made.len() >= 2 {
+            let result = if trade.own.is_some() {
+                let n: Vec<&str> = fields.next()?.split('/').collect();
+                let int = |i: usize| n.get(i).and_then(|n| n.parse::<i32>().ok());
+                trade.wants.1 = int(0)?;
+                trade.also = trade.also.zip(int(1)).map(|(a, n)| (a.0, n));
+                (trade.max_uses, trade.xp, trade.discount) = (int(2)?, int(3)?, n.get(4)?.parse().ok()?);
+                Stack::from_raw(&made)
+            } else if made.len() >= 2 {
                 Stack { item: trade.gives.0, count: if trade.enchant.as_deref() == Some("dye") { 1 } else { trade.gives.1 }, data: made }
             } else {
                 crate::enchant::apply(&Stack::new(trade.gives.0, trade.gives.1), &enchantments)
@@ -452,14 +617,20 @@ impl Trader {
     /// often it was taken and may be. What is given keeps Titan's own stack whole too.
     pub fn offers_to_game(&self) -> crate::nbt::Tag {
         use crate::nbt::{Tag, compound};
-        let cost = |(item, count): (i32, i32)| compound([("id", Tag::String(format!("minecraft:{}", crate::drops::item_name(item).unwrap_or("air")))), ("count", Tag::Int(count))]);
+        let cost = |(item, count): (i32, i32), needs: &[u8]| {
+            let mut fields = vec![("id".to_owned(), Tag::String(format!("minecraft:{}", crate::drops::item_name(item).unwrap_or("air")))), ("count".to_owned(), Tag::Int(count))];
+            if !needs.is_empty() {
+                fields.push(("components".to_owned(), Tag::Compound(crate::components::to_nbt(needs))));
+            }
+            Tag::Compound(fields)
+        };
         let recipes = self
             .offers
             .iter()
             .map(|o| {
-                let mut fields = vec![("buy".to_owned(), cost(o.price()))];
+                let mut fields = vec![("buy".to_owned(), cost(o.price(), &o.trade.needs[0]))];
                 if let Some(b) = o.trade.also {
-                    fields.push(("buyB".to_owned(), cost(b)));
+                    fields.push(("buyB".to_owned(), cost(b, &o.trade.needs[1])));
                 }
                 if let Some(Tag::Compound(mut sell)) = crate::playerdata::item_tag(0, &o.result.to_raw()) {
                     sell.retain(|(k, _)| k != "Slot");
@@ -488,7 +659,7 @@ impl Trader {
             let id = crate::drops::item_named(t.get("id")?.as_str()?.trim_start_matches("minecraft:"))?;
             Some((id, t.get("count").and_then(Tag::as_int).unwrap_or(1)))
         };
-        let pool: Vec<&Trade> = table().levels.get(usize::from(profession))?.iter().flat_map(|(_, trades)| trades).collect();
+        let pool: Vec<&Trade> = table().get(usize::from(profession))?.iter().flat_map(|l| &l.pool).collect();
         let mut made = Vec::new();
         for recipe in offers.get("Recipes")?.as_list()? {
             let buy = item(recipe.get("buy")?)?;
@@ -497,7 +668,14 @@ impl Trader {
             let gives = item(sell)?;
             let trade = pool.iter().find(|t| t.wants.0 == buy.0 && t.gives.0 == gives.0 && t.also.map(|a| a.0) == also.map(|a| a.0) && !made.iter().any(|o: &Offer| o.trade.name == t.name))?;
             let result = crate::playerdata::item_from_tag(sell).map_or_else(|| Stack::new(gives.0, gives.1), |raw| Stack::from_raw(&raw));
-            made.push(Offer { trade: (*trade).clone(), uses: recipe.get("uses").and_then(Tag::as_int).unwrap_or(0), result, extra: buy.1 - trade.wants.1 });
+            let mut trade = (*trade).clone();
+            if trade.own.is_some() {
+                let int = |k: &str, usual: i32| recipe.get(k).and_then(Tag::as_int).unwrap_or(usual);
+                (trade.wants, trade.also, trade.max_uses, trade.xp) = (buy, also, int("maxUses", 4), int("xp", 1));
+                trade.discount = recipe.get("priceMultiplier").and_then(crate::script::snbt::number).unwrap_or(0.0) as f32;
+            }
+            let extra = buy.1 - trade.wants.1;
+            made.push(Offer { trade, uses: recipe.get("uses").and_then(Tag::as_int).unwrap_or(0), result, extra });
         }
         Some(Self { profession, level: level.clamp(1, 5), xp, offers: made, cured_by: Vec::new() })
     }
@@ -517,11 +695,8 @@ pub fn offers_packet(window: i32, trader: &Trader) -> titan_protocol::packets::p
         .map(|o| MerchantOffer {
             cost_a: o.price(),
             // A water bottle wanted is asked for as one: the potion it holds.
-            cost_a_components: o.trade.wants_potion.map(|potion| {
-                let mut out = vec![1];
-                out.extend_from_slice(&crate::effects::potion_component(potion));
-                out
-            }).unwrap_or_default(),
+            cost_a_components: o.trade.asked(0),
+            cost_b_components: o.trade.asked(1),
             result: o.result().to_raw(),
             cost_b: o.trade.also,
             out_of_stock: o.out_of_stock(),
@@ -542,18 +717,18 @@ mod tests {
     #[test]
     fn every_job_has_trades_from_the_game() {
         for (i, name) in PROFESSIONS.iter().enumerate() {
-            let first = &table().levels[i][0];
+            let first = &table()[i][0];
             if i == usize::from(WANDERING) {
-                assert_eq!((first.0, table().levels[i][1].0, table().levels[i][2].0), (2, 5, 2));
+                assert_eq!((first.amount, table()[i][1].amount, table()[i][2].amount), (2, 5, 2));
                 let mut pick = |n: usize| n - 1;
-                let mut trader = Trader::wandering(&mut pick);
+                let mut trader = Trader::wandering(&mut pick, &mut Plains);
                 assert!(trader.offers.len() >= 8 && !trader.shows_progress(), "{}", trader.offers.len());
                 assert!(!trader.traded(0, &mut pick, &mut Plains) && trader.level == 1);
                 assert_eq!(Trader::from_token(&trader.to_token()).unwrap(), trader);
             } else if matches!(*name, "none" | "nitwit") {
-                assert!(first.1.is_empty());
+                assert!(first.pool.is_empty());
             } else {
-                assert!(first.0 >= 2 && !first.1.is_empty(), "{name}");
+                assert!(first.amount >= 2 && !first.pool.is_empty(), "{name}");
             }
         }
         let farmer = PROFESSIONS.iter().position(|p| *p == "farmer").unwrap() as u8;
@@ -607,7 +782,7 @@ mod tests {
     fn an_offer_is_paid_for_with_enough_of_the_right_items() {
         let emerald = crate::drops::item_named("emerald").unwrap();
         let bread = crate::drops::item_named("bread").unwrap();
-        let offer = Offer { trade: Trade { name: "x".into(), wants: (emerald, 1), wants_potion: None, also: None, gives: (bread, 6), max_uses: 16, xp: 1, discount: 0.05, enchant: None, when: Vec::new() }, uses: 0, result: Stack::new(bread, 6), extra: 0 };
+        let offer = Offer { trade: Trade { name: "x".into(), wants: (emerald, 1), gives: (bread, 6), max_uses: 16, xp: 1, discount: 0.05, ..Trade::default() }, uses: 0, result: Stack::new(bread, 6), extra: 0 };
         assert!(offer.paid_by(&Stack::new(emerald, 3), &Stack::EMPTY));
         assert!(!offer.paid_by(&Stack::new(bread, 3), &Stack::EMPTY));
         assert!(!offer.paid_by(&Stack::new(emerald, 3), &Stack::new(bread, 1)));
@@ -633,21 +808,21 @@ mod tests {
 
     /// Every offer a villager of a job and kind can make at a level, by trying every way of choosing.
     fn every_offer(profession: u8, level: u8, origin: &mut dyn Origin) -> Vec<Offer> {
-        let pool = &table().levels[usize::from(profession)][usize::from(level) - 1].1;
-        pool.iter().filter_map(|t| Offer::of(t, &mut |n| n / 2, origin)).collect()
+        let pool = &table()[usize::from(profession)][usize::from(level) - 1].pool;
+        pool.iter().filter_map(|t| Offer::of(t, (profession, level), &mut |n| n / 2, origin)).collect()
     }
 
     #[test]
     fn every_trade_of_the_game_is_made() {
         // All 399 trade lines are read: none is passed over for an item or a kind unknown.
         let lines = include_str!("../data/trades.txt").lines().filter(|l| l.starts_with("T ")).count();
-        let read: usize = table().levels.iter().flatten().map(|(_, t)| t.len()).sum();
+        let read: usize = table().iter().flatten().map(|l| l.pool.len()).sum();
         assert_eq!(read, lines);
         // And each can be offered by a villager of some kind, with what it gives made.
-        for (profession, levels) in table().levels.iter().enumerate() {
-            for (level, (_, pool)) in levels.iter().enumerate() {
+        for (profession, levels) in table().iter().enumerate() {
+            for (level, Level { pool, .. }) in levels.iter().enumerate() {
                 for trade in pool {
-                    let made = (0..KINDS.len() as u8).find_map(|kind| Offer::of(trade, &mut |n| n / 2, &mut Drawer(kind, Vec::new())));
+                    let made = (0..KINDS.len() as u8).find_map(|kind| Offer::of(trade, (profession as u8, level as u8 + 1), &mut |n| n / 2, &mut Drawer(kind, Vec::new())));
                     assert!(made.is_some(), "{} {} {}", PROFESSIONS[profession], level + 1, trade.name);
                 }
             }
@@ -694,9 +869,9 @@ mod tests {
 
     #[test]
     fn the_wandering_trader_buys_water_bottles_only() {
-        let buying = &table().levels[usize::from(WANDERING)][0].1;
+        let buying = &table()[usize::from(WANDERING)][0].pool;
         let trade = buying.iter().find(|t| t.name.contains("water_bottle")).unwrap();
-        let offer = Offer::of(trade, &mut |_| 0, &mut Plains).unwrap();
+        let offer = Offer::of(trade, (WANDERING, 1), &mut |_| 0, &mut Plains).unwrap();
         let water = Stack::from_raw(&crate::effects::potion_stack("potion", "water", 1).unwrap());
         let poison = Stack::from_raw(&crate::effects::potion_stack("potion", "poison", 1).unwrap());
         assert!(offer.paid_by(&water, &Stack::EMPTY));
@@ -712,5 +887,62 @@ mod tests {
         let offers = every_offer(job("cartographer"), 5, &mut drawer);
         assert!(offers.iter().any(|o| o.trade.name.contains("mansion")));
         assert_eq!(drawer.1, ["mansion"]);
+    }
+
+    /// Every trade of the game's, read from the files the game has it in, comes to what Titan's
+    /// own list says of it; and packs may add to a level, change a trade and how many there are.
+    #[test]
+    fn packs_change_what_villagers_trade() {
+        let dir = std::env::temp_dir().join(format!("titan-trades-{}", std::process::id()));
+        let at = dir.join("datapacks/p/data");
+        let write = |path: &str, text: &str| {
+            std::fs::create_dir_all(at.join(path).parent().unwrap()).unwrap();
+            std::fs::write(at.join(path), text).unwrap();
+        };
+        std::fs::create_dir_all(&at).unwrap();
+        std::fs::write(dir.join("datapacks/p/pack.mcmeta"), r#"{"pack":{"description":"x","min_format":1,"max_format":999}}"#).unwrap();
+        write("mine/villager_trade/hat.json", r#"{"wants":{"id":"minecraft:emerald","count":{"type":"minecraft:uniform","min":3,"max":5}},"additional_wants":{"id":"minecraft:stick","components":{"minecraft:custom_name":"Bob"}},"gives":{"id":"minecraft:iron_helmet","components":{"minecraft:custom_name":"Hat"}},"max_uses":7,"xp":3,"reputation_discount":0.5}"#);
+        write("mine/villager_trade/never.json", r#"{"wants":{"id":"minecraft:emerald"},"gives":{"id":"minecraft:dirt"},"merchant_predicate":{"type":"minecraft:entity_properties","entity":"this","predicate":{"minecraft:predicates":{"minecraft:villager/variant":["minecraft:desert"]}}}}"#);
+        write("minecraft/villager_trade/librarian/1/emerald_and_book_enchanted_book.json", r##"{"wants":{"id":"minecraft:emerald","count":0},"additional_wants":{"id":"minecraft:book"},"gives":{"id":"minecraft:enchanted_book"},"given_item_modifier":[{"type":"minecraft:enchant_randomly","include_additional_cost_component":true,"only_compatible":false,"options":"#minecraft:tradeable"},{"type":"minecraft:filtered","item_filter":{"items":"minecraft:enchanted_book","predicates":{"minecraft:stored_enchantments":[{}]}},"on_fail":{"type":"minecraft:discard"}}],"double_trade_price_enchantments":"#minecraft:double_trade_price","max_uses":12}"##);
+        write("minecraft/tags/villager_trade/armorer/level_1.json", r#"{"replace":true,"values":["mine:hat","mine:never"]}"#);
+        write("minecraft/trade_set/armorer/level_1.json", r##"{"trades":"#minecraft:armorer/level_1","amount":2}"##);
+        write("minecraft/trade_set/librarian/level_1.json", r##"{"trades":["minecraft:librarian/1/emerald_and_book_enchanted_book"],"amount":3,"allow_duplicates":true}"##);
+        let packs: &'static crate::extras::Extras = Box::leak(Box::new(crate::extras::Extras::read(&dir)));
+        let _ = std::fs::remove_dir_all(&dir);
+        let table = with_packs(packs);
+        assert_eq!(table[usize::from(job("armorer"))][1].pool, games()[usize::from(job("armorer"))][1].pool, "the rest stay as they were");
+        let set = &table[usize::from(job("armorer"))][0];
+        assert_eq!(set.pool.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["mine:hat", "mine:never"]);
+        let shared = crate::script::tests::flat(None);
+        struct Here<'a>(&'a crate::state::Shared);
+        impl Origin for Here<'_> {
+            fn kind(&self) -> u8 {
+                2
+            }
+            fn explorer_map(&mut self, _: &MapSpec<'_>) -> Option<Stack> {
+                None
+            }
+            fn case(&self, _: u8, _: u8) -> Option<Case<'_>> {
+                use crate::nbt::{Tag, compound};
+                let me = crate::script::select::Being::bare(crate::script::select::Who::Creature, 0, uuid::Uuid::nil(), "villager", (0.0, 0.0, 0.0), 0);
+                Some(Case { me: Some(me), was: Some(compound([("VillagerData", compound([("type", Tag::String("minecraft:plains".into()))]))])), ..Case::at(self.0, (0.0, 0.0, 0.0)) })
+            }
+        }
+        let mut here = Here(&shared);
+        let hat = Offer::of(&set.pool[0], (1, 1), &mut |_| 0, &mut here).unwrap();
+        assert!((3..=5).contains(&hat.price().1) && hat.trade.max_uses == 7 && hat.trade.xp == 3 && hat.trade.discount == 0.5);
+        assert!(hat.result.data.len() > 2, "it has its name");
+        let (emerald, stick) = (Stack::new(hat.trade.wants.0, 9), Stack::new(hat.trade.also.unwrap().0, 1));
+        assert!(!hat.paid_by(&emerald, &stick), "the stick has no name");
+        assert!(hat.paid_by(&emerald, &Stack { data: hat.trade.needs[1].clone(), ..stick }));
+        assert_eq!(offers_packet(1, &Trader { profession: 1, level: 1, xp: 0, offers: vec![hat], cured_by: Vec::new() }).offers[0].cost_b_components[0], 1);
+        assert!(Offer::of(&set.pool[1], (1, 1), &mut |_| 0, &mut here).is_none(), "not a villager of the desert");
+        let books = &table[usize::from(job("librarian"))][0];
+        assert!(books.twice && books.by.is_some());
+        for _ in 0..50 {
+            let book = Offer::of(&books.pool[0], (9, 1), &mut |_| 0, &mut here).unwrap();
+            let level = crate::enchant::of(&book.result)[0].1;
+            assert!((2 + 3 * level..=64).contains(&book.price().1), "{level} {:?}", book.price());
+        }
     }
 }

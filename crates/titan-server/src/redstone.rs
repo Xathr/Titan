@@ -51,7 +51,7 @@ fn dir_of(name: &str) -> Option<Dir> {
     })
 }
 
-fn side_name(d: Dir) -> &'static str {
+pub fn side_name(d: Dir) -> &'static str {
     match d {
         (0, 0, -1) => "north",
         (0, 0, 1) => "south",
@@ -94,12 +94,25 @@ enum Role {
     /// Crafts what its grid holds when powered.
     Crafter,
     Rail,
+    /// Gives power while a minecart is on it.
+    Detector,
     Bell,
     Bulb,
     Hook,
     Tripwire,
     Target,
+    Rod,
     Sensor,
+    /// Gives power while its record plays; it carries strong power on, too.
+    Jukebox,
+    /// Gives a pulse as its page is turned.
+    Lectern,
+    /// Gives power by how many look into it.
+    TrappedChest,
+    /// Joins the powered shelves beside it.
+    Shelf,
+    /// Runs its command when powered.
+    Command,
 }
 
 impl Role {
@@ -119,11 +132,16 @@ impl Role {
             "piston" | "sticky_piston" => Role::Piston,
             "note_block" => Role::NoteBlock,
             "tnt" => Role::Tnt,
+            "jukebox" => Role::Jukebox,
+            "lectern" => Role::Lectern,
+            "trapped_chest" => Role::TrappedChest,
+            n if crate::books::is_shelf(n) => Role::Shelf,
             "dispenser" => Role::Dispenser,
             "dropper" => Role::Dropper,
             "hopper" => Role::Hopper,
             "crafter" => Role::Crafter,
             "powered_rail" | "activator_rail" => Role::Rail,
+            "detector_rail" => Role::Detector,
             "bell" => Role::Bell,
             "light_weighted_pressure_plate" | "heavy_weighted_pressure_plate" => Role::WeightedPlate,
             _ if name.ends_with("_button") => Role::Button,
@@ -135,6 +153,8 @@ impl Role {
             "tripwire_hook" => Role::Hook,
             "tripwire" => Role::Tripwire,
             "target" => Role::Target,
+            n if n.ends_with("lightning_rod") => Role::Rod,
+            n if crate::script::blocks::is_command_block(n) => Role::Command,
             "sculk_sensor" | "calibrated_sculk_sensor" => Role::Sensor,
             // Whole, solid blocks carry power; light ones like glass and glowstone do not.
             _ if blocks.dampening(state) >= 15 && !matches!(name, "piston_head" | "moving_piston") => Role::Conductor,
@@ -144,7 +164,7 @@ impl Role {
 
     /// Parts that do something when the power round them changes.
     fn reacts(self) -> bool {
-        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Daylight | Role::Target | Role::Sensor)
+        !matches!(self, Role::None | Role::Conductor | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Plate | Role::WeightedPlate | Role::Detector | Role::Daylight | Role::Target | Role::Rod | Role::Sensor | Role::Jukebox | Role::Lectern | Role::TrappedChest)
     }
 }
 
@@ -155,6 +175,11 @@ pub struct Redstone {
     dirty: Mutex<Vec<Pos>>,
     /// Each block state's role, worked out once.
     roles: OnceLock<Vec<Role>>,
+    /// Changes that cannot alter any power (water flowing, leaves, grass spreading):
+    /// only observers and sculk sensors near them are told.
+    quiet: Mutex<Vec<Pos>>,
+    /// Which block states are plain to redstone: no part, and nothing a comparator reads.
+    plain: OnceLock<Vec<bool>>,
     /// What each comparator gives out (0 to 15).
     outputs: Mutex<HashMap<Pos, u8>>,
     /// Daylight detectors, which follow the sun.
@@ -163,12 +188,48 @@ pub struct Redstone {
     sensors: Mutex<BTreeSet<Pos>>,
     /// Where players and creatures were last tick (their steps make vibrations).
     walkers: Mutex<Vec<(f64, f64, f64)>>,
+    /// How many have each trapped chest open.
+    openers: Mutex<HashMap<Pos, u8>>,
 }
 
 impl Redstone {
+    /// Someone opened a trapped chest, or shut it.
+    pub fn looked_into(&self, parts: &[Pos], open: bool) {
+        let mut openers = self.openers.lock().unwrap_or_else(|e| e.into_inner());
+        for p in parts {
+            let now = openers.entry(*p).or_default();
+            *now = if open { now.saturating_add(1) } else { now.saturating_sub(1) };
+            if *now == 0 {
+                openers.remove(p);
+            }
+        }
+        drop(openers);
+        for p in parts {
+            self.changed(*p);
+        }
+    }
+
     /// A block changed at `pos`: the redstone round it is looked at again this tick.
     pub fn changed(&self, pos: Pos) {
         self.dirty.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
+    }
+
+    /// A block changed at `pos` from `old` to `new`. Where both are plain to redstone in
+    /// the same way (air to water, leaves to air, dirt to grass), no power can have changed,
+    /// so the parts round it are not looked over; observers and sensors still notice.
+    pub fn changed_from(&self, shared: &Shared, pos: Pos, old: u16, new: u16) {
+        let roles = self.role_table(shared);
+        let plain = self.plain.get_or_init(|| {
+            let blocks = shared.world.blocks();
+            (0..blocks.states()).map(|s| plain_to_redstone(blocks.name_of(s as u16), roles.get(s as usize).copied().unwrap_or(Role::None))).collect()
+        });
+        let at = |s: u16| usize::from(s);
+        let quiet = plain.get(at(old)).copied().unwrap_or(false) && plain.get(at(new)).copied().unwrap_or(false) && roles.get(at(old)) == roles.get(at(new));
+        if quiet {
+            self.quiet.lock().unwrap_or_else(|e| e.into_inner()).push(pos);
+        } else {
+            self.changed(pos);
+        }
     }
 
     fn role_table(&self, shared: &Shared) -> &[Role] {
@@ -177,6 +238,14 @@ impl Redstone {
             (0..blocks.states()).map(|s| Role::of(blocks, s as u16)).collect()
         })
     }
+}
+
+/// Whether a block, with its role, can change no power by coming or going: it is no part
+/// (or only a whole block carrying power on, like the one it replaces), and no comparator
+/// reads it (containers, and the blocks `state_signal` knows).
+fn plain_to_redstone(name: &str, role: Role) -> bool {
+    const READ: [&str; 19] = ["command_block", "chest", "barrel", "shulker_box", "furnace", "smoker", "brewing_stand", "lectern", "jukebox", "bookshelf", "pot", "cake", "composter", "cauldron", "portal_frame", "hive", "nest", "anchor", "shelf"];
+    matches!(role, Role::None | Role::Conductor) && !READ.iter().any(|r| name.contains(r))
 }
 
 /// The view of the world redstone works from.
@@ -207,7 +276,7 @@ impl<'a> View<'a> {
     }
 
     fn conductor(&self, p: Pos) -> bool {
-        self.role(p) == Role::Conductor
+        matches!(self.role(p), Role::Conductor | Role::Jukebox)
     }
 
     fn set(&self, p: Pos, changes: &[(&str, &str)]) -> bool {
@@ -247,9 +316,15 @@ impl<'a> View<'a> {
         match self.role(p) {
             Role::RedstoneBlock => on(!direct),
             Role::Lever | Role::Button | Role::Hook => on(self.is(p, "powered", "true") && (!direct || self.attached(p) == Some(toward))),
+            Role::Lectern => on(self.is(p, "powered", "true") && (!direct || toward == DOWN)),
+            Role::TrappedChest => {
+                let looking = self.shared.redstone.openers.lock().unwrap_or_else(|e| e.into_inner()).get(&p).copied().unwrap_or(0).min(15);
+                if !direct || toward == DOWN { looking } else { 0 }
+            }
             Role::Target => {
                 if direct { 0 } else { self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0) }
             }
+            Role::Rod => on(self.is(p, "powered", "true") && (!direct || self.facing(p) == Some(neg(toward)))),
             Role::Sensor => {
                 let power = self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0);
                 if !direct || toward == DOWN { power } else { 0 }
@@ -258,7 +333,7 @@ impl<'a> View<'a> {
                 let lit = self.is(p, "lit", "true");
                 if direct { on(lit && toward == UP) } else { on(lit && self.attached(p) != Some(toward)) }
             }
-            Role::Plate => on(self.is(p, "powered", "true") && (!direct || toward == DOWN)),
+            Role::Plate | Role::Detector => on(self.is(p, "powered", "true") && (!direct || toward == DOWN)),
             Role::WeightedPlate => {
                 let power = self.prop(p, "power").and_then(|v| v.parse().ok()).unwrap_or(0);
                 if !direct || toward == DOWN { power } else { 0 }
@@ -299,7 +374,11 @@ impl<'a> View<'a> {
     /// The power reaching `p` from the block a step `d` from it.
     fn power_from(&self, p: Pos, d: Dir, wires: bool) -> u8 {
         let q = add(p, d);
-        if self.conductor(q) { self.strong_into(q, wires) } else { self.signal(q, neg(d), false, wires) }
+        if self.role(q) == Role::Jukebox && crate::blockuse::playing(self.shared, q) {
+            15
+        } else if self.conductor(q) {
+            self.strong_into(q, wires)
+        } else { self.signal(q, neg(d), false, wires) }
     }
 
     /// The most power reaching `p` from any side.
@@ -339,7 +418,7 @@ impl<'a> View<'a> {
             Role::Wire | Role::RedstoneBlock | Role::Lever | Role::Button | Role::Torch | Role::WallTorch | Role::Plate | Role::WeightedPlate | Role::Daylight | Role::Comparator => true,
             Role::Repeater => self.facing(q).is_some_and(|f| f == d || f == neg(d)),
             Role::Observer => self.facing(q) == Some(d),
-            _ => self.state(q).is_some_and(|s| matches!(self.shared.world.blocks().name_of(s), "target" | "trapped_chest" | "lectern")),
+            _ => self.state(q).is_some_and(|s| matches!(self.shared.world.blocks().name_of(s), "target" | "trapped_chest" | "lectern" | "jukebox")),
         }
     }
 
@@ -397,6 +476,12 @@ impl<'a> View<'a> {
 /// Looks at the redstone round every block changed since the last tick.
 pub fn tick(shared: &Shared, ticks: i64) {
     let view = View::new(shared);
+    // Changes no power can come of: only what watches or listens near them notices.
+    let quiet = std::mem::take(&mut *shared.redstone.quiet.lock().unwrap_or_else(|e| e.into_inner()));
+    for pos in quiet {
+        vibration(&view, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
+        observed(&view, pos);
+    }
     let mut done = 0;
     loop {
         let batch: Vec<Pos> = std::mem::take(&mut *shared.redstone.dirty.lock().unwrap_or_else(|e| e.into_inner()));
@@ -414,13 +499,7 @@ pub fn tick(shared: &Shared, ticks: i64) {
             if matches!(view.role(pos), Role::None | Role::Conductor) {
                 vibration(&view, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
             }
-            // An observer watching this block sees it change.
-            for &d in &ALL {
-                let o = add(pos, d);
-                if view.role(o) == Role::Observer && view.facing(o) == Some(neg(d)) && !view.is(o, "powered", "true") {
-                    shared.schedule(2, o);
-                }
-            }
+            observed(&view, pos);
             // Everything within two steps may be powered through what changed.
             for dx in -2i32..=2 {
                 for dy in -2i32..=2 {
@@ -451,10 +530,21 @@ pub fn tick(shared: &Shared, ticks: i64) {
     plates(&view);
 }
 
+/// An observer watching the block at `pos` sees it change.
+fn observed(view: &View<'_>, pos: Pos) {
+    for &d in &ALL {
+        let o = add(pos, d);
+        if view.role(o) == Role::Observer && view.facing(o) == Some(neg(d)) && !view.is(o, "powered", "true") {
+            view.shared.schedule(2, o);
+        }
+    }
+}
+
 /// A part's surroundings changed: it does what it should now.
 fn update(v: &View<'_>, p: Pos) {
     let shared = v.shared;
     match v.role(p) {
+        Role::Command => crate::script::blocks::power(shared, p, v.input(p) > 0),
         Role::Wire => {
             let (power, shape) = v.wire_wanted(p);
             let power = power.to_string();
@@ -586,6 +676,7 @@ fn update(v: &View<'_>, p: Pos) {
             }
         }
         Role::Hook => hook_update(v, p),
+        Role::Shelf => crate::books::power_shelf(shared, p, v.input(p) > 0),
         Role::Tripwire => {
             // A string joins the strings and hooks beside it.
             let joins = |d: Dir| {
@@ -657,6 +748,9 @@ pub fn add_sensor(shared: &Shared, pos: Pos) {
 /// Something moved or changed at `at`: sculk sensors within eight blocks that
 /// are listening go off, stronger the nearer (`SculkSensorBlock`).
 fn vibration(v: &View<'_>, at: (f64, f64, f64)) {
+    if v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+        return;
+    }
     let sensors: Vec<Pos> = v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).iter().copied().collect();
     for s in sensors {
         let distance = ((f64::from(s.0) + 0.5 - at.0).powi(2) + (f64::from(s.1) + 0.5 - at.1).powi(2) + (f64::from(s.2) + 0.5 - at.2).powi(2)).sqrt();
@@ -730,6 +824,9 @@ pub fn scheduled(shared: &Shared, p: Pos) -> bool {
                 v.set(p, &[("lit", "false")]);
             }
         }
+        Role::Rod => {
+            v.set(p, &[("powered", "false")]);
+        }
         Role::Button => {
             if v.is(p, "powered", "true") {
                 v.set(p, &[("powered", "false")]);
@@ -751,6 +848,10 @@ pub fn scheduled(shared: &Shared, p: Pos) -> bool {
             if weight > 0 {
                 shared.schedule(if v.role(p) == Role::WeightedPlate { 10 } else { 20 }, p);
             }
+        }
+        Role::Detector => press_rail(&v, p),
+        Role::Lectern => {
+            v.set(p, &[("powered", "false")]);
         }
         Role::Dispenser | Role::Dropper => dispense(&v, p),
         Role::Crafter => {
@@ -793,11 +894,15 @@ fn comparator_output(v: &View<'_>, p: Pos) -> u8 {
     let Some(back) = v.facing(p) else { return 0 };
     let behind = add(p, back);
     let mut input = v.back_input(p);
-    if let Some(fill) = container_signal(v, behind) {
+    let shelf = |q: Pos| v.role(q) == Role::Shelf && v.facing(q) != Some(back);
+    if shelf(behind) {
+        // (A shelf is read from behind only.)
+    } else if let Some(fill) = container_signal(v, behind) {
         input = fill;
     } else if v.conductor(behind) && input < 15 {
-        if let Some(fill) = container_signal(v, add(behind, back)) {
-            input = input.max(fill);
+        // A container behind the block, or an item frame hung on its far side.
+        if let Some(fill) = container_signal(v, add(behind, back)).max(v.shared.props.signal(behind, back)) {
+            input = fill;
         }
     }
     let side = v.side_input(p);
@@ -811,17 +916,27 @@ fn container_signal(v: &View<'_>, p: Pos) -> Option<u8> {
         return Some(signal);
     }
     let entities = v.shared.world.entities();
-    let stacks: Vec<Vec<u8>> = if let Some(items) = entities.chest(p) {
+    let stacks: Vec<Vec<u8>> = if let Some(parts) = crate::container::chest_parts(v.shared, p).filter(|parts| parts.len() == 2) {
+        // (Both halves of a double chest count.)
+        parts.iter().flat_map(|q| entities.chest(*q).unwrap_or_else(|| vec![vec![0]; crate::blockentity::CHEST_SLOTS])).collect()
+    } else if let Some(items) = entities.chest(p) {
         items
     } else {
         entities.furnace(p)?.items.to_vec()
     };
-    if stacks.is_empty() {
-        return Some(0);
+    // A crafter tells how many of its slots are filled or switched off.
+    if v.role(p) == Role::Crafter {
+        let off = entities.mark(p).unwrap_or(0);
+        return Some(stacks.iter().enumerate().filter(|(i, s)| off & 1 << i != 0 || crate::container::item_of(s).is_some()).count() as u8);
     }
+    Some(fullness(&stacks))
+}
+
+/// How full some slots are, as a comparator tells it.
+pub fn fullness(stacks: &[Vec<u8>]) -> u8 {
     let mut full = 0.0f32;
     let mut any = false;
-    for stack in &stacks {
+    for stack in stacks {
         let Some(item) = crate::container::item_of(stack) else { continue };
         let count = crate::drops::count_of(stack);
         if count > 0 {
@@ -829,7 +944,13 @@ fn container_signal(v: &View<'_>, p: Pos) -> Option<u8> {
             full += count as f32 / crate::iteminfo::max_stack(item).max(1) as f32;
         }
     }
-    Some(((full / stacks.len() as f32) * 14.0).floor() as u8 + u8::from(any))
+    if stacks.is_empty() { 0 } else { ((full / stacks.len() as f32) * 14.0).floor() as u8 + u8::from(any) }
+}
+
+/// Whether a block carries power on, as a whole solid one does.
+pub fn conducts(shared: &Shared, p: Pos) -> bool {
+    let blocks = shared.world.blocks();
+    shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| matches!(Role::of(blocks, s), Role::Conductor | Role::Jukebox))
 }
 
 /// What a block's state tells a comparator (`getAnalogOutputSignal`): a
@@ -845,8 +966,15 @@ fn state_signal(v: &View<'_>, p: Pos) -> Option<u8> {
         "water_cauldron" | "powder_snow_cauldron" => int("level")?,
         "lava_cauldron" => 3,
         "cauldron" => 0,
+        "detector_rail" => if v.is(p, "powered", "true") { v.shared.vehicles.on_detector(v.shared, p).unwrap_or(0) } else { 0 },
+        n if crate::script::blocks::is_command_block(n) => v.shared.world.entities().command(p).map_or(0, |c| c.success.clamp(0, 15) as u8),
+        "jukebox" => crate::blockuse::jukebox_signal(v.shared, p),
+        "lectern" => crate::books::lectern_signal(v.shared, p),
+        "chiseled_bookshelf" => v.shared.world.entities().mark(p).unwrap_or(0).clamp(0, 6) as u8,
+        n if crate::books::is_shelf(n) => crate::books::shelf_signal(v.shared, p),
         "cake" => (7 - int("bites")?) * 2,
         n if n.ends_with("_cake") => 14,
+        n if n.ends_with("copper_golem_statue") => 1 + ["standing", "sitting", "running", "star"].iter().position(|pose| v.is(p, "copper_golem_pose", pose))? as u8,
         "end_portal_frame" => if blocks.property(state, "eye") == Some("true") { 15 } else { 0 },
         "bee_nest" | "beehive" => int("honey_level")?,
         "respawn_anchor" => (u16::from(int("charges")?) * 15 / 4) as u8,
@@ -883,7 +1011,7 @@ fn immovable(v: &View<'_>, p: Pos, state: u16) -> bool {
 fn breaks(v: &View<'_>, state: u16) -> bool {
     let blocks = v.shared.world.blocks();
     let name = blocks.name_of(state);
-    blocks.fluid_of(state).is_some()
+    blocks.liquid_of(state).is_some()
         || crate::mobs::walk_through(name)
         || matches!(name, "pumpkin" | "carved_pumpkin" | "jack_o_lantern" | "melon" | "dragon_egg" | "cobweb" | "cocoa" | "lantern" | "soul_lantern" | "flower_pot" | "cake" | "scaffolding" | "turtle_egg" | "sniffer_egg" | "bamboo" | "sugar_cane" | "cactus" | "big_dripleaf" | "small_dripleaf")
         || name.ends_with("_bed")
@@ -930,7 +1058,7 @@ fn resolve(v: &View<'_>, start: Pos, dir: Dir, piston: Pos) -> Option<Moves> {
             }
             continue;
         }
-        if immovable(v, q, state) || !(-63..319).contains(&q.1) {
+        if immovable(v, q, state) || !(v.shared.limits().0 + 1..v.shared.limits().1).contains(&q.1) {
             if dragged {
                 continue;
             }
@@ -1046,6 +1174,7 @@ pub fn play_note(shared: &Shared, p: Pos) {
         return;
     }
     let instrument = blocks.property(state, "instrument").unwrap_or("harp");
+    shared.mobs.note_played(p);
     let note: i32 = blocks.property(state, "note").and_then(|n| n.parse().ok()).unwrap_or(0);
     let pitch = 2f32.powf((note - 12) as f32 / 12.0);
     sound(shared, &format!("block.note_block.{instrument}"), p, 3.0, pitch);
@@ -1072,7 +1201,7 @@ fn door_sound(v: &View<'_>, p: Pos, open: bool) {
     sound(v.shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), p, 1.0, 1.0);
 }
 
-fn sound(shared: &Shared, name: &str, p: Pos, volume: f32, pitch: f32) {
+pub fn sound(shared: &Shared, name: &str, p: Pos, volume: f32, pitch: f32) {
     if let Some(sound) = crate::sounds::id(name) {
         let at = (f64::from(p.0) + 0.5, f64::from(p.1) + 0.5, f64::from(p.2) + 0.5);
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::BLOCKS, pos: at, volume, pitch }), p.0, p.2);
@@ -1100,17 +1229,33 @@ fn rail_fed(v: &View<'_>, p: Pos) -> bool {
     })
 }
 
+/// Whether a block gets power from any side.
+pub fn fed(shared: &Shared, p: Pos) -> bool {
+    View::new(shared).input(p) > 0
+}
+
 /// How many players and creatures stand on a pressure plate.
 fn standing_on(v: &View<'_>, p: Pos) -> usize {
     let inside = |pos: &(f64, f64, f64)| pos.0.floor() as i32 == p.0 && pos.2.floor() as i32 == p.2 && (pos.1 - f64::from(p.1)).abs() < 0.5;
     let players = v.shared.players.positions().iter().filter(|q| inside(q)).count();
     let creatures = v.shared.mobs.positions().iter().filter(|q| inside(q)).count();
     let items = if v.role(p) == Role::WeightedPlate || v.state(p).is_some_and(|s| v.shared.world.blocks().name_of(s) != "stone_pressure_plate" && !v.shared.world.blocks().name_of(s).contains("blackstone")) {
-        v.shared.drops.positions().iter().filter(|q| inside(q)).count()
+        v.shared.drops.positions().iter().chain(&v.shared.vehicles.positions()).filter(|q| inside(q)).count()
     } else {
         0
     };
     players + creatures + items
+}
+
+/// A detector rail gives power while a minecart is on it, and looks again every second.
+fn press_rail(v: &View<'_>, p: Pos) {
+    let on = v.shared.vehicles.on_detector(v.shared, p).is_some();
+    v.set(p, &[("powered", if on { "true" } else { "false" })]);
+    if on {
+        v.shared.schedule(20, p);
+    }
+    // (A comparator beside it reads what the minecart holds.)
+    v.shared.redstone.changed(p);
 }
 
 fn set_plate(v: &View<'_>, p: Pos, weight: usize) {
@@ -1134,7 +1279,13 @@ fn set_plate(v: &View<'_>, p: Pos, weight: usize) {
 /// Pressure plates under players and creatures go down.
 fn plates(v: &View<'_>) {
     let mut spots: Vec<(f64, f64, f64)> = v.shared.players.positions();
-    spots.extend(v.shared.mobs.positions());
+    for at in &spots {
+        crate::nature::changing::stood_on(v.shared, *at, None);
+    }
+    for (kind, at) in v.shared.mobs.walking() {
+        crate::nature::changing::stood_on(v.shared, at, Some(kind));
+        spots.push(at);
+    }
     // Steps make vibrations, heard by sculk sensors.
     if !v.shared.redstone.sensors.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
         let before = std::mem::replace(&mut *v.shared.redstone.walkers.lock().unwrap_or_else(|e| e.into_inner()), spots.clone());
@@ -1145,16 +1296,28 @@ fn plates(v: &View<'_>) {
             }
         }
     }
+    for p in v.shared.vehicles.carts() {
+        if v.role(p) == Role::Detector && !v.is(p, "powered", "true") {
+            press_rail(v, p);
+        }
+    }
+    spots.extend(v.shared.vehicles.positions());
     // String stepped on pulls its hooks.
+    let mut plated = false;
     for at in &spots {
         let p = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
-        if v.role(p) == Role::Tripwire && !v.is(p, "powered", "true") {
+        let role = v.role(p);
+        plated |= matches!(role, Role::Plate | Role::WeightedPlate);
+        if role == Role::Tripwire && !v.is(p, "powered", "true") {
             v.set(p, &[("powered", "true")]);
             v.shared.schedule(10, p);
             for hook in hooks_of(v, p) {
                 hook_update(v, hook);
             }
         }
+    }
+    if !plated {
+        return;
     }
     for at in spots {
         let p = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
@@ -1212,34 +1375,45 @@ fn craft(v: &View<'_>, p: Pos) {
     };
     let Some(mut items) = shared.world.entities().chest(p) else { return };
     items.resize(9, crate::blockentity::EMPTY.to_vec());
-    let grid: Vec<Option<i32>> = items.iter().map(|s| crate::container::item_of(s)).collect();
-    let Some((item, count)) = crate::crafting::craft(&grid, 3, 3) else {
+    let grid: Vec<crate::menu::Stack> = items.iter().map(|s| crate::menu::Stack::from_raw(s)).collect();
+    let full_maps = shared.maps.full(grid.iter().filter(|s| s.data.len() > 2).filter_map(|s| crate::maps::id_of(&s.to_raw())));
+    let Some(crafted) = crate::crafting::craft(&grid, 3, &full_maps) else {
         sound(shared, "block.crafter.fail", p, 1.0, 1.0);
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1050, pos: p, data: 0 }), p.0, p.2);
         return;
     };
-    for slot in items.iter_mut() {
-        let Some(used) = crate::container::item_of(slot) else { continue };
-        // A bucket in a recipe is given back empty.
-        let left = match crate::drops::item_name(used) {
-            Some("milk_bucket" | "water_bucket" | "lava_bucket") => crate::drops::item_named("bucket").map(|b| crate::drops::stack_of(b, 1)),
-            _ => None,
-        };
-        *slot = left.unwrap_or_else(|| crate::drops::one_less(slot).flatten().unwrap_or_else(|| crate::blockentity::EMPTY.to_vec()));
+    let mut out = vec![if crate::crafting::unfinished_map(&crafted.stack) { shared.maps.finished(&crafted.stack) } else { crafted.stack.clone() }];
+    // A bucket in a recipe comes out empty after what it made.
+    out.extend(crafted.recipe.leaves(&grid).into_iter().filter(|s| !s.is_empty()));
+    for slot in items.iter_mut().filter(|s| crate::container::item_of(s).is_some()) {
+        *slot = crate::drops::one_less(slot).flatten().unwrap_or_else(|| crate::blockentity::EMPTY.to_vec());
     }
     shared.world.entities().set_chest(p, items);
-    let made = crate::drops::stack_of(item, count);
     let front = add(p, face);
-    let into_container = shared.world.entities().chest(front).is_some_and(|mut theirs| {
-        let put = crate::hopper::put(&mut theirs, &made);
-        if put {
-            shared.world.entities().set_chest(front, theirs);
+    let mut thrown = false;
+    for made in out.iter().map(crate::menu::Stack::to_raw) {
+        let side = into_side(face);
+        let mut left = crate::menu::Stack::from_raw(&made);
+        if let Some(mut store) = crate::store::Store::at(shared, front) {
+            let one = crate::menu::Stack { count: 1, ..left.clone() }.to_raw();
+            while left.count > 0 && store.put(&one, Some(side)) {
+                left.count -= 1;
+            }
+            store.save();
         }
-        put
-    });
-    if !into_container {
-        let at = (f64::from(p.0) + 0.5 + f64::from(face.0) * 0.7, f64::from(p.1) + 0.5 + f64::from(face.1) * 0.7, f64::from(p.2) + 0.5 + f64::from(face.2) * 0.7);
-        shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), at, (f64::from(face.0) * 0.1, f64::from(face.1) * 0.1, f64::from(face.2) * 0.1), made, 10);
+        if left.count > 0 {
+            let made = left.to_raw();
+            let at = (f64::from(p.0) + 0.5 + f64::from(face.0) * 0.7, f64::from(p.1) + 0.5 + f64::from(face.1) * 0.7, f64::from(p.2) + 0.5 + f64::from(face.2) * 0.7);
+            shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), at, (f64::from(face.0) * 0.1, f64::from(face.1) * 0.1, f64::from(face.2) * 0.1), made, 10);
+            thrown = true;
+        }
+    }
+    if thrown {
+        for (who, _, _, _, at, _) in shared.players.everyone().into_iter().filter(|e| e.3.dim == shared.dim) {
+            if (at.0 - f64::from(p.0) - 0.5).abs() < 8.8 && (at.2 - f64::from(p.2) - 0.5).abs() < 8.8 && at.1 < f64::from(p.1) + 9.0 && at.1 + 1.8 > f64::from(p.1) - 8.0 {
+                crate::advancements::award(shared, who, "crafter_recipe_crafted", &crate::advancements::Event { recipe: Some(&crafted.recipe.id), ..Default::default() });
+            }
+        }
     }
     v.set(p, &[("crafting", "true")]);
     shared.schedule(6, p);
@@ -1247,89 +1421,23 @@ fn craft(v: &View<'_>, p: Pos) {
     shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1049, pos: p, data: 0 }), p.0, p.2);
 }
 
+/// The side of a container that something pushed this way comes in by.
+pub fn into_side(face: Pos) -> crate::store::Side {
+    match face.1 {
+        -1 => crate::store::Side::Top,
+        1 => crate::store::Side::Bottom,
+        _ => crate::store::Side::Flank,
+    }
+}
+
 /// A dispenser or dropper was set off: out goes one of the things in it.
 fn dispense(v: &View<'_>, p: Pos) {
-    let shared = v.shared;
     let Some(face) = v.facing(p) else { return };
-    let Some(mut items) = shared.world.entities().chest(p) else {
-        sound(shared, "block.dispenser.fail", p, 1.0, 1.2);
-        return;
-    };
-    let filled: Vec<usize> = (0..items.len()).filter(|&i| crate::container::item_of(&items[i]).is_some()).collect();
-    if filled.is_empty() {
-        sound(shared, "block.dispenser.fail", p, 1.0, 1.2);
-        return;
-    }
-    let slot = filled[(shared.world_ticks() as usize).wrapping_mul(2_654_435_761) % filled.len()];
-    let stack = items[slot].clone();
-    let item = crate::container::item_of(&stack).unwrap_or(0);
-    let name = crate::drops::item_name(item).unwrap_or("");
-    let front = add(p, face);
-    let centre = (f64::from(p.0) + 0.5 + f64::from(face.0) * 0.7, f64::from(p.1) + 0.5 + f64::from(face.1) * 0.7, f64::from(p.2) + 0.5 + f64::from(face.2) * 0.7);
-    let dispenser = v.role(p) == Role::Dispenser;
-    let blocks = shared.world.blocks();
-    let front_air = v.state(front).is_some_and(|s| blocks.is_air(s) || blocks.fluid_of(s).is_some());
-    let mut used_up = true;
-    let mut replaced: Option<Vec<u8>> = None;
-    if dispenser && matches!(name, "arrow" | "spectral_arrow" | "tipped_arrow") {
-        let vel = (f64::from(face.0) * 1.1, f64::from(face.1) * 1.1 + 0.1, f64::from(face.2) * 1.1);
-        crate::arrows::shoot(shared, 0, centre, vel, 2.0);
-        sound(shared, "block.dispenser.launch", p, 1.0, 1.2);
-    } else if dispenser && name == "tnt" && front_air {
-        crate::explosion::prime(shared, front, 80);
-    } else if dispenser && matches!(name, "water_bucket" | "lava_bucket") && front_air {
-        let fluid = if name == "water_bucket" { crate::fluid::Fluid::Water } else { crate::fluid::Fluid::Lava };
-        let _ = shared.edit_block(front, blocks.fluid_state(fluid, 0));
-        replaced = crate::drops::item_named("bucket").map(|b| crate::drops::stack_of(b, 1));
-    } else if dispenser && name == "bucket" && v.state(front).and_then(|s| blocks.fluid_of(s)).is_some_and(|(_, level)| level == 0) {
-        let fluid = v.state(front).and_then(|s| blocks.fluid_of(s)).map(|f| f.0);
-        let _ = shared.edit_block(front, 0);
-        let full = if fluid == Some(crate::fluid::Fluid::Lava) { "lava_bucket" } else { "water_bucket" };
-        replaced = crate::drops::item_named(full).map(|b| crate::drops::stack_of(b, 1));
-    } else if dispenser && name == "flint_and_steel" && front_air {
-        if let Some(fire) = blocks.state_of("fire") {
-            let _ = shared.edit_block(front, fire);
-        }
-        used_up = false;
-    } else if dispenser && name.ends_with("_spawn_egg") {
-        shared.mobs.use_egg(shared, name, add(front, DOWN), front);
-    } else if dispenser && name == "bone_meal" {
-        crate::farming::bone_meal_at(shared, front);
-    } else if let (false, Some(mut theirs)) = (dispenser, shared.world.entities().chest(front)) {
-        // A dropper facing a container puts the item into it (or keeps it, if it is full).
-        let Some(one) = crate::drops::with_count_one(&stack) else { return };
-        if crate::hopper::put(&mut theirs, &one) {
-            shared.world.entities().set_chest(front, theirs);
-            sound(shared, "block.dispenser.dispense", p, 1.0, 1.0);
-        } else {
-            used_up = false;
-            sound(shared, "block.dispenser.fail", p, 1.0, 1.2);
-        }
-    } else {
-        // Anything else is thrown out as an item.
-        let Some(one) = crate::drops::with_count_one(&stack) else { return };
-        let speed = 0.2;
-        let vel = (f64::from(face.0) * speed, f64::from(face.1) * speed + 0.1, f64::from(face.2) * speed);
-        shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), (centre.0, centre.1 - 0.15, centre.2), vel, one, 10);
-        sound(shared, "block.dispenser.dispense", p, 1.0, 1.0);
-    }
-    if used_up {
-        items[slot] = match replaced {
-            Some(r) if crate::drops::count_of(&stack) <= 1 => r,
-            Some(r) => {
-                // A full bucket left over goes out beside it.
-                shared.drops.spawn(&shared.players, shared.next_entity_id(), centre, r);
-                crate::drops::one_less(&stack).flatten().unwrap_or_else(|| vec![0])
-            }
-            None => crate::drops::one_less(&stack).flatten().unwrap_or_else(|| vec![0]),
-        };
-        shared.world.entities().set_chest(p, items);
-    }
-    shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 2000, pos: p, data: face_index(face) }), p.0, p.2);
+    crate::dispenser::fire(v.shared, p, face, v.role(p) == Role::Dispenser);
 }
 
 /// The game's number for a direction (down, up, north, south, west, east).
-fn face_index(d: Dir) -> i32 {
+pub fn face_index(d: Dir) -> i32 {
     match d {
         (0, -1, 0) => 0,
         (0, 1, 0) => 1,

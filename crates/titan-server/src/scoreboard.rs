@@ -14,12 +14,30 @@ use titan_protocol::packets::play::{ResetScore, SetDisplayObjective, SetObjectiv
 use crate::players::{Frame, Players, frame};
 
 /// What an objective counts. `dummy` is only changed by commands; the rest the game keeps up.
-pub const CRITERIA: [&str; 5] = ["dummy", "deathCount", "playerKillCount", "totalKillCount", "health"];
+/// (`trigger` ones players change themselves with `/trigger`, where they have leave to.)
+/// Besides these: `teamkill.<colour>`, `killedByTeam.<colour>`, and every statistic, as
+/// `minecraft.mined:minecraft.stone` or `minecraft.custom:minecraft.jump`.
+pub const CRITERIA: [&str; 11] = ["dummy", "trigger", "deathCount", "playerKillCount", "totalKillCount", "health", "food", "air", "armor", "xp", "level"];
+
+/// Those the game alone sets.
+const READ_ONLY: [&str; 6] = ["health", "food", "air", "armor", "xp", "level"];
+
+/// A criterion as the game writes it, if there is such a one.
+pub fn criterion(name: &str) -> Option<String> {
+    let team = |rest: &str| COLORS.contains(&rest);
+    if CRITERIA.contains(&name) || name.strip_prefix("teamkill.").or_else(|| name.strip_prefix("killedByTeam.")).is_some_and(team) {
+        return Some(name.to_owned());
+    }
+    crate::statistics::stat_named(name).and_then(|(kind, what)| crate::statistics::criterion(kind, what))
+}
 
 /// Where an objective can be shown, by the game's numbers: 0 to 2, then 3 to 18 a team colour's sidebar.
 pub const SLOTS: [&str; 3] = ["list", "sidebar", "below_name"];
 
 /// The sixteen colours, as teams name them.
+/// Those colours, as red, green and blue.
+pub const TEAM_RGB: [i32; 16] = [0x00_00_00, 0x00_00_AA, 0x00_AA_00, 0x00_AA_AA, 0xAA_00_00, 0xAA_00_AA, 0xFF_AA_00, 0xAA_AA_AA, 0x55_55_55, 0x55_55_FF, 0x55_FF_55, 0x55_FF_FF, 0xFF_55_55, 0xFF_55_FF, 0xFF_FF_55, 0xFF_FF_FF];
+
 pub const COLORS: [&str; 16] = ["black", "dark_blue", "dark_green", "dark_aqua", "dark_red", "dark_purple", "gold", "gray", "dark_gray", "blue", "green", "aqua", "red", "light_purple", "yellow", "white"];
 
 #[derive(Clone, Debug, PartialEq)]
@@ -60,8 +78,10 @@ impl Team {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Board {
+    /// Who may use `/trigger` once on which objective.
+    leave: std::collections::BTreeSet<(String, String)>,
     objectives: BTreeMap<String, Objective>,
     /// Scores, by holder and then objective.
     scores: BTreeMap<String, BTreeMap<String, i32>>,
@@ -74,6 +94,8 @@ struct Board {
 pub struct Scoreboard {
     board: Mutex<Board>,
     file: Option<PathBuf>,
+    /// Whether it changed since it was last written (a data pack may change scores every tick).
+    dirty: std::sync::atomic::AtomicBool,
 }
 
 impl Scoreboard {
@@ -90,6 +112,9 @@ impl Scoreboard {
                     if let Ok(score) = score.parse() {
                         board.scores.entry((*owner).to_owned()).or_default().insert((*objective).to_owned(), score);
                     }
+                }
+                ["L", holder, objective] => {
+                    board.leave.insert(((*holder).to_owned(), (*objective).to_owned()));
                 }
                 ["D", slot, objective] => {
                     if let Ok(slot) = slot.parse() {
@@ -113,15 +138,20 @@ impl Scoreboard {
                 _ => {}
             }
         }
-        Self { board: Mutex::new(board), file }
+        Self { board: Mutex::new(board), file, dirty: Default::default() }
     }
 
     fn board(&self) -> std::sync::MutexGuard<'_, Board> {
         self.board.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn save(&self, b: &Board) {
+    /// Writes the file, if anything changed since the last time.
+    pub fn save(&self) {
         let Some(file) = &self.file else { return };
+        if !self.dirty.swap(false, std::sync::atomic::Ordering::Relaxed) {
+            return;
+        }
+        let b = self.board().clone();
         let clean = |s: &str| s.replace(['\t', '\n'], " ");
         let mut out = String::new();
         for (name, o) in &b.objectives {
@@ -140,7 +170,12 @@ impl Scoreboard {
             let color = t.color.map_or_else(|| "-".to_owned(), |c| c.to_string());
             out.push_str(&format!("T\t{name}\t{}\t{}\t{}\t{color}\t{flags}\t{}\t{}\t{}\n", clean(&t.display), clean(&t.prefix), clean(&t.suffix), t.nametag, t.collision, t.members.join(",")));
         }
-        let _ = std::fs::write(file, out);
+        for (holder, objective) in &b.leave {
+            out.push_str(&format!("L\t{}\t{objective}\n", clean(holder)));
+        }
+        if std::fs::write(file, out).is_err() {
+            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
     }
 
     /// Changes the board and saves it, sending what changed to every player.
@@ -148,7 +183,7 @@ impl Scoreboard {
         let mut b = self.board();
         let mut frames = Vec::new();
         let out = f(&mut b, &mut frames);
-        self.save(&b);
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         drop(b);
         for f in frames {
             players.broadcast_everywhere(f);
@@ -234,6 +269,49 @@ impl Scoreboard {
             frames.push(frame(&SetDisplayObjective { slot, objective: objective.unwrap_or("").to_owned() }));
             Ok(())
         })
+    }
+
+    /// Whether any objective follows a statistic.
+    pub fn follows(&self) -> bool {
+        self.board().objectives.values().any(|o| o.criteria.starts_with("minecraft."))
+    }
+
+    /// Whether commands may change the scores of an objective.
+    pub fn may_set(&self, name: &str) -> Result<(), String> {
+        match self.board().objectives.get(name) {
+            Some(o) if READ_ONLY.contains(&o.criteria.as_str()) => Err(format!("! Scoreboard objective '{name}' is read-only")),
+            _ => Ok(()),
+        }
+    }
+
+    /// One killed another (by the names scores are kept under): teams' objectives count it.
+    pub fn team_kill(&self, players: &Players, killer: &str, victim: &str) {
+        for (counted, other, what) in [(killer, victim, "teamkill"), (victim, killer, "killedByTeam")] {
+            if let Some(colour) = self.team_of(other).and_then(|t| t.1.color).and_then(|c| COLORS.get(c as usize)) {
+                self.count(players, counted, &format!("{what}.{colour}"), 1, false);
+            }
+        }
+    }
+
+    pub fn has_objective(&self, name: &str) -> bool {
+        self.board().objectives.contains_key(name)
+    }
+
+    /// Everyone and everything that has a score.
+    pub fn holders(&self) -> Vec<String> {
+        self.board().scores.iter().filter(|(_, s)| !s.is_empty()).map(|(k, _)| k.clone()).collect()
+    }
+
+    /// Lets a holder use `/trigger` on an objective once. False if they could already.
+    pub fn give_leave(&self, holder: &str, objective: &str) -> bool {
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.board().leave.insert((holder.to_owned(), objective.to_owned()))
+    }
+
+    /// Uses that leave up. False if there was none.
+    pub fn take_leave(&self, holder: &str, objective: &str) -> bool {
+        self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        self.board().leave.remove(&(holder.to_owned(), objective.to_owned()))
     }
 
     pub fn get(&self, owner: &str, objective: &str) -> Option<i32> {
@@ -362,24 +440,13 @@ impl Scoreboard {
     }
 }
 
-/// `/scoreboard objectives ...` and `/scoreboard players ...`.
+/// `/scoreboard objectives ...` (`players` is with the commands that take every selector).
 pub fn command(command: &str, ctx: &crate::commands::Context<'_>) -> Result<String, String> {
     let shared = ctx.server.ok_or("! That needs a running server")?;
     let board = &shared.scoreboard;
     let players = ctx.players;
-    let words: Vec<&str> = command.split_whitespace().collect();
+    let words: Vec<&str> = crate::script::words(command);
     let rest = |n: usize| command.split_whitespace().skip(n).collect::<Vec<_>>().join(" ");
-    let int = |i: usize| -> Result<i32, String> { words.get(i).ok_or("! A number is missing")?.parse::<i32>().map_err(|_| format!("! Not a whole number: {}", words[i])) };
-    // Holders: player names, selectors, or `*` for every holder there is.
-    let holders = |w: &str| -> Result<Vec<String>, String> {
-        if w == "*" {
-            return Ok(board.board().scores.keys().cloned().collect());
-        }
-        if w.starts_with('@') {
-            return Ok(crate::admin::targets(w, ctx)?.into_iter().map(|t| t.1).collect());
-        }
-        Ok(vec![players.uuid_of(w).map_or_else(|| w.to_owned(), |t| t.1)])
-    };
     match (words.get(1).copied(), words.get(2).copied()) {
         (Some("objectives"), Some("list") | None) => {
             let list = board.objectives();
@@ -387,11 +454,11 @@ pub fn command(command: &str, ctx: &crate::commands::Context<'_>) -> Result<Stri
         }
         (Some("objectives"), Some("add")) => {
             let (Some(name), Some(criteria)) = (words.get(3), words.get(4)) else { return Err("! Usage: /scoreboard objectives add <name> <criteria> [display name]".to_owned()) };
-            if !CRITERIA.contains(criteria) {
-                return Err(format!("! Criteria Titan keeps: {}", CRITERIA.join(", ")));
-            }
+            let Some(criteria) = criterion(criteria) else {
+                return Err(format!("! There is no criterion {criteria}. Use one of {}, teamkill.<colour>, killedByTeam.<colour>, or a statistic such as minecraft.mined:minecraft.stone", CRITERIA.join(", ")));
+            };
             let display = if words.len() > 5 { crate::admin::text_of(&rest(5)) } else { (*name).to_owned() };
-            board.add_objective(players, name, criteria, &display)?;
+            board.add_objective(players, name, &criteria, &display)?;
             Ok(format!("Created new objective {name}"))
         }
         (Some("objectives"), Some("remove")) => {
@@ -419,46 +486,6 @@ pub fn command(command: &str, ctx: &crate::commands::Context<'_>) -> Result<Stri
             };
             if done { Ok(format!("Changed objective {name}")) } else { Err(format!("! There is no objective called {name}")) }
         }
-        (Some("players"), Some("list")) => match words.get(3) {
-            Some(who) => {
-                let mut lines = Vec::new();
-                for h in holders(who)? {
-                    let scores = board.scores_of(&h);
-                    lines.push(if scores.is_empty() { format!("{h} has no scores") } else { format!("{h} has {} score(s): {}", scores.len(), scores.iter().map(|(o, s)| format!("{o} = {s}")).collect::<Vec<_>>().join(", ")) });
-                }
-                Ok(lines.join("\n"))
-            }
-            None => {
-                let all: Vec<String> = board.board().scores.keys().cloned().collect();
-                Ok(if all.is_empty() { "There are no tracked entities".to_owned() } else { format!("There are {} tracked entities: {}", all.len(), all.join(", ")) })
-            }
-        },
-        (Some("players"), Some("get")) => {
-            let (Some(who), Some(objective)) = (words.get(3), words.get(4)) else { return Err("! Usage: /scoreboard players get <holder> <objective>".to_owned()) };
-            let name = holders(who)?.into_iter().next().ok_or("! Nobody was found")?;
-            board.get(&name, objective).map(|s| format!("{name} has {s} [{objective}]")).ok_or_else(|| format!("! {name} has no score for {objective}"))
-        }
-        (Some("players"), Some(how @ ("set" | "add" | "remove"))) => {
-            let (Some(who), Some(objective)) = (words.get(3), words.get(4)) else { return Err(format!("! Usage: /scoreboard players {how} <holders> <objective> <number>")) };
-            let n = int(5)?;
-            let names = holders(who)?;
-            for name in &names {
-                board.update(players, name, objective, |old| match how {
-                    "set" => n,
-                    "add" => old.saturating_add(n),
-                    _ => old.saturating_sub(n),
-                })?;
-            }
-            Ok(if names.len() == 1 { format!("Set [{objective}] for {} to {}", names[0], board.get(&names[0], objective).unwrap_or(0)) } else { format!("Changed [{objective}] for {} holders", names.len()) })
-        }
-        (Some("players"), Some("reset")) => {
-            let who = words.get(3).ok_or("! Usage: /scoreboard players reset <holders> [objective]")?;
-            let names = holders(who)?;
-            for name in &names {
-                board.reset(players, name, words.get(4).copied());
-            }
-            Ok(format!("Reset scores for {} holder(s)", names.len()))
-        }
         _ => Err("! Usage: /scoreboard <objectives|players> ...".to_owned()),
     }
 }
@@ -468,7 +495,7 @@ pub fn team_command(command: &str, ctx: &crate::commands::Context<'_>) -> Result
     let shared = ctx.server.ok_or("! That needs a running server")?;
     let board = &shared.scoreboard;
     let players = ctx.players;
-    let words: Vec<&str> = command.split_whitespace().collect();
+    let words: Vec<&str> = crate::script::words(command);
     let rest = |n: usize| command.split_whitespace().skip(n).collect::<Vec<_>>().join(" ");
     let members = |from: usize| -> Result<Vec<String>, String> {
         if words.len() <= from {
@@ -477,7 +504,10 @@ pub fn team_command(command: &str, ctx: &crate::commands::Context<'_>) -> Result
         let mut out = Vec::new();
         for w in &words[from..] {
             if w.starts_with('@') {
-                out.extend(crate::admin::targets(w, ctx)?.into_iter().map(|t| t.1));
+                match crate::script::Source::of(ctx) {
+                    Some(src) => out.extend(crate::script::beings(&src, &mut crate::script::snbt::Reader::new(w))?.iter().map(crate::script::Being::holder)),
+                    None => out.extend(crate::admin::targets(w, ctx)?.into_iter().map(|t| t.1)),
+                }
             } else {
                 out.push(players.uuid_of(w).map_or_else(|| (*w).to_owned(), |t| t.1));
             }
@@ -578,6 +608,8 @@ mod tests {
         assert!(!board.may_hurt("Amy", "Bob"), "no friendly fire");
         assert!(board.may_hurt("Amy", "Cat"));
         assert_eq!(board.team_of("amy").unwrap().1.styled("Amy"), "[R] §cAmy§r");
+        assert!(Scoreboard::load(Some(dir.clone())).objectives().is_empty(), "only written when saved");
+        board.save();
         let again = Scoreboard::load(Some(dir.clone()));
         assert_eq!((again.get("Amy", "kills"), again.get("Bob", "kills")), (Some(2), Some(7)));
         assert_eq!(again.board().display.get(&1), Some(&"kills".to_owned()));

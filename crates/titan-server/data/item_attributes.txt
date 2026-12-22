@@ -1,0 +1,93 @@
+carved_pumpkin head waypoint_transmit_range waypoint_transmit_range_hide -1.0 2
+chainmail_boots feet armor armor.boots 1.0 0 feet armor_toughness armor.boots 0.0 0
+chainmail_chestplate chest armor armor.chestplate 5.0 0 chest armor_toughness armor.chestplate 0.0 0
+chainmail_helmet head armor armor.helmet 2.0 0 head armor_toughness armor.helmet 0.0 0
+chainmail_leggings legs armor armor.leggings 4.0 0 legs armor_toughness armor.leggings 0.0 0
+copper_axe mainhand attack_damage base_attack_damage 8.0 0 mainhand attack_speed base_attack_speed -3.200000047683716 0
+copper_boots feet armor armor.boots 1.0 0 feet armor_toughness armor.boots 0.0 0
+copper_chestplate chest armor armor.chestplate 4.0 0 chest armor_toughness armor.chestplate 0.0 0
+copper_helmet head armor armor.helmet 2.0 0 head armor_toughness armor.helmet 0.0 0
+copper_hoe mainhand attack_damage base_attack_damage 0.0 0 mainhand attack_speed base_attack_speed -2.0 0
+copper_horse_armor body armor armor.body 4.0 0 body armor_toughness armor.body 0.0 0
+copper_leggings legs armor armor.leggings 3.0 0 legs armor_toughness armor.leggings 0.0 0
+copper_nautilus_armor body armor armor.body 4.0 0 body armor_toughness armor.body 0.0 0
+copper_pickaxe mainhand attack_damage base_attack_damage 2.0 0 mainhand attack_speed base_attack_speed -2.799999952316284 0
+copper_shovel mainhand attack_damage base_attack_damage 2.5 0 mainhand attack_speed base_attack_speed -3.0 0
+copper_spear mainhand attack_damage base_attack_damage 1.0 0 mainhand attack_speed base_attack_speed -2.8235294818878174 0
+copper_sword mainhand attack_damage base_attack_damage 4.0 0 mainhand attack_speed base_attack_speed -2.4000000953674316 0
+creeper_head head waypoint_transmit_range waypoint_transmit_range_hide -1.0 2
+diamond_axe mainhand attack_damage base_attack_damage 8.0 0 mainhand attack_speed base_attack_speed -3.0 0
+diamond_boots feet armor armor.boots 3.0 0 feet armor_toughness armor.boots 2.0 0
+diamond_chestplate chest armor armor.chestplate 8.0 0 chest armor_toughness armor.chestplate 2.0 0
+diamond_helmet head armor armor.helmet 3.0 0 head armor_toughness armor.helmet 2.0 0
+diamond_hoe mainhand attack_damage base_attack_damage 0.0 0 mainhand attack_speed base_attack_speed 0.0 0
+diamond_horse_armor body armor armor.body 11.0 0 body armor_toughness armor.body 2.0 0
+diamond_leggings legs armor armor.leggings 6.0 0 legs armor_toughness armor.leggings 2.0 0
+diamond_nautilus_armor body armor armor.body 11.0 0 body armor_toughness armor.body 2.0 0
+diamond_pickaxe mainhand attack_damage base_attack_damage 4.0 0 mainhand attack_speed base_attack_speed -2.799999952316284 0
+diamond_shovel mainhand attack_damage base_attack_damage 4.5 0 mainhand attack_speed base_attack_speed -3.0 0
+diamond_spear mainhand attack_damage base_attack_damage 3.0 0 mainhand attack_speed base_attack_speed -3.0476189851760864 0
+diamond_sword mainhand attack_damage base_attack_damage 6.0 0 mainhand attack_speed base_attack_speed -2.4000000953674316 0
+dragon_head head waypoint_transmit_range waypoint_transmit_range_hide -1.0 2
+golden_axe mainhand attack_damage base_attack_damage 6.0 0 mainhand attack_speed base_attack_speed -3.0 0
+golden_boots feet armor armor.boots 1.0 0 feet armor_toughness armor.boots 0.0 0
+golden_chestplate chest armor armor.chestplate 5.0 0 chest armor_toughness armor.chestplate 0.0 0
+golden_helmet head armor armor.helmet 2.0 0 head armor_toughness armor.helmet 0.0 0
+golden_hoe mainhand attack_damage base_attack_damage 0.0 0 mainhand attack_speed base_attack_speed -3.0 0
+golden_horse_armor body armor armor.body 7.0 0 body armor_toughness armor.body 0.0 0
+golden_leggings legs armor armor.leggings 3.0 0 legs armor_toughness armor.leggings 0.0 0
+golden_nautilus_armor body armor armor.body 7.0 0 body armor_toughness armor.body 0.0 0
+golden_pickaxe mainhand attack_damage base_attack_damage 1.0 0 mainhand attack_speed base_attack_speed -2.799999952316284 0
+golden_shovel mainhand attack_damage base_attack_damage 1.5 0 mainhand attack_speed base_attack_speed -3.0 0
+golden_spear mainhand attack_damage base_attack_damage 0.0 0 mainhand attack_speed base_attack_speed -2.9473683834075928 0
+golden_sword mainhand attack_damage base_attack_damage 3.0 0 mainhand attack_speed base_attack_speed -2.4000000953674316 0
+iron_axe mainhand attack_damage base_attack_damage 8.0 0 mainhand attack_speed base_attack_speed -3.0999999046325684 0
+iron_boots feet armor armor.boots 2.0 0 feet armor_toughness armor.boots 0.0 0
+iron_chestplate chest armor armor.chestplate 6.0 0 chest armor_toughness armor.chestplate 0.0 0
+iron_helmet head armor armor.helmet 2.0 0 head armor_toughness armor.helmet 0.0 0
+iron_hoe mainhand attack_damage base_attack_damage 0.0 0 mainhand attack_speed base_attack_speed -1.0 0
+iron_horse_armor body armor armor.body 5.0 0 body armor_toughness armor.body 0.0 0
+iron_leggings legs armor armor.leggings 5.0 0 legs armor_toughness armor.leggings 0.0 0
+iron_nautilus_armor body armor armor.body 5.0 0 body armor_toughness armor.body 0.0 0
+iron_pickaxe mainhand attack_damage base_attack_damage 3.0 0 mainhand attack_speed base_attack_speed -2.799999952316284 0
+iron_shovel mainhand attack_damage base_attack_damage 3.5 0 mainhand attack_speed base_attack_speed -3.0 0
+iron_spear mainhand attack_damage base_attack_damage 2.0 0 mainhand attack_speed base_attack_speed -2.9473683834075928 0
+iron_sword mainhand attack_damage base_attack_damage 5.0 0 mainhand attack_speed base_attack_speed -2.4000000953674316 0
+leather_boots feet armor armor.boots 1.0 0 feet armor_toughness armor.boots 0.0 0
+leather_chestplate chest armor armor.chestplate 3.0 0 chest armor_toughness armor.chestplate 0.0 0
+leather_helmet head armor armor.helmet 1.0 0 head armor_toughness armor.helmet 0.0 0
+leather_horse_armor body armor armor.body 3.0 0 body armor_toughness armor.body 0.0 0
+leather_leggings legs armor armor.leggings 2.0 0 legs armor_toughness armor.leggings 0.0 0
+mace mainhand attack_damage base_attack_damage 5.0 0 mainhand attack_speed base_attack_speed -3.4000000953674316 0
+netherite_axe mainhand attack_damage base_attack_damage 9.0 0 mainhand attack_speed base_attack_speed -3.0 0
+netherite_boots feet armor armor.boots 3.0 0 feet armor_toughness armor.boots 3.0 0 feet knockback_resistance armor.boots 0.10000000149011612 0
+netherite_chestplate chest armor armor.chestplate 8.0 0 chest armor_toughness armor.chestplate 3.0 0 chest knockback_resistance armor.chestplate 0.10000000149011612 0
+netherite_helmet head armor armor.helmet 3.0 0 head armor_toughness armor.helmet 3.0 0 head knockback_resistance armor.helmet 0.10000000149011612 0
+netherite_hoe mainhand attack_damage base_attack_damage 0.0 0 mainhand attack_speed base_attack_speed 0.0 0
+netherite_horse_armor body armor armor.body 19.0 0 body armor_toughness armor.body 3.0 0 body knockback_resistance armor.body 0.10000000149011612 0
+netherite_leggings legs armor armor.leggings 6.0 0 legs armor_toughness armor.leggings 3.0 0 legs knockback_resistance armor.leggings 0.10000000149011612 0
+netherite_nautilus_armor body armor armor.body 19.0 0 body armor_toughness armor.body 3.0 0 body knockback_resistance armor.body 0.10000000149011612 0
+netherite_pickaxe mainhand attack_damage base_attack_damage 5.0 0 mainhand attack_speed base_attack_speed -2.799999952316284 0
+netherite_shovel mainhand attack_damage base_attack_damage 5.5 0 mainhand attack_speed base_attack_speed -3.0 0
+netherite_spear mainhand attack_damage base_attack_damage 4.0 0 mainhand attack_speed base_attack_speed -3.13043475151062 0
+netherite_sword mainhand attack_damage base_attack_damage 7.0 0 mainhand attack_speed base_attack_speed -2.4000000953674316 0
+piglin_head head waypoint_transmit_range waypoint_transmit_range_hide -1.0 2
+player_head head waypoint_transmit_range waypoint_transmit_range_hide -1.0 2
+skeleton_skull head waypoint_transmit_range waypoint_transmit_range_hide -1.0 2
+stone_axe mainhand attack_damage base_attack_damage 8.0 0 mainhand attack_speed base_attack_speed -3.200000047683716 0
+stone_hoe mainhand attack_damage base_attack_damage 0.0 0 mainhand attack_speed base_attack_speed -2.0 0
+stone_pickaxe mainhand attack_damage base_attack_damage 2.0 0 mainhand attack_speed base_attack_speed -2.799999952316284 0
+stone_shovel mainhand attack_damage base_attack_damage 2.5 0 mainhand attack_speed base_attack_speed -3.0 0
+stone_spear mainhand attack_damage base_attack_damage 1.0 0 mainhand attack_speed base_attack_speed -2.666666626930237 0
+stone_sword mainhand attack_damage base_attack_damage 4.0 0 mainhand attack_speed base_attack_speed -2.4000000953674316 0
+trident mainhand attack_damage base_attack_damage 8.0 0 mainhand attack_speed base_attack_speed -2.9000000953674316 0
+turtle_helmet head armor armor.helmet 2.0 0 head armor_toughness armor.helmet 0.0 0
+wither_skeleton_skull head waypoint_transmit_range waypoint_transmit_range_hide -1.0 2
+wolf_armor body armor armor.body 11.0 0 body armor_toughness armor.body 0.0 0
+wooden_axe mainhand attack_damage base_attack_damage 6.0 0 mainhand attack_speed base_attack_speed -3.200000047683716 0
+wooden_hoe mainhand attack_damage base_attack_damage 0.0 0 mainhand attack_speed base_attack_speed -3.0 0
+wooden_pickaxe mainhand attack_damage base_attack_damage 1.0 0 mainhand attack_speed base_attack_speed -2.799999952316284 0
+wooden_shovel mainhand attack_damage base_attack_damage 1.5 0 mainhand attack_speed base_attack_speed -3.0 0
+wooden_spear mainhand attack_damage base_attack_damage 0.0 0 mainhand attack_speed base_attack_speed -2.4615384340286255 0
+wooden_sword mainhand attack_damage base_attack_damage 3.0 0 mainhand attack_speed base_attack_speed -2.4000000953674316 0
+zombie_head head waypoint_transmit_range waypoint_transmit_range_hide -1.0 2

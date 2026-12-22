@@ -109,7 +109,7 @@ impl Raids {
     /// omen's level (its amplifier plus one). Returns whether a raid began.
     pub fn start(&self, shared: &Shared, at: (f64, f64, f64), omen: u8) -> bool {
         let mut raid = self.raid();
-        if raid.is_some() || shared.rules.difficulty() == 0 {
+        if raid.is_some() || shared.rules.difficulty() == 0 || !shared.rules.on(crate::gamerules::rule::RAIDS) {
             return false;
         }
         let groups = match shared.rules.difficulty() {
@@ -158,8 +158,8 @@ impl Raids {
             }
             return;
         }
-        // A raid nobody finishes in two days and a half is called off.
-        if now - r.began > LONGEST {
+        // A raid nobody finishes in two days and a half is called off, as is one the rules no longer allow.
+        if now - r.began > LONGEST || !shared.rules.on(crate::gamerules::rule::RAIDS) {
             shared.players.broadcast(frame(&BossEvent { id: r.bar, change: BossChange::Remove }));
             *guard = None;
             self.keep(None);
@@ -209,6 +209,7 @@ impl Raids {
                     for (uuid, p) in shared.players.targets_all() {
                         if (p.0 - r.center.0).powi(2) + (p.2 - r.center.2).powi(2) < REACH * REACH {
                             shared.players.give_effect(uuid, crate::effects::Effect { id: hero, amplifier: r.omen - 1, ticks: 48_000 });
+                            shared.statistics.one(uuid, "raid_win");
                             crate::advancements::award(shared, uuid, "hero_of_the_village", &crate::advancements::Event::default());
                         }
                     }
@@ -234,10 +235,14 @@ impl Raids {
                 };
                 // The bonus wave is the last of the table's (a seventh-wave muster), as the game makes it.
                 let index = (wave as usize).min(7);
+                // Stronger omens enchant more of them; one of them leads.
+                let odds = [0.0, 0.0, 0.1, 0.25, 0.5, 0.75][usize::from(r.omen.min(5))];
+                let mut led = false;
                 for (name, counts) in WAVES {
                     for _ in 0..counts[index] {
                         let at = (spot.0 + f64::from(r.raiders.len() as i32 % 3) - 1.0, spot.1, spot.2 + f64::from(r.raiders.len() as i32 / 3 % 3) - 1.0);
-                        if let Some(id) = shared.mobs.summon_toward(shared, name, at, (r.center.0, r.center.2)) {
+                        if let Some((id, leads)) = shared.mobs.summon_toward(shared, name, at, (r.center.0, r.center.2), (wave, odds, !led)) {
+                            led |= leads;
                             r.raiders.push(id);
                         }
                     }

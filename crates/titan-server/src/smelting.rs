@@ -1,13 +1,11 @@
-//! Furnace data: what burns and for how long, and what cooks into what.
-//! Both come from the game's own data (`fuel.txt`, `smelting.txt`).
+//! What burns, and for how long, from the game's own data (`fuel.txt`). What
+//! cooks into what is with the other recipes (see [`crate::crafting`]).
 
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
 struct Data {
     fuel: HashMap<i32, u32>,
-    /// Item to (result item, cooking ticks), for a furnace, a blast furnace and a smoker.
-    cook: [HashMap<i32, (i32, u32)>; 3],
 }
 
 fn data() -> &'static Data {
@@ -21,28 +19,8 @@ fn data() -> &'static Data {
                 Some((*ids.get(name)?, ticks.parse().ok()?))
             })
             .collect();
-        let mut cook = [HashMap::new(), HashMap::new(), HashMap::new()];
-        for line in include_str!("../data/smelting.txt").lines() {
-            // A line starting "b" is a blast furnace recipe, "s" a smoker one.
-            let (kind, line) = match line.split_once(' ') {
-                Some(("b", rest)) => (1, rest),
-                Some(("s", rest)) => (2, rest),
-                _ => (0, line),
-            };
-            let Some((from, to)) = line.split_once(" | ") else { continue };
-            let Some((result, ticks)) = to.split_once(' ') else { continue };
-            let (Ok(result), Ok(ticks)) = (result.parse::<i32>(), ticks.parse::<u32>()) else { continue };
-            for item in from.split(',').filter_map(|i| i.parse::<i32>().ok()) {
-                cook[kind].entry(item).or_insert((result, ticks));
-            }
-        }
-        Data { fuel, cook }
+        Data { fuel }
     })
-}
-
-/// Every item a furnace (0), blast furnace (1) or smoker (2) can cook.
-pub fn inputs(kind: usize) -> Vec<i32> {
-    data().cook.get(kind).map(|m| m.keys().copied().collect()).unwrap_or_default()
 }
 
 /// How many ticks an item burns for, if it is fuel.
@@ -50,11 +28,9 @@ pub fn burn_time(item: i32) -> Option<u32> {
     data().fuel.get(&item).copied()
 }
 
-/// What a furnace makes of an item and how long that takes.
-pub fn smelts_to(item: i32, kind: u8) -> Option<(i32, u32)> {
-    // Blast furnaces and smokers cook twice as fast (the game's "fast cooking").
-    let (result, ticks) = data().cook.get(usize::from(kind))?.get(&item).copied()?;
-    Some((result, if kind == 0 { ticks } else { ticks.div_ceil(2) }))
+/// Whether a furnace (0), blast furnace (1) or smoker (2) cooks an item.
+pub fn cooks(item: i32, kind: u8) -> bool {
+    crate::crafting::table().cook(item, kind).is_some()
 }
 
 #[cfg(test)]
@@ -63,6 +39,11 @@ mod tests {
 
     fn id(name: &str) -> i32 {
         include_str!("../data/items.txt").lines().position(|n| n == name).unwrap() as i32
+    }
+
+    /// What it makes, and in how many ticks.
+    fn smelts_to(item: i32, kind: u8) -> Option<(i32, u32)> {
+        crate::crafting::table().cook(item, kind).map(|r| (r.made.item.unwrap(), r.cook_ticks()))
     }
 
     #[test]

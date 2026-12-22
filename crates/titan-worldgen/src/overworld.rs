@@ -1,5 +1,6 @@
 //! The overworld's terrain: which blocks are stone, air, water or lava.
 
+pub use crate::reach::{low_y, tall};
 use std::sync::Arc;
 
 use crate::aquifer::{Aquifer, AquiferConfig, Fill, GlobalFluid};
@@ -8,10 +9,9 @@ use crate::carver;
 use crate::surface::{BiomeAt, SurfaceBuilder};
 use crate::zoom;
 use crate::density::{Data, Node, World};
+use crate::feature::Decorator;
 use crate::noise::Volume;
 
-pub const MIN_Y: i32 = -64;
-pub const HEIGHT: i32 = 384;
 
 /// Which biome is where, for the surface rules.
 pub struct BiomeSource {
@@ -58,7 +58,63 @@ impl BiomeAt for BiomeSource {
     }
 }
 
+/// Where a world's biomes come from.
+pub enum Biomes {
+    /// The one whose climate is nearest.
+    Climate(Arc<BiomeTable>),
+    /// The end's, by the height of its islands.
+    End,
+    /// Squares of each in turn, of this size (as a power of two, in chunks).
+    Checkered(Arc<BiomeTable>, u32),
+}
+
+/// How the biome of a cell is chosen.
+enum Picker {
+    Climate,
+    End(Arc<Node>),
+    Checkered(u32),
+}
+
+/// What a flat world is made of (`FlatLevelGeneratorSettings`).
+#[derive(Default)]
+pub struct Flat {
+    /// From the bottom up: blocks and how many layers of each.
+    pub layers: Vec<(String, u32)>,
+    pub biome: String,
+    /// The sets of structures it has; all that suit its biome if none are given.
+    pub structures: Option<Vec<String>>,
+    /// Whether it has the features of its biome.
+    pub features: bool,
+    /// Whether it has lakes of lava.
+    pub lakes: bool,
+}
+
+/// A flat world's one column.
+struct Column {
+    /// Every block of it, from the lowest the server's worlds have.
+    blocks: Vec<u16>,
+    /// Layers of what is no ground (grass, torches), laid last, where nothing else is.
+    late: Vec<(i32, u16)>,
+}
+
+impl Column {
+    fn fill(&self, y: i32) -> Fill {
+        match self.blocks[y as usize] {
+            crate::surface::AIR => Fill::Air,
+            crate::surface::WATER => Fill::Water,
+            crate::surface::LAVA => Fill::Lava,
+            _ => Fill::Stone,
+        }
+    }
+
+    /// Where the first layer above it all is.
+    fn top(&self) -> i32 {
+        self.blocks.iter().rposition(|b| *b != crate::surface::AIR).map_or(low_y(), |y| low_y() + y as i32 + 1)
+    }
+}
+
 pub struct Overworld {
+    flat: Option<Column>,
     surface: SurfaceBuilder,
     biomes: BiomeSource,
     final_density: Arc<Node>,
@@ -66,13 +122,17 @@ pub struct Overworld {
     aquifer_random: crate::random::PositionalFactory,
     global: GlobalFluid,
     seed: i64,
-    caves: bool,
-    /// This is the nether: shaped from y 0 to 127 over a lava sea, with the nether's caves.
-    nether: bool,
-    /// This is the end: shaped from y 0 to 127, its biomes chosen by this
-    /// (the islands' height) as `TheEndBiomeSource` chooses them.
-    end: Option<Arc<Node>>,
-    decorator: crate::feature::Decorator,
+    carvers: carver::Carvers,
+    /// Whether water and lava lie at different heights underground (the overworld).
+    aquifers: bool,
+    /// The lowest layer it is generated in, and how many there are.
+    range: (i32, i32),
+    /// The lowest and the highest layer of the world itself.
+    level: (i32, i32),
+    /// It has no sea at all (the end).
+    dry: bool,
+    picker: Picker,
+    decorator: Decorator,
     /// Whether the land is shaped to the structures on it.
     shape_land: bool,
     /// The top of each column of a chunk's bare land, for laying out structures.
@@ -93,12 +153,16 @@ pub struct Overworld {
 /// than one entry per block.
 type Changes = Vec<(u32, u16, u16)>;
 
+/// How many bits of a change's first number are the block's index in its chunk.
+const INDEX_BITS: u32 = 20;
+const INDEX: u32 = (1 << INDEX_BITS) - 1;
+
 /// Calls `f(index, block)` for every change that lands in chunk `slot` of the nine.
 fn changes_in(changes: &Changes, slot: u8, mut f: impl FnMut(u32, u16)) {
     for &(key, block, run) in changes {
-        if (key >> 17) as u8 == slot {
+        if (key >> INDEX_BITS) as u8 == slot {
             for i in 0..u32::from(run) {
-                f((key & 0x1FFFF) + i, block);
+                f((key & INDEX) + i, block);
             }
         }
     }
@@ -182,7 +246,7 @@ pub(crate) struct StoredBiomes<'a> {
 impl StoredBiomes<'_> {
     fn cell(&self, qx: i32, qy: i32, qz: i32) -> u16 {
         let slot = (((qz >> 2) - self.chunk.1 + 1).clamp(0, 2) * 3 + ((qx >> 2) - self.chunk.0 + 1).clamp(0, 2)) as usize;
-        let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
+        let rel = (qy - (low_y() >> 2)).clamp(0, tall() / 4 - 1);
         self.cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize]
     }
 }
@@ -216,6 +280,10 @@ type UnpackedChunk = ((i32, i32), Arc<Vec<u16>>);
 type BareTops = std::collections::HashMap<(i32, i32), Arc<[[i32; 256]; 2]>>;
 
 impl crate::structure::Land for Overworld {
+    fn level(&self) -> (i32, i32) {
+        self.level
+    }
+
     fn top_y(&self, x: i32, z: i32) -> i32 {
         self.bare_tops_of(x >> 4, z >> 4)[0][((z & 15) * 16 + (x & 15)) as usize]
     }
@@ -229,16 +297,16 @@ impl crate::structure::Land for Overworld {
     }
 
     fn noise_biome(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> u16 {
-        if let Some(erosion) = &self.end {
-            return Self::end_biome(erosion, quart_x, quart_y, quart_z);
+        if let Some(picked) = self.picked(quart_x, quart_y, quart_z) {
+            return picked;
         }
         self.biomes.table.find_index(&self.biomes.climate.sample(quart_x, quart_y, quart_z)) as u16
     }
 
     fn bare_column(&self, x: i32, z: i32) -> Vec<u8> {
         let fill = self.fill_chunk(x >> 4, z >> 4);
-        let volume = Volume::new([16, HEIGHT, 16], [(x >> 4) * 16, MIN_Y, (z >> 4) * 16], [1, 1, 1]);
-        (0..HEIGHT)
+        let volume = Volume::new([16, tall(), 16], [(x >> 4) * 16, low_y(), (z >> 4) * 16], [1, 1, 1]);
+        (0..tall())
             .map(|y| match fill[volume.index(x & 15, y, z & 15)] {
                 Fill::Air => 0,
                 Fill::Stone => 2,
@@ -264,10 +332,10 @@ impl crate::structure::Land for Overworld {
             }
         };
         let palette = self.surface.palette();
-        let column = (((z & 15) * 16 + (x & 15)) * HEIGHT) as usize;
-        let mut y = y.min(MIN_Y + HEIGHT - 1);
-        while y > MIN_Y + 1 {
-            let name = palette.name(blocks[column + (y - MIN_Y) as usize]);
+        let column = (((z & 15) * 16 + (x & 15)) * tall()) as usize;
+        let mut y = y.min(low_y() + tall() - 1);
+        while y > low_y() + 1 {
+            let name = palette.name(blocks[column + (y - low_y()) as usize]);
             if !(name == "air" || name.starts_with("water") || matches!(name, "ice" | "packed_ice" | "blue_ice" | "frosted_ice")) {
                 break;
             }
@@ -278,7 +346,7 @@ impl crate::structure::Land for Overworld {
 
     fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
         let sections = self.noise_biomes(x >> 4, z >> 4);
-        let quart_y = ((y >> 2) - (MIN_Y >> 2)).clamp(0, sections.len() as i32 * 4 - 1);
+        let quart_y = ((y >> 2) - (low_y() >> 2)).clamp(0, sections.len() as i32 * 4 - 1);
         sections[(quart_y / 4) as usize][((quart_y % 4) * 16 + ((z >> 2) & 3) * 4 + ((x >> 2) & 3)) as usize]
     }
 
@@ -302,15 +370,69 @@ impl Overworld {
     /// `minecraft:amplified` (taller mountains, deeper valleys) or `minecraft:large_biomes`
     /// (every biome four times as wide). They differ only in their noise settings.
     pub fn with_settings(data: &Data, seed: i64, table: std::sync::Arc<BiomeTable>, name: &str) -> Self {
-        let settings = data.settings(name).expect("overworld settings");
-        let mut world = World::new(data, seed);
+        Self::of(data, seed, name, Biomes::Climate(table), (-64, 319))
+    }
+
+    /// The nether, made by the same steps with the nether's settings (see [`crate::nether`]).
+    pub fn nether(data: &Data, seed: i64) -> Self {
+        Self::of(data, seed, "minecraft:nether", Biomes::Climate(Arc::new(BiomeTable::nether())), (0, 255))
+    }
+
+    /// The end, made by the same steps with the end's settings: no caves, no
+    /// sea, end stone, and the biomes by the height of the islands.
+    pub fn end(data: &Data, seed: i64) -> Self {
+        Self::of(data, seed, "minecraft:end", Biomes::End, (0, 255))
+    }
+
+    /// A world made by the noise settings of this name (the game's or a data pack's), with
+    /// these biomes; `level` is the lowest and the highest layer there is to build in.
+    pub fn of(data: &Data, seed: i64, settings: &str, biomes: Biomes, level: (i32, i32)) -> Self {
+        Self::made(data, seed, settings, biomes, level, None)
+    }
+
+    /// A flat world: layers, the same everywhere, with the structures and features it says.
+    pub fn flat(data: &Data, seed: i64, flat: &Flat, level: (i32, i32)) -> Self {
+        let biomes = Biomes::Checkered(Arc::new(BiomeTable::of_names(std::slice::from_ref(&flat.biome))), 0);
+        // (Of the settings only the least is wanted: there is no noise in it.)
+        Self::made(data, seed, "minecraft:end", biomes, level, Some(flat))
+    }
+
+    /// The features of a flat world's biome (`FlatLevelGeneratorSettings.adjustGenerationSettings`).
+    fn flat_features(data: &Data, flat: &Flat, biomes: &[String]) -> Vec<Vec<Vec<String>>> {
+        const LAKES: usize = 1;
+        const UNDERGROUND_STRUCTURES: usize = 3;
+        const SURFACE_STRUCTURES: usize = 4;
+        let empty = flat.layers.iter().all(|(name, _)| name.trim_start_matches("minecraft:") == "air");
+        let mut lists = Decorator::lists_of(data, biomes);
+        for (list, biome) in lists.iter_mut().zip(biomes) {
+            if !flat.features || (empty && biome.trim_start_matches("minecraft:") != "the_void") {
+                list.clear();
+            }
+            for (step, features) in list.iter_mut().enumerate() {
+                if matches!(step, UNDERGROUND_STRUCTURES | SURFACE_STRUCTURES) || (flat.lakes && step == LAKES) {
+                    features.clear();
+                }
+            }
+            if flat.lakes {
+                list.resize(list.len().max(LAKES + 1), Vec::new());
+                list[LAKES] = vec!["lake_lava_underground".to_owned(), "lake_lava_surface".to_owned()];
+            }
+        }
+        lists
+    }
+
+    fn made(data: &Data, seed: i64, settings: &str, biomes: Biomes, level: (i32, i32), flat: Option<&Flat>) -> Self {
+        let name = settings;
+        let settings = data.settings_or_usual(name);
+        let legacy = settings["legacy_random_source"] == true;
+        let mut world = if legacy { World::new_legacy(data, seed) } else { World::new(data, seed) };
         let router = &settings["noise_router"];
-        let final_density = world.function(router["final_density"].as_str().expect("final_density"));
+        let final_density = world.inline(&router["final_density"]);
         let config = &settings["aquifers"];
-        let mut part = |key: &str| match &config[key] {
-            serde_json::Value::String(name) => world.function(name),
-            other => world.inline(other),
-        };
+        let aquifers = config.is_object();
+        let none = serde_json::json!(0.0);
+        // (Without aquifers these are never asked.)
+        let mut part = |key: &str| world.inline(if aquifers { &config[key] } else { &none });
         let aquifer = AquiferConfig {
             barrier: part("barrier"),
             floodedness: part("fluid_level_floodedness"),
@@ -319,55 +441,58 @@ impl Overworld {
             exclusion: part("exclusion"),
             surface_level: part("surface_level"),
         };
-        let sea_level = settings["sea_level"].as_i64().expect("sea_level") as i32;
-        let sea_level_for_surface = settings["sea_level"].as_i64().expect("sea_level") as i32;
-        let mut surface = SurfaceBuilder::of(data, &mut world, sea_level_for_surface, name, (MIN_Y, crate::surface::MAX_GEN_Y));
-        let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
-        let decorator = crate::feature::Decorator::new(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut());
-        let structures = crate::structure::Structures::new(data, seed, &biome_names);
-        let biomes = BiomeSource { climate: Climate::of(data, &mut world, name), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level, lava_sea: false }, seed, caves: true, nether: false, end: None, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
-    }
-
-    /// The nether, made by the same steps with the nether's settings (see [`crate::nether`]).
-    pub fn nether(data: &Data, seed: i64) -> Self {
-        use crate::nether::{BOTTOM, DEPTH, SEA_LEVEL};
-        let settings = data.settings("minecraft:nether").expect("nether settings");
-        let mut world = World::new_legacy(data, seed);
-        let final_density = world.inline(&settings["noise_router"]["final_density"]);
-        // No aquifers: these are never asked.
-        let none = world.inline(&serde_json::json!(0.0));
-        let aquifer = AquiferConfig { barrier: none.clone(), floodedness: none.clone(), spread: none.clone(), lava: none.clone(), exclusion: none.clone(), surface_level: none };
-        let range = (BOTTOM, BOTTOM + DEPTH - 1);
-        let mut surface = SurfaceBuilder::of(data, &mut world, SEA_LEVEL, "minecraft:nether", range);
-        let table = Arc::new(BiomeTable::nether());
-        let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
-        let decorator = crate::feature::Decorator::in_range(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut(), crate::feature::Bounds::NETHER);
-        let structures = crate::structure::Structures::new(data, seed, &biome_names);
-        let biomes = BiomeSource { climate: Climate::of(data, &mut world, "minecraft:nether"), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level: SEA_LEVEL, lava_sea: true }, seed, caves: true, nether: true, end: None, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
-    }
-
-    /// The end, made by the same steps with the end's settings: no caves, no
-    /// sea, end stone, and the biomes by the height of the islands.
-    pub fn end(data: &Data, seed: i64) -> Self {
-        let settings = data.settings("minecraft:end").expect("end settings");
-        let mut world = World::new_legacy(data, seed);
-        let router = &settings["noise_router"];
-        let final_density = world.inline(&router["final_density"]);
-        let erosion = match &router["erosion"] {
-            serde_json::Value::String(name) => world.function(name),
-            other => world.inline(other),
+        let sea_level = if flat.is_some() { -63 } else { crate::packs::whole(settings, "sea_level") };
+        // The layers it is generated in, as far as this server's worlds reach.
+        let bottom = (crate::packs::whole(&settings["noise"], "min_y") & !15).clamp(low_y(), low_y() + tall() - 16);
+        let top = (bottom + (crate::packs::size(&settings["noise"], "height") & !15).max(16)).min(low_y() + tall()) - 1;
+        let mut surface = SurfaceBuilder::of(data, &mut world, sea_level, name, (bottom, top));
+        let (table, picker) = match biomes {
+            Biomes::Climate(table) => (table, Picker::Climate),
+            Biomes::Checkered(table, scale) => (table, Picker::Checkered(scale.min(62))),
+            Biomes::End => (Arc::new(BiomeTable::end()), Picker::End(world.inline(&router["erosion"]))),
         };
-        let none = world.inline(&serde_json::json!(0.0));
-        let aquifer = AquiferConfig { barrier: none.clone(), floodedness: none.clone(), spread: none.clone(), lava: none.clone(), exclusion: none.clone(), surface_level: none };
-        let mut surface = SurfaceBuilder::of(data, &mut world, 0, "minecraft:end", (0, 127));
-        let table = Arc::new(BiomeTable::end());
         let biome_names: Vec<String> = (0..table.name_count()).map(|i| table.name(i).to_owned()).collect();
-        let decorator = crate::feature::Decorator::in_range(data, seed, zoom::zoom_seed(seed), &biome_names, surface.palette_mut(), crate::feature::Bounds::END);
-        let structures = crate::structure::Structures::new(data, seed, &biome_names);
-        let biomes = BiomeSource { climate: Climate::of(data, &mut world, "minecraft:end"), table, zoom_seed: zoom::zoom_seed(seed) };
-        Self { surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global: GlobalFluid { sea_level: 0, lava_sea: false }, seed, caves: false, nether: false, end: Some(erosion), decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+        let carvers = carver::Carvers::new(data, &biome_names, (bottom, top - bottom + 1), sea_level);
+        // A flat world counts its heights from 0 up, wherever it begins (`FlatLevelSource.getMinY`).
+        let generated = if flat.is_some() { (level.0.max(0), level.0.max(0) + (level.1 - level.0 + 1).min(384) - 1) } else { (bottom, top) };
+        let bounds = crate::feature::Bounds { generated, level: (level.0.max(low_y()), level.1.min(low_y() + tall() - 1)), sea_level };
+        let lists = flat.map_or_else(|| Decorator::lists_of(data, &biome_names), |f| Self::flat_features(data, f, &biome_names));
+        // (Named before the decorator looks at every block there is.)
+        let layers: Vec<u16> = flat.map(|f| f.layers.iter().flat_map(|(name, many)| std::iter::repeat_n(surface.palette_mut().id(name.trim_start_matches("minecraft:")), (*many).min(4096) as usize)).collect()).unwrap_or_default();
+        let decorator = Decorator::in_range(data, seed, zoom::zoom_seed(seed), &biome_names, &lists, surface.palette_mut(), bounds);
+        let mut structures = crate::structure::Structures::new(data, seed, &biome_names, generated, sea_level);
+        if let Some(flat) = flat {
+            structures = structures.of_flat(data, &biome_names, flat.structures.as_deref());
+        }
+        let flat = flat.map(|_| {
+            let mut column = Column { blocks: vec![crate::surface::AIR; tall() as usize], late: Vec::new() };
+            let flags = decorator.flags();
+            for (y, block) in (bounds.level.0..=bounds.level.1).zip(layers) {
+                if crate::feature::moves_in(&flags, block) {
+                    column.blocks[(y - low_y()) as usize] = block;
+                } else if block != crate::surface::AIR {
+                    column.late.push((y, block));
+                }
+            }
+            column
+        });
+        let biomes = BiomeSource { climate: Climate::of(data, &mut world, name), table, zoom_seed: zoom::zoom_seed(seed) };
+        let fluid = settings["default_fluid"].as_str().unwrap_or("");
+        let global = GlobalFluid { sea_level, lava_sea: fluid.contains("lava") };
+        Self { flat, surface, biomes, final_density, aquifer, aquifer_random: world.random_factory("minecraft:aquifer").modern(), global, seed, carvers, aquifers, range: (bottom, top - bottom + 1), level: bounds.level, dry: fluid.contains("air"), picker, decorator, shape_land: true, bare_tops: std::sync::Mutex::new(std::collections::HashMap::new()), unpacked: std::sync::Mutex::new(Vec::new()), structures, terrain: std::sync::Mutex::new(TerrainCache::default()), noise_biomes: std::sync::Mutex::new(NoiseBiomeCache::default()), decorations: std::sync::Mutex::new(DecorationCache::default()), last_used: std::sync::Mutex::new(std::time::Instant::now()) }
+    }
+
+    /// The biome of a cell where the climate does not choose it.
+    fn picked(&self, quart_x: i32, quart_y: i32, quart_z: i32) -> Option<u16> {
+        match &self.picker {
+            Picker::Climate => None,
+            Picker::End(erosion) => Some(Self::end_biome(erosion, quart_x, quart_y, quart_z)),
+            // `CheckerboardColumnBiomeSource`.
+            Picker::Checkered(scale) => {
+                let shift = (scale + 2).min(31);
+                Some((i64::from(quart_x >> shift) + i64::from(quart_z >> shift)).rem_euclid(self.biomes.table.name_count() as i64) as u16)
+            }
+        }
     }
 
     /// The end's biome of a cell (`TheEndBiomeSource`): the main island's in the
@@ -393,7 +518,7 @@ impl Overworld {
     /// Leaves out the caves and canyons (the chunks are then only shaped and surfaced).
     #[must_use]
     pub fn without_caves(mut self) -> Self {
-        self.caves = false;
+        self.carvers = carver::Carvers::new(&Data::load(), &[], self.range, 0);
         self
     }
 
@@ -405,11 +530,11 @@ impl Overworld {
             return tops.clone();
         }
         let fill = self.fill_chunk(cx, cz);
-        let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        let volume = Volume::new([16, tall(), 16], [cx * 16, low_y(), cz * 16], [1, 1, 1]);
         let mut tops = [[0i32; 256]; 2];
         for lz in 0..16 {
             for lx in 0..16 {
-                let top = |solid: bool| (0..HEIGHT).rev().find(|&y| if solid { matches!(fill[volume.index(lx, y, lz)], Fill::Stone) } else { !matches!(fill[volume.index(lx, y, lz)], Fill::Air) }).map_or(MIN_Y - 1, |y| MIN_Y + y);
+                let top = |solid: bool| (0..tall()).rev().find(|&y| if solid { matches!(fill[volume.index(lx, y, lz)], Fill::Stone) } else { !matches!(fill[volume.index(lx, y, lz)], Fill::Air) }).map_or(low_y() - 1, |y| low_y() + y);
                 tops[0][(lz * 16 + lx) as usize] = top(false);
                 tops[1][(lz * 16 + lx) as usize] = top(true);
             }
@@ -439,17 +564,20 @@ impl Overworld {
     /// Like [`generate_chunk`](Self::generate_chunk), also giving the fluid
     /// blocks the game would tick once the chunk exists.
     pub fn generate_chunk_marked(&self, chunk_x: i32, chunk_z: i32) -> (Vec<u16>, Vec<(i32, i32, i32)>) {
+        if let Some(flat) = &self.flat {
+            return (flat.blocks.repeat(256), Vec::new());
+        }
         let beard = if self.shape_land { self.structures.beard(chunk_x, chunk_z, self) } else { None };
         let (fills, mut aquifer, _, mut marked) = self.shape_chunk(chunk_x, chunk_z, beard.as_ref());
         // The caves and canyons are worked out first; the layers are then made
         // in one pass that knows which blocks were dug.
-        let carved = if self.caves {
-            let mask = if self.nether { carver::carve_nether_chunk(self.seed, chunk_x, chunk_z) } else { carver::carve_chunk(self.seed, chunk_x, chunk_z) };
+        let carved = if !self.carvers.is_empty() {
+            let mask = self.carvers.carve(self.seed, chunk_x, chunk_z, &|x, z| crate::structure::Land::noise_biome(self, x * 4, 0, z * 4));
             (!mask.is_empty()).then(|| {
-                let mut bits = vec![false; 256 * HEIGHT as usize];
+                let mut bits = vec![false; 256 * tall() as usize];
                 for (x, z, bottom, top) in mask.runs() {
                     for y in bottom..=top {
-                        bits[((z * 16 + x) * HEIGHT + (y - MIN_Y)) as usize] = true;
+                        bits[((z * 16 + x) * tall() + (y - low_y())) as usize] = true;
                     }
                 }
                 bits
@@ -528,6 +656,13 @@ impl Overworld {
         }
         let mut region = self.region_around(cx, cz);
         self.decorator.decorate_with(&mut region, &self.structures.reaching(cx, cz, self));
+        for &(y, block) in self.flat.iter().flat_map(|f| &f.late) {
+            for (x, z) in (0..256).map(|i| (cx * 16 + (i & 15), cz * 16 + (i >> 4))) {
+                if region.get(x, y, z) == crate::surface::AIR {
+                    region.set(x, y, z, block);
+                }
+            }
+        }
         // Features often write the same block several times; only the last write
         // matters, and keeping just that makes this a fraction of the size.
         let by_structure = region.take_structure_writes();
@@ -538,21 +673,21 @@ impl Overworld {
         }
         // What a structure put in a chunk is listed once more, as a chunk after
         // the nine: it is laid over whatever the neighbours' features put there.
-        let structure_blocks: Vec<(u32, u16)> = by_structure.iter().filter_map(|&(slot, index)| Some(((STRUCTURE_SLOT + u32::from(slot)) << 17 | index, *last.get(&(slot, index))?))).collect();
+        let structure_blocks: Vec<(u32, u16)> = by_structure.iter().filter_map(|&(slot, index)| Some(((STRUCTURE_SLOT + u32::from(slot)) << INDEX_BITS | index, *last.get(&(slot, index))?))).collect();
         // A write that leaves the terrain as it was is not a change at all.
         let mut original: [Option<Vec<u16>>; 9] = Default::default();
         last.retain(|&(slot, index), block| {
             let blocks = original[usize::from(slot)].get_or_insert_with(|| self.terrain(cx + i32::from(slot % 3) - 1, cz + i32::from(slot / 3) - 1).blocks());
             blocks[index as usize] != *block
         });
-        let mut single: Vec<(u32, u16)> = last.into_iter().map(|((slot, index), block)| (u32::from(slot) << 17 | index, block)).collect();
+        let mut single: Vec<(u32, u16)> = last.into_iter().map(|((slot, index), block)| (u32::from(slot) << INDEX_BITS | index, block)).collect();
         single.extend(structure_blocks);
         single.sort_unstable();
         let mut changes: Changes = Vec::new();
         for (key, block) in single {
             match changes.last_mut() {
                 // The next block up the same column, the same kind: one longer.
-                Some((start, b, run)) if *b == block && *start + u32::from(*run) == key && (key & 0x1FFFF) % HEIGHT as u32 != 0 && *run < u16::MAX => *run += 1,
+                Some((start, b, run)) if *b == block && *start + u32::from(*run) == key && (key & INDEX) % tall() as u32 != 0 && *run < u16::MAX => *run += 1,
                 _ => changes.push((key, block, 1)),
             }
         }
@@ -610,8 +745,8 @@ impl Overworld {
         for index in placed {
             let mut above = index as usize + 1;
             // Up the same column, while it is a plant that the block below cannot hold.
-            if above % HEIGHT as usize != 0 && plant(out[above]) && !soil(out[index as usize]) {
-                while above % HEIGHT as usize != 0 && plant(out[above]) {
+            if above % tall() as usize != 0 && plant(out[above]) && !soil(out[index as usize]) {
+                while above % tall() as usize != 0 && plant(out[above]) {
                     out[above] = crate::surface::AIR;
                     above += 1;
                 }
@@ -713,6 +848,11 @@ impl Overworld {
         self.structures.nearest_for_map(names, x, z, rings, taken, self)
     }
 
+    /// What there is to place by name: structures, pools, templates and features.
+    pub fn structures(&self) -> &crate::structure::Structures {
+        &self.structures
+    }
+
     /// The structures that start in a chunk.
     pub fn structures_starting_in(&self, cx: i32, cz: i32) -> crate::structure::Starts {
         self.structures.starting_in(cx, cz, self)
@@ -755,9 +895,9 @@ impl Overworld {
                 let slot = ((1 - dz) * 3 + (1 - dx)) as u8;
                 changes_in(&self.decoration(cx + dx, cz + dz), slot, |index, block| {
                     if palette.name(block).ends_with("[level=8]") {
-                        let (column, y) = (index as i32 / HEIGHT, index as i32 % HEIGHT);
+                        let (column, y) = (index as i32 / tall(), index as i32 % tall());
                         let (x, z) = (column % 16, column / 16);
-                        out.push((cx * 16 + x, MIN_Y + y, cz * 16 + z));
+                        out.push((cx * 16 + x, low_y() + y, cz * 16 + z));
                     }
                 });
             }
@@ -772,7 +912,7 @@ impl Overworld {
         (terrain, cache.map.len(), cache.map.values().map(|c| c.len()).sum())
     }
 
-    pub fn decorator(&self) -> &crate::feature::Decorator {
+    pub fn decorator(&self) -> &Decorator {
         &self.decorator
     }
 
@@ -781,14 +921,14 @@ impl Overworld {
     /// with its 64 cells ordered layer by layer, then row by row. The cells
     /// are looked up in the order the game does it.
     pub fn chunk_biomes(&self, chunk_x: i32, chunk_z: i32) -> Vec<[u16; 64]> {
-        let mut sections = vec![[0u16; 64]; 24];
-        if let Some(erosion) = &self.end {
+        let mut sections = vec![[0u16; 64]; crate::reach::section_count()];
+        if !matches!(self.picker, Picker::Climate) {
             for (section, cells) in sections.iter_mut().enumerate() {
-                let quart_y = (MIN_Y >> 2) + section as i32 * 4;
+                let quart_y = (low_y() >> 2) + section as i32 * 4;
                 for x in 0..4 {
                     for y in 0..4 {
                         for z in 0..4 {
-                            cells[(y * 16 + z * 4 + x) as usize] = Self::end_biome(erosion, chunk_x * 4 + x, quart_y + y, chunk_z * 4 + z);
+                            cells[(y * 16 + z * 4 + x) as usize] = self.picked(chunk_x * 4 + x, quart_y + y, chunk_z * 4 + z).unwrap_or(0);
                         }
                     }
                 }
@@ -802,7 +942,7 @@ impl Overworld {
         // are equally near its answer depends on the lookup before.
         let columns: Vec<crate::biome::ClimateColumn<'_>> = (0..16).map(|i| self.biomes.climate.column(chunk_x * 4 + i / 4, chunk_z * 4 + i % 4)).collect();
         for (section, cells) in sections.iter_mut().enumerate() {
-            let quart_y = (MIN_Y >> 2) + section as i32 * 4;
+            let quart_y = (low_y() >> 2) + section as i32 * 4;
             for x in 0..4 {
                 for y in 0..4 {
                     for z in 0..4 {
@@ -827,6 +967,16 @@ impl Overworld {
         self.biomes.table.name(usize::from(index))
     }
 
+    /// Whether it is layers, the same everywhere.
+    pub fn is_flat(&self) -> bool {
+        self.flat.is_some()
+    }
+
+    /// The layer the sea reaches up to.
+    pub fn sea_level(&self) -> i32 {
+        self.global.sea_level
+    }
+
     /// How many biomes the table knows.
     pub fn biome_count(&self) -> usize {
         self.biomes.table.name_count()
@@ -835,8 +985,11 @@ impl Overworld {
     /// Roughly how high the ground is at a column, for spawning and for
     /// lighting the edges of the next chunk over.
     pub fn surface_estimate(&self, x: i32, z: i32) -> i32 {
-        if self.nether || self.end.is_some() {
-            return crate::nether::BOTTOM + crate::nether::DEPTH - 1;
+        if let Some(flat) = &self.flat {
+            return flat.top() - 1;
+        }
+        if !self.aquifers {
+            return self.range.0 + self.range.1 - 1;
         }
         let (qx, qz) = ((x >> 2) << 2, (z >> 2) << 2);
         self.aquifer.surface_level.sample(qx, 0, qz).floor() as i32
@@ -854,32 +1007,39 @@ impl Overworld {
 
     #[allow(clippy::type_complexity)]
     fn shape_chunk(&self, chunk_x: i32, chunk_z: i32, beard: Option<&crate::structure::Beard>) -> (Vec<Fill>, Aquifer<'_>, Volume, Vec<(i32, i32, i32)>) {
-        let volume = Volume::new([16, HEIGHT, 16], [chunk_x * 16, MIN_Y, chunk_z * 16], [1, 1, 1]);
-        if self.end.is_some() {
-            let fills = crate::nether::shape_with_sea(&self.final_density, chunk_x, chunk_z, beard, 0);
+        let volume = Volume::new([16, tall(), 16], [chunk_x * 16, low_y(), chunk_z * 16], [1, 1, 1]);
+        if let Some(flat) = &self.flat {
+            let column: Vec<Fill> = (0..tall()).map(|y| flat.fill(y)).collect();
+            return (column.repeat(256), Aquifer::disabled(&self.aquifer, self.global), volume, Vec::new());
+        }
+        if !self.aquifers {
+            let fluid = |y: i32| match self.global.at(y) {
+                at if y >= at.level || self.dry => Fill::Air,
+                at if at.fluid == crate::aquifer::Fluid::Lava => Fill::Lava,
+                _ => Fill::Water,
+            };
+            let fills = crate::nether::shape(&self.final_density, chunk_x, chunk_z, beard, self.range, fluid);
             return (fills, Aquifer::disabled(&self.aquifer, self.global), volume, Vec::new());
         }
-        if self.nether {
-            let fills = crate::nether::shape(&self.final_density, chunk_x, chunk_z, beard);
-            return (fills, Aquifer::disabled(&self.aquifer, self.global), volume, Vec::new());
-        }
-        let density = self.final_density.sample_volume(&volume);
-        let mut aquifer = Aquifer::new(&self.aquifer, self.aquifer_random, self.global, &volume);
+        // Only the layers this world is made in; there is nothing above or below them.
+        let own = Volume::new([16, self.range.1, 16], [chunk_x * 16, self.range.0, chunk_z * 16], [1, 1, 1]);
+        let density = self.final_density.sample_volume(&own);
+        let mut aquifer = Aquifer::new(&self.aquifer, self.aquifer_random, self.global, &own);
         let mut blocks = vec![Fill::Air; volume.len()];
         let mut marked = Vec::new();
         for z in 0..16 {
             for x in 0..16 {
-                for y in (0..HEIGHT).rev() {
-                    let index = volume.index(x, y, z);
+                for y in (0..self.range.1).rev() {
+                    let index = own.index(x, y, z);
                     // Near a village the land is shaped to its pieces.
                     let shaped = match beard {
-                        Some(beard) => density[index] + beard.at(volume.block(0, x), volume.block(1, y), volume.block(2, z)),
+                        Some(beard) => density[index] + beard.at(own.block(0, x), own.block(1, y), own.block(2, z)),
                         None => density[index],
                     };
-                    let fill = aquifer.compute_substance(volume.block(0, x), volume.block(1, y), volume.block(2, z), f64::from(shaped));
-                    blocks[index] = fill.unwrap_or(Fill::Stone);
+                    let fill = aquifer.compute_substance(own.block(0, x), own.block(1, y), own.block(2, z), f64::from(shaped));
+                    blocks[volume.index(x, y + self.range.0 - low_y(), z)] = fill.unwrap_or(Fill::Stone);
                     if aquifer.should_schedule() && matches!(fill, Some(Fill::Water | Fill::Lava)) {
-                        marked.push((volume.block(0, x), volume.block(1, y), volume.block(2, z)));
+                        marked.push((own.block(0, x), own.block(1, y), own.block(2, z)));
                     }
                 }
             }
@@ -894,15 +1054,15 @@ pub(crate) fn block_biomes(cells: &[Arc<Vec<[u16; 64]>>; 9], zoom_seed: i64, chu
     // The biome of a 4-block cell, from this chunk's or a neighbour's cells.
     let cell = |qx: i32, qy: i32, qz: i32| {
         let slot = (((qz >> 2) - chunk_z + 1).clamp(0, 2) * 3 + ((qx >> 2) - chunk_x + 1).clamp(0, 2)) as usize;
-        let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
+        let rel = (qy - (low_y() >> 2)).clamp(0, tall() / 4 - 1);
         cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize]
     };
-    (0..24)
+    (0..tall() / 16)
         .map(|section| {
             // A block takes the biome of one of the eight cells around it.
             // Where all eight are the same biome there is nothing to choose,
             // which is most of the world; only the rest is worked out block by block.
-            let base = ((chunk_x * 16 - 2) >> 2, (MIN_Y + section * 16 - 2) >> 2, (chunk_z * 16 - 2) >> 2);
+            let base = ((chunk_x * 16 - 2) >> 2, (low_y() + section * 16 - 2) >> 2, (chunk_z * 16 - 2) >> 2);
             let mut same = [None; 125];
             for (i, entry) in same.iter_mut().enumerate() {
                 let (px, py, pz) = (base.0 + (i / 25) as i32, base.1 + (i / 5 % 5) as i32, base.2 + (i % 5) as i32);
@@ -915,7 +1075,7 @@ pub(crate) fn block_biomes(cells: &[Arc<Vec<[u16; 64]>>; 9], zoom_seed: i64, chu
             for ly in 0..16 {
                 for lz in 0..16 {
                     for lx in 0..16 {
-                        let (x, y, z) = (chunk_x * 16 + lx, MIN_Y + section * 16 + ly, chunk_z * 16 + lz);
+                        let (x, y, z) = (chunk_x * 16 + lx, low_y() + section * 16 + ly, chunk_z * 16 + lz);
                         let at = (((x - 2) >> 2) - base.0, ((y - 2) >> 2) - base.1, ((z - 2) >> 2) - base.2);
                         out.push(match same[(at.0 * 25 + at.1 * 5 + at.2) as usize] {
                             Some(biome) => biome,
@@ -935,6 +1095,36 @@ pub(crate) fn block_biomes(cells: &[Arc<Vec<[u16; 64]>>; 9], zoom_seed: i64, chu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The game's "overworld" kind of flat world, and one with nothing in it.
+    #[test]
+    fn flat_worlds_have_what_they_say() {
+        let data = Data::load();
+        let layers = |l: &[(&str, u32)]| l.iter().map(|(n, m)| (format!("minecraft:{n}"), *m)).collect::<Vec<_>>();
+        let sets = |l: &[&str]| Some(l.iter().map(|n| format!("minecraft:{n}")).collect::<Vec<_>>());
+        let flat = Flat { layers: layers(&[("bedrock", 1), ("stone", 59), ("dirt", 3), ("grass_block", 1), ("short_grass", 1)]), biome: "plains".into(), structures: sets(&["villages", "strongholds"]), features: true, lakes: true };
+        let world = Overworld::flat(&data, 7, &flat, (-64, 319));
+        assert_eq!(world.surface_estimate(5, 5), -1);
+        let (x, z) = world.nearest_structure("village", 0, 0, 1600).expect("a village");
+        assert!(world.nearest_structure("mineshaft", 0, 0, 1600).is_none(), "only the sets it names");
+        assert_ne!(world.nearest_stronghold(0, 0), None);
+        let names = |world: &Overworld, cx: i32, cz: i32| -> std::collections::HashMap<String, usize> {
+            let mut found = std::collections::HashMap::new();
+            for b in world.finished_chunk(cx, cz) {
+                *found.entry(world.palette().name(b).split('[').next().unwrap_or("").to_owned()).or_default() += 1;
+            }
+            found
+        };
+        let village = names(&world, x >> 4, z >> 4);
+        assert!(village.len() > 12, "{village:?}");
+        assert!(village.contains_key("short_grass") && village["bedrock"] == 256);
+        let lots: Vec<_> = (40..46).flat_map(|cx| (40..46).map(move |cz| (cx, cz))).map(|(cx, cz)| names(&world, cx, cz)).collect();
+        assert!(lots.iter().any(|c| c.contains_key("iron_ore")) && lots.iter().any(|c| c.contains_key("dandelion") || c.contains_key("poppy") || c.contains_key("oak_log")));
+        let void = Flat { layers: layers(&[("air", 1)]), biome: "the_void".into(), structures: sets(&[]), features: true, lakes: false };
+        let world = Overworld::flat(&data, 7, &void, (-64, 319));
+        assert_eq!(names(&world, 0, 0)["stone"], 255, "what the void starts players on");
+        assert_eq!(names(&world, 5, 0).len(), 1);
+    }
 
     /// `A` lines: seed, chunk, then a hash of the kind of every block in the
     /// game's order (0 air, 1 stone, 2 water, 3 lava) and how many of each.
@@ -961,10 +1151,10 @@ mod tests {
             let palette = overworld.palette();
             let mut counts = std::collections::BTreeMap::new();
             let mut hash = 0xcbf2_9ce4_8422_2325_u64;
-            let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+            let volume = Volume::new([16, tall(), 16], [cx * 16, low_y(), cz * 16], [1, 1, 1]);
             for z in 0..16 {
                 for x in 0..16 {
-                    for y in 0..HEIGHT {
+                    for y in 0..tall() {
                         let name = palette.name(blocks[volume.index(x, y, z)]);
                         *counts.entry(name.to_owned()).or_insert(0usize) += 1;
                         for b in name.encode_utf16() {
@@ -997,12 +1187,12 @@ mod tests {
         let data = Data::load();
         let overworld = Overworld::new(&data, seed).without_caves().without_land_shaping();
         let blocks = overworld.generate_chunk(cx, cz);
-        let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        let volume = Volume::new([16, tall(), 16], [cx * 16, low_y(), cz * 16], [1, 1, 1]);
         for z in 0..16 {
             for x in 0..16 {
                 let mut line = format!("COL {x} {z} ");
                 let (mut last, mut run) = (String::new(), 0);
-                for y in (0..HEIGHT).rev() {
+                for y in (0..tall()).rev() {
                     let name = overworld.palette().name(blocks[volume.index(x, y, z)]).to_owned();
                     if name == last {
                         run += 1;
@@ -1139,7 +1329,7 @@ mod tests {
     fn dump_mask() {
         let (seed, cx, cz): (i64, i32, i32) = (std::env::var("SEED").unwrap().parse().unwrap(), std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
         let (lx, lz): (i32, i32) = (std::env::var("LX").unwrap().parse().unwrap(), std::env::var("LZ").unwrap().parse().unwrap());
-        let mask = carver::carve_chunk(seed, cx, cz);
+        let mask = Overworld::new(&Data::load(), seed).carvers.carve(seed, cx, cz, &|_, _| 0);
         for (x, z, bottom, top) in mask.runs() {
             if x == lx && z == lz {
                 println!("RUN {bottom} {top}");
@@ -1154,12 +1344,12 @@ mod tests {
         let data = Data::load();
         let world = Overworld::with_table(&data, std::env::var("SEED").unwrap().parse().unwrap(), std::sync::Arc::new(BiomeTable::load()));
         let (cx, cz): (i32, i32) = (std::env::var("CX").unwrap().parse().unwrap(), std::env::var("CZ").unwrap().parse().unwrap());
-        let volume = Volume::new([16, HEIGHT, 16], [cx * 16, MIN_Y, cz * 16], [1, 1, 1]);
+        let volume = Volume::new([16, tall(), 16], [cx * 16, low_y(), cz * 16], [1, 1, 1]);
         let density = world.final_density.sample_volume(&volume);
         let mut out = Vec::new();
         for z in 0..16 {
             for x in 0..16 {
-                for y in 0..HEIGHT {
+                for y in 0..tall() {
                     out.extend_from_slice(&density[volume.index(x, y, z)].to_le_bytes());
                 }
             }
@@ -1221,7 +1411,7 @@ mod tests {
             if std::env::var("CELLS").is_ok() {
                 let cells = world.chunk_biomes(cx, cz);
                 for qy in 16..20i32 {
-                    let rel = qy - (MIN_Y >> 2);
+                    let rel = qy - (low_y() >> 2);
                     for qz in 0..4 {
                         for qx in 0..4 {
                             println!("CELL {} {qy} {} {}", cx * 4 + qx, cz * 4 + qz, world.biome_name(cells[(rel >> 2) as usize][((rel & 3) * 16 + qz * 4 + qx) as usize]));
@@ -1248,26 +1438,26 @@ mod tests {
             }
         }
         let blocks = region.into_blocks();
-        let volume = Volume::new([16, HEIGHT, 16], [0, MIN_Y, 0], [1, 1, 1]);
+        let volume = Volume::new([16, tall(), 16], [0, low_y(), 0], [1, 1, 1]);
         let palette = world.palette();
         for z in 0..16 {
             for x in 0..16 {
-                for y in 0..HEIGHT {
+                for y in 0..tall() {
                     let slot: usize = std::env::var("SLOT").ok().and_then(|v| v.parse().ok()).unwrap_or(4);
                     let name = palette.name(blocks[slot][volume.index(x, y, z)]);
                     if std::env::var("ALL").is_ok() {
                         let base = name.split('[').next().unwrap_or(name);
-                        if MIN_Y + y >= std::env::var("YMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(55) && MIN_Y + y < std::env::var("YMAX").ok().and_then(|v| v.parse().ok()).unwrap_or(120) && (std::env::var("DUMPALL").is_ok() && base != "air" || !matches!(base, "air" | "stone" | "water" | "deepslate")) {
+                        if low_y() + y >= std::env::var("YMIN").ok().and_then(|v| v.parse().ok()).unwrap_or(55) && low_y() + y < std::env::var("YMAX").ok().and_then(|v| v.parse().ok()).unwrap_or(120) && (std::env::var("DUMPALL").is_ok() && base != "air" || !matches!(base, "air" | "stone" | "water" | "deepslate")) {
                             let base = if std::env::var("PROPS").is_ok() && (std::env::var("PROPS").is_ok_and(|v| v == "all") || base.starts_with("sculk") || base.contains("coral") || base == "sea_pickle") { name } else { base };
-                            println!("BL {} {} {} {base}", cx * 16 + x + 16 * (slot as i32 % 3 - 1), MIN_Y + y, cz * 16 + z + 16 * (slot as i32 / 3 - 1));
+                            println!("BL {} {} {} {base}", cx * 16 + x + 16 * (slot as i32 % 3 - 1), low_y() + y, cz * 16 + z + 16 * (slot as i32 / 3 - 1));
                         }
                     }
                     if name.starts_with("birch_leaves") {
                         let d = name.split("distance=").nth(1).and_then(|r| r.split(',').next()).unwrap_or("?");
-                        println!("LEAF {} {} {} d{d}", cx * 16 + x, MIN_Y + y, cz * 16 + z);
+                        println!("LEAF {} {} {} d{d}", cx * 16 + x, low_y() + y, cz * 16 + z);
                     }
                     if name.starts_with("birch_log") || name.starts_with("spruce_log") {
-                        println!("LOG {} {} {}", cx * 16 + x, MIN_Y + y, cz * 16 + z);
+                        println!("LOG {} {} {}", cx * 16 + x, low_y() + y, cz * 16 + z);
                     }
                 }
             }
@@ -1286,7 +1476,7 @@ mod tests {
             for (cx, cz) in chunks {
                 let cells: [Arc<Vec<[u16; 64]>>; 9] = std::array::from_fn(|slot| world.noise_biomes(cx + (slot as i32 % 3) - 1, cz + (slot as i32 / 3) - 1));
                 let quick = world.chunk_block_biomes(cx, cz);
-                for section in 0..24 {
+                for section in 0..tall() / 16 {
                     let got = &quick[section as usize];
                     if got.iter().any(|b| *b != got[0]) {
                         borders += 1;
@@ -1294,10 +1484,10 @@ mod tests {
                     for ly in 0..16 {
                         for lz in 0..16 {
                             for lx in 0..16 {
-                                let (x, y, z) = (cx * 16 + lx, MIN_Y + section * 16 + ly, cz * 16 + lz);
+                                let (x, y, z) = (cx * 16 + lx, low_y() + section * 16 + ly, cz * 16 + lz);
                                 let (qx, qy, qz) = zoom::cell_for_block(world.biomes.zoom_seed, x, y, z);
                                 let slot = (((qz >> 2) - cz + 1).clamp(0, 2) * 3 + ((qx >> 2) - cx + 1).clamp(0, 2)) as usize;
-                                let rel = (qy - (MIN_Y >> 2)).clamp(0, 95);
+                                let rel = (qy - (low_y() >> 2)).clamp(0, tall() / 4 - 1);
                                 let slow = cells[slot][(rel >> 2) as usize][((rel & 3) * 16 + (qz & 3) * 4 + (qx & 3)) as usize];
                                 assert_eq!(got[(ly * 256 + lz * 16 + lx) as usize], slow, "seed {seed} block {x} {y} {z}");
                                 checked += 1;
@@ -1385,7 +1575,7 @@ mod tests {
         let t = std::time::Instant::now();
         for cz in 0..n {
             for cx in 0..n {
-                let _ = crate::carver::carve_chunk(42, cx, cz);
+                let _ = world.carvers.carve(42, cx, cz, &|_, _| 0);
             }
         }
         let carve = t.elapsed();
@@ -1532,7 +1722,7 @@ mod tests {
         let mut dungeons = 0;
         for ((x, y, z), name) in &spawners {
             let blocks = world.finished_chunk(x >> 4, z >> 4);
-            let at = blocks[(((z & 15) * 16 + (x & 15)) * HEIGHT + (y - MIN_Y)) as usize];
+            let at = blocks[(((z & 15) * 16 + (x & 15)) * tall() + (y - low_y())) as usize];
             let block = world.palette().name(at);
             // Trial chambers' spawners are noted the same way.
             assert!(block == "spawner" || block.starts_with("trial_spawner"), "{name} at {x} {y} {z}: {block}");
@@ -1554,7 +1744,7 @@ mod tests {
             let blocks = world.finished_chunk(cx, cz);
             for index in 0..blocks.len() - 1 {
                 let (below, above) = (base(blocks[index]), base(blocks[index + 1]));
-                if (index + 1) % HEIGHT as usize == 0 {
+                if (index + 1) % tall() as usize == 0 {
                     continue;
                 }
                 paths += usize::from(below == "dirt_path");
@@ -1805,24 +1995,24 @@ mod tests {
         let flags = world.decorator().flags();
         let mut chunks = Vec::new();
         for _ in 0..9 {
-            let mut blocks = vec![0u16; (16 * 16 * HEIGHT) as usize];
-            let volume = Volume::new([16, HEIGHT, 16], [0, MIN_Y, 0], [1, 1, 1]);
+            let mut blocks = vec![0u16; (16 * 16 * tall()) as usize];
+            let volume = Volume::new([16, tall(), 16], [0, low_y(), 0], [1, 1, 1]);
             for z in 0..16 {
                 for x in 0..16 {
-                    for y in MIN_Y..64 {
-                        blocks[volume.index(x, y - MIN_Y, z)] = if y == 63 { grass } else { stone };
+                    for y in low_y()..64 {
+                        blocks[volume.index(x, y - low_y(), z)] = if y == 63 { grass } else { stone };
                     }
                 }
             }
             let heights = crate::feature::Region::heights_of(&blocks, &flags);
-            chunks.push(crate::feature::ChunkInput { blocks: Arc::new(blocks), biomes: Arc::new(vec![[birch; 64]; 24]), heights });
+            chunks.push(crate::feature::ChunkInput { blocks: Arc::new(blocks), biomes: Arc::new(vec![[birch; 64]; crate::reach::section_count()]), heights });
         }
         let mut region = crate::feature::Region::new((0, 0), chunks, 0, flags);
         let name = std::env::var("FEATURE").unwrap();
         let seed: i64 = std::env::var("SEED").unwrap().parse().unwrap();
-        assert!(world.decorator().place_named(&name, &mut region, seed, (0, std::env::var("POS_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(MIN_Y), 0)) || true);
+        assert!(world.decorator().place_named(&name, &mut region, seed, (0, std::env::var("POS_Y").ok().and_then(|v| v.parse().ok()).unwrap_or(low_y()), 0)) || true);
         let blocks = region.into_blocks();
-        let volume = Volume::new([16, HEIGHT, 16], [0, MIN_Y, 0], [1, 1, 1]);
+        let volume = Volume::new([16, tall(), 16], [0, low_y(), 0], [1, 1, 1]);
         let mut out = Vec::new();
         for z in -16..32i32 {
             for x in -16..32i32 {
@@ -1831,7 +2021,7 @@ mod tests {
                     if !(0..9).contains(&slot) || !(-16..32).contains(&x) {
                         continue;
                     }
-                    let full = palette.name(blocks[slot][volume.index(x.rem_euclid(16), y - MIN_Y, z.rem_euclid(16))]);
+                    let full = palette.name(blocks[slot][volume.index(x.rem_euclid(16), y - low_y(), z.rem_euclid(16))]);
                     if full == "air" {
                         continue;
                     }
@@ -1920,10 +2110,10 @@ mod tests {
                             let (dx, dz): (i32, i32) = (p[4].parse().unwrap(), p[5].parse().unwrap());
                             let chunk = &blocks[((dz + 1) * 3 + dx + 1) as usize];
                             let (mut hash, mut counts) = (0xcbf2_9ce4_8422_2325_u64, std::collections::BTreeMap::new());
-                            let volume = Volume::new([16, HEIGHT, 16], [0, MIN_Y, 0], [1, 1, 1]);
+                            let volume = Volume::new([16, tall(), 16], [0, low_y(), 0], [1, 1, 1]);
                             for z in 0..16 {
                                 for x in 0..16 {
-                                    for y in 0..HEIGHT {
+                                    for y in 0..tall() {
                                         let name = palette.name(chunk[volume.index(x, y, z)]).split('[').next().unwrap_or_default();
                                         *counts.entry(name.to_owned()).or_insert(0usize) += 1;
                                         for b in name.encode_utf16() {

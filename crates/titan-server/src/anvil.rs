@@ -10,12 +10,14 @@ use std::sync::OnceLock;
 use crate::nbt::{self, Tag, compound};
 use crate::section::{SECTION_VOLUME, Section};
 use crate::storage::{FormatError, LoadedChunk};
-use crate::world::SECTIONS;
+use crate::world::section_count;
 
 /// The world version the data was written for (Minecraft 26.4.1).
 pub const DATA_VERSION: i32 = 5141;
-/// Section height of the lowest section (Y = -64).
-const MIN_SECTION: i32 = -4;
+/// The height of the lowest section.
+fn lowest_section() -> i32 {
+    crate::world::low_y() >> 4
+}
 const SECTOR: usize = 4096;
 
 struct Block {
@@ -29,6 +31,8 @@ struct Block {
 pub struct States {
     blocks: Vec<Block>,
     by_name: HashMap<String, usize>,
+    /// Which of the blocks each state belongs to.
+    of_state: Vec<u16>,
 }
 
 impl States {
@@ -48,7 +52,13 @@ impl States {
         }
         blocks.sort_by_key(|b| b.first);
         let by_name = blocks.iter().enumerate().map(|(i, b)| (b.name.clone(), i)).collect();
-        Self { blocks, by_name }
+        let mut of_state = Vec::new();
+        for (i, b) in blocks.iter().enumerate() {
+            let states: usize = b.props.iter().map(|p: &(String, Vec<String>)| p.1.len()).product();
+            of_state.resize(b.first as usize, (i as u16).saturating_sub(1));
+            of_state.resize(b.first as usize + states, i as u16);
+        }
+        Self { blocks, by_name, of_state }
     }
 
     /// The shared table, built from the embedded data on first use.
@@ -59,14 +69,11 @@ impl States {
 
     /// The name of the block a state belongs to (without `minecraft:`).
     pub fn name(&self, state: u16) -> &str {
-        let id = u32::from(state);
-        let index = self.blocks.partition_point(|b| b.first <= id).saturating_sub(1);
-        self.blocks.get(index).map_or("air", |b| b.name.as_str())
+        self.block_of(state).map_or("air", |b| b.name.as_str())
     }
 
     fn block_of(&self, state: u16) -> Option<&Block> {
-        let id = u32::from(state);
-        self.blocks.get(self.blocks.partition_point(|b| b.first <= id).saturating_sub(1))
+        self.blocks.get(self.of_state.get(usize::from(state)).map_or(self.blocks.len().saturating_sub(1), |i| usize::from(*i)))
     }
 
     /// The state a block is in when nothing has been set on it.
@@ -88,6 +95,21 @@ impl States {
         None
     }
 
+    /// How many states there are.
+    pub fn count(&self) -> u16 {
+        self.blocks.last().map_or(0, |b| (b.first + b.props.iter().map(|p| p.1.len() as u32).product::<u32>()) as u16)
+    }
+
+    /// The name of a block by its place in the game's list of blocks.
+    pub fn block_name(&self, index: usize) -> Option<&str> {
+        self.blocks.get(index).map(|b| b.name.as_str())
+    }
+
+    /// What a property of a state's block can be, if it has it.
+    pub fn values(&self, state: u16, key: &str) -> Option<&[String]> {
+        self.block_of(state)?.props.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_slice())
+    }
+
     /// `state` with the given properties changed; ones the block does not have are skipped.
     pub fn with(&self, state: u16, changes: &[(&str, &str)]) -> u16 {
         let Some(block) = self.block_of(state) else { return state };
@@ -104,8 +126,15 @@ impl States {
         id as u16
     }
 
+    /// The state of the block called `name` with the properties of `state` it has too.
+    pub fn same_with_name(&self, state: u16, name: &str) -> Option<u16> {
+        let into = self.default_of(name)?;
+        let keep: Vec<(&str, &str)> = self.block_of(state)?.props.iter().filter_map(|(k, _)| Some((k.as_str(), self.property(state, k)?))).collect();
+        Some(self.with(into, &keep))
+    }
+
     /// A state as a palette entry: `{id, properties} (older worlds say Name and Properties)`.
-    fn entry(&self, state: u16) -> Tag {
+    pub fn entry(&self, state: u16) -> Tag {
         let id = u32::from(state);
         let index = self.blocks.partition_point(|b| b.first <= id).saturating_sub(1);
         let block = &self.blocks[index];
@@ -125,7 +154,7 @@ impl States {
     }
 
     /// The state for a palette entry; blocks Titan does not know become air.
-    fn lookup(&self, entry: &Tag) -> u16 {
+    pub fn lookup(&self, entry: &Tag) -> u16 {
         let Some(name) = entry.get("id").or_else(|| entry.get("Name")).and_then(Tag::as_str) else { return 0 };
         let Some(&index) = self.by_name.get(name.strip_prefix("minecraft:").unwrap_or(name)) else { return 0 };
         let block = &self.blocks[index];
@@ -185,60 +214,55 @@ fn container(palette: Vec<Tag>, indices: &[u32], min_bits: u32) -> Tag {
 
 fn biome_names() -> &'static [String] {
     static NAMES: OnceLock<Vec<String>> = OnceLock::new();
-    NAMES.get_or_init(|| {
-        include_str!("../data/registry_data.txt")
-            .lines()
-            .skip_while(|l| *l != "[worldgen/biome]")
-            .skip(1)
-            .take_while(|l| !l.starts_with('['))
-            .filter(|l| !l.is_empty())
-            .map(|l| format!("minecraft:{l}"))
-            .collect()
-    })
+    NAMES.get_or_init(|| crate::config_data::registry_names("worldgen/biome").iter().map(|n| crate::script::full(n)).collect())
+}
+
+/// The different values there are, in the order they come, and for each value which it is.
+fn sorted_out<T: Copy + Eq + std::hash::Hash>(values: &[T]) -> (Vec<T>, Vec<u32>) {
+    let Some(&first) = values.first() else { return (Vec::new(), Vec::new()) };
+    let mut palette = vec![first];
+    // Mostly a value is the same as the one before it.
+    let mut last = (first, 0u32);
+    let mut lookup: HashMap<T, u32, crate::world::ChunkHash> = HashMap::default();
+    lookup.insert(first, 0);
+    let indices = values
+        .iter()
+        .map(|v| {
+            if *v != last.0 {
+                let next = palette.len() as u32;
+                let index = *lookup.entry(*v).or_insert(next);
+                if index == next {
+                    palette.push(*v);
+                }
+                last = (*v, index);
+            }
+            last.1
+        })
+        .collect();
+    (palette, indices)
 }
 
 fn biome_container(ids: &[i32]) -> Tag {
     let names = biome_names();
-    let mut palette: Vec<&str> = Vec::new();
-    let mut seen: HashMap<i32, u32> = HashMap::new();
-    let indices: Vec<u32> = ids
-        .iter()
-        .map(|id| {
-            *seen.entry(*id).or_insert_with(|| {
-                palette.push(names.get(*id as usize).map_or("minecraft:plains", |n| n.as_str()));
-                palette.len() as u32 - 1
-            })
-        })
-        .collect();
-    container(palette.into_iter().map(|n| Tag::String(n.to_owned())).collect(), &indices, 1)
+    let (palette, indices) = sorted_out(ids);
+    container(palette.into_iter().map(|id| Tag::String(names.get(id as usize).map_or("minecraft:plains", |n| n.as_str()).to_owned())).collect(), &indices, 1)
 }
 
 fn block_container(states: &States, section: &Section) -> Tag {
-    let dense = section.to_dense();
-    let mut palette: Vec<u16> = Vec::new();
-    let mut lookup: HashMap<u16, u32> = HashMap::new();
-    let indices: Vec<u32> = dense
-        .iter()
-        .map(|s| {
-            *lookup.entry(*s).or_insert_with(|| {
-                palette.push(*s);
-                palette.len() as u32 - 1
-            })
-        })
-        .collect();
+    let (palette, indices) = sorted_out(&section.to_dense()[..]);
     container(palette.into_iter().map(|s| states.entry(s)).collect(), &indices, 4)
 }
 
 /// One chunk as the game saves it. Chunks are marked fully generated; the
 /// game works out light and height maps again when it loads them.
-pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag]) -> Tag {
+pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag], inhabited: i64) -> Tag {
     let states = States::get();
     let list = sections
         .iter()
         .enumerate()
         .map(|(i, s)| {
             compound([
-                ("Y", Tag::Byte((i as i32 + MIN_SECTION) as i8)),
+                ("Y", Tag::Byte((i as i32 + lowest_section()) as i8)),
                 ("block_states", block_container(states, s)),
                 ("biomes", biome_container(biomes.get(i).map_or(&[0; 4096][..], |b| b.as_slice()))),
             ])
@@ -247,11 +271,11 @@ pub fn chunk_to_nbt(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], b
     compound([
         ("DataVersion", Tag::Int(DATA_VERSION)),
         ("xPos", Tag::Int(x)),
-        ("yPos", Tag::Int(MIN_SECTION)),
+        ("yPos", Tag::Int(lowest_section())),
         ("zPos", Tag::Int(z)),
         ("status", Tag::String("minecraft:full".into())),
         ("LastUpdate", Tag::Long(0)),
-        ("InhabitedTime", Tag::Long(0)),
+        ("InhabitedTime", Tag::Long(inhabited)),
         ("sections", Tag::List(list)),
         ("block_entities", Tag::List(block_entities.to_vec())),
     ])
@@ -266,10 +290,10 @@ pub fn chunk_from_nbt(root: &Tag) -> Option<LoadedChunk> {
         return None;
     }
     let (x, z) = (root.get("xPos")?.as_int()?, root.get("zPos")?.as_int()?);
-    let mut out = vec![Section::Uniform(0); SECTIONS];
+    let mut out = vec![Section::Uniform(0); section_count()];
     for section in root.get("sections")?.as_list()? {
-        let y = section.get("Y")?.as_int()? - MIN_SECTION;
-        let Some(slot) = usize::try_from(y).ok().filter(|y| *y < SECTIONS) else { continue };
+        let y = section.get("Y")?.as_int()? - lowest_section();
+        let Some(slot) = usize::try_from(y).ok().filter(|y| *y < section_count()) else { continue };
         let Some(blocks) = section.get("block_states") else { continue };
         let palette: Vec<u16> = blocks.get("palette")?.as_list()?.iter().map(|e| states.lookup(e)).collect();
         out[slot] = match palette.as_slice() {
@@ -289,15 +313,16 @@ pub fn chunk_from_nbt(root: &Tag) -> Option<LoadedChunk> {
     Some(((x, z), out))
 }
 
-/// A chunk to save: coordinates, blocks, and the biome of every block.
-pub type ChunkOut<'a> = (i32, i32, &'a [Section], &'a [Vec<i32>], &'a [Tag]);
+/// A chunk to save: coordinates, blocks, the biome of every block, the block entities, and the
+/// ticks players have spent there.
+pub type ChunkOut<'a> = (i32, i32, &'a [Section], &'a [Vec<i32>], &'a [Tag], i64);
 
 /// Builds a `.mca` file from chunks given as `(x, z, sections)`.
 pub fn encode_region(chunks: &[ChunkOut]) -> Vec<u8> {
     let mut header = vec![0u8; SECTOR * 2];
     let mut body = Vec::new();
-    for (x, z, sections, biomes, block_entities) in chunks {
-        let data = chunk_data(*x, *z, sections, biomes, block_entities);
+    for (x, z, sections, biomes, block_entities, inhabited) in chunks {
+        let data = chunk_data(*x, *z, sections, biomes, block_entities, *inhabited);
         let sector = 2 + body.len() / SECTOR;
         let length = data.len() as u32 + 1;
         body.extend_from_slice(&length.to_be_bytes());
@@ -364,18 +389,25 @@ pub fn decode_tag_region(bytes: &[u8]) -> Vec<Tag> {
 }
 
 /// One chunk as a region file keeps it: its NBT, compressed with zlib.
-pub fn chunk_data(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag]) -> Vec<u8> {
-    nbt::zlib(&nbt::write_root(&chunk_to_nbt(x, z, sections, biomes, block_entities)))
+pub fn chunk_data(x: i32, z: i32, sections: &[Section], biomes: &[Vec<i32>], block_entities: &[Tag], inhabited: i64) -> Vec<u8> {
+    nbt::zlib(&nbt::write_root(&chunk_to_nbt(x, z, sections, biomes, block_entities, inhabited)))
 }
 
 /// Reads every finished chunk of a `.mca` file. Chunks that cannot be read are skipped.
 #[cfg(test)]
 pub fn decode_region(bytes: &[u8]) -> Result<Vec<LoadedChunk>, FormatError> {
-    decode_region_with(bytes, &mut Vec::new())
+    decode_region_with(bytes, &mut Besides::default())
 }
 
-/// [`decode_region`], also gathering the block entities of the chunks read into `entities`.
-pub fn decode_region_with(bytes: &[u8], entities: &mut Vec<Tag>) -> Result<Vec<LoadedChunk>, FormatError> {
+/// What a region file holds besides blocks: its block entities, and the ticks players have spent in its chunks.
+#[derive(Default)]
+pub struct Besides {
+    pub entities: Vec<Tag>,
+    pub inhabited: Vec<((i32, i32), i64)>,
+}
+
+/// [`decode_region`], also gathering what else is saved with the chunks.
+pub fn decode_region_with(bytes: &[u8], besides: &mut Besides) -> Result<Vec<LoadedChunk>, FormatError> {
     if bytes.len() < SECTOR * 2 {
         return Err(FormatError("region file is too short".into()));
     }
@@ -398,8 +430,11 @@ pub fn decode_region_with(bytes: &[u8], entities: &mut Vec<Tag>) -> Result<Vec<L
         };
         let Some(root) = raw.ok().and_then(|r| nbt::read_root(&r).ok()) else { continue };
         if let Some(chunk) = chunk_from_nbt(&root) {
+            if let Some(ticks) = root.get("InhabitedTime").and_then(crate::script::snbt::number).filter(|n| *n > 0.0) {
+                besides.inhabited.push((chunk.0, ticks as i64));
+            }
             chunks.push(chunk);
-            entities.extend(root.get("block_entities").and_then(Tag::as_list).unwrap_or(&[]).iter().cloned());
+            besides.entities.extend(root.get("block_entities").and_then(Tag::as_list).unwrap_or(&[]).iter().cloned());
         }
     }
     Ok(chunks)
@@ -419,13 +454,13 @@ mod tests {
 
     #[test]
     fn region_round_trip() {
-        let mut a = vec![Section::Uniform(0); SECTIONS];
+        let mut a = vec![Section::Uniform(0); section_count()];
         a[3] = Section::Uniform(10);
         for i in 0..40 {
             a[5].set(i * 97 % 4096, (i + 1) as u16 * 13);
         }
-        let b = vec![Section::Uniform(9); SECTIONS];
-        let bytes = encode_region(&[(33, -1, &a, &[], &[]), (40, 5, &b, &[], &[])]);
+        let b = vec![Section::Uniform(9); section_count()];
+        let bytes = encode_region(&[(33, -1, &a, &[], &[], 0), (40, 5, &b, &[], &[], 0)]);
         assert_eq!(bytes.len() % 4096, 0);
         let mut back = decode_region(&bytes).unwrap();
         back.sort_by_key(|c| c.0);
@@ -441,7 +476,7 @@ mod tests {
     #[test]
     #[ignore = "writes /tmp/mca/r.0.0.mca for an external check"]
     fn write_sample_for_the_game() {
-        let mut a = vec![Section::Uniform(0); SECTIONS];
+        let mut a = vec![Section::Uniform(0); section_count()];
         let mut dense = Box::new([0u16; SECTION_VOLUME]);
         for (i, d) in dense.iter_mut().enumerate() {
             *d = ((i * 9) % 37840) as u16;
@@ -449,10 +484,10 @@ mod tests {
         a[5] = Section::from_states(&dense);
         a[7] = Section::Uniform(10);
         std::fs::create_dir_all("/tmp/mca").unwrap();
-        let mut biomes = vec![vec![0i32; 4096]; SECTIONS];
+        let mut biomes = vec![vec![0i32; 4096]; section_count()];
         for (i, b) in biomes[5].iter_mut().enumerate() {
             *b = [1, 5, 8][i % 3];
         }
-        std::fs::write("/tmp/mca/r.0.0.mca", encode_region(&[(3, 4, &a, &biomes, &[])])).unwrap();
+        std::fs::write("/tmp/mca/r.0.0.mca", encode_region(&[(3, 4, &a, &biomes, &[], 0)])).unwrap();
     }
 }

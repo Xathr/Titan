@@ -1,10 +1,14 @@
 //! Hoppers: every few ticks each one passes an item on to what it points at,
 //! and takes one from the container above it, or an item lying on top.
 
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+
 use crate::blockentity::EMPTY;
 use crate::container::item_of;
 use crate::drops::{merged, one_less, with_count_one};
 use crate::state::Shared;
+use crate::store::{Side, Store};
 
 type Pos = (i32, i32, i32);
 
@@ -31,23 +35,6 @@ fn insert(slots: &mut [Vec<u8>], stack: &[u8]) -> bool {
     }
 }
 
-/// Puts `stack` into a container's slots, as a hopper or dropper does. True if it went in.
-pub fn put(slots: &mut [Vec<u8>], stack: &[u8]) -> bool {
-    insert(slots, stack)
-}
-
-/// Moves one item from `from` into `into`. True if one moved.
-fn move_one(from: &mut [Vec<u8>], into: &mut [Vec<u8>]) -> bool {
-    for slot in from.iter_mut() {
-        let Some(one) = with_count_one(slot) else { continue };
-        if insert(into, &one) {
-            *slot = one_less(slot).flatten().unwrap_or_else(|| EMPTY.to_vec());
-            return true;
-        }
-    }
-    false
-}
-
 fn offset(facing: &str) -> Pos {
     match facing {
         "north" => (0, 0, -1),
@@ -58,84 +45,105 @@ fn offset(facing: &str) -> Pos {
     }
 }
 
-/// One round for every hopper in a loaded chunk, and every hopper minecart.
-pub fn tick(shared: &Shared) {
-    let entities = shared.world.entities();
-    // A hopper minecart takes in from the container above it and the items lying where it is.
-    for (at, store) in shared.vehicles.hopper_carts() {
-        let Some(mut own) = entities.chest(store) else { continue };
-        let before = own.clone();
-        let cell = (at.0.floor() as i32, at.1.floor() as i32, at.2.floor() as i32);
-        let above = (cell.0, cell.1 + 1, cell.2);
-        if let Some(mut theirs) = entities.chest(above) {
-            if move_one(&mut theirs, &mut own) {
-                entities.set_chest(above, theirs);
-            }
-        } else {
-            shared.drops.take_into(&shared.players, cell, |stack| insert(&mut own, stack));
+/// When each hopper that has just moved something may do so again.
+#[derive(Default)]
+pub struct Hoppers {
+    next: Mutex<HashMap<Pos, i64>>,
+}
+
+/// Whether what lies on a block can fall into a hopper under it: not through a whole block,
+/// unless it is a hive.
+fn open_above(shared: &Shared, above: Pos) -> bool {
+    shared.world.block_at_resident(above.0, above.1, above.2).is_none_or(|s| {
+        crate::physics::boxes_of(s) != [[0, 0, 0, 64, 64, 64]] || crate::script::packs::in_tag("block", "does_not_block_hoppers", shared.world.blocks().name_of(s))
+    })
+}
+
+/// Takes one thing out of the container over a place, or all of one thing lying there.
+fn suck_in(shared: &Shared, own: &mut [Vec<u8>], above: Pos, lying: &HashSet<Pos>) -> bool {
+    if let Some(mut store) = Store::at(shared, above) {
+        let took = !store.is_empty() && store.take(|one| insert(own, one));
+        store.save();
+        return took;
+    }
+    let mut took = false;
+    let inside = (above.0, above.1 - 1, above.2);
+    if (lying.contains(&above) || lying.contains(&inside)) && open_above(shared, above) {
+        for cell in [inside, above] {
+            shared.drops.take_into(&shared.players, cell, |stack| {
+                let fits = !took && insert(own, stack);
+                took |= fits;
+                fits
+            });
         }
-        if own != before {
+    }
+    took
+}
+
+/// One tick for every hopper in a loaded chunk, and every hopper minecart.
+pub fn tick(shared: &Shared, now: i64) {
+    let entities = shared.world.entities();
+    let blocks = shared.world.blocks();
+    let carts = shared.vehicles.hopper_carts();
+    let hoppers: Vec<(Pos, u16)> = {
+        let mut next = shared.hoppers.next.lock().unwrap_or_else(|e| e.into_inner());
+        next.retain(|_, at| *at > now);
+        entities.boxes_of(5).into_iter().filter(|p| !next.contains_key(p)).filter_map(|p| Some((p, shared.world.block_at_resident(p.0, p.1, p.2)?))).filter(|(_, s)| blocks.name_of(*s) == "hopper").collect()
+    };
+    if carts.is_empty() && hoppers.is_empty() {
+        return;
+    }
+    let lying = shared.drops.cells();
+    // A hopper minecart takes in from the container above it and the items lying where it is.
+    for (at, store) in carts {
+        let Some(mut own) = entities.chest(store) else { continue };
+        let above = (at.0.floor() as i32, at.1.floor() as i32 + 1, at.2.floor() as i32);
+        if suck_in(shared, &mut own, above, &lying) {
             entities.set_chest(store, own);
         }
     }
-    for pos in entities.boxes_of(5) {
-        if !shared.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
-            continue;
-        }
-        let blocks = shared.world.blocks();
-        let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { continue };
-        let Some(def) = blocks.def_of(state).filter(|d| d.name == "hopper") else { continue };
-        // A hopper given a redstone signal is locked: it neither takes nor passes on.
-        if def.get(state, "enabled") == Some("false") {
+    let mut waits: Vec<(Pos, i64)> = Vec::new();
+    for (pos, state) in hoppers {
+        // A hopper given a redstone signal is locked: it neither takes nor passes on. One filled
+        // this very tick waits its turn.
+        if blocks.property(state, "enabled") == Some("false") || waits.iter().any(|w| w.0 == pos) {
             continue;
         }
         let Some(mut own) = entities.chest(pos) else { continue };
-        let before = own.clone();
-
+        let mut moved = false;
         // Pass one on to what the spout points at.
-        let facing = def.get(state, "facing").unwrap_or("down");
-        let d = offset(facing);
-        let target = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
         if own.iter().any(|s| item_of(s).is_some()) {
-            if let Some(mut theirs) = entities.chest(target) {
-                if move_one(&mut own, &mut theirs) {
-                    entities.set_chest(target, theirs);
-                }
-            } else if let Some(mut furnace) = entities.furnace(target) {
-                // From above into what cooks; from the side into the fuel.
-                let slot = if facing == "down" { 0 } else { 1 };
-                let fits = |stack: &[u8]| slot == 0 || item_of(stack).is_some_and(|i| crate::smelting::burn_time(i).is_some());
-                let source = own.iter_mut().find(|s| with_count_one(s).is_some_and(|one| fits(&one)));
-                if let Some(source) = source {
-                    if let Some(one) = with_count_one(source) {
-                        if insert(&mut furnace.items[slot..=slot], &one) {
-                            *source = one_less(source).flatten().unwrap_or_else(|| EMPTY.to_vec());
-                            entities.set_furnace_items(target, furnace.items);
-                        }
+            let facing = blocks.property(state, "facing").unwrap_or("down");
+            let d = offset(facing);
+            let target = (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2);
+            if let Some(mut theirs) = Store::at(shared, target) {
+                let was_empty = theirs.is_empty();
+                let side = if facing == "down" { Side::Top } else { Side::Flank };
+                for slot in own.iter_mut() {
+                    let Some(one) = with_count_one(slot) else { continue };
+                    if theirs.put(&one, Some(side)) {
+                        *slot = one_less(slot).flatten().unwrap_or_else(|| EMPTY.to_vec());
+                        moved = true;
+                        break;
                     }
                 }
+                theirs.save();
+                // An empty hopper that got something waits before it passes it on.
+                if moved && was_empty && shared.world.block_at_resident(target.0, target.1, target.2).is_some_and(|s| blocks.name_of(s) == "hopper") {
+                    waits.push((target, now + EVERY - 1));
+                }
             }
         }
-
         // Take one from what is above: a container, a chest minecart on a rail there,
         // a furnace's result, or an item lying there.
-        let above = (pos.0, pos.1 + 1, pos.2);
-        let above = shared.vehicles.store_at(above).unwrap_or(above);
-        if let Some(mut theirs) = entities.chest(above) {
-            if move_one(&mut theirs, &mut own) {
-                entities.set_chest(above, theirs);
-            }
-        } else if let Some(mut furnace) = entities.furnace(above) {
-            if move_one(&mut furnace.items[2..=2], &mut own) {
-                entities.set_furnace_items(above, furnace.items);
-            }
-        } else {
-            shared.drops.take_into(&shared.players, above, |stack| insert(&mut own, stack));
-        }
-        if own != before {
+        moved |= suck_in(shared, &mut own, (pos.0, pos.1 + 1, pos.2), &lying);
+        if moved {
             entities.set_chest(pos, own);
+            shared.redstone.changed(pos);
+            waits.push((pos, now + EVERY));
         }
     }
+    shared.hoppers.next.lock().unwrap_or_else(|e| e.into_inner()).extend(waits);
 }
 
 #[cfg(test)]
@@ -144,18 +152,32 @@ mod tests {
     use crate::drops::stack_of;
 
     #[test]
-    fn items_move_one_at_a_time_onto_like_stacks_first() {
-        let mut from = vec![stack_of(1, 3), EMPTY.to_vec()];
-        let mut into = vec![EMPTY.to_vec(), stack_of(1, 5)];
-        assert!(move_one(&mut from, &mut into));
-        assert_eq!((from[0].clone(), into[1].clone(), item_of(&into[0])), (stack_of(1, 2), stack_of(1, 6), None));
-        // A full container takes nothing.
-        let mut full = vec![stack_of(2, 64)];
-        assert!(!move_one(&mut from, &mut full));
-        assert_eq!(from[0], stack_of(1, 2));
-        // The last one leaves the slot empty.
-        let mut last = vec![stack_of(1, 1)];
-        assert!(move_one(&mut last, &mut into));
-        assert_eq!(item_of(&last[0]), None);
+    fn a_hopper_passes_one_on_every_eight_ticks_and_takes_what_lies_on_it() {
+        let config = crate::config::Config { world_dir: std::path::PathBuf::new(), world_type: "flat".to_owned(), online_mode: false, ..Default::default() };
+        let shared = std::sync::Arc::new(Shared::new(config, Default::default()).unwrap());
+        let put = |at: Pos, spec: &str| {
+            let state = shared.world.blocks().parse_state(spec).unwrap();
+            shared.edit_block(at, state).unwrap();
+            crate::building::furnish(&shared, at, state);
+        };
+        put((3, -50, 3), "chest[facing=north]");
+        put((3, -51, 3), "hopper[facing=down,enabled=true]");
+        put((3, -52, 3), "hopper[facing=east,enabled=true]");
+        put((4, -52, 3), "barrel");
+        let kept = shared.world.entities();
+        let mut full = vec![EMPTY.to_vec(); 27];
+        full[4] = stack_of(1, 10);
+        kept.set_chest((3, -50, 3), full);
+        let count = |p: Pos| kept.chest(p).unwrap().iter().filter(|s| item_of(s).is_some()).map(|s| crate::drops::count_of(s)).sum::<u32>();
+        for t in 1..=20 {
+            tick(&shared, t);
+        }
+        // Taken at 1, 9 and 17; passed on from the second.
+        assert_eq!(count((3, -50, 3)), 7);
+        assert_eq!(count((3, -50, 3)) + count((3, -51, 3)) + count((3, -52, 3)) + count((4, -52, 3)), 10);
+        for t in 21..=200 {
+            tick(&shared, t);
+        }
+        assert_eq!(count((4, -52, 3)), 10);
     }
 }

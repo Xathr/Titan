@@ -80,9 +80,8 @@ impl Vaults {
         let _ = shared.edit_block(pos, blocks.changed(state, &[("vault_state", "ejecting")]));
         sound(shared, "block.vault.open_shutter", pos);
         let table = if ominous { "chests/trial_chambers/reward_ominous" } else { "chests/trial_chambers/reward" };
-        let seed = (shared.drops.roll() * u64::MAX as f64) as u64;
         let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 1.1, f64::from(pos.2) + 0.5);
-        for stack in crate::loot::roll(table, seed) {
+        for stack in crate::script::loot::gift(shared, table, at) {
             shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), at, ((shared.drops.roll() - 0.5) * 0.1, 0.25, (shared.drops.roll() - 0.5) * 0.1), stack, 10);
         }
         sound(shared, "block.vault.eject_item", pos);
@@ -136,7 +135,11 @@ pub fn brush(shared: &Shared, pos: Pos, stage: Option<u8>) -> bool {
         }
         None => {
             // What was buried, by the place it was buried in.
-            let table = match shared.world.structure_at(pos).as_deref() {
+            // (A pack's structure says so itself.)
+            let own = if crate::extras::get().templates().is_empty() { None } else { shared.world.loot_table_at(pos) };
+            let place = shared.world.structure_at(pos);
+            let table = match place.as_deref() {
+                _ if own.is_some() => own.as_deref().unwrap_or_default(),
                 Some("desert_pyramid") => "archaeology/desert_pyramid",
                 Some("ocean_ruin_cold") => "archaeology/ocean_ruin_cold",
                 Some("ocean_ruin_warm") => "archaeology/ocean_ruin_warm",
@@ -151,7 +154,7 @@ pub fn brush(shared: &Shared, pos: Pos, stage: Option<u8>) -> bool {
                 _ => "archaeology/trail_ruins_common",
             };
             let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 1.0, f64::from(pos.2) + 0.5);
-            for stack in crate::loot::roll(table, (shared.drops.roll() * u64::MAX as f64) as u64) {
+            for stack in crate::script::loot::gift(shared, table, at) {
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
             }
             if let Some(plain) = blocks.state_of(plain) {

@@ -4,6 +4,9 @@
 use std::collections::HashMap;
 use std::sync::OnceLock;
 
+use crate::menu::Stack;
+use crate::script::snbt::number;
+
 /// What eating an item gives.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Food {
@@ -72,6 +75,48 @@ pub fn durability(item: i32) -> Option<u32> {
 /// How many of an item fit in one slot.
 pub fn max_stack(item: i32) -> u32 {
     info().stack.get(&item).copied().unwrap_or(64)
+}
+
+/// What eating a stack gives, by its own data where it has any.
+pub fn food(stack: &Stack) -> Option<Food> {
+    if stack.is_empty() {
+        return None;
+    }
+    let Some(own) = crate::components::own(&stack.data, "food") else { return food_of(stack.item) };
+    let own = own?;
+    let n = |key: &str| own.get(key).and_then(number);
+    Some(Food { nutrition: n("nutrition")? as i32, saturation: n("saturation")? as f32, always: n("can_always_eat").is_some_and(|a| a != 0.0) })
+}
+
+/// How many uses a stack has before it breaks, if it wears out.
+pub fn uses(stack: &Stack) -> Option<u32> {
+    use crate::components::own;
+    if stack.is_empty() {
+        return None;
+    }
+    let usual = durability(stack.item);
+    let most = match own(&stack.data, "max_damage") {
+        Some(own) => own.as_ref().and_then(number).map(|n| n as u32),
+        None => usual,
+    }?;
+    let wears = own(&stack.data, "damage").map_or(usual.is_some(), |d| d.is_some());
+    (wears && !own(&stack.data, "unbreakable").is_some_and(|u| u.is_some())).then_some(most)
+}
+
+/// How many of a stack fit in one slot.
+pub fn most(stack: &Stack) -> u32 {
+    match crate::components::own(&stack.data, "max_stack_size") {
+        Some(own) => own.as_ref().and_then(number).map_or(1, |n| (n as u32).clamp(1, 99)),
+        None => max_stack(stack.item),
+    }
+}
+
+/// Whether an anvil can mend a stack with another.
+pub fn mended_by(stack: &Stack, with: &Stack) -> bool {
+    match crate::components::own(&stack.data, "repairable") {
+        Some(own) => own.is_some_and(|t| t.get("items").is_some_and(|set| crate::uses::among(set, "item", crate::drops::item_name(with.item).unwrap_or("")))),
+        None => mends(stack.item, with.item),
+    }
 }
 
 #[cfg(test)]

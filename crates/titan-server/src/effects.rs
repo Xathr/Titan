@@ -8,6 +8,10 @@
 //! drinking one, being hit by a splash, eating a golden apple and the like
 //! give effects, and milk takes them all away.
 
+use titan_protocol::packets::play::DataEntry;
+
+use crate::nbt::Tag;
+use crate::things::{self, Core, Fields, Keeper, Names, Thing};
 use titan_protocol::WriteExt;
 
 /// Every effect, by its id in the `minecraft:mob_effect` registry.
@@ -20,6 +24,7 @@ pub const EFFECTS: [&str; 41] = [
 
 pub mod id {
     pub const SPEED: u8 = 0;
+    pub const BREATH_OF_THE_NAUTILUS: u8 = 39;
     pub const SLOWNESS: u8 = 1;
     pub const HASTE: u8 = 2;
     pub const MINING_FATIGUE: u8 = 3;
@@ -38,8 +43,13 @@ pub mod id {
     pub const SATURATION: u8 = 22;
     pub const JUMP_BOOST: u8 = 7;
     pub const LEVITATION: u8 = 24;
+    pub const LUCK: u8 = 25;
+    pub const UNLUCK: u8 = 26;
     pub const SLOW_FALLING: u8 = 27;
     pub const BLINDNESS: u8 = 14;
+    pub const INVISIBILITY: u8 = 13;
+    pub const FREEZING: u8 = 40;
+    pub const GLOWING: u8 = 23;
 }
 
 /// Every potion, by its id in the `minecraft:potion` registry, with what it
@@ -106,6 +116,15 @@ pub fn effect_id(name: &str) -> Option<u8> {
     EFFECTS.iter().position(|e| *e == name).map(|i| i as u8)
 }
 
+pub fn effect_name(id: u8) -> Option<&'static str> {
+    EFFECTS.get(usize::from(id)).copied()
+}
+
+/// The potions, by number.
+pub fn potion_names() -> impl Iterator<Item = &'static str> {
+    POTIONS.iter().map(|p| p.0)
+}
+
 pub fn potion_id(name: &str) -> Option<u32> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     POTIONS.iter().position(|p| p.0 == name).map(|i| i as u32)
@@ -126,6 +145,11 @@ fn read_varint(bytes: &[u8], at: &mut usize) -> Option<u32> {
 
 /// A stack of one potion-like item (`potion`, `splash_potion`, `lingering_potion`
 /// or `tipped_arrow`) of the potion `potion`, as the client writes stacks.
+pub fn is_water(stack: &crate::menu::Stack) -> bool {
+    potion_of(&stack.to_raw()).and_then(|(_, p)| POTIONS.get(p as usize)).is_some_and(|p| p.0 == "water")
+}
+
+/// A potion of some kind.
 pub fn potion_stack(item: &str, potion: &str, count: u32) -> Option<Vec<u8>> {
     let item = crate::drops::item_named(item)?;
     let potion = potion_id(potion)?;
@@ -171,24 +195,42 @@ pub fn potion_of(stack: &[u8]) -> Option<(i32, u32)> {
 
 /// What the potion in a stack gives.
 pub fn effects_of_stack(stack: &[u8]) -> Vec<Effect> {
-    potion_of(stack).and_then(|(_, p)| POTIONS.get(p as usize)).map_or_else(Vec::new, |p| p.1.iter().map(|&(id, ticks, amp)| Effect { id, amplifier: amp, ticks }).collect())
+    let Some(Some(held)) = crate::components::own(&crate::menu::Stack::from_raw(stack).data, "potion_contents") else { return Vec::new() };
+    let potion = held.as_str().or_else(|| held.get("potion")?.as_str()).and_then(|p| potion_id(p.trim_start_matches("minecraft:")));
+    let mut all = potion.map_or_else(Vec::new, effects_of);
+    // And those it has of its own.
+    all.extend(held.get("custom_effects").map(crate::script::snbt::entries).unwrap_or_default().iter().filter_map(Effect::from_nbt));
+    all
+}
+
+/// What a potion gives.
+pub fn effects_of(potion: u32) -> Vec<Effect> {
+    POTIONS.get(potion as usize).map_or_else(Vec::new, |p| p.1.iter().map(|&(id, ticks, amp)| Effect { id, amplifier: amp, ticks }).collect())
+}
+
+pub fn potion_name(potion: u32) -> Option<&'static str> {
+    POTIONS.get(potion as usize).map(|p| p.0)
 }
 
 /// The potion's colour, for the splash it makes (`PotionContents.getColor`).
 pub fn potion_colour(potion: u32) -> i32 {
+    colour_of(&effects_of(potion))
+}
+
+/// The colour of effects together.
+pub fn colour_of(effects: &[Effect]) -> i32 {
     const COLOURS: [(u8, i32); 22] = [
         (0, 3402751), (1, 9154528), (4, 16762624), (5, 16262179), (6, 11101546), (7, 16646020), (9, 13458603), (10, 9520880), (11, 16750848), (12, 10017472),
         (13, 0xF6F6F6), (15, 12779366), (17, 0x484D48), (18, 8889187), (25, 5882118), (27, 15978425), (35, 12438015), (36, 7891290), (37, 6087250), (38, 9214860),
         (40, 0xADD8E6), (24, 0xCEFFFF),
     ];
-    let Some((_, effects)) = POTIONS.get(potion as usize) else { return 0x385DC6 };
     if effects.is_empty() {
         return 0x385DC6;
     }
     let (mut r, mut g, mut b, mut n) = (0i32, 0i32, 0i32, 0i32);
-    for (id, _, amp) in effects.iter() {
-        let c = COLOURS.iter().find(|c| c.0 == *id).map_or(0x385DC6, |c| c.1);
-        let weight = i32::from(*amp) + 1;
+    for e in effects {
+        let c = COLOURS.iter().find(|c| c.0 == e.id).map_or(0x385DC6, |c| c.1);
+        let weight = i32::from(e.amplifier) + 1;
         r += ((c >> 16) & 0xFF) * weight;
         g += ((c >> 8) & 0xFF) * weight;
         b += (c & 0xFF) * weight;
@@ -203,6 +245,20 @@ pub struct Effect {
     pub id: u8,
     pub amplifier: u8,
     pub ticks: i32,
+}
+
+/// Not an effect: so many points of health (its ticks) for a player, at once.
+pub const HEAL: u8 = 254;
+
+impl Effect {
+    pub fn to_nbt(self) -> Option<Tag> {
+        Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{}", effect_name(self.id)?))), ("amplifier", Tag::Byte(self.amplifier as i8)), ("duration", Tag::Int(self.ticks)), ("show_icon", Tag::Byte(1))]))
+    }
+
+    pub fn from_nbt(tag: &Tag) -> Option<Self> {
+        let whole = |key: &str| tag.get(key).and_then(crate::script::snbt::number).unwrap_or(0.0) as i32;
+        Some(Self { id: effect_id(tag.get("id")?.as_str()?)?, amplifier: whole("amplifier") as u8, ticks: whole("duration") })
+    }
 }
 
 /// What a tick of effects did to the player.
@@ -244,6 +300,10 @@ impl Active {
     /// and are not kept. Returns whether it is now in force (to tell the client).
     pub fn add(&mut self, effect: Effect, out: &mut Outcome) -> bool {
         match effect.id {
+            HEAL => {
+                out.heal += effect.ticks as f32;
+                return false;
+            }
             id::INSTANT_HEALTH => {
                 out.heal += (4 << effect.amplifier.min(10)) as f32;
                 return false;
@@ -332,58 +392,47 @@ impl Active {
         haste * fatigue
     }
 
-    /// The attributes the effects change, for the player's game: movement
-    /// speed, attack speed, attack damage, the most health and absorption.
-    pub fn attributes(&self, entity_id: i32) -> Vec<u8> {
-        // (attribute id, its base, [(modifier, amount, operation)])
-        let level = |id: u8| self.amplifier(id).map(|a| f64::from(a) + 1.0);
-        type Modifier = (&'static str, f64, i32);
-        let mut attrs: Vec<(i32, f64, Vec<Modifier>)> = Vec::new();
-        let mut speed = Vec::new();
-        if let Some(l) = level(id::SPEED) {
-            speed.push(("minecraft:effect.speed", 0.2 * l, 2));
-        }
-        if let Some(l) = level(id::SLOWNESS) {
-            speed.push(("minecraft:effect.slowness", -0.15 * l, 2));
-        }
-        attrs.push((26, 0.1, speed));
-        let mut swing = Vec::new();
-        if let Some(l) = level(id::HASTE) {
-            swing.push(("minecraft:effect.haste", 0.1 * l, 2));
-        }
-        if let Some(l) = level(id::MINING_FATIGUE) {
-            swing.push(("minecraft:effect.mining_fatigue", -0.1 * l, 2));
-        }
-        attrs.push((5, 4.0, swing));
-        let mut damage = Vec::new();
-        if let Some(l) = level(id::STRENGTH) {
-            damage.push(("minecraft:effect.strength", 3.0 * l, 0));
-        }
-        if let Some(l) = level(id::WEAKNESS) {
-            damage.push(("minecraft:effect.weakness", -4.0 * l, 0));
-        }
-        attrs.push((3, 1.0, damage));
-        let health = level(id::HEALTH_BOOST).map(|l| vec![("minecraft:effect.health_boost", 4.0 * l, 0)]).unwrap_or_default();
-        attrs.push((23, 20.0, health));
-        let absorb = level(id::ABSORPTION).map(|l| vec![("minecraft:effect.absorption", 4.0 * l, 0)]).unwrap_or_default();
-        attrs.push((22, 0.0, absorb));
-        let mut body = Vec::new();
-        body.write_varint(entity_id);
-        body.write_varint(attrs.len() as i32);
-        for (attr, base, modifiers) in attrs {
-            body.write_varint(attr);
-            body.write_f64(base);
-            body.write_varint(modifiers.len() as i32);
-            for (name, amount, op) in modifiers {
-                body.write_string(name);
-                body.write_f64(amount);
-                body.write_varint(op);
-            }
-        }
-        let mut out = Vec::new();
-        titan_protocol::encode_frame(&mut out, UPDATE_ATTRIBUTES, &body).expect("encodes");
-        out
+    /// What the effects lay on the player's attributes.
+    pub fn laid(&self) -> Vec<(&'static str, crate::attributes::Laid)> {
+        const EACH: [(u8, &str, &str, f64, i32); 12] = [
+            (id::SPEED, "movement_speed", "speed", 0.2f32 as f64, 2),
+            (id::SLOWNESS, "movement_speed", "slowness", -0.15f32 as f64, 2),
+            (id::HASTE, "attack_speed", "haste", 0.1f32 as f64, 2),
+            (id::MINING_FATIGUE, "attack_speed", "mining_fatigue", -0.1f32 as f64, 2),
+            (id::STRENGTH, "attack_damage", "strength", 3.0, 0),
+            (id::JUMP_BOOST, "safe_fall_distance", "jump_boost", 1.0, 0),
+            (id::INVISIBILITY, "waypoint_transmit_range", "waypoint_transmit_range_hide", -1.0, 2),
+            (id::WEAKNESS, "attack_damage", "weakness", -4.0, 0),
+            (id::HEALTH_BOOST, "max_health", "health_boost", 4.0, 0),
+            (id::ABSORPTION, "max_absorption", "absorption", 4.0, 0),
+            (id::LUCK, "luck", "luck", 1.0, 0),
+            (id::UNLUCK, "luck", "unluck", -1.0, 0),
+        ];
+        EACH.iter().filter_map(|(id, attribute, name, each, how)| Some((*attribute, (format!("minecraft:effect.{name}"), each * (f64::from(self.amplifier(*id)?) + 1.0), *how)))).collect()
     }
+}
+
+/// An attribute: the game's number for it, its base, and what is laid on it (id, amount, how).
+pub type Attribute = (i32, f64, Vec<(String, f64, i32)>);
+
+/// Tells games of an entity's attributes.
+pub fn attribute_packet(entity_id: i32, list: &[Attribute]) -> Vec<u8> {
+    let mut body = Vec::new();
+    body.write_varint(entity_id);
+    body.write_varint(list.len() as i32);
+    for (attribute, base, laid) in list {
+        body.write_varint(*attribute);
+        body.write_f64(*base);
+        body.write_varint(laid.len() as i32);
+        for (id, amount, op) in laid {
+            body.write_string(id);
+            body.write_f64(*amount);
+            body.write_varint(*op);
+        }
+    }
+    let mut out = Vec::new();
+    titan_protocol::encode_frame(&mut out, UPDATE_ATTRIBUTES, &body).expect("encodes");
+    out
 }
 
 /// Clientbound packet ids: an effect taken on or gone, and attributes.
@@ -414,30 +463,79 @@ pub fn hide(entity_id: i32, effect: u8) -> Vec<u8> {
     out
 }
 
-/// What eating something gives besides food (golden apples and the like),
-/// each with its chance out of 100.
-pub fn of_food(item: &str) -> &'static [(u8, i32, u8, u32)] {
-    match item {
-        "golden_apple" => &[(id::REGENERATION, 100, 1, 100), (id::ABSORPTION, 2400, 0, 100)],
-        "enchanted_golden_apple" => &[(id::REGENERATION, 400, 1, 100), (id::ABSORPTION, 2400, 3, 100), (id::RESISTANCE, 6000, 0, 100), (id::FIRE_RESISTANCE, 6000, 0, 100)],
-        "rotten_flesh" => &[(id::HUNGER, 600, 0, 80)],
-        "chicken" => &[(id::HUNGER, 600, 0, 30)],
-        "spider_eye" => &[(id::POISON, 100, 0, 100)],
-        "poisonous_potato" => &[(id::POISON, 100, 0, 60)],
-        "pufferfish" => &[(id::POISON, 1200, 1, 100), (id::HUNGER, 300, 2, 100), (8, 300, 0, 100)],
-        _ => &[],
+/// A thrown splash (or lingering) potion in flight.
+struct Thrown {
+    core: Core,
+    stack: Vec<u8>,
+    thrower: (i32, Option<uuid::Uuid>),
+    lingering: bool,
+    age: u32,
+}
+
+crate::things::has_core!(Thrown);
+
+impl Thing for Thrown {
+    fn core(&self) -> &Core {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut Core {
+        &mut self.core
+    }
+
+    fn kind(&self) -> &'static str {
+        if self.lingering { "lingering_potion" } else { "splash_potion" }
+    }
+
+    fn size(&self) -> (f64, f64) {
+        (0.25, 0.25)
+    }
+
+    fn owner(&self) -> (i32, Option<uuid::Uuid>) {
+        self.thrower
+    }
+
+    fn detail(&self) -> i32 {
+        self.thrower.0
+    }
+
+    fn write(&self, _: &crate::state::Shared, who: &Names, f: &mut Fields) {
+        things::item_field(f, "Item", &self.stack);
+        f.extend(self.thrower.1.or_else(|| who.uuid(self.thrower.0)).map(|u| ("Owner".to_owned(), crate::script::uuid_tag(u))));
+    }
+
+    fn read(&mut self, _: &crate::state::Shared, who: &Names, t: &Tag) {
+        self.stack = things::item(t, "Item").unwrap_or_else(|| crate::drops::stack_of(crate::drops::item_named(Thing::kind(self)).unwrap_or(0), 1));
+        self.thrower = who.owner(t, "Owner");
+    }
+
+    fn looks(&self, out: &mut Vec<DataEntry>) -> u8 {
+        out.push(DataEntry::Raw(8, things::serial::STACK, self.stack.clone()));
+        0
     }
 }
 
-/// A thrown splash (or lingering) potion in flight.
-struct Thrown {
-    id: i32,
-    pos: (f64, f64, f64),
-    vel: (f64, f64, f64),
-    stack: Vec<u8>,
-    thrower: i32,
-    lingering: bool,
-    age: u32,
+impl Keeper for Splashes {
+    fn each(&self, f: &mut dyn FnMut(&mut dyn Thing) -> bool) {
+        let _ = self.list.lock().unwrap_or_else(|e| e.into_inner()).iter_mut().all(|t| f(t));
+    }
+
+    fn take(&self, _: &crate::state::Shared, id: i32) -> bool {
+        let mut list = self.list.lock().unwrap_or_else(|e| e.into_inner());
+        list.iter().position(|t| t.id == id).map(|i| list.remove(i)).is_some()
+    }
+
+    fn make(&self, _: &crate::state::Shared, kind: &'static str, core: Core, set: &mut dyn FnMut(&mut dyn Thing) -> bool) -> bool {
+        let lingering = kind == "lingering_potion";
+        if !lingering && kind != "splash_potion" {
+            return false;
+        }
+        let mut t = Thrown { core, stack: vec![0], thrower: (0, None), lingering, age: 0 };
+        if set(&mut t) {
+            self.list.lock().unwrap_or_else(|e| e.into_inner()).push(t);
+        }
+        true
+    }
 }
 
 /// The potions in flight in a dimension.
@@ -453,15 +551,21 @@ impl Splashes {
         let speed = 0.5;
         let vel = (-yaw.sin() * pitch.cos() * speed, -pitch.sin() * speed, yaw.cos() * pitch.cos() * speed);
         let lingering = potion_of(&stack).and_then(|(item, _)| crate::drops::item_name(item)) == Some("lingering_potion");
-        let id = shared.next_entity_id();
-        let pos = (eyes.0, eyes.1 - 0.1, eyes.2);
-        let uuid = uuid::Uuid::new_v4();
-        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::SpawnObject { entity_id: id, uuid, kind: if lingering { 111 } else { 110 }, x: pos.0, y: pos.1, z: pos.2, data: 0, velocity: vel, yaw: 0.0, pitch: 0.0 }));
-        shared.players.broadcast(crate::players::frame(&titan_protocol::packets::play::ItemEntityData { entity_id: id, stack: stack.clone() }));
+        let thrower = (thrower, shared.players.uuid_of_entity(thrower));
+        let mut thrown = Thrown { core: Core::new(shared, (eyes.0, eyes.1 - 0.1, eyes.2), vel), stack, thrower, lingering, age: 0 };
+        things::born(shared, &mut thrown);
         if let Some(sound) = crate::sounds::id(if lingering { "entity.lingering_potion.throw" } else { "entity.splash_potion.throw" }) {
             shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: eyes, volume: 0.5, pitch: 0.4 }), eyes.0.floor() as i32, eyes.2.floor() as i32);
         }
-        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(Thrown { id, pos, vel, stack, thrower, lingering, age: 0 });
+        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(thrown);
+    }
+
+    /// One flies out of a dispenser, or from a creature's hand.
+    pub fn hurl(&self, shared: &crate::state::Shared, thrower: (i32, Option<uuid::Uuid>), from: (f64, f64, f64), vel: (f64, f64, f64), stack: Vec<u8>) {
+        let lingering = potion_of(&stack).and_then(|(item, _)| crate::drops::item_name(item)) == Some("lingering_potion");
+        let mut thrown = Thrown { core: Core::new(shared, from, vel), stack, thrower, lingering, age: 0 };
+        things::born(shared, &mut thrown);
+        self.list.lock().unwrap_or_else(|e| e.into_inner()).push(thrown);
     }
 
     /// One tick: potions fly and fall, and break on what they hit.
@@ -472,64 +576,195 @@ impl Splashes {
         }
         let blocks = shared.world.blocks();
         let mut broken = Vec::new();
+        let (bodies, crystals) = (everybody(shared), shared.fight.boxes());
         for (i, t) in list.iter_mut().enumerate() {
+            if !t.awake(shared) {
+                continue;
+            }
             t.age += 1;
             let next = (t.pos.0 + t.vel.0, t.pos.1 + t.vel.1, t.pos.2 + t.vel.2);
             let cell = (next.0.floor() as i32, next.1.floor() as i32, next.2.floor() as i32);
             let solid = shared.world.block_at_resident(cell.0, cell.1, cell.2).is_none_or(|s| !blocks.is_air(s) && !crate::mobs::walk_through(blocks.name_of(s)));
-            let near = |p: &(f64, f64, f64)| (p.0 - next.0).powi(2) + (p.1 + 0.9 - next.1).powi(2) + (p.2 - next.2).powi(2) < 1.0;
-            let hits_player = t.age > 2 && shared.players.positions().iter().any(near);
-            let hits_creature = shared.mobs.positions().iter().any(near);
-            if solid || hits_player || hits_creature || t.age > 200 {
-                broken.push(i);
+            // (Whoever threw it is missed for the first ticks.)
+            let mine = |who: Who| t.age < 5 && match who { Who::Player(u) => Some(u) == t.thrower.1, Who::Creature(id) => id == t.thrower.0 };
+            let within = |p: (f64, f64, f64), wide: f64, high: f64| (p.0 - next.0).abs() < wide / 2.0 + 0.4 && (p.2 - next.2).abs() < wide / 2.0 + 0.4 && next.1 > p.1 - 0.4 && next.1 < p.1 + high + 0.3;
+            let on = bodies.iter().find(|b| !mine(b.0) && within(b.1, b.2, b.3)).map(|b| b.1);
+            let part = crystals.iter().find(|b| within(b.1, b.2, b.3)).map(|b| b.0);
+            if solid || on.is_some() || part.is_some() || t.lost(shared) {
+                broken.push((i, on, part));
                 continue;
             }
             t.pos = next;
-            t.vel = (t.vel.0 * 0.99, t.vel.1 * 0.99 - 0.05, t.vel.2 * 0.99);
+            t.vel = (t.vel.0 * 0.99, t.vel.1 * 0.99 - if t.floats() { 0.0 } else { 0.05 }, t.vel.2 * 0.99);
         }
-        let gone: Vec<Thrown> = broken.into_iter().rev().map(|i| list.swap_remove(i)).collect();
+        let gone: Vec<_> = broken.into_iter().rev().map(|(i, on, part)| (list.swap_remove(i), on, part)).collect();
         drop(list);
-        for t in gone {
-            shatter(shared, &t);
+        for (t, on, part) in gone {
+            if let Some(part) = part {
+                shared.fight.shot(shared, part, t.thrower.1.map(|u| (u, t.thrower.0)), 0.0, false);
+            }
+            shatter(shared, &t, on);
         }
     }
 }
 
-/// A thrown potion breaks: everyone within four blocks takes its effects,
-/// fewer the further away (a lingering one, a quarter as long).
-fn shatter(shared: &crate::state::Shared, t: &Thrown) {
+/// Whoever effects can be laid on.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Who {
+    Player(uuid::Uuid),
+    Creature(i32),
+}
+
+/// Where effects come from: who is behind them, what brought them, and where that was.
+pub struct Source {
+    pub by: (i32, Option<uuid::Uuid>),
+    pub what: &'static str,
+    pub at: (f64, f64, f64),
+}
+
+/// Somebody effects can be laid on: where they are, and how wide and high.
+pub type Body = (Who, (f64, f64, f64), f64, f64);
+
+/// Everybody effects can be laid on.
+pub fn everybody(shared: &crate::state::Shared) -> Vec<Body> {
+    let players = shared.players.solid_bodies().into_iter().map(|p| (Who::Player(p.0), p.1, 0.6, if p.2 { 1.5 } else { 1.8 }));
+    players.chain(shared.mobs.boxes().into_iter().map(|b| (Who::Creature(b.0), b.1, b.2, b.3))).collect()
+}
+
+/// Whether a kind of creature can come under an effect (`LivingEntity.canBeAffected`).
+pub fn takes(kind: &str, effect: u8) -> bool {
+    let tag = match effect_name(effect) {
+        Some("infested") => "immune_to_infested",
+        Some("freezing") => "immune_to_freezing",
+        Some("oozing") => "immune_to_oozing",
+        Some("regeneration") => "immune_to_regeneration",
+        Some("poison") => "immune_to_poison",
+        Some("wither") => "immune_to_wither",
+        Some("weakness") => "immune_to_weakness",
+        _ => return true,
+    };
+    !crate::script::packs::in_tag("entity_type", tag, kind)
+}
+
+/// Whether any of them can be laid on somebody.
+pub fn any_for(shared: &crate::state::Shared, who: Who, effects: &[Effect]) -> bool {
+    match who {
+        Who::Player(_) => !effects.is_empty(),
+        Who::Creature(id) => shared.mobs.seen_one(id).is_some_and(|m| effects.iter().any(|e| takes(m.kind, e.id))),
+    }
+}
+
+/// Lays an effect on somebody. One that acts at once acts so much of its strength (`scale`).
+pub fn lay(shared: &crate::state::Shared, who: Who, e: Effect, scale: f64, from: &Source) {
+    let points = |base: i32| (scale * f64::from(base << e.amplifier.min(20)) + 0.5) as i32;
+    let turned = match who {
+        Who::Creature(id) => shared.mobs.seen_one(id).is_some_and(|m| crate::script::packs::in_tag("entity_type", "inverted_healing_and_harm", m.kind)),
+        Who::Player(_) => false,
+    };
+    let (heals, harms) = (e.id == id::INSTANT_HEALTH, e.id == id::INSTANT_DAMAGE);
+    if (heals && !turned) || (harms && turned) {
+        match who {
+            Who::Player(uuid) => {
+                shared.players.give_effect(uuid, Effect { id: HEAL, amplifier: 0, ticks: points(4) });
+            }
+            Who::Creature(id) => shared.mobs.heal(id, points(4) as f32),
+        }
+    } else if heals || harms {
+        let (amount, cause) = (points(6) as f32, "indirect_magic");
+        match who {
+            Who::Player(uuid) => shared.players.strike(uuid, crate::players::Blow { amount, cause, by: from.by.0, direct: Some(from.what), ..Default::default() }),
+            Who::Creature(id) => {
+                shared.mobs.harm(shared, id, amount, cause, from.by.1.filter(|u| shared.players.entity_id_of(*u).is_some()).map(|u| (u, from.by.0)), Some(from.at));
+            }
+        }
+    } else {
+        match who {
+            Who::Player(uuid) => {
+                shared.players.give_effect(uuid, e);
+            }
+            Who::Creature(id) => shared.mobs.give_effect(shared, id, e),
+        }
+    }
+}
+
+/// A thrown potion breaks (`AbstractThrownPotion.onHit`): whoever is within four blocks takes its
+/// effects, fewer the further away, or a lingering one leaves its cloud. `on` is whoever it hit.
+fn shatter(shared: &crate::state::Shared, t: &Thrown, on: Option<(f64, f64, f64)>) {
     use crate::players::frame;
+    use titan_protocol::packets::play::LevelEvent;
     shared.players.broadcast(frame(&titan_protocol::packets::play::RemoveEntities { entity_ids: vec![t.id] }));
     let potion = potion_of(&t.stack).map_or(0, |p| p.1);
     let effects = effects_of_stack(&t.stack);
-    let instant = effects.iter().any(|e| matches!(e.id, id::INSTANT_HEALTH | id::INSTANT_DAMAGE));
-    let at = (t.pos.0.floor() as i32, t.pos.1.floor() as i32, t.pos.2.floor() as i32);
-    shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: if instant { 2007 } else { 2002 }, pos: at, data: potion_colour(potion) }), at.0, at.2);
-    const REACH: f64 = 4.0;
-    for (uuid, p) in shared.players.targets() {
-        let distance = ((p.0 - t.pos.0).powi(2) + (p.1 + 0.9 - t.pos.1).powi(2) + (p.2 - t.pos.2).powi(2)).sqrt();
-        if distance >= REACH {
-            continue;
+    let at = t.cell();
+    let from = Source { by: t.thrower, what: Thing::kind(t), at: t.pos };
+    // How far a body is from it, each side of the bottle and the body being let in a little.
+    let gap = |p: (f64, f64, f64), width: f64, height: f64| {
+        let flat = |d: f64| (d.abs() - width / 2.0 - 0.425).max(0.0);
+        let up = if t.pos.1 < p.1 { p.1 - t.pos.1 - 0.55 } else { t.pos.1 - p.1 - height - 0.3 }.max(0.0);
+        (flat(p.0 - t.pos.0), up, flat(p.2 - t.pos.2))
+    };
+    let near: Vec<(Who, f64)> = everybody(shared)
+        .into_iter()
+        .filter_map(|(who, p, width, height)| {
+            let (x, y, z) = gap(p, width, height);
+            let far = (x * x + y * y + z * z).sqrt();
+            (y < 2.0 && far < 4.0).then_some((who, 1.0 - far / 4.0))
+        })
+        .collect();
+    if POTIONS.get(potion as usize).is_some_and(|p| p.0 == "water") {
+        // Water puts out fires, and burns those that cannot bear it.
+        for (dx, dy, dz) in [(0, 0, 0), (0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
+            douse(shared, (at.0 + dx, at.1 + dy, at.2 + dz));
         }
-        let scale = 1.0 - distance / REACH;
-        for e in &effects {
-            let instant = matches!(e.id, id::INSTANT_HEALTH | id::INSTANT_DAMAGE);
-            let ticks = if instant { 1 } else { ((f64::from(e.ticks) * scale) as i32 / if t.lingering { 4 } else { 1 }).max(1) };
-            // Instant effects are weaker further off: below half strength they drop a level.
-            let amplifier = if instant && scale < 0.5 { e.amplifier.saturating_sub(1) } else { e.amplifier };
-            shared.players.give_effect(uuid, Effect { id: e.id, amplifier, ticks });
+        for (who, _) in &near {
+            match who {
+                Who::Player(uuid) => shared.players.ignite(*uuid, crate::players::DOUSE),
+                Who::Creature(id) => {
+                    if shared.mobs.seen_one(*id).is_some_and(|m| matches!(m.kind, "enderman" | "blaze" | "snow_golem" | "strider")) {
+                        shared.mobs.harm(shared, *id, 1.0, "indirect_magic", None, Some(t.pos));
+                    }
+                    shared.mobs.douse(shared, *id);
+                }
+            }
         }
     }
-    // Weakness on the creatures near it too (what curing a zombie villager needs).
-    if let Some(weak) = effects.iter().find(|e| e.id == id::WEAKNESS) {
-        shared.mobs.weaken(t.pos, REACH, (weak.ticks / if t.lingering { 4 } else { 1 }).max(1) as u32);
+    if t.lingering && !effects.is_empty() {
+        shared.clouds.linger(shared, on.unwrap_or(t.pos), potion, t.thrower);
+    } else if !t.lingering {
+        for (who, scale) in near {
+            for e in &effects {
+                let instant = matches!(e.id, id::INSTANT_HEALTH | id::INSTANT_DAMAGE);
+                let ticks = if e.ticks < 0 { -1 } else { (scale * f64::from(e.ticks) + 0.5) as i32 };
+                if instant || !(0..=20).contains(&ticks) {
+                    lay(shared, who, Effect { ticks, ..*e }, scale, &from);
+                }
+            }
+        }
     }
-    let harm = effects.iter().filter(|e| e.id == id::INSTANT_DAMAGE).map(|e| (6 << e.amplifier.min(10)) as f32).sum();
-    let heal = effects.iter().filter(|e| e.id == id::INSTANT_HEALTH).map(|e| (4 << e.amplifier.min(10)) as f32).sum();
-    if harm > 0.0 || heal > 0.0 {
-        shared.mobs.splash(shared, t.pos, REACH, harm, heal);
+    let instant = effects.iter().any(|e| matches!(e.id, id::INSTANT_HEALTH | id::INSTANT_DAMAGE | id::SATURATION));
+    // (The colour, then the sound.)
+    for (event, data) in if instant { [(2007, potion_colour(potion)), (1054, 0)] } else { [(2002, potion_colour(potion)), (1053, 0)] } {
+        shared.players.broadcast_near(frame(&LevelEvent { event, pos: at, data }), at.0, at.2);
     }
-    let _ = t.thrower;
+}
+
+/// Water splashed on a block puts out what burns there.
+fn douse(shared: &crate::state::Shared, p: (i32, i32, i32)) {
+    let blocks = shared.world.blocks();
+    let Some(state) = shared.world.block_at_resident(p.0, p.1, p.2) else { return };
+    let name = blocks.name_of(state);
+    let event = |event: i32| shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::LevelEvent { event, pos: p, data: 0 }), p.0, p.2);
+    if matches!(name, "fire" | "soul_fire") {
+        event(1009);
+        let _ = shared.edit_block(p, 0);
+    } else if blocks.property(state, "lit") == Some("true") && (name.ends_with("campfire") || name.ends_with("candle") || name.ends_with("candle_cake")) {
+        if name.ends_with("campfire") {
+            event(1009);
+        } else {
+            crate::sounds::play(shared, "block.candle.extinguish", titan_protocol::packets::play::sound_source::BLOCKS, (f64::from(p.0) + 0.5, f64::from(p.1) + 0.5, f64::from(p.2) + 0.5), 1.0, 1.0);
+        }
+        let _ = shared.edit_block(p, blocks.changed(state, &[("lit", "false")]));
+    }
 }
 
 /// The brewing stand's recipes, from `data/brewing.txt`.
@@ -552,6 +787,11 @@ pub fn recipes() -> &'static [Recipe] {
             })
             .collect()
     })
+}
+
+/// Whether any brew is made with this item.
+pub fn reagent(item: i32) -> bool {
+    recipes().iter().any(|r| r.reagent == item)
 }
 
 /// What brewing `bottle` with `reagent` makes, if anything.

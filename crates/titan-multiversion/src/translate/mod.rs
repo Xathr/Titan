@@ -1048,3 +1048,34 @@ mod placed_painting {
         }
     }
 }
+
+#[cfg(test)]
+mod placed_things {
+    use super::*;
+    use crate::proto::version::KNOWN;
+
+    /// Frames, a painting, an armor stand, the displays and an interaction, as the server
+    /// sends them: every older version is told of each, or leaves out what it never had.
+    #[test]
+    fn what_stands_and_hangs_reaches_every_version() {
+        let packets: Vec<Packet> = include_str!("placed_test.hex")
+            .lines()
+            .map(|l| {
+                let bytes: Vec<u8> = (0..l.len() / 2).map(|i| u8::from_str_radix(&l[2 * i..2 * i + 2], 16).unwrap()).collect();
+                Packet::new(i32::from(bytes[0]), bytes[1..].to_vec())
+            })
+            .collect();
+        for v in KNOWN.iter().filter(|v| is_supported(Version { protocol: v.protocol })) {
+            let mut chain = Chain::for_client(Version { protocol: v.protocol }).unwrap();
+            let mut told = 0;
+            for (i, p) in packets.iter().enumerate() {
+                match chain.clientbound(State::Play, p.clone()) {
+                    Ok(out) => told += out.len(),
+                    Err(e) => panic!("{} packet {i}: {e}", v.name),
+                }
+            }
+            // Frames, the painting and the armor stand have been there since long before.
+            assert!(told >= 8, "{} was told only {told} things", v.name);
+        }
+    }
+}

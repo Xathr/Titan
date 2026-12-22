@@ -26,10 +26,15 @@ pub fn pack_angle(degrees: f32) -> u8 {
 /// Serverbound packet IDs the server reacts to, or deliberately ignores.
 pub mod serverbound {
     pub const ACCEPT_TELEPORTATION: i32 = 0x00;
+    pub const BLOCK_ENTITY_TAG_QUERY: i32 = 0x02;
+    pub const ENTITY_TAG_QUERY: i32 = 0x19;
+    pub const TELEPORT_TO_ENTITY: i32 = 0x40;
     pub const CHAT_COMMAND: i32 = 0x07;
     /// A command sent with signed arguments; Titan reads only the command.
     pub const CHAT_COMMAND_SIGNED: i32 = 0x08;
     pub const CHAT: i32 = 0x09;
+    /// Writing in a book, or signing it.
+    pub const EDIT_BOOK: i32 = 0x18;
     pub const KEEP_ALIVE: i32 = 0x1C;
     pub const MOVE_PLAYER_POS: i32 = 0x1E;
     pub const MOVE_PLAYER_POS_ROT: i32 = 0x1F;
@@ -51,16 +56,24 @@ pub mod serverbound {
     pub const USE_ITEM_ON: i32 = 0x42;
     pub const USE_ITEM: i32 = 0x43;
     pub const SIGN_UPDATE: i32 = 0x3E;
+    pub const SET_COMMAND_BLOCK: i32 = 0x37;
     pub const ATTACK: i32 = 0x01;
     pub const PICK_ITEM_FROM_BLOCK: i32 = 0x24;
     pub const PICK_ITEM_FROM_ENTITY: i32 = 0x25;
     pub const CLIENT_COMMAND: i32 = 0x0C;
     pub const INTERACT: i32 = 0x1A;
+    /// What a player chose in a bundle.
+    pub const BUNDLE_ITEM_SELECTED: i32 = 0x03;
+    /// A slot of a crafter switched on or off.
+    pub const CONTAINER_SLOT_STATE_CHANGED: i32 = 0x14;
     pub const CONTAINER_BUTTON_CLICK: i32 = 0x11;
     pub const RENAME_ITEM: i32 = 0x31;
     pub const CONTAINER_CLICK: i32 = 0x12;
     pub const CONTAINER_CLOSE: i32 = 0x13;
     pub const SELECT_TRADE: i32 = 0x34;
+    pub const PLACE_RECIPE: i32 = 0x27;
+    pub const RECIPE_BOOK_CHANGE_SETTINGS: i32 = 0x2F;
+    pub const RECIPE_BOOK_SEEN_RECIPE: i32 = 0x30;
 }
 
 /// Clientbound, Play state, ID 0x20.
@@ -98,6 +111,8 @@ pub struct LoginPlay {
     pub game_mode: i32,
     pub is_flat: bool,
     pub sea_level: i32,
+    /// Where the player last died: the dimension and the block (a recovery compass points there).
+    pub last_death: Option<(String, (i32, i32, i32))>,
 }
 
 impl Packet for LoginPlay {
@@ -124,11 +139,19 @@ impl Encode for LoginPlay {
         out.write_varint(self.game_mode);
         out.write_varint(0); // previous game mode: none
         out.write_bool(self.is_flat);
-        out.write_bool(false); // no last death location
+        write_last_death(out, self.last_death.as_ref());
         out.write_varint(0); // portal cooldown
         out.write_varint(self.sea_level);
         out.write_bool(false); // online mode
         out.write_bool(false); // enforces secure chat
+    }
+}
+
+fn write_last_death(out: &mut Vec<u8>, last: Option<&(String, (i32, i32, i32))>) {
+    out.write_bool(last.is_some());
+    if let Some((dimension, (x, y, z))) = last {
+        out.write_string(dimension);
+        out.write_i64(pack_position(*x, *y, *z));
     }
 }
 
@@ -233,6 +256,22 @@ impl Encode for SyncPlayerPosition {
         out.write_f32(self.pitch);
         // Absolute, but for the look when it is kept (the yaw and pitch flags).
         out.write_i32(if self.keep_look { 0x18 } else { 0 });
+    }
+}
+
+/// Clientbound, Play state (Open Book): the written book in a hand is shown to read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenBook {
+    pub off_hand: bool,
+}
+
+impl Packet for OpenBook {
+    const ID: i32 = 0x3C;
+}
+
+impl Encode for OpenBook {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(i32::from(self.off_hand));
     }
 }
 
@@ -804,6 +843,8 @@ pub enum BlockAction {
 /// `PlayerAction` numbers Titan does not give a name: letting go of an item in use, or cancelling its use.
 pub const RELEASE_USE_ITEM: i32 = 6;
 pub const CANCEL_USE_ITEM: i32 = 7;
+/// Thrusting with a spear.
+pub const STAB: i32 = 9;
 
 /// Serverbound, Play state, ID 0x29 (Player Action).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1430,6 +1471,7 @@ pub mod entity_data {
     /// Swimming (sprinting under water).
     pub const SWIMMING: u8 = 1 << 4;
     pub const INVISIBLE: u8 = 1 << 5;
+    pub const GLOWING: u8 = 1 << 6;
     /// Gliding with an elytra.
     pub const FALL_FLYING: u8 = 1 << 7;
 
@@ -1473,6 +1515,8 @@ pub enum DataEntry {
     Listed(u8, i32, i32),
     /// The name a creature was given with a name tag, if any.
     Name(Option<String>),
+    /// Anything else: the place, the number of its data type, and its bytes.
+    Raw(u8, i32, Vec<u8>),
 }
 
 impl DataEntry {
@@ -1630,6 +1674,11 @@ impl Encode for SetEntityData {
                         text::write_component_nbt(out, name, None);
                     }
                 }
+                DataEntry::Raw(index, kind, ref bytes) => {
+                    out.write_u8(index);
+                    out.write_varint(kind);
+                    out.extend_from_slice(bytes);
+                }
                 DataEntry::OptionalBlock(index, v) => {
                     out.write_u8(index);
                     out.write_varint(15);
@@ -1682,6 +1731,17 @@ pub fn read_move_xz(body: &[u8]) -> Result<(f64, f64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_packed_vector_reads_back_as_it_was() {
+        for v in [(0.0, 0.0, 0.0), (0.25, 1.5, -0.3), (7.9, -3.0, 12.25)] {
+            let mut out = Vec::new();
+            write_lp_vec3(&mut out, v);
+            let mut r = Reader::new(&out);
+            let got = read_lp_vec3(&mut r).unwrap();
+            assert!(r.is_empty() && (got.0 - v.0).abs() < 0.001 && (got.1 - v.1).abs() < 0.001 && (got.2 - v.2).abs() < 0.001, "{v:?} {got:?}");
+        }
+    }
 
     #[test]
     fn a_signed_command_keeps_only_the_command() {
@@ -2090,6 +2150,14 @@ mod tests {
         assert!(crate::RawPacket { id: Punch::ID, body: vec![] }.decode::<Punch>().is_ok());
         assert!(crate::RawPacket { id: Punch::ID, body: vec![0] }.decode::<Punch>().is_err());
     }
+
+    #[test]
+    fn a_command_block_set_reads_as_the_game_writes_it() {
+        // Written by the game itself.
+        let raw: Vec<u8> = [0x00, 0x00, 0x00, 0x40, 0x00, 0x00, 0x3f, 0xc4, 0x06].into_iter().chain(*b"say hi").chain([1, 5]).collect();
+        let set = SetCommandBlock::decode(&mut Reader::new(&raw)).unwrap();
+        assert_eq!(set, SetCommandBlock { pos: (1, -60, 3), command: "say hi".to_owned(), mode: 1, track_output: true, conditional: false, automatic: true });
+    }
 }
 
 /// A stack as a click packet describes it: the item and count, with only a hash
@@ -2191,6 +2259,7 @@ pub struct MerchantOffer {
     /// The item stack given, as the client writes stacks.
     pub result: Vec<u8>,
     pub cost_b: Option<(i32, i32)>,
+    pub cost_b_components: Vec<u8>,
     pub out_of_stock: bool,
     pub uses: i32,
     pub max_uses: i32,
@@ -2231,7 +2300,7 @@ impl Encode for MerchantOffers {
             out.extend_from_slice(&o.result);
             out.write_bool(o.cost_b.is_some());
             if let Some(b) = o.cost_b {
-                cost(out, b, &[]);
+                cost(out, b, &o.cost_b_components);
             }
             out.write_bool(o.out_of_stock);
             out.write_i32(o.uses);
@@ -2248,13 +2317,35 @@ impl Encode for MerchantOffers {
     }
 }
 
+/// Clientbound, Play state, ID 0x2B (Open Mount Screen): opens the window of a horse or the like.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenMountScreen {
+    pub window: i32,
+    /// Columns of three in its chest, 0 without one.
+    pub columns: i32,
+    pub entity: i32,
+}
+
+impl Packet for OpenMountScreen {
+    const ID: i32 = 0x2B;
+}
+
+impl Encode for OpenMountScreen {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.window);
+        out.write_varint(self.columns);
+        out.write_i32(self.entity);
+    }
+}
+
 /// Clientbound, Play state, ID 0x3D (Open Screen): opens a container window.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenScreen {
     pub window: i32,
     /// 2 is the three-row chest.
     pub menu: i32,
-    pub title: String,
+    /// The title, as a text component in network NBT.
+    pub title: Vec<u8>,
 }
 
 impl Packet for OpenScreen {
@@ -2265,7 +2356,7 @@ impl Encode for OpenScreen {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.window);
         out.write_varint(self.menu);
-        text::write_plain_nbt(out, &self.title);
+        out.extend_from_slice(&self.title);
     }
 }
 
@@ -2304,8 +2395,30 @@ mod container_tests {
     #[test]
     fn open_screen_matches_the_game() {
         let mut out = Vec::new();
-        OpenScreen { window: 7, menu: 2, title: "Chest".into() }.encode(&mut out);
+        let mut title = Vec::new();
+        text::write_plain_nbt(&mut title, "Chest");
+        OpenScreen { window: 7, menu: 2, title }.encode(&mut out);
         assert_eq!(out, [0x07, 0x02, 0x08, 0x00, 0x05, b'C', b'h', b'e', b's', b't']);
+    }
+}
+
+/// Clientbound, Play state, ID 0x7F (Tag Query): the data of a block or entity a player asked about.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TagQueryAnswer {
+    /// The number of the question.
+    pub question: i32,
+    /// The data in network NBT (a lone zero for none).
+    pub nbt: Vec<u8>,
+}
+
+impl Packet for TagQueryAnswer {
+    const ID: i32 = 0x7F;
+}
+
+impl Encode for TagQueryAnswer {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.question);
+        out.extend_from_slice(&self.nbt);
     }
 }
 
@@ -2741,6 +2854,52 @@ impl Encode for SetTitleText {
     }
 }
 
+/// Text whose NBT is ready made, in the chat window or above the hotbar.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemChatNbt {
+    pub nbt: Vec<u8>,
+    pub overlay: bool,
+}
+
+impl Packet for SystemChatNbt {
+    const ID: i32 = SystemChat::ID;
+}
+
+impl Encode for SystemChatNbt {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.nbt);
+        out.write_bool(self.overlay);
+    }
+}
+
+/// A title whose text's NBT is ready made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetTitleNbt(pub Vec<u8>);
+
+impl Packet for SetTitleNbt {
+    const ID: i32 = SetTitleText::ID;
+}
+
+impl Encode for SetTitleNbt {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+}
+
+/// The smaller line under a title, its text's NBT ready made.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetSubtitleNbt(pub Vec<u8>);
+
+impl Packet for SetSubtitleNbt {
+    const ID: i32 = SetSubtitleText::ID;
+}
+
+impl Encode for SetSubtitleNbt {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.extend_from_slice(&self.0);
+    }
+}
+
 /// Clientbound, Play state (Set Subtitle Text): the smaller line under a title, shown with the next title.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SetSubtitleText {
@@ -2803,6 +2962,8 @@ pub struct Respawn {
     pub game_mode: i32,
     pub is_flat: bool,
     pub sea_level: i32,
+    /// Where the player last died, as in the login.
+    pub last_death: Option<(String, (i32, i32, i32))>,
     /// What the client keeps of the old player: 1 attributes, 2 entity data.
     pub keep: u8,
 }
@@ -2818,7 +2979,7 @@ impl Encode for Respawn {
         out.write_varint(self.game_mode);
         out.write_varint(0); // previous game mode: none
         out.write_bool(self.is_flat);
-        out.write_bool(false); // no last death location
+        write_last_death(out, self.last_death.as_ref());
         out.write_varint(0); // portal cooldown
         out.write_varint(self.sea_level);
         out.write_u8(self.keep);
@@ -3145,6 +3306,22 @@ pub fn write_lp_vec3(out: &mut Vec<u8>, (x, y, z): (f64, f64, f64)) {
     }
 }
 
+/// Reads a vector [`write_lp_vec3`] wrote.
+pub fn read_lp_vec3(r: &mut Reader<'_>) -> Result<(f64, f64, f64)> {
+    let first = u64::from(r.read_u8()?);
+    if first == 0 {
+        return Ok((0.0, 0.0, 0.0));
+    }
+    let buffer = first | u64::from(r.read_u8()?) << 8 | u64::from(r.read_i32()? as u32) << 16;
+    let mut scale = first & 3;
+    if first & 4 != 0 {
+        scale |= u64::from(r.read_varint()? as u32) << 2;
+    }
+    let unpack = |v: u64| ((v & 32767) as f64).min(32766.0) * 2.0 / 32766.0 - 1.0;
+    let scale = scale as f64;
+    Ok((unpack(buffer >> 3) * scale, unpack(buffer >> 18) * scale, unpack(buffer >> 33) * scale))
+}
+
 impl Encode for SetEntityMotion {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.entity_id);
@@ -3188,6 +3365,24 @@ impl Encode for LevelParticles {
         out.write_f32(self.speed);
         out.write_varint(self.count);
         out.write_varint(0); // the ordinary way of scattering them
+    }
+}
+
+/// Clientbound, Play state, ID 0x67 (Set Entity Link): the lead a creature is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetEntityLink {
+    pub entity: i32,
+    pub holder: Option<i32>,
+}
+
+impl Packet for SetEntityLink {
+    const ID: i32 = 0x67;
+}
+
+impl Encode for SetEntityLink {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_i32(self.entity);
+        out.write_i32(self.holder.unwrap_or(0));
     }
 }
 
@@ -3282,6 +3477,95 @@ impl Encode for LevelEvent {
     }
 }
 
+/// A [`LevelEvent`] heard however far away it is (the wither appearing, say).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GlobalLevelEvent(pub LevelEvent);
+
+impl Packet for GlobalLevelEvent {
+    const ID: i32 = LevelEvent::ID;
+}
+
+impl Encode for GlobalLevelEvent {
+    fn encode(&self, out: &mut Vec<u8>) {
+        self.0.encode(out);
+        if let Some(global) = out.last_mut() {
+            *global = 1;
+        }
+    }
+}
+
+/// What a waypoint packet does: adds a player to the locator bar, takes them off, or moves them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WaypointOperation {
+    Track,
+    Untrack,
+    Update,
+}
+
+/// Where someone on the locator bar is, as exactly as they are to be known.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WaypointPlace {
+    Nowhere,
+    Block((i32, i32, i32)),
+    Chunk(i32, i32),
+    /// The direction only, as a yaw in radians.
+    Azimuth(f32),
+}
+
+/// Clientbound, Play state, ID 0x8E (Waypoint): someone on the locator bar.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TrackedWaypoint {
+    pub operation: WaypointOperation,
+    pub who: Uuid,
+    pub style: String,
+    /// Their colour; by default the game picks one by who they are.
+    pub color: Option<i32>,
+    pub place: WaypointPlace,
+}
+
+impl TrackedWaypoint {
+    /// Takes someone off the bar.
+    pub fn gone(who: Uuid) -> Self {
+        Self { operation: WaypointOperation::Untrack, who, style: "minecraft:default".to_owned(), color: None, place: WaypointPlace::Nowhere }
+    }
+}
+
+impl Packet for TrackedWaypoint {
+    const ID: i32 = 0x8E;
+}
+
+impl Encode for TrackedWaypoint {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.operation as i32);
+        // (A name could stand here instead of an id.)
+        out.write_bool(true);
+        out.write_uuid(self.who);
+        out.write_string(&self.style);
+        out.write_bool(self.color.is_some());
+        if let Some(color) = self.color {
+            out.write_bytes(&[(color >> 16) as u8, (color >> 8) as u8, color as u8]);
+        }
+        match self.place {
+            WaypointPlace::Nowhere => out.write_varint(0),
+            WaypointPlace::Block((x, y, z)) => {
+                out.write_varint(1);
+                out.write_varint(x);
+                out.write_varint(y);
+                out.write_varint(z);
+            }
+            WaypointPlace::Chunk(x, z) => {
+                out.write_varint(2);
+                out.write_varint(x);
+                out.write_varint(z);
+            }
+            WaypointPlace::Azimuth(angle) => {
+                out.write_varint(3);
+                out.write_f32(angle);
+            }
+        }
+    }
+}
+
 /// Clientbound, Play state, ID 0x08 (Block Action): a block doing something,
 /// such as a chest lid (action 1, with how many players have it open).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -3309,10 +3593,12 @@ impl Encode for BlockEvent {
 /// Sound categories, as the client's volume sliders have them.
 pub mod sound_source {
     pub const MASTER: i32 = 0;
+    pub const RECORDS: i32 = 2;
     pub const BLOCKS: i32 = 4;
     pub const HOSTILE: i32 = 5;
     pub const NEUTRAL: i32 = 6;
     pub const PLAYERS: i32 = 7;
+    pub const AMBIENT: i32 = 8;
 }
 
 /// Clientbound, Play state, ID 0x78 (Sound Effect): a sound at a place.
@@ -3435,5 +3721,153 @@ impl Encode for BossEvent {
                 out.write_varint(*notches);
             }
         }
+    }
+}
+
+/// Clientbound, Play state, ID 0x83 (Ticking State): how fast the world runs, and whether it stands still.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TickingState {
+    pub rate: f32,
+    pub frozen: bool,
+}
+
+impl Packet for TickingState {
+    const ID: i32 = 0x83;
+}
+
+impl Encode for TickingState {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_f32(self.rate);
+        out.write_bool(self.frozen);
+    }
+}
+
+/// Clientbound, Play state, ID 0x84 (Ticking Step): ticks a world standing still is to move on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TickingStep {
+    pub steps: i32,
+}
+
+impl Packet for TickingStep {
+    const ID: i32 = 0x84;
+}
+
+impl Encode for TickingStep {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.steps);
+    }
+}
+
+/// Clientbound, Play state, ID 0x7A (Stop Sound): of a source, by name, or both; every sound with neither.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StopSound {
+    pub source: Option<i32>,
+    pub name: Option<String>,
+}
+
+impl Packet for StopSound {
+    const ID: i32 = 0x7A;
+}
+
+impl Encode for StopSound {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_u8(u8::from(self.source.is_some()) | u8::from(self.name.is_some()) << 1);
+        if let Some(source) = self.source {
+            out.write_varint(source);
+        }
+        if let Some(name) = &self.name {
+            out.write_string(name);
+        }
+    }
+}
+
+/// Clientbound, Play state, ID 0x78 (Sound Effect), the sound by name: also one only a resource pack has.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NamedSound {
+    pub name: String,
+    pub source: i32,
+    pub pos: (f64, f64, f64),
+    pub volume: f32,
+    pub pitch: f32,
+}
+
+impl Packet for NamedSound {
+    const ID: i32 = Sound::ID;
+}
+
+impl Encode for NamedSound {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(0); // not one of the list: written out
+        out.write_string(&self.name);
+        out.write_bool(false); // no range of its own
+        out.write_varint(self.source);
+        for v in [self.pos.0, self.pos.1, self.pos.2] {
+            out.write_i32((v * 8.0) as i32);
+        }
+        out.write_f32(self.volume);
+        out.write_f32(self.pitch);
+        out.write_i64(0);
+    }
+}
+
+/// Clientbound, Play state, ID 0x60 (Set Camera): whose eyes a player sees with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SetCamera {
+    pub entity_id: i32,
+}
+
+impl Packet for SetCamera {
+    const ID: i32 = 0x60;
+}
+
+impl Encode for SetCamera {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(self.entity_id);
+    }
+}
+
+/// Clientbound, Play state, ID 0x0E (Chunk Biomes): one chunk's biomes, each section's container in turn.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChunkBiomes {
+    pub chunk: (i32, i32),
+    pub sections: Vec<u8>,
+}
+
+impl Packet for ChunkBiomes {
+    const ID: i32 = 0x0E;
+}
+
+impl Encode for ChunkBiomes {
+    fn encode(&self, out: &mut Vec<u8>) {
+        out.write_varint(1);
+        out.write_i64(i64::from(self.chunk.0) & 0xFFFF_FFFF | i64::from(self.chunk.1) << 32);
+        out.write_varint(self.sections.len() as i32);
+        out.extend_from_slice(&self.sections);
+    }
+}
+
+/// Serverbound, Play state, ID 0x37 (Set Command Block): the command block screen was closed with Done.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetCommandBlock {
+    pub pos: (i32, i32, i32),
+    pub command: String,
+    /// 0 chain, 1 repeating, 2 impulse.
+    pub mode: i32,
+    pub track_output: bool,
+    pub conditional: bool,
+    pub automatic: bool,
+}
+
+impl Packet for SetCommandBlock {
+    const ID: i32 = serverbound::SET_COMMAND_BLOCK;
+}
+
+impl Decode for SetCommandBlock {
+    fn decode(r: &mut Reader<'_>) -> Result<Self> {
+        let pos = unpack_position(r.read_i64()?);
+        let command = r.read_string(32767)?;
+        let mode = r.read_varint()?;
+        let flags = r.read_u8()?;
+        Ok(Self { pos, command, mode, track_output: flags & 1 != 0, conditional: flags & 2 != 0, automatic: flags & 4 != 0 })
     }
 }

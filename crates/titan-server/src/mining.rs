@@ -6,6 +6,9 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::OnceLock;
 
+use crate::menu::Stack;
+use crate::script::snbt::{entries, number};
+
 struct Rule {
     /// A block tag (`#name` without the hash is stored in `tag`) or a list of block names.
     tag: Option<&'static str>,
@@ -84,33 +87,64 @@ pub fn breakable(block: &str) -> bool {
 
 /// Whether breaking `block` with `tool` drops anything: blocks that need the
 /// right tool (stone, ores) drop nothing without it.
-pub fn can_harvest(block: &str, tool: Option<&str>) -> bool {
+pub fn can_harvest(block: &str, tool: &Stack) -> bool {
     let Some(&(_, needs_tool)) = data().blocks.get(block) else { return true };
-    !needs_tool || tool.and_then(|t| data().tools.get(t)).and_then(|r| r.iter().find(|r| r.correct.is_some() && matches(r, block)).and_then(|r| r.correct)).unwrap_or(false)
+    !needs_tool || suits(block, tool).1
+}
+
+/// Whether a block takes any time at all to break (and so wears the tool).
+pub fn takes_time(block: &str) -> bool {
+    data().blocks.get(block).is_some_and(|(hardness, _)| *hardness != 0.0)
+}
+
+/// How fast a tool digs a block (1 as a bare hand), and whether it is right for it.
+pub fn suits(block: &str, tool: &Stack) -> (f32, bool) {
+    if tool.is_empty() {
+        return (1.0, false);
+    }
+    // A stack may have rules of its own.
+    if let Some(own) = crate::components::own(&tool.data, "tool") {
+        let Some(own) = own else { return (1.0, false) };
+        let rules: Vec<_> = own.get("rules").map(entries).unwrap_or_default().into_iter().filter(|r| r.get("blocks").is_some_and(|set| crate::uses::among(set, "block", block))).collect();
+        let first = |key: &str| rules.iter().find_map(|r| number(r.get(key)?));
+        let usual = own.get("default_mining_speed").and_then(number).unwrap_or(1.0);
+        return (first("speed").unwrap_or(usual) as f32, first("correct_for_drops").is_some_and(|c| c != 0.0));
+    }
+    let Some(rules) = crate::drops::item_name(tool.item).and_then(|t| data().tools.get(t)) else { return (1.0, false) };
+    let speed = rules.iter().find(|r| r.speed.is_some() && matches(r, block)).and_then(|r| r.speed).unwrap_or(1.0);
+    (speed, rules.iter().find(|r| r.correct.is_some() && matches(r, block)).and_then(|r| r.correct).unwrap_or(false))
 }
 
 /// How many ticks mining `block` takes with `tool` (an item name, or `None` for bare hands).
 #[cfg(test)]
 pub fn break_ticks(block: &str, tool: Option<&str>) -> u32 {
-    break_ticks_with(block, tool, 0)
+    ticks(progress(block, &held(tool), 0.0, 1.0))
 }
 
-/// The same with an efficiency enchantment of this level on the tool, which
-/// adds its level squared and one to the speed of a tool that suits the block.
-pub fn break_ticks_with(block: &str, tool: Option<&str>, efficiency: i32) -> u32 {
-    let Some(&(hardness, needs_tool)) = data().blocks.get(block) else { return 0 };
+#[cfg(test)]
+fn held(tool: Option<&str>) -> Stack {
+    tool.and_then(crate::drops::item_named).map_or(Stack::EMPTY, |i| Stack::new(i, 1))
+}
+
+/// How many ticks of digging that is.
+pub fn ticks(progress: f32) -> u32 {
+    if progress >= 1.0 { 0 } else { (1.0 / progress).ceil() as u32 }
+}
+
+/// How much of a block goes with each tick of digging (`Player.getDestroySpeed` over its
+/// hardness): `efficiency` adds to the speed of a tool that suits the block, and `by` is how
+/// much faster the player digs than usual. One or more, and it breaks at once.
+pub fn progress(block: &str, tool: &Stack, efficiency: f32, by: f32) -> f32 {
+    let Some(&(hardness, needs_tool)) = data().blocks.get(block) else { return f32::INFINITY };
     if hardness <= 0.0 {
-        return 0;
+        return f32::INFINITY;
     }
-    let rules = tool.and_then(|t| data().tools.get(t));
-    let mut speed = rules.and_then(|r| r.iter().find(|r| r.speed.is_some() && matches(r, block)).and_then(|r| r.speed)).unwrap_or(1.0);
-    if efficiency > 0 && speed > 1.0 {
-        speed += (efficiency * efficiency + 1) as f32;
+    let (mut speed, correct) = suits(block, tool);
+    if speed > 1.0 {
+        speed += efficiency;
     }
-    let correct = rules.and_then(|r| r.iter().find(|r| r.correct.is_some() && matches(r, block)).and_then(|r| r.correct)).unwrap_or(false);
     let divisor = if !needs_tool || correct { 30.0 } else { 100.0 };
-    let progress = speed / hardness / divisor;
-    (1.0 / progress).ceil() as u32
+    speed * by / hardness / divisor
 }
 
 #[cfg(test)]
@@ -123,8 +157,9 @@ mod tests {
         assert_eq!(break_ticks("stone", None), 150);
         assert_eq!(break_ticks("stone", Some("diamond_pickaxe")), 6);
         // Efficiency V adds 26 to the pickaxe's speed of 8.
-        assert_eq!(break_ticks_with("stone", Some("diamond_pickaxe"), 5), 2);
-        assert_eq!(break_ticks_with("stone", None, 5), 150, "no help to bare hands");
+        assert_eq!(ticks(progress("stone", &held(Some("diamond_pickaxe")), 26.0, 1.0)), 2);
+        assert_eq!(ticks(progress("stone", &held(None), 26.0, 1.0)), 150, "no help to bare hands");
+        assert_eq!(ticks(progress("stone", &held(Some("diamond_pickaxe")), 26.0, 1.4)), 0, "and with haste II at once");
         assert_eq!(break_ticks("stone", Some("wooden_pickaxe")), 23);
         // Dirt by hand is 0.75 s, with a diamond shovel 0.1 s.
         assert_eq!(break_ticks("dirt", None), 15);
@@ -141,7 +176,7 @@ mod tests {
         assert_eq!(break_ticks("obsidian", Some("iron_pickaxe")), 834);
         assert!(break_ticks("obsidian", Some("diamond_pickaxe")) < break_ticks("obsidian", Some("iron_pickaxe")));
         assert!(!breakable("bedrock") && breakable("stone") && breakable("air"));
-        assert!(!can_harvest("stone", None) && can_harvest("stone", Some("wooden_pickaxe")) && can_harvest("dirt", None));
-        assert!(!can_harvest("diamond_ore", Some("stone_pickaxe")) && can_harvest("diamond_ore", Some("iron_pickaxe")));
+        assert!(!can_harvest("stone", &held(None)) && can_harvest("stone", &held(Some("wooden_pickaxe"))) && can_harvest("dirt", &held(None)));
+        assert!(!can_harvest("diamond_ore", &held(Some("stone_pickaxe"))) && can_harvest("diamond_ore", &held(Some("iron_pickaxe"))));
     }
 }

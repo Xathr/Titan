@@ -88,7 +88,10 @@ impl Random {
 
     /// A number from 0 up to (not including) `bound`, without bias.
     pub fn next_int_bounded(&mut self, bound: i32) -> i32 {
-        assert!(bound > 0, "bound must be positive");
+        // (Only data that is wrong asks for a number below none.)
+        if bound <= 0 {
+            return 0;
+        }
         let bound = bound as u32;
         let mut bits = u64::from(self.next_int() as u32);
         let mut product = bits * u64::from(bound);
@@ -157,7 +160,10 @@ impl LegacyRandom {
     }
 
     pub fn next_int_bounded(&mut self, bound: i32) -> i32 {
-        assert!(bound > 0, "bound must be positive");
+        // (Only data that is wrong asks for a number below none.)
+        if bound <= 0 {
+            return 0;
+        }
         if bound & (bound - 1) == 0 {
             return ((i64::from(bound) * i64::from(self.next(31))) >> 31) as i32;
         }
@@ -259,6 +265,21 @@ mod tests {
 pub trait Rng {
     fn next_double(&mut self) -> f64;
     fn next_int_bounded(&mut self, bound: i32) -> i32;
+    /// A number of the normal distribution (the polar method; a generator that keeps the
+    /// second of each pair for later has its own).
+    fn next_gaussian(&mut self) -> f64 {
+        self.gaussian_pair().0
+    }
+    fn gaussian_pair(&mut self) -> (f64, f64) {
+        loop {
+            let (a, b) = (2.0 * self.next_double() - 1.0, 2.0 * self.next_double() - 1.0);
+            let square = a * a + b * b;
+            if square < 1.0 && square != 0.0 {
+                let scale = (-2.0 * square.ln() / square).sqrt();
+                return (a * scale, b * scale);
+            }
+        }
+    }
 }
 
 impl Rng for Random {

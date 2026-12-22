@@ -5,7 +5,7 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 
-use super::{Ctx, FLAG_GROUND, MIN_Y, Pred, Region, Wg, bare, base_name, state_spec, tag_members};
+use super::{Ctx, FLAG_GROUND, low_y, Pred, Region, Wg, bare, base_name, state_spec, tag_members};
 use crate::density::Data;
 use crate::surface::{AIR, Palette};
 
@@ -45,7 +45,7 @@ pub(super) fn parse_lake(data: &Data, config: &Value, palette: &mut Palette) -> 
 }
 
 pub(super) fn place_lake(l: &Lake, region: &mut Region, random: &mut Wg, origin: (i32, i32, i32), ctx: &Ctx) -> bool {
-    if origin.1 <= MIN_Y + 4 {
+    if origin.1 <= low_y() + 4 {
         return false;
     }
     let origin = (origin.0 - 8, origin.1 - 4, origin.2 - 8);
@@ -142,10 +142,10 @@ pub(super) fn parse_blob(data: &Data, config: &Value, palette: &mut Palette) -> 
 }
 
 pub(super) fn place_blob(b: &Blob, region: &mut Region, random: &mut Wg, mut origin: (i32, i32, i32), ctx: &Ctx) -> bool {
-    while origin.1 > MIN_Y + 3 && !b.can_place_on.test(ctx, region, origin.0, origin.1 - 1, origin.2) {
+    while origin.1 > low_y() + 3 && !b.can_place_on.test(ctx, region, origin.0, origin.1 - 1, origin.2) {
         origin.1 -= 1;
     }
-    if origin.1 <= MIN_Y + 3 {
+    if origin.1 <= low_y() + 3 {
         return false;
     }
     for _ in 0..3 {
@@ -186,7 +186,7 @@ pub(super) fn parse_spike(data: &Data, config: &Value, palette: &mut Palette) ->
 }
 
 pub(super) fn place_spike(s: &Spike, region: &mut Region, random: &mut Wg, mut origin: (i32, i32, i32), ctx: &Ctx) -> bool {
-    while region.get(origin.0, origin.1, origin.2) == AIR && origin.1 > MIN_Y + 2 {
+    while region.get(origin.0, origin.1, origin.2) == AIR && origin.1 > low_y() + 2 {
         origin.1 -= 1;
     }
     if !s.can_place_on.test(ctx, region, origin.0, origin.1, origin.2) {

@@ -1,6 +1,6 @@
 //! The blocks of a mineshaft's pieces, as `MineshaftPieces` places them in a chunk.
 
-use super::{Ctx, Heightmap, MIN_Y, Region, Wg};
+use super::{Ctx, Heightmap, low_y, Region, Wg};
 use crate::mineshaft::Part;
 use crate::structure::{Bounds, Piece};
 use crate::surface::{AIR, Palette};
@@ -54,7 +54,7 @@ impl Draw<'_> {
     }
 
     fn inside(&self, pos: Pos) -> bool {
-        pos.0 >> 4 == self.chunk.0 && pos.2 >> 4 == self.chunk.1 && pos.1 > MIN_Y && self.region.can_write(pos.0, pos.1, pos.2)
+        pos.0 >> 4 == self.chunk.0 && pos.2 >> 4 == self.chunk.1 && pos.1 > low_y() && self.region.can_write(pos.0, pos.1, pos.2)
     }
 
     fn name(&self, id: u16) -> &str {
@@ -152,8 +152,8 @@ impl Draw<'_> {
     fn invalid(&self) -> bool {
         let b = &self.bounds;
         let (cx, cz) = (self.chunk.0 * 16, self.chunk.1 * 16);
-        let (x0, y0, z0) = ((b[0] - 1).max(cx), (b[1] - 1).max(MIN_Y + 1), (b[2] - 1).max(cz));
-        let (x1, y1, z1) = ((b[3] + 1).min(cx + 15), (b[4] + 1).min(super::MAX_GEN_Y), (b[5] + 1).min(cz + 15));
+        let (x0, y0, z0) = ((b[0] - 1).max(cx), (b[1] - 1).max(low_y() + 1), (b[2] - 1).max(cz));
+        let (x1, y1, z1) = ((b[3] + 1).min(cx + 15), (b[4] + 1).min(super::high_y()), (b[5] + 1).min(cz + 15));
         if self.ctx.mineshaft_blocking.is_some_and(|deep| self.region.biome_at((x0 + x1) / 2, (y0 + y1) / 2, (z0 + z1) / 2) == deep) {
             return true;
         }
@@ -206,7 +206,7 @@ impl Draw<'_> {
                     }
                     return;
                 }
-                down = distance <= 20 && empty && y > MIN_Y + 1;
+                down = distance <= 20 && empty && y > low_y() + 1;
             }
             if up {
                 let y = top + distance;
@@ -222,7 +222,7 @@ impl Draw<'_> {
                     }
                     return;
                 }
-                up = distance <= 50 && empty && y < super::MAX_GEN_Y;
+                up = distance <= 50 && empty && y < super::high_y();
             }
             distance += 1;
         }

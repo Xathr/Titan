@@ -1,17 +1,26 @@
-//! Things that happen on their own near players: grass spreads over dirt and
-//! dies under blocks, farmland dries out or soaks, and saplings grow into trees.
+//! Things that happen on their own: crops, saplings, cane, cactus, bamboo and vines grow,
+//! grass and mushrooms spread, farmland dries out or soaks, copper weathers, ice melts by a
+//! torch, dripstone drips and lengthens.
 //!
-//! The game picks random blocks in every loaded chunk each tick. Titan looks
-//! only around players, a few dozen blocks a second each, which costs next to
-//! nothing and changes the same things over a few minutes.
+//! As in the game, every tick a few random blocks of each 16 by 16 by 16 piece of the land
+//! near players are looked at (`random_tick_speed`, 3 to start with), and what one of those
+//! can do, it may do. Pieces with nothing of the kind in them are passed over whole.
 
+use crate::enchant;
 use crate::state::Shared;
+
+pub mod changing;
+pub mod creeping;
+mod growing;
+mod meal;
+
+pub use growing::{feed, joined, living_states};
+pub use meal::feed_water;
 
 type Pos = (i32, i32, i32);
 
-/// How far round each player blocks are looked at: 32 blocks each way, and
-/// 16 up and down.
-const REACH: (i32, i32) = (32, 16);
+/// How many chunks each way round a player the land lives, if the view is as wide.
+const REACH: i32 = 10;
 
 fn roll(shared: &Shared, a: u64, b: u64) -> u64 {
     let mut x = (shared.world_ticks() as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ a.wrapping_mul(0xC2B2_AE3D_27D4_EB4F) ^ b.wrapping_mul(0x1656_67B1_9E37_79F9);
@@ -36,11 +45,110 @@ fn species(sapling: &str) -> Option<(&'static str, &'static str, i32, bool)> {
     })
 }
 
+/// What a sapling grows into, as the game has it: the trees of one alone and of four together,
+/// each with its weight.
+type Weighed = &'static [(&'static str, u32)];
+
+fn trees(sapling: &str, flowers: bool) -> Option<(Weighed, Weighed)> {
+    Some(match sapling {
+        "oak_sapling" if flowers => (&[("oak_bees_005", 9), ("fancy_oak_bees_005", 1)], &[]),
+        "oak_sapling" => (&[("oak", 9), ("fancy_oak", 1)], &[]),
+        "spruce_sapling" => (&[("spruce", 1)], &[("mega_spruce", 1), ("mega_pine", 1)]),
+        "mangrove_propagule" => (&[("mangrove", 15), ("tall_mangrove", 85)], &[]),
+        "azalea" | "flowering_azalea" => (&[("azalea_tree", 1)], &[]),
+        "birch_sapling" if flowers => (&[("birch_bees_005", 1)], &[]),
+        "birch_sapling" => (&[("birch", 1)], &[]),
+        "jungle_sapling" => (&[("jungle_tree_no_vine", 1)], &[("mega_jungle_tree", 1)]),
+        "acacia_sapling" => (&[("acacia", 1)], &[]),
+        "cherry_sapling" if flowers => (&[("cherry_bees_005", 1)], &[]),
+        "cherry_sapling" => (&[("cherry", 1)], &[]),
+        "dark_oak_sapling" => (&[], &[("dark_oak", 1)]),
+        "pale_oak_sapling" => (&[], &[("pale_oak_bonemeal", 1)]),
+        "poplar_sapling" => (&[("red_poplar", 1), ("orange_poplar", 1), ("yellow_poplar", 1)], &[]),
+        _ => return None,
+    })
+}
+
+fn pick(from: Weighed) -> Option<&'static str> {
+    let mut n = enchant::chance(from.iter().map(|t| t.1).sum::<u32>().max(1));
+    from.iter().find(|t| match n.checked_sub(t.1) {
+        Some(left) => {
+            n = left;
+            false
+        }
+        None => true,
+    }).map(|t| t.0)
+}
+
+/// Grows a tree the way the world's generator makes them (`TreeGrower`), four saplings together
+/// into a big one. It is worked out aside from the tick, and stands a moment later. `None`
+/// where there is no such generator.
+fn grow_real_tree(shared: &Shared, pos: Pos, name: &str, state: u16) -> Option<bool> {
+    let blocks = shared.world.blocks();
+    if !shared.world.grows_trees() || shared.arc().is_none() {
+        return None;
+    }
+    let at = |p: Pos| shared.world.block_at_resident(p.0, p.1, p.2);
+    let is = |p: Pos| at(p).is_some_and(|s| blocks.name_of(s) == name);
+    let flowers = (-2..=2).any(|x| (-1..=1).any(|y| (-2..=2).any(|z| at((pos.0 + x, pos.1 + y, pos.2 + z)).is_some_and(|s| crate::script::packs::in_tag("block", "flowers", blocks.name_of(s))))));
+    let (alone, together) = trees(name, flowers)?;
+    let four = |c: Pos| [(0, 0), (1, 0), (0, 1), (1, 1)].map(|d| (c.0 + d.0, c.1, c.2 + d.1));
+    let corner = [(0, 0), (0, -1), (-1, 0), (-1, -1)].map(|d| (pos.0 + d.0, pos.1, pos.2 + d.1)).into_iter().find(|c| !together.is_empty() && four(*c).into_iter().all(is));
+    let (tree, from, gone) = match corner {
+        Some(c) => (pick(together)?, c, four(c).to_vec()),
+        None => {
+            let Some(tree) = pick(alone) else { return Some(false) };
+            (tree, pos, vec![pos])
+        }
+    };
+    let before: Vec<(Pos, u16)> = gone.iter().map(|p| (*p, at(*p).unwrap_or(state))).collect();
+    Some(raise(shared, tree, from, before))
+}
+
+/// Has the world's generator make a feature at a spot, aside from the tick: in place of the
+/// `before` blocks, which stay if there is no room for it. Whether it can at all.
+fn raise(shared: &Shared, feature: &'static str, from: Pos, before: Vec<(Pos, u16)>) -> bool {
+    let Some(here) = shared.arc().filter(|_| shared.world.grows_trees()) else { return false };
+    let work = move || {
+        let world = &here.world;
+        // A tree by the edge of the land in memory reaches into the land beside it.
+        for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
+            let _ = world.block_at(from.0 + x * 16, from.1, from.2 + z * 16);
+        }
+        for (p, _) in &before {
+            let _ = here.take_block(*p);
+        }
+        let seed = i64::from(enchant::chance(u32::MAX));
+        match world.placed(&crate::terrain::Request::Feature(feature), from, seed) {
+            Ok(made) if !made.blocks.is_empty() => {
+                crate::script::land::set_down(&crate::script::Source::server(&here, "Server"), &made, seed);
+            }
+            // No room: the saplings stay (unless something has been put there meanwhile).
+            _ => {
+                for (p, s) in before {
+                    if world.block_at_resident(p.0, p.1, p.2).is_some_and(|now| world.blocks().is_air(now) || world.blocks().liquid_of(now).is_some()) {
+                        let _ = here.edit_block(p, s);
+                    }
+                }
+            }
+        }
+    };
+    match tokio::runtime::Handle::try_current() {
+        Ok(runtime) => drop(runtime.spawn_blocking(work)),
+        Err(_) => work(),
+    }
+    true
+}
+
 /// Grows the sapling at `pos` into a tree, if there is room above it.
 pub fn grow_tree(shared: &Shared, pos: Pos) -> bool {
     let blocks = shared.world.blocks();
     let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return false };
-    let Some((log, leaves, least, cone)) = species(blocks.name_of(state)) else { return false };
+    let name = blocks.name_of(state);
+    if let Some(done) = grow_real_tree(shared, pos, name, state) {
+        return done;
+    }
+    let Some((log, leaves, least, cone)) = species(name) else { return false };
     let (Some(log), Some(leaf)) = (blocks.state_of(log), blocks.state_of(leaves)) else { return false };
     let height = least + (roll(shared, pos.0 as u64, pos.2 as u64) % 3) as i32;
     let open = |p: Pos| {
@@ -94,75 +202,174 @@ pub fn advance_sapling(shared: &Shared, pos: Pos) -> bool {
     }
 }
 
-/// What one look at the block at `pos` does.
-fn visit(shared: &Shared, pos: Pos, chance: u64) {
+/// The four ways round, each the next clockwise.
+const ROUND: [(Pos, &str); 4] = [((0, 0, -1), "north"), ((1, 0, 0), "east"), ((0, 0, 1), "south"), ((-1, 0, 0), "west")];
+
+/// A vine spreads: sideways round what it hangs on, up, or down. Too many near and it stays as it is.
+fn vine_grows(shared: &Shared, pos: Pos, state: u16) {
+    let chance = crate::enchant::chance;
     let blocks = shared.world.blocks();
-    let Some(state) = shared.world.block_at(pos.0, pos.1, pos.2) else { return };
-    if blocks.is_air(state) {
-        return;
-    }
-    let name = blocks.name_of(state);
-    let above = shared.world.block_at(pos.0, pos.1 + 1, pos.2);
-    match name {
-        "dirt" => {
-            // Grass creeps onto dirt that has room above it from grass beside, above or below.
-            let clear = above.is_some_and(|s| blocks.is_air(s) || crate::mobs::walk_through(blocks.name_of(s)));
-            let grass_near = clear
-                && (-1..=1).any(|dy| {
-                    [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(dx, dz)| shared.world.block_at(pos.0 + dx, pos.1 + dy, pos.2 + dz).is_some_and(|s| blocks.name_of(s) == "grass_block"))
-                });
-            if grass_near {
-                if let Some(grass) = blocks.state_of("grass_block") {
-                    let _ = shared.edit_block(pos, grass);
+    let at = |p: Pos| shared.world.block_at_resident(p.0, p.1, p.2);
+    let empty = |p: Pos| at(p).is_some_and(|s| blocks.is_air(s));
+    let add = |p: Pos, d: Pos| (p.0 + d.0, p.1 + d.1, p.2 + d.2);
+    let back = |d: Pos| (-d.0, -d.1, -d.2);
+    let has = |s: u16, face: &str| blocks.property(s, face) == Some("true");
+    // Whether a vine beside `p` could hang on it, `p` being that way from the vine.
+    let holds = |p: Pos, way: Pos| at(p).is_some_and(|s| crate::physics::face_full(s, back(way)));
+    let Some(plain) = blocks.state_of("vine") else { return };
+    let room = || {
+        let mut found = 0;
+        (-4..=4).all(|x| (-1..=1).all(|y| (-4..=4).all(|z| {
+            found += u32::from(at(add(pos, (x, y, z))).is_some_and(|s| blocks.name_of(s) == "vine"));
+            found < 5
+        })))
+    };
+    let place = |p: Pos, on: u16, face: &str| {
+        let _ = shared.edit_block(p, blocks.changed(on, &[(face, "true")]));
+    };
+    let above = add(pos, (0, 1, 0));
+    match chance(6) {
+        n @ 0..=3 if !has(state, ROUND[n as usize].1) => {
+            let n = n as usize;
+            if !room() {
+                return;
+            }
+            let (way, face) = ROUND[n];
+            let next = add(pos, way);
+            if !empty(next) {
+                if holds(next, way) {
+                    place(pos, state, face);
+                }
+                return;
+            }
+            let (cw, ccw, opposite) = (ROUND[(n + 1) % 4], ROUND[(n + 3) % 4], ROUND[(n + 2) % 4]);
+            for turn in [cw, ccw] {
+                if has(state, turn.1) && holds(add(next, turn.0), turn.0) {
+                    return place(next, plain, turn.1);
                 }
             }
-        }
-        "grass_block" => {
-            // Grass with something solid on it dies back to dirt.
-            if above.is_some_and(|s| blocks.dampening(s) >= 15 && blocks.fluid_of(s).is_none()) {
-                if let Some(dirt) = blocks.state_of("dirt") {
-                    let _ = shared.edit_block(pos, dirt);
+            for turn in [cw, ccw] {
+                let corner = add(next, turn.0);
+                if has(state, turn.1) && empty(corner) && holds(add(pos, turn.0), opposite.0) {
+                    return place(corner, plain, opposite.1);
                 }
             }
-        }
-        "farmland" => {
-            let moisture: u32 = blocks.property(state, "moisture").and_then(|m| m.parse().ok()).unwrap_or(0);
-            if crate::farming::water_near(shared, pos) {
-                if moisture < 7 {
-                    let _ = shared.edit_block(pos, blocks.changed(state, &[("moisture", "7")]));
-                }
-            } else if moisture > 0 {
-                let _ = shared.edit_block(pos, blocks.changed(state, &[("moisture", &(moisture - 1).to_string())]));
-            } else if !above.is_some_and(|s| crate::farming::full_age(blocks.name_of(s)).is_some()) {
-                // Dry and with nothing growing on it: back to dirt.
-                if let Some(dirt) = blocks.state_of("dirt") {
-                    let _ = shared.edit_block(pos, dirt);
-                }
+            if chance(20) == 0 && holds(add(next, (0, 1, 0)), (0, 1, 0)) {
+                place(next, plain, "up");
             }
+            return;
         }
-        // One look in seven moves a sapling on, as in the game.
-        sapling if sapling.ends_with("_sapling") && chance % 7 == 0 => {
-            advance_sapling(shared, pos);
+        4 if pos.1 < shared.limits().1 => {
+            if holds(above, (0, 1, 0)) {
+                return place(pos, state, "up");
+            }
+            if empty(above) {
+                if !room() {
+                    return;
+                }
+                let mut up = state;
+                for (d, face) in ROUND {
+                    if chance(2) == 0 || !holds(add(above, d), d) {
+                        up = blocks.changed(up, &[(face, "false")]);
+                    }
+                }
+                if ROUND.iter().any(|(_, face)| has(up, face)) {
+                    let _ = shared.edit_block(above, up);
+                }
+                return;
+            }
         }
         _ => {}
     }
+    // Down: onto the vine below, or into the open, with some of its own faces.
+    let below = add(pos, (0, -1, 0));
+    let Some(under) = at(below).filter(|s| blocks.is_air(*s) || blocks.name_of(*s) == "vine") else { return };
+    let before = if blocks.is_air(under) { plain } else { under };
+    let mut after = before;
+    for (_, face) in ROUND {
+        if chance(2) == 1 && has(state, face) {
+            after = blocks.changed(after, &[(face, "true")]);
+        }
+    }
+    if after != before && ROUND.iter().any(|(_, face)| has(after, face)) {
+        let _ = shared.edit_block(below, after);
+    }
 }
 
-/// Every tick: looks at random blocks round each player, as many as the game
-/// does (`random_tick_speed`, 3 to start with, for each 16 by 16 by 16 piece
-/// of the world), so a block is looked at about once a minute.
-pub fn tick(shared: &Shared) {
-    let speed = shared.rules.number(crate::gamerules::rule::RANDOM_TICK_SPEED).clamp(0, 4096) as u64;
-    let (wide, high) = (2 * REACH.0 + 1, 2 * REACH.1 + 1);
-    let samples = (wide * wide * high) as u64 * speed / 4096;
-    for (i, at) in shared.players.positions().into_iter().enumerate() {
-        for n in 0..samples {
-            let r = roll(shared, i as u64 + 1, n);
-            let (dx, dy, dz) = ((r % wide as u64) as i32 - REACH.0, ((r >> 12) % high as u64) as i32 - REACH.1, ((r >> 20) % wide as u64) as i32 - REACH.0);
-            let pos = (at.0.floor() as i32 + dx, at.1.floor() as i32 + dy, at.2.floor() as i32 + dz);
-            if shared.world.is_resident(pos.0 >> 4, pos.2 >> 4) {
-                visit(shared, pos, r >> 32);
+/// Frosted ice's time came (`FrostedIceBlock.tick`): it cracks, sooner at its edges and in
+/// the light, and after three cracks melts, and its neighbours begin to go too.
+pub fn frosted_ice(shared: &Shared, pos: (i32, i32, i32), state: u16) {
+    let blocks = shared.world.blocks();
+    let age = |s: u16| blocks.property(s, "age").and_then(|a| a.parse::<i32>().ok()).unwrap_or(0);
+    let round = [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)].map(|d| (pos.0 + d.0, pos.1 + d.1, pos.2 + d.2));
+    let icy = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2).filter(|s| blocks.name_of(*s) == "frosted_ice");
+    let wait = || 20 + i64::from(crate::enchant::chance(21));
+    // Cracks once more, or melts. Whether it is gone.
+    let crack = |p: (i32, i32, i32), s: u16| {
+        if age(s) < 3 {
+            let _ = shared.edit_block(p, blocks.changed(s, &[("age", &(age(s) + 1).to_string())]));
+            shared.schedule(wait(), p);
+            return false;
+        }
+        let _ = shared.edit_block(p, if shared.dim == 1 { 0 } else { blocks.state_of("water").unwrap_or(0) });
+        true
+    };
+    let ripe = crate::enchant::chance(3) == 0 || round.iter().filter(|p| icy(**p).is_some()).count() < 4;
+    let bright = shared.world.light_at(pos.0, pos.1, pos.2).is_some_and(|(sky, block)| {
+        let sky = if shared.dim == 2 { 0 } else { i32::from(sky) - i32::from(crate::mobs::sky_darken(shared.day_time(), shared.weather())) };
+        sky.max(i32::from(block)) > 11 - age(state) - 1
+    });
+    if !(ripe && bright) {
+        shared.schedule(wait(), pos);
+        return;
+    }
+    if crack(pos, state) {
+        for p in round {
+            if let Some(s) = icy(p) {
+                crack(p, s);
             }
+        }
+    }
+}
+
+/// A frosted block went: any beside it left with fewer than two others melts as well.
+pub fn frost_gone(shared: &Shared, pos: (i32, i32, i32)) {
+    let round = |p: (i32, i32, i32)| [(0, -1, 0), (0, 1, 0), (0, 0, -1), (0, 0, 1), (-1, 0, 0), (1, 0, 0)].map(|d| (p.0 + d.0, p.1 + d.1, p.2 + d.2));
+    let icy = |p: (i32, i32, i32)| shared.world.block_at_resident(p.0, p.1, p.2).is_some_and(|s| shared.world.blocks().name_of(s) == "frosted_ice");
+    for p in round(pos).into_iter().filter(|p| icy(*p)) {
+        if round(p).into_iter().filter(|n| icy(*n)).count() < 2 {
+            let _ = shared.edit_block(p, if shared.dim == 1 { 0 } else { shared.world.blocks().state_of("water").unwrap_or(0) });
+        }
+    }
+}
+
+/// The chunks near players, where the land lives: each once, however many are near it.
+fn living(shared: &Shared) -> std::sync::Arc<Vec<(i32, i32)>> {
+    let reach = i32::from(shared.config.view_distance).min(REACH);
+    let chunks = shared.world.chunks_near(&shared.players.positions(), reach);
+    let forced = shared.script.forced(shared.dim);
+    if forced.is_empty() {
+        return chunks;
+    }
+    let mut all = (*chunks).clone();
+    all.extend(forced);
+    all.sort_unstable();
+    all.dedup();
+    std::sync::Arc::new(all)
+}
+
+/// Every tick: looks at a few random blocks of the land near players.
+pub fn tick(shared: &Shared) {
+    let speed = shared.rules.number(crate::gamerules::rule::RANDOM_TICK_SPEED).clamp(0, 4096) as u32;
+    if speed == 0 {
+        return;
+    }
+    let mut found = Vec::new();
+    shared.world.random_blocks(&living(shared), speed, &mut found);
+    for (pos, was) in found {
+        // (One before it may have changed it.)
+        if let Some(state) = shared.world.block_at_resident(pos.0, pos.1, pos.2).filter(|s| *s == was) {
+            crate::world::as_growth(|| growing::visit(shared, pos, state));
         }
     }
 }
@@ -178,5 +385,30 @@ mod tests {
             assert!(log.starts_with(name) && leaves.starts_with(name) && least >= 4);
         }
         assert!(species("mangrove_propagule").is_none() && species("stone").is_none());
+    }
+
+    /// A tree at the corner of a chunk whose neighbours are not in memory comes out whole, and
+    /// leaves a player put in its way (a state the generator never makes) do not stop it.
+    #[test]
+    #[ignore = "makes real land: 40 s unless built for release"]
+    fn a_tree_grows_over_the_edge_of_what_is_in_memory() {
+        let config = crate::config::Config { world_dir: Default::default(), world_type: "vanilla".to_owned(), online_mode: false, plugins: false, spawn_monsters: false, spawn_animals: false, ..Default::default() };
+        let shared = Shared::new(config, Default::default()).unwrap().with_nether().unwrap();
+        let world = &shared.world;
+        let at = (1600, 250, 1600);
+        let put = |p: Pos, block: &str| shared.edit_block(p, world.blocks().parse_state(block).unwrap()).unwrap();
+        put((at.0, at.1 - 1, at.2), "dirt");
+        put(at, "oak_sapling");
+        for y in 2..5 {
+            put((at.0, at.1 + y, at.2), "oak_leaves[persistent=true,distance=7]");
+        }
+        assert!(!world.is_resident(99, 99));
+        assert!(raise(&shared, "oak", at, vec![(at, world.blocks().state_of("oak_sapling").unwrap())]));
+        let name = |p: Pos| world.blocks().name_of(world.block_at(p.0, p.1, p.2).unwrap());
+        assert_eq!(name((at.0, at.1 + 2, at.2)), "oak_log", "up through the leaves");
+        let leaves = |x: i32, z: i32| (0..3).flat_map(|a| (0..3).flat_map(move |b| (0..10).map(move |y| (a, y, b)))).filter(|(a, y, b)| name((at.0 + a * x, at.1 + y, at.2 + b * z)) == "oak_leaves").count();
+        for (x, z) in [(1, 1), (1, -1), (-1, 1), (-1, -1)] {
+            assert!(leaves(x, z) > 8, "leaves on every side");
+        }
     }
 }

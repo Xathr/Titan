@@ -43,9 +43,20 @@ impl Sculk {
         self.heard.lock().unwrap_or_else(|e| e.into_inner()).push(sensor);
     }
 
+    /// A chunk is to be looked through again.
+    pub fn forget(&self, chunk: (i32, i32)) {
+        self.scanned.lock().unwrap_or_else(|e| e.into_inner()).remove(&chunk);
+    }
+
+    /// A sensor or shrieker grew somewhere.
+    pub fn look_again(&self, at: Pos) {
+        self.forget((at.0 >> 4, at.2 >> 4));
+    }
+
     pub fn tick(&self, shared: &Shared, now: i64) {
         // Look through new chunks near players for sensors and shriekers.
         if now % 40 == 0 {
+            let mut waiting = Vec::new();
             let players = shared.players.positions();
             let mut scanned = self.scanned.lock().unwrap_or_else(|e| e.into_inner());
             for p in &players {
@@ -56,10 +67,12 @@ impl Sculk {
                             continue;
                         }
                         scanned.insert((cx, cz));
-                        for pos in shared.world.find_in_chunk(cx, cz, |n| matches!(n, "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker")) {
+                        for pos in shared.world.find_in_chunk(cx, cz, |n| matches!(n, "sculk_sensor" | "calibrated_sculk_sensor" | "sculk_shrieker") || crate::nature::changing::waits(n)) {
                             let name = shared.world.block_at(pos.0, pos.1, pos.2).map_or("", |s| shared.world.blocks().name_of(s));
                             if name == "sculk_shrieker" {
                                 self.shriekers.lock().unwrap_or_else(|e| e.into_inner()).insert(pos);
+                            } else if crate::nature::changing::waits(name) {
+                                waiting.push(pos);
                             } else {
                                 crate::redstone::add_sensor(shared, pos);
                             }
@@ -69,6 +82,10 @@ impl Sculk {
             }
             if scanned.len() > 20_000 {
                 scanned.clear();
+            }
+            drop(scanned);
+            for pos in waiting {
+                crate::nature::changing::found(shared, pos);
             }
         }
         // Shrieks end.
@@ -126,7 +143,7 @@ impl Sculk {
         sound(shared, "block.sculk_shrieker.shriek", centre);
         crate::particles::show(shared, "sculk_soul", (centre.0, centre.1 + 0.6, centre.2), (0.2, 0.2, 0.2), 0.02, 6);
         // Only an ancient city's shriekers warn, and call the warden.
-        if blocks.property(state, "can_summon") != Some("true") || shared.rules.difficulty() == 0 {
+        if blocks.property(state, "can_summon") != Some("true") || shared.rules.difficulty() == 0 || !shared.rules.on(crate::gamerules::rule::SPAWN_WARDENS) {
             return;
         }
         let level = {

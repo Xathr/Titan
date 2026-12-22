@@ -39,6 +39,10 @@ pub struct Raw {
     pub blocks: Vec<(Pos, usize, bool)>,
     /// The loot tables of the chests and barrels that have one, by position.
     pub loot: HashMap<Pos, String>,
+    /// What else blocks hold, by position, as the server wrote it (`=<nbt>`).
+    pub data: HashMap<Pos, Arc<str>>,
+    /// The entities a pack's template comes with, spelled out: the block, the spot within it, and its data.
+    pub entities: Vec<(Pos, String)>,
     /// Markers: notes at places in the template for the code that places it.
     pub markers: Vec<(Pos, String)>,
     /// The creatures it comes with: where, and what kind.
@@ -79,10 +83,27 @@ fn inflate(packed: &[u8]) -> String {
     text
 }
 
+/// Whether the game has a template of this name (without `minecraft:`).
+pub fn has(name: &str) -> bool {
+    index().parts.contains_key(name)
+}
+
 /// Every block state any template places.
 pub fn all_states() -> Vec<String> {
     let (at, len) = index().states;
-    inflate(&PACKED[at..at + len]).lines().map(str::to_owned).collect()
+    let mut all: Vec<String> = inflate(&PACKED[at..at + len]).lines().map(str::to_owned).collect();
+    for text in crate::packs::get().into_iter().flat_map(|o| o.templates.values()) {
+        for line in text.lines() {
+            match line.split_once(' ') {
+                Some(("P", state)) => all.push(state.to_owned()),
+                Some(("J", rest)) => all.extend(rest.rsplit(' ').next().map(str::to_owned)),
+                _ => {}
+            }
+        }
+    }
+    all.sort_unstable();
+    all.dedup();
+    all
 }
 
 fn direction(name: &str) -> u8 {
@@ -99,9 +120,16 @@ pub fn raw(name: &str) -> Option<Arc<Raw>> {
     if let Some(found) = KEEP.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(name) {
         return Some(found.clone());
     }
-    let &(at, len) = index().parts.get(name)?;
-    let mut raw = Raw { size: (0, 0, 0), palette: Vec::new(), other_palettes: Vec::new(), blocks: Vec::new(), loot: HashMap::new(), creatures: Vec::new(), markers: Vec::new(), jigsaws: Vec::new() };
-    for line in inflate(&PACKED[at..at + len]).lines() {
+    let extra = crate::packs::get().and_then(|o| o.templates.get(name));
+    let text = match extra {
+        Some(text) => text.clone(),
+        None => {
+            let &(at, len) = index().parts.get(name)?;
+            inflate(&PACKED[at..at + len])
+        }
+    };
+    let mut raw = Raw { size: (0, 0, 0), palette: Vec::new(), other_palettes: Vec::new(), blocks: Vec::new(), loot: HashMap::new(), data: HashMap::new(), entities: Vec::new(), creatures: Vec::new(), markers: Vec::new(), jigsaws: Vec::new() };
+    for line in text.lines() {
         let mut parts = line.split(' ');
         let kind = parts.next().unwrap_or("");
         match kind {
@@ -124,6 +152,18 @@ pub fn raw(name: &str) -> Option<Arc<Raw>> {
                     raw.loot.insert(pos, table.to_owned());
                 }
                 raw.blocks.push((pos, state, data));
+            }
+            // `D x y z <nbt>` and `C x y z <dx> <dy> <dz> <nbt>`: the rest of the line is kept as it is.
+            "D" | "C" => {
+                let mut words = line.splitn(5, ' ').skip(1);
+                let mut int = || words.next().and_then(|p| p.parse::<i32>().ok()).unwrap_or(0);
+                let pos = (int(), int(), int());
+                let rest = words.next().unwrap_or("");
+                if kind == "D" {
+                    raw.data.insert(pos, format!("={rest}").into());
+                } else {
+                    raw.entities.push((pos, rest.to_owned()));
+                }
             }
             "M" => {
                 let mut int = || parts.next().and_then(|p| p.parse::<i32>().ok()).unwrap_or(0);

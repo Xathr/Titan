@@ -4,7 +4,7 @@
 
 #![allow(unused_mut, unused_variables, unused_assignments, unused_labels, clippy::all, clippy::pedantic)]
 
-use super::{Ctx, MIN_Y, Region, Wg};
+use super::{Ctx, low_y, Region, Wg};
 use crate::monument::{DOWN, EAST, Graph, Kind, Monument, NORTH, SOUTH, UP, WEST};
 use crate::structure::{Bounds, Piece};
 use crate::surface::{AIR, Palette};
@@ -38,7 +38,7 @@ impl M<'_> {
     }
 
     fn inside(&self, p: (i32, i32, i32)) -> bool {
-        p.0 >= self.chunk.0 && p.0 <= self.chunk.0 + 15 && p.2 >= self.chunk.1 && p.2 <= self.chunk.1 + 15 && p.1 > MIN_Y && self.region.can_write(p.0, p.1, p.2)
+        p.0 >= self.chunk.0 && p.0 <= self.chunk.0 + 15 && p.2 >= self.chunk.1 && p.2 <= self.chunk.1 + 15 && p.1 > low_y() && self.region.can_write(p.0, p.1, p.2)
     }
 
     fn get(&self, x: i32, y: i32, z: i32) -> u16 {
@@ -130,7 +130,7 @@ impl M<'_> {
         }
         let id = self.id(spec);
         let mut y = p.1;
-        while y > MIN_Y + 1 {
+        while y > low_y() + 1 {
             let here = self.region.get(p.0, y, p.2);
             let name = self.ctx.name(here);
             if !(matches!(name, "air" | "cave_air" | "void_air" | "water" | "lava" | "glow_lichen" | "seagrass" | "tall_seagrass") || here == AIR) {

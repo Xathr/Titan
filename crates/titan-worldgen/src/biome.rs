@@ -260,22 +260,61 @@ end_barrens 0 0 0 0 0 0 0 0 0 0 0 0 0",
         )
     }
 
+    /// A table of biomes chosen some other way than by climate: all it gives is their names.
+    pub fn of_names(names: &[String]) -> Self {
+        Self::made(names.iter().map(|n| (n.as_str(), [0; 13])))
+    }
+
+    /// The biomes of a `multi_noise` source written out: each with its `parameters`, a number
+    /// or a range of them for each part of the climate.
+    pub fn of_json(biomes: &[serde_json::Value]) -> Self {
+        // `Climate.quantizeCoord`.
+        let whole = |v: &serde_json::Value| (v.as_f64().unwrap_or(0.0) as f32 * 10_000.0) as i64;
+        Self::made(biomes.iter().map(|b| {
+            let p = &b["parameters"];
+            let mut numbers = [0; 13];
+            for (i, key) in ["temperature", "humidity", "continentalness", "erosion", "depth", "weirdness"].into_iter().enumerate() {
+                let (low, high) = match &p[key] {
+                    serde_json::Value::Array(l) if l.len() == 2 => (whole(&l[0]), whole(&l[1])),
+                    serde_json::Value::Object(o) => (whole(o.get("min").unwrap_or(&serde_json::Value::Null)), whole(o.get("max").unwrap_or(&serde_json::Value::Null))),
+                    one => (whole(one), whole(one)),
+                };
+                (numbers[i * 2], numbers[i * 2 + 1]) = (low, high);
+            }
+            numbers[12] = whole(&p["offset"]);
+            (crate::packs::text(b, "biome"), numbers)
+        }))
+    }
+
     fn parse(text: &str) -> Self {
-        let mut names: Vec<String> = Vec::new();
-        let mut entries = Vec::new();
-        for (index, line) in text.lines().enumerate() {
+        Self::made(text.lines().map(|line| {
             let mut parts = line.split(' ');
             let name = parts.next().expect("biome name");
-            let numbers: Vec<i64> = parts.map(|p| p.parse().expect("number")).collect();
-            assert_eq!(numbers.len(), 13, "line {index}");
+            let mut numbers = [0; 13];
+            for (n, p) in numbers.iter_mut().zip(parts) {
+                *n = p.parse().expect("number");
+            }
+            (name, numbers)
+        }))
+    }
+
+    fn made<'a>(list: impl Iterator<Item = (&'a str, [i64; 13])>) -> Self {
+        let mut names: Vec<String> = Vec::new();
+        let mut entries = Vec::new();
+        for (name, numbers) in list {
+            let name = name.strip_prefix("minecraft:").unwrap_or(name);
             let biome = names.iter().position(|n| n == name).unwrap_or_else(|| {
                 names.push(name.to_owned());
                 names.len() - 1
             }) as u16;
             let ranges = std::array::from_fn(|i| (numbers[i * 2], numbers[i * 2 + 1]));
-            entries.push((index, Entry { ranges, offset: numbers[12], biome }));
+            entries.push(Entry { ranges, offset: numbers[12], biome });
         }
-        let entries: Vec<Entry> = entries.into_iter().map(|(_, e)| e).collect();
+        if entries.is_empty() {
+            crate::packs::fault("a list of biomes is empty".to_owned());
+            names.push("plains".to_owned());
+            entries.push(Entry { ranges: [(0, 0); 6], offset: 0, biome: 0 });
+        }
         let tree = RTree::new(&entries);
         Self { names, entries, tree, id: NEXT_TABLE_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed) }
     }
@@ -356,7 +395,7 @@ impl Climate {
 
     /// The climate of the world made by the settings of this name.
     pub fn of(data: &Data, world: &mut World<'_>, settings: &str) -> Self {
-        let router = &data.settings(settings).expect("noise settings")["noise_router"];
+        let router = &data.settings_or_usual(settings)["noise_router"];
         let mut get = |key: &str| match &router[key] {
             serde_json::Value::String(name) => world.function(name),
             inline => world.inline(inline),

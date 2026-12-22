@@ -430,8 +430,8 @@ fn old_dimension(kind: &str) -> i32 {
 }
 
 /// LOGIN → 1.15's: the world by number and the level type instead of the worlds and their kinds.
-/// Returns the packet and the world's number.
-fn login(p: &[u8]) -> Result<(Vec<u8>, i32)> {
+/// Returns the packet, and the world's number and name.
+fn login(p: &[u8]) -> Result<(Vec<u8>, (i32, String))> {
     let mut r = Reader::new(p);
     let mut w = Writer::with_capacity(64);
     w.i32(r.i32()?); // entity
@@ -442,7 +442,7 @@ fn login(p: &[u8]) -> Result<(Vec<u8>, i32)> {
     }
     nbt::skip_named_optional(&mut r)?; // their kinds
     let kind = r.string()?;
-    r.string()?; // the world's own name
+    let name = r.string()?.to_owned();
     let dimension = old_dimension(kind);
     w.i32(dimension);
     w.i64(r.i64()?); // hashed seed
@@ -452,14 +452,14 @@ fn login(p: &[u8]) -> Result<(Vec<u8>, i32)> {
     let (_debug, flat) = (r.bool()?, r.bool()?);
     w.string(if flat { "flat" } else { "default" });
     w.varint(view).bool(reduced_debug).bool(respawn_screen);
-    Ok((w.into_inner(), dimension))
+    Ok((w.into_inner(), (dimension, name)))
 }
 
-/// RESPAWN → 1.15's. Returns the packet and the world's number.
-fn respawn(p: &[u8]) -> Result<(Vec<u8>, i32)> {
+/// RESPAWN → 1.15's. Returns the packet, and the world's number and name.
+fn respawn(p: &[u8]) -> Result<(Vec<u8>, (i32, String))> {
     let mut r = Reader::new(p);
     let kind = r.string()?;
-    r.string()?; // the world's own name
+    let name = r.string()?.to_owned();
     let dimension = old_dimension(kind);
     let mut w = Writer::with_capacity(32);
     w.i32(dimension);
@@ -468,7 +468,7 @@ fn respawn(p: &[u8]) -> Result<(Vec<u8>, i32)> {
     r.u8()?; // the game mode before
     let (_debug, flat) = (r.bool()?, r.bool()?);
     w.string(if flat { "flat" } else { "default" });
-    Ok((w.into_inner(), dimension))
+    Ok((w.into_inner(), (dimension, name)))
 }
 
 /// `values`, each `bits` wide, packed end to end the way 1.15 packs them (one may run on into
@@ -1064,11 +1064,13 @@ pub struct V1_16To1_15 {
     kinds: HashMap<i32, Kind>,
     /// Whether the player holds sneak: 1.16 is told with each use of an entity.
     sneaking: bool,
+    /// The world the player is in: 1.15's number for it, and its own name.
+    world: (i32, String),
 }
 
 impl V1_16To1_15 {
     pub fn new(to: i32) -> Self {
-        Self { to, kinds: HashMap::new(), sneaking: false }
+        Self { to, kinds: HashMap::new(), sneaking: false, world: (0, String::new()) }
     }
 
     fn play_clientbound(&mut self, pkt: &mut Packet, out: &mut Vec<Packet>) -> TResult {
@@ -1085,11 +1087,22 @@ impl V1_16To1_15 {
             LEVEL_PARTICLES => level_particles(p).map_err(e)?,
             LOGIN => {
                 self.kinds.clear();
-                login(p).map_err(e)?.0
+                let (packet, world) = login(p).map_err(e)?;
+                self.world = world;
+                packet
             }
             RESPAWN => {
                 self.kinds.clear();
-                respawn(p).map_err(e)?.0
+                let (packet, world) = respawn(p).map_err(e)?;
+                // 1.15 only begins a world anew when its number changes: into another of the
+                // same number, players go by way of a third.
+                if world.0 == self.world.0 && world.1 != self.world.1 {
+                    let mut between = packet.clone();
+                    between[..4].copy_from_slice(&if world.0 == 0 { -1i32 } else { 0 }.to_be_bytes());
+                    out.push(Packet { id, payload: between.into() });
+                }
+                self.world = world;
+                packet
             }
             ADD_ENTITY | ADD_MOB => {
                 let (entity, kind, packet) = add_entity(p, pkt.id == ADD_MOB).map_err(e)?;

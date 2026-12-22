@@ -1,9 +1,10 @@
 //! Workstations that make something: the stonecutter, the smithing table,
 //! the grindstone and the anvil. Each has input slots and a result slot.
 
-use std::sync::OnceLock;
+use std::sync::Arc;
 
-use crate::iteminfo::durability;
+use crate::crafting::{Kind, Recipe, Table};
+use crate::iteminfo::uses;
 use crate::menu::Stack;
 
 /// Which workstation a window belongs to.
@@ -13,7 +14,11 @@ pub enum Station {
     Grindstone,
     Stonecutter,
     Smithing,
-    /// A window whose slots only hold items (loom, cartography table, ...).
+    /// A banner, a dye and perhaps a pattern to go by, and the banner with it on.
+    Loom,
+    /// A map, what is done to it (paper, glass or an empty map), and what comes of that.
+    Cartography,
+    /// A window whose slots only hold items.
     Plain,
     /// A villager's trading window: two payments and what they buy.
     Merchant,
@@ -29,6 +34,8 @@ impl Station {
             "stonecutter" => Self::Stonecutter,
             "smithing_table" => Self::Smithing,
             "enchanting_table" => Self::Enchanting,
+            "loom" => Self::Loom,
+            "cartography_table" => Self::Cartography,
             _ => Self::Plain,
         }
     }
@@ -38,62 +45,25 @@ impl Station {
     }
 }
 
-/// A smithing upgrade: the templates, bases and additions it takes, and what it makes.
-type Upgrade = (Vec<i32>, Vec<i32>, Vec<i32>, i32);
-
-struct Data {
-    /// Stonecutter: the items that can go in, what comes out and how many.
-    cuts: Vec<(Vec<i32>, i32, i32)>,
-    /// Smithing: templates, bases, additions and the result.
-    upgrades: Vec<Upgrade>,
-}
-
-fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        let ids = |s: &str| s.split(',').filter_map(|i| i.trim().parse::<i32>().ok()).collect::<Vec<_>>();
-        let (mut cuts, mut upgrades) = (Vec::new(), Vec::new());
-        for line in include_str!("../data/stations.txt").lines() {
-            let parts: Vec<&str> = line[1..].split('|').map(str::trim).collect();
-            match (line.as_bytes().first(), parts.as_slice()) {
-                (Some(b'c'), [from, to]) => {
-                    let mut to = to.split(' ').filter_map(|n| n.parse::<i32>().ok());
-                    if let (Some(result), Some(count)) = (to.next(), to.next()) {
-                        cuts.push((ids(from), result, count));
-                    }
-                }
-                (Some(b'm'), [template, base, addition, result]) => {
-                    if let Ok(result) = result.parse() {
-                        upgrades.push((ids(template), ids(base), ids(addition), result));
-                    }
-                }
-                _ => {}
-            }
-        }
-        Data { cuts, upgrades }
-    })
-}
-
 /// What a stonecutter offers for an item, in the order the client lists it.
-pub fn cuts(item: i32) -> Vec<(i32, i32)> {
-    data().cuts.iter().filter(|(from, _, _)| from.contains(&item)).map(|(_, result, count)| (*result, *count)).collect()
+pub fn cuts(item: i32) -> Vec<Arc<Recipe>> {
+    let table = crate::crafting::table();
+    table.cuts.iter().map(|i| &table.list[*i]).filter(|r| matches!(&r.kind, Kind::Cut(from) if from.has(item))).cloned().collect()
 }
 
-const DAMAGE: u8 = 3;
-const CUSTOM_NAME: u8 = 6;
-
-fn read_varint(bytes: &[u8]) -> Option<(u32, usize)> {
-    let (mut value, mut at) = (0u32, 0);
-    loop {
-        let b = *bytes.get(at)?;
-        value |= u32::from(b & 0x7F) << (7 * at);
-        at += 1;
-        if b & 0x80 == 0 {
-            return Some((value, at));
+/// The recipe a stonecutter or smithing table goes by for what is in it, and what it makes.
+pub fn recipe(station: Station, inputs: &[Stack], pick: i32) -> Option<(Arc<Recipe>, Stack)> {
+    match (station, inputs) {
+        (Station::Stonecutter, [input, ..]) if !input.is_empty() => {
+            let r = usize::try_from(pick).ok().and_then(|p| cuts(input.item).get(p).cloned())?;
+            let made = r.made.stack();
+            Some((r, made))
         }
-        if at > 4 {
-            return None;
+        (Station::Smithing, [template, base, addition, ..]) => {
+            let table = crate::crafting::table();
+            table.smithing.iter().find_map(|i| Some((table.list[*i].clone(), table.list[*i].smiths(template, base, addition)?)))
         }
+        _ => None,
     }
 }
 
@@ -105,6 +75,67 @@ fn write_varint(out: &mut Vec<u8>, mut v: u32) {
     out.push(v as u8);
 }
 
+/// The patterns a loom offers (their numbers), in the order the client lists them: those any
+/// banner may have, or the one the pattern lying in it is for.
+pub fn patterns_for(item: &Stack) -> Vec<i32> {
+    static TAGS: std::sync::OnceLock<Vec<(&'static str, Vec<i32>)>> = std::sync::OnceLock::new();
+    let tags = TAGS.get_or_init(|| {
+        let text = include_str!("../data/tags.txt").split_once("[banner_pattern]\n").map_or("", |t| t.1);
+        text.lines().take_while(|l| !l.starts_with('[')).map(|l| {
+            let mut words = l.split(' ');
+            (words.next().unwrap_or(""), words.filter_map(|w| w.parse().ok()).collect())
+        }).collect()
+    });
+    let tag = if item.is_empty() {
+        "no_item_required".to_owned()
+    } else {
+        match crate::drops::item_name(item.item).and_then(|n| n.strip_suffix("_banner_pattern")) {
+            Some(name) => format!("pattern_item/{name}"),
+            None => return Vec::new(),
+        }
+    };
+    let mut all = tags.iter().find(|t| t.0 == tag).map_or_else(Vec::new, |t| t.1.clone());
+    // And what the packs add to it.
+    if crate::extras::get().has_tags("banner_pattern") {
+        for (name, ids) in crate::extras::get().tags("banner_pattern", &|n| crate::config_data::registry_entry_id("banner_pattern", n)) {
+            if name == tag {
+                all.extend(ids.into_iter().filter(|i| !all.contains(i)).collect::<Vec<_>>());
+            }
+        }
+    }
+    all
+}
+
+/// Whether a thing may lie in an input slot of a loom or cartography table.
+pub fn fits(station: Station, i: usize, item: &Stack) -> bool {
+    let Some(name) = crate::drops::item_name(item.item) else { return false };
+    match (station, i) {
+        (Station::Loom, 0) => name.ends_with("_banner"),
+        (Station::Loom, 1) => crate::crafting::dye(item.item).is_some(),
+        (Station::Loom, _) => name.ends_with("_banner_pattern"),
+        (Station::Cartography, 0) => crate::maps::id_of(&item.to_raw()).is_some(),
+        (Station::Cartography, _) => matches!(name, "paper" | "map" | "glass_pane"),
+        _ => true,
+    }
+}
+
+/// What a map becomes on a cartography table (`setupResultSlot`): of more land with paper,
+/// as it is for good with a pane of glass, two of it with an empty map. `maps` is what is
+/// known of the maps there: the number of each, its scale and whether it is locked.
+pub fn charted(map: &Stack, with: &Stack, maps: &[(i32, u8, bool)]) -> Stack {
+    if map.is_empty() || with.is_empty() {
+        return Stack::EMPTY;
+    }
+    let Some((_, scale, locked)) = crate::maps::id_of(&map.to_raw()).and_then(|id| maps.iter().find(|m| m.0 == id)).copied() else { return Stack::EMPTY };
+    let one = Stack { count: 1, ..map.clone() };
+    match crate::drops::item_name(with.item) {
+        Some("paper") if !locked && scale < 4 && crate::drops::item_name(map.item) == Some("filled_map") => crate::crafting::map_to_finish(&one, 1),
+        Some("glass_pane") if !locked => crate::crafting::map_to_finish(&one, 0),
+        Some("map") => Stack { count: 2, ..one },
+        _ => Stack::EMPTY,
+    }
+}
+
 /// What the inputs make, and what it costs in levels (anvil only).
 /// `pick` is the stonecutter's chosen option; `rename` the anvil's text box.
 pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str>) -> (Stack, i32) {
@@ -112,28 +143,14 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
     let slot = |i: usize| inputs.get(i).cloned().unwrap_or(Stack::EMPTY);
     match station {
         // A villager's window works out its result from the villager's offers.
-        Station::Plain | Station::Merchant | Station::Enchanting => none,
-        Station::Stonecutter => {
-            let input = slot(0);
-            if input.is_empty() {
-                return none;
-            }
-            match usize::try_from(pick).ok().and_then(|p| cuts(input.item).get(p).copied()) {
-                Some((item, count)) => (Stack::new(item, count), 0),
-                None => none,
-            }
+        // What a cartography table makes goes by the map too ([`charted`]).
+        Station::Plain | Station::Merchant | Station::Enchanting | Station::Cartography => none,
+        Station::Loom => {
+            let (banner, dye) = (slot(0), slot(1));
+            let pattern = usize::try_from(pick).ok().and_then(|p| patterns_for(&slot(2)).get(p).copied());
+            pattern.filter(|_| !banner.is_empty() && !dye.is_empty()).and_then(|p| crate::crafting::woven(&banner, &dye, p)).map_or(none, |made| (made, 0))
         }
-        Station::Smithing => {
-            let (template, base, addition) = (slot(0), slot(1), slot(2));
-            if template.is_empty() || base.is_empty() || addition.is_empty() {
-                return none;
-            }
-            match data().upgrades.iter().find(|(t, b, a, _)| t.contains(&template.item) && b.contains(&base.item) && a.contains(&addition.item)) {
-                // The upgraded item keeps its wear, name and enchantments.
-                Some((_, _, _, item)) => (Stack { item: *item, count: 1, data: base.data.clone() }, 0),
-                None => trim(&template, &base, &addition).map_or(none, |made| (made, 0)),
-            }
-        }
+        Station::Stonecutter | Station::Smithing => recipe(station, inputs, pick).map_or(none, |(_, made)| (made, 0)),
         Station::Grindstone => grindstone(&slot(0), &slot(1)),
         Station::Anvil => anvil(&slot(0), &slot(1), rename).map_or(none, |(made, cost, _)| (made, cost)),
     }
@@ -141,47 +158,6 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
 
 /// `GrindstoneMenu.createResult`: an item (or two of a kind, their uses put
 /// together with 5% on top) with all but its curses taken off.
-/// An armour trim (`SmithingTrimRecipe`): a trim template, a piece of armour
-/// and a material (an ingot, a gem, quartz, redstone, amethyst, resin) give
-/// the piece with that pattern in that material, as the `trim` component.
-fn trim(template: &Stack, base: &Stack, addition: &Stack) -> Option<Stack> {
-    const TRIM: i32 = 59;
-    let pattern = crate::drops::item_name(template.item)?.strip_suffix("_armor_trim_smithing_template")?;
-    let armour = crate::drops::item_name(base.item)?;
-    if !["_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|p| armour.ends_with(p)) {
-        return None;
-    }
-    let material = match crate::drops::item_name(addition.item)? {
-        "amethyst_shard" => "amethyst",
-        "copper_ingot" => "copper",
-        "diamond" => "diamond",
-        "emerald" => "emerald",
-        "gold_ingot" => "gold",
-        "iron_ingot" => "iron",
-        "lapis_lazuli" => "lapis",
-        "netherite_ingot" => "netherite",
-        "quartz" => "quartz",
-        "redstone" => "redstone",
-        "resin_brick" => "resin",
-        _ => return None,
-    };
-    let material = crate::config_data::registry_entry_id("trim_material", material)?;
-    let pattern = crate::config_data::registry_entry_id("trim_pattern", pattern)?;
-    // The patch the piece had (how many components it adds and takes away,
-    // then those added, then those taken away), with the trim added first.
-    let (added, a) = read_varint(&base.data).unwrap_or((0, 0));
-    let (removed, b) = base.data.get(a..).and_then(read_varint).unwrap_or((0, 0));
-    let entries = base.data.get(a + b..).unwrap_or(&[]);
-    let mut data = Vec::new();
-    write_varint(&mut data, added + 1);
-    write_varint(&mut data, removed);
-    write_varint(&mut data, TRIM as u32);
-    write_varint(&mut data, material as u32 + 1);
-    write_varint(&mut data, pattern as u32 + 1);
-    data.extend_from_slice(entries);
-    Some(Stack { item: base.item, count: 1, data })
-}
-
 fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
     use crate::enchant;
     let none = (Stack::EMPTY, 0);
@@ -189,7 +165,7 @@ fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
         (true, true) => return none,
         (false, true) => (a, None),
         (true, false) => (b, None),
-        (false, false) if a.item == b.item && durability(a.item).is_some() => (a, Some(b)),
+        (false, false) if a.item == b.item && uses(a).is_some() => (a, Some(b)),
         _ => return none,
     };
     if !enchant::understood(one) || other.is_some_and(|o| !enchant::understood(o)) {
@@ -200,7 +176,7 @@ fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
     let mut made = one.clone();
     if let Some(other) = other {
         // Nothing to do for two plain, unworn items.
-        let max = durability(one.item).unwrap_or(0);
+        let max = uses(one).unwrap_or(0);
         let left = (max - enchant::damage(one).min(max)) + (max - enchant::damage(other).min(max)) + max * 5 / 100;
         made = enchant::with_damage(&Stack { count: 1, ..made }, max.saturating_sub(left));
         for c in curse(enchant::of(other)) {
@@ -237,8 +213,8 @@ pub fn anvil(a: &Stack, b: &Stack, rename: Option<&str>) -> Option<(Stack, i32, 
     let mut material = 0;
     if !b.is_empty() {
         let book = crate::drops::item_name(b.item) == Some("enchanted_book");
-        let max = durability(a.item);
-        if let (Some(max), true) = (max, crate::iteminfo::mends(a.item, b.item)) {
+        let max = uses(a);
+        if let (Some(max), true) = (max, crate::iteminfo::mended_by(a, b)) {
             // Each piece of the material gives a quarter of the tool's life back.
             let mut damage = enchant::damage(&result);
             let mut repair = damage.min(max / 4);
@@ -348,8 +324,10 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
     match station {
         Station::Plain | Station::Merchant | Station::Enchanting => {}
         Station::Stonecutter => inputs.iter_mut().take(1).for_each(one_less),
+        // (The pattern to go by is not used up.)
+        Station::Loom | Station::Cartography => inputs.iter_mut().take(2).for_each(one_less),
         Station::Smithing => inputs.iter_mut().for_each(one_less),
-        Station::Anvil if inputs.len() >= 2 && crate::iteminfo::mends(inputs[0].item, inputs[1].item) => {
+        Station::Anvil if inputs.len() >= 2 && crate::iteminfo::mended_by(&inputs[0], &inputs[1]) => {
             // Only as much material as the mending took.
             let used = anvil(&inputs[0], &inputs[1], None).map_or(inputs[1].count, |(_, _, used)| used);
             inputs[0] = Stack::EMPTY;
@@ -364,37 +342,28 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
 
 /// The body of the packet that tells a client what stonecutters cut and what
 /// may go in each smithing and furnace slot.
-pub fn recipes_packet() -> Vec<u8> {
+pub fn recipes_packet(table: &Table) -> Vec<u8> {
     fn string(out: &mut Vec<u8>, s: &str) {
         write_varint(out, s.len() as u32);
         out.extend_from_slice(s.as_bytes());
     }
-    fn items(out: &mut Vec<u8>, ids: &[i32]) {
-        write_varint(out, ids.len() as u32);
-        for id in ids {
-            write_varint(out, *id as u32);
+    let mut sets: [(&str, Vec<i32>); 9] = ["smithing_template", "smithing_base", "smithing_addition", "furnace_input", "blast_furnace_input", "smoker_input", "campfire_input", "brewing_input", "brewing_reagent"].map(|n| (n, Vec::new()));
+    for r in table.smithing.iter().map(|i| &table.list[*i]) {
+        let (template, base, addition) = match &r.kind {
+            Kind::Upgrade { template, base, addition } => (template.as_ref(), base, addition.as_ref()),
+            Kind::Trim { template, base, addition, .. } => (Some(template), base, Some(addition)),
+            _ => continue,
+        };
+        for (set, takes) in sets.iter_mut().zip([template, Some(base), addition]) {
+            set.1.extend(takes.into_iter().flat_map(|t| &t.items));
         }
     }
-    let d = data();
-    let mut sets: Vec<(&str, Vec<i32>)> = vec![("smithing_template", Vec::new()), ("smithing_base", Vec::new()), ("smithing_addition", Vec::new())];
-    for (template, base, addition, _) in &d.upgrades {
-        sets[0].1.extend(template);
-        sets[1].1.extend(base);
-        sets[2].1.extend(addition);
+    for place in 0..4 {
+        sets[3 + place].1.extend(table.cooked(place));
     }
-    // And what armour trims take: the trim templates, the pieces of armour, the materials.
-    for id in 0..4096 {
-        let Some(name) = crate::drops::item_name(id) else { continue };
-        if name.ends_with("_armor_trim_smithing_template") {
-            sets[0].1.push(id);
-        } else if ["_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|p| name.ends_with(p)) {
-            sets[1].1.push(id);
-        } else if matches!(name, "amethyst_shard" | "copper_ingot" | "diamond" | "emerald" | "gold_ingot" | "iron_ingot" | "lapis_lazuli" | "netherite_ingot" | "quartz" | "redstone" | "resin_brick") {
-            sets[2].1.push(id);
-        }
-    }
-    for (name, kind) in [("furnace_input", 0), ("blast_furnace_input", 1), ("smoker_input", 2)] {
-        sets.push((name, crate::smelting::inputs(kind)));
+    for r in crate::effects::recipes() {
+        sets[7].1.push(r.input.0);
+        sets[8].1.push(r.reagent);
     }
     let mut out = Vec::new();
     write_varint(&mut out, sets.len() as u32);
@@ -402,20 +371,14 @@ pub fn recipes_packet() -> Vec<u8> {
         ids.sort_unstable();
         ids.dedup();
         string(&mut out, &format!("minecraft:{name}"));
-        items(&mut out, &ids);
+        write_varint(&mut out, ids.len() as u32);
+        ids.iter().for_each(|id| write_varint(&mut out, *id as u32));
     }
-    write_varint(&mut out, d.cuts.len() as u32);
-    for (from, result, count) in &d.cuts {
-        // The ingredient as a list of items (one more than its length, then the items).
-        write_varint(&mut out, from.len() as u32 + 1);
-        for id in from {
-            write_varint(&mut out, *id as u32);
-        }
-        // What the button shows: an item stack.
-        out.push(5);
-        write_varint(&mut out, *result as u32);
-        write_varint(&mut out, *count as u32);
-        out.extend_from_slice(&[0, 0]);
+    write_varint(&mut out, table.cuts.len() as u32);
+    for r in table.cuts.iter().map(|i| &table.list[*i]) {
+        let Kind::Cut(from) = &r.kind else { continue };
+        crate::recipebook::holders(&mut out, from);
+        crate::recipebook::stack_shown(&mut out, r.made.item.unwrap_or(0), r.made.count, &r.made);
     }
     out
 }
@@ -431,9 +394,9 @@ mod tests {
     #[test]
     fn a_stonecutter_offers_what_the_game_does() {
         let options = cuts(item("stone"));
-        assert!(options.contains(&(item("stone_slab"), 2)));
-        assert!(options.contains(&(item("stone_stairs"), 1)));
-        let pick = options.iter().position(|o| *o == (item("stone_slab"), 2)).unwrap() as i32;
+        let at = |name: &str, count| options.iter().position(|r| (r.made.item, r.made.count) == (Some(item(name)), count));
+        assert!(at("stone_stairs", 1).is_some());
+        let pick = at("stone_slab", 2).unwrap() as i32;
         assert_eq!(result(Station::Stonecutter, &[Stack::new(item("stone"), 5)], pick, None).0, Stack::new(item("stone_slab"), 2));
         assert!(result(Station::Stonecutter, &[Stack::new(item("stone"), 5)], -1, None).0.is_empty(), "nothing chosen yet");
         assert!(cuts(item("dirt")).is_empty());
@@ -495,7 +458,7 @@ mod tests {
     #[test]
     fn a_grindstone_and_an_anvil_join_two_worn_tools() {
         let pick = item("iron_pickaxe");
-        let max = durability(pick).unwrap();
+        let max = crate::iteminfo::durability(pick).unwrap();
         let (a, b) = (build(pick, max - 50, None), build(pick, max - 30, None));
         let (ground, _) = result(Station::Grindstone, &[a.clone(), b.clone()], 0, None);
         assert_eq!(read(&ground), Some((max - (80 + max * 5 / 100), None)));
@@ -510,7 +473,7 @@ mod tests {
     #[test]
     fn an_anvil_mends_with_the_right_material_and_uses_only_what_it_needs() {
         let pick = item("iron_pickaxe");
-        let max = durability(pick).unwrap();
+        let max = crate::iteminfo::durability(pick).unwrap();
         let worn = build(pick, max / 2, None);
         let (mended, cost) = result(Station::Anvil, &[worn.clone(), Stack::new(item("iron_ingot"), 10)], 0, None);
         assert_eq!((read(&mended), cost), (Some((0, None)), 3), "each ingot gives a quarter back, rounded down, so half takes three");
@@ -523,42 +486,18 @@ mod tests {
 
     #[test]
     fn the_recipes_packet_lists_every_cut() {
-        let body = recipes_packet();
-        assert_eq!(body[0], 6, "six item sets");
-        assert!(body.len() > 2000);
+        let table = crate::crafting::table();
+        assert_eq!(table.packet[0], 9, "nine item sets");
+        assert!(table.packet.len() > 2000);
     }
 }
 
 /// The `minecraft:container` data component: what a shulker box item holds.
+#[cfg(test)]
 const CONTAINER: u32 = 78;
 
-/// How many bytes the extra data at the start of `bytes` takes, if it is
-/// only what the server understands (nothing, wear, a name).
-fn patch_len(bytes: &[u8]) -> Option<usize> {
-    let (added, mut at) = read_varint(bytes)?;
-    let (removed, used) = read_varint(&bytes[at..])?;
-    at += used;
-    if removed != 0 {
-        return None;
-    }
-    for _ in 0..added {
-        let (kind, used) = read_varint(&bytes[at..])?;
-        at += used;
-        match u8::try_from(kind).ok()? {
-            DAMAGE => at += read_varint(&bytes[at..])?.1,
-            CUSTOM_NAME => {
-                if *bytes.get(at)? != 8 {
-                    return None;
-                }
-                at += 3 + usize::from(u16::from_be_bytes([*bytes.get(at + 1)?, *bytes.get(at + 2)?]));
-            }
-            _ => return None,
-        }
-    }
-    (at <= bytes.len()).then_some(at)
-}
-
 /// A shulker box item holding `contents`: one plain item if it is empty.
+#[cfg(test)]
 pub fn pack_box(item: i32, contents: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
     out.push(1);
@@ -585,50 +524,23 @@ pub fn pack_box(item: i32, contents: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// What a shulker box item holds: `slots` stacks. `None` if the item carries
-/// something the server cannot read (it is then left alone, not emptied).
+/// What a shulker box item (or a chest given with things in it) holds: `slots` stacks. `None` if
+/// the item carries something the server cannot read (it is then left alone, not emptied).
 pub fn unpack_box(stack: &[u8], slots: usize) -> Option<Vec<Vec<u8>>> {
-    let empty = || vec![vec![0u8]; slots];
-    let (count, mut at) = read_varint(stack)?;
-    if count == 0 {
-        return Some(empty());
-    }
-    at += read_varint(&stack[at..])?.1;
-    let (added, used) = read_varint(&stack[at..])?;
-    at += used;
-    let (removed, used) = read_varint(&stack[at..])?;
-    at += used;
-    if removed != 0 || added > 1 {
+    let mut out = vec![vec![0u8]; slots];
+    let stack = Stack::from_raw(stack);
+    if !stack.is_empty() && !stack.data.is_empty() && crate::components::patch_length(&stack.data) != Some(stack.data.len()) {
         return None;
     }
-    if added == 0 {
-        return Some(empty());
-    }
-    let (kind, used) = read_varint(&stack[at..])?;
-    at += used;
-    if kind != CONTAINER {
-        return None;
-    }
-    let (n, used) = read_varint(&stack[at..])?;
-    at += used;
-    let mut out = empty();
-    for slot in 0..n as usize {
-        let present = *stack.get(at)?;
-        at += 1;
-        if present == 0 {
-            continue;
+    if let Some(Some(held)) = crate::components::own(&stack.data, "container") {
+        for one in crate::script::snbt::entries(&held) {
+            let at = one.get("slot").and_then(crate::nbt::Tag::as_int).and_then(|n| usize::try_from(n).ok());
+            if let Some((place, item)) = at.and_then(|n| out.get_mut(n)).zip(one.get("item").and_then(crate::playerdata::item_from_tag)) {
+                *place = item;
+            }
         }
-        let (item, used) = read_varint(&stack[at..])?;
-        at += used;
-        let (count, used) = read_varint(&stack[at..])?;
-        at += used;
-        let len = patch_len(&stack[at..])?;
-        if let Some(place) = out.get_mut(slot) {
-            *place = Stack { item: item as i32, count: count as i32, data: stack[at..at + len].to_vec() }.to_raw();
-        }
-        at += len;
     }
-    (at == stack.len()).then_some(out)
+    Some(out)
 }
 
 #[cfg(test)]

@@ -32,9 +32,10 @@ use std::path::{Path, PathBuf};
 use tracing::warn;
 
 use crate::section::{SECTION_VOLUME, Section};
-use crate::world::SECTIONS;
 
 const MAGIC: &[u8; 8] = b"TITANRG1";
+/// How many sections a chunk has in them, from 64 below zero up.
+const OLD_SECTIONS: usize = 24;
 /// The region a chunk belongs to: regions are 32 by 32 chunks.
 pub fn region_of(chunk_x: i32, chunk_z: i32) -> (i32, i32) {
     (chunk_x >> 5, chunk_z >> 5)
@@ -150,8 +151,9 @@ pub fn decode_region(
     let mut chunks = Vec::new();
     for _ in 0..count {
         let (x, z) = (r.i32()?, r.i32()?);
-        let mut sections = Vec::with_capacity(SECTIONS);
-        for _ in 0..SECTIONS {
+        // (These files are from before worlds could reach further than the game's own.)
+        let mut sections = Vec::with_capacity(OLD_SECTIONS);
+        for _ in 0..OLD_SECTIONS {
             sections.push(match r.u8()? {
                 0 => {
                     let state = r.u16()?;
@@ -245,11 +247,11 @@ impl Storage {
     ///
     /// A region file that cannot be read is renamed with a `.corrupt` suffix and treated as
     /// empty, so that one bad file never stops the server or gets overwritten by the next save.
-    /// The block entities saved with the chunks are put in `entities`.
-    pub fn load_region(&self, (rx, rz): (i32, i32), state_count: u32, entities: &mut Vec<crate::nbt::Tag>) -> io::Result<Vec<LoadedChunk>> {
+    /// What else is saved with the chunks is put in `besides`.
+    pub fn load_region(&self, (rx, rz): (i32, i32), state_count: u32, besides: &mut crate::anvil::Besides) -> io::Result<Vec<LoadedChunk>> {
         let mca = self.dir.join("region").join(file_name((rx, rz)));
         if mca.exists() {
-            return match fs::read(&mca).map_err(|e| FormatError(e.to_string())).and_then(|bytes| crate::anvil::decode_region_with(&bytes, entities)) {
+            return match fs::read(&mca).map_err(|e| FormatError(e.to_string())).and_then(|bytes| crate::anvil::decode_region_with(&bytes, besides)) {
                 Ok(found) => Ok(found.into_iter().filter(|((x, z), _)| region_of(*x, *z) == (rx, rz)).collect()),
                 Err(err) => {
                     let aside = mca.with_extension("mca.corrupt");
@@ -286,7 +288,7 @@ impl Storage {
     pub fn load_all(&self, state_count: u32) -> io::Result<Vec<LoadedChunk>> {
         let mut chunks = Vec::new();
         for region in self.regions_on_disk()? {
-            chunks.extend(self.load_region(region, state_count, &mut Vec::new())?);
+            chunks.extend(self.load_region(region, state_count, &mut Default::default())?);
         }
         Ok(chunks)
     }
@@ -381,6 +383,7 @@ impl Storage {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::world::section_count;
 
     fn temp_dir(tag: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("titan-test-{}-{tag}", std::process::id()));
@@ -389,7 +392,7 @@ mod tests {
     }
 
     fn sample_sections() -> Vec<Section> {
-        let mut sections = vec![Section::Uniform(0); SECTIONS];
+        let mut sections = vec![Section::Uniform(0); section_count()];
         // Two states: a one-bit palette.
         sections[0].set(5, 1);
         sections[0].set(4095, 1);
@@ -419,7 +422,7 @@ mod tests {
     #[test]
     fn regions_round_trip_every_section_kind() {
         let a = sample_sections();
-        let b = vec![Section::Uniform(3); SECTIONS];
+        let b = vec![Section::Uniform(3); section_count()];
         let bytes = encode_region(&[(-3, 40, &a), (7, 0, &b)]);
         let chunks = decode_region(&bytes, 37_840).unwrap();
         assert_eq!(chunks.len(), 2);
@@ -434,7 +437,7 @@ mod tests {
 
     #[test]
     fn storage_is_compact() {
-        let mut sections = vec![Section::Uniform(0); SECTIONS];
+        let mut sections = vec![Section::Uniform(0); section_count()];
         let mut ground = [0u16; SECTION_VOLUME];
         for (i, b) in ground.iter_mut().enumerate() {
             *b = if i < 256 { 88 } else if i < 768 { 10 } else if i < 1024 { 9 } else { 0 };
@@ -496,9 +499,9 @@ mod tests {
         let dir = temp_dir("atomic");
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
-        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[])])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[], 0)])).unwrap();
         // Rewriting replaces the file and leaves no temporary behind.
-        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[]), (3, 4, &sections, &[], &[])])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[], 0), (3, 4, &sections, &[], &[], 0)])).unwrap();
         let names: Vec<_> = fs::read_dir(dir.join("region")).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["r.0.0.mca"]);
         // A temporary file from a crashed save is removed on the next load.
@@ -515,7 +518,7 @@ mod tests {
         let dir = temp_dir("corrupt");
         let storage = Storage::open(&dir).unwrap();
         let sections = sample_sections();
-        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[])])).unwrap();
+        storage.write((0, 0), &mca(&[(1, 2, &sections, &[], &[], 0)])).unwrap();
         fs::write(dir.join("region").join("r.1.0.mca"), b"not a region file").unwrap();
         let chunks = storage.load_all(37_840).unwrap();
         assert_eq!(chunks.len(), 1, "only the intact region loads");
@@ -532,7 +535,7 @@ mod tests {
         let sections = sample_sections();
         fs::write(dir.join("r.0.0.titan"), encode_region(&[(1, 2, &sections)])).unwrap();
         assert_eq!(storage.load_all(37_840).unwrap().len(), 1);
-        storage.write((0, 0), &crate::anvil::encode_region(&[(1, 2, &sections, &[], &[])])).unwrap();
+        storage.write((0, 0), &crate::anvil::encode_region(&[(1, 2, &sections, &[], &[], 0)])).unwrap();
         assert!(!dir.join("r.0.0.titan").exists());
         assert_eq!(storage.load_all(37_840).unwrap().len(), 1);
         fs::remove_dir_all(&dir).unwrap();

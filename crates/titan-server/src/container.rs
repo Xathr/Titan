@@ -7,14 +7,17 @@
 use titan_protocol::packets::play::{BlockEvent, Sound, sound_source, ContainerClick, ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot, Hashed, OpenScreen};
 
 use crate::menu::{Menu, MenuKind, Stack};
+use crate::nbt::Tag;
 
 use crate::blockentity::{CHEST_SLOTS, EMPTY};
-use crate::building::{Hotbar, within_reach};
+use crate::building::Hotbar;
 use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
 
 /// The three- and six-row chests in the menu registry.
 const GENERIC_9X3: i32 = 2;
+/// A chest that is a jukebox's playlist.
+const JUKEBOX_MENU: i32 = 8;
 const GENERIC_9X6: i32 = 5;
 /// The crafting table in the menu registry.
 const CRAFTING_MENU: i32 = 13;
@@ -50,10 +53,15 @@ fn counter_clockwise(facing: &str) -> &'static str {
     }
 }
 
+/// Whether a block of this name is a chest that two make a double one of (not an ender chest).
+pub fn is_chest(name: &str) -> bool {
+    matches!(name, "chest" | "trapped_chest") || name.ends_with("copper_chest")
+}
+
 fn chest_state(shared: &Shared, pos: Pos) -> Option<(u16, String, String)> {
     let state = shared.world.block_at(pos.0, pos.1, pos.2)?;
     let def = shared.world.blocks().def_of(state)?;
-    matches!(shared.world.blocks().name_of(state), "chest" | "trapped_chest").then(|| (state, def.get(state, "facing").unwrap_or("north").to_owned(), def.get(state, "type").unwrap_or("single").to_owned()))
+    is_chest(shared.world.blocks().name_of(state)).then(|| (state, def.get(state, "facing").unwrap_or("north").to_owned(), def.get(state, "type").unwrap_or("single").to_owned()))
 }
 
 /// The chests that make up the container at `pos`, first half first: one for
@@ -78,12 +86,12 @@ fn check_partner(shared: &Shared, parts: Vec<Pos>, facing: &str) -> Option<Vec<P
 }
 
 /// When a chest facing `facing` goes down at `pos`: the type it takes and the
-/// single chest beside it that it joins, if any.
-pub fn join_on_placement(shared: &Shared, pos: Pos, facing: &str) -> Option<(&'static str, Pos)> {
+/// single chest of the same kind (`name`) beside it that it joins, if any.
+pub fn join_on_placement(shared: &Shared, pos: Pos, facing: &str, name: &str) -> Option<(&'static str, Pos)> {
     for (dir, kind) in [(clockwise(facing), "left"), (counter_clockwise(facing), "right")] {
         let (dx, dz) = step(dir);
         let other = (pos.0 + dx, pos.1, pos.2 + dz);
-        if chest_state(shared, other).is_some_and(|(_, f, t)| f == facing && t == "single") {
+        if chest_state(shared, other).is_some_and(|(s, f, t)| f == facing && t == "single" && shared.world.blocks().name_of(s) == name) {
             return Some((kind, other));
         }
     }
@@ -110,6 +118,10 @@ pub enum Kind {
     Ender(Pos),
     /// A workstation with this many slots; what is left in it comes back when it is closed.
     Bench { station: crate::station::Station, slots: usize, pick: i32, rename: Option<String>, at: Pos },
+    /// A book on a lectern.
+    Lectern(Pos),
+    /// What a mount (its entity id) wears and carries.
+    Mount(i32),
     /// Trading with a villager (its entity id): the offer picked, and the two payments and the result.
     Merchant { villager: i32, pick: i32 },
 }
@@ -143,9 +155,20 @@ pub fn bench_of(name: &str) -> Option<(usize, i32, &'static str)> {
     })
 }
 
+/// How many stacks a block of this name keeps, if it is one that does (furnaces and campfires aside).
+pub fn slots_of(name: &str) -> Option<usize> {
+    match name {
+        "decorated_pot" | "jukebox" | "lectern" => Some(1),
+        "chiseled_bookshelf" => Some(6),
+        n if crate::books::is_shelf(n) => Some(3),
+        n if is_chest(n) => Some(CHEST_SLOTS),
+        n => box_of(n).map(|b| b.0),
+    }
+}
+
 /// Whether a block of this name keeps items that are lost with it.
 pub fn holds_items(name: &str) -> bool {
-    matches!(name, "chest" | "trapped_chest") || box_of(name).is_some()
+    slots_of(name).is_some()
 }
 
 /// The furnace kind of a block name: 0 furnace, 1 blast furnace, 2 smoker.
@@ -158,24 +181,105 @@ pub fn furnace_kind(name: &str) -> Option<u8> {
     }
 }
 
+/// A window's title in each player's own language: the game's name for it, or this in English
+/// for what it has none for.
+pub fn title(english: &str) -> Vec<u8> {
+    let key = match english {
+        "Barrel" => "barrel",
+        "Beacon" => "beacon",
+        "Blast Furnace" => "blast_furnace",
+        "Brewing Stand" => "brewing",
+        "Cartography Table" => "cartography_table",
+        "Chest" => "chest",
+        "Large Chest" => "chestDouble",
+        "Crafter" => "crafter",
+        "Crafting" => "crafting",
+        "Dispenser" => "dispenser",
+        "Dropper" => "dropper",
+        "Enchant" => "enchant",
+        "Ender Chest" => "enderchest",
+        "Furnace" => "furnace",
+        "Repair & Disenchant" => "grindstone_title",
+        "Item Hopper" => "hopper",
+        "Lectern" => "lectern",
+        "Loom" => "loom",
+        "Repair & Name" => "repair",
+        "Shulker Box" => "shulkerBox",
+        "Smoker" => "smoker",
+        "Stonecutter" => "stonecutter",
+        "Upgrade Gear" => "upgrade",
+        _ => return crate::nbt::write_network(&Tag::String(english.to_owned())),
+    };
+    crate::nbt::write_network(&crate::nbt::compound([("translate", Tag::String(format!("container.{key}"))), ("fallback", Tag::String(english.to_owned()))]))
+}
+
+/// The title of the window of a block: what it was named, if it was.
+fn title_at(shared: &Shared, at: &[Pos], english: &str) -> Vec<u8> {
+    let named = at.iter().find_map(|p| shared.world.entities().label(*p, "CustomName")).and_then(|n| crate::script::rich::sound(&n));
+    named.map_or_else(|| title(english), |n| crate::nbt::write_network(&n))
+}
+
+/// Whether a block is locked to a player, who does not hold what opens it (they are told so).
+fn locked(shared: &Shared, slot: &PlayerSlot<'_>, at: &[Pos], english: &str) -> bool {
+    if slot.game_mode() == 3 {
+        return false;
+    }
+    let held = shared.players.slot_of(slot.uuid(), 36 + shared.players.selected_of(slot.uuid())).unwrap_or_else(|| EMPTY.to_vec());
+    let opens = |lock: &Tag| crate::script::loot::item(&crate::script::packs::to_json(lock), &held, &shared.script.packs());
+    let Some(pos) = at.iter().find(|p| shared.world.entities().label(**p, "lock").is_some_and(|lock| !opens(&lock))) else { return false };
+    let name = crate::nbt::read_network(&title_at(shared, at, english)).map_or_else(|| Tag::String(english.to_owned()), |n| n.0);
+    let text = crate::nbt::compound([("translate", Tag::String("container.isLocked".to_owned())), ("fallback", Tag::String("%s is locked!".to_owned())), ("with", Tag::List(vec![name]))]);
+    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChatNbt { nbt: crate::nbt::write_network(&text), overlay: true }));
+    crate::sounds::play(shared, "block.chest.locked", sound_source::BLOCKS, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), 1.0, 1.0);
+    true
+}
+
 /// Opens a window of `stacks` followed by the player's bag and hotbar.
-fn open_plain(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, mut stacks: Vec<Vec<u8>>, menu: i32, title: &str) -> i32 {
+fn open_plain(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, mut stacks: Vec<Vec<u8>>, menu: i32, title: Vec<u8>) -> i32 {
     let id = hotbar.next_window();
     let at = player_stacks(slot);
     stacks.extend((9..=35).map(&at));
     stacks.extend((36..=44).map(&at));
-    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     id
+}
+
+/// Whether the lid of a shulker box has the half block it needs to go up (`ShulkerBoxBlock.canOpen`).
+fn lid_has_room(shared: &Shared, pos: Pos) -> bool {
+    let blocks = shared.world.blocks();
+    let facing = shared.world.block_at(pos.0, pos.1, pos.2).and_then(|s| blocks.property(s, "facing"));
+    let way = match facing {
+        Some("down") => (0, -1, 0),
+        Some("north") => (0, 0, -1),
+        Some("south") => (0, 0, 1),
+        Some("west") => (-1, 0, 0),
+        Some("east") => (1, 0, 0),
+        _ => (0, 1, 0),
+    };
+    let side = |b: i32, d: i32| match d {
+        1 => (f64::from(b) + 1.0, f64::from(b) + 1.5),
+        -1 => (f64::from(b) - 0.5, f64::from(b)),
+        _ => (f64::from(b), f64::from(b) + 1.0),
+    };
+    let (x, y, z) = (side(pos.0, way.0), side(pos.1, way.1), side(pos.2, way.2));
+    let room = crate::physics::Aabb { min: [x.0 + 1.0e-6, y.0 + 1.0e-6, z.0 + 1.0e-6], max: [x.1 - 1.0e-6, y.1 - 1.0e-6, z.1 - 1.0e-6] };
+    !(crate::physics::World { shared, on_lava: false }).collides(&room)
 }
 
 /// Opens a barrel, shulker box, hopper or other block that keeps items.
 pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos, name: &str) {
     let Some((slots, menu, title)) = box_of(name) else { return };
-    shared.world.fill_loot(pos, slots, &mut |map| shared.maps.explorer(shared, pos, map));
+    if locked(shared, slot, &[pos], title) {
+        return;
+    }
+    if name.ends_with("shulker_box") && !lid_has_room(shared, pos) {
+        return;
+    }
+    shared.world.fill_loot(shared, pos, slots);
     shared.world.entities().create_box(pos, slots);
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
-    let id = open_plain(shared, slot, hotbar, stacks, menu, title);
+    let id = open_plain(shared, slot, hotbar, stacks, menu, title_at(shared, &[pos], title));
     opened(shared, pos, true);
     // Piglins who see it guard barrels and shulker boxes.
     if name == "barrel" || name.ends_with("shulker_box") {
@@ -184,28 +288,55 @@ pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Po
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
-/// Opens the store of a chest or hopper minecart (kept at `pos`, a place no
+/// Opens the store of a chest or hopper minecart or a chest boat (kept at `pos`, a place no
 /// block can be): a window like a barrel's or a hopper's.
-pub fn open_cart(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos, name: &str) {
+pub fn open_cart(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos, name: &str, title: &str) {
     let Some((slots, menu, _)) = box_of(name) else { return };
-    let title = if name == "hopper" { "Minecart with Hopper" } else { "Minecart with Chest" };
+    if name != "hopper" {
+        shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
+    }
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
-    let id = open_plain(shared, slot, hotbar, stacks, menu, title);
+    let id = open_plain(shared, slot, hotbar, stacks, menu, self::title(title));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+}
+
+/// Opens the window of a horse, donkey, llama, camel or nautilus: its saddle, what it wears and its chest.
+pub fn open_mount(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, entity: i32) {
+    let Some(mount) = shared.mobs.mount_store(entity).filter(|m| m.rider.is_none_or(|r| r == slot.uuid())) else { return };
+    let id = hotbar.next_window();
+    let at = player_stacks(slot);
+    let mut stacks = mount.stacks;
+    stacks.extend((9..=44).map(&at));
+    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::OpenMountScreen { window: id, columns: mount.columns as i32, entity }));
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
+    *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Mount(entity), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+}
+
+/// Whether a player is near enough to a mount to go on looking into it.
+fn by_mount(slot: &PlayerSlot<'_>, at: (f64, f64, f64)) -> bool {
+    let p = slot.position();
+    (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 64.0
 }
 
 /// Opens the player's ender chest.
 pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos) {
+    if held_shut(shared, pos) {
+        return;
+    }
     opened(shared, pos, true);
     shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
     let stacks = shared.world.entities().ender(&slot.uuid().to_string());
-    let id = open_plain(shared, slot, hotbar, stacks, GENERIC_9X3, "Ender Chest");
+    let id = open_plain(shared, slot, hotbar, stacks, GENERIC_9X3, title("Ender Chest"));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Ender(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Opens a workstation's window.
 pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name: &str, at: Pos) {
     let Some((slots, menu, title)) = bench_of(name) else { return };
+    if name == "beacon" && locked(shared, slot, &[at], title) {
+        return;
+    }
+    let title = title_at(shared, &[at], title);
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); slots], menu, title);
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None, at }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None, stand: None });
 }
@@ -268,6 +399,7 @@ fn enchant_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, windo
         return;
     }
     window.grid[0] = crate::enchant::apply(&item, &list).to_raw();
+    shared.statistics.one(slot.uuid(), "enchant_item");
     if !creative {
         let left = Stack::new(lapis.item, lapis.count - need);
         window.grid[1] = if left.count > 0 { left.to_raw() } else { EMPTY.to_vec() };
@@ -290,8 +422,9 @@ const MERCHANT_MENU: i32 = 20;
 /// Opens a villager's trading window and shows its offers.
 pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, villager: i32, trader: &crate::trades::Trader) {
     let job = crate::trades::PROFESSIONS[usize::from(trader.profession)];
+    shared.statistics.one(slot.uuid(), "talked_to_villager");
     let title: String = if trader.profession == crate::trades::WANDERING { "Wandering Trader".to_owned() } else { job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect() };
-    let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, &title);
+    let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, self::title(&title));
     shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(slot.uuid()))));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
 }
@@ -309,9 +442,10 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
     let returned: Vec<Vec<u8>> = w.grid.drain(..2).collect();
     w.grid.splice(0..0, [EMPTY.to_vec(), EMPTY.to_vec()]);
     let window = w.id;
-    let wants = [Some(offer.trade.wants), offer.trade.also];
+    let trade = offer.trade.clone();
+    let wants = [Some(trade.wants), trade.also];
     drop(guard);
-    return_items(shared, slot, returned);
+    return_items(shared, slot.uuid(), returned);
     let mut inventory = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
     let mut payments = [Stack::EMPTY, Stack::EMPTY];
     for (k, want) in wants.iter().enumerate() {
@@ -319,7 +453,7 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
         // The bag first, then the hotbar, as the window lists them.
         for (i, raw) in inventory.iter_mut().enumerate().take(45).skip(9) {
             let stack = Stack::from_raw(raw);
-            if stack.is_empty() || stack.item != *item || stack.data != [0, 0] {
+            if stack.is_empty() || stack.item != *item || !trade.takes(k, &stack) || !payments[k].is_empty() && payments[k].data != stack.data {
                 continue;
             }
             let room = crate::iteminfo::max_stack(*item).min(64) as i32 - payments[k].count;
@@ -327,8 +461,8 @@ pub fn handle_select_trade(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
             if n <= 0 {
                 break;
             }
-            payments[k] = Stack::new(*item, payments[k].count + n);
-            let left = Stack::new(*item, stack.count - n);
+            payments[k] = Stack { count: payments[k].count + n, ..stack.clone() };
+            let left = Stack { count: stack.count - n, ..stack };
             *raw = if left.count > 0 { left.to_raw() } else { EMPTY.to_vec() };
             slot.record_stack(i as i16, raw);
         }
@@ -394,30 +528,9 @@ fn player_stacks(slot: &PlayerSlot<'_>) -> impl Fn(u8) -> Vec<u8> {
 }
 
 /// The id in the `minecraft:block` registry of the blocks whose lids open.
-fn lid_block(name: &str) -> Option<i32> {
-    Some(match name {
-        "chest" => 245,
-        "trapped_chest" => 527,
-        "ender_chest" => 455,
-        "shulker_box" => 745,
-        "white_shulker_box" => 746,
-        "orange_shulker_box" => 747,
-        "magenta_shulker_box" => 748,
-        "light_blue_shulker_box" => 749,
-        "yellow_shulker_box" => 750,
-        "lime_shulker_box" => 751,
-        "pink_shulker_box" => 752,
-        "gray_shulker_box" => 753,
-        "light_gray_shulker_box" => 754,
-        "cyan_shulker_box" => 755,
-        "purple_shulker_box" => 756,
-        "blue_shulker_box" => 757,
-        "brown_shulker_box" => 758,
-        "green_shulker_box" => 759,
-        "red_shulker_box" => 760,
-        "black_shulker_box" => 761,
-        _ => return None,
-    })
+fn lid_block(blocks: &crate::world::WorldBlocks, state: u16) -> Option<i32> {
+    let name = blocks.name_of(state);
+    (is_chest(name) || name == "ender_chest" || name.ends_with("shulker_box")).then(|| crate::statistics::block_id(state)).flatten()
 }
 
 fn sound_at(shared: &Shared, name: &str, at: Pos, volume: f32) {
@@ -443,20 +556,32 @@ fn opened(shared: &Shared, pos: Pos, open: bool) {
     } else {
         return;
     };
-    if let Some(block) = lid_block(name) {
+    if let Some(block) = lid_block(blocks, state) {
         shared.players.broadcast_near(frame(&BlockEvent { pos, action: 1, param: u8::from(open), block }), pos.0, pos.2);
     }
     sound_at(shared, &format!("block.{kind}.{}", if open { "open" } else { "close" }), pos, 0.5);
 }
 
 /// Lifts or shuts the lids of a chest for everyone, with the sound.
-fn lid(shared: &Shared, parts: &[Pos], open: bool) {
+pub fn lid(shared: &Shared, parts: &[Pos], open: bool) {
     let blocks = shared.world.blocks();
-    for part in parts {
-        let block = shared.world.block_at(part.0, part.1, part.2).and_then(|s| lid_block(blocks.name_of(s))).unwrap_or(245);
-        shared.players.broadcast(frame(&BlockEvent { pos: *part, action: 1, param: u8::from(open), block }));
+    // A trapped chest gives power by how many look into it.
+    if parts.first().and_then(|p| shared.world.block_at(p.0, p.1, p.2)).is_some_and(|s| blocks.name_of(s) == "trapped_chest") {
+        shared.redstone.looked_into(parts, open);
     }
-    let name = if open { "block.chest.open" } else { "block.chest.close" };
+    for part in parts {
+        if let Some(block) = shared.world.block_at(part.0, part.1, part.2).and_then(|s| lid_block(blocks, s)) {
+            shared.players.broadcast(frame(&BlockEvent { pos: *part, action: 1, param: u8::from(open), block }));
+        }
+    }
+    let copper = parts.first().and_then(|p| shared.world.block_at(p.0, p.1, p.2)).map_or("", |s| blocks.name_of(s)).strip_suffix("copper_chest").map(|n| n.trim_start_matches("waxed_"));
+    let kind = match copper {
+        Some("weathered_") => "copper_chest_weathered",
+        Some("oxidized_") => "copper_chest_oxidized",
+        Some(_) => "copper_chest",
+        None => "chest",
+    };
+    let name = &*format!("block.{kind}.{}", if open { "open" } else { "close" });
     if let (Some(sound), Some(at)) = (crate::sounds::id(name), parts.first()) {
         let pos = (f64::from(at.0) + 0.5, f64::from(at.1) + 0.5, f64::from(at.2) + 0.5);
         shared.players.broadcast(frame(&Sound { sound, source: sound_source::BLOCKS, pos, volume: 0.5, pitch: 1.0 }));
@@ -466,6 +591,13 @@ fn lid(shared: &Shared, parts: &[Pos], open: bool) {
 /// Opens the chest at `pos` (with its other half, if it is a double chest).
 pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos) {
     let Some(parts) = chest_parts(shared, pos) else { return };
+    // The lid does not lift under a whole block, or a cat sitting on it.
+    if parts.iter().any(|p| held_shut(shared, *p) || shared.mobs.cat_sits(*p)) {
+        return;
+    }
+    if locked(shared, slot, &parts, if parts.len() == 2 { "Large Chest" } else { "Chest" }) {
+        return;
+    }
     let mut stacks = Vec::new();
     for part in &parts {
         match shared.world.entities().chest(*part) {
@@ -477,13 +609,18 @@ pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     let at = player_stacks(slot);
     stacks.extend((9..=35).map(&at));
     stacks.extend((36..=44).map(&at));
-    let (menu, title) = if parts.len() == 2 { (GENERIC_9X6, "Large Chest") } else { (GENERIC_9X3, "Chest") };
-    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
+    let (menu, title) = if parts.len() == 2 { (GENERIC_9X6, "Large Chest") } else if playlist_at(shared, &parts).is_some() { (JUKEBOX_MENU, "Chest") } else { (GENERIC_9X3, "Chest") };
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title_at(shared, &parts, title) }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     lid(shared, &parts, true);
     // Piglins who see it guard chests.
     shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Chest(parts), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
+}
+
+/// Whether a whole block lies on a chest.
+fn held_shut(shared: &Shared, pos: Pos) -> bool {
+    crate::redstone::conducts(shared, (pos.0, pos.1 + 1, pos.2))
 }
 
 /// Opens a crafting table.
@@ -493,9 +630,29 @@ pub fn open_table(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
     let mut stacks = vec![EMPTY.to_vec(); 10];
     stacks.extend((9..=35).map(&at));
     stacks.extend((36..=44).map(&at));
-    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: CRAFTING_MENU, title: "Crafting".into() }));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: CRAFTING_MENU, title: title("Crafting") }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Table, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 9], shown: None, stand: None });
+}
+
+/// What lies in the store an open window shows.
+fn stored(shared: &Shared, kind: &Kind, owner: uuid::Uuid) -> Option<Vec<Vec<u8>>> {
+    let kept = shared.world.entities();
+    match kind {
+        Kind::Chest(parts) => parts.iter().map(|p| kept.chest(*p)).collect::<Option<Vec<_>>>().map(|all| all.concat()),
+        Kind::Box(pos) => kept.chest(*pos),
+        Kind::Ender(_) => Some(kept.ender(&owner.to_string())),
+        Kind::Mount(entity) => shared.mobs.mount_store(*entity).map(|m| m.stacks),
+        _ => None,
+    }
+}
+
+/// For a chest that is a jukebox's playlist, the slot of the record that plays (-1 for none).
+fn playlist_at(shared: &Shared, parts: &[Pos]) -> Option<i16> {
+    let [at] = parts else { return None };
+    let below = (at.0, at.1 - 1, at.2);
+    let state = shared.world.block_at_resident(below.0, below.1, below.2)?;
+    (shared.world.blocks().name_of(state) == "jukebox").then(|| shared.world.entities().jukebox(below).and_then(|j| j.playlist).unwrap_or(-1) as i16)
 }
 
 /// The four progress values of a furnace window.
@@ -506,6 +663,10 @@ fn furnace_data(f: &crate::blockentity::Furnace) -> [i16; 4] {
 /// Opens the furnace at `pos`.
 pub fn open_furnace(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos) {
     let Some(furnace) = shared.world.entities().furnace(pos) else { return };
+    let english = ["Furnace", "Blast Furnace", "Smoker"][usize::from(furnace.kind.min(2))];
+    if locked(shared, slot, &[pos], english) {
+        return;
+    }
     let id = hotbar.next_window();
     let at = player_stacks(slot);
     let mut stacks: Vec<Vec<u8>> = furnace.items.to_vec();
@@ -516,7 +677,7 @@ pub fn open_furnace(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos
         2 => (23, "Smoker"),
         _ => (FURNACE_MENU, "Furnace"),
     };
-    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title_at(shared, &[pos], title) }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     let data = furnace_data(&furnace);
     for (property, value) in data.iter().enumerate() {
@@ -525,8 +686,27 @@ pub fn open_furnace(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Furnace(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: Some((furnace.items, data)), stand: None });
 }
 
+/// The slots switched off in the crafter a window looks into, by bit.
+fn crafter_at(shared: &Shared, kind: &Kind) -> Option<i16> {
+    let Kind::Box(pos) = kind else { return None };
+    let crafter = shared.world.block_at_resident(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "crafter");
+    crafter.then(|| shared.world.entities().mark(*pos).unwrap_or(0) as i16)
+}
+
+/// A slot of a crafter is switched on or off (only an empty one).
+pub fn handle_slot_state(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: i32, place: i32, on: bool) {
+    let guard = hotbar.window.borrow();
+    let Some(open) = guard.as_ref().filter(|w| w.id == window && slot.game_mode() != 3) else { return };
+    let (Kind::Box(pos), Some(off), Some(i)) = (&open.kind, crafter_at(shared, &open.kind), usize::try_from(place).ok().filter(|i| *i < 9)) else { return };
+    let kept = shared.world.entities();
+    if kept.chest(*pos).is_some_and(|c| c.get(i).is_some_and(|s| item_of(s).is_none())) {
+        kept.set_mark(*pos, i32::from(if on { off & !(1 << i) } else { off | 1 << i }));
+        shared.redstone.changed(*pos);
+    }
+}
+
 /// What changed in an open furnace since it was last shown: the packets to send.
-pub fn poll(shared: &Shared, hotbar: &Hotbar) -> Vec<u8> {
+pub fn poll(shared: &Shared, hotbar: &Hotbar, owner: uuid::Uuid) -> Vec<u8> {
     let mut out = Vec::new();
     let mut guard = hotbar.window.borrow_mut();
     let Some(window) = guard.as_mut() else { return out };
@@ -551,6 +731,55 @@ pub fn poll(shared: &Shared, hotbar: &Hotbar) -> Vec<u8> {
                 shown_data[property] = value;
                 let _ = titan_protocol::encode_typed(&mut out, &ContainerSetData { window: window.id, property: property as i16, value });
             }
+        }
+        return out;
+    }
+    // A lectern's page, turned by whoever reads it; without its book the window shuts.
+    if let Kind::Lectern(at) = window.kind {
+        match crate::books::lectern_page(shared, at) {
+            Some(page) => {
+                let shown = window.stand.get_or_insert_with(|| (Vec::new(), [0, 0]));
+                if shown.1[0] != page {
+                    shown.1[0] = page;
+                    let _ = titan_protocol::encode_typed(&mut out, &ContainerSetData { window: window.id, property: 0, value: page });
+                }
+            }
+            None => {
+                let _ = titan_protocol::encode_typed(&mut out, &ContainerClose { window: window.id });
+                *guard = None;
+            }
+        }
+        return out;
+    }
+    // What others, hoppers and jukeboxes put in or take out of an open chest shows at once.
+    if matches!(window.kind, Kind::Chest(_) | Kind::Box(_) | Kind::Ender(_) | Kind::Mount(_)) {
+        let Some(items) = stored(shared, &window.kind, owner) else {
+            // A mount that died or went.
+            if matches!(window.kind, Kind::Mount(_)) {
+                let _ = titan_protocol::encode_typed(&mut out, &ContainerClose { window: window.id });
+                *guard = None;
+            }
+            return out;
+        };
+        let song = if let Kind::Chest(parts) = &window.kind { playlist_at(shared, parts) } else { None };
+        let (shown_items, shown_data) = window.stand.get_or_insert_with(|| (items.clone(), [-2, -1]));
+        for (i, stack) in items.iter().enumerate() {
+            if shown_items.get(i) != Some(stack) {
+                let _ = titan_protocol::encode_typed(&mut out, &ContainerSetSlot { window: window.id, state_id: 0, slot: i as i16, stack: stack.clone() });
+            }
+        }
+        if *shown_items != items {
+            *shown_items = items;
+        }
+        if let Some(off) = crafter_at(shared, &window.kind).filter(|off| shown_data[0] != *off) {
+            shown_data[0] = off;
+            for i in 0..9 {
+                let _ = titan_protocol::encode_typed(&mut out, &ContainerSetData { window: window.id, property: i, value: off >> i & 1 });
+            }
+        }
+        if let Some(song) = song.filter(|s| shown_data[0] != *s) {
+            shown_data[0] = song;
+            let _ = titan_protocol::encode_typed(&mut out, &ContainerSetData { window: window.id, property: 0, value: song });
         }
         return out;
     }
@@ -579,7 +808,7 @@ fn player_slot(kind: MenuKind, index: usize) -> Option<u8> {
         MenuKind::Inventory => return (5..=45).contains(&index).then_some(index as u8),
         MenuKind::Chest(n) => (n, n + 36),
         MenuKind::Crafting => (10, 46),
-        MenuKind::Furnace => (3, 39),
+        MenuKind::Furnace(_) => (3, 39),
         MenuKind::Station(_, n, _) => (n, n + 36),
     };
     (bag..end).contains(&index).then(|| (index - bag + 9) as u8)
@@ -600,12 +829,19 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     if guard.as_ref().map_or(click.window != 0, |w| w.id != click.window) {
         return; // a window the server did not open
     }
+    // Spectators only look, and a lectern's book goes by its buttons alone.
+    if slot.game_mode() == 3 || guard.as_ref().is_some_and(|w| matches!(w.kind, Kind::Lectern(_))) {
+        drop(guard);
+        show_again(shared, slot, hotbar);
+        return;
+    }
     let close = |guard: &mut Option<Window>| {
         *guard = None;
         shared.players.send_to(slot.entity_id(), frame(&ContainerClose { window: click.window }));
     };
     let inventory = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
     let own = |range: std::ops::RangeInclusive<usize>| range.map(|i| Stack::from_raw(&inventory[i])).collect::<Vec<_>>();
+    let mut mounted = None;
     // Lay the window's slots out as the game numbers them.
     let (kind, mut slots) = match guard.as_ref().map(|w| &w.kind) {
         None => {
@@ -620,11 +856,19 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             (MenuKind::Crafting, slots)
         }
         Some(Kind::Furnace(pos)) => match shared.world.entities().furnace(*pos) {
-            Some(found) if within_reach(slot.position(), *pos) => (MenuKind::Furnace, found.items.iter().map(|s| Stack::from_raw(s)).collect()),
+            Some(found) if slot.reaches(*pos) => (MenuKind::Furnace(found.kind), found.items.iter().map(|s| Stack::from_raw(s)).collect()),
             _ => return close(&mut guard),
         },
         Some(Kind::Box(pos)) => match shared.world.entities().chest(*pos) {
-            Some(items) if within_reach(slot.position(), *pos) => (MenuKind::Chest(items.len()), items.iter().map(|s| Stack::from_raw(s)).collect()),
+            Some(items) if slot.reaches(*pos) => (MenuKind::Chest(items.len()), items.iter().map(|s| Stack::from_raw(s)).collect()),
+            _ => return close(&mut guard),
+        },
+        Some(Kind::Lectern(_)) => return,
+        Some(Kind::Mount(entity)) => match shared.mobs.mount_store(*entity) {
+            Some(mount) if by_mount(slot, mount.pos) => {
+                mounted = Some(crate::menu::Rules::Mount { saddle: mount.saddle, body: mount.body });
+                (MenuKind::Chest(mount.stacks.len()), mount.stacks.iter().map(|s| Stack::from_raw(s)).collect())
+            }
             _ => return close(&mut guard),
         },
         Some(Kind::Ender(_)) => (MenuKind::Chest(CHEST_SLOTS), shared.world.entities().ender(&slot.uuid().to_string()).iter().map(|s| Stack::from_raw(s)).collect()),
@@ -634,7 +878,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             let mut slots = Vec::new();
             for part in parts {
                 match shared.world.entities().chest(*part) {
-                    Some(items) if within_reach(slot.position(), *part) => slots.extend(items.iter().map(|s| Stack::from_raw(s))),
+                    Some(items) if slot.reaches(*part) => slots.extend(items.iter().map(|s| Stack::from_raw(s))),
                     _ => return close(&mut guard),
                 }
             }
@@ -648,6 +892,19 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     let carried = Stack::from_raw(&guard.as_ref().map_or_else(|| hotbar.inv_carried.borrow().clone(), |w| w.carried.clone()));
     let offhand = Stack::from_raw(&inventory[45]);
     let mut menu = Menu::new(kind, slots, carried, offhand.clone(), slot.game_mode() == 1, hotbar.drag.borrow().clone());
+    crafting_rules(shared, slot, &mut menu);
+    menu.chosen = hotbar.bundle.take();
+    if let Some(rules) = mounted {
+        menu.rules = rules;
+    }
+    if let Some(Kind::Box(pos)) = guard.as_ref().map(|w| &w.kind) {
+        menu.rules = match shared.world.block_at_resident(pos.0, pos.1, pos.2).map_or("", |s| shared.world.blocks().name_of(s)) {
+            "brewing_stand" => crate::menu::Rules::Brewing,
+            "crafter" => crate::menu::Rules::Crafter(shared.world.entities().mark(*pos).unwrap_or(0) as u32),
+            n if n.ends_with("shulker_box") => crate::menu::Rules::ShulkerBox,
+            _ => crate::menu::Rules::Anything,
+        };
+    }
     // An anvil's name box, and whether the player can pay for its result.
     let level = crate::xp::level_of(slot.xp()) as i32;
     if let Some(Kind::Bench { rename, .. }) = guard.as_ref().map(|w| &w.kind) {
@@ -670,6 +927,10 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         },
         _ => None,
     };
+    if let MenuKind::Station(crate::station::Station::Cartography, ..) = kind {
+        menu.maps = shared.maps.about(menu.slots.iter().chain([&menu.carried]).filter(|s| s.data.len() > 2).filter_map(|s| crate::maps::id_of(&s.to_raw())));
+        menu.refresh_result();
+    }
     let cost_before = menu.cost;
     let before = menu.slots.clone();
     menu.click(click.slot, click.button, click.mode);
@@ -704,6 +965,15 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
                 }
                 crate::station::Station::Grindstone => 1042,
                 crate::station::Station::Smithing => 1044,
+                crate::station::Station::Loom | crate::station::Station::Cartography | crate::station::Station::Stonecutter => {
+                    let name = match station {
+                        crate::station::Station::Loom => "ui.loom.take_result",
+                        crate::station::Station::Cartography => "ui.cartography_table.take_result",
+                        _ => "ui.stonecutter.take_result",
+                    };
+                    sound_at(shared, name, at, 1.0);
+                    0
+                }
                 _ => 0,
             };
             if event != 0 {
@@ -712,6 +982,19 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         }
     }
     *hotbar.drag.borrow_mut() = menu.drag_state();
+    for sound in std::mem::take(&mut menu.sounds) {
+        crate::hands::others_hear(shared, slot, sound, 0.8, 0.8 + shared.drops.roll() as f32 * 0.4);
+    }
+    // A map made to show more is drawn once it is taken.
+    let charted = menu.took_result && matches!(kind, MenuKind::Station(crate::station::Station::Cartography, ..));
+    if charted || menu.used.iter().any(|(r, _)| matches!(r.kind, crate::crafting::Kind::MapExtend { .. })) {
+        let result = menu.result_slot();
+        for s in menu.slots.iter_mut().enumerate().filter(|(i, _)| Some(*i) != result).map(|(_, s)| s).chain([&mut menu.carried, &mut menu.offhand]).chain(menu.dropped.iter_mut()) {
+            if crate::crafting::unfinished_map(s) {
+                *s = shared.maps.finished(s);
+            }
+        }
+    }
 
     // Put everything back where it lives.
     let raw = |range: std::ops::Range<usize>| menu.slots[range].iter().map(Stack::to_raw).collect::<Vec<_>>();
@@ -723,6 +1006,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         Some(w) => {
             w.carried = menu.carried.to_raw();
             match &mut w.kind {
+                Kind::Lectern(_) => {}
                 Kind::Table => w.grid = raw(1..10),
                 Kind::Merchant { .. } => {
                     // The result is worked out from the offers, never kept.
@@ -739,8 +1023,19 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
                         if *station == crate::station::Station::Stonecutter && menu.slots[0].item != before[0].item {
                             *pick = -1;
                         }
+                        // Which pattern is chosen now, for the client to mark.
+                        if let MenuKind::Station(crate::station::Station::Loom, _, now) = menu.kind
+                            && *pick != now
+                        {
+                            *pick = now;
+                            shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window: click.window, property: 0, value: now as i16 }));
+                        }
                     }
                     w.grid = grid;
+                }
+                Kind::Mount(entity) => {
+                    let MenuKind::Chest(n) = menu.kind else { return };
+                    shared.mobs.store_mount(shared, *entity, &raw(0..n));
                 }
                 Kind::Ender(_) => shared.world.entities().set_ender(&slot.uuid().to_string(), raw(0..CHEST_SLOTS)),
                 Kind::Box(pos) => {
@@ -767,8 +1062,19 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         show_enchanting(shared, slot, hotbar, w);
     }
     drop(guard);
+    made_by(shared, slot, &menu.used);
+    if menu.took_result
+        && let MenuKind::Furnace(_) = kind
+        && let Some(pos) = hotbar.window.borrow().as_ref().and_then(|w| if let Kind::Furnace(pos) = w.kind { Some(pos) } else { None })
+    {
+        let (was, left) = (&before[2], &menu.slots[2]);
+        shared.statistics.item(slot.uuid(), crate::statistics::kind::CRAFTED, Some(was.item), was.count - if left.item == was.item { left.count } else { 0 });
+        let cooked = furnace_experience(shared, pos, slot.position());
+        made_by(shared, slot, &cooked);
+    }
     // Trades made: the villager learns from them and the player gains a little experience each.
     if let (Some(villager), false) = (villager, menu.trades_made.is_empty()) {
+        shared.statistics.add(slot.uuid(), crate::statistics::kind::CUSTOM, crate::statistics::custom::TRADED_WITH_VILLAGER, menu.trades_made.len() as i32);
         crate::advancements::award(shared, slot.uuid(), "villager_trade", &crate::advancements::Event::default());
         if let Some(trader) = shared.mobs.record_trades(shared, villager, &menu.trades_made) {
             shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(window, &trader.for_player(slot.uuid()))));
@@ -787,11 +1093,15 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         slot.record_stack(45, &menu.offhand.to_raw());
     }
     for thrown in &menu.dropped {
-        let (yaw, pitch) = slot.rotation();
-        shared.drops.throw(&shared.players, shared.next_entity_id(), slot.position(), yaw, pitch, thrown.to_raw());
+        shared.drops.throw(shared, slot, thrown.to_raw());
     }
 
     // The client guessed what the click would do. If it guessed differently, show it the truth.
+    if let Some(w) = hotbar.window.borrow_mut().as_mut()
+        && let (Some(items), Some((shown, _))) = (stored(shared, &w.kind, slot.uuid()), w.stand.as_mut())
+    {
+        *shown = items;
+    }
     let result = menu.result_slot();
     let reported = |i: usize| click.changed.iter().find(|(s, _)| usize::try_from(*s) == Ok(i)).map(|(_, h)| *h);
     let wrong = !agrees(click.carried, &menu.carried)
@@ -808,6 +1118,157 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     } else if let Some(r) = result {
         // Only the server knows what the grid makes.
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window, state_id: click.state_id, slot: r as i16, stack: menu.slots[r].to_raw() }));
+    }
+}
+
+/// Shows the open window again as it is, with nothing on the cursor changed.
+fn show_again(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
+    let guard = hotbar.window.borrow();
+    let Some(w) = guard.as_ref() else {
+        let inventory = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
+        shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: 0, state_id: 0, stacks: inventory, carried: hotbar.inv_carried.borrow().clone() }));
+        return;
+    };
+    let mut stacks = match &w.kind {
+        Kind::Lectern(at) => shared.world.entities().chest(*at).unwrap_or_default(),
+        Kind::Furnace(at) => shared.world.entities().furnace(*at).map(|f| f.items.to_vec()).unwrap_or_default(),
+        kind => stored(shared, kind, slot.uuid()).unwrap_or_else(|| w.grid.clone()),
+    };
+    if !matches!(w.kind, Kind::Lectern(_)) {
+        let at = player_stacks(slot);
+        stacks.extend((9..=44).map(&at));
+    }
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: w.id, state_id: 0, stacks, carried: w.carried.clone() }));
+}
+
+/// What a menu that crafts goes by: the maps in it that can show no more, and
+/// the only recipes there are for the player, where `limited_crafting` says so.
+fn crafting_rules(shared: &Shared, slot: &PlayerSlot<'_>, menu: &mut Menu) {
+    if !matches!(menu.kind, MenuKind::Inventory | MenuKind::Crafting) {
+        return;
+    }
+    menu.selected = usize::from(slot.selected_hotbar());
+    menu.full_maps = shared.maps.full(menu.slots.iter().filter(|s| s.data.len() > 2).filter_map(|s| crate::maps::id_of(&s.to_raw())));
+    if shared.rules.on(crate::gamerules::rule::LIMITED_CRAFTING) {
+        menu.only = shared.players.with_book(slot.uuid(), |book| book.known.clone());
+    }
+    menu.refresh_result();
+}
+
+/// What a player made, and with what: they know those recipes from now on.
+fn made_by(shared: &Shared, slot: &PlayerSlot<'_>, used: &[(std::sync::Arc<crate::crafting::Recipe>, Vec<i32>)]) {
+    if used.is_empty() {
+        return;
+    }
+    let table = crate::crafting::table();
+    crate::recipebook::learn(shared, slot.uuid(), used.iter().filter_map(|(r, _)| table.named(&r.id)));
+    for (r, with) in used {
+        // (A furnace's are counted by what is taken out.)
+        if !matches!(r.kind, crate::crafting::Kind::Cook { .. }) {
+            shared.statistics.item(slot.uuid(), crate::statistics::kind::CRAFTED, r.made.item, r.made.count.max(1));
+        }
+        let names: Vec<&str> = with.iter().filter_map(|i| crate::drops::item_name(*i)).collect();
+        crate::advancements::award(shared, slot.uuid(), "recipe_crafted", &crate::advancements::Event { recipe: Some(&r.id), inventory: &names, ..Default::default() });
+    }
+}
+
+/// Lets out the experience of what a furnace cooked since this was last asked,
+/// at a place. Returns the recipes it cooked.
+pub fn furnace_experience(shared: &Shared, pos: Pos, at: (f64, f64, f64)) -> Vec<(std::sync::Arc<crate::crafting::Recipe>, Vec<i32>)> {
+    let table = crate::crafting::table();
+    let mut out = Vec::new();
+    for (id, times) in shared.world.entities().take_furnace_used(pos) {
+        let Some(r) = table.named(&id).map(|i| table.list[i].clone()) else { continue };
+        if let crate::crafting::Kind::Cook { xp, .. } = r.kind {
+            // A part of a point is a chance of one.
+            let points = times as f32 * xp;
+            let more = u32::from(shared.drops.roll() < f64::from(points.fract()));
+            shared.orbs.drop_xp(shared, at, points as u32 + more);
+        }
+        out.push((r, Vec::new()));
+    }
+    out
+}
+
+/// A recipe was clicked in the recipe book: what it needs goes in the grid.
+pub fn handle_place_recipe(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: i32, shown: i32, most: bool) {
+    let mut guard = hotbar.window.borrow_mut();
+    if slot.game_mode() == 3 || guard.as_ref().map_or(window != 0, |w| w.id != window) {
+        return;
+    }
+    let table = crate::crafting::table();
+    let Some(&(i, n)) = usize::try_from(shown).ok().and_then(|i| table.shows.get(i)) else { return };
+    let recipe = &table.list[i];
+    if !shared.players.with_book(slot.uuid(), |book| book.known.contains(&recipe.id)).unwrap_or(false) {
+        return;
+    }
+    let furnace = match guard.as_ref().map(|w| &w.kind) {
+        Some(Kind::Furnace(pos)) if slot.reaches(*pos) => match shared.world.entities().furnace(*pos) {
+            Some(f) => Some((*pos, f)),
+            None => return,
+        },
+        None | Some(Kind::Table) => None,
+        _ => return,
+    };
+    let inventory = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
+    let own: Vec<usize> = (36..45).chain(9..36).chain([45]).collect();
+    let mut bag = crate::recipebook::Bag { slots: own.iter().map(|i| Stack::from_raw(&inventory[*i])).collect(), selected: usize::from(slot.selected_hotbar()), dropped: Vec::new() };
+    let creative = slot.game_mode() == 1;
+    let (ghost, mut slots, kind) = if let Some((pos, f)) = furnace {
+        // Not what this kind of furnace cooks.
+        if !matches!(recipe.kind, crate::crafting::Kind::Cook { place, .. } if place == f.kind) {
+            return;
+        }
+        let mut grid = [Stack::from_raw(&f.items[0])];
+        let mut result = Stack::from_raw(&f.items[2]);
+        let ghost = crate::recipebook::place(&mut bag, &mut grid, 1, Some(&mut result), recipe, most, creative);
+        let items = [grid[0].to_raw(), f.items[1].clone(), result.to_raw()];
+        if let Some((shown, _)) = guard.as_mut().and_then(|w| w.shown.as_mut()) {
+            *shown = items.clone();
+        }
+        shared.world.entities().set_furnace_items(pos, items.clone());
+        (ghost, items.iter().map(|s| Stack::from_raw(s)).collect::<Vec<_>>(), MenuKind::Furnace(f.kind))
+    } else {
+        let wide = if guard.is_some() { 3 } else { 2 };
+        let kept = guard.as_ref().map_or_else(|| hotbar.inv_grid.borrow().clone(), |w| w.grid.clone());
+        let mut grid: Vec<Stack> = kept.iter().map(|s| Stack::from_raw(s)).collect();
+        // (Too big for the grid: the client offers none of those, and nothing would fit.)
+        let too_big = match &recipe.kind {
+            crate::crafting::Kind::Shaped { w, h, .. } => *w > wide || *h > wide,
+            crate::crafting::Kind::Cook { .. } | crate::crafting::Kind::Cut(_) | crate::crafting::Kind::Upgrade { .. } | crate::crafting::Kind::Trim { .. } => true,
+            _ => false,
+        };
+        if too_big {
+            return;
+        }
+        let ghost = crate::recipebook::place(&mut bag, &mut grid, wide, None, recipe, most, creative);
+        let raw = grid.iter().map(Stack::to_raw).collect();
+        match guard.as_mut() {
+            Some(w) => w.grid = raw,
+            None => *hotbar.inv_grid.borrow_mut() = raw,
+        }
+        grid.insert(0, Stack::EMPTY);
+        (ghost, grid, if wide == 3 { MenuKind::Crafting } else { MenuKind::Inventory })
+    };
+    for (stack, i) in bag.slots.iter().zip(&own) {
+        let raw = stack.to_raw();
+        if raw != inventory[*i] {
+            slot.record_stack(*i as i16, &raw);
+        }
+    }
+    for thrown in &bag.dropped {
+        shared.drops.throw(shared, slot, thrown.to_raw());
+    }
+    // The window as it is now.
+    let carried = guard.as_ref().map_or_else(|| hotbar.inv_carried.borrow().clone(), |w| w.carried.clone());
+    drop(guard);
+    let now = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
+    slots.extend(now[if kind == MenuKind::Inventory { 5..46 } else { 9..45 }].iter().map(|s| Stack::from_raw(s)));
+    let mut menu = Menu::new(kind, slots, Stack::EMPTY, Stack::EMPTY, creative, Default::default());
+    crafting_rules(shared, slot, &mut menu);
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window, state_id: 0, stacks: menu.slots.iter().map(Stack::to_raw).collect(), carried }));
+    if ghost {
+        shared.players.send_to(slot.entity_id(), crate::recipebook::ghost(window, recipe, n));
     }
 }
 
@@ -832,9 +1293,20 @@ fn show_result(shared: &Shared, slot: &PlayerSlot<'_>, window: &Window) {
 pub fn handle_button(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: i32, button: i32) {
     let mut guard = hotbar.window.borrow_mut();
     let Some(w) = guard.as_mut().filter(|w| w.id == window) else { return };
+    if let Kind::Lectern(at) = w.kind {
+        drop(guard);
+        return crate::books::lectern_button(shared, slot, at, button);
+    }
     if let Kind::Bench { station: crate::station::Station::Stonecutter, pick, .. } = &mut w.kind {
         *pick = button;
         show_result(shared, slot, w);
+    } else if let Kind::Bench { station: crate::station::Station::Loom, pick, .. } = &mut w.kind {
+        let [banner, dye, pattern] = [0, 1, 2].map(|i| Stack::from_raw(&w.grid[i]));
+        if !banner.is_empty() && !dye.is_empty() && usize::try_from(button).is_ok_and(|b| b < crate::station::patterns_for(&pattern).len()) {
+            *pick = button;
+            shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window, property: 0, value: button as i16 }));
+            show_result(shared, slot, w);
+        }
     } else {
         enchant_button(shared, slot, hotbar, w, button);
     }
@@ -850,33 +1322,38 @@ pub fn handle_rename(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, te
     }
 }
 
-fn return_items(shared: &Shared, slot: &PlayerSlot<'_>, items: Vec<Vec<u8>>) {
+pub fn return_items(shared: &Shared, who: uuid::Uuid, items: Vec<Vec<u8>>) {
     for stack in items.into_iter().filter(|s| item_of(s).is_some()) {
-        if !slot.give(&stack) {
-            let (x, y, z) = slot.position();
-            shared.drops.spawn(&shared.players, shared.next_entity_id(), (x, y, z), stack);
+        if !shared.players.give(who, &stack) {
+            if let Some(at) = shared.players.target_of(who) {
+                shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
+            }
         }
     }
+}
+
+/// A window is no longer looked into: lids fall shut, and what lay in a crafting grid or on
+/// the cursor goes back to the player.
+pub fn shut(shared: &Shared, who: uuid::Uuid, window: Window) {
+    match &window.kind {
+        Kind::Chest(parts) => lid(shared, parts, false),
+        Kind::Box(pos) | Kind::Ender(pos) => opened(shared, *pos, false),
+        _ => {}
+    }
+    let mut items = window.grid;
+    items.push(window.carried);
+    return_items(shared, who, items);
 }
 
 /// The player closed the window: what lay in a crafting grid or on the cursor goes back to them.
 pub fn handle_close(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: i32) {
     let leftovers = {
-        let mut guard = hotbar.window.borrow_mut();
+        let guard = hotbar.window.borrow();
         match guard.as_ref() {
-            Some(w) if w.id == window => guard
-                .take()
-                .map(|w| {
-                    match &w.kind {
-                        Kind::Chest(parts) => lid(shared, parts, false),
-                        Kind::Box(pos) | Kind::Ender(pos) => opened(shared, *pos, false),
-                        _ => {}
-                    }
-                    let mut items = w.grid;
-                    items.push(w.carried);
-                    items
-                })
-                .unwrap_or_default(),
+            Some(w) if w.id == window => {
+                drop(guard);
+                return hotbar.leave();
+            }
             Some(_) => return,
             None if window == 0 => {
                 let mut items = std::mem::replace(&mut *hotbar.inv_grid.borrow_mut(), vec![EMPTY.to_vec(); 4]);
@@ -886,12 +1363,27 @@ pub fn handle_close(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, win
             None => return,
         }
     };
-    return_items(shared, slot, leftovers);
+    return_items(shared, slot.uuid(), leftovers);
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shulker_box_opens_only_with_room_for_its_lid() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let blocks = shared.world.blocks();
+        let put = |p: Pos, name: &str| shared.edit_block(p, blocks.parse_state(name).unwrap()).unwrap();
+        put((4, -60, 4), "shulker_box[facing=up]");
+        assert!(lid_has_room(&shared, (4, -60, 4)));
+        put((4, -59, 4), "stone_slab[type=top]");
+        assert!(lid_has_room(&shared, (4, -60, 4)));
+        put((4, -59, 4), "stone");
+        assert!(!lid_has_room(&shared, (4, -60, 4)));
+        put((4, -60, 4), "shulker_box[facing=down]");
+        assert!(!lid_has_room(&shared, (4, -60, 4)), "the ground is in its way");
+    }
 
     #[test]
     fn slots_map_between_each_window_and_the_inventory() {
@@ -904,9 +1396,9 @@ mod tests {
         assert_eq!(player_slot(MenuKind::Crafting, 9), None);
         assert_eq!(player_slot(MenuKind::Crafting, 10), Some(9));
         assert_eq!(player_slot(MenuKind::Crafting, 45), Some(44));
-        assert_eq!(player_slot(MenuKind::Furnace, 2), None);
-        assert_eq!(player_slot(MenuKind::Furnace, 3), Some(9));
-        assert_eq!(player_slot(MenuKind::Furnace, 38), Some(44));
+        assert_eq!(player_slot(MenuKind::Furnace(0), 2), None);
+        assert_eq!(player_slot(MenuKind::Furnace(0), 3), Some(9));
+        assert_eq!(player_slot(MenuKind::Furnace(0), 38), Some(44));
         assert_eq!(player_slot(MenuKind::Inventory, 4), None);
         assert_eq!(player_slot(MenuKind::Inventory, 5), Some(5));
         assert_eq!(player_slot(MenuKind::Inventory, 45), Some(45));

@@ -85,6 +85,34 @@ fn try_build(shared: &Shared, head_pos: Pos) -> bool {
     false
 }
 
+/// Puts a head where one is all that a golem or a wither still wants, and brings it to life
+/// (a dispenser does this). False, and nothing put down, where it wants more than that.
+pub fn finish(shared: &Shared, at: Pos, head: &str) -> bool {
+    let blocks = shared.world.blocks();
+    let name_at = |p: Pos| shared.world.block_at(p.0, p.1, p.2).map_or("", |s| blocks.name_of(s));
+    let below = name_at((at.0, at.1 - 1, at.2));
+    let could = if head == "carved_pumpkin" { matches!(below, "snow_block" | "iron_block") || copper_chest_of(below).is_some_and(|c| blocks.state_of(&c).is_some()) } else { matches!(below, "soul_sand" | "soul_soil") };
+    let Some(state) = blocks.state_of(head).filter(|_| could) else { return false };
+    if shared.edit_block(at, state).is_err() {
+        return false;
+    }
+    if head == "carved_pumpkin" {
+        built(shared, at);
+        if name_at(at) != head {
+            return true;
+        }
+        let _ = shared.edit_block(at, 0);
+        return false;
+    }
+    // A skull goes down wherever it stands on a body with room for it, the last or not.
+    built(shared, at);
+    if name_at(at) != head {
+        return true;
+    }
+    let _ = shared.edit_block(at, 0);
+    false
+}
+
 /// The chest a block of copper becomes, as weathered and as waxed as the block was.
 fn copper_chest_of(block: &str) -> Option<String> {
     let plain = block.strip_suffix("_block").unwrap_or(block);
@@ -102,6 +130,7 @@ fn small_golem(shared: &Shared, head: Pos) -> bool {
             shared.players.broadcast_near(crate::players::frame(&titan_protocol::packets::play::LevelEvent { event: 2001, pos: p, data: i32::from(state) }), p.0, p.2);
         }
     };
+    let copper = name_at(below).to_owned();
     let (name, stands) = if name_at(below) == "snow_block" && name_at(foot) == "snow_block" {
         for p in [head, below, foot] {
             dust(p);
@@ -118,6 +147,9 @@ fn small_golem(shared: &Shared, head: Pos) -> bool {
     };
     let at = (f64::from(stands.0) + 0.5, f64::from(stands.1) + 0.05, f64::from(stands.2) + 0.5);
     shared.mobs.summon(shared, name, at);
+    if name == "copper_golem" {
+        shared.mobs.golem_of_copper(shared, at, &copper);
+    }
     for (uuid, p) in shared.players.targets_all() {
         if (p.0 - at.0).powi(2) + (p.1 - at.1).powi(2) + (p.2 - at.2).powi(2) < 25.0 {
             crate::advancements::award(shared, uuid, "summoned_entity", &crate::advancements::Event { entity: Some(name), ..Default::default() });

@@ -3,9 +3,9 @@
 //!
 //! One file per player in `<world>/playerdata/<uuid>.dat`, in the game's NBT
 //! format, so Paper and the game read it too. Items are saved by name and
-//! count; the bytes the client wrote for a stack (enchantments, names and the
-//! like) are kept alongside in a `titan_stack` field, so they come back as they
-//! were without the server having to understand them.
+//! count, with their data in the game's `components` (see [`crate::components`]).
+//! Where a stack has data Titan does not know, the bytes the client wrote for it
+//! are kept alongside in a `titan_stack` field, so that comes back as it was too.
 //!
 //! Files from older Titan versions (`<uuid>` without an extension) are still read.
 
@@ -32,11 +32,24 @@ pub struct PlayerData {
     pub bed: Option<(i32, i32, i32)>,
     /// Whether that spot was set by `/spawnpoint` (so no bed need be there).
     pub respawn_forced: bool,
+    /// The dimension that spot is in.
+    pub bed_dim: u8,
+    /// Where they last died, and in which dimension.
+    pub died: Option<(u8, (i32, i32, i32))>,
     /// The seed of the world the player was in, so a place from another world is not used.
     pub world_seed: Option<i64>,
     /// The dimension: 0 the overworld, 1 the nether.
     pub dim: u8,
+    /// The recipes they know.
+    pub book: crate::recipebook::Book,
+    /// The parrots on their left and right shoulders.
+    pub shoulders: [Option<Tag>; 2],
+    /// Their health, hunger and effects.
+    pub body: Option<crate::vitals::Body>,
 }
+
+/// Where the game keeps the parrots on a player's shoulders.
+const SHOULDERS: [&str; 2] = ["ShoulderEntityLeft", "ShoulderEntityRight"];
 
 impl PlayerData {
     #[cfg(test)]
@@ -87,7 +100,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, respawn_forced: false, world_seed: Some(42), dim: 0 })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, died: None, respawn_forced: false, bed_dim: 0, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, None], body: None })
     }
 
     /// The player as the game saves one.
@@ -109,16 +122,24 @@ impl PlayerData {
             ("Dimension", Tag::String(dimension_name(self.dim).into())),
             ("UUID", Tag::IntArray(vec![(a >> 32) as i32, a as i32, (b >> 32) as i32, b as i32])),
             ("Inventory", Tag::List(inventory)),
+            ("recipeBook", self.book.to_nbt()),
         ]);
         if let (Some(seed), Tag::Compound(items)) = (self.world_seed, &mut tag) {
             items.push(("TitanWorldSeed".to_owned(), Tag::Long(seed)));
         }
         if let Tag::Compound(items) = &mut tag {
+            items.extend(self.body.iter().flat_map(crate::vitals::Body::to_nbt));
+            for (key, parrot) in SHOULDERS.iter().zip(&self.shoulders) {
+                items.extend(parrot.clone().map(|p| ((*key).to_owned(), p)));
+            }
             // The stacks are all in the form the server sends.
             items.push(("TitanStacks".to_owned(), Tag::Int(2)));
         }
+        if let (Some((dim, (x, y, z))), Tag::Compound(items)) = (self.died, &mut tag) {
+            items.push(("LastDeathLocation".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String(dimension_name(dim).into()))])));
+        }
         if let (Some((x, y, z)), Tag::Compound(items)) = (self.bed, &mut tag) {
-            items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String("minecraft:overworld".into())), ("forced", Tag::Byte(i8::from(self.respawn_forced)))])));
+            items.push(("respawn".to_owned(), compound([("pos", Tag::IntArray(vec![x, y, z])), ("dimension", Tag::String(dimension_name(self.bed_dim).into())), ("forced", Tag::Byte(i8::from(self.respawn_forced)))])));
         }
         tag
     }
@@ -143,17 +164,20 @@ impl PlayerData {
         if ![x, y, z].iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, respawn_forced: matches!(tag.get("respawn").and_then(|r| r.get("forced")), Some(Tag::Byte(1))), bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
-            Some(Tag::IntArray(p)) if p.len() == 3 => Some((p[0], p[1], p[2])),
+        let died = tag.get("LastDeathLocation").and_then(|t| match t.get("pos") {
+            Some(Tag::IntArray(p)) if p.len() == 3 => Some((crate::land::number_of(t.get("dimension")?.as_str()?)?, (p[0], p[1], p[2]))),
+            _ => None,
+        });
+        Some(Self { died, position: (x, y, z), yaw, pitch, game_mode, xp: tag.get("XpTotal").and_then(Tag::as_int).unwrap_or(0).max(0) as u32, slots, respawn_forced: matches!(tag.get("respawn").and_then(|r| r.get("forced")), Some(Tag::Byte(1))), bed_dim: tag.get("respawn").and_then(|r| r.get("dimension")).and_then(Tag::as_str).map_or(Some(0), crate::land::number_of).unwrap_or(0), bed: match tag.get("respawn").and_then(|r| r.get("pos")) {
+            Some(Tag::IntArray(p)) if p.len() == 3 && tag.get("respawn").and_then(|r| r.get("dimension")).and_then(Tag::as_str).is_none_or(|d| crate::land::number_of(d).is_some()) => Some((p[0], p[1], p[2])),
             _ => None,
         }, world_seed: match tag.get("TitanWorldSeed") {
             Some(Tag::Long(seed)) => Some(*seed),
             _ => None,
         }, dim: match tag.get("Dimension").and_then(Tag::as_str) {
-            Some("minecraft:the_nether") => 1,
-            Some("minecraft:the_end") => 2,
-            _ => 0,
-        } })
+            Some(name) => crate::land::number_of(name).unwrap_or(0),
+            None => 0,
+        }, book: crate::recipebook::Book::from_nbt(tag.get("recipeBook")), shoulders: SHOULDERS.map(|key| tag.get(key).filter(|t| t.get("id").is_some()).cloned()), body: crate::vitals::Body::from_nbt(tag) })
     }
 
     pub fn load(dir: &Path, uuid: Uuid) -> Option<Self> {
@@ -167,7 +191,9 @@ impl PlayerData {
     pub fn save(&self, dir: &Path, uuid: Uuid) -> std::io::Result<()> {
         std::fs::create_dir_all(dir)?;
         let target = dir.join(format!("{uuid}.dat"));
-        let temp = dir.join(format!("{uuid}.dat.tmp"));
+        // (Written by the save and by the player leaving, perhaps at once: each its own.)
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let temp = dir.join(format!("{uuid}.{}.tmp", NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         std::fs::write(&temp, nbt::gzip(&nbt::write_root(&self.to_nbt(uuid))))?;
         std::fs::rename(temp, target)?;
         // The older file is now out of date.
@@ -178,31 +204,42 @@ impl PlayerData {
 
 /// The game's name for a dimension.
 pub fn dimension_name(dim: u8) -> &'static str {
-    match dim {
-        1 => "minecraft:the_nether",
-        2 => "minecraft:the_end",
-        _ => "minecraft:overworld",
-    }
+    crate::land::name_of(dim)
 }
 
 /// A stack (as the client writes stacks) in a slot, as the game saves one in a list of
-/// items: slot, name and count, with the stack itself kept whole in `titan_stack` for
-/// what the game's fields do not carry here (enchantments, names and the like).
+/// items: slot, name, count and components; the stack itself is kept whole in `titan_stack`
+/// only if it carries more than Titan understands.
 pub fn item_tag(slot: i8, stack: &[u8]) -> Option<Tag> {
     let (id, count) = parse_stack(stack)?;
     let name = item_names().get(id as usize)?;
-    Some(compound([("Slot", Tag::Byte(slot)), ("id", Tag::String(format!("minecraft:{name}"))), ("count", Tag::Int(count)), ("titan_stack", Tag::ByteArray(stack.to_vec()))]))
+    let mut tag = vec![("Slot".to_owned(), Tag::Byte(slot)), ("id".to_owned(), Tag::String(format!("minecraft:{name}"))), ("count".to_owned(), Tag::Int(count))];
+    let data = crate::menu::Stack::from_raw(stack).data;
+    let components = Tag::Compound(crate::components::to_nbt(&data));
+    let whole = crate::components::from_nbt(Some(&components)) == data;
+    if matches!(&components, Tag::Compound(c) if !c.is_empty()) {
+        tag.push(("components".to_owned(), components));
+    }
+    if !whole {
+        tag.push(("titan_stack".to_owned(), Tag::ByteArray(stack.to_vec())));
+    }
+    Some(Tag::Compound(tag))
 }
 
 /// A stack (as the client writes stacks) from an item the game saved: Titan's own whole,
-/// else from its name and count.
+/// else from its name, count and the components Titan understands.
 pub fn item_from_tag(item: &Tag) -> Option<Vec<u8>> {
     if let Some(Tag::ByteArray(raw)) = item.get("titan_stack") {
         return Some(raw.clone());
     }
     let name = item.get("id").and_then(Tag::as_str)?;
     let id = item_names().iter().position(|n| name.strip_prefix("minecraft:").unwrap_or(name) == *n)?;
-    Some(build_stack(id as u32, item.get("count").and_then(Tag::as_int).unwrap_or(1)))
+    let count = item.get("count").and_then(Tag::as_int).unwrap_or(1);
+    if count < 1 {
+        return Some(build_stack(id as u32, count));
+    }
+    let stack = crate::menu::Stack { item: id as i32, count, data: crate::components::from_nbt(item.get("components")) };
+    Some(stack.to_raw())
 }
 
 fn item_names() -> &'static [&'static str] {
@@ -278,7 +315,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0 }
+        PlayerData { died: Some((1, (4, 30, -5))), position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, bed_dim: 0, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0, book: Default::default(), shoulders: [None, Some(compound([("id", Tag::String("minecraft:parrot".into())), ("Variant", Tag::Int(2))]))], body: Some(crate::vitals::Body { health: 7.5, food: 13, saturation: 1.5, exhaustion: 0.25, absorption: 4.0, effects: vec![crate::effects::Effect { id: 21, amplifier: 0, ticks: 900 }] }) }
     }
 
     #[test]
@@ -299,7 +336,8 @@ mod tests {
 
     #[test]
     fn data_survives_a_round_trip() {
-        let data = sample();
+        // (The old form of the file had no room for how they were.)
+        let data = PlayerData { body: None, died: None, shoulders: [None, None], ..sample() };
         assert_eq!(PlayerData::decode(&data.encode()), Some(data));
     }
 
@@ -344,6 +382,33 @@ mod tests {
         let rebuilt = PlayerData::from_nbt(&plain).unwrap();
         assert_eq!(rebuilt.slots[0], (36, build_stack(1, 1)));
         assert_eq!(rebuilt.slots[3], (45, build_stack(2, 7)));
+    }
+
+    #[test]
+    fn enchantments_damage_and_names_are_written_for_the_game_and_read_back_without_titans_copy() {
+        use crate::menu::Stack;
+        let item = |name: &str| crate::drops::item_named(name).unwrap();
+        let ench = |name: &str| crate::enchant::named(name).unwrap().id;
+        let sword = crate::enchant::apply(&Stack::new(item("diamond_sword"), 1), &[(ench("sharpness"), 5), (ench("unbreaking"), 3)]);
+        let sword = crate::enchant::with_repair_cost(&crate::enchant::with_name(&crate::enchant::with_damage(&sword, 10), Some("Edge")), 3);
+        let book = crate::enchant::apply(&Stack::new(item("book"), 1), &[(ench("mending"), 1)]);
+        let mut written = Vec::new();
+        for (slot, stack) in [(0, &sword), (1, &book)] {
+            let Some(Tag::Compound(mut fields)) = item_tag(slot, &stack.to_raw()) else { panic!() };
+            // As Paper or the game would save it: Titan's own copy gone.
+            fields.retain(|(k, _)| k != "titan_stack");
+            let tag = Tag::Compound(fields);
+            let back = Stack::from_raw(&item_from_tag(&tag).unwrap());
+            assert_eq!(back.item, stack.item);
+            assert_eq!(crate::enchant::of(&back), crate::enchant::of(stack));
+            assert_eq!((crate::enchant::damage(&back), crate::enchant::name(&back), crate::enchant::repair_cost(&back)), (crate::enchant::damage(stack), crate::enchant::name(stack), crate::enchant::repair_cost(stack)));
+            written.push(tag);
+        }
+        assert!(written[1].get("components").and_then(|c| c.get("minecraft:stored_enchantments")).is_some(), "a book's are stored");
+        // For checking with the game's own reader.
+        if let Ok(path) = std::env::var("TITAN_ITEMS_OUT") {
+            std::fs::write(path, nbt::write_root(&Tag::Compound(vec![("Items".to_owned(), Tag::List(written))]))).unwrap();
+        }
     }
 
     #[test]

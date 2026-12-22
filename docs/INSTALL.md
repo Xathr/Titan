@@ -189,6 +189,9 @@ you're an operator. `help` lists them all. The ones you'll use most:
 | `whitelist on`, `off`, `add <name>`, `remove <name>` | Control who may join. |
 | `gamemode <mode> [name]` | Change a game mode. |
 | `tp`, `give`, `time`, `weather`, `difficulty`, `gamerule` | As in the game. |
+| `waypoint` | List who is on the locator bar, or change how a player shows on it. |
+| `clone`, `execute`, `data`, `function`, `tick`, `place`, ... | As in the game too. `help scripts` lists the scripting ones. |
+| `datapack list` | Data packs in use (see [WORLD.md](WORLD.md#data-packs)). |
 | `tps`, `mspt`, `lag` | How the server is keeping up: ticks a second and how long they take. |
 | `memory` | Memory in use, and how much of it is changed chunks and the light kept for creatures. |
 | `save-all` | Save now. |

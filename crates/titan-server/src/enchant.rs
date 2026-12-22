@@ -93,6 +93,18 @@ fn table() -> &'static Table {
                 _ => {}
             }
         }
+        let extras = crate::extras::get();
+        let extra = extras.enchantment_list();
+        let id_of = |name: &str| crate::config_data::registry_entry_id("enchantment", name);
+        for e in extra {
+            let Some(id) = id_of(&e.name) else { continue };
+            list.retain(|own| own.id != id);
+            list.push(Enchantment { id, name: e.name, max_level: e.max_level, weight: e.weight, min_cost: e.min_cost, max_cost: e.max_cost, anvil_cost: e.anvil_cost, supported: e.supported, primary: e.primary, exclusive: e.exclusive.iter().filter_map(|n| id_of(n)).collect() });
+        }
+        for (tag, names) in extras.enchantment_tags() {
+            tags.insert(tag, names.iter().filter_map(|n| id_of(n)).collect());
+        }
+        list.sort_by_key(|e| e.id);
         Table { list, tags, values }
     })
 }
@@ -104,6 +116,11 @@ pub fn get(id: i32) -> Option<&'static Enchantment> {
 pub fn named(name: &str) -> Option<&'static Enchantment> {
     let name = name.trim_start_matches("minecraft:");
     table().list.iter().find(|e| e.name == name)
+}
+
+/// Every enchantment.
+pub fn all() -> Vec<i32> {
+    table().list.iter().map(|e| e.id).collect()
 }
 
 /// The enchantments an option list names: `#tag` or names joined by `+`.
@@ -120,8 +137,11 @@ pub fn in_tag(id: i32, tag: &str) -> bool {
 }
 
 /// How well an item takes enchanting; `None` if it cannot be enchanted at a table.
-pub fn enchantability(item: i32) -> Option<i32> {
-    table().values.get(&item).copied()
+pub fn enchantability(stack: &Stack) -> Option<i32> {
+    match crate::components::own(&stack.data, "enchantable") {
+        Some(own) => own?.get("value")?.as_int(),
+        None => table().values.get(&stack.item).copied(),
+    }
 }
 
 /// Random numbers, as the enchanting code asks for them.
@@ -138,9 +158,10 @@ fn is_book(item: i32) -> bool {
 
 /// `EnchantmentHelper.selectEnchantment`: what an item enchanted with `cost`
 /// levels gets, from `options`.
-pub fn select(dice: &mut dyn Dice, item: i32, cost: i32, options: &[i32]) -> Vec<(i32, i32)> {
+pub fn select(dice: &mut dyn Dice, stack: &Stack, cost: i32, options: &[i32]) -> Vec<(i32, i32)> {
     let mut chosen: Vec<(i32, i32)> = Vec::new();
-    let Some(value) = enchantability(item) else { return chosen };
+    let Some(value) = enchantability(stack) else { return chosen };
+    let item = stack.item;
     let value = value.max(0) as u32;
     let mut cost = cost + 1 + dice.below(value / 4 + 1) as i32 + dice.below(value / 4 + 1) as i32;
     let deviation = (dice.unit() + dice.unit() - 1.0) * 0.15;
@@ -185,18 +206,6 @@ pub fn select(dice: &mut dyn Dice, item: i32, cost: i32, options: &[i32]) -> Vec
     chosen
 }
 
-/// `EnchantRandomlyFunction`: one enchantment of the options that suits the
-/// item (any, for a book), at a random level.
-pub fn random_one(dice: &mut dyn Dice, item: i32, options: &[i32]) -> Option<(i32, i32)> {
-    let book = is_book(item);
-    let suitable: Vec<&Enchantment> = options.iter().filter_map(|id| get(*id)).filter(|e| book || e.supports(item)).collect();
-    if suitable.is_empty() {
-        return None;
-    }
-    let e = suitable[dice.below(suitable.len() as u32) as usize];
-    Some((e.id, 1 + dice.below(e.max_level.max(1) as u32) as i32))
-}
-
 fn write_varint(out: &mut Vec<u8>, mut v: u32) {
     while v >= 0x80 {
         out.push((v & 0x7F) as u8 | 0x80);
@@ -235,26 +244,7 @@ fn components(stack: &Stack) -> Option<Vec<(u32, Vec<u8>)>> {
     for _ in 0..added {
         let kind = read_varint(data, &mut at)?;
         let start = at;
-        match kind {
-            DAMAGE | REPAIR_COST => {
-                read_varint(data, &mut at)?;
-            }
-            CUSTOM_NAME => {
-                // A plain text name: a string tag.
-                if *data.get(at)? != 8 {
-                    return None;
-                }
-                let len = usize::from(u16::from_be_bytes([*data.get(at + 1)?, *data.get(at + 2)?]));
-                at += 3 + len;
-            }
-            ENCHANTMENTS | STORED_ENCHANTMENTS => {
-                let n = read_varint(data, &mut at)?;
-                for _ in 0..2 * n {
-                    read_varint(data, &mut at)?;
-                }
-            }
-            _ => return None,
-        }
+        at += crate::components::length(kind, data.get(at..)?)?;
         out.push((kind, data.get(start..at)?.to_vec()));
     }
     (at == data.len()).then_some(out)
@@ -286,6 +276,12 @@ pub fn of(stack: &Stack) -> Vec<(i32, i32)> {
         }
     }
     out
+}
+
+/// The enchantments at work on a stack: not those an enchanted book only stores.
+pub fn on(stack: &Stack) -> Vec<(i32, i32)> {
+    // (Most stacks have no data at all.)
+    if matches!(stack.data[..], [] | [0, 0]) || crate::drops::item_name(stack.item) == Some("enchanted_book") { Vec::new() } else { of(stack) }
 }
 
 /// The level of one enchantment on a stack, 0 if it has none.
@@ -359,12 +355,6 @@ pub fn chance(bound: u32) -> u32 {
     (x % u64::from(bound.max(1))) as u32
 }
 
-/// How much less damage protection lets through: `points` of enchantment
-/// protection (at most 20) take 4% each, as the game's damage protection does.
-pub fn after_protection(damage: f32, points: i32) -> f32 {
-    damage * (1.0 - points.clamp(0, 20) as f32 / 25.0)
-}
-
 /// The damage on a stack (`minecraft:damage`).
 pub fn damage(stack: &Stack) -> u32 {
     components(stack).unwrap_or_default().iter().find(|(k, _)| *k == DAMAGE).and_then(|(_, v)| read_varint(v, &mut 0)).unwrap_or(0)
@@ -386,7 +376,11 @@ pub fn with_damage(stack: &Stack, value: u32) -> Stack {
 pub fn name(stack: &Stack) -> Option<String> {
     let list = components(stack)?;
     let (_, raw) = list.iter().find(|(k, _)| *k == CUSTOM_NAME)?;
-    String::from_utf8(raw.get(3..)?.to_vec()).ok()
+    // Plain, or a text with colours and the like: only its words here.
+    match crate::nbt::read_network(raw)?.0 {
+        crate::nbt::Tag::String(s) => Some(s),
+        t => t.get("text").and_then(crate::nbt::Tag::as_str).map(str::to_owned),
+    }
 }
 
 /// The stack with this name, or none.
@@ -405,34 +399,6 @@ pub fn with_name(stack: &Stack, name: Option<&str>) -> Stack {
 /// Whether Titan understands all the data on a stack (and so can change it).
 pub fn understood(stack: &Stack) -> bool {
     components(stack).is_some()
-}
-
-/// Enchants a stack as a loot table's `R:…`, `L:min:max:…` or `S:name:level` asks.
-pub fn by_spec(dice: &mut dyn Dice, stack: &Stack, spec: &str) -> Stack {
-    let mut parts = spec.split(':');
-    match parts.next() {
-        Some("R") => {
-            let options = options(parts.next().unwrap_or("#on_random_loot"));
-            match random_one(dice, stack.item, &options) {
-                Some(one) => apply(stack, &[one]),
-                None => stack.clone(),
-            }
-        }
-        Some("L") => {
-            let min: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
-            let max: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(min);
-            let options = options(parts.next().unwrap_or("#on_random_loot"));
-            let levels = min + dice.below((max - min + 1).max(1) as u32) as i32;
-            let chosen = select(dice, stack.item, levels, &options);
-            apply(stack, &chosen)
-        }
-        Some("S") => {
-            let e = parts.next().and_then(named);
-            let level: i32 = parts.next().and_then(|v| v.parse().ok()).unwrap_or(1);
-            e.map_or_else(|| stack.clone(), |e| apply(stack, &[(e.id, level)]))
-        }
-        _ => stack.clone(),
-    }
 }
 
 /// Enchants a villager's offer as its trade asks (`R:…` or `L:…`, with
@@ -466,7 +432,7 @@ pub fn for_trade(dice: &mut dyn Dice, stack: &Stack, spec: &str) -> (Stack, i32)
             let max: i32 = flags.get(2).and_then(|v| v.parse().ok()).unwrap_or(min);
             let options = options(flags.get(3).copied().unwrap_or("#on_traded_equipment"));
             let levels = min + dice.below((max - min + 1).max(1) as u32) as i32;
-            (apply(stack, &select(dice, stack.item, levels, &options)), if costs { levels } else { 0 })
+            (apply(stack, &select(dice, stack, levels, &options)), if costs { levels } else { 0 })
         }
         _ => (stack.clone(), 0),
     }
@@ -493,12 +459,12 @@ impl Dice for titan_worldgen::random::LegacyRandom {
 
 /// Whether an enchanting table takes this item: it can be enchanted and is not yet.
 pub fn table_takes(stack: &Stack) -> bool {
-    !stack.is_empty() && stack.count == 1 && enchantability(stack.item).is_some() && of(stack).is_empty()
+    !stack.is_empty() && stack.count == 1 && enchantability(stack).is_some() && of(stack).is_empty()
 }
 
 /// `EnchantmentHelper.getEnchantmentCost`.
-fn table_cost(dice: &mut dyn Dice, slot: i32, shelves: i32, item: i32) -> i32 {
-    if enchantability(item).unwrap_or(0) <= 0 {
+fn table_cost(dice: &mut dyn Dice, slot: i32, shelves: i32, stack: &Stack) -> i32 {
+    if enchantability(stack).unwrap_or(0) <= 0 {
         return 0;
     }
     let shelves = shelves.min(15);
@@ -518,7 +484,7 @@ pub fn table_list(seed: i32, stack: &Stack, slot: i32, cost: i32) -> Vec<(i32, i
 /// The same, and the table's random as it is left: the game picks the hint with it.
 fn table_list_and_random(seed: i32, stack: &Stack, slot: i32, cost: i32) -> (Vec<(i32, i32)>, titan_worldgen::random::LegacyRandom) {
     let mut dice = titan_worldgen::random::LegacyRandom::new(i64::from(seed) + i64::from(slot));
-    let mut list = select(&mut dice, stack.item, cost, &options("#in_enchanting_table"));
+    let mut list = select(&mut dice, stack, cost, &options("#in_enchanting_table"));
     if is_book(stack.item) && list.len() > 1 {
         list.remove(dice.below(list.len() as u32) as usize);
     }
@@ -533,7 +499,7 @@ pub fn table_offers(seed: i32, stack: &Stack, shelves: i32) -> TableOffers {
     }
     let mut dice = titan_worldgen::random::LegacyRandom::new(i64::from(seed));
     for i in 0..3 {
-        let cost = table_cost(&mut dice, i as i32, shelves, stack.item);
+        let cost = table_cost(&mut dice, i as i32, shelves, stack);
         offers.costs[i] = if cost < i as i32 + 1 { 0 } else { cost };
     }
     for i in 0..3 {
@@ -583,18 +549,18 @@ mod tests {
         let sharpness = named("sharpness").unwrap();
         assert_eq!((sharpness.max_level, sharpness.min_cost(1), sharpness.max_cost(5)), (5, 1, 65));
         let sword = crate::drops::item_named("diamond_sword").unwrap();
-        assert!(sharpness.supports(sword) && enchantability(sword) == Some(10));
+        assert!(sharpness.supports(sword) && enchantability(&Stack::new(sword, 1)) == Some(10));
         assert!(!sharpness.compatible(named("smite").unwrap()) && sharpness.compatible(named("unbreaking").unwrap()));
         assert!(options("#on_random_loot").contains(&named("mending").unwrap().id));
     }
 
     #[test]
-    fn a_table_enchants_with_what_suits_and_a_book_stores_it() {
+    fn a_table_enchants_with_what_suits() {
         let sword = crate::drops::item_named("diamond_sword").unwrap();
         let table = options("#in_enchanting_table");
         let mut dice = Fixed(3);
         for _ in 0..50 {
-            let chosen = select(&mut dice, sword, 30, &table);
+            let chosen = select(&mut dice, &Stack::new(sword, 1), 30, &table);
             assert!(!chosen.is_empty());
             for (id, level) in &chosen {
                 let e = get(*id).unwrap();
@@ -607,9 +573,5 @@ mod tests {
         }
         let sword_stack = apply(&Stack::new(sword, 1), &[(named("sharpness").unwrap().id, 3)]);
         assert_eq!(level(&sword_stack, "sharpness"), 3);
-        let book = crate::drops::item_named("book").unwrap();
-        let stored = by_spec(&mut dice, &Stack::new(book, 1), "R:#on_random_loot");
-        assert_eq!(crate::drops::item_name(stored.item), Some("enchanted_book"));
-        assert_eq!(of(&stored).len(), 1);
     }
 }

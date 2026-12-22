@@ -175,10 +175,15 @@ fn templates(dir: &Path) -> Result<Vec<u8>> {
                             None => String::new(),
                         };
                         let _ = writeln!(out, "B {} {} {} {state}{extra}", pos[0], pos[1], pos[2]);
+                        // What a banner's patterns or a pot's sherds are, as something the template comes with too.
+                        let shows: serde_json::Map<String, Value> = ["patterns", "sherds", "item", "components"].iter().filter_map(|k| Some(((*k).to_owned(), data?.get(*k)?.clone()))).filter(|(_, v)| v.as_array().is_none_or(|l| !l.is_empty())).collect();
+                        if shows.keys().any(|k| k == "patterns" || k == "sherds") {
+                            let _ = writeln!(out, "E {} {} {} ={}", pos[0], pos[1], pos[2], Value::Object(shows));
+                        }
                         // A trial spawner: what it makes, as a spawner the template comes with.
                         if let Some(config) = data.and_then(|d| d["normal_config"].as_str()) {
-                            let mob = config.trim_start_matches("minecraft:").split('/').rev().nth(1).unwrap_or("");
-                            let _ = writeln!(out, "E {} {} {} {mob}_spawner", pos[0], pos[1], pos[2]);
+                            let which = config.trim_start_matches("minecraft:trial_chamber/").trim_end_matches("/normal");
+                            let _ = writeln!(out, "E {} {} {} {which}_spawner", pos[0], pos[1], pos[2]);
                         }
                     }
                 }
@@ -226,76 +231,60 @@ fn nbt_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
-/// The loot of chests and other containers, from the game's loot tables: `T`
-/// names a table, `P min max` starts a pool with its number of rolls, and
-/// each entry of the pool follows with its weight: `I weight item min max`
-/// for an item and how many, `N weight` for nothing, `R weight table` for
-/// another table's loot. (What else the game does to the items, such as
-/// enchanting them, is left out.)
-fn loot_tables(dir: &Path) -> Result<String> {
-    fn count_of(modifier: &Value) -> Option<(i64, i64)> {
-        match modifier {
-            Value::Array(list) => list.iter().find_map(count_of),
-            Value::Object(map) => {
-                if map.get("type").and_then(Value::as_str).is_some_and(|t| t.ends_with("set_count")) {
-                    return Some(range(&map["count"]));
-                }
-                map.values().find_map(count_of)
-            }
-            _ => None,
-        }
-    }
-    fn range(v: &Value) -> (i64, i64) {
-        match v {
-            Value::Object(map) => (map.get("min").and_then(Value::as_f64).unwrap_or(1.0) as i64, map.get("max").and_then(Value::as_f64).unwrap_or(1.0) as i64),
-            other => {
-                let n = other.as_f64().unwrap_or(1.0) as i64;
-                (n, n)
-            }
-        }
-    }
+/// What each item lays on whoever holds or wears it: the item, then for each the slots,
+/// attribute, id, how much and how (0 added, 1 a share of the base, 2 a share of the whole).
+fn item_attributes(dir: &Path) -> Result<String> {
     let mut out = String::new();
-    for group in ["chests", "dispensers", "spawners", "gameplay", "archaeology"] {
-        let mut tables = serde_json::Map::new();
-        if dir.join(group).is_dir() {
-            collect_json(&dir.join(group), &format!("{group}/"), &mut tables)?;
+    let mut items = serde_json::Map::new();
+    collect_json(dir, "", &mut items)?;
+    for (item, json) in &items {
+        let list = json["components"]["minecraft:attribute_modifiers"].as_array();
+        let mut line = String::new();
+        for m in list.into_iter().flatten() {
+            let text = |k: &str| m[k].as_str().unwrap_or("any").trim_start_matches("minecraft:").to_owned();
+            let how = match text("operation").as_str() {
+                "add_value" => 0,
+                "add_multiplied_base" => 1,
+                _ => 2,
+            };
+            line += &format!(" {} {} {} {} {how}", text("slot"), text("type"), text("id"), m["amount"]);
         }
-        for (name, table) in &tables {
-            let _ = writeln!(out, "T {}", name.trim_start_matches("minecraft:"));
-            for pool in table["pools"].as_array().into_iter().flatten() {
-                let (min, max) = range(&pool["rolls"]);
-                let _ = writeln!(out, "P {min} {max}");
-                for entry in pool["entries"].as_array().into_iter().flatten() {
-                    let weight = entry["weight"].as_i64().unwrap_or(1);
-                    match entry["type"].as_str().unwrap_or("").trim_start_matches("minecraft:") {
-                        "item" => {
-                            let functions = entry.get("modifier").or_else(|| entry.get("functions"));
-                            let (min, max) = functions.and_then(count_of).unwrap_or((1, 1));
-                            let list = match functions {
-                                Some(Value::Array(list)) => list.clone(),
-                                Some(other) => vec![other.clone()],
-                                None => Vec::new(),
-                            };
-                            // A map drawn of a structure, or the item's enchanting.
-                            let special = match map_spec(&list, dir.parent().unwrap_or(dir))? {
-                                Some(map) => Some(map),
-                                None => functions.and_then(enchant_of),
-                            };
-                            let enchant = special.map(|e| format!(" {e}")).unwrap_or_default();
-                            let _ = writeln!(out, "I {weight} {} {min} {max}{enchant}", entry["name"].as_str().unwrap_or("").trim_start_matches("minecraft:"));
-                        }
-                        "loot_table" => {
-                            let _ = writeln!(out, "R {weight} {}", entry["value"].as_str().unwrap_or("").trim_start_matches("minecraft:"));
-                        }
-                        _ => {
-                            let _ = writeln!(out, "N {weight}");
-                        }
-                    }
-                }
-            }
+        if !line.is_empty() {
+            out += &format!("{}{line}\n", item.trim_start_matches("minecraft:"));
         }
     }
     Ok(out)
+}
+
+/// What each enchantment does and in which slots, as the game writes it.
+fn enchantment_effects(dir: &Path) -> Result<String> {
+    let mut out = String::new();
+    let mut all = serde_json::Map::new();
+    collect_json(dir, "", &mut all)?;
+    for (name, json) in &all {
+        out += &format!("{} {}\n", name, serde_json::json!({ "slots": json["slots"], "effects": json["effects"] })).replace("minecraft:", "");
+    }
+    Ok(out)
+}
+
+/// The game's loot tables as they are, a line each in the order of their names: the name, a
+/// space and the table (without `minecraft:`, which goes without saying, and the name of the
+/// row of random numbers it takes).
+fn loot_tables(dir: &Path) -> Result<String> {
+    let mut tables = serde_json::Map::new();
+    collect_json(dir, "", &mut tables)?;
+    let mut lines: Vec<String> = tables
+        .iter()
+        .map(|(name, table)| {
+            let mut table = table.clone();
+            if let Some(t) = table.as_object_mut() {
+                t.remove("random_sequence");
+            }
+            format!("{} {table}\n", name.trim_start_matches("minecraft:")).replace("minecraft:", "")
+        })
+        .collect();
+    lines.sort();
+    Ok(lines.concat())
 }
 
 /// An explorer map a loot entry or trade draws (`exploration_map`), as one word:
@@ -514,6 +503,15 @@ fn advancements(dir: &Path) -> Result<String> {
                 collect(item, "items", &mut one);
                 items.push(one);
             }
+            // What a recipe was made with.
+            for with in cond["ingredients"].as_array().into_iter().flatten() {
+                let mut one = Vec::new();
+                collect(with, "items", &mut one);
+                items.push(one);
+            }
+            let mut recipes = Vec::new();
+            collect(cond, "recipe", &mut recipes);
+            collect(cond, "recipes", &mut recipes);
             let mut entities = Vec::new();
             for key in ["entity", "child", "killed", "parent", "partner"] {
                 if let Some(v) = cond.get(key) {
@@ -535,7 +533,7 @@ fn advancements(dir: &Path) -> Result<String> {
             let exact = understood(cond, "");
             criteria.insert(
                 cname.clone(),
-                serde_json::json!({ "trigger": c["trigger"].as_str().unwrap_or("").trim_start_matches("minecraft:"), "items": items, "entities": entities, "biomes": biomes, "structures": structures, "dimensions": dimensions, "variants": variants, "exact": exact }),
+                serde_json::json!({ "trigger": c["trigger"].as_str().unwrap_or("").trim_start_matches("minecraft:"), "items": items, "entities": entities, "biomes": biomes, "structures": structures, "dimensions": dimensions, "variants": variants, "recipes": recipes, "exact": exact }),
             );
         }
         let text = |v: &Value| v["translate"].as_str().unwrap_or("").to_owned();
@@ -563,144 +561,18 @@ fn understood(v: &Value, key: &str) -> bool {
         Value::Object(m) => m.iter().all(|(k, x)| understood(x, k)),
         Value::Array(a) => a.iter().all(|x| understood(x, key)),
         Value::Null => true,
-        _ => matches!(key, "type" | "entity" | "minecraft:entity_type" | "items" | "biomes" | "structures" | "to" | "minecraft:cat/variant" | "minecraft:wolf/variant" | "minecraft:frog/variant"),
+        _ => matches!(key, "type" | "entity" | "minecraft:entity_type" | "items" | "recipe" | "recipes" | "biomes" | "structures" | "to" | "minecraft:cat/variant" | "minecraft:wolf/variant" | "minecraft:frog/variant"),
     }
 }
 
-/// The trial spawners' settings, normal and ominous, by the creature they
-/// make: `creature mode total at_once total_per_player at_once_per_player
-/// ticks_between rewards` (rewards as `table:weight,...`), with the game's
-/// defaults where a file leaves a setting out.
+/// The settings of the trial spawners (`TrialSpawnerConfig`), one a line: the name and the
+/// game's own JSON for it without `minecraft:`.
 fn trial_spawners(dir: &Path) -> Result<String> {
     let mut configs = serde_json::Map::new();
     collect_json(dir, "", &mut configs)?;
-    let mut names: Vec<&String> = configs.keys().collect();
-    names.sort();
-    let mut out = String::from("# Trial spawners: creature mode total at_once total_per_player at_once_per_player ticks_between rewards\n");
-    let mut seen = std::collections::HashSet::new();
-    for name in names {
-        let c = &configs[name];
-        let parts: Vec<&str> = name.trim_start_matches("minecraft:").trim_end_matches(".json").split('/').collect();
-        let (Some(mode), Some(mob)) = (parts.last(), parts.iter().rev().nth(1)) else { continue };
-        if !seen.insert((mob.to_string(), mode.to_string())) {
-            continue;
-        }
-        let f = |k: &str, d: f64| c[k].as_f64().unwrap_or(d);
-        let rewards = match c["loot_tables_to_eject"].as_array() {
-            Some(list) => list.iter().map(|e| format!("{}:{}", e["data"].as_str().unwrap_or("").trim_start_matches("minecraft:"), e["weight"].as_u64().unwrap_or(1))).collect::<Vec<_>>().join(","),
-            None => "spawners/trial_chamber/consumables:1,spawners/trial_chamber/key:1".to_owned(),
-        };
-        let _ = writeln!(out, "{mob} {mode} {} {} {} {} {} {rewards}", f("total_mobs", 6.0), f("simultaneous_mobs", 2.0), f("total_mobs_added_per_player", 2.0), f("simultaneous_mobs_added_per_player", 1.0), f("ticks_between_spawn", 40.0));
-    }
-    Ok(out)
-}
-
-/// What creatures drop, from the game's entity loot tables: `E name` starts a
-/// creature, `P chance bonus player size` a pool (its chance, the chance added
-/// per level of looting, whether only a player's kill counts, and the slime size
-/// it needs, 0 for any), then `I weight item min max looting` for an item (how
-/// many, and up to how many more per level of looting) or `R weight table` for
-/// another table. Pools and entries that hang on other things (what killed it,
-/// what it rides) are left out; burning ones drop their food raw.
-fn mob_drops(dir: &Path) -> Result<String> {
-    fn kind(v: &Value) -> &str {
-        v["type"].as_str().or_else(|| v["condition"].as_str()).or_else(|| v["function"].as_str()).unwrap_or("").trim_start_matches("minecraft:")
-    }
-    fn number(v: &Value) -> (f64, f64) {
-        match v {
-            Value::Object(m) => (m.get("min").and_then(Value::as_f64).unwrap_or(0.0), m.get("max").and_then(Value::as_f64).unwrap_or(0.0)),
-            other => {
-                let n = other.as_f64().unwrap_or(1.0);
-                (n, n)
-            }
-        }
-    }
-    /// What a list of conditions asks: (chance, looting bonus, player only, slime size), or None if it is something left out.
-    fn conditions(c: &Value, out: &mut (f64, f64, bool, i64)) -> bool {
-        let list: Vec<&Value> = match c {
-            Value::Array(l) => l.iter().collect(),
-            Value::Null => Vec::new(),
-            other => vec![other],
-        };
-        for c in list {
-            match kind(c) {
-                "all_of" => {
-                    if !conditions(&c["terms"], out) {
-                        return false;
-                    }
-                }
-                "killed_by_player" => out.2 = true,
-                "random_chance" => out.0 *= c["chance"].as_f64().unwrap_or(1.0),
-                "random_chance_with_enchanted_bonus" => {
-                    out.0 *= c["unenchanted_chance"].as_f64().unwrap_or(1.0);
-                    let e = &c["enchanted_chance"];
-                    out.1 = e["per_level_above_first"].as_f64().or_else(|| e.as_f64()).unwrap_or(0.0);
-                }
-                // Not killed by a frog, not burning, not a baby and the like: as nearly always.
-                "inverted" => {}
-                "entity_properties" => {
-                    let p = &c["predicate"];
-                    if let Some(size) = p["minecraft:type_specific/cube_mob"]["size"].as_i64() {
-                        out.3 = size;
-                    } else {
-                        return false;
-                    }
-                }
-                _ => return false,
-            }
-        }
-        true
-    }
-    fn functions(f: &Value) -> (f64, f64, f64) {
-        let list: Vec<&Value> = match f {
-            Value::Array(l) => l.iter().collect(),
-            Value::Null => Vec::new(),
-            other => vec![other],
-        };
-        let (mut min, mut max, mut looting) = (1.0, 1.0, 0.0);
-        for f in list {
-            match kind(f) {
-                "set_count" => (min, max) = number(&f["count"]),
-                "enchanted_count_increase" => looting = number(&f["count"]).1,
-                _ => {}
-            }
-        }
-        (min, max, looting)
-    }
-    let mut tables = serde_json::Map::new();
-    collect_json(dir, "", &mut tables)?;
-    let mut names: Vec<&String> = tables.keys().collect();
-    names.sort();
-    let mut out = String::from("# What creatures drop (see titan-datagen's mob_drops).\n");
-    for name in names {
-        let table = &tables[name];
-        let _ = writeln!(out, "E {}", name.trim_start_matches("minecraft:"));
-        for pool in table["pools"].as_array().into_iter().flatten() {
-            let mut c = (1.0, 0.0, false, 0);
-            if !conditions(&pool["condition"], &mut c) || !conditions(&pool["conditions"], &mut c) {
-                continue;
-            }
-            let _ = writeln!(out, "P {} {} {} {}", c.0, c.1, u8::from(c.2), c.3);
-            for entry in pool["entries"].as_array().into_iter().flatten() {
-                let mut ec = (1.0, 0.0, false, 0);
-                if !conditions(&entry["condition"], &mut ec) || !conditions(&entry["conditions"], &mut ec) {
-                    continue;
-                }
-                let weight = entry["weight"].as_i64().unwrap_or(1);
-                match kind(entry) {
-                    "item" => {
-                        let (min, max, looting) = functions(entry.get("modifier").or_else(|| entry.get("functions")).unwrap_or(&Value::Null));
-                        let _ = writeln!(out, "I {weight} {} {} {} {}", entry["name"].as_str().unwrap_or("").trim_start_matches("minecraft:"), min as i64, max as i64, looting as i64);
-                    }
-                    "loot_table" => {
-                        let _ = writeln!(out, "R {weight} {}", entry["value"].as_str().unwrap_or("").trim_start_matches("minecraft:").trim_start_matches("entities/"));
-                    }
-                    _ => {}
-                }
-            }
-        }
-    }
-    Ok(out)
+    let mut lines: Vec<String> = configs.iter().map(|(name, c)| format!("{} {}\n", name.trim_start_matches("minecraft:").trim_end_matches(".json"), c.to_string().replace("minecraft:", ""))).collect();
+    lines.sort_unstable();
+    Ok(lines.concat())
 }
 
 /// What each biome brings to life: `biome category creature weight fewest most`.
@@ -767,6 +639,8 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     let (mut placed, mut configured) = (serde_json::Map::new(), serde_json::Map::new());
     collect_json(&base.join("placed_feature"), "", &mut placed)?;
     collect_json(&base.join("feature"), "", &mut configured)?;
+    let mut carvers = serde_json::Map::new();
+    collect_json(&base.join("carver"), "", &mut carvers)?;
     let mut providers = serde_json::Map::new();
     collect_json(&base.join("block_state_provider"), "", &mut providers)?;
     let mut block_tags = serde_json::Map::new();
@@ -816,7 +690,7 @@ fn worldgen_bundle(input: &Path, output: &Path) -> Result<()> {
     let mut pools = serde_json::Map::new();
     collect_json(&base.join("template_pool"), "", &mut pools)?;
     pools.retain(|name, _| ["minecraft:village/", "minecraft:pillager_outpost/", "minecraft:abandoned_camp/", "minecraft:trail_ruins/", "minecraft:trial_chambers/", "minecraft:ancient_city/", "minecraft:bastion/"].iter().any(|p| name.starts_with(p)) || name == "minecraft:empty");
-    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers, "processor_list": processors, "template_pool": pools, "structure_set": structure_sets, "structure": structures, "structure_biomes": structure_biomes });
+    let bundle = serde_json::json!({ "noise": noise, "density_function": density, "noise_settings": settings, "material_rule": rules, "material_condition": conditions, "biome_climate": climates, "biome_features": biome_features, "placed_feature": placed, "configured_feature": configured, "block_tags": block_tags, "block_state_provider": providers, "processor_list": processors, "template_pool": pools, "structure_set": structure_sets, "structure": structures, "structure_biomes": structure_biomes, "carver": carvers });
     let text = serde_json::to_string(&bundle).map_err(|e| e.to_string())?;
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     std::fs::write(output.join("worldgen.json"), text).map_err(|e| e.to_string())?;
@@ -870,21 +744,20 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     std::fs::create_dir_all(output).map_err(|e| e.to_string())?;
     write(output.join("registry_data.txt"), &render_registries(&synced))?;
     write(output.join("tags.txt"), &render_tags(&tags))?;
+    write(output.join("nested_tags.txt"), &nested_tags(&data.join("tags"))?)?;
     std::fs::write(output.join("registries_full.bin"), full_registries(&data, &synced)?).map_err(|e| e.to_string())?;
     write(output.join("world_blocks.txt"), &world_blocks)?;
-    write(output.join("drops.txt"), &block_drops(&data.join("loot_table/blocks"))?)?;
     let item_ids = lookup.get("minecraft:item").ok_or("no item registry")?;
-    write(output.join("recipes.txt"), &crafting_recipes(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
-    write(output.join("stations.txt"), &stations(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
-    write(output.join("smelting.txt"), &smelting(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
-    write(output.join("loot.txt"), &loot_tables(&data.join("loot_table"))?)?;
+    write(output.join("recipes.txt"), &recipes(&data.join("recipe"), &data.join("advancement/recipes"))?)?;
+    write(output.join("loot_tables.txt"), &loot_tables(&data.join("loot_table"))?)?;
     write(output.join("brewing.txt"), &brewing(&data.join("recipe/brewing"))?)?;
     write(output.join("spawns.txt"), &spawns(&data.join("worldgen/biome"))?)?;
-    write(output.join("mob_drops.txt"), &mob_drops(&data.join("loot_table/entities"))?)?;
     write(output.join("trial_spawners.txt"), &trial_spawners(&data.join("trial_spawner"))?)?;
     write(output.join("advancements.json"), &advancements(&data.join("advancement"))?)?;
     write(output.join("trades.txt"), &villager_trades(&data)?)?;
     write(output.join("enchantments.txt"), &enchantments(&data, &input.join("reports/minecraft/components/item"), lookup.get("minecraft:enchantment").ok_or("no enchantment registry")?, item_ids, &tags)?)?;
+    write(output.join("item_attributes.txt"), &item_attributes(&input.join("reports/minecraft/components/item"))?)?;
+    write(output.join("enchantment_effects.txt"), &enchantment_effects(&data.join("enchantment"))?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
     let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
     write(output.join("mining.txt"), &mining(input, block_ids, tags.get("block").ok_or("no block tags")?)?)?;
@@ -1021,6 +894,24 @@ fn render_registries(synced: &[(&str, Vec<String>)]) -> String {
         }
     }
     out
+}
+
+/// The tags that have other tags in them, a line each: the kind, the tag, and those.
+fn nested_tags(dir: &Path) -> Result<String> {
+    let mut out = String::new();
+    for kind in ["block", "item", "entity_type", "worldgen/biome", "worldgen/structure", "enchantment", "potion", "instrument", "damage_type", "fluid", "painting_variant", "banner_pattern", "dialog", "timeline", "game_event", "villager_trade"] {
+        let mut tags = serde_json::Map::new();
+        if dir.join(kind).is_dir() {
+            collect_json(&dir.join(kind), "", &mut tags)?;
+        }
+        for (name, tag) in &tags {
+            let inner: Vec<&str> = tag["values"].as_array().into_iter().flatten().filter_map(|v| v.as_str().or_else(|| v["id"].as_str())).filter_map(|v| v.strip_prefix('#')).map(|v| v.trim_start_matches("minecraft:")).collect();
+            if !inner.is_empty() {
+                out.push_str(&format!("{kind} {} {}\n", name.trim_start_matches("minecraft:"), inner.join(" ")));
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn render_tags(tags: &BTreeMap<String, BTreeMap<String, Vec<i32>>>) -> String {
@@ -1191,122 +1082,6 @@ fn block_definitions(blocks: &serde_json::Map<String, Value>) -> Result<String> 
     Ok(out)
 }
 
-/// What breaking a block drops with no special tool, from the game's loot
-/// tables: `block|pool|pool`, each pool a list of `item least most permille`
-/// separated by `;` (with `property=value` after it when the block must be in
-/// that state). A pool gives the first of its items whose chance comes up.
-/// Branches that need silk touch or shears are left out; fortune is ignored.
-fn block_drops(dir: &Path) -> Result<String> {
-    /// Whether a condition can only pass with silk touch or shears.
-    fn needs_tool(v: &Value) -> bool {
-        let named = |t: &str| t.contains("silk_touch") || t.contains("shear");
-        match v {
-            Value::Array(list) => list.iter().any(needs_tool),
-            Value::String(text) => named(text),
-            Value::Object(map) => match map.get("type").or_else(|| map.get("condition")).and_then(Value::as_str) {
-                // "Not silk touch or shears" passes with bare hands.
-                Some("minecraft:inverted") => false,
-                Some("minecraft:all_of") => map.get("terms").is_some_and(needs_tool),
-                Some("minecraft:any_of") => map.get("terms").and_then(Value::as_array).is_some_and(|t| !t.is_empty() && t.iter().all(needs_tool)),
-                _ => named(&v.to_string()),
-            },
-            _ => false,
-        }
-    }
-    fn gated(entry: &Value) -> bool {
-        entry.get("condition").is_some_and(needs_tool) || entry.get("conditions").is_some_and(needs_tool)
-    }
-    /// The chance that a condition passes, and the block properties it asks for.
-    fn weigh(v: &Value, chance: &mut f64, props: &mut Vec<String>) {
-        match v {
-            Value::Array(list) => list.iter().for_each(|c| weigh(c, chance, props)),
-            Value::Object(map) => match map.get("type").or_else(|| map.get("condition")).and_then(Value::as_str) {
-                Some("minecraft:random_chance") => *chance *= v["chance"].as_f64().unwrap_or(1.0),
-                Some("minecraft:table_bonus") => *chance *= v["chances"][0].as_f64().unwrap_or(1.0),
-                Some("minecraft:all_of") => weigh(&v["terms"], chance, props),
-                Some("minecraft:block_state_property" | "minecraft:match_block") => {
-                    for (key, value) in v["properties"].as_object().or(v["state"].as_object()).into_iter().flatten() {
-                        if let Some(value) = value.as_str() {
-                            props.push(format!("{key}={value}"));
-                        }
-                    }
-                }
-                _ => {}
-            },
-            _ => {}
-        }
-    }
-    fn count(entry: &Value) -> (u64, u64) {
-        let mut range = (1, 1);
-        for key in ["modifier", "functions"] {
-            let list: Vec<&Value> = match &entry[key] {
-                Value::Array(list) => list.iter().collect(),
-                one @ Value::Object(_) => vec![one],
-                _ => Vec::new(),
-            };
-            for f in list {
-                // A count that depends on the block's state (a double slab) is left at one.
-                if f["type"].as_str().or(f["function"].as_str()) == Some("minecraft:set_count") && f.get("condition").is_none() && f.get("conditions").is_none() {
-                    range = match &f["count"] {
-                        Value::Number(n) => (n.as_f64().unwrap_or(1.0) as u64, n.as_f64().unwrap_or(1.0) as u64),
-                        c => (c["min"].as_f64().unwrap_or(1.0) as u64, c["max"].as_f64().unwrap_or(1.0) as u64),
-                    };
-                }
-            }
-        }
-        range
-    }
-    fn collect(entry: &Value, inherited: f64, inherited_props: &[String], out: &mut Vec<String>) {
-        if gated(entry) {
-            return;
-        }
-        let (mut chance, mut props) = (inherited, inherited_props.to_vec());
-        for key in ["condition", "conditions"] {
-            weigh(&entry[key], &mut chance, &mut props);
-        }
-        match entry["type"].as_str() {
-            Some("minecraft:item") => {
-                if let Some(name) = entry["name"].as_str() {
-                    let (least, most) = count(entry);
-                    let permille = ((chance * 1000.0).round() as u32).clamp(1, 1000);
-                    let tail = if props.is_empty() { String::new() } else { format!(" {}", props.join(",")) };
-                    out.push(format!("{} {least} {most} {permille}{tail}", name.trim_start_matches("minecraft:")));
-                }
-            }
-            Some("minecraft:alternatives" | "minecraft:group" | "minecraft:sequence") => {
-                for child in entry["children"].as_array().into_iter().flatten() {
-                    collect(child, chance, &props, out);
-                }
-            }
-            _ => {}
-        }
-    }
-    let mut files = Vec::new();
-    walk(dir, &mut files)?;
-    files.sort();
-    let mut out = String::new();
-    for file in files {
-        let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
-        let table = read_json(&file)?;
-        let mut pools = Vec::new();
-        for pool in table["pools"].as_array().into_iter().flatten().filter(|p| !gated(p)) {
-            let mut items = Vec::new();
-            for entry in pool["entries"].as_array().into_iter().flatten() {
-                let (mut chance, mut props) = (1.0, Vec::new());
-                for key in ["condition", "conditions"] {
-                    weigh(&pool[key], &mut chance, &mut props);
-                }
-                collect(entry, chance, &props, &mut items);
-            }
-            if !items.is_empty() {
-                pools.push(items.join(";"));
-            }
-        }
-        let _ = writeln!(out, "{name}|{}", pools.join("|"));
-    }
-    Ok(out)
-}
-
 fn ingredient(v: &Value, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Option<String> {
     let mut ids: Vec<i32> = Vec::new();
     let mut add = |name: &str| -> Option<()> {
@@ -1330,9 +1105,7 @@ fn ingredient(v: &Value, items: &HashMap<String, i32>, tags: &BTreeMap<String, V
     ids.dedup();
     Some(ids.iter().map(i32::to_string).collect::<Vec<_>>().join(","))
 }
-/// The crafting recipes with a plain grid: `S width height count result | cells`
-/// for shaped ones (row by row, `_` for an empty cell) and `L count result | cells`
-/// for shapeless ones. A cell is the item ids that fit it, separated by commas.
+
 /// The enchantments, for enchanting items, from the game's data:
 /// `E id name max_level weight min_base min_per max_base max_per anvil_cost`,
 /// then `S id item,...` (what it can go on), `P id item,...` (what an
@@ -1375,7 +1148,7 @@ fn enchantments(data: &Path, components: &Path, ids: &HashMap<String, i32>, item
             let _ = writeln!(out, "X {id} {}", join(&list_of(exclusive, enchantment_tags, ids)));
         }
     }
-    for tag in ["on_random_loot", "tradeable", "in_enchanting_table", "on_traded_equipment", "treasure", "curse", "double_trade_price"] {
+    for tag in ["on_random_loot", "on_mob_spawn_equipment", "tradeable", "in_enchanting_table", "on_traded_equipment", "treasure", "curse", "double_trade_price"] {
         let _ = writeln!(out, "G {tag} {}", join(enchantment_tags.get(tag).map_or(&[][..], Vec::as_slice)));
     }
     let mut values: Vec<(i32, i64)> = Vec::new();
@@ -1498,47 +1271,38 @@ fn villager_trades(data: &Path) -> Result<String> {
     Ok(out)
 }
 
-fn crafting_recipes(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
+/// Every recipe, one a line: its name and the game's own JSON for it without
+/// `minecraft:`, with `folder` and `unlock` from the advancement that puts it
+/// in the recipe book: the items any of which does, or `in water`, `at once`
+/// or `10 slots`.
+fn recipes(dir: &Path, advancements: &Path) -> Result<String> {
+    let mut unlocks: HashMap<String, (String, Vec<Value>)> = HashMap::new();
     let mut files = Vec::new();
-    walk(dir, &mut files)?;
-    files.sort();
+    walk(advancements, &mut files)?;
+    for file in files {
+        let a = read_json(&file)?;
+        let folder = file.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("").to_owned();
+        let how: Vec<Value> = a["criteria"].as_object().into_iter().flatten().filter_map(|(_, c)| match c["trigger"].as_str()? {
+            "minecraft:inventory_changed" => Some(c["conditions"]["items"][0].get("items").cloned().unwrap_or_else(|| "10 slots".into())),
+            "minecraft:tick" => Some("at once".into()),
+            "minecraft:enter_block" => Some("in water".into()),
+            _ => None,
+        }).collect();
+        for name in a["rewards"]["recipes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            unlocks.insert(name.trim_start_matches("minecraft:").to_owned(), (folder.clone(), how.clone()));
+        }
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.filter_map(|f| Some(f.ok()?.path())).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    files.sort_by_key(|p| p.file_stem().map(ToOwned::to_owned));
     let mut out = String::new();
     for file in files {
-        let recipe = read_json(&file)?;
-        let kind = recipe["type"].as_str().unwrap_or("");
-        let Some(result) = recipe["result"]["id"].as_str().and_then(|n| items.get(n)) else { continue };
-        let count = recipe["result"]["count"].as_u64().unwrap_or(1);
-        match kind {
-            "minecraft:crafting_shaped" => {
-                let Some(rows) = recipe["pattern"].as_array() else { continue };
-                let rows: Vec<&str> = rows.iter().filter_map(Value::as_str).collect();
-                let width = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0);
-                let mut cells = Vec::new();
-                let mut ok = !rows.is_empty() && width > 0;
-                for row in &rows {
-                    for i in 0..width {
-                        match row.chars().nth(i) {
-                            None | Some(' ') => cells.push("_".to_owned()),
-                            Some(c) => match ingredient(&recipe["key"][c.to_string()], items, tags) {
-                                Some(cell) => cells.push(cell),
-                                None => ok = false,
-                            },
-                        }
-                    }
-                }
-                if ok {
-                    let _ = writeln!(out, "S {width} {} {count} {result} | {}", rows.len(), cells.join(" "));
-                }
-            }
-            "minecraft:crafting_shapeless" => {
-                let Some(list) = recipe["ingredients"].as_array() else { continue };
-                let cells: Vec<String> = list.iter().filter_map(|i| ingredient(i, items, tags)).collect();
-                if cells.len() == list.len() && !cells.is_empty() {
-                    let _ = writeln!(out, "L {count} {result} | {}", cells.join(" "));
-                }
-            }
-            _ => {}
+        let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
+        let mut recipe = read_json(&file)?;
+        if let Some((folder, how)) = unlocks.remove(name) {
+            recipe["folder"] = folder.into();
+            recipe["unlock"] = how.into();
         }
+        let _ = writeln!(out, "{name} {}", recipe.to_string().replace("minecraft:", ""));
     }
     Ok(out)
 }
@@ -1581,51 +1345,6 @@ fn mining(input: &Path, blocks: &HashMap<String, i32>, tags: &BTreeMap<String, V
     for tag in used {
         let names: Vec<&str> = tags.get(&tag).map(|ids| ids.iter().filter_map(|i| by_id.get(i).copied()).collect()).unwrap_or_default();
         let _ = writeln!(out, "T {tag} {}", names.join(","));
-    }
-    Ok(out)
-}
-
-/// Stonecutter and smithing table recipes: `c ingredient ids | result count`
-/// and `m template ids | base ids | addition ids | result`.
-fn stations(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
-    let mut files = Vec::new();
-    walk(dir, &mut files)?;
-    files.sort();
-    let mut out = String::new();
-    for file in files {
-        let recipe = read_json(&file)?;
-        let Some(result) = recipe["result"]["id"].as_str().and_then(|n| items.get(n)) else { continue };
-        match recipe["type"].as_str() {
-            Some("minecraft:stonecutting") => {
-                let Some(cell) = ingredient(&recipe["ingredient"], items, tags) else { continue };
-                let _ = writeln!(out, "c {cell} | {result} {}", recipe["result"]["count"].as_u64().unwrap_or(1));
-            }
-            Some("minecraft:smithing_transform") => {
-                let (Some(template), Some(base), Some(addition)) = (ingredient(&recipe["template"], items, tags), ingredient(&recipe["base"], items, tags), ingredient(&recipe["addition"], items, tags)) else { continue };
-                let _ = writeln!(out, "m {template} | {base} | {addition} | {result}");
-            }
-            _ => {}
-        }
-    }
-    Ok(out)
-}
-
-/// Furnace recipes: `ingredient item ids | result id cooking ticks`.
-fn smelting(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
-    let mut files = Vec::new();
-    walk(dir, &mut files)?;
-    files.sort();
-    let mut out = String::new();
-    for file in files {
-        let recipe = read_json(&file)?;
-        let prefix = match recipe["type"].as_str() {
-            Some("minecraft:smelting") => "",
-            Some("minecraft:blasting") => "b ",
-            Some("minecraft:smoking") => "s ",
-            _ => continue,
-        };
-        let (Some(cell), Some(result)) = (ingredient(&recipe["ingredient"], items, tags), recipe["result"]["id"].as_str().and_then(|n| items.get(n))) else { continue };
-        let _ = writeln!(out, "{prefix}{cell} | {result} {}", recipe["cookingtime"].as_u64().unwrap_or(if prefix.is_empty() { 200 } else { 100 }));
     }
     Ok(out)
 }
