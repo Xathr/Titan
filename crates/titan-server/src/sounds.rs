@@ -9,6 +9,12 @@ pub fn id(name: &str) -> Option<i32> {
     IDS.get_or_init(|| include_str!("../data/sounds.txt").lines().enumerate().map(|(i, n)| (n, i as i32)).collect()).get(name).copied()
 }
 
+/// The name of a sound, by its number.
+pub fn name(id: i32) -> Option<&'static str> {
+    static NAMES: OnceLock<Vec<&'static str>> = OnceLock::new();
+    NAMES.get_or_init(|| include_str!("../data/sounds.txt").lines().collect()).get(usize::try_from(id).ok()?).copied()
+}
+
 /// Plays a sound at a spot, for the players near it.
 pub fn play(shared: &crate::state::Shared, name: &str, source: i32, at: (f64, f64, f64), volume: f32, pitch: f32) {
     if let Some(sound) = id(name) {

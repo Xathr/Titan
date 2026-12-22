@@ -7,6 +7,7 @@
 use titan_protocol::packets::play::{BlockEvent, Sound, sound_source, ContainerClick, ContainerClose, ContainerSetContent, ContainerSetData, ContainerSetSlot, Hashed, OpenScreen};
 
 use crate::menu::{Menu, MenuKind, Stack};
+use crate::nbt::Tag;
 
 use crate::blockentity::{CHEST_SLOTS, EMPTY};
 use crate::building::Hotbar;
@@ -180,13 +181,66 @@ pub fn furnace_kind(name: &str) -> Option<u8> {
     }
 }
 
+/// A window's title in each player's own language: the game's name for it, or this in English
+/// for what it has none for.
+pub fn title(english: &str) -> Vec<u8> {
+    let key = match english {
+        "Barrel" => "barrel",
+        "Beacon" => "beacon",
+        "Blast Furnace" => "blast_furnace",
+        "Brewing Stand" => "brewing",
+        "Cartography Table" => "cartography_table",
+        "Chest" => "chest",
+        "Large Chest" => "chestDouble",
+        "Crafter" => "crafter",
+        "Crafting" => "crafting",
+        "Dispenser" => "dispenser",
+        "Dropper" => "dropper",
+        "Enchant" => "enchant",
+        "Ender Chest" => "enderchest",
+        "Furnace" => "furnace",
+        "Repair & Disenchant" => "grindstone_title",
+        "Item Hopper" => "hopper",
+        "Lectern" => "lectern",
+        "Loom" => "loom",
+        "Repair & Name" => "repair",
+        "Shulker Box" => "shulkerBox",
+        "Smoker" => "smoker",
+        "Stonecutter" => "stonecutter",
+        "Upgrade Gear" => "upgrade",
+        _ => return crate::nbt::write_network(&Tag::String(english.to_owned())),
+    };
+    crate::nbt::write_network(&crate::nbt::compound([("translate", Tag::String(format!("container.{key}"))), ("fallback", Tag::String(english.to_owned()))]))
+}
+
+/// The title of the window of a block: what it was named, if it was.
+fn title_at(shared: &Shared, at: &[Pos], english: &str) -> Vec<u8> {
+    let named = at.iter().find_map(|p| shared.world.entities().label(*p, "CustomName")).and_then(|n| crate::script::rich::sound(&n));
+    named.map_or_else(|| title(english), |n| crate::nbt::write_network(&n))
+}
+
+/// Whether a block is locked to a player, who does not hold what opens it (they are told so).
+fn locked(shared: &Shared, slot: &PlayerSlot<'_>, at: &[Pos], english: &str) -> bool {
+    if slot.game_mode() == 3 {
+        return false;
+    }
+    let held = shared.players.slot_of(slot.uuid(), 36 + shared.players.selected_of(slot.uuid())).unwrap_or_else(|| EMPTY.to_vec());
+    let opens = |lock: &Tag| crate::script::loot::item(&crate::script::packs::to_json(lock), &held, &shared.script.packs());
+    let Some(pos) = at.iter().find(|p| shared.world.entities().label(**p, "lock").is_some_and(|lock| !opens(&lock))) else { return false };
+    let name = crate::nbt::read_network(&title_at(shared, at, english)).map_or_else(|| Tag::String(english.to_owned()), |n| n.0);
+    let text = crate::nbt::compound([("translate", Tag::String("container.isLocked".to_owned())), ("fallback", Tag::String("%s is locked!".to_owned())), ("with", Tag::List(vec![name]))]);
+    shared.players.send_to(slot.entity_id(), frame(&titan_protocol::packets::play::SystemChatNbt { nbt: crate::nbt::write_network(&text), overlay: true }));
+    crate::sounds::play(shared, "block.chest.locked", sound_source::BLOCKS, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), 1.0, 1.0);
+    true
+}
+
 /// Opens a window of `stacks` followed by the player's bag and hotbar.
-fn open_plain(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, mut stacks: Vec<Vec<u8>>, menu: i32, title: &str) -> i32 {
+fn open_plain(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, mut stacks: Vec<Vec<u8>>, menu: i32, title: Vec<u8>) -> i32 {
     let id = hotbar.next_window();
     let at = player_stacks(slot);
     stacks.extend((9..=35).map(&at));
     stacks.extend((36..=44).map(&at));
-    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     id
 }
@@ -194,10 +248,13 @@ fn open_plain(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, mut stack
 /// Opens a barrel, shulker box, hopper or other block that keeps items.
 pub fn open_box(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos, name: &str) {
     let Some((slots, menu, title)) = box_of(name) else { return };
+    if locked(shared, slot, &[pos], title) {
+        return;
+    }
     shared.world.fill_loot(shared, pos, slots);
     shared.world.entities().create_box(pos, slots);
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
-    let id = open_plain(shared, slot, hotbar, stacks, menu, title);
+    let id = open_plain(shared, slot, hotbar, stacks, menu, title_at(shared, &[pos], title));
     opened(shared, pos, true);
     // Piglins who see it guard barrels and shulker boxes.
     if name == "barrel" || name.ends_with("shulker_box") {
@@ -214,7 +271,7 @@ pub fn open_cart(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: P
         shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
     }
     let Some(stacks) = shared.world.entities().chest(pos).filter(|s| s.len() == slots) else { return };
-    let id = open_plain(shared, slot, hotbar, stacks, menu, title);
+    let id = open_plain(shared, slot, hotbar, stacks, menu, self::title(title));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Box(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
@@ -244,13 +301,17 @@ pub fn open_ender(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     opened(shared, pos, true);
     shared.mobs.anger_piglins(shared, slot.uuid(), slot.position(), true);
     let stacks = shared.world.entities().ender(&slot.uuid().to_string());
-    let id = open_plain(shared, slot, hotbar, stacks, GENERIC_9X3, "Ender Chest");
+    let id = open_plain(shared, slot, hotbar, stacks, GENERIC_9X3, title("Ender Chest"));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Ender(pos), carried: EMPTY.to_vec(), grid: Vec::new(), shown: None, stand: None });
 }
 
 /// Opens a workstation's window.
 pub fn open_bench(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, name: &str, at: Pos) {
     let Some((slots, menu, title)) = bench_of(name) else { return };
+    if name == "beacon" && locked(shared, slot, &[at], title) {
+        return;
+    }
+    let title = title_at(shared, &[at], title);
     let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); slots], menu, title);
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Bench { station: crate::station::Station::of(name), slots, pick: -1, rename: None, at }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); slots], shown: None, stand: None });
 }
@@ -338,7 +399,7 @@ pub fn open_merchant(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, vi
     let job = crate::trades::PROFESSIONS[usize::from(trader.profession)];
     shared.statistics.one(slot.uuid(), "talked_to_villager");
     let title: String = if trader.profession == crate::trades::WANDERING { "Wandering Trader".to_owned() } else { job.char_indices().map(|(i, c)| if i == 0 { c.to_ascii_uppercase() } else { c }).collect() };
-    let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, &title);
+    let id = open_plain(shared, slot, hotbar, vec![EMPTY.to_vec(); 3], MERCHANT_MENU, self::title(&title));
     shared.players.send_to(slot.entity_id(), frame(&crate::trades::offers_packet(id, &trader.for_player(slot.uuid()))));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Merchant { villager, pick: 0 }, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 3], shown: None, stand: None });
 }
@@ -509,6 +570,9 @@ pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     if parts.iter().any(|p| held_shut(shared, *p) || shared.mobs.cat_sits(*p)) {
         return;
     }
+    if locked(shared, slot, &parts, if parts.len() == 2 { "Large Chest" } else { "Chest" }) {
+        return;
+    }
     let mut stacks = Vec::new();
     for part in &parts {
         match shared.world.entities().chest(*part) {
@@ -521,7 +585,7 @@ pub fn open_chest(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: 
     stacks.extend((9..=35).map(&at));
     stacks.extend((36..=44).map(&at));
     let (menu, title) = if parts.len() == 2 { (GENERIC_9X6, "Large Chest") } else if playlist_at(shared, &parts).is_some() { (JUKEBOX_MENU, "Chest") } else { (GENERIC_9X3, "Chest") };
-    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title_at(shared, &parts, title) }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     lid(shared, &parts, true);
     // Piglins who see it guard chests.
@@ -541,7 +605,7 @@ pub fn open_table(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar) {
     let mut stacks = vec![EMPTY.to_vec(); 10];
     stacks.extend((9..=35).map(&at));
     stacks.extend((36..=44).map(&at));
-    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: CRAFTING_MENU, title: "Crafting".into() }));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: CRAFTING_MENU, title: title("Crafting") }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     *hotbar.window.borrow_mut() = Some(Window { id, kind: Kind::Table, carried: EMPTY.to_vec(), grid: vec![EMPTY.to_vec(); 9], shown: None, stand: None });
 }
@@ -574,6 +638,10 @@ fn furnace_data(f: &crate::blockentity::Furnace) -> [i16; 4] {
 /// Opens the furnace at `pos`.
 pub fn open_furnace(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos: Pos) {
     let Some(furnace) = shared.world.entities().furnace(pos) else { return };
+    let english = ["Furnace", "Blast Furnace", "Smoker"][usize::from(furnace.kind.min(2))];
+    if locked(shared, slot, &[pos], english) {
+        return;
+    }
     let id = hotbar.next_window();
     let at = player_stacks(slot);
     let mut stacks: Vec<Vec<u8>> = furnace.items.to_vec();
@@ -584,7 +652,7 @@ pub fn open_furnace(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, pos
         2 => (23, "Smoker"),
         _ => (FURNACE_MENU, "Furnace"),
     };
-    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title.into() }));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu, title: title_at(shared, &[pos], title) }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks, carried: EMPTY.to_vec() }));
     let data = furnace_data(&furnace);
     for (property, value) in data.iter().enumerate() {

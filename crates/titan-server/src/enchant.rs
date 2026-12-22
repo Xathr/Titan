@@ -137,8 +137,11 @@ pub fn in_tag(id: i32, tag: &str) -> bool {
 }
 
 /// How well an item takes enchanting; `None` if it cannot be enchanted at a table.
-pub fn enchantability(item: i32) -> Option<i32> {
-    table().values.get(&item).copied()
+pub fn enchantability(stack: &Stack) -> Option<i32> {
+    match crate::components::own(&stack.data, "enchantable") {
+        Some(own) => own?.get("value")?.as_int(),
+        None => table().values.get(&stack.item).copied(),
+    }
 }
 
 /// Random numbers, as the enchanting code asks for them.
@@ -155,9 +158,10 @@ fn is_book(item: i32) -> bool {
 
 /// `EnchantmentHelper.selectEnchantment`: what an item enchanted with `cost`
 /// levels gets, from `options`.
-pub fn select(dice: &mut dyn Dice, item: i32, cost: i32, options: &[i32]) -> Vec<(i32, i32)> {
+pub fn select(dice: &mut dyn Dice, stack: &Stack, cost: i32, options: &[i32]) -> Vec<(i32, i32)> {
     let mut chosen: Vec<(i32, i32)> = Vec::new();
-    let Some(value) = enchantability(item) else { return chosen };
+    let Some(value) = enchantability(stack) else { return chosen };
+    let item = stack.item;
     let value = value.max(0) as u32;
     let mut cost = cost + 1 + dice.below(value / 4 + 1) as i32 + dice.below(value / 4 + 1) as i32;
     let deviation = (dice.unit() + dice.unit() - 1.0) * 0.15;
@@ -428,7 +432,7 @@ pub fn for_trade(dice: &mut dyn Dice, stack: &Stack, spec: &str) -> (Stack, i32)
             let max: i32 = flags.get(2).and_then(|v| v.parse().ok()).unwrap_or(min);
             let options = options(flags.get(3).copied().unwrap_or("#on_traded_equipment"));
             let levels = min + dice.below((max - min + 1).max(1) as u32) as i32;
-            (apply(stack, &select(dice, stack.item, levels, &options)), if costs { levels } else { 0 })
+            (apply(stack, &select(dice, stack, levels, &options)), if costs { levels } else { 0 })
         }
         _ => (stack.clone(), 0),
     }
@@ -455,12 +459,12 @@ impl Dice for titan_worldgen::random::LegacyRandom {
 
 /// Whether an enchanting table takes this item: it can be enchanted and is not yet.
 pub fn table_takes(stack: &Stack) -> bool {
-    !stack.is_empty() && stack.count == 1 && enchantability(stack.item).is_some() && of(stack).is_empty()
+    !stack.is_empty() && stack.count == 1 && enchantability(stack).is_some() && of(stack).is_empty()
 }
 
 /// `EnchantmentHelper.getEnchantmentCost`.
-fn table_cost(dice: &mut dyn Dice, slot: i32, shelves: i32, item: i32) -> i32 {
-    if enchantability(item).unwrap_or(0) <= 0 {
+fn table_cost(dice: &mut dyn Dice, slot: i32, shelves: i32, stack: &Stack) -> i32 {
+    if enchantability(stack).unwrap_or(0) <= 0 {
         return 0;
     }
     let shelves = shelves.min(15);
@@ -480,7 +484,7 @@ pub fn table_list(seed: i32, stack: &Stack, slot: i32, cost: i32) -> Vec<(i32, i
 /// The same, and the table's random as it is left: the game picks the hint with it.
 fn table_list_and_random(seed: i32, stack: &Stack, slot: i32, cost: i32) -> (Vec<(i32, i32)>, titan_worldgen::random::LegacyRandom) {
     let mut dice = titan_worldgen::random::LegacyRandom::new(i64::from(seed) + i64::from(slot));
-    let mut list = select(&mut dice, stack.item, cost, &options("#in_enchanting_table"));
+    let mut list = select(&mut dice, stack, cost, &options("#in_enchanting_table"));
     if is_book(stack.item) && list.len() > 1 {
         list.remove(dice.below(list.len() as u32) as usize);
     }
@@ -495,7 +499,7 @@ pub fn table_offers(seed: i32, stack: &Stack, shelves: i32) -> TableOffers {
     }
     let mut dice = titan_worldgen::random::LegacyRandom::new(i64::from(seed));
     for i in 0..3 {
-        let cost = table_cost(&mut dice, i as i32, shelves, stack.item);
+        let cost = table_cost(&mut dice, i as i32, shelves, stack);
         offers.costs[i] = if cost < i as i32 + 1 { 0 } else { cost };
     }
     for i in 0..3 {
@@ -545,7 +549,7 @@ mod tests {
         let sharpness = named("sharpness").unwrap();
         assert_eq!((sharpness.max_level, sharpness.min_cost(1), sharpness.max_cost(5)), (5, 1, 65));
         let sword = crate::drops::item_named("diamond_sword").unwrap();
-        assert!(sharpness.supports(sword) && enchantability(sword) == Some(10));
+        assert!(sharpness.supports(sword) && enchantability(&Stack::new(sword, 1)) == Some(10));
         assert!(!sharpness.compatible(named("smite").unwrap()) && sharpness.compatible(named("unbreaking").unwrap()));
         assert!(options("#on_random_loot").contains(&named("mending").unwrap().id));
     }
@@ -556,7 +560,7 @@ mod tests {
         let table = options("#in_enchanting_table");
         let mut dice = Fixed(3);
         for _ in 0..50 {
-            let chosen = select(&mut dice, sword, 30, &table);
+            let chosen = select(&mut dice, &Stack::new(sword, 1), 30, &table);
             assert!(!chosen.is_empty());
             for (id, level) in &chosen {
                 let e = get(*id).unwrap();

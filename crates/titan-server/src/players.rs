@@ -406,8 +406,8 @@ pub struct Blow {
     pub weapon: Vec<u8>,
     /// Whoever is behind it, as they were as they struck, if a player.
     pub striker: Option<Box<crate::script::Being>>,
-    /// Whether it knocks a raised shield aside, as an axe does.
-    pub axe: bool,
+    /// For how many seconds it knocks a raised shield aside, as an axe does.
+    pub aside: f32,
     /// A creature's blow with an enchanted weapon: how hard it is before that and the difficulty
     /// have been reckoned in, which is done where it lands.
     pub unweighed: Option<f32>,
@@ -422,7 +422,7 @@ impl Blow {
 
 impl Default for Blow {
     fn default() -> Self {
-        Self { amount: 0.0, cause: "generic", by: 0, direct: None, push: None, weapon: Vec::new(), striker: None, axe: false, unweighed: None }
+        Self { amount: 0.0, cause: "generic", by: 0, direct: None, push: None, weapon: Vec::new(), striker: None, aside: 0.0, unweighed: None }
     }
 }
 

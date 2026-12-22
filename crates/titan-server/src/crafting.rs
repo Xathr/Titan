@@ -664,7 +664,7 @@ impl Recipe {
             }
             Kind::Repair => {
                 let [a, b] = input.filled[..] else { return None };
-                let max = crate::iteminfo::durability(a.item)?;
+                let max = crate::iteminfo::uses(a)?;
                 if a.item != b.item || a.count != 1 || b.count != 1 {
                     return None;
                 }

@@ -86,7 +86,7 @@ fn legacy_part(v: &serde_json::Value, out: &mut String, parent: &Style) {
                     *flag = b;
                 }
             }
-            let text = o.get("text").and_then(|t| t.as_str()).map(str::to_string).or_else(|| {
+            let text = o.get("text").or_else(|| o.get("fallback").filter(|_| !o.contains_key("with"))).and_then(|t| t.as_str()).map(str::to_string).or_else(|| {
                 let key = o.get("translate")?.as_str()?;
                 let with: Vec<String> = o.get("with").and_then(|w| w.as_array()).map(|w| {
                     w.iter()

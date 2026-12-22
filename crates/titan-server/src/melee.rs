@@ -119,9 +119,9 @@ pub fn swing(shared: &Shared, me: &Being, target: i32, s: &Swing<'_>) -> Done {
             }
             done.landed = true;
             if strike.victim.mode != 1 && may_strike(shared, &me.name, victim) {
-                let axe = crate::drops::item_name(s.weapon.item).is_some_and(|n| n.ends_with("_axe") && !s.weapon.is_empty());
+                let aside = crate::uses::knocks_aside(s.weapon);
                 let weapon = if crate::enchant::on(s.weapon).is_empty() { Vec::new() } else { s.weapon.to_raw() };
-                shared.players.strike(victim, Blow { amount: total, cause, by: by.1, striker: Some(Box::new(me.clone())), push: s.pushes.then(|| player_push((dx, dz), push)), weapon, axe, ..Blow::default() });
+                shared.players.strike(victim, Blow { amount: total, cause, by: by.1, striker: Some(Box::new(me.clone())), push: s.pushes.then(|| player_push((dx, dz), push)), weapon, aside, ..Blow::default() });
                 if boost > 0.0 {
                     sparkle(shared, target, at);
                 }

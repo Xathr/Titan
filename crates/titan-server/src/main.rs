@@ -108,6 +108,7 @@ mod throwables;
 mod tick;
 mod upgrade;
 mod vitals;
+mod uses;
 mod wear;
 mod weapons;
 mod weather;

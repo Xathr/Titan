@@ -2341,7 +2341,8 @@ pub struct OpenScreen {
     pub window: i32,
     /// 2 is the three-row chest.
     pub menu: i32,
-    pub title: String,
+    /// The title, as a text component in network NBT.
+    pub title: Vec<u8>,
 }
 
 impl Packet for OpenScreen {
@@ -2352,7 +2353,7 @@ impl Encode for OpenScreen {
     fn encode(&self, out: &mut Vec<u8>) {
         out.write_varint(self.window);
         out.write_varint(self.menu);
-        text::write_plain_nbt(out, &self.title);
+        out.extend_from_slice(&self.title);
     }
 }
 
@@ -2391,7 +2392,9 @@ mod container_tests {
     #[test]
     fn open_screen_matches_the_game() {
         let mut out = Vec::new();
-        OpenScreen { window: 7, menu: 2, title: "Chest".into() }.encode(&mut out);
+        let mut title = Vec::new();
+        text::write_plain_nbt(&mut title, "Chest");
+        OpenScreen { window: 7, menu: 2, title }.encode(&mut out);
         assert_eq!(out, [0x07, 0x02, 0x08, 0x00, 0x05, b'C', b'h', b'e', b's', b't']);
     }
 }

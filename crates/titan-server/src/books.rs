@@ -159,7 +159,7 @@ fn open_lectern(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, at: Pos
     let book = book_on(shared, at);
     let page = page_of(shared, at) as i16;
     let id = hotbar.next_window();
-    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: LECTERN_MENU, title: "Lectern".into() }));
+    shared.players.send_to(slot.entity_id(), frame(&OpenScreen { window: id, menu: LECTERN_MENU, title: crate::container::title("Lectern") }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window: id, state_id: 0, stacks: vec![book.to_raw()], carried: EMPTY.to_vec() }));
     shared.players.send_to(slot.entity_id(), frame(&ContainerSetData { window: id, property: 0, value: page }));
     shared.statistics.one(slot.uuid(), "interact_with_lectern");

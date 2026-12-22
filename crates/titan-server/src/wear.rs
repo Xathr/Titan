@@ -2,7 +2,6 @@
 //! component, next to its name and enchantments; a stack carrying data the
 //! server does not read is left alone.
 
-use crate::iteminfo::durability;
 use crate::state::Shared;
 
 /// What using a tool did to it.
@@ -22,7 +21,7 @@ pub fn wear(shared: &Shared, stack: &[u8], amount: u32) -> Wear {
     if stack.is_empty() || !crate::enchant::understood(&stack) {
         return Wear::Same;
     }
-    let Some(max) = durability(stack.item) else { return Wear::Same };
+    let Some(max) = crate::iteminfo::uses(&stack) else { return Wear::Same };
     let used = crate::powers::of_item(shared, &stack, "item_damage", f64::from(amount), None).max(0.0) as u32;
     if used == 0 {
         return Wear::Same;
@@ -68,32 +67,25 @@ pub fn change(shared: &Shared, who: uuid::Uuid, key: u8, by: i32) -> Wear {
     done
 }
 
-/// How many uses a block break costs the tool in hand: weapons take two, tools one.
-pub fn cost_of_breaking(item_name: &str) -> u32 {
-    if item_name.ends_with("_sword") || matches!(item_name, "trident" | "mace") {
-        2
-    } else if ["_pickaxe", "_axe", "_shovel", "_hoe"].iter().any(|t| item_name.ends_with(t)) || item_name == "shears" {
-        1
-    } else {
-        0
-    }
+/// How many uses a block break costs what is in hand: weapons take two, tools one.
+pub fn cost_of_breaking(stack: &crate::menu::Stack) -> u32 {
+    cost(stack, "tool", "damage_per_block")
 }
 
-/// What hitting something costs the tool in hand: weapons one, tools two.
-pub fn cost_of_hitting(item_name: &str) -> u32 {
-    if item_name.ends_with("_sword") || item_name.ends_with("_spear") || matches!(item_name, "trident" | "mace") {
-        1
-    } else if ["_pickaxe", "_axe", "_shovel", "_hoe"].iter().any(|t| item_name.ends_with(t)) {
-        2
-    } else {
-        0
-    }
+/// What hitting something costs what is in hand: weapons one, tools two.
+pub fn cost_of_hitting(stack: &crate::menu::Stack) -> u32 {
+    cost(stack, "weapon", "item_damage_per_attack")
+}
+
+fn cost(stack: &crate::menu::Stack, what: &str, each: &str) -> u32 {
+    crate::uses::says(stack, what).map_or(0, |t| t.get(each).and_then(crate::script::snbt::number).map_or(1, |n| n as u32))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::drops::{item_named, stack_of};
+    use crate::menu::Stack;
 
     fn varint(out: &mut Vec<u8>, mut v: u32) {
         while v >= 0x80 {
@@ -165,7 +157,7 @@ mod tests {
 
     #[test]
     fn costs_follow_the_kind_of_tool() {
-        assert_eq!((cost_of_breaking("iron_sword"), cost_of_breaking("iron_pickaxe"), cost_of_breaking("dirt")), (2, 1, 0));
-        assert_eq!((cost_of_hitting("iron_sword"), cost_of_hitting("iron_axe"), cost_of_hitting("stick")), (1, 2, 0));
+        assert_eq!((cost_of_breaking(&Stack::new(item_named("iron_sword").unwrap(), 1)), cost_of_breaking(&Stack::new(item_named("iron_pickaxe").unwrap(), 1)), cost_of_breaking(&Stack::new(item_named("dirt").unwrap(), 1))), (2, 1, 0));
+        assert_eq!((cost_of_hitting(&Stack::new(item_named("iron_sword").unwrap(), 1)), cost_of_hitting(&Stack::new(item_named("iron_axe").unwrap(), 1)), cost_of_hitting(&Stack::new(item_named("stick").unwrap(), 1))), (1, 2, 0));
     }
 }

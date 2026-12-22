@@ -81,7 +81,7 @@ fn named(name: &str) -> Stack {
 
 /// A tool a little more worn (gone, if that was the end of it).
 fn worn(stack: &Stack, by: u32) -> Stack {
-    let Some(most) = crate::iteminfo::durability(stack.item) else { return stack.clone() };
+    let Some(most) = crate::iteminfo::uses(stack) else { return stack.clone() };
     let unbreaking = crate::enchant::level(stack, "unbreaking") as u32;
     let by = (0..by).filter(|_| crate::enchant::chance(unbreaking + 1) == 0).count() as u32;
     let now = crate::enchant::damage(stack) + by;
@@ -225,6 +225,7 @@ impl Going<'_> {
         }
         shared.world.entities().create_box(front, 27);
         shared.world.entities().set_chest(front, contents);
+        crate::building::settle_in(shared, front, name, stack);
         true
     }
 

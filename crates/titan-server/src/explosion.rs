@@ -270,7 +270,8 @@ pub fn explode_by(shared: &Shared, center: (f64, f64, f64), power: f32, by: By, 
                 shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
             }
         }
-        for stack in contents.into_iter().flatten().filter(|s| s.first().is_some_and(|c| *c != 0)) {
+        // (A shulker box keeps what is in it.)
+        for stack in contents.filter(|_| !name.ends_with("shulker_box")).into_iter().flatten().filter(|s| s.first().is_some_and(|c| *c != 0)) {
             shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
         }
     }

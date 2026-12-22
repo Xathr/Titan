@@ -104,7 +104,7 @@ fn eyes(b: &Being) -> Vec3 {
 }
 
 fn nearly_broken(stack: &Stack) -> bool {
-    crate::iteminfo::durability(stack.item).is_some_and(|most| crate::enchant::damage(stack) + 1 >= most)
+    crate::iteminfo::uses(stack).is_some_and(|most| crate::enchant::damage(stack) + 1 >= most)
 }
 
 /// What the player would shoot: from either hand first (rockets too, for a crossbow), then

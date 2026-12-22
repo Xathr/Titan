@@ -195,7 +195,12 @@ pub fn potion_of(stack: &[u8]) -> Option<(i32, u32)> {
 
 /// What the potion in a stack gives.
 pub fn effects_of_stack(stack: &[u8]) -> Vec<Effect> {
-    potion_of(stack).map_or_else(Vec::new, |(_, p)| effects_of(p))
+    let Some(Some(held)) = crate::components::own(&crate::menu::Stack::from_raw(stack).data, "potion_contents") else { return Vec::new() };
+    let potion = held.as_str().or_else(|| held.get("potion")?.as_str()).and_then(|p| potion_id(p.trim_start_matches("minecraft:")));
+    let mut all = potion.map_or_else(Vec::new, effects_of);
+    // And those it has of its own.
+    all.extend(held.get("custom_effects").map(crate::script::snbt::entries).unwrap_or_default().iter().filter_map(Effect::from_nbt));
+    all
 }
 
 /// What a potion gives.
@@ -456,21 +461,6 @@ pub fn hide(entity_id: i32, effect: u8) -> Vec<u8> {
     let mut out = Vec::new();
     titan_protocol::encode_frame(&mut out, REMOVE_MOB_EFFECT, &body).expect("encodes");
     out
-}
-
-/// What eating something gives besides food (golden apples and the like),
-/// each with its chance out of 100.
-pub fn of_food(item: &str) -> &'static [(u8, i32, u8, u32)] {
-    match item {
-        "golden_apple" => &[(id::REGENERATION, 100, 1, 100), (id::ABSORPTION, 2400, 0, 100)],
-        "enchanted_golden_apple" => &[(id::REGENERATION, 400, 1, 100), (id::ABSORPTION, 2400, 3, 100), (id::RESISTANCE, 6000, 0, 100), (id::FIRE_RESISTANCE, 6000, 0, 100)],
-        "rotten_flesh" => &[(id::HUNGER, 600, 0, 80)],
-        "chicken" => &[(id::HUNGER, 600, 0, 30)],
-        "spider_eye" => &[(id::POISON, 100, 0, 100)],
-        "poisonous_potato" => &[(id::POISON, 100, 0, 60)],
-        "pufferfish" => &[(id::POISON, 1200, 1, 100), (id::HUNGER, 300, 2, 100), (8, 300, 0, 100)],
-        _ => &[],
-    }
 }
 
 /// A thrown splash (or lingering) potion in flight.

@@ -243,8 +243,8 @@ pub fn item_stack(r: &mut Reader<'_>, count: u32) -> Res<Vec<u8>> {
 /// Gives a player a stack, what does not fit falling at their feet.
 fn hand_over(src: &Source, b: &Being, stack: &[u8]) {
     let home = b.home(src);
-    if let Some(item) = crate::container::item_of(stack) {
-        let (mut left, most) = (crate::drops::count_of(stack), crate::iteminfo::max_stack(item).max(1));
+    if crate::container::item_of(stack).is_some() {
+        let (mut left, most) = (crate::drops::count_of(stack), crate::iteminfo::most(&crate::menu::Stack::from_raw(stack)).max(1));
         while left > 0 {
             let n = left.min(most);
             left -= n;

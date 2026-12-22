@@ -70,6 +70,9 @@ pub fn data_of_item(block: &str, stack: &Stack) -> Vec<(String, Tag)> {
         n if n.ends_with("_banner") => &[("banner_patterns", "patterns"), ("custom_name", "CustomName")],
         "decorated_pot" => &[("pot_decorations", "sherds")],
         n if n.ends_with("_head") || n.ends_with("_skull") => &[("profile", "profile"), ("note_block_sound", "note_block_sound"), ("custom_name", "custom_name")],
+        n if crate::container::box_of(n).is_some() || crate::container::is_chest(n) || crate::container::furnace_kind(n).is_some() => &[("custom_name", "CustomName"), ("lock", "lock")],
+        "beacon" => &[("custom_name", "CustomName"), ("lock", "lock")],
+        "enchanting_table" => &[("custom_name", "CustomName")],
         _ => &[],
     };
     let mut out: Vec<(String, Tag)> = pairs.iter().filter_map(|(from, to)| Some(((*to).to_owned(), part(from)?))).collect();
@@ -168,7 +171,7 @@ fn pot_used(shared: &Shared, slot: &PlayerSlot<'_>, at: Pos) {
     let kept = shared.world.entities();
     let inside = kept.chest(at).and_then(|s| s.first().map(|s| Stack::from_raw(s))).unwrap_or(Stack::EMPTY);
     let held = slot.held_stack();
-    let most = crate::iteminfo::max_stack(if inside.is_empty() { held.item } else { inside.item }).max(1) as i32;
+    let most = if inside.is_empty() { held.max() } else { inside.max() };
     let fits = !held.is_empty() && (inside.is_empty() || inside.same(&held) && inside.count < most);
     if fits {
         let one = spend_one(shared, slot);

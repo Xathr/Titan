@@ -416,18 +416,17 @@ where
     let mut been_in_water = false;
     let mut heal_ticker = interval_at(tokio::time::Instant::now() + std::time::Duration::from_millis(250), std::time::Duration::from_millis(250));
     // Eating: when it began, which item, from which hotbar slot.
-    let mut eating: Option<(Instant, i32, u8)> = None;
-    // A potion or milk being drunk: when, which, from which hotbar slot.
-    let mut drinking: Option<(Instant, i32, u8)> = None;
+    let mut eating: Option<crate::uses::Eating> = None;
+    // What rests after use, and what was worn a moment ago.
+    let mut resting = crate::uses::Resting::default();
+    let mut worn: Option<[Vec<u8>; 4]> = None;
     // A bow being drawn: since when, in which hotbar slot.
     // A shield held up: since when, and in which hand (45 the other hand, else the hotbar slot);
     // and when one knocked aside by an axe can be raised again.
     let mut blocking: Option<(Instant, u8)> = None;
-    let mut shield_ready = Instant::now();
     // A horn blown or a spyglass looked through: until when, what, and in which hand; and when
     // a horn can be blown again.
     let mut raised: Option<(Instant, &'static str, u8)> = None;
-    let mut horn_ready = Instant::now();
     // Maps this player has been sent in full, and when a held map was last drawn.
     let mut maps_seen: std::collections::HashSet<i32> = std::collections::HashSet::new();
     // The framed maps sent, each as it was then.
@@ -453,8 +452,6 @@ where
     // A raid omen on the player: when it runs out, where the raid comes, and how strong.
     let mut raid_omen: Option<(Instant, (f64, f64, f64), u8)> = None;
     // When the player may next throw an ender pearl (a second after the last).
-    let mut pearl_ready = Instant::now();
-    let mut charge_ready = Instant::now();
     // How long the player has been in powder snow (in ticks, as the game counts it), and where they last stood.
     let mut frozen: i32 = 0;
     let mut stood: Option<(f64, f64, f64)> = None;
@@ -841,11 +838,10 @@ where
                                     crate::hands::others_hear(&shared, slot, "item.spyglass.stop_using", 1.0, 1.0);
                                 }
                             }
-                            if eating.is_some() || drinking.is_some() {
+                            if eating.is_some() {
                                 show_shield(&shared, slot, None);
                             }
                             eating = None; // let go of the item
-                            drinking = None;
                             brushing = None;
                         }
                         let before = shared.world.block_at(action.pos.0, action.pos.1, action.pos.2);
@@ -867,10 +863,14 @@ where
                                 break 'use_item;
                             }
                         }
+                        let using = slot.held_stack();
+                        // What rests is not used yet.
+                        if resting.on(&using) {
+                            break 'use_item;
+                        }
                         // A shield is raised: from the hand it is in (the other hand only when the main hand has no use of its own).
-                        let in_hand = |key: usize| slot.inventory().and_then(|inv| crate::container::item_of(&inv[key])).and_then(crate::drops::item_name);
                         let key = if used.off_hand { 45 } else { 36 + usize::from(slot.selected_hotbar()) };
-                        if slot.game_mode() != 3 && in_hand(key) == Some("shield") && Instant::now() >= shield_ready {
+                        if slot.game_mode() != 3 && crate::uses::Guard::of(&using).is_some() && crate::uses::says(&using, "consumable").is_none() {
                             blocking = Some((Instant::now(), key as u8));
                             show_shield(&shared, slot, Some(used.off_hand));
                         }
@@ -884,10 +884,11 @@ where
                                     crate::books::read(&shared, slot, used.off_hand);
                                     shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                 }
-                                Some("goat_horn") if Instant::now() >= horn_ready => {
+                                Some("goat_horn") => {
                                     if let Some(ticks) = crate::hands::blow_horn(&shared, slot) {
                                         let until = Instant::now() + std::time::Duration::from_millis(ticks.max(0) as u64 * 50);
-                                        (horn_ready, raised) = (until, Some((until, "goat_horn", slot.selected_hotbar())));
+                                        raised = Some((until, "goat_horn", slot.selected_hotbar()));
+                                        write_typed(w, &resting.rest(&using, ticks)).await?;
                                         show_shield(&shared, slot, Some(used.off_hand));
                                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                     }
@@ -932,11 +933,6 @@ where
                                         }
                                     }
                                 }
-                                // Potions and milk are drunk (anyone may, creative players too).
-                                Some("potion" | "milk_bucket" | "ominous_bottle") => {
-                                    drinking = slot.held_item().map(|item| (Instant::now(), item, slot.selected_hotbar()));
-                                    show_shield(&shared, slot, Some(used.off_hand));
-                                }
                                 // An eye of ender thrown into the air flies towards the nearest stronghold.
                                 Some("ender_eye") if shared.dim == 0 => {
                                     let (x, y, z) = slot.position();
@@ -971,27 +967,22 @@ where
                                         building::wear_held_tool(&shared, slot, |_| 1);
                                     }
                                 }
-                                // Snowballs, eggs, ender pearls and bottles o' enchanting are thrown (a pearl a second at most).
-                                Some(name) if crate::throwables::Kind::of_item(name).is_some() && !(name == "ender_pearl" && Instant::now() < pearl_ready) => {
+                                // Snowballs, eggs, ender pearls and bottles o' enchanting are thrown (a pearl rests a second after).
+                                Some(name) if crate::throwables::Kind::of_item(name).is_some() => {
                                     let kind = crate::throwables::Kind::of_item(name).unwrap_or(crate::throwables::Kind::Snowball);
                                     let hand = 36 + usize::from(slot.selected_hotbar());
                                     if let Some(stack) = slot.inventory().map(|inv| inv[hand].clone()).and_then(|s| crate::drops::with_count_one(&s)) {
                                         let (x, y, z) = slot.position();
                                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                         shared.throws.throw(&shared, kind, (slot.uuid(), slot.entity_id()), (x, y + 1.62, z), (used.yaw, used.pitch), stack);
-                                        if kind == crate::throwables::Kind::Pearl {
-                                            pearl_ready = Instant::now() + std::time::Duration::from_secs(1);
-                                            write_typed(w, &titan_protocol::packets::play::Cooldown { group: "minecraft:ender_pearl".to_owned(), ticks: 20 }).await?;
-                                        }
                                         if slot.spends() {
                                             let left = slot.use_one(slot.selected_hotbar()).unwrap_or_else(|| vec![0]);
                                             write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(slot.selected_hotbar()), stack: left }).await?;
                                         }
                                     }
                                 }
-                                // A wind charge is thrown, twice a second at most.
-                                Some("wind_charge") if Instant::now() >= charge_ready => {
-                                    charge_ready = Instant::now() + std::time::Duration::from_millis(500);
+                                // A wind charge is thrown.
+                                Some("wind_charge") => {
                                     shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                     if let Some(me) = crate::script::select::player_of(&shared, slot.uuid()) {
                                         crate::weapons::throw_wind(&shared, &me);
@@ -1016,16 +1007,27 @@ where
                                 _ => {}
                             }
                         }
+                        // What says it rests does, once it is used (food, once it is eaten).
+                        if slot.game_mode() != 3 && crate::uses::says(&using, "consumable").is_none() {
+                            if let Some(rest) = resting.used(&using) {
+                                write_typed(w, &rest).await?;
+                            }
+                        }
                         building::handle_use_item(&shared, slot, &used);
                         if used.off_hand && slot.inventory().is_some_and(|inv| crate::container::item_of(&inv[45]).is_some()) {
                             slot.swing_off_hand();
                         }
-                        if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
-                            if let Some(item) = slot.held_item() {
-                                if crate::iteminfo::food_of(item).is_some_and(|f| vitals.can_eat(f.always)) {
-                                    eating = Some((Instant::now(), item, slot.selected_hotbar()));
+                        // Food and drink are started on (creative players drink too), and what is worn is put on.
+                        if slot.game_mode() != 3 {
+                            if crate::uses::says(&using, "consumable").is_some() {
+                                if crate::vitals::Vitals::vulnerable(slot.game_mode()) || crate::iteminfo::food(&using).is_none() {
+                                    eating = crate::uses::Eating::start(using, slot.selected_hotbar(), &vitals);
+                                }
+                                if eating.is_some() {
                                     show_shield(&shared, slot, Some(used.off_hand));
                                 }
+                            } else {
+                                crate::uses::put_on(&shared, slot);
                             }
                         }
                     }
@@ -1113,7 +1115,7 @@ where
                                 }
                                 vitals.exhaust(0.1);
                                 if slot.game_mode() != 1 {
-                                    if item.is_some_and(|n| crate::wear::cost_of_hitting(n) > 0) {
+                                    if item.is_some_and(|_| crate::wear::cost_of_hitting(&slot.held_stack()) > 0) {
                                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                                     }
                                     building::wear_held_tool(&shared, slot, crate::wear::cost_of_hitting);
@@ -1407,7 +1409,7 @@ where
                                     let chest = slot.inventory().map(|inv| inv[6].clone()).unwrap_or_else(|| vec![0]);
                                     let elytra = crate::container::item_of(&chest).and_then(crate::drops::item_name) == Some("elytra");
                                     let stack = crate::menu::Stack::from_raw(&chest);
-                                    let usable = crate::iteminfo::durability(stack.item).is_none_or(|max| crate::enchant::damage(&stack) + 1 < max);
+                                    let usable = crate::iteminfo::uses(&stack).is_none_or(|max| crate::enchant::damage(&stack) + 1 < max);
                                     if elytra && usable && !last_move.is_some_and(|(_, on_ground)| on_ground) {
                                         slot.set_gliding(true);
                                     }
@@ -1598,31 +1600,52 @@ where
                     vitals.forget_fall();
                 }
                 vitals.exhaust(slot.take_tired());
-                // A shield raised for a quarter second takes a blow from in front entirely: it wears
-                // (if the blow was 3 or more), or an axe knocks it aside for five seconds.
-                let held_up = blocking.filter(|(since, key)| since.elapsed() >= std::time::Duration::from_millis(250) && slot.inventory().and_then(|inv| crate::container::item_of(&inv[usize::from(*key)])).and_then(crate::drops::item_name) == Some("shield"));
-                let blow = match (held_up, blow) {
-                    (Some((_, key)), Some(Blow { amount: dealt, push: Some(push), by: attacker, axe, cause, .. })) if dealt > 0.0 && push != (0.0, 0.0) && faces(slot.rotation().0, push) && !crate::powers::harm_is(&shared, cause, "bypasses_shield") => {
-                        if axe {
-                            blocking = None;
-                            shield_ready = Instant::now() + std::time::Duration::from_secs(5);
-                            show_shield(&shared, slot, None);
-                            write_typed(w, &titan_protocol::packets::play::Cooldown { group: "minecraft:shield".to_owned(), ticks: 100 }).await?;
-                            shared.players.broadcast(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 30 }));
-                        } else {
-                            shared.players.broadcast(frame(&titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: 29 }));
+                // A shield raised long enough takes what comes from in front: it wears, or an axe
+                // knocks it aside for five seconds.
+                let held_up = blocking.and_then(|(since, key)| {
+                    let stack = crate::menu::Stack::from_raw(&shared.players.slot_of(slot.uuid(), key)?);
+                    let guard = crate::uses::Guard::of(&stack)?;
+                    (since.elapsed() >= guard.delay()).then_some((key, stack, guard))
+                });
+                let mut blow = blow;
+                if let Some((key, shield, guard)) = held_up {
+                    let from = blow.as_ref().and_then(|b| b.push).filter(|p| *p != (0.0, 0.0));
+                    let taken = match (&blow, from) {
+                        (Some(b), Some(push)) if b.amount > 0.0 => guard.takes(b.cause, b.amount, turned_from(slot.rotation().0, push)),
+                        _ => 0.0,
+                    };
+                    if let (Some(b), Some(push), true) = (blow.as_mut(), from, taken > 0.0) {
+                        let at = slot.position();
+                        let sound = |name: Option<String>, volume: f32| {
+                            if let Some(name) = name {
+                                crate::sounds::play(&shared, &name, titan_protocol::packets::play::sound_source::PLAYERS, at, volume, 0.8 + shared.drops.roll() as f32 * 0.4);
+                            }
+                        };
+                        let whole = taken >= b.amount;
+                        if whole {
+                            sound(guard.sound(false), 1.0);
                         }
-                        if dealt >= 3.0 && slot.spends() && crate::wear::change(&shared, slot.uuid(), key, 1 + dealt.floor() as i32) == crate::wear::Wear::Broken {
+                        let rests = guard.rests(b.aside);
+                        if rests > 0 {
+                            blocking = None;
+                            show_shield(&shared, slot, None);
+                            write_typed(w, &resting.rest(&shield, rests)).await?;
+                            sound(guard.sound(true), 0.8);
+                        }
+                        shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, Some(shield.item), 1);
+                        if slot.spends() && crate::wear::change(&shared, slot.uuid(), key, guard.wears(taken)) == crate::wear::Wear::Broken {
                             blocking = None;
                             show_shield(&shared, slot, None);
                         }
                         // The blow still pushes them back a little; a ravager blocked is stunned, or throws them hard.
-                        let velocity = shared.mobs.blocked_by_shield(&shared, attacker, slot.position()).unwrap_or((push.0 * 0.2, 0.0, push.1 * 0.2));
+                        let velocity = shared.mobs.blocked_by_shield(&shared, b.by, at).unwrap_or((push.0 * 0.2, 0.0, push.1 * 0.2));
                         write_typed(w, &titan_protocol::packets::play::SetEntityMotion { entity_id: slot.entity_id(), velocity }).await?;
-                        None
+                        b.amount -= taken;
+                        if whole {
+                            blow = None;
+                        }
                     }
-                    (_, blow) => blow,
-                };
+                }
                 if let Some(blow) = blow {
                     harm.take(blow);
                 }
@@ -1679,51 +1702,6 @@ where
                     if let Some(inventory) = slot.inventory() {
                         for (key, stack) in crate::hands::lost_lodestones(&shared, &inventory) {
                             shared.players.set_slot(slot.uuid(), key, stack.to_raw());
-                        }
-                    }
-                }
-                // Drinking takes as long as eating; then the potion works (milk clears everything).
-                if let Some((began, item, hotbar_slot)) = drinking {
-                    let _hand = slot.using(hotbar_slot == crate::players::OFF_HAND);
-                    if slot.selected_hotbar() != hotbar_slot || slot.held_item() != Some(item) {
-                        drinking = None;
-                        show_shield(&shared, slot, None);
-                    } else if now.duration_since(began) >= EAT_TIME {
-                        drinking = None;
-                        show_shield(&shared, slot, None);
-                        let held = slot.inventory().map(|inv| inv[36 + usize::from(hotbar_slot)].clone()).unwrap_or_else(|| vec![0]);
-                        let milk = crate::drops::item_name(item) == Some("milk_bucket");
-                        shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, Some(item), 1);
-                        let ominous = crate::drops::item_name(item) == Some("ominous_bottle");
-                        let given = if milk {
-                            vec![crate::effects::Effect { id: 255, amplifier: 0, ticks: 0 }]
-                        } else if ominous {
-                            // An ominous bottle gives the bad omen for an hour and forty minutes.
-                            crate::effects::effect_id("bad_omen").map(|id| crate::effects::Effect { id, amplifier: 0, ticks: 120_000 }).into_iter().collect()
-                        } else {
-                            crate::effects::effects_of_stack(&held)
-                        };
-                        if slot.spends() {
-                            // The bottle (or bucket) is left over.
-                            let _ = slot.use_one(hotbar_slot);
-                            let empty = if ominous { None } else { crate::drops::item_named(if milk { "bucket" } else { "glass_bottle" }).map(|i| crate::drops::stack_of(i, 1)) };
-                            if let Some(empty) = empty {
-                                let now_held = slot.inventory().map(|inv| inv[36 + usize::from(hotbar_slot)].clone()).unwrap_or_else(|| vec![0]);
-                                if crate::container::item_of(&now_held).is_none() {
-                                    slot.record_stack(36 + i16::from(hotbar_slot), &empty);
-                                } else if !slot.give(&empty) {
-                                    shared.drops.spawn(&shared.players, shared.next_entity_id(), slot.position(), empty);
-                                }
-                            }
-                            let stack = slot.inventory().map(|inv| inv[36 + usize::from(hotbar_slot)].clone()).unwrap_or_else(|| vec![0]);
-                            write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(hotbar_slot), stack }).await?;
-                        }
-                        if let Some(sound) = crate::sounds::id("entity.generic.drink") {
-                            shared.players.broadcast_near(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: slot.position(), volume: 0.5, pitch: 1.0 }), slot.position().0.floor() as i32, slot.position().2.floor() as i32);
-                        }
-                        take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
-                        if let Some(name) = crate::drops::item_name(item) {
-                            crate::advancements::award(&shared, slot.uuid(), "consume_item", &crate::advancements::Event { item: Some(name), ..Default::default() });
                         }
                     }
                 }
@@ -1862,7 +1840,7 @@ where
                         if slot.spends() {
                             let chest = slot.inventory().map(|inv| inv[6].clone()).unwrap_or_else(|| vec![0]);
                             let stack = crate::menu::Stack::from_raw(&chest);
-                            let max = crate::iteminfo::durability(stack.item).unwrap_or(432);
+                            let max = crate::iteminfo::uses(&stack).unwrap_or(432);
                             let worn = match crate::wear::wear(&shared, &chest, 1) {
                                 crate::wear::Wear::Worn(s) => Some(s),
                                 crate::wear::Wear::Broken => Some(crate::enchant::with_damage(&stack, max - 1).to_raw()),
@@ -1900,6 +1878,30 @@ where
                 if shared.fishing.has_line(slot.uuid()) && slot.held_item().and_then(crate::drops::item_name) != Some("fishing_rod") {
                     shared.fishing.reel_away(&shared, slot.uuid());
                 }
+                // What is being eaten or drunk, until it is gone.
+                if let Some(meal) = eating.take() {
+                    let _hand = slot.using(meal.hand == crate::players::OFF_HAND);
+                    if slot.selected_hotbar() != meal.hand || !slot.held_stack().same(&meal.stack) || vitals.is_dead() {
+                        show_shield(&shared, slot, None);
+                    } else if meal.done(now) {
+                        show_shield(&shared, slot, None);
+                        // (As many as there are by now.)
+                        let mut meal = meal;
+                        meal.stack = slot.held_stack();
+                        let given = meal.finish(&shared, slot, &mut vitals);
+                        if let Some(rest) = resting.used(&meal.stack) {
+                            write_typed(w, &rest).await?;
+                        }
+                        if !given.is_empty() {
+                            take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
+                        }
+                        changed = true;
+                    } else {
+                        meal.munch(&shared, slot, now);
+                        eating = Some(meal);
+                    }
+                }
+                crate::uses::dressed(&shared, slot, &mut worn);
                 // Effects given from elsewhere, and five ticks of those in force.
                 let given = slot.take_effects();
                 if !given.is_empty() || !vitals.effects.list().is_empty() {
@@ -1912,48 +1914,6 @@ where
                     changed = over | vitals.tick(5, shared.rules.on(crate::gamerules::rule::NATURAL_REGENERATION), shared.rules.difficulty() == 0, shared.rules.starving_floor());
                     if vitals.take_starving() {
                         hurt(w, &shared, slot, &mut vitals, 1.0, &Blow::of("starve"), false).await?;
-                    }
-                    if let Some((began, item, hotbar_slot)) = eating {
-                        let _hand = slot.using(hotbar_slot == crate::players::OFF_HAND);
-                        if slot.selected_hotbar() != hotbar_slot || slot.held_item() != Some(item) {
-                            eating = None;
-                            show_shield(&shared, slot, None);
-                        } else if now.duration_since(began) >= EAT_TIME {
-                            eating = None;
-                            show_shield(&shared, slot, None);
-                            if let Some(food) = crate::iteminfo::food_of(item) {
-                                if vitals.can_eat(food.always) {
-                                    let eaten = slot.held_stack();
-                                    shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, Some(item), 1);
-                                    if let Some(left) = slot.use_one(hotbar_slot) {
-                                        write_typed(w, &titan_protocol::packets::play::SetPlayerInventory { slot: crate::players::shown_slot(hotbar_slot), stack: left }).await?;
-                                    }
-                                    vitals.eat(food.nutrition, food.saturation);
-                                    // Some food brings effects with it (golden apples, rotten flesh); honey cures poison.
-                                    let name = crate::drops::item_name(item).unwrap_or("");
-                                    crate::advancements::award(&shared, slot.uuid(), "consume_item", &crate::advancements::Event { item: Some(name), ..Default::default() });
-                                    let mut given: Vec<crate::effects::Effect> = crate::effects::of_food(name)
-                                        .iter()
-                                        .filter(|e| shared.drops.roll() * 100.0 < f64::from(e.3))
-                                        .map(|&(id, ticks, amplifier, _)| crate::effects::Effect { id, amplifier, ticks })
-                                        .collect();
-                                    if name == "honey_bottle" {
-                                        given.push(crate::effects::Effect { id: crate::effects::id::POISON, amplifier: 0, ticks: 0 });
-                                    }
-                                    // A suspicious stew gives the effect it was made with.
-                                    if let Some((id, ticks)) = crate::trades::stew_effect(&eaten) {
-                                        given.push(crate::effects::Effect { id, amplifier: 0, ticks });
-                                    }
-                                    if !given.is_empty() {
-                                        take_effects(w, &shared, slot, &mut vitals, given, 0).await?;
-                                    }
-                                    if let Some(sound) = crate::sounds::id("entity.player.burp") {
-                                        shared.players.broadcast(frame(&titan_protocol::packets::play::Sound { sound, source: titan_protocol::packets::play::sound_source::PLAYERS, pos: slot.position(), volume: 0.5, pitch: 1.0 }));
-                                    }
-                                    changed = true;
-                                }
-                            }
-                        }
                     }
                 }
                 if changed {
@@ -2207,8 +2167,6 @@ fn creature_attributes(shared: &Shared, out: &mut Vec<u8>) {
     }
 }
 
-/// How long eating takes, in the game's default of 1.6 seconds.
-const EAT_TIME: std::time::Duration = std::time::Duration::from_millis(1600);
 
 /// The experience bar for a total of points.
 fn experience(total: u32) -> titan_protocol::packets::play::SetExperience {
@@ -2303,14 +2261,14 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
     Ok(changed)
 }
 
-/// Hurts the player; if that kills them, shows the death screen.
-/// Whether a blow pushing a player along `push` (away from whoever dealt it)
-/// came from in front of them, as they face `yaw`: what a shield can block.
-fn faces(yaw: f32, push: (f64, f64)) -> bool {
+/// How far round from where a player looks (they face `yaw`) a blow came from that pushes them
+/// along `push`, in degrees: up to 90 a shield can block.
+fn turned_from(yaw: f32, push: (f64, f64)) -> f32 {
     let yaw = f64::from(yaw).to_radians();
     let look = (-yaw.sin(), yaw.cos());
     // The blow comes from against the push.
-    look.0 * -push.0 + look.1 * -push.1 > 0.0
+    let far = push.0.hypot(push.1);
+    ((look.0 * -push.0 + look.1 * -push.1) / far).clamp(-1.0, 1.0).acos().to_degrees() as f32
 }
 
 /// Shows others that a player holds a shield up (in the other hand or not), or has put it down.
@@ -2407,12 +2365,12 @@ fn wear_armour(shared: &Shared, slot: &PlayerSlot<'_>, cause: &str, amount: f32)
         return;
     }
     let Some(worn) = slot.inventory() else { return };
-    let fire = matches!(cause, "in_fire" | "on_fire" | "lava" | "hot_floor" | "campfire" | "fireball" | "unattributed_fireball");
     let head_only = matches!(cause, "falling_anvil" | "falling_block" | "falling_stalactite");
     for key in 5..=if head_only { 5 } else { 8u8 } {
-        let item = crate::container::item_of(&worn[usize::from(key)]);
+        let piece = crate::menu::Stack::from_raw(&worn[usize::from(key)]);
         // Elytra wear by flying; and fire does nothing to netherite.
-        if item.and_then(crate::drops::item_name).is_none_or(|n| n == "elytra" || (fire && n.starts_with("netherite_"))) {
+        let wears = crate::uses::says(&piece, "equippable").is_some_and(|t| t.get("damage_on_hurt").and_then(crate::script::snbt::number).is_none_or(|n| n != 0.0));
+        if !wears || crate::uses::withstands(&piece, cause) {
             continue;
         }
         crate::wear::change(shared, slot.uuid(), key, ((amount / 4.0) as i32).max(1));
@@ -2571,6 +2529,7 @@ pub(crate) fn death_message_of(shared: &Shared, victim: titan_protocol::text::Te
     (format!("death.attack.{id}"), args)
 }
 
+/// Hurts the player; if that kills them, shows the death screen.
 async fn hurt<W: AsyncWrite + Unpin>(
     w: &mut W,
     shared: &Shared,
@@ -2589,7 +2548,17 @@ async fn hurt<W: AsyncWrite + Unpin>(
     // Resistance softens most harm (not starving or falling out of the world).
     let amount = if matches!(cause, "starve" | "out_of_world" | "generic_kill") { amount } else { vitals.effects.resisted(amount) };
     let shielded = vitals.absorption() > 0.0;
-    let died = vitals.hurt(amount);
+    let mut died = vitals.hurt(amount);
+    // A totem in either hand saves them.
+    if died {
+        if let Some(given) = crate::uses::saved(shared, slot, cause) {
+            vitals.spare();
+            died = false;
+            given.into_iter().for_each(|e| {
+                shared.players.give_effect(slot.uuid(), e);
+            });
+        }
+    }
     crate::nature::creeping::hurt(shared, vitals.effects.list(), slot.position(), 1.8, "player");
     if let Some(by) = hit_by {
         shared.script.struck(slot.entity_id(), by, false, shared.world_ticks());
@@ -2720,6 +2689,7 @@ mod tests {
     #[test]
     fn a_shield_takes_blows_from_in_front_only() {
         // Facing south (+z): a blow from the south pushes north and is blocked; one from behind is not.
+        let faces = |yaw, push| turned_from(yaw, push) < 90.0;
         assert!(faces(0.0, (0.0, -1.0)));
         assert!(!faces(0.0, (0.0, 1.0)));
         // Facing east (yaw -90, +x): from the east yes, from the north (pushing south) no.
@@ -2965,7 +2935,7 @@ mod tests {
         add("ContainerSetData", &|o| encode_typed(o, &ContainerSetData { window: 2, property: 1, value: 100 }).unwrap());
         add("ContainerClose", &|o| encode_typed(o, &ContainerClose { window: 2 }).unwrap());
         add("ContainerSetContent", &|o| encode_typed(o, &ContainerSetContent { window: 2, state_id: 1, stacks: vec![stack.clone(), vec![0]], carried: vec![0] }).unwrap());
-        add("OpenScreen", &|o| encode_typed(o, &OpenScreen { window: 2, menu: 15, title: "Furnace".into() }).unwrap());
+        add("OpenScreen", &|o| encode_typed(o, &OpenScreen { window: 2, menu: 15, title: crate::container::title("Furnace") }).unwrap());
         add("SetExperience", &|o| encode_typed(o, &SetExperience { progress: 0.5, level: 3, total: 40 }).unwrap());
         add("DamageEvent", &|o| encode_typed(o, &DamageEvent { entity_id: 5, kind: 10, attacker: Some(8) }).unwrap());
         add("SetEntityMotion", &|o| encode_typed(o, &SetEntityMotion { entity_id: 5, velocity: (0.4, 0.36, -0.2) }).unwrap());

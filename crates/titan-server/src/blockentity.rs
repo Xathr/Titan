@@ -272,6 +272,15 @@ pub fn id_of(name: &str) -> Option<&'static str> {
     kind_of(name).map(|k| KINDS[k as usize])
 }
 
+/// The name of a kind of block data, by its number, and the other way.
+pub fn kind_name(kind: usize) -> Option<&'static str> {
+    KINDS.get(kind).copied()
+}
+
+pub fn kind_number(name: &str) -> Option<usize> {
+    KINDS.iter().position(|k| *k == name)
+}
+
 /// What kind of data a block carries, by its name (its number in the `block_entity_type` registry).
 pub fn kind_of(name: &str) -> Option<i32> {
     let kind = match name {
@@ -397,6 +406,9 @@ pub struct BlockEntities {
     fresh: std::sync::atomic::AtomicBool,
     /// Each player's ender chest, by their id.
     ender: Mutex<BTreeMap<String, Vec<Vec<u8>>>>,
+    /// What blocks that hold things (and a beacon, an enchanting table) are called, what opens
+    /// them, and what else the item they were had, as the game saves it.
+    labels: Mutex<BTreeMap<Pos, Vec<(String, Tag)>>>,
     dirty: std::sync::atomic::AtomicBool,
     /// The chunks whose block entities changed since the world last saved them.
     touched: Mutex<std::collections::BTreeSet<(i32, i32)>>,
@@ -482,6 +494,24 @@ impl BlockEntities {
 
     fn marks(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, i32>> {
         self.marks.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn labels(&self) -> std::sync::MutexGuard<'_, BTreeMap<Pos, Vec<(String, Tag)>>> {
+        self.labels.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// What the block at `pos` is called (`CustomName`), or what opens it (`lock`).
+    pub fn label(&self, pos: Pos, key: &str) -> Option<Tag> {
+        self.labels().get(&pos)?.iter().find(|(k, _)| k == key).map(|(_, v)| v.clone())
+    }
+
+    pub fn set_labels(&self, pos: Pos, all: Vec<(String, Tag)>) {
+        if all.is_empty() {
+            self.labels().remove(&pos);
+        } else {
+            self.labels().insert(pos, all);
+        }
+        self.changed(pos);
     }
 
     /// The number kept for a lectern, chiseled bookshelf or shelf.
@@ -767,7 +797,7 @@ impl BlockEntities {
     }
 
     pub fn remove(&self, pos: Pos) -> bool {
-        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.cages().remove(&pos).is_some() | self.marks().remove(&pos).is_some();
+        let gone = self.commands().remove(&pos).is_some() | self.signs().remove(&pos).is_some() | self.chests().remove(&pos).is_some() | self.furnaces().remove(&pos).is_some() | self.shown_all().remove(&pos).is_some() | self.campfires().remove(&pos).is_some() | self.jukeboxes().remove(&pos).is_some() | self.cages().remove(&pos).is_some() | self.marks().remove(&pos).is_some() | self.labels().remove(&pos).is_some();
         if gone {
             self.changed(pos);
         }
@@ -885,6 +915,19 @@ impl BlockEntities {
             tag.extend(jukebox.playlist.map(|p| ("playlist_position".to_owned(), Tag::Int(p))));
             out.push(Tag::Compound(tag));
         }
+        for (pos, all) in self.labels().iter().filter(|(p, _)| inside(p)) {
+            let at = |t: &Tag, k: &str| t.get(k).and_then(Tag::as_int);
+            let there = out.iter_mut().find(|t| (at(t, "x"), at(t, "y"), at(t, "z")) == (Some(pos.0), Some(pos.1), Some(pos.2)));
+            match (there, block_at(*pos)) {
+                (Some(Tag::Compound(tag)), _) => tag.extend(all.iter().cloned()),
+                (None, Some(name @ ("beacon" | "enchanting_table"))) => {
+                    let mut tag = head(name, *pos);
+                    tag.extend(all.iter().cloned());
+                    out.push(Tag::Compound(tag));
+                }
+                _ => {}
+            }
+        }
         out
     }
 
@@ -910,6 +953,12 @@ impl BlockEntities {
             };
             if self.knows(pos) {
                 continue;
+            }
+            if matches!(id, "chest" | "trapped_chest" | "barrel" | "shulker_box" | "hopper" | "dispenser" | "dropper" | "crafter" | "furnace" | "blast_furnace" | "smoker" | "brewing_stand" | "beacon" | "enchanting_table") {
+                let all: Vec<(String, Tag)> = ["CustomName", "lock", "components"].iter().filter_map(|k| Some(((*k).to_owned(), tag.get(k)?.clone()))).filter(|(_, v)| !matches!(v, Tag::Compound(f) if f.is_empty())).collect();
+                if !all.is_empty() {
+                    self.labels().insert(pos, all);
+                }
             }
             match id {
                 "sign" | "hanging_sign" => {
@@ -1069,6 +1118,12 @@ impl BlockEntities {
                 this.chests().insert((x, y, z), items);
             }
         }
+        for entry in root["labels"].as_array().into_iter().flatten() {
+            let n = |i: usize| entry[i].as_i64().map(|v| v as i32);
+            if let (Some(x), Some(y), Some(z), Some(Ok(Tag::Compound(all)))) = (n(0), n(1), n(2), entry[3].as_str().map(crate::script::snbt::parse)) {
+                this.labels().insert((x, y, z), all);
+            }
+        }
         for entry in root.get("commands").and_then(Value::as_array).into_iter().flatten() {
             let n = |k: &str| entry[k].as_i64().map(|v| v as i32);
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
@@ -1137,7 +1192,7 @@ impl BlockEntities {
         let campfires: Vec<Value> = self.campfires().iter().map(|((x, y, z), f)| json!([x, y, z, f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), f.cooked, f.takes])).collect();
         let jukeboxes: Vec<Value> = self.jukeboxes().iter().map(|((x, y, z), j)| json!([x, y, z, j.since, j.playlist])).collect();
         let marks: Vec<Value> = self.marks().iter().map(|((x, y, z), m)| json!([x, y, z, m])).collect();
-        let text = serde_json::to_string(&json!({ "marks": marks, "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.cages().iter().map(|((x, y, z), c)| json!([x, y, z, crate::script::snbt::print(&Tag::Compound(c.own.clone())), c.trial])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
+        let text = serde_json::to_string(&json!({ "marks": marks, "labels": self.labels().iter().map(|((x, y, z), all)| json!([x, y, z, crate::script::snbt::print(&Tag::Compound(all.clone()))])).collect::<Vec<_>>(), "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "shown": shown, "campfires": campfires, "jukeboxes": jukeboxes, "spawners": self.cages().iter().map(|((x, y, z), c)| json!([x, y, z, crate::script::snbt::print(&Tag::Compound(c.own.clone())), c.trial])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
         let temp = path.with_extension("tmp");
         std::fs::write(&temp, text)?;
         std::fs::rename(temp, path)

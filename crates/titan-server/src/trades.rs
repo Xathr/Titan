@@ -415,6 +415,7 @@ fn stew(plain: &Stack, effect: u8, ticks: i32) -> Stack {
 }
 
 /// The effect a suspicious stew gives, if it has one: its number and how many ticks.
+#[cfg(test)]
 pub fn stew_effect(stack: &Stack) -> Option<(u8, i32)> {
     let mut r = titan_protocol::Reader::new(&stack.data);
     let (added, _removed) = (r.read_varint().ok()?, r.read_varint().ok()?);

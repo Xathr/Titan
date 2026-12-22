@@ -2,6 +2,13 @@
 
 ## December 2026: older clients fixed, more settings, new logo
 
+- **Totem of undying.** Held in either hand it now saves you, with its effects and the burst of particles. It did nothing before.
+- **Food as the game has it.** Chorus fruit takes you somewhere near, stews leave their bowl and honey its bottle, dried kelp is eaten faster, and others hear you eat and drink.
+- **Armour from the hand.** Using a helmet, elytra or boots puts them on, swapping with what you wear, and putting on armour can be heard.
+- **Items that say what they do.** Titan reads every component an item can carry: `/give` a stick that can be eaten, mined with, worn, used as a shield, or that saves you from death, and it does that. Stack sizes, durability, tool rules, repairs, enchanting and cooldowns can all be set too.
+- **Adventure mode.** Players there can break and place what their items' `can_break` and `can_place_on` allow.
+- **Named and locked containers.** A chest, barrel, furnace or shulker box keeps the name it got at an anvil: its window shows it and so does the item when it is broken. Locked ones open only for whoever holds the key. A renamed shulker box can be placed again, and window titles are in each player's own language.
+- **Shields.** Blocking makes its sound, wears the shield as the game does, and shields made with other rules work.
 - **Allays.** Give an allay something and it gathers more of the same and brings it to you, or to a note block it hears. It dances by a jukebox, and an amethyst shard then makes it two.
 - **Dolphins.** A fed dolphin leads you to the nearest shipwreck or ocean ruin, they swim with you only while you swim, and they play with things dropped in the water.
 - **Fish out of water.** Fish now die on land after a while, as they should. Swimming and flying creatures also flinch for as long as others do.

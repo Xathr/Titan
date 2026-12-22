@@ -5095,12 +5095,12 @@ impl Mobs {
                                 };
                                 let damage = (damage + might(m)).max(0.0);
                                 // An axe knocks a raised shield aside.
-                                let axe = m.held().is_some_and(|p| p.1.ends_with("_axe"));
+                                let aside = if m.held().is_some_and(|p| p.1.ends_with("_axe")) { 5.0 } else { 0.0 };
                                 // What the enchantments on its weapon add is worked out where the blow lands.
                                 let weapon = m.enchanted_weapon();
                                 let unweighed = weapon.is_some().then_some(damage);
                                 let weapon = weapon.map(|w| w.to_raw()).unwrap_or_default();
-                                shared.players.strike(id, crate::players::Blow { amount: shared.rules.monster_damage(damage), cause: if m.kind == Kind::Bee { "sting" } else { "mob_attack" }, by: m.id, push: Some(((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far)), axe, weapon, unweighed, ..Default::default() });
+                                shared.players.strike(id, crate::players::Blow { amount: shared.rules.monster_damage(damage), cause: if m.kind == Kind::Bee { "sting" } else { "mob_attack" }, by: m.id, push: Some(((p.0 - m.pos.0) / far, (p.2 - m.pos.2) / far)), aside, weapon, unweighed, ..Default::default() });
                                 if m.kind == Kind::Warden {
                                     m.cooldown = 18;
                                     m.view.sonic_wait = 40;

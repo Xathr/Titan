@@ -73,7 +73,7 @@ fn gathered(m: &Mob) -> Option<&Vec<u8>> {
 
 /// How much more of a stack it can hold.
 fn room(m: &Mob, stack: &[u8]) -> u32 {
-    let most = crate::container::item_of(stack).map_or(0, crate::iteminfo::max_stack);
+    let most = crate::iteminfo::most(&Stack::from_raw(stack));
     let Some(has) = gathered(m) else { return most };
     let same = |s: &[u8]| crate::drops::with_count(s, 1);
     if same(has) == same(stack) { most.saturating_sub(crate::drops::count_of(has)) } else { 0 }

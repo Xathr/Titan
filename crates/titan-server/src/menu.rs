@@ -7,7 +7,6 @@ use std::collections::HashSet;
 use std::sync::Arc;
 
 use crate::crafting::Recipe;
-use crate::iteminfo::max_stack;
 
 /// An item stack: `count` of `item`, with whatever extra data the client wrote
 /// for it (enchantments, damage, names), kept as bytes. Count zero is empty.
@@ -81,7 +80,7 @@ impl Stack {
     }
 
     pub fn max(&self) -> i32 {
-        max_stack(self.item) as i32
+        crate::iteminfo::most(self) as i32
     }
 
     /// Same item with the same extra data, so the two can share a slot.

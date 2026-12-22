@@ -145,6 +145,12 @@ impl Vitals {
         self.peak = self.peak.map(|p| p.min(height));
     }
 
+    /// Saved from what would have been the end, by a totem.
+    pub fn spare(&mut self) {
+        self.dead = false;
+        self.health = 1.0;
+    }
+
     /// Back to full health, alive.
     pub fn revive(&mut self) {
         *self = Self::default();

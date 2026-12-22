@@ -4,7 +4,7 @@
 use std::sync::Arc;
 
 use crate::crafting::{Kind, Recipe, Table};
-use crate::iteminfo::durability;
+use crate::iteminfo::uses;
 use crate::menu::Stack;
 
 /// Which workstation a window belongs to.
@@ -64,21 +64,6 @@ pub fn recipe(station: Station, inputs: &[Stack], pick: i32) -> Option<(Arc<Reci
             table.smithing.iter().find_map(|i| Some((table.list[*i].clone(), table.list[*i].smiths(template, base, addition)?)))
         }
         _ => None,
-    }
-}
-
-fn read_varint(bytes: &[u8]) -> Option<(u32, usize)> {
-    let (mut value, mut at) = (0u32, 0);
-    loop {
-        let b = *bytes.get(at)?;
-        value |= u32::from(b & 0x7F) << (7 * at);
-        at += 1;
-        if b & 0x80 == 0 {
-            return Some((value, at));
-        }
-        if at > 4 {
-            return None;
-        }
     }
 }
 
@@ -180,7 +165,7 @@ fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
         (true, true) => return none,
         (false, true) => (a, None),
         (true, false) => (b, None),
-        (false, false) if a.item == b.item && durability(a.item).is_some() => (a, Some(b)),
+        (false, false) if a.item == b.item && uses(a).is_some() => (a, Some(b)),
         _ => return none,
     };
     if !enchant::understood(one) || other.is_some_and(|o| !enchant::understood(o)) {
@@ -191,7 +176,7 @@ fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
     let mut made = one.clone();
     if let Some(other) = other {
         // Nothing to do for two plain, unworn items.
-        let max = durability(one.item).unwrap_or(0);
+        let max = uses(one).unwrap_or(0);
         let left = (max - enchant::damage(one).min(max)) + (max - enchant::damage(other).min(max)) + max * 5 / 100;
         made = enchant::with_damage(&Stack { count: 1, ..made }, max.saturating_sub(left));
         for c in curse(enchant::of(other)) {
@@ -228,8 +213,8 @@ pub fn anvil(a: &Stack, b: &Stack, rename: Option<&str>) -> Option<(Stack, i32, 
     let mut material = 0;
     if !b.is_empty() {
         let book = crate::drops::item_name(b.item) == Some("enchanted_book");
-        let max = durability(a.item);
-        if let (Some(max), true) = (max, crate::iteminfo::mends(a.item, b.item)) {
+        let max = uses(a);
+        if let (Some(max), true) = (max, crate::iteminfo::mended_by(a, b)) {
             // Each piece of the material gives a quarter of the tool's life back.
             let mut damage = enchant::damage(&result);
             let mut repair = damage.min(max / 4);
@@ -342,7 +327,7 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
         // (The pattern to go by is not used up.)
         Station::Loom | Station::Cartography => inputs.iter_mut().take(2).for_each(one_less),
         Station::Smithing => inputs.iter_mut().for_each(one_less),
-        Station::Anvil if inputs.len() >= 2 && crate::iteminfo::mends(inputs[0].item, inputs[1].item) => {
+        Station::Anvil if inputs.len() >= 2 && crate::iteminfo::mended_by(&inputs[0], &inputs[1]) => {
             // Only as much material as the mending took.
             let used = anvil(&inputs[0], &inputs[1], None).map_or(inputs[1].count, |(_, _, used)| used);
             inputs[0] = Stack::EMPTY;
@@ -473,7 +458,7 @@ mod tests {
     #[test]
     fn a_grindstone_and_an_anvil_join_two_worn_tools() {
         let pick = item("iron_pickaxe");
-        let max = durability(pick).unwrap();
+        let max = crate::iteminfo::durability(pick).unwrap();
         let (a, b) = (build(pick, max - 50, None), build(pick, max - 30, None));
         let (ground, _) = result(Station::Grindstone, &[a.clone(), b.clone()], 0, None);
         assert_eq!(read(&ground), Some((max - (80 + max * 5 / 100), None)));
@@ -488,7 +473,7 @@ mod tests {
     #[test]
     fn an_anvil_mends_with_the_right_material_and_uses_only_what_it_needs() {
         let pick = item("iron_pickaxe");
-        let max = durability(pick).unwrap();
+        let max = crate::iteminfo::durability(pick).unwrap();
         let worn = build(pick, max / 2, None);
         let (mended, cost) = result(Station::Anvil, &[worn.clone(), Stack::new(item("iron_ingot"), 10)], 0, None);
         assert_eq!((read(&mended), cost), (Some((0, None)), 3), "each ingot gives a quarter back, rounded down, so half takes three");
@@ -508,9 +493,11 @@ mod tests {
 }
 
 /// The `minecraft:container` data component: what a shulker box item holds.
+#[cfg(test)]
 const CONTAINER: u32 = 78;
 
 /// A shulker box item holding `contents`: one plain item if it is empty.
+#[cfg(test)]
 pub fn pack_box(item: i32, contents: &[Vec<u8>]) -> Vec<u8> {
     let mut out = Vec::new();
     out.push(1);
@@ -537,50 +524,23 @@ pub fn pack_box(item: i32, contents: &[Vec<u8>]) -> Vec<u8> {
     out
 }
 
-/// What a shulker box item holds: `slots` stacks. `None` if the item carries
-/// something the server cannot read (it is then left alone, not emptied).
+/// What a shulker box item (or a chest given with things in it) holds: `slots` stacks. `None` if
+/// the item carries something the server cannot read (it is then left alone, not emptied).
 pub fn unpack_box(stack: &[u8], slots: usize) -> Option<Vec<Vec<u8>>> {
-    let empty = || vec![vec![0u8]; slots];
-    let (count, mut at) = read_varint(stack)?;
-    if count == 0 {
-        return Some(empty());
-    }
-    at += read_varint(&stack[at..])?.1;
-    let (added, used) = read_varint(&stack[at..])?;
-    at += used;
-    let (removed, used) = read_varint(&stack[at..])?;
-    at += used;
-    if removed != 0 || added > 1 {
+    let mut out = vec![vec![0u8]; slots];
+    let stack = Stack::from_raw(stack);
+    if !stack.is_empty() && !stack.data.is_empty() && crate::components::patch_length(&stack.data) != Some(stack.data.len()) {
         return None;
     }
-    if added == 0 {
-        return Some(empty());
-    }
-    let (kind, used) = read_varint(&stack[at..])?;
-    at += used;
-    if kind != CONTAINER {
-        return None;
-    }
-    let (n, used) = read_varint(&stack[at..])?;
-    at += used;
-    let mut out = empty();
-    for slot in 0..n as usize {
-        let present = *stack.get(at)?;
-        at += 1;
-        if present == 0 {
-            continue;
+    if let Some(Some(held)) = crate::components::own(&stack.data, "container") {
+        for one in crate::script::snbt::entries(&held) {
+            let at = one.get("slot").and_then(crate::nbt::Tag::as_int).and_then(|n| usize::try_from(n).ok());
+            if let Some((place, item)) = at.and_then(|n| out.get_mut(n)).zip(one.get("item").and_then(crate::playerdata::item_from_tag)) {
+                *place = item;
+            }
         }
-        let (item, used) = read_varint(&stack[at..])?;
-        at += used;
-        let (count, used) = read_varint(&stack[at..])?;
-        at += used;
-        let len = crate::components::patch_length(&stack[at..])?;
-        if let Some(place) = out.get_mut(slot) {
-            *place = Stack { item: item as i32, count: count as i32, data: stack[at..at + len].to_vec() }.to_raw();
-        }
-        at += len;
     }
-    (at == stack.len()).then_some(out)
+    Some(out)
 }
 
 #[cfg(test)]

@@ -242,7 +242,7 @@ fn armour(difficulty: u8, hard: f64, gear: &mut Vec<Piece>, rng: &mut Rng) {
 fn enchant(p: &mut Piece, hard: f64, rng: &mut Rng) {
     let cost = 5 + (rng.next() % ((hard * 17.0) as u64 + 1)) as i32;
     let stack = p.stack();
-    let chosen = crate::enchant::select(rng, stack.item, cost, &crate::enchant::options("#on_mob_spawn_equipment"));
+    let chosen = crate::enchant::select(rng, &stack, cost, &crate::enchant::options("#on_mob_spawn_equipment"));
     if !chosen.is_empty() {
         *p = Piece::of(p.0, crate::enchant::apply(&stack, &chosen), p.chance()).unwrap_or_else(|| p.clone());
     }
@@ -393,7 +393,7 @@ fn wear(shared: &Shared, m: &mut Mob, i: usize, by: i32) {
     use crate::wear::Wear;
     let p = &m.gear[i];
     let (slot, chance, stack) = (p.0, p.chance(), p.stack());
-    if crate::iteminfo::durability(stack.item).is_none() {
+    if crate::iteminfo::uses(&stack).is_none() {
         return;
     }
     let done = match by {
@@ -604,7 +604,7 @@ pub(super) fn fall(shared: &Shared, gear: &[Piece], at: (f64, f64, f64), by_play
             continue;
         }
         // What it came with is the worse for wear.
-        let stack = match crate::iteminfo::durability(stack.item).filter(|_| !preserved) {
+        let stack = match crate::iteminfo::uses(&stack).filter(|_| !preserved) {
             Some(max) => {
                 let left = crate::enchant::chance(1 + crate::enchant::chance(max.saturating_sub(3).max(1)));
                 crate::enchant::with_damage(&stack, max - left)

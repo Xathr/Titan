@@ -517,7 +517,7 @@ impl Mobs {
                         if worn == 0 {
                             return None;
                         }
-                        let step = crate::iteminfo::durability(stack.item).unwrap_or(64) / 8;
+                        let step = crate::iteminfo::uses(&stack).unwrap_or(64) / 8;
                         m.gear.remove(i);
                         m.gear.extend(Piece::of(BODY_SLOT, crate::enchant::with_damage(&stack, worn.saturating_sub(step)), gear::KEPT));
                         script::show_gear(shared, m, &[]);
@@ -723,7 +723,7 @@ pub struct MountStore {
 /// A wolf's armour wears by the harm it took, cracking as it goes.
 pub(super) fn armour_worn(shared: &Shared, m: &mut Mob, at: usize, by: u32) {
     let stack = m.gear.remove(at).stack();
-    let most = crate::iteminfo::durability(stack.item).unwrap_or(64);
+    let most = crate::iteminfo::uses(&stack).unwrap_or(64);
     let (was, now) = (crate::enchant::damage(&stack), crate::enchant::damage(&stack) + by);
     // Its looks change at a quarter, a half and three quarters worn (the game's `Crackiness`).
     let cracks = |worn: u32| [0.95, 0.69, 0.32].iter().filter(|left| 1.0 - f64::from(worn) / f64::from(most) < **left).count();

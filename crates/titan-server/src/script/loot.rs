@@ -615,7 +615,7 @@ pub fn item(p: &Value, stack: &[u8], packs: &Packs) -> bool {
     let whole = Stack::from_raw(stack);
     exact && p["predicates"].as_object().into_iter().flatten().all(|(k, want)| match bare(k) {
         "damage" => {
-            let (worn, most) = (f64::from(crate::enchant::damage(&whole)), crate::iteminfo::durability(whole.item).map_or(0.0, f64::from));
+            let (worn, most) = (f64::from(crate::enchant::damage(&whole)), crate::iteminfo::uses(&whole).map_or(0.0, f64::from));
             most > 0.0 && within(&want["damage"], worn) && within(&want["durability"], most - worn)
         }
         kind @ ("enchantments" | "stored_enchantments") => {
@@ -741,7 +741,7 @@ pub fn named(name: &str, case: &Case<'_>) -> Option<Vec<Vec<u8>>> {
     case.within(|| table(&t, case, &mut out));
     // What is more than a stack comes as more than one.
     Some(out.into_iter().filter(|s| count_of(s) > 0).flat_map(|s| {
-        let most = crate::container::item_of(&s).map_or(64, crate::iteminfo::max_stack).max(1);
+        let most = crate::iteminfo::most(&crate::menu::Stack::from_raw(&s)).max(1);
         let n = count_of(&s);
         (0..n.div_ceil(most)).filter_map(|i| with_count(&s, most.min(n - i * most))).collect::<Vec<_>>()
     }).collect())
@@ -966,7 +966,7 @@ fn changed(stack: &[u8], f: &Value, case: &Case<'_>) -> Vec<u8> {
         },
         Some("set_damage") => {
             let s = whole();
-            let Some(most) = crate::iteminfo::durability(s.item).filter(|m| *m > 0) else { return same() };
+            let Some(most) = crate::iteminfo::uses(&s).filter(|m| *m > 0) else { return same() };
             let left = if f["add"] == true { 1.0 - f64::from(crate::enchant::damage(&s)) / f64::from(most) } else { 0.0 };
             crate::enchant::with_damage(&s, ((1.0 - (number(&f["damage"], case, false) + left).clamp(0.0, 1.0)) * f64::from(most)).floor() as u32).to_raw()
         }
@@ -991,7 +991,7 @@ fn changed(stack: &[u8], f: &Value, case: &Case<'_>) -> Vec<u8> {
             let mut dice = case;
             let options = enchantments(&f["options"], case);
             let levels = number(&f["levels"], case, true) as i32;
-            let chosen = crate::enchant::select(&mut dice, whole().item, levels, &options);
+            let chosen = crate::enchant::select(&mut dice, &whole(), levels, &options);
             if f["include_additional_cost_component"] == true && levels > 0 {
                 case.price.set(levels);
             }
@@ -1261,6 +1261,16 @@ fn parts_of_block(tag: &Tag) -> Tag {
         if let Some(v) = tag.get(from) {
             set(&mut parts, to, v.clone());
         }
+    }
+    // What it holds, but for what has loot of its own to come.
+    let held: Vec<Tag> = tag.get("Items").map(snbt::entries).unwrap_or_default().into_iter().filter_map(|item| {
+        let Tag::Compound(mut item) = item else { return None };
+        let at = item.iter().position(|(k, _)| k == "Slot")?;
+        let slot = item.remove(at).1.as_int()?;
+        Some(crate::nbt::compound([("slot", Tag::Int(slot)), ("item", Tag::Compound(item))]))
+    }).collect();
+    if !held.is_empty() {
+        set(&mut parts, "container", Tag::List(held));
     }
     Tag::Compound(parts)
 }

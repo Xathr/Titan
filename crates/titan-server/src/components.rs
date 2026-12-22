@@ -47,6 +47,28 @@ enum Shape {
     Entity,
     /// A block's place, packed.
     Place,
+    /// One of a registry, by its number.
+    Entry(&'static str),
+    /// Some of a registry: a tag of it, or those listed (NBT has one alone without the list).
+    Set(&'static str),
+    /// A sound of the game's, or one by its name with how far off it is heard.
+    Sound,
+    /// This many of something, not counted in the bytes.
+    Lines(usize, &'static Shape),
+    /// A list whose NBT leaves the list off around one alone.
+    Compact(&'static Shape),
+    /// A value, or the name of a provider of it.
+    Given(&'static Shape),
+    /// What eating something does: one of the kinds of that, then its fields.
+    Consumed,
+    /// What a block's property must be: a value, or no less and no more than two.
+    Matches,
+    /// What else a block must have, which Titan knows only where it is nothing.
+    NoMore,
+    /// NBT that NBT keeps written out as a command would.
+    Written,
+    /// A block entity's kind, then its NBT without that.
+    BlockEntity,
 }
 
 struct Field(&'static str, Shape, Missing);
@@ -61,10 +83,14 @@ enum Missing {
     Usual(i32),
     /// It is an empty list.
     Empty,
+    /// It is always written, and this where a command leaves it out.
+    Always(&'static str),
+    /// It has this value (as commands write it), which NBT leaves out.
+    Else(&'static str),
 }
 
-use Missing::{Empty, Marked, Never, Usual};
-use Shape::{Coded, Bool, Double, Entity, Fields, Filtered, Float, Holder, Int, Item, Levels, List, Name, Nbt, Place, Profile, Slots, Small, Str, Unit, Var, Word, Words};
+use Missing::{Always, Else, Empty, Marked, Never, Usual};
+use Shape::{Written, BlockEntity, Compact, Consumed, Entry, Given, Lines, Matches, NoMore, Set, Sound, Coded, Bool, Double, Entity, Fields, Filtered, Float, Holder, Int, Item, Levels, List, Name, Nbt, Place, Profile, Slots, Small, Str, Unit, Var, Word, Words};
 
 /// The game's names of the kinds of data, by number.
 pub fn names() -> &'static [&'static str] {
@@ -101,16 +127,81 @@ pub const DYES: [&str; 16] = ["white", "orange", "magenta", "light_blue", "yello
 /// The patterns of tropical fish, with the game's numbers (the shape, then the pattern of it).
 pub const FISH_PATTERNS: [(&str, i32); 12] = [("kob", 0), ("sunstreak", 256), ("snooper", 512), ("dasher", 768), ("brinely", 1024), ("spotty", 1280), ("flopper", 1), ("stripey", 257), ("glitter", 513), ("blockfish", 769), ("betty", 1025), ("clayfish", 1281)];
 const COLOURS: Shape = Word(&DYES);
-const EFFECT: Shape = Fields(&[Field("id", Name(&effects), Never), Field("amplifier", Small, Usual(0)), Field("duration", Var, Usual(0)), Field("ambient", Bool, Usual(0)), Field("show_particles", Bool, Usual(1)), Field("show_icon", Bool, Usual(1)), Field("hidden_effect", Nbt, Marked)]);
+const EFFECT: Shape = Fields(&[Field("id", Name(&effects), Never), Field("amplifier", Small, Usual(0)), Field("duration", Var, Usual(0)), Field("ambient", Bool, Usual(0)), Field("show_particles", Bool, Usual(1)), Field("show_icon", Bool, Always("1b")), Field("hidden_effect", Nbt, Marked)]);
 const EXPLOSION: Shape = Fields(&[Field("shape", Word(&["small_ball", "large_ball", "star", "creeper", "burst"]), Never), Field("colors", List(&Int), Empty), Field("fade_colors", List(&Int), Empty), Field("has_trail", Bool, Usual(0)), Field("has_twinkle", Bool, Usual(0))]);
 const SLOT_GROUPS: Shape = Word(&["any", "mainhand", "offhand", "hand", "feet", "legs", "chest", "head", "armor", "body", "saddle"]);
+
+const EFFECTS: Shape = List(&EFFECT);
+const DAMAGE: Shape = Set("damage_type");
+const RULE: Shape = Fields(&[Field("blocks", Set("block"), Never), Field("speed", Float, Marked), Field("correct_for_drops", Bool, Marked)]);
+const REACH: Shape = Fields(&[Field("max_duration_ticks", Var, Never), Field("min_speed", Float, Else("0.0f")), Field("min_relative_speed", Float, Else("0.0f"))]);
+const REDUCTION: Shape = Fields(&[Field("horizontal_blocking_angle", Float, Else("90.0f")), Field("type", DAMAGE, Marked), Field("base", Float, Never), Field("factor", Float, Never)]);
+const WEARS: Shape = Fields(&[Field("threshold", Float, Never), Field("base", Float, Never), Field("factor", Float, Never)]);
+const SWING: Shape = Fields(&[Field("type", Word(&["none", "whack", "stab"]), Else("\"whack\"")), Field("duration", Var, Usual(6))]);
+const BLOCKS: Shape = Fields(&[Field("blocks", Set("block"), Marked), Field("state", Matches, Marked), Field("nbt", Written, Marked), Field("components", NoMore, Empty)]);
+const SIGN: Shape = Fields(&[Field("messages", Lines(4, &Nbt), Never), Field("filtered_messages", Lines(4, &Nbt), Marked), Field("color", COLOURS, Always("\"black\"")), Field("has_glowing_text", Bool, Always("0b"))]);
+
+/// What each thing eating can do has to it.
+fn consumed(kind: &str) -> Option<&'static Shape> {
+    Some(match kind {
+        "apply_effects" => &Fields(&[Field("effects", EFFECTS, Never), Field("probability", Float, Else("1.0f"))]),
+        "remove_effects" => &Fields(&[Field("effects", Set("mob_effect"), Never)]),
+        "clear_all_effects" => &Unit,
+        "teleport_randomly" => &Fields(&[Field("diameter", Float, Else("16.0f")), Field("directional_particles", Bool, Usual(1))]),
+        "play_sound" => &Fields(&[Field("sound", Sound, Never)]),
+        _ => return None,
+    })
+}
+const CONSUMED: [&str; 5] = ["apply_effects", "remove_effects", "clear_all_effects", "teleport_randomly", "play_sound"];
+
+/// The name an entry of a registry has by its number, as NBT has it, and the other way.
+fn entry(list: &str, id: i32) -> Option<String> {
+    let at = usize::try_from(id).ok()?;
+    let name = match list {
+        "block" => blocks().get(at)?.clone(),
+        "item" => crate::drops::item_name(id)?.to_owned(),
+        "entity_type" => crate::mobs::entity_name_of(id)?.to_owned(),
+        "mob_effect" => (*crate::effects::EFFECTS.get(at)?).to_owned(),
+        "sound_event" => crate::sounds::name(id)?.to_owned(),
+        "villager_type" => (*crate::trades::KINDS.get(at)?).to_owned(),
+        _ => return listed(list, id),
+    };
+    Some(if name.contains(':') { name } else { format!("minecraft:{name}") })
+}
+
+fn entry_id(list: &str, name: &str) -> Option<i32> {
+    let bare = name.trim_start_matches("minecraft:");
+    match list {
+        "block" => blocks().iter().position(|b| b == bare).map(|i| i as i32),
+        "item" => crate::drops::item_named(bare),
+        "entity_type" => crate::mobs::entity_type_of(bare),
+        "mob_effect" => crate::effects::effect_id(bare).map(i32::from),
+        "sound_event" => crate::sounds::id(bare),
+        "villager_type" => crate::trades::KINDS.iter().position(|k| *k == bare).map(|i| i as i32),
+        _ => place_of(list, name),
+    }
+}
+
+/// Every block's name, by number.
+fn blocks() -> &'static [String] {
+    static LIST: OnceLock<Vec<String>> = OnceLock::new();
+    LIST.get_or_init(|| {
+        let mut all: Vec<(u32, &str)> = include_str!("../data/block_states.txt").lines().filter_map(|l| {
+            let mut words = l.split(' ').skip(1);
+            let name = words.next()?;
+            Some((words.next()?.parse().ok()?, name))
+        }).collect();
+        all.sort_unstable();
+        all.into_iter().map(|(_, name)| name.to_owned()).collect()
+    })
+}
 
 /// How a kind of data is written, if Titan knows.
 fn shape(kind: &str) -> Option<&'static Shape> {
     Some(match kind {
-        "custom_data" | "container_loot" | "lock" | "recipes" | "debug_stick_state" | "bucket_entity_data" | "custom_name" | "item_name" => &Nbt,
+        "map_decorations" | "dispense_behavior" | "custom_data" | "container_loot" | "lock" | "recipes" | "debug_stick_state" | "bucket_entity_data" | "custom_name" | "item_name" => &Nbt,
         "max_stack_size" | "max_damage" | "damage" | "repair_cost" | "map_id" | "ominous_bottle_amplifier" => &Var,
-        "unbreakable" | "glider" | "intangible_projectile" => &Unit,
+        "waxed" | "unbreakable" | "glider" | "intangible_projectile" => &Unit,
         "item_model" | "note_block_sound" | "tooltip_style" => &Str,
         "lore" => &List(&Nbt),
         "rarity" => &Word(&["common", "uncommon", "rare", "epic"]),
@@ -134,7 +225,7 @@ fn shape(kind: &str) -> Option<&'static Shape> {
         "fireworks" => &Fields(&[Field("flight_duration", Small, Usual(0)), Field("explosions", List(&EXPLOSION), Empty)]),
         "profile" => &Profile,
         "banner_patterns" => &List(&Fields(&[Field("pattern", Holder("banner_pattern"), Never), Field("color", COLOURS, Never)])),
-        "base_color" | "dye" | "wolf/collar" | "cat/collar" | "sheep/color" | "shulker/color" => &COLOURS,
+        "cushion/color" | "base_color" | "dye" | "wolf/collar" | "cat/collar" | "sheep/color" | "shulker/color" => &COLOURS,
         "pot_decorations" => &Fields(&[Field("back", Item, Marked), Field("left", Item, Marked), Field("right", Item, Marked), Field("front", Item, Marked)]),
         "container" => &Slots,
         "axolotl/variant" => &Word(&["lucy", "wild", "gold", "cyan", "blue"]),
@@ -147,6 +238,98 @@ fn shape(kind: &str) -> Option<&'static Shape> {
         "tropical_fish/base_color" | "tropical_fish/pattern_color" => &COLOURS,
         "tropical_fish/pattern" => &Coded(&FISH_PATTERNS),
         "block_state" => &Words,
+        "food" => &Fields(&[Field("nutrition", Var, Never), Field("saturation", Float, Never), Field("can_always_eat", Bool, Usual(0))]),
+        "consumable" => &Fields(&[
+            Field("consume_seconds", Float, Else("1.6f")),
+            Field("animation", Word(&["none", "eat", "drink", "block", "bow", "trident", "crossbow", "spyglass", "toot_horn", "brush", "bundle", "spear"]), Else("\"eat\"")),
+            Field("sound", Sound, Marked),
+            Field("has_consume_particles", Bool, Usual(1)),
+            Field("on_consume_effects", List(&Consumed), Empty),
+        ]),
+        "use_remainder" | "sulfur_cube_content" => &Item,
+        "use_cooldown" => &Fields(&[Field("seconds", Float, Never), Field("cooldown_group", Str, Marked)]),
+        "use_effects" => &Fields(&[Field("can_sprint", Bool, Usual(0)), Field("interact_vibrations", Bool, Usual(1)), Field("speed_multiplier", Float, Else("0.2f"))]),
+        "tool" => &Fields(&[Field("rules", List(&RULE), Never), Field("default_mining_speed", Float, Else("1.0f")), Field("damage_per_block", Var, Usual(1)), Field("can_destroy_blocks_in_creative", Bool, Usual(1))]),
+        "weapon" => &Fields(&[Field("item_damage_per_attack", Var, Usual(1)), Field("disable_blocking_for_seconds", Float, Else("0.0f"))]),
+        "attack_range" => &Fields(&[
+            Field("min_reach", Float, Else("0.0f")),
+            Field("max_reach", Float, Else("3.0f")),
+            Field("min_creative_reach", Float, Else("0.0f")),
+            Field("max_creative_reach", Float, Else("5.0f")),
+            Field("hitbox_margin", Float, Else("0.3f")),
+            Field("mob_factor", Float, Else("1.0f")),
+        ]),
+        "equippable" => &Fields(&[
+            Field("slot", Word(&["mainhand", "feet", "legs", "chest", "head", "offhand", "body", "saddle"]), Never),
+            Field("equip_sound", Sound, Marked),
+            Field("asset_id", Str, Marked),
+            Field("camera_overlay", Str, Marked),
+            Field("allowed_entities", Set("entity_type"), Marked),
+            Field("dispensable", Bool, Usual(1)),
+            Field("swappable", Bool, Usual(1)),
+            Field("damage_on_hurt", Bool, Usual(1)),
+            Field("equip_on_interact", Bool, Usual(0)),
+            Field("can_be_sheared", Bool, Usual(0)),
+            Field("shearing_sound", Sound, Marked),
+        ]),
+        "blocks_attacks" => &Fields(&[
+            Field("block_delay_seconds", Float, Else("0.0f")),
+            Field("disable_cooldown_scale", Float, Else("1.0f")),
+            Field("damage_reductions", List(&REDUCTION), Else("[{base:0.0f,factor:1.0f}]")),
+            Field("item_damage", WEARS, Else("{threshold:1.0f,base:0.0f,factor:1.0f}")),
+            Field("bypassed_by", DAMAGE, Marked),
+            Field("block_sound", Sound, Marked),
+            Field("disabled_sound", Sound, Marked),
+        ]),
+        "piercing_weapon" => &Fields(&[Field("deals_knockback", Bool, Usual(1)), Field("dismounts", Bool, Usual(0)), Field("sound", Sound, Marked), Field("hit_sound", Sound, Marked)]),
+        "kinetic_weapon" => &Fields(&[
+            Field("contact_cooldown_ticks", Var, Usual(10)),
+            Field("delay_ticks", Var, Usual(0)),
+            Field("dismount_conditions", REACH, Marked),
+            Field("knockback_conditions", REACH, Marked),
+            Field("damage_conditions", REACH, Marked),
+            Field("forward_movement", Float, Else("0.0f")),
+            Field("damage_multiplier", Float, Else("1.0f")),
+            Field("sound", Sound, Marked),
+            Field("hit_sound", Sound, Marked),
+        ]),
+        "attack_animation" | "interact_animation" => &SWING,
+        "death_protection" => &Fields(&[Field("death_effects", List(&Consumed), Empty)]),
+        "damage_resistant" => &Fields(&[Field("types", DAMAGE, Never)]),
+        "repairable" => &Fields(&[Field("items", Set("item"), Never)]),
+        "enchantable" => &Fields(&[Field("value", Var, Never)]),
+        "minimum_attack_charge" => &Float,
+        "damage_type" => &Entry("damage_type"),
+        "break_sound" => &Sound,
+        "can_break" | "can_place_on" => &Compact(&BLOCKS),
+        "compostable" => &Fields(&[Field("layers", Given(&Int), Never)]),
+        "cooking_fuel" => &Fields(&[Field("burn_time", Given(&Int), Never), Field("speed_multiplier", Given(&Float), Never)]),
+        "brewing_fuel" => &Fields(&[Field("uses", Given(&Int), Never), Field("speed_multiplier", Given(&Float), Never)]),
+        "mob_visibility" => &Fields(&[Field("targeting_entity_types", Set("entity_type"), Never), Field("visibility", Float, Never)]),
+        "villager_food" => &Fields(&[Field("nutrition", Var, Never)]),
+        "jukebox_playable" => &Holder("jukebox_song"),
+        "provides_trim_material" => &Holder("trim_material"),
+        "provides_banner_patterns" => &Set("banner_pattern"),
+        "provides_pottery_pattern" => &Entry("decorated_pot_pattern"),
+        "block_transformer" => &Entry("block_transformer"),
+        "painting/variant" => &Holder("painting_variant"),
+        "sign_text_front" | "sign_text_back" => &SIGN,
+        "bees" => &List(&Fields(&[Field("entity_data", Entity, Never), Field("ticks_in_hive", Var, Never), Field("min_ticks_in_hive", Var, Never)])),
+        "block_entity_data" => &BlockEntity,
+        "rabbit/variant" => &Coded(&[("brown", 0), ("white", 1), ("black", 2), ("white_splotched", 3), ("gold", 4), ("salt", 5), ("evil", 99)]),
+        "villager/variant" => &Entry("villager_type"),
+        "wolf/variant" => &Entry("wolf_variant"),
+        "wolf/sound_variant" => &Entry("wolf_sound_variant"),
+        "pig/variant" => &Entry("pig_variant"),
+        "pig/sound_variant" => &Entry("pig_sound_variant"),
+        "cow/variant" => &Entry("cow_variant"),
+        "cow/sound_variant" => &Entry("cow_sound_variant"),
+        "chicken/variant" => &Entry("chicken_variant"),
+        "chicken/sound_variant" => &Entry("chicken_sound_variant"),
+        "zombie_nautilus/variant" => &Entry("zombie_nautilus_variant"),
+        "frog/variant" => &Entry("frog_variant"),
+        "cat/variant" => &Entry("cat_variant"),
+        "cat/sound_variant" => &Entry("cat_sound_variant"),
         _ => return None,
     })
 }
@@ -297,6 +480,7 @@ impl Shape {
                         (Usual(usual), Tag::String(_)) => value == Word(&["any"]).read(&mut In { bytes: &[*usual as u8], at: 0 })?,
                         (Usual(usual), v) => whole(v) == Some(*usual),
                         (Empty, v) => crate::script::snbt::entries(v).is_empty(),
+                        (Else(usual), v) => crate::script::snbt::parse(usual).ok().as_ref() == Some(v),
                         _ => false,
                     };
                     if !left_out {
@@ -341,6 +525,65 @@ impl Shape {
             }
             Entity => {
                 let kind = crate::mobs::entity_name_of(r.var()?)?;
+                let Tag::Compound(mut fields) = r.nbt()? else { return None };
+                fields.push(("id".to_owned(), Tag::String(format!("minecraft:{kind}"))));
+                Tag::Compound(fields)
+            }
+            Entry(list) => Tag::String(entry(list, r.var()?)?),
+            Set(list) => {
+                let n = usize::try_from(r.var()?).ok().filter(|n| *n <= r.bytes.len() - r.at + 1)?;
+                if n == 0 {
+                    return Some(Tag::String(format!("#{}", r.str()?)));
+                }
+                let mut all = (1..n).map(|_| Some(Tag::String(entry(list, r.var()?)?))).collect::<Option<Vec<_>>>()?;
+                if all.len() == 1 { all.remove(0) } else { Tag::List(all) }
+            }
+            Sound => match r.var()? {
+                0 => {
+                    let mut own = vec![("sound_id".to_owned(), Tag::String(r.str()?))];
+                    if r.byte()? != 0 {
+                        own.push(("range".to_owned(), Float.read(r)?));
+                    }
+                    Tag::Compound(own)
+                }
+                n => Tag::String(entry("sound_event", n - 1)?),
+            },
+            Lines(n, of) => Tag::List((0..*n).map(|_| of.read(r)).collect::<Option<_>>()?),
+            Compact(of) => {
+                let n = r.count()?;
+                let mut all = (0..n).map(|_| of.read(r)).collect::<Option<Vec<_>>>()?;
+                if n == 1 { all.remove(0) } else { Tag::List(all) }
+            }
+            Given(of) => if r.byte()? != 0 { of.read(r)? } else { Tag::String(r.str()?) },
+            Consumed => {
+                let kind = *CONSUMED.get(usize::try_from(r.var()?).ok()?)?;
+                let Tag::Compound(mut fields) = consumed(kind)?.read(r)? else { return None };
+                fields.push(("type".to_owned(), Tag::String(format!("minecraft:{kind}"))));
+                Tag::Compound(fields)
+            }
+            Matches => {
+                let n = r.count()?;
+                let mut all = Vec::new();
+                for _ in 0..n {
+                    let name = r.str()?;
+                    let value = if r.byte()? != 0 {
+                        Tag::String(r.str()?)
+                    } else {
+                        Fields(&[Field("min", Str, Marked), Field("max", Str, Marked)]).read(r)?
+                    };
+                    all.push((name, value));
+                }
+                Tag::Compound(all)
+            }
+            Written => Tag::String(crate::script::snbt::print(&r.nbt()?)),
+            NoMore => {
+                if r.take(2)? != [0, 0] {
+                    return None;
+                }
+                Tag::List(Vec::new())
+            }
+            BlockEntity => {
+                let kind = crate::blockentity::kind_name(usize::try_from(r.var()?).ok()?)?;
                 let Tag::Compound(mut fields) = r.nbt()? else { return None };
                 fields.push(("id".to_owned(), Tag::String(format!("minecraft:{kind}"))));
                 Tag::Compound(fields)
@@ -441,9 +684,11 @@ impl Shape {
                         }
                         (Some(v), _) => of.write(v, out)?,
                         (None, Never) => return None,
+                        (None, Empty) if matches!(of, NoMore) => out.extend_from_slice(&[0, 0]),
                         (None, Marked | Empty) => out.push(0),
+                        (None, Else(usual) | Always(usual)) => of.write(&crate::script::snbt::parse(usual).ok()?, out)?,
                         // An effect's icon shows as its particles do.
-                        (None, Usual(_)) if *name == "show_icon" => out.push(tag.get("show_particles").and_then(flag).unwrap_or(1)),
+                        (None, _) if *name == "show_icon" => out.push(tag.get("show_particles").and_then(flag).unwrap_or(1)),
                         (None, Usual(usual)) => put_var(out, *usual),
                     }
                 }
@@ -493,6 +738,80 @@ impl Shape {
             Entity => {
                 let Tag::Compound(fields) = tag else { return None };
                 put_var(out, crate::mobs::entity_type_of(tag.get("id")?.as_str()?.trim_start_matches("minecraft:"))?);
+                Nbt.write(&Tag::Compound(fields.iter().filter(|(k, _)| k != "id").cloned().collect()), out)?;
+            }
+            Entry(list) => put_var(out, entry_id(list, tag.as_str()?)?),
+            Set(list) => {
+                if let Some(name) = tag.as_str().and_then(|s| s.strip_prefix('#')) {
+                    out.push(0);
+                    put_str(out, &if name.contains(':') { name.to_owned() } else { format!("minecraft:{name}") });
+                    return Some(());
+                }
+                let one = [tag.clone()];
+                let all = if let Tag::List(all) = tag { &all[..] } else { &one };
+                let ids = all.iter().map(|t| entry_id(list, t.as_str()?)).collect::<Option<Vec<i32>>>()?;
+                put_var(out, ids.len() as i32 + 1);
+                ids.into_iter().for_each(|i| put_var(out, i));
+            }
+            Sound => {
+                let name = tag.as_str();
+                match name.and_then(|n| entry_id("sound_event", n)) {
+                    Some(id) => put_var(out, id + 1),
+                    None => {
+                        out.push(0);
+                        put_str(out, name.or_else(|| tag.get("sound_id")?.as_str())?);
+                        let range = tag.get("range").filter(|_| name.is_none());
+                        out.push(u8::from(range.is_some()));
+                        if let Some(range) = range {
+                            Float.write(range, out)?;
+                        }
+                    }
+                }
+            }
+            Lines(n, of) => {
+                let all = tag.as_list().filter(|l| l.len() == *n)?;
+                for t in all {
+                    of.write(t, out)?;
+                }
+            }
+            Compact(of) => {
+                let one = [tag.clone()];
+                let all = if let Tag::List(all) = tag { &all[..] } else { &one };
+                put_var(out, all.len() as i32);
+                for t in all {
+                    of.write(t, out)?;
+                }
+            }
+            Given(of) => {
+                out.push(u8::from(tag.as_str().is_none()));
+                if tag.as_str().is_none() { of.write(tag, out)? } else { Str.write(tag, out)? }
+            }
+            Consumed => {
+                let kind = tag.get("type")?.as_str()?.trim_start_matches("minecraft:");
+                put_var(out, CONSUMED.iter().position(|k| *k == kind)? as i32);
+                consumed(kind)?.write(tag, out)?;
+            }
+            Matches => {
+                let Tag::Compound(all) = tag else { return None };
+                put_var(out, all.len() as i32);
+                for (name, value) in all {
+                    put_str(out, name);
+                    out.push(u8::from(value.as_str().is_some()));
+                    if value.as_str().is_some() {
+                        Str.write(value, out)?;
+                    } else {
+                        Fields(&[Field("min", Str, Marked), Field("max", Str, Marked)]).write(value, out)?;
+                    }
+                }
+            }
+            Written => match tag.as_str() {
+                Some(text) => Nbt.write(&crate::script::snbt::parse(text).ok()?, out)?,
+                None => Nbt.write(tag, out)?,
+            },
+            NoMore => return None,
+            BlockEntity => {
+                let Tag::Compound(fields) = tag else { return None };
+                put_var(out, crate::blockentity::kind_number(tag.get("id")?.as_str()?.trim_start_matches("minecraft:"))? as i32);
                 Nbt.write(&Tag::Compound(fields.iter().filter(|(k, _)| k != "id").cloned().collect()), out)?;
             }
             Place => {
@@ -645,6 +964,25 @@ impl Patch {
     }
 }
 
+/// What a stack's data has of one kind: `None` where it says nothing of it, `Some(None)` where
+/// it has it taken away.
+pub fn own(data: &[u8], what: &str) -> Option<Option<Tag>> {
+    if data.is_empty() || data == [0, 0] {
+        return None;
+    }
+    let kind = number_of(what)?;
+    let mut r = In { bytes: data, at: 0 };
+    let (added, removed) = (r.count()?, r.count()?);
+    for _ in 0..added {
+        let one = r.var()? as u32;
+        if one == kind {
+            return Some(shape(what)?.read(&mut r));
+        }
+        r.at += length(one, data.get(r.at..)?)?;
+    }
+    (0..removed).map_while(|_| r.var()).any(|k| k as u32 == kind).then_some(None)
+}
+
 /// The number of a kind of data.
 fn number_of(name: &str) -> Option<u32> {
     names().iter().position(|n| *n == name).map(|i| i as u32)
@@ -736,17 +1074,11 @@ mod tests {
 
     #[test]
     fn item_data_is_written_both_ways_as_the_game_writes_it() {
-        let mut unknown = 0;
         for line in include_str!("../tests/item_data.txt").lines() {
             let (hex, saved) = line.split_once(' ').unwrap();
             let raw: Vec<u8> = (0..hex.len()).step_by(2).map(|i| u8::from_str_radix(&hex[i..i + 2], 16).unwrap()).collect();
             let saved = snbt::parse(saved).unwrap();
             let want = saved.get("components").unwrap();
-            // Two the game has that Titan passes over: bees in a nest, and a block's own data.
-            if want.get("minecraft:bees").is_some() || want.get("minecraft:block_entity_data").is_some() {
-                unknown += 1;
-                continue;
-            }
             let stack = crate::menu::Stack::from_raw(&raw);
             assert_eq!(snbt::print(&sorted(&Tag::Compound(to_nbt(&stack.data)))), snbt::print(&sorted(want)), "read from {hex}");
             assert_eq!(patch_length(&stack.data), Some(stack.data.len()), "all of {hex}");
@@ -760,7 +1092,6 @@ mod tests {
             let back = crate::playerdata::item_from_tag(&Tag::Compound(tag)).unwrap();
             assert_eq!(back.len(), raw.len(), "{line}");
         }
-        assert_eq!(unknown, 2);
     }
 
     #[test]

@@ -93,8 +93,7 @@ pub fn with_count_one(stack: &[u8]) -> Option<Vec<u8>> {
 /// The two stacks as one, if they are the same item with the same data and fit in 64.
 pub fn merged(held: &[u8], added: &[u8]) -> Option<Vec<u8>> {
     let ((a, tail_a), (b, tail_b)) = (split(held)?, split(added)?);
-    let (item, _) = split(tail_a)?;
-    if a == 0 || b == 0 || tail_a != tail_b || a + b > crate::iteminfo::max_stack(item as i32) {
+    if a == 0 || b == 0 || tail_a != tail_b || a + b > crate::iteminfo::most(&crate::menu::Stack::from_raw(held)) {
         return None;
     }
     let mut out = Vec::new();
@@ -482,7 +481,7 @@ fn join(players: &Players, list: &mut Vec<Drop>, id: i32, gone: &mut Vec<i32>) {
 impl Drop {
     /// Whether it may be put together with others.
     fn joins(&self) -> bool {
-        self.delay != NEVER && self.age != FOR_GOOD && crate::container::item_of(&self.stack).is_some_and(|i| count_of(&self.stack) < crate::iteminfo::max_stack(i))
+        self.delay != NEVER && self.age != FOR_GOOD && count_of(&self.stack) < crate::iteminfo::most(&crate::menu::Stack::from_raw(&self.stack))
     }
 
     /// Its movement (`ItemEntity.tick`). Whether it lies still.
@@ -535,8 +534,7 @@ impl Drop {
                 return;
             }
         };
-        let item = crate::container::item_of(&self.stack).and_then(item_name).unwrap_or("");
-        if self.flag("Invulnerable") || crate::iteminfo::fireproof(item) {
+        if self.flag("Invulnerable") || crate::uses::withstands(&crate::menu::Stack::from_raw(&self.stack), if in_lava { "lava" } else { "in_fire" }) {
             return;
         }
         self.health -= harm;
@@ -595,8 +593,7 @@ impl Thing for Drop {
     }
 
     fn breaks(&mut self, damage: f32) -> bool {
-        let item = crate::container::item_of(&self.stack).and_then(item_name).unwrap_or("");
-        if !crate::iteminfo::blastproof(item) {
+        if !crate::uses::withstands(&crate::menu::Stack::from_raw(&self.stack), "explosion") {
             self.health -= damage as i32;
         }
         self.health <= 0

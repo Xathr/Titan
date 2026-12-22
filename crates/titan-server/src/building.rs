@@ -118,6 +118,8 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     // break them when their own digging finishes, creative players at once.
     let mode = slot.game_mode();
     let pos = action.pos;
+    // In adventure mode a block breaks only if what is in hand says it may.
+    let mode = if mode == 2 && matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) && slot.reaches(pos) && crate::uses::allows(shared, &slot.held_stack(), "can_break", pos) { 0 } else { mode };
     // Hitting a note block in survival plays it.
     if mode == 0 && action.action == BlockAction::StartDestroy && slot.reaches(pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "note_block") {
         crate::redstone::play_note(shared, pos);
@@ -135,12 +137,14 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     let (mut breaks_now, mut start_digging) = (false, false);
     if mode == 1 {
         breaks_now = action.action == BlockAction::StartDestroy
+            // Swords and the like break nothing in creative.
+            && crate::uses::says(&slot.held_stack(), "tool").and_then(|t| crate::script::snbt::number(t.get("can_destroy_blocks_in_creative")?)).is_none_or(|n| n != 0.0)
             // Command blocks are only for operators to touch.
             && !(shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| crate::script::blocks::is_command_block(shared.world.blocks().name_of(s))) && !crate::script::blocks::may(slot));
     } else if mode == 0 && matches!(action.action, BlockAction::StartDestroy | BlockAction::StopDestroy) {
         let block = shared.world.block_at(pos.0, pos.1, pos.2).map(|s| shared.world.blocks().name_of(s));
         if let Some(block) = block.filter(|b| crate::mining::breakable(b)) {
-            let tool = slot.held_item().and_then(crate::drops::item_name);
+            let tool = &slot.held_stack();
             // Haste digs faster and mining fatigue slower, as the player's own game reckons.
             let by = slot.dig_speed() * slot.attribute("block_break_speed") as f32;
             let progress = crate::mining::progress(block, tool, slot.attribute("mining_efficiency") as f32, by);
@@ -240,12 +244,14 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     shared.players.broadcast_except(frame(&titan_protocol::packets::play::LevelEvent { event: titan_protocol::packets::play::LevelEvent::BLOCK_BROKEN, pos, data: i32::from(state) }), slot.entity_id());
                 }
                 // A shulker box keeps what is in it: it drops as one item that carries the lot.
-                let shulker = old.map(|s| shared.world.blocks().name_of(s)).filter(|n| n.ends_with("shulker_box")).and_then(crate::drops::item_named);
-                if let Some(item) = shulker {
+                let shulker = old.map(|s| shared.world.blocks().name_of(s)).is_some_and(|n| n.ends_with("shulker_box"));
+                if shulker {
+                    // (Broken in creative only one that holds something is worth keeping.)
                     let contents = chest.take().unwrap_or_default();
-                    if mode == 0 || contents.iter().any(|s| s.first().is_some_and(|c| *c != 0)) {
-                        let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.25, f64::from(pos.2) + 0.5);
-                        shared.drops.spawn(&shared.players, shared.next_entity_id(), at, crate::station::pack_box(item, &contents));
+                    if mode != 0 && contents.iter().any(|s| s.first().is_some_and(|c| *c != 0)) {
+                        for stack in crate::script::loot::block(shared, pos, old.unwrap_or(0), None, kept.clone(), None) {
+                            shared.drops.spawn(&shared.players, shared.next_entity_id(), (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5), stack);
+                        }
                     }
                 }
                 // (In creative too, what a block holds comes out; the block itself does not drop.)
@@ -253,12 +259,13 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
                     spill(shared, pos, chest.take());
                 }
                 if mode == 0 {
-                    let old = if shulker.is_some() { None } else { old };
-                    drop_for_break(shared, old, pos, (chest, kept), Some((slot.held_item().and_then(crate::drops::item_name), &slot.held_stack())));
-                    if slot.held_item().and_then(crate::drops::item_name).is_some_and(|n| crate::wear::cost_of_breaking(n) > 0) {
+                    drop_for_break(shared, old, pos, (chest, kept), Some(&slot.held_stack()));
+                    if crate::wear::cost_of_breaking(&slot.held_stack()) > 0 {
                         shared.statistics.item(slot.uuid(), crate::statistics::kind::USED, slot.held_item(), 1);
                     }
-                    wear_held_tool(shared, slot, crate::wear::cost_of_breaking);
+                    if old.is_none_or(|s| crate::mining::takes_time(shared.world.blocks().name_of(s))) {
+                        wear_held_tool(shared, slot, crate::wear::cost_of_breaking);
+                    }
                     if let Some(block) = old.and_then(crate::statistics::block_id) {
                         shared.statistics.add(slot.uuid(), crate::statistics::kind::MINED, block, 1);
                     }
@@ -296,38 +303,43 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
 
 /// Uses up some of the tool in hand (`cost` says how much for each kind) and
 /// shows the player the result; if it breaks, everyone sees that.
-pub fn wear_held_tool(shared: &Shared, slot: &PlayerSlot<'_>, cost: fn(&str) -> u32) {
-    let Some(name) = slot.held_item().and_then(crate::drops::item_name) else { return };
-    crate::wear::change(shared, slot.uuid(), 36 + slot.selected_hotbar(), cost(name) as i32);
+pub fn wear_held_tool(shared: &Shared, slot: &PlayerSlot<'_>, cost: fn(&crate::menu::Stack) -> u32) {
+    let held = slot.held_stack();
+    if !held.is_empty() {
+        crate::wear::change(shared, slot.uuid(), 36 + slot.selected_hotbar(), cost(&held) as i32);
+    }
 }
 
 /// What a block keeps that the item it drops takes along: a banner's patterns, whose head it is.
 pub fn kept_by(shared: &Shared, pos: (i32, i32, i32), state: Option<u16>) -> Option<crate::nbt::Tag> {
     let name = shared.world.blocks().name_of(state?);
     crate::blockuse::settle(shared, pos);
-    let keeps = ["_banner", "_head", "_skull", "decorated_pot", "bee_nest", "beehive"].iter().any(|e| name.ends_with(e));
+    let keeps = shared.world.entities().label(pos, "CustomName").is_some() || ["shulker_box", "_banner", "_head", "_skull", "decorated_pot", "bee_nest", "beehive"].iter().any(|e| name.ends_with(e));
     keeps.then(|| crate::script::data::block_nbt(shared, pos)).flatten()
 }
 
 /// What a broken block leaves lying where it stood: its own drop and, for a
 /// chest, everything that was inside. `by` is the tool of whoever broke it: broken by the
 /// world, a block drops what it has even where a player would need the right tool.
-fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), (contents, kept): (Option<Vec<Vec<u8>>>, Option<crate::nbt::Tag>), by: Option<(Option<&str>, &crate::menu::Stack)>) {
-    spill(shared, pos, contents);
+fn drop_for_break(shared: &Shared, old: Option<u16>, pos: (i32, i32, i32), (contents, kept): (Option<Vec<Vec<u8>>>, Option<crate::nbt::Tag>), by: Option<&crate::menu::Stack>) {
+    // (A shulker box keeps what is in it.)
+    if !old.is_some_and(|s| shared.world.blocks().name_of(s).ends_with("shulker_box")) {
+        spill(shared, pos, contents);
+    }
     if !shared.rules.on(crate::gamerules::rule::BLOCK_DROPS) {
         return;
     }
     let at = (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.25, f64::from(pos.2) + 0.5);
     // (A player's hand or tool must be right for it; the world breaks a block whatever it is.)
     let stacks = match old {
-        Some(state) if by.is_none_or(|b| crate::mining::can_harvest(shared.world.blocks().name_of(state), b.0)) => crate::script::loot::block(shared, pos, state, by.map(|b| b.1), kept, None),
+        Some(state) if by.is_none_or(|b| crate::mining::can_harvest(shared.world.blocks().name_of(state), b)) => crate::script::loot::block(shared, pos, state, by, kept, None),
         _ => Vec::new(),
     };
     for stack in stacks {
         shared.drops.spawn(&shared.players, shared.next_entity_id(), at, stack);
     }
     if let Some(state) = old {
-        crate::nature::creeping::broken_open(shared, pos, shared.world.blocks().name_of(state), by.map(|b| b.1));
+        crate::nature::creeping::broken_open(shared, pos, shared.world.blocks().name_of(state), by);
     }
 }
 
@@ -428,7 +440,7 @@ pub fn handle_use_item(shared: &Shared, slot: &PlayerSlot<'_>, packet: &UseItem)
     if matches!(slot.held_item().and_then(crate::drops::item_name), Some("carrot_on_a_stick" | "warped_fungus_on_a_stick")) && shared.mobs.boost(shared, slot.uuid()) {
         // A carrot on a stick wears by seven uses each time, a warped fungus on a stick by one.
         if slot.spends() {
-            wear_held_tool(shared, slot, |name| if name == "carrot_on_a_stick" { 7 } else { 1 });
+            wear_held_tool(shared, slot, |held| if crate::drops::item_name(held.item) == Some("carrot_on_a_stick") { 7 } else { 1 });
         }
         return;
     }
@@ -654,8 +666,8 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
     let reaches = slot.reaches(click.pos);
     let opened = block_first && reaches && (crate::hands::use_block(shared, slot, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || crate::books::used(shared, slot, hotbar, click, shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).unwrap_or(0)) || interact(shared, slot, hotbar, click));
     let served = opened || block_first && reaches && crate::farming::use_block(shared, slot, click);
-    // Players in adventure mode use blocks, but nothing they hold on them.
-    if slot.game_mode() == 2 && !served {
+    // Players in adventure mode use blocks, but what they hold on them only if it says it may be.
+    if slot.game_mode() == 2 && !served && !crate::uses::allows(shared, &slot.held_stack(), "can_place_on", click.pos) {
         resync(shared, slot, click.pos);
         if let Some((dx, dy, dz)) = face_offset(click.face) {
             resync(shared, slot, (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz));
@@ -826,7 +838,7 @@ fn use_frame(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool 
     // (An armor stand takes the place of grass, as a block does.)
     let soft = held == "armor_stand" && shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| replaceable(shared.world.blocks().name_of(s)));
     let beside = if soft { click.pos } else { (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz) };
-    if !slot.reaches(click.pos) || slot.game_mode() == 2 || !shared.props.place(shared, &slot.held_stack().to_raw(), beside, click.face, slot.rotation().0) {
+    if !slot.reaches(click.pos) || !shared.props.place(shared, &slot.held_stack().to_raw(), beside, click.face, slot.rotation().0) {
         return false;
     }
     if slot.spends() {
@@ -1169,24 +1181,13 @@ fn try_place(
             return None;
         }
     }
-    // A shulker box is put down with what its item holds. One holding
-    // something the server cannot read stays an item, so nothing is lost.
-    let held_stack = slot.inventory().and_then(|inv| inv.get(36 + usize::from(slot.selected_hotbar())).cloned());
-    let boxed = if blocks.name_of(placement.state).ends_with("shulker_box") {
-        match held_stack.as_deref().map(|s| crate::station::unpack_box(s, 27)) {
-            Some(Some(contents)) => Some(contents),
-            Some(None) => return None,
-            None => None,
-        }
-    } else {
-        None
-    };
+    // A shulker box holding something the server cannot read stays an item, so nothing is lost.
+    let held_stack = slot.held_stack();
+    if blocks.name_of(placement.state).ends_with("shulker_box") {
+        crate::station::unpack_box(&held_stack.to_raw(), 27)?;
+    }
     let done = shared.edit_block(placement.pos, placement.state).is_ok();
     if done {
-        if let Some(contents) = boxed {
-            shared.world.entities().create_box(placement.pos, 27);
-            shared.world.entities().set_chest(placement.pos, contents);
-        }
         // The other half of a tall plant that was replaced goes too.
         if let Some(tall) = replaced.filter(|n| matches!(n.as_str(), "tall_grass" | "large_fern" | "tall_seagrass" | "tall_dry_grass")) {
             for other in [(x, y + 1, z), (x, y - 1, z)] {
@@ -1206,6 +1207,7 @@ fn try_place(
         if let Some(kind) = crate::container::furnace_kind(blocks.name_of(placement.state)) {
             shared.world.entities().create_furnace_kind(placement.pos, kind);
         }
+        settle_in(shared, placement.pos, blocks.name_of(placement.state), &held_stack);
         if let Some((other, kind)) = joined {
             if let Some(state) = shared.world.block_at(other.0, other.1, other.2) {
                 if let Some(def) = blocks.def_of(state) {
@@ -1221,6 +1223,21 @@ fn try_place(
         if shared.world.entities().put(placement.pos, name, crate::blockuse::data_of_item(name, &slot.held_stack())) {
             crate::script::blocks::show(shared, placement.pos);
         }
+        // What the item says the block's own data is.
+        if let Some(Some(said)) = crate::components::own(&held_stack.data, "block_entity_data") {
+            let kind = crate::blockentity::id_of(name);
+            let same = kind.is_some() && said.get("id").and_then(crate::nbt::Tag::as_str).map(|n| n.trim_start_matches("minecraft:")) == kind;
+            // (What commands and spawners do is for operators.)
+            let anyone = !matches!(kind, Some("command_block" | "lectern" | "sign" | "hanging_sign" | "mob_spawner" | "trial_spawner"));
+            if is_sign(blocks, placement.state) {
+                shared.world.entities().create(placement.pos, name.contains("hanging"));
+            }
+            if same && (anyone || crate::script::blocks::may(slot)) {
+                let mut now = crate::script::data::block_nbt(shared, placement.pos).unwrap_or_else(|| crate::nbt::Tag::Compound(Vec::new()));
+                crate::script::snbt::merge(&mut now, &said);
+                crate::script::data::set_block_nbt(shared, placement.pos, &now);
+            }
+        }
         // A new sign gets its (blank) text and the player writes on it.
         if is_sign(blocks, placement.state) {
             shared.world.entities().create(placement.pos, blocks.def_of(placement.state).is_some_and(|d| d.name.contains("hanging")));
@@ -1229,6 +1246,30 @@ fn try_place(
         }
     }
     done.then_some(placement.pos)
+}
+
+/// A container just put down has what its item had in it, and is called and locked as that was.
+pub fn settle_in(shared: &Shared, pos: (i32, i32, i32), name: &str, item: &crate::menu::Stack) {
+    let kept = shared.world.entities();
+    if item.data.len() < 3 {
+        return;
+    }
+    if kept.shown(pos).is_none() && !matches!(name, "campfire" | "soul_campfire" | "decorated_pot" | "jukebox") && !name.ends_with("_banner") && !name.ends_with("_head") && !name.ends_with("_skull") {
+        let labels = crate::blockuse::data_of_item(name, item);
+        if !labels.is_empty() {
+            kept.set_labels(pos, labels);
+        }
+    }
+    if !matches!(crate::components::own(&item.data, "container"), Some(Some(_))) {
+        return;
+    }
+    if crate::container::furnace_kind(name).is_some() {
+        if let Some(items) = crate::station::unpack_box(&item.to_raw(), 3).and_then(|s| s.try_into().ok()) {
+            kept.set_furnace_items(pos, items);
+        }
+    } else if let Some(contents) = crate::container::slots_of(name).filter(|s| *s > 1).and_then(|slots| crate::station::unpack_box(&item.to_raw(), slots)) {
+        kept.set_chest(pos, contents);
+    }
 }
 
 /// A block with the properties its item carries for it (the game's `block_state` component).
@@ -1286,6 +1327,36 @@ fn guarded_by_piglins(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_container_keeps_its_name_lock_and_things() {
+        let shared = crate::mobs::tests::flat_with_a_player();
+        let blocks = shared.world.blocks();
+        let made = |text: &str| crate::menu::Stack::from_raw(&crate::playerdata::item_from_tag(&crate::script::snbt::parse(text).unwrap()).unwrap());
+        let at = (4, -60, 4);
+        for (block, extra) in [("shulker_box", ",lock:{items:\"stick\"}"), ("barrel", ""), ("furnace", ""), ("chest", "")] {
+            let state = blocks.state_of(block).unwrap();
+            shared.edit_block(at, state).unwrap();
+            furnish(&shared, at, state);
+            settle_in(&shared, at, block, &made(&format!("{{id:\"{block}\",count:1,components:{{custom_name:\"Mine\",container:[{{slot:1,item:{{id:\"coal\",count:3}}}}]{extra}}}}}")));
+            let data = crate::script::data::block_nbt(&shared, at).unwrap();
+            assert_eq!(data.get("CustomName").and_then(crate::nbt::Tag::as_str), Some("Mine"), "{block}");
+            assert_eq!(data.get("Items").and_then(crate::nbt::Tag::as_list).map(<[_]>::len), Some(1), "{block}");
+            assert_eq!(data.get("lock").is_some(), !extra.is_empty());
+            // It is the same told again, and goes with the block.
+            crate::script::data::set_block_nbt(&shared, at, &data);
+            assert_eq!(shared.world.entities().label(at, "CustomName"), Some(crate::nbt::Tag::String("Mine".to_owned())));
+            let kept = kept_by(&shared, at, Some(state));
+            let fallen = crate::script::loot::block(&shared, at, state, Some(&made("{id:\"iron_pickaxe\",count:1}")), kept, None);
+            let stack = crate::menu::Stack::from_raw(&fallen[0]);
+            assert_eq!(crate::enchant::name(&stack).as_deref(), Some("Mine"), "{block}");
+            let inside = crate::station::unpack_box(&fallen[0], 27).unwrap().iter().filter(|s| s.len() > 1).count();
+            assert_eq!(inside, usize::from(block == "shulker_box"), "{block}");
+            shared.edit_block(at, 0).unwrap();
+            shared.world.entities().remove(at);
+            assert!(shared.world.entities().label(at, "CustomName").is_none());
+        }
+    }
 
     #[test]
     fn hotbar_selection_takes_only_nine_slots() {
