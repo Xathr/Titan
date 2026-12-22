@@ -514,6 +514,15 @@ fn advancements(dir: &Path) -> Result<String> {
                 collect(item, "items", &mut one);
                 items.push(one);
             }
+            // What a recipe was made with.
+            for with in cond["ingredients"].as_array().into_iter().flatten() {
+                let mut one = Vec::new();
+                collect(with, "items", &mut one);
+                items.push(one);
+            }
+            let mut recipes = Vec::new();
+            collect(cond, "recipe", &mut recipes);
+            collect(cond, "recipes", &mut recipes);
             let mut entities = Vec::new();
             for key in ["entity", "child", "killed", "parent", "partner"] {
                 if let Some(v) = cond.get(key) {
@@ -535,7 +544,7 @@ fn advancements(dir: &Path) -> Result<String> {
             let exact = understood(cond, "");
             criteria.insert(
                 cname.clone(),
-                serde_json::json!({ "trigger": c["trigger"].as_str().unwrap_or("").trim_start_matches("minecraft:"), "items": items, "entities": entities, "biomes": biomes, "structures": structures, "dimensions": dimensions, "variants": variants, "exact": exact }),
+                serde_json::json!({ "trigger": c["trigger"].as_str().unwrap_or("").trim_start_matches("minecraft:"), "items": items, "entities": entities, "biomes": biomes, "structures": structures, "dimensions": dimensions, "variants": variants, "recipes": recipes, "exact": exact }),
             );
         }
         let text = |v: &Value| v["translate"].as_str().unwrap_or("").to_owned();
@@ -563,7 +572,7 @@ fn understood(v: &Value, key: &str) -> bool {
         Value::Object(m) => m.iter().all(|(k, x)| understood(x, k)),
         Value::Array(a) => a.iter().all(|x| understood(x, key)),
         Value::Null => true,
-        _ => matches!(key, "type" | "entity" | "minecraft:entity_type" | "items" | "biomes" | "structures" | "to" | "minecraft:cat/variant" | "minecraft:wolf/variant" | "minecraft:frog/variant"),
+        _ => matches!(key, "type" | "entity" | "minecraft:entity_type" | "items" | "recipe" | "recipes" | "biomes" | "structures" | "to" | "minecraft:cat/variant" | "minecraft:wolf/variant" | "minecraft:frog/variant"),
     }
 }
 
@@ -874,9 +883,7 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("world_blocks.txt"), &world_blocks)?;
     write(output.join("drops.txt"), &block_drops(&data.join("loot_table/blocks"))?)?;
     let item_ids = lookup.get("minecraft:item").ok_or("no item registry")?;
-    write(output.join("recipes.txt"), &crafting_recipes(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
-    write(output.join("stations.txt"), &stations(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
-    write(output.join("smelting.txt"), &smelting(&data.join("recipe"), item_ids, tags.get("item").ok_or("no item tags")?)?)?;
+    write(output.join("recipes.txt"), &recipes(&data.join("recipe"), &data.join("advancement/recipes"))?)?;
     write(output.join("loot.txt"), &loot_tables(&data.join("loot_table"))?)?;
     write(output.join("brewing.txt"), &brewing(&data.join("recipe/brewing"))?)?;
     write(output.join("spawns.txt"), &spawns(&data.join("worldgen/biome"))?)?;
@@ -1330,9 +1337,7 @@ fn ingredient(v: &Value, items: &HashMap<String, i32>, tags: &BTreeMap<String, V
     ids.dedup();
     Some(ids.iter().map(i32::to_string).collect::<Vec<_>>().join(","))
 }
-/// The crafting recipes with a plain grid: `S width height count result | cells`
-/// for shaped ones (row by row, `_` for an empty cell) and `L count result | cells`
-/// for shapeless ones. A cell is the item ids that fit it, separated by commas.
+
 /// The enchantments, for enchanting items, from the game's data:
 /// `E id name max_level weight min_base min_per max_base max_per anvil_cost`,
 /// then `S id item,...` (what it can go on), `P id item,...` (what an
@@ -1498,47 +1503,38 @@ fn villager_trades(data: &Path) -> Result<String> {
     Ok(out)
 }
 
-fn crafting_recipes(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
+/// Every recipe, one a line: its name and the game's own JSON for it without
+/// `minecraft:`, with `folder` and `unlock` from the advancement that puts it
+/// in the recipe book: the items any of which does, or `in water`, `at once`
+/// or `10 slots`.
+fn recipes(dir: &Path, advancements: &Path) -> Result<String> {
+    let mut unlocks: HashMap<String, (String, Vec<Value>)> = HashMap::new();
     let mut files = Vec::new();
-    walk(dir, &mut files)?;
-    files.sort();
+    walk(advancements, &mut files)?;
+    for file in files {
+        let a = read_json(&file)?;
+        let folder = file.parent().and_then(|p| p.file_name()).and_then(|n| n.to_str()).unwrap_or("").to_owned();
+        let how: Vec<Value> = a["criteria"].as_object().into_iter().flatten().filter_map(|(_, c)| match c["trigger"].as_str()? {
+            "minecraft:inventory_changed" => Some(c["conditions"]["items"][0].get("items").cloned().unwrap_or_else(|| "10 slots".into())),
+            "minecraft:tick" => Some("at once".into()),
+            "minecraft:enter_block" => Some("in water".into()),
+            _ => None,
+        }).collect();
+        for name in a["rewards"]["recipes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+            unlocks.insert(name.trim_start_matches("minecraft:").to_owned(), (folder.clone(), how.clone()));
+        }
+    }
+    let mut files: Vec<PathBuf> = std::fs::read_dir(dir).map_err(|e| e.to_string())?.filter_map(|f| Some(f.ok()?.path())).filter(|p| p.extension().is_some_and(|e| e == "json")).collect();
+    files.sort_by_key(|p| p.file_stem().map(ToOwned::to_owned));
     let mut out = String::new();
     for file in files {
-        let recipe = read_json(&file)?;
-        let kind = recipe["type"].as_str().unwrap_or("");
-        let Some(result) = recipe["result"]["id"].as_str().and_then(|n| items.get(n)) else { continue };
-        let count = recipe["result"]["count"].as_u64().unwrap_or(1);
-        match kind {
-            "minecraft:crafting_shaped" => {
-                let Some(rows) = recipe["pattern"].as_array() else { continue };
-                let rows: Vec<&str> = rows.iter().filter_map(Value::as_str).collect();
-                let width = rows.iter().map(|r| r.chars().count()).max().unwrap_or(0);
-                let mut cells = Vec::new();
-                let mut ok = !rows.is_empty() && width > 0;
-                for row in &rows {
-                    for i in 0..width {
-                        match row.chars().nth(i) {
-                            None | Some(' ') => cells.push("_".to_owned()),
-                            Some(c) => match ingredient(&recipe["key"][c.to_string()], items, tags) {
-                                Some(cell) => cells.push(cell),
-                                None => ok = false,
-                            },
-                        }
-                    }
-                }
-                if ok {
-                    let _ = writeln!(out, "S {width} {} {count} {result} | {}", rows.len(), cells.join(" "));
-                }
-            }
-            "minecraft:crafting_shapeless" => {
-                let Some(list) = recipe["ingredients"].as_array() else { continue };
-                let cells: Vec<String> = list.iter().filter_map(|i| ingredient(i, items, tags)).collect();
-                if cells.len() == list.len() && !cells.is_empty() {
-                    let _ = writeln!(out, "L {count} {result} | {}", cells.join(" "));
-                }
-            }
-            _ => {}
+        let Some(name) = file.file_stem().and_then(|n| n.to_str()) else { continue };
+        let mut recipe = read_json(&file)?;
+        if let Some((folder, how)) = unlocks.remove(name) {
+            recipe["folder"] = folder.into();
+            recipe["unlock"] = how.into();
         }
+        let _ = writeln!(out, "{name} {}", recipe.to_string().replace("minecraft:", ""));
     }
     Ok(out)
 }
@@ -1581,51 +1577,6 @@ fn mining(input: &Path, blocks: &HashMap<String, i32>, tags: &BTreeMap<String, V
     for tag in used {
         let names: Vec<&str> = tags.get(&tag).map(|ids| ids.iter().filter_map(|i| by_id.get(i).copied()).collect()).unwrap_or_default();
         let _ = writeln!(out, "T {tag} {}", names.join(","));
-    }
-    Ok(out)
-}
-
-/// Stonecutter and smithing table recipes: `c ingredient ids | result count`
-/// and `m template ids | base ids | addition ids | result`.
-fn stations(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
-    let mut files = Vec::new();
-    walk(dir, &mut files)?;
-    files.sort();
-    let mut out = String::new();
-    for file in files {
-        let recipe = read_json(&file)?;
-        let Some(result) = recipe["result"]["id"].as_str().and_then(|n| items.get(n)) else { continue };
-        match recipe["type"].as_str() {
-            Some("minecraft:stonecutting") => {
-                let Some(cell) = ingredient(&recipe["ingredient"], items, tags) else { continue };
-                let _ = writeln!(out, "c {cell} | {result} {}", recipe["result"]["count"].as_u64().unwrap_or(1));
-            }
-            Some("minecraft:smithing_transform") => {
-                let (Some(template), Some(base), Some(addition)) = (ingredient(&recipe["template"], items, tags), ingredient(&recipe["base"], items, tags), ingredient(&recipe["addition"], items, tags)) else { continue };
-                let _ = writeln!(out, "m {template} | {base} | {addition} | {result}");
-            }
-            _ => {}
-        }
-    }
-    Ok(out)
-}
-
-/// Furnace recipes: `ingredient item ids | result id cooking ticks`.
-fn smelting(dir: &Path, items: &HashMap<String, i32>, tags: &BTreeMap<String, Vec<i32>>) -> Result<String> {
-    let mut files = Vec::new();
-    walk(dir, &mut files)?;
-    files.sort();
-    let mut out = String::new();
-    for file in files {
-        let recipe = read_json(&file)?;
-        let prefix = match recipe["type"].as_str() {
-            Some("minecraft:smelting") => "",
-            Some("minecraft:blasting") => "b ",
-            Some("minecraft:smoking") => "s ",
-            _ => continue,
-        };
-        let (Some(cell), Some(result)) = (ingredient(&recipe["ingredient"], items, tags), recipe["result"]["id"].as_str().and_then(|n| items.get(n))) else { continue };
-        let _ = writeln!(out, "{prefix}{cell} | {result} {}", recipe["cookingtime"].as_u64().unwrap_or(if prefix.is_empty() { 200 } else { 100 }));
     }
     Ok(out)
 }

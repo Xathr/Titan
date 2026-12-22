@@ -82,7 +82,8 @@ pub const RULES: [(&str, Kind, i32); 59] = [
 ];
 
 /// The rules Titan acts on; the others are kept but change nothing yet.
-pub const USED: [&str; 31] = [
+pub const USED: [&str; 32] = [
+    "limited_crafting",
     "advance_time",
     "allow_entering_nether_using_portals",
     "block_drops",
@@ -151,6 +152,7 @@ pub mod rule {
     pub const FIRE_DAMAGE: usize = index("fire_damage");
     pub const FREEZE_DAMAGE: usize = index("freeze_damage");
     pub const IMMEDIATE_RESPAWN: usize = index("immediate_respawn");
+    pub const LIMITED_CRAFTING: usize = index("limited_crafting");
     pub const KEEP_INVENTORY: usize = index("keep_inventory");
     pub const LAVA_SOURCE_CONVERSION: usize = index("lava_source_conversion");
     pub const MAX_BLOCK_MODIFICATIONS: usize = index("max_block_modifications");

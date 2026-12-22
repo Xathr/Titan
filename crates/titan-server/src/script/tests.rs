@@ -255,7 +255,8 @@ fn data_packs_functions_tags_loot_and_recipes_are_taken_in() {
     assert_eq!(say(&shared, "execute if block 0 -60 0 #t:soft"), Ok(1));
     assert_eq!(say(&shared, "loot spawn 0 -50 0 loot t:x"), Ok(2));
     let gem = crate::drops::item_named("emerald");
-    assert_eq!(crate::crafting::craft(&[gem, gem, gem, None], 2, 2).map(|r| r.0), crate::drops::item_named("dragon_egg"));
+    let gem = crate::menu::Stack::new(gem.unwrap(), 1);
+    assert_eq!(crate::crafting::craft(&[gem.clone(), gem.clone(), gem, crate::menu::Stack::EMPTY], 2, &[]).map(|r| r.stack.item), crate::drops::item_named("dragon_egg"));
     player(&shared, "Amy", (0.5, -60.0, 0.5));
     say(&shared, "scoreboard players set Amy n 3").unwrap();
     assert_eq!(say(&shared, "execute as Amy if predicate t:amy"), Ok(1));
@@ -464,4 +465,44 @@ fn placed_things_answer_to_commands() {
     say("title Amy title {\"text\":\"Hi\"}").unwrap();
     say("title Amy times 1 2 3").unwrap();
     say("title Amy clear").unwrap();
+}
+
+#[test]
+fn a_broken_furnace_lets_out_its_experience() {
+    let shared = flat(None);
+    let entities = shared.world.entities();
+    let p = (4, -60, 4);
+    shared.edit_block(p, crate::anvil::States::get().default_of("furnace").unwrap()).unwrap();
+    entities.create_furnace_kind(p, 0);
+    let stack = |n: &str, count| crate::drops::stack_of(crate::drops::item_named(n).unwrap(), count);
+    entities.set_furnace_items(p, [stack("raw_gold", 3), stack("coal", 1), vec![0]]);
+    for _ in 0..600 {
+        entities.tick_furnaces(|_| true);
+    }
+    // Gold is worth one point each.
+    shared.edit_block(p, 0).unwrap();
+    assert_eq!(shared.orbs.values().iter().sum::<u32>(), 3);
+}
+
+#[test]
+fn paper_round_a_map_makes_one_that_shows_more() {
+    use crate::menu::Stack;
+    let shared = flat(None);
+    let id = shared.maps.create(&shared, 10.0, 10.0);
+    let mut grid = vec![Stack::new(crate::drops::item_named("paper").unwrap(), 1); 9];
+    grid[4] = Stack::from_raw(&crate::maps::filled_map(id).unwrap());
+    let mut map = grid[4].clone();
+    for _ in 0..4 {
+        grid[4] = map.clone();
+        let made = crate::crafting::craft(&grid, 3, &shared.maps.full([crate::maps::id_of(&map.to_raw()).unwrap()].into_iter())).unwrap();
+        assert!(crate::crafting::unfinished_map(&made.stack));
+        let next = shared.maps.zoomed_out(&made.stack);
+        assert!(!crate::crafting::unfinished_map(&next));
+        assert_ne!(crate::maps::id_of(&next.to_raw()), crate::maps::id_of(&map.to_raw()));
+        map = next;
+    }
+    // Four times is as far as it goes.
+    grid[4] = map.clone();
+    let id = crate::maps::id_of(&map.to_raw()).unwrap();
+    assert!(crate::crafting::craft(&grid, 3, &shared.maps.full([id].into_iter())).is_none());
 }

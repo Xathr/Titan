@@ -129,11 +129,13 @@ pub struct Furnace {
     pub kind: u8,
     pub cook: u32,
     pub cook_total: u32,
+    /// How often each recipe was cooked since someone last took what came of it.
+    pub used: BTreeMap<std::sync::Arc<str>, u32>,
 }
 
 impl Default for Furnace {
     fn default() -> Self {
-        Self { items: std::array::from_fn(|_| EMPTY.to_vec()), burn: 0, burn_total: 0, cook: 0, cook_total: 0, kind: 0 }
+        Self { items: std::array::from_fn(|_| EMPTY.to_vec()), burn: 0, burn_total: 0, cook: 0, cook_total: 0, kind: 0, used: BTreeMap::new() }
     }
 }
 
@@ -150,14 +152,16 @@ impl Furnace {
             self.burn -= 1;
         }
         let input = crate::container::item_of(&self.items[0]);
-        let recipe = input.and_then(|item| crate::smelting::smelts_to(item, self.kind));
+        let table = crate::crafting::table();
+        let recipe = input.and_then(|item| table.cook(item, self.kind)).map(|r| (r, r.made.stack().to_raw()));
         // The result has to fit on top of what is already in the output.
-        let fits = |out: &[u8], result: i32| match crate::container::item_of(out) {
+        let fits = |out: &[u8], result: &[u8]| match crate::container::item_of(out) {
             None => true,
-            Some(_) => merged(out, &stack_of(result, 1)).is_some(),
+            Some(_) => merged(out, result).is_some(),
         };
         match recipe {
-            Some((result, time)) if fits(&self.items[2], result) => {
+            Some((recipe, result)) if fits(&self.items[2], &result) => {
+                let time = recipe.cook_ticks();
                 if self.burn == 0 {
                     if let Some(fuel) = crate::container::item_of(&self.items[1]) {
                         if let Some(ticks) = crate::smelting::burn_time(fuel) {
@@ -180,7 +184,8 @@ impl Furnace {
                     if self.cook >= time {
                         self.cook = 0;
                         self.items[0] = one_less(&self.items[0]).flatten().unwrap_or_else(|| EMPTY.to_vec());
-                        self.items[2] = merged(&self.items[2], &stack_of(result, 1)).unwrap_or_else(|| stack_of(result, 1));
+                        self.items[2] = merged(&self.items[2], &result).unwrap_or(result);
+                        *self.used.entry(recipe.id.clone()).or_default() += 1;
                     }
                 } else {
                     self.cook = 0;
@@ -396,6 +401,15 @@ impl BlockEntities {
         }
     }
 
+    /// The recipes a furnace cooked since this was last asked, and how often each.
+    pub fn take_furnace_used(&self, pos: Pos) -> BTreeMap<std::sync::Arc<str>, u32> {
+        let used = self.furnaces().get_mut(&pos).map(|f| std::mem::take(&mut f.used)).unwrap_or_default();
+        if !used.is_empty() {
+            self.changed(pos);
+        }
+        used
+    }
+
     /// Runs every furnace whose chunk is loaded for one tick; returns those whose
     /// flame went on or off, with whether it is lit now.
     pub fn tick_furnaces(&self, loaded: impl Fn(Pos) -> bool) -> Vec<(Pos, bool)> {
@@ -510,6 +524,7 @@ impl BlockEntities {
                 ("lit_time_remaining".to_owned(), Tag::Int(f.burn as i32)),
                 ("lit_total_time".to_owned(), Tag::Int(f.burn_total as i32)),
                 ("Items".to_owned(), items(&f.items)),
+                ("RecipesUsed".to_owned(), Tag::Compound(f.used.iter().map(|(id, n)| (if id.contains(':') { id.to_string() } else { format!("minecraft:{id}") }, Tag::Int(*n as i32))).collect())),
             ]);
             out.push(Tag::Compound(tag));
         }
@@ -584,7 +599,10 @@ impl BlockEntities {
                         "smoker" => 2,
                         _ => 0,
                     };
-                    self.furnaces().insert(pos, Furnace { items, burn: u("lit_time_remaining"), burn_total: u("lit_total_time"), cook: u("cooking_time_spent"), cook_total: u("cooking_total_time"), kind });
+                    self.furnaces().insert(pos, Furnace { items, burn: u("lit_time_remaining"), burn_total: u("lit_total_time"), cook: u("cooking_time_spent"), cook_total: u("cooking_total_time"), kind, used: match tag.get("RecipesUsed") {
+                        Some(Tag::Compound(all)) => all.iter().filter_map(|(id, n)| Some((id.trim_start_matches("minecraft:").into(), u32::try_from(n.as_int()?).ok()?))).collect(),
+                        _ => BTreeMap::new(),
+                    } });
                 }
                 "mob_spawner" => {
                     if let Some(creature) = tag.get("SpawnData").and_then(|d| d.get("entity")).and_then(|e| e.get("id")).and_then(Tag::as_str) {
@@ -637,7 +655,7 @@ impl BlockEntities {
             let u = |k: &str| entry[k].as_u64().unwrap_or(0) as u32;
             if let (Some(x), Some(y), Some(z)) = (n("x"), n("y"), n("z")) {
                 let items: [Vec<u8>; 3] = std::array::from_fn(|i| from_hex(entry["items"][i].as_str().unwrap_or("")));
-                this.furnaces().insert((x, y, z), Furnace { items, burn: u("burn"), burn_total: u("burn_total"), cook: u("cook"), cook_total: u("cook_total"), kind: u("kind") as u8 });
+                this.furnaces().insert((x, y, z), Furnace { items, burn: u("burn"), burn_total: u("burn_total"), cook: u("cook"), cook_total: u("cook_total"), kind: u("kind") as u8, used: entry["used"].as_object().into_iter().flatten().filter_map(|(id, n)| Some((id.as_str().into(), n.as_u64()? as u32))).collect() });
             }
         }
         for entry in chests {
@@ -688,7 +706,7 @@ impl BlockEntities {
         }
         let signs: Vec<Value> = self.signs().iter().map(|((x, y, z), s)| json!({ "x": x, "y": y, "z": z, "front": s.front, "back": s.back, "waxed": s.waxed, "hanging": s.hanging })).collect();
         let chests: Vec<Value> = self.chests().iter().map(|((x, y, z), items)| json!({ "x": x, "y": y, "z": z, "items": items.iter().map(|i| to_hex(i)).collect::<Vec<_>>() })).collect();
-        let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind })).collect();
+        let furnaces: Vec<Value> = self.furnaces().iter().map(|((x, y, z), f)| json!({ "x": x, "y": y, "z": z, "items": f.items.iter().map(|i| to_hex(i)).collect::<Vec<_>>(), "burn": f.burn, "burn_total": f.burn_total, "cook": f.cook, "cook_total": f.cook_total, "kind": f.kind, "used": f.used.iter().map(|(id, n)| (id.to_string(), json!(n))).collect::<serde_json::Map<_, _>>() })).collect();
         let ender: serde_json::Map<String, Value> = self.ender.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(player, items)| (player.clone(), json!(items.iter().map(|i| to_hex(i)).collect::<Vec<_>>()))).collect();
         let commands: Vec<Value> = self.commands().iter().map(|((x, y, z), c)| json!({ "x": x, "y": y, "z": z, "command": c.command, "auto": c.auto, "powered": c.powered, "met": c.condition_met, "success": c.success, "track": c.track, "output": c.output, "name": c.name, "last": c.last })).collect();
         let text = serde_json::to_string(&json!({ "commands": commands, "signs": signs, "chests": chests, "furnaces": furnaces, "ender": ender, "crops": self.crops().iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "banners": self.banners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(x, y, z)| json!([x, y, z])).collect::<Vec<_>>(), "spawners": self.spawners.lock().unwrap_or_else(|e| e.into_inner()).iter().map(|((x, y, z), c)| json!([x, y, z, c])).collect::<Vec<_>>() })).map_err(std::io::Error::other)?;
@@ -790,6 +808,7 @@ mod tests {
         }
         assert_eq!(f.items[2], stack_of(item("iron_ingot"), 2), "the second one needs no new fuel: coal burns 1600 ticks");
         assert_eq!(f.items[0], EMPTY.to_vec());
+        assert_eq!(f.used, BTreeMap::from([("iron_ingot_from_smelting_raw_iron".into(), 2)]));
     }
 
     #[test]

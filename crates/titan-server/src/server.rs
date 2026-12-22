@@ -1006,7 +1006,7 @@ mod tests {
         click(&mut s, window, 0, &[(0, Some((stone, 1)))], None).await;
         next_of(&mut s, &[ContainerSetSlot::ID]).await;
         // Choose slabs.
-        let pick = crate::station::cuts(stone).iter().position(|o| o.0 == slab).unwrap() as i32;
+        let pick = crate::station::cuts(stone).iter().position(|r| r.made.item == Some(slab)).unwrap() as i32;
         let mut body = Vec::new();
         body.write_varint(window);
         body.write_varint(pick);
@@ -1619,6 +1619,36 @@ mod tests {
         click(&mut s, 0, 0, &[(1, None)], Some((planks, 4))).await;
         let (_, body) = next_of(&mut s, &[ContainerSetSlot::ID]).await;
         assert_eq!(body.last(), Some(&0));
+    }
+
+    #[tokio::test]
+    async fn the_recipe_book_learns_and_fills_the_grid() {
+        use titan_protocol::WriteExt;
+        use titan_protocol::packets::play::{ContainerSetContent, serverbound};
+        let (addr, _shutdown) = start().await;
+        let mut s = login_and_join(addr, "Alice").await;
+        let (log, planks) = (crate::drops::item_named("oak_log").unwrap(), crate::drops::item_named("oak_planks").unwrap());
+        pick_item(&mut s, 36, log).await;
+        // Having a log teaches planks (76 adds to the book).
+        let table = crate::crafting::table();
+        let shown = table.first_show[table.named("oak_planks").unwrap()] as i32;
+        let mut entry = Vec::new();
+        entry.write_varint(shown);
+        crate::recipebook::write_display(&mut entry, &table.list[table.named("oak_planks").unwrap()], 0);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while !next_of(&mut s, &[76]).await.1.windows(entry.len()).any(|w| w == entry) {
+            assert!(tokio::time::Instant::now() < deadline, "planks were not learnt");
+        }
+        // Clicking it moves the log to the grid, and planks can be taken.
+        let mut body = Vec::new();
+        body.write_varint(0);
+        body.write_varint(shown);
+        body.write_u8(0);
+        write_packet(&mut s, serverbound::PLACE_RECIPE, &body).await.unwrap();
+        let (_, body) = next_of(&mut s, &[ContainerSetContent::ID]).await;
+        let slots = window_contents(&body).1;
+        assert_eq!(slots[0], Some((planks, 4)));
+        assert!(slots[1..5].contains(&Some((log, 1))) && slots[36].is_none());
     }
 
     async fn command(s: &mut TcpStream, text: &str) {

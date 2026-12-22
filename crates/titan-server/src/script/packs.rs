@@ -130,8 +130,7 @@ impl Packs {
             }
         }
         this.settle_tags(&raw_tags);
-        crate::crafting::set_pack_recipes(recipes.values().filter_map(|r| this.recipe(r)).collect());
-        crate::smelting::set_pack_recipes(recipes.values().flat_map(|r| this.cooking(r)).collect());
+        crate::crafting::set_pack_recipes(recipes.iter().filter_map(|(id, r)| crate::crafting::parse(id, r, &mut |v| Some(Arc::new(this.takes(v))))).collect());
         this
     }
 
@@ -221,37 +220,10 @@ impl Packs {
         }
     }
 
-    fn result(r: &Value) -> Option<(i32, u32)> {
-        let r = &r["result"];
-        let name = r.as_str().or_else(|| r["id"].as_str()).or_else(|| r["item"].as_str())?;
-        Some((crate::drops::item_named(bare(name))?, r["count"].as_u64().unwrap_or(1) as u32))
-    }
-
-    fn recipe(&self, r: &Value) -> Option<crate::crafting::Recipe> {
-        let (result, count) = Self::result(r)?;
-        match bare(r["type"].as_str()?) {
-            "crafting_shaped" => {
-                let rows: Vec<Vec<char>> = r["pattern"].as_array()?.iter().filter_map(|l| Some(l.as_str()?.chars().collect())).collect();
-                let wide = rows.iter().map(Vec::len).max()?;
-                let cells = rows.iter().flat_map(|row| (0..wide).map(|x| match row.get(x) { None | Some(' ') => Vec::new(), Some(c) => self.ingredient(&r["key"][c.to_string()]) })).collect();
-                Some(crate::crafting::Recipe { shape: Some((wide, rows.len())), count, result, cells })
-            }
-            "crafting_shapeless" => Some(crate::crafting::Recipe { shape: None, count, result, cells: r["ingredients"].as_array()?.iter().map(|i| self.ingredient(i)).collect() }),
-            _ => None,
-        }
-    }
-
-    /// Furnace recipes: which kind of furnace, the item, what it makes and in how many ticks.
-    fn cooking(&self, r: &Value) -> Vec<(usize, i32, i32, u32)> {
-        let kind = match r["type"].as_str().map(bare) {
-            Some("smelting") => 0,
-            Some("blasting") => 1,
-            Some("smoking") => 2,
-            _ => return Vec::new(),
-        };
-        let Some((result, _)) = Self::result(r) else { return Vec::new() };
-        let ticks = r["cookingtime"].as_u64().unwrap_or(if kind == 0 { 200 } else { 100 }) as u32;
-        self.ingredient(&r["ingredient"]).into_iter().map(|i| (kind, i, result, ticks)).collect()
+    /// An ingredient, with its tag if that is one the client knows as it is.
+    fn takes(&self, v: &Value) -> crate::crafting::Takes {
+        let tag = v.as_str().and_then(|s| s.strip_prefix('#')).map(full).filter(|t| !self.tags.contains_key(&("item", t.clone())));
+        crate::crafting::Takes { items: self.ingredient(v), tag }
     }
 
     fn advancement(&mut self, id: &str, json: &Value) {
@@ -290,6 +262,11 @@ fn game_tag(kind: &str, name: &str) -> Option<Vec<String>> {
         _ => return None,
     };
     Some(ids.iter().filter_map(|i| named(*i)).collect())
+}
+
+/// The items in one of the game's own tags.
+pub fn game_item_tag(name: &str) -> Option<Vec<i32>> {
+    Some(game_tag("item", name)?.iter().filter_map(|n| crate::drops::item_named(n)).collect())
 }
 
 pub fn item_tag(shared: &Shared, name: &str) -> Option<Vec<i32>> {

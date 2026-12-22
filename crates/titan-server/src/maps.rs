@@ -180,6 +180,28 @@ impl Maps {
         id
     }
 
+    /// Which of these maps show as much land as a map can.
+    pub fn full(&self, ids: impl Iterator<Item = i32>) -> Vec<i32> {
+        let mut ids = ids.peekable();
+        if ids.peek().is_none() {
+            return Vec::new();
+        }
+        let maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
+        ids.filter(|id| maps.get(id).is_none_or(|m| m.scale >= 4)).collect()
+    }
+
+    /// A map made with paper round it (`MapItem.scaleMap`): a new one of twice as
+    /// much land each way, to be filled in by walking it.
+    pub fn zoomed_out(&self, stack: &crate::menu::Stack) -> crate::menu::Stack {
+        let mut maps = self.maps.lock().unwrap_or_else(|e| e.into_inner());
+        let old = id_of(&stack.to_raw()).unwrap_or(-1);
+        let Some(m) = maps.get(&old) else { return crate::crafting::finished_map(stack, old) };
+        let new = MapData::fresh(f64::from(m.center.0), f64::from(m.center.1), (m.scale + 1).min(4), m.dim);
+        let id = self.next.fetch_add(1, Ordering::Relaxed);
+        maps.insert(id, new);
+        crate::crafting::finished_map(stack, id)
+    }
+
     /// An explorer map (`ExplorationMapFunction`): of the nearest structure it names, from
     /// block `from`, that no map leads to yet, within so many cells of its grid. Zoomed out,
     /// sketched from the biomes and marked. `None` where there is none (or no generator to

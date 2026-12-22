@@ -62,6 +62,9 @@ pub mod serverbound {
     pub const CONTAINER_CLICK: i32 = 0x12;
     pub const CONTAINER_CLOSE: i32 = 0x13;
     pub const SELECT_TRADE: i32 = 0x34;
+    pub const PLACE_RECIPE: i32 = 0x27;
+    pub const RECIPE_BOOK_CHANGE_SETTINGS: i32 = 0x2F;
+    pub const RECIPE_BOOK_SEEN_RECIPE: i32 = 0x30;
 }
 
 /// Clientbound, Play state, ID 0x20.

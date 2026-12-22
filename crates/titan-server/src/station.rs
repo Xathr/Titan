@@ -1,8 +1,9 @@
 //! Workstations that make something: the stonecutter, the smithing table,
 //! the grindstone and the anvil. Each has input slots and a result slot.
 
-use std::sync::OnceLock;
+use std::sync::Arc;
 
+use crate::crafting::{Kind, Recipe, Table};
 use crate::iteminfo::durability;
 use crate::menu::Stack;
 
@@ -38,45 +39,26 @@ impl Station {
     }
 }
 
-/// A smithing upgrade: the templates, bases and additions it takes, and what it makes.
-type Upgrade = (Vec<i32>, Vec<i32>, Vec<i32>, i32);
-
-struct Data {
-    /// Stonecutter: the items that can go in, what comes out and how many.
-    cuts: Vec<(Vec<i32>, i32, i32)>,
-    /// Smithing: templates, bases, additions and the result.
-    upgrades: Vec<Upgrade>,
-}
-
-fn data() -> &'static Data {
-    static DATA: OnceLock<Data> = OnceLock::new();
-    DATA.get_or_init(|| {
-        let ids = |s: &str| s.split(',').filter_map(|i| i.trim().parse::<i32>().ok()).collect::<Vec<_>>();
-        let (mut cuts, mut upgrades) = (Vec::new(), Vec::new());
-        for line in include_str!("../data/stations.txt").lines() {
-            let parts: Vec<&str> = line[1..].split('|').map(str::trim).collect();
-            match (line.as_bytes().first(), parts.as_slice()) {
-                (Some(b'c'), [from, to]) => {
-                    let mut to = to.split(' ').filter_map(|n| n.parse::<i32>().ok());
-                    if let (Some(result), Some(count)) = (to.next(), to.next()) {
-                        cuts.push((ids(from), result, count));
-                    }
-                }
-                (Some(b'm'), [template, base, addition, result]) => {
-                    if let Ok(result) = result.parse() {
-                        upgrades.push((ids(template), ids(base), ids(addition), result));
-                    }
-                }
-                _ => {}
-            }
-        }
-        Data { cuts, upgrades }
-    })
-}
-
 /// What a stonecutter offers for an item, in the order the client lists it.
-pub fn cuts(item: i32) -> Vec<(i32, i32)> {
-    data().cuts.iter().filter(|(from, _, _)| from.contains(&item)).map(|(_, result, count)| (*result, *count)).collect()
+pub fn cuts(item: i32) -> Vec<Arc<Recipe>> {
+    let table = crate::crafting::table();
+    table.cuts.iter().map(|i| &table.list[*i]).filter(|r| matches!(&r.kind, Kind::Cut(from) if from.has(item))).cloned().collect()
+}
+
+/// The recipe a stonecutter or smithing table goes by for what is in it, and what it makes.
+pub fn recipe(station: Station, inputs: &[Stack], pick: i32) -> Option<(Arc<Recipe>, Stack)> {
+    match (station, inputs) {
+        (Station::Stonecutter, [input, ..]) if !input.is_empty() => {
+            let r = usize::try_from(pick).ok().and_then(|p| cuts(input.item).get(p).cloned())?;
+            let made = r.made.stack();
+            Some((r, made))
+        }
+        (Station::Smithing, [template, base, addition, ..]) => {
+            let table = crate::crafting::table();
+            table.smithing.iter().find_map(|i| Some((table.list[*i].clone(), table.list[*i].smiths(template, base, addition)?)))
+        }
+        _ => None,
+    }
 }
 
 fn read_varint(bytes: &[u8]) -> Option<(u32, usize)> {
@@ -110,27 +92,7 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
     match station {
         // A villager's window works out its result from the villager's offers.
         Station::Plain | Station::Merchant | Station::Enchanting => none,
-        Station::Stonecutter => {
-            let input = slot(0);
-            if input.is_empty() {
-                return none;
-            }
-            match usize::try_from(pick).ok().and_then(|p| cuts(input.item).get(p).copied()) {
-                Some((item, count)) => (Stack::new(item, count), 0),
-                None => none,
-            }
-        }
-        Station::Smithing => {
-            let (template, base, addition) = (slot(0), slot(1), slot(2));
-            if template.is_empty() || base.is_empty() || addition.is_empty() {
-                return none;
-            }
-            match data().upgrades.iter().find(|(t, b, a, _)| t.contains(&template.item) && b.contains(&base.item) && a.contains(&addition.item)) {
-                // The upgraded item keeps its wear, name and enchantments.
-                Some((_, _, _, item)) => (Stack { item: *item, count: 1, data: base.data.clone() }, 0),
-                None => trim(&template, &base, &addition).map_or(none, |made| (made, 0)),
-            }
-        }
+        Station::Stonecutter | Station::Smithing => recipe(station, inputs, pick).map_or(none, |(_, made)| (made, 0)),
         Station::Grindstone => grindstone(&slot(0), &slot(1)),
         Station::Anvil => anvil(&slot(0), &slot(1), rename).map_or(none, |(made, cost, _)| (made, cost)),
     }
@@ -138,47 +100,6 @@ pub fn result(station: Station, inputs: &[Stack], pick: i32, rename: Option<&str
 
 /// `GrindstoneMenu.createResult`: an item (or two of a kind, their uses put
 /// together with 5% on top) with all but its curses taken off.
-/// An armour trim (`SmithingTrimRecipe`): a trim template, a piece of armour
-/// and a material (an ingot, a gem, quartz, redstone, amethyst, resin) give
-/// the piece with that pattern in that material, as the `trim` component.
-fn trim(template: &Stack, base: &Stack, addition: &Stack) -> Option<Stack> {
-    const TRIM: i32 = 59;
-    let pattern = crate::drops::item_name(template.item)?.strip_suffix("_armor_trim_smithing_template")?;
-    let armour = crate::drops::item_name(base.item)?;
-    if !["_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|p| armour.ends_with(p)) {
-        return None;
-    }
-    let material = match crate::drops::item_name(addition.item)? {
-        "amethyst_shard" => "amethyst",
-        "copper_ingot" => "copper",
-        "diamond" => "diamond",
-        "emerald" => "emerald",
-        "gold_ingot" => "gold",
-        "iron_ingot" => "iron",
-        "lapis_lazuli" => "lapis",
-        "netherite_ingot" => "netherite",
-        "quartz" => "quartz",
-        "redstone" => "redstone",
-        "resin_brick" => "resin",
-        _ => return None,
-    };
-    let material = crate::config_data::registry_entry_id("trim_material", material)?;
-    let pattern = crate::config_data::registry_entry_id("trim_pattern", pattern)?;
-    // The patch the piece had (how many components it adds and takes away,
-    // then those added, then those taken away), with the trim added first.
-    let (added, a) = read_varint(&base.data).unwrap_or((0, 0));
-    let (removed, b) = base.data.get(a..).and_then(read_varint).unwrap_or((0, 0));
-    let entries = base.data.get(a + b..).unwrap_or(&[]);
-    let mut data = Vec::new();
-    write_varint(&mut data, added + 1);
-    write_varint(&mut data, removed);
-    write_varint(&mut data, TRIM as u32);
-    write_varint(&mut data, material as u32 + 1);
-    write_varint(&mut data, pattern as u32 + 1);
-    data.extend_from_slice(entries);
-    Some(Stack { item: base.item, count: 1, data })
-}
-
 fn grindstone(a: &Stack, b: &Stack) -> (Stack, i32) {
     use crate::enchant;
     let none = (Stack::EMPTY, 0);
@@ -361,37 +282,28 @@ pub fn take(station: Station, inputs: &mut [Stack]) {
 
 /// The body of the packet that tells a client what stonecutters cut and what
 /// may go in each smithing and furnace slot.
-pub fn recipes_packet() -> Vec<u8> {
+pub fn recipes_packet(table: &Table) -> Vec<u8> {
     fn string(out: &mut Vec<u8>, s: &str) {
         write_varint(out, s.len() as u32);
         out.extend_from_slice(s.as_bytes());
     }
-    fn items(out: &mut Vec<u8>, ids: &[i32]) {
-        write_varint(out, ids.len() as u32);
-        for id in ids {
-            write_varint(out, *id as u32);
+    let mut sets: [(&str, Vec<i32>); 9] = ["smithing_template", "smithing_base", "smithing_addition", "furnace_input", "blast_furnace_input", "smoker_input", "campfire_input", "brewing_input", "brewing_reagent"].map(|n| (n, Vec::new()));
+    for r in table.smithing.iter().map(|i| &table.list[*i]) {
+        let (template, base, addition) = match &r.kind {
+            Kind::Upgrade { template, base, addition } => (template.as_ref(), base, addition.as_ref()),
+            Kind::Trim { template, base, addition, .. } => (Some(template), base, Some(addition)),
+            _ => continue,
+        };
+        for (set, takes) in sets.iter_mut().zip([template, Some(base), addition]) {
+            set.1.extend(takes.into_iter().flat_map(|t| &t.items));
         }
     }
-    let d = data();
-    let mut sets: Vec<(&str, Vec<i32>)> = vec![("smithing_template", Vec::new()), ("smithing_base", Vec::new()), ("smithing_addition", Vec::new())];
-    for (template, base, addition, _) in &d.upgrades {
-        sets[0].1.extend(template);
-        sets[1].1.extend(base);
-        sets[2].1.extend(addition);
+    for place in 0..4 {
+        sets[3 + place].1.extend(table.cooked(place));
     }
-    // And what armour trims take: the trim templates, the pieces of armour, the materials.
-    for id in 0..4096 {
-        let Some(name) = crate::drops::item_name(id) else { continue };
-        if name.ends_with("_armor_trim_smithing_template") {
-            sets[0].1.push(id);
-        } else if ["_helmet", "_chestplate", "_leggings", "_boots"].iter().any(|p| name.ends_with(p)) {
-            sets[1].1.push(id);
-        } else if matches!(name, "amethyst_shard" | "copper_ingot" | "diamond" | "emerald" | "gold_ingot" | "iron_ingot" | "lapis_lazuli" | "netherite_ingot" | "quartz" | "redstone" | "resin_brick") {
-            sets[2].1.push(id);
-        }
-    }
-    for (name, kind) in [("furnace_input", 0), ("blast_furnace_input", 1), ("smoker_input", 2)] {
-        sets.push((name, crate::smelting::inputs(kind)));
+    for r in crate::effects::recipes() {
+        sets[7].1.push(r.input.0);
+        sets[8].1.push(r.reagent);
     }
     let mut out = Vec::new();
     write_varint(&mut out, sets.len() as u32);
@@ -399,20 +311,14 @@ pub fn recipes_packet() -> Vec<u8> {
         ids.sort_unstable();
         ids.dedup();
         string(&mut out, &format!("minecraft:{name}"));
-        items(&mut out, &ids);
+        write_varint(&mut out, ids.len() as u32);
+        ids.iter().for_each(|id| write_varint(&mut out, *id as u32));
     }
-    write_varint(&mut out, d.cuts.len() as u32);
-    for (from, result, count) in &d.cuts {
-        // The ingredient as a list of items (one more than its length, then the items).
-        write_varint(&mut out, from.len() as u32 + 1);
-        for id in from {
-            write_varint(&mut out, *id as u32);
-        }
-        // What the button shows: an item stack.
-        out.push(5);
-        write_varint(&mut out, *result as u32);
-        write_varint(&mut out, *count as u32);
-        out.extend_from_slice(&[0, 0]);
+    write_varint(&mut out, table.cuts.len() as u32);
+    for r in table.cuts.iter().map(|i| &table.list[*i]) {
+        let Kind::Cut(from) = &r.kind else { continue };
+        crate::recipebook::holders(&mut out, from);
+        crate::recipebook::stack_shown(&mut out, r.made.item.unwrap_or(0), r.made.count, &r.made);
     }
     out
 }
@@ -428,9 +334,9 @@ mod tests {
     #[test]
     fn a_stonecutter_offers_what_the_game_does() {
         let options = cuts(item("stone"));
-        assert!(options.contains(&(item("stone_slab"), 2)));
-        assert!(options.contains(&(item("stone_stairs"), 1)));
-        let pick = options.iter().position(|o| *o == (item("stone_slab"), 2)).unwrap() as i32;
+        let at = |name: &str, count| options.iter().position(|r| (r.made.item, r.made.count) == (Some(item(name)), count));
+        assert!(at("stone_stairs", 1).is_some());
+        let pick = at("stone_slab", 2).unwrap() as i32;
         assert_eq!(result(Station::Stonecutter, &[Stack::new(item("stone"), 5)], pick, None).0, Stack::new(item("stone_slab"), 2));
         assert!(result(Station::Stonecutter, &[Stack::new(item("stone"), 5)], -1, None).0.is_empty(), "nothing chosen yet");
         assert!(cuts(item("dirt")).is_empty());
@@ -520,9 +426,9 @@ mod tests {
 
     #[test]
     fn the_recipes_packet_lists_every_cut() {
-        let body = recipes_packet();
-        assert_eq!(body[0], 6, "six item sets");
-        assert!(body.len() > 2000);
+        let table = crate::crafting::table();
+        assert_eq!(table.packet[0], 9, "nine item sets");
+        assert!(table.packet.len() > 2000);
     }
 }
 

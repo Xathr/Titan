@@ -24,6 +24,9 @@ struct Criterion {
     /// Varieties of a creature it asks for (which cat, which wolf); any when empty.
     #[serde(default)]
     variants: Vec<String>,
+    /// The recipes it asks for; any when empty.
+    #[serde(default)]
+    recipes: Vec<String>,
     /// False when it has conditions the server doesn't check: then it is never met.
     exact: bool,
 }
@@ -50,6 +53,9 @@ struct Advancement {
     /// The function and points it gives.
     #[serde(skip)]
     reward: (Option<String>, u32),
+    /// The recipes it teaches.
+    #[serde(skip)]
+    teaches: Vec<String>,
     /// Where it sits in its tab, worked out once loaded.
     #[serde(skip)]
     at: (f32, f32),
@@ -77,18 +83,21 @@ impl Advancement {
             let trigger = c["trigger"].as_str().map(bare).unwrap_or_default();
             let asks = &c["conditions"];
             let (mut items, mut entities) = (Vec::new(), Vec::new());
+            let mut recipes = Vec::new();
             // Only what Titan can tell is asked; anything more and it is never met by itself.
             let exact = match asks {
                 Value::Null => true,
                 Value::Object(all) => all.iter().all(|(key, v)| match key.as_str() {
                     "items" => v.as_array().is_some_and(|l| l.iter().all(|i| { items.push(names(&i["items"])); i.as_object().is_some_and(|o| o.keys().all(|k| k == "items")) })),
+                    "recipe" | "recipes" => { recipes = names(v); !recipes.iter().any(|r| r.starts_with('#')) }
+                    "ingredients" => v.as_array().is_some_and(|l| l.iter().all(|i| { items.push(names(&i["items"])); i.as_object().is_some_and(|o| o.keys().all(|k| k == "items")) })),
                     "item" => { items.push(names(&v["items"])); v.as_object().is_some_and(|o| o.keys().all(|k| k == "items")) }
                     "entity" if v["type"].is_string() || v["type"].is_array() => { entities = names(&v["type"]); v.as_object().is_some_and(|o| o.len() == 1) }
                     _ => false,
                 }),
                 _ => false,
             };
-            (name.clone(), Criterion { trigger, items, entities, biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), exact })
+            (name.clone(), Criterion { trigger, items, entities, biomes: Vec::new(), structures: Vec::new(), dimensions: Vec::new(), variants: Vec::new(), recipes, exact })
         }).collect();
         let requirements = json["requirements"].as_array().map(|l| l.iter().map(|g| g.as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()).collect()).unwrap_or_else(|| criteria.keys().map(|k| vec![k.clone()]).collect());
         Self {
@@ -107,6 +116,7 @@ impl Advancement {
             pack: true,
             unseen: shown.is_null(),
             reward: (json["rewards"]["function"].as_str().map(str::to_owned), json["rewards"]["experience"].as_u64().unwrap_or(0) as u32),
+            teaches: json["rewards"]["recipes"].as_array().into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect(),
         }
     }
 }
@@ -298,7 +308,9 @@ pub struct Event<'a> {
     pub dimension: Option<&'a str>,
     /// The variety of the creature (a cat's `tabby`).
     pub variant: Option<&'a str>,
-    /// What the player carries (for `inventory_changed`).
+    /// The recipe learnt or made.
+    pub recipe: Option<&'a str>,
+    /// What the player carries (for `inventory_changed`), or made something with.
     pub inventory: &'a [&'a str],
 }
 
@@ -349,6 +361,14 @@ impl Criterion {
         let any = |wanted: &[String], got: Option<&str>| wanted.is_empty() || got.is_some_and(|g| wanted.iter().any(|w| matches(w, g)));
         if trigger == "inventory_changed" {
             return !self.items.is_empty() && self.items.iter().all(|group| group.is_empty() || e.inventory.iter().any(|have| group.iter().any(|w| matches(w, have))));
+        }
+        if !any(&self.recipes, e.recipe) {
+            return false;
+        }
+        if trigger == "recipe_crafted" {
+            // Each thing it asks for is another of those that went in.
+            let mut left = e.inventory.to_vec();
+            return self.items.iter().all(|group| left.iter().position(|have| group.iter().any(|w| matches(w, have))).map(|i| left.swap_remove(i)).is_some());
         }
         let item_ok = self.items.iter().all(|group| any(group, e.item));
         item_ok && any(&self.entities, e.entity) && any(&self.biomes, e.biome) && any(&self.structures, e.structure) && any(&self.dimensions, e.dimension) && any(&self.variants, e.variant)
@@ -667,6 +687,7 @@ fn completed(shared: &crate::state::Shared) {
         if a.reward.1 > 0 {
             shared.players.award_xp(*who, a.reward.1);
         }
+        crate::recipebook::learn_named(shared, *who, &a.teaches);
         if let (Some(function), Some(shared)) = (&a.reward.0, shared.arc()) {
             shared.script.reward(*who, function);
         }

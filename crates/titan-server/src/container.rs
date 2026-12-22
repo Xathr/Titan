@@ -579,7 +579,7 @@ fn player_slot(kind: MenuKind, index: usize) -> Option<u8> {
         MenuKind::Inventory => return (5..=45).contains(&index).then_some(index as u8),
         MenuKind::Chest(n) => (n, n + 36),
         MenuKind::Crafting => (10, 46),
-        MenuKind::Furnace => (3, 39),
+        MenuKind::Furnace(_) => (3, 39),
         MenuKind::Station(_, n, _) => (n, n + 36),
     };
     (bag..end).contains(&index).then(|| (index - bag + 9) as u8)
@@ -620,7 +620,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             (MenuKind::Crafting, slots)
         }
         Some(Kind::Furnace(pos)) => match shared.world.entities().furnace(*pos) {
-            Some(found) if within_reach(slot.position(), *pos) => (MenuKind::Furnace, found.items.iter().map(|s| Stack::from_raw(s)).collect()),
+            Some(found) if within_reach(slot.position(), *pos) => (MenuKind::Furnace(found.kind), found.items.iter().map(|s| Stack::from_raw(s)).collect()),
             _ => return close(&mut guard),
         },
         Some(Kind::Box(pos)) => match shared.world.entities().chest(*pos) {
@@ -648,6 +648,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     let carried = Stack::from_raw(&guard.as_ref().map_or_else(|| hotbar.inv_carried.borrow().clone(), |w| w.carried.clone()));
     let offhand = Stack::from_raw(&inventory[45]);
     let mut menu = Menu::new(kind, slots, carried, offhand.clone(), slot.game_mode() == 1, hotbar.drag.borrow().clone());
+    crafting_rules(shared, slot, &mut menu);
     // An anvil's name box, and whether the player can pay for its result.
     let level = crate::xp::level_of(slot.xp()) as i32;
     if let Some(Kind::Bench { rename, .. }) = guard.as_ref().map(|w| &w.kind) {
@@ -712,6 +713,14 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         }
     }
     *hotbar.drag.borrow_mut() = menu.drag_state();
+    // A map made to show more is drawn once it is taken.
+    if menu.used.iter().any(|(r, _)| matches!(r.kind, crate::crafting::Kind::MapExtend { .. })) {
+        for s in menu.slots.iter_mut().skip(1).chain([&mut menu.carried, &mut menu.offhand]).chain(menu.dropped.iter_mut()) {
+            if crate::crafting::unfinished_map(s) {
+                *s = shared.maps.zoomed_out(s);
+            }
+        }
+    }
 
     // Put everything back where it lives.
     let raw = |range: std::ops::Range<usize>| menu.slots[range].iter().map(Stack::to_raw).collect::<Vec<_>>();
@@ -767,6 +776,14 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
         show_enchanting(shared, slot, hotbar, w);
     }
     drop(guard);
+    made_by(shared, slot, &menu.used);
+    if menu.took_result
+        && let MenuKind::Furnace(_) = kind
+        && let Some(pos) = hotbar.window.borrow().as_ref().and_then(|w| if let Kind::Furnace(pos) = w.kind { Some(pos) } else { None })
+    {
+        let cooked = furnace_experience(shared, pos, slot.position());
+        made_by(shared, slot, &cooked);
+    }
     // Trades made: the villager learns from them and the player gains a little experience each.
     if let (Some(villager), false) = (villager, menu.trades_made.is_empty()) {
         crate::advancements::award(shared, slot.uuid(), "villager_trade", &crate::advancements::Event::default());
@@ -808,6 +825,134 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
     } else if let Some(r) = result {
         // Only the server knows what the grid makes.
         shared.players.send_to(slot.entity_id(), frame(&ContainerSetSlot { window, state_id: click.state_id, slot: r as i16, stack: menu.slots[r].to_raw() }));
+    }
+}
+
+/// What a menu that crafts goes by: the maps in it that can show no more, and
+/// the only recipes there are for the player, where `limited_crafting` says so.
+fn crafting_rules(shared: &Shared, slot: &PlayerSlot<'_>, menu: &mut Menu) {
+    if !matches!(menu.kind, MenuKind::Inventory | MenuKind::Crafting) {
+        return;
+    }
+    menu.selected = usize::from(slot.selected_hotbar());
+    menu.full_maps = shared.maps.full(menu.slots.iter().filter(|s| s.data.len() > 2).filter_map(|s| crate::maps::id_of(&s.to_raw())));
+    if shared.rules.on(crate::gamerules::rule::LIMITED_CRAFTING) {
+        menu.only = shared.players.with_book(slot.uuid(), |book| book.known.clone());
+    }
+    menu.refresh_result();
+}
+
+/// What a player made, and with what: they know those recipes from now on.
+fn made_by(shared: &Shared, slot: &PlayerSlot<'_>, used: &[(std::sync::Arc<crate::crafting::Recipe>, Vec<i32>)]) {
+    if used.is_empty() {
+        return;
+    }
+    let table = crate::crafting::table();
+    crate::recipebook::learn(shared, slot.uuid(), used.iter().filter_map(|(r, _)| table.named(&r.id)));
+    for (r, with) in used {
+        let names: Vec<&str> = with.iter().filter_map(|i| crate::drops::item_name(*i)).collect();
+        crate::advancements::award(shared, slot.uuid(), "recipe_crafted", &crate::advancements::Event { recipe: Some(&r.id), inventory: &names, ..Default::default() });
+    }
+}
+
+/// Lets out the experience of what a furnace cooked since this was last asked,
+/// at a place. Returns the recipes it cooked.
+pub fn furnace_experience(shared: &Shared, pos: Pos, at: (f64, f64, f64)) -> Vec<(std::sync::Arc<crate::crafting::Recipe>, Vec<i32>)> {
+    let table = crate::crafting::table();
+    let mut out = Vec::new();
+    for (id, times) in shared.world.entities().take_furnace_used(pos) {
+        let Some(r) = table.named(&id).map(|i| table.list[i].clone()) else { continue };
+        if let crate::crafting::Kind::Cook { xp, .. } = r.kind {
+            // A part of a point is a chance of one.
+            let points = times as f32 * xp;
+            let more = u32::from(shared.drops.roll() < f64::from(points.fract()));
+            shared.orbs.drop_xp(shared, at, points as u32 + more);
+        }
+        out.push((r, Vec::new()));
+    }
+    out
+}
+
+/// A recipe was clicked in the recipe book: what it needs goes in the grid.
+pub fn handle_place_recipe(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, window: i32, shown: i32, most: bool) {
+    let mut guard = hotbar.window.borrow_mut();
+    if slot.game_mode() == 3 || guard.as_ref().map_or(window != 0, |w| w.id != window) {
+        return;
+    }
+    let table = crate::crafting::table();
+    let Some(&(i, n)) = usize::try_from(shown).ok().and_then(|i| table.shows.get(i)) else { return };
+    let recipe = &table.list[i];
+    if !shared.players.with_book(slot.uuid(), |book| book.known.contains(&recipe.id)).unwrap_or(false) {
+        return;
+    }
+    let furnace = match guard.as_ref().map(|w| &w.kind) {
+        Some(Kind::Furnace(pos)) if within_reach(slot.position(), *pos) => match shared.world.entities().furnace(*pos) {
+            Some(f) => Some((*pos, f)),
+            None => return,
+        },
+        None | Some(Kind::Table) => None,
+        _ => return,
+    };
+    let inventory = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
+    let own: Vec<usize> = (36..45).chain(9..36).chain([45]).collect();
+    let mut bag = crate::recipebook::Bag { slots: own.iter().map(|i| Stack::from_raw(&inventory[*i])).collect(), selected: usize::from(slot.selected_hotbar()), dropped: Vec::new() };
+    let creative = slot.game_mode() == 1;
+    let (ghost, mut slots, kind) = if let Some((pos, f)) = furnace {
+        // Not what this kind of furnace cooks.
+        if !matches!(recipe.kind, crate::crafting::Kind::Cook { place, .. } if place == f.kind) {
+            return;
+        }
+        let mut grid = [Stack::from_raw(&f.items[0])];
+        let mut result = Stack::from_raw(&f.items[2]);
+        let ghost = crate::recipebook::place(&mut bag, &mut grid, 1, Some(&mut result), recipe, most, creative);
+        let items = [grid[0].to_raw(), f.items[1].clone(), result.to_raw()];
+        if let Some((shown, _)) = guard.as_mut().and_then(|w| w.shown.as_mut()) {
+            *shown = items.clone();
+        }
+        shared.world.entities().set_furnace_items(pos, items.clone());
+        (ghost, items.iter().map(|s| Stack::from_raw(s)).collect::<Vec<_>>(), MenuKind::Furnace(f.kind))
+    } else {
+        let wide = if guard.is_some() { 3 } else { 2 };
+        let kept = guard.as_ref().map_or_else(|| hotbar.inv_grid.borrow().clone(), |w| w.grid.clone());
+        let mut grid: Vec<Stack> = kept.iter().map(|s| Stack::from_raw(s)).collect();
+        // (Too big for the grid: the client offers none of those, and nothing would fit.)
+        let too_big = match &recipe.kind {
+            crate::crafting::Kind::Shaped { w, h, .. } => *w > wide || *h > wide,
+            crate::crafting::Kind::Cook { .. } | crate::crafting::Kind::Cut(_) | crate::crafting::Kind::Upgrade { .. } | crate::crafting::Kind::Trim { .. } => true,
+            _ => false,
+        };
+        if too_big {
+            return;
+        }
+        let ghost = crate::recipebook::place(&mut bag, &mut grid, wide, None, recipe, most, creative);
+        let raw = grid.iter().map(Stack::to_raw).collect();
+        match guard.as_mut() {
+            Some(w) => w.grid = raw,
+            None => *hotbar.inv_grid.borrow_mut() = raw,
+        }
+        grid.insert(0, Stack::EMPTY);
+        (ghost, grid, if wide == 3 { MenuKind::Crafting } else { MenuKind::Inventory })
+    };
+    for (stack, i) in bag.slots.iter().zip(&own) {
+        let raw = stack.to_raw();
+        if raw != inventory[*i] {
+            slot.record_stack(*i as i16, &raw);
+        }
+    }
+    for thrown in &bag.dropped {
+        let (yaw, pitch) = slot.rotation();
+        shared.drops.throw(&shared.players, shared.next_entity_id(), slot.position(), yaw, pitch, thrown.to_raw());
+    }
+    // The window as it is now.
+    let carried = guard.as_ref().map_or_else(|| hotbar.inv_carried.borrow().clone(), |w| w.carried.clone());
+    drop(guard);
+    let now = slot.inventory().unwrap_or_else(|| vec![EMPTY.to_vec(); 46]);
+    slots.extend(now[if kind == MenuKind::Inventory { 5..46 } else { 9..45 }].iter().map(|s| Stack::from_raw(s)));
+    let mut menu = Menu::new(kind, slots, Stack::EMPTY, Stack::EMPTY, creative, Default::default());
+    crafting_rules(shared, slot, &mut menu);
+    shared.players.send_to(slot.entity_id(), frame(&ContainerSetContent { window, state_id: 0, stacks: menu.slots.iter().map(Stack::to_raw).collect(), carried }));
+    if ghost {
+        shared.players.send_to(slot.entity_id(), crate::recipebook::ghost(window, recipe, n));
     }
 }
 
@@ -904,9 +1049,9 @@ mod tests {
         assert_eq!(player_slot(MenuKind::Crafting, 9), None);
         assert_eq!(player_slot(MenuKind::Crafting, 10), Some(9));
         assert_eq!(player_slot(MenuKind::Crafting, 45), Some(44));
-        assert_eq!(player_slot(MenuKind::Furnace, 2), None);
-        assert_eq!(player_slot(MenuKind::Furnace, 3), Some(9));
-        assert_eq!(player_slot(MenuKind::Furnace, 38), Some(44));
+        assert_eq!(player_slot(MenuKind::Furnace(0), 2), None);
+        assert_eq!(player_slot(MenuKind::Furnace(0), 3), Some(9));
+        assert_eq!(player_slot(MenuKind::Furnace(0), 38), Some(44));
         assert_eq!(player_slot(MenuKind::Inventory, 4), None);
         assert_eq!(player_slot(MenuKind::Inventory, 5), Some(5));
         assert_eq!(player_slot(MenuKind::Inventory, 45), Some(45));

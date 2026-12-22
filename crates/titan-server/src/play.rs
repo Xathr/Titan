@@ -256,7 +256,7 @@ where
             simulation_distance: radius,
             reduced_debug_info: shared.rules.on(crate::gamerules::rule::REDUCED_DEBUG_INFO),
             show_death_screen: !shared.rules.on(crate::gamerules::rule::IMMEDIATE_RESPAWN),
-            limited_crafting: false,
+            limited_crafting: shared.rules.on(crate::gamerules::rule::LIMITED_CRAFTING),
             dimension_type: shared.dimension_type(),
             dimension: shared.dimension_name().to_owned(),
             game_mode,
@@ -274,7 +274,10 @@ where
     encode_typed(&mut out, &titan_protocol::packets::play::EntityEvent { entity_id: slot.entity_id(), event: if is_op { 28 } else { 24 } })?;
     encode_typed(&mut out, &crate::gamerules::difficulty_packet(&shared.rules))?;
     // What stonecutters cut and what fits in smithing and furnace slots.
-    titan_protocol::encode_frame(&mut out, 0x89, shared.recipes())?;
+    // With them, the recipes this player knows.
+    for told in crate::recipebook::told(&shared, slot.uuid()) {
+        out.extend_from_slice(&told);
+    }
     encode_typed(
         &mut out,
         &SetDefaultSpawnPosition {
@@ -385,6 +388,9 @@ where
     let mut hotbar = Hotbar::default();
     let mut vitals = crate::vitals::Vitals::default();
     vitals.hungry = shared.config.hunger;
+    // What was come across that teaches recipes.
+    let mut found = crate::recipebook::Found::default();
+    let mut been_in_water = false;
     let mut heal_ticker = interval_at(tokio::time::Instant::now() + std::time::Duration::from_millis(250), std::time::Duration::from_millis(250));
     // Eating: when it began, which item, from which hotbar slot.
     let mut eating: Option<(Instant, i32, u8)> = None;
@@ -644,6 +650,7 @@ where
                                         let (flat, whole) = (cm((dx * dx + dz * dz).sqrt()), cm((dx * dx + dy * dy + dz * dz).sqrt()));
                                         let water = |y: f64| shared.world.block_at_resident(bx, y.floor() as i32, bz).and_then(|s| blocks.fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
                                         let in_water = water(y);
+                                        been_in_water |= in_water;
                                         let swimming = in_water && slot.is_sprinting();
                                         let eye = if swimming || slot.is_gliding() { 0.4 } else if slot.is_sneaking() { 1.27 } else { 1.62 };
                                         let climbing = at_feet.is_some_and(|s| matches!(blocks.name_of(s), "ladder" | "vine" | "scaffolding" | "twisting_vines" | "twisting_vines_plant" | "weeping_vines" | "weeping_vines_plant" | "cave_vines" | "cave_vines_plant"));
@@ -1163,6 +1170,19 @@ where
                         let index = titan_protocol::Reader::new(&packet.body).read_varint()?;
                         container::handle_select_trade(&shared, slot, &hotbar, index);
                     }
+                    serverbound::PLACE_RECIPE => {
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        let (window, shown, most) = (r.read_varint()?, r.read_varint()?, r.read_bool()?);
+                        container::handle_place_recipe(&shared, slot, &hotbar, window, shown, most);
+                    }
+                    serverbound::RECIPE_BOOK_CHANGE_SETTINGS => {
+                        let mut r = titan_protocol::Reader::new(&packet.body);
+                        let (kind, open, only) = (r.read_varint()?, r.read_bool()?, r.read_bool()?);
+                        crate::recipebook::handle_settings(&shared, slot.uuid(), kind, open, only);
+                    }
+                    serverbound::RECIPE_BOOK_SEEN_RECIPE => {
+                        crate::recipebook::handle_seen(&shared, slot.uuid(), titan_protocol::Reader::new(&packet.body).read_varint()?);
+                    }
                     serverbound::RENAME_ITEM => {
                         let text = titan_protocol::Reader::new(&packet.body).read_string(100)?;
                         container::handle_rename(&shared, slot, &hotbar, &text);
@@ -1326,6 +1346,12 @@ where
             }
             _ = heal_ticker.tick() => {
                 let now = Instant::now();
+                // Recipes come of what is picked up, and boats of the water.
+                {
+                    let (x, y, z) = slot.position();
+                    let wet = shared.world.block_at_resident(x.floor() as i32, y.floor() as i32, z.floor() as i32).and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+                    crate::recipebook::look(&shared, slot, &mut found, wet || std::mem::take(&mut been_in_water));
+                }
                 // Riding a minecart: the player goes where it goes, and chunks follow.
                 if let Some(at) = shared.vehicles.ridden_by(slot.uuid()).or_else(|| shared.mobs.ridden_by(slot.uuid())).or_else(|| shared.props.ridden_by(slot.uuid())) {
                     slot.apply_move(&PlayerMove { position: Some(at), rotation: None, on_ground: true });
@@ -2608,7 +2634,7 @@ mod tests {
             f(&mut out);
             lines.push(format!("{name} {}", out.iter().map(|b| format!("{b:02x}")).collect::<String>()));
         };
-        add("UpdateRecipes", &|o| titan_protocol::encode_frame(o, 0x89, &crate::station::recipes_packet()).unwrap());
+        add("UpdateRecipes", &|o| titan_protocol::encode_frame(o, 0x89, &crate::crafting::table().packet).unwrap());
         add("ShulkerItem", &|o| {
             let mut contents = vec![vec![0u8]; 27];
             contents[0] = crate::drops::stack_of(1, 64);

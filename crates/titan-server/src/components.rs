@@ -563,10 +563,78 @@ pub fn from_nbt(components: Option<&Tag>) -> Vec<u8> {
     out
 }
 
+/// The data a stack has other than its kind of item always does: what is added, and what is taken away.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Patch {
+    pub added: Vec<(u32, Vec<u8>)>,
+    pub removed: Vec<u32>,
+}
+
+impl Patch {
+    /// `None` if there is something in it Titan does not know.
+    pub fn of(data: &[u8]) -> Option<Self> {
+        let mut out = Self::default();
+        if data.is_empty() {
+            return Some(out);
+        }
+        let mut r = In { bytes: data, at: 0 };
+        let (added, removed) = (r.count()?, r.count()?);
+        for _ in 0..added {
+            let kind = r.var()? as u32;
+            let start = r.at;
+            r.at += length(kind, data.get(start..)?)?;
+            out.added.push((kind, data.get(start..r.at)?.to_vec()));
+        }
+        for _ in 0..removed {
+            out.removed.push(r.var()? as u32);
+        }
+        (r.at == data.len()).then_some(out)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.added.is_empty() && self.removed.is_empty()
+    }
+
+    pub fn has(&self, kind: u32) -> bool {
+        self.added.iter().any(|a| a.0 == kind)
+    }
+
+    pub fn set(&mut self, kind: u32, value: Vec<u8>) {
+        self.removed.retain(|k| *k != kind);
+        match self.added.iter_mut().find(|a| a.0 == kind) {
+            Some(a) => a.1 = value,
+            None => self.added.push((kind, value)),
+        }
+    }
+
+    pub fn take(&mut self, kind: u32) -> Option<Vec<u8>> {
+        let i = self.added.iter().position(|a| a.0 == kind)?;
+        Some(self.added.remove(i).1)
+    }
+
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        put_var(&mut out, self.added.len() as i32);
+        put_var(&mut out, self.removed.len() as i32);
+        for (kind, value) in &self.added {
+            put_var(&mut out, *kind as i32);
+            out.extend_from_slice(value);
+        }
+        self.removed.iter().for_each(|k| put_var(&mut out, *k as i32));
+        out
+    }
+}
+
 /// How many bytes a value of a kind of data takes, if Titan knows it.
 pub fn length(kind: u32, bytes: &[u8]) -> Option<usize> {
     let mut r = In { bytes, at: 0 };
-    shape(names().get(kind as usize)?)?.read(&mut r)?;
+    let name = *names().get(kind as usize)?;
+    // (Only on a map just made, until it is taken: it is never saved, so it has no shape.)
+    if name == "map_post_processing" {
+        r.var()?;
+        return Some(r.at);
+    }
+    shape(name)?.read(&mut r)?;
     Some(r.at)
 }
 

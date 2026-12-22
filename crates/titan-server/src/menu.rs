@@ -3,6 +3,10 @@
 //! the same result on its side; where its report differs from this, the server
 //! is right and the client is corrected.
 
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use crate::crafting::Recipe;
 use crate::iteminfo::max_stack;
 
 /// An item stack: `count` of `item`, with whatever extra data the client wrote
@@ -109,8 +113,8 @@ pub enum MenuKind {
     Chest(usize),
     /// Result, 3x3 grid, bag, hotbar.
     Crafting,
-    /// Ingredient, fuel, result, bag, hotbar.
-    Furnace,
+    /// Ingredient, fuel, result, bag, hotbar: 0 a furnace, 1 a blast furnace, 2 a smoker.
+    Furnace(u8),
     /// A workstation: its slots (the result last, if it makes something),
     /// then bag and hotbar. The number is the stonecutter's chosen option.
     Station(crate::station::Station, usize, i32),
@@ -142,6 +146,15 @@ pub struct Menu {
     pub locked: bool,
     /// Whether this click took a workstation's result.
     pub took_result: bool,
+    /// The recipe the result is made by, and those made by this click with the items each used.
+    making: Option<Arc<Recipe>>,
+    pub used: Vec<(Arc<Recipe>, Vec<i32>)>,
+    /// The maps in the window that show as much as a map can.
+    pub full_maps: Vec<i32>,
+    /// The only recipes that may be made, where a game rule says so.
+    pub only: Option<HashSet<Arc<str>>>,
+    /// Which hotbar slot is in hand.
+    pub selected: usize,
     /// A villager's offers, in its trading window.
     pub offers: Vec<crate::trades::Offer>,
     /// The offers taken by this click, one entry each time.
@@ -161,7 +174,7 @@ pub struct DragState {
 
 impl Menu {
     pub fn new(kind: MenuKind, slots: Vec<Stack>, carried: Stack, offhand: Stack, creative: bool, drag: DragState) -> Self {
-        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, offers: Vec::new(), trades_made: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
+        let mut menu = Self { kind, slots, carried, offhand, dropped: Vec::new(), creative, rename: None, cost: 0, locked: false, took_result: false, making: None, used: Vec::new(), full_maps: Vec::new(), only: None, selected: 0, offers: Vec::new(), trades_made: Vec::new(), active: None, drag: Drag { status: drag.status, kind: drag.kind, slots: drag.slots } };
         menu.refresh_result();
         menu
     }
@@ -193,7 +206,7 @@ impl Menu {
             MenuKind::Inventory => 36,
             MenuKind::Chest(n) => n + 27,
             MenuKind::Crafting => 37,
-            MenuKind::Furnace => 30,
+            MenuKind::Furnace(_) => 30,
             MenuKind::Station(_, n, _) => n + 27,
         }
     }
@@ -202,7 +215,7 @@ impl Menu {
     fn is_output(&self, i: usize) -> bool {
         match self.kind {
             MenuKind::Inventory | MenuKind::Crafting => i == 0,
-            MenuKind::Furnace => i == 2,
+            MenuKind::Furnace(_) => i == 2,
             MenuKind::Chest(_) => false,
             MenuKind::Station(..) => self.result_slot() == Some(i),
         }
@@ -229,7 +242,7 @@ impl Menu {
         }
         match self.kind {
             MenuKind::Inventory if (5..9).contains(&i) => Self::armor_slot(stack.item) == Some(i),
-            MenuKind::Furnace if i == 1 => crate::smelting::burn_time(stack.item).is_some() || crate::drops::item_name(stack.item) == Some("bucket"),
+            MenuKind::Furnace(_) if i == 1 => crate::smelting::burn_time(stack.item).is_some() || crate::drops::item_name(stack.item) == Some("bucket"),
             // An enchanting table: the item to enchant, and lapis beside it.
             MenuKind::Station(crate::station::Station::Enchanting, ..) if i == 1 => crate::drops::item_name(stack.item) == Some("lapis_lazuli"),
             _ => true,
@@ -260,11 +273,33 @@ impl Menu {
             return;
         }
         let Some((range, width)) = self.grid() else { return };
-        let items: Vec<Option<i32>> = self.slots[range].iter().map(|s| (!s.is_empty()).then_some(s.item)).collect();
-        self.slots[0] = match crate::crafting::craft(&items, width, width) {
-            Some((item, count)) => Stack::new(item, count as i32),
-            None => Stack::EMPTY,
-        };
+        let made = crate::crafting::craft(&self.slots[range], width, &self.full_maps).filter(|c| c.recipe.special() || self.only.as_ref().is_none_or(|known| known.contains(&c.recipe.id)));
+        (self.making, self.slots[0]) = made.map_or((None, Stack::EMPTY), |c| (Some(c.recipe), c.stack));
+    }
+
+    /// Puts something back with the player's things (`Inventory.add`): with others like it, else
+    /// where there is nothing, else it is thrown.
+    fn hand_back(&mut self, mut stack: Stack) {
+        let hotbar = self.hotbar();
+        let order: Vec<usize> = std::iter::once(hotbar + self.selected).chain(hotbar..hotbar + 9).chain(hotbar - 27..hotbar).collect();
+        for joining in [true, false] {
+            // (The one in hand comes first only where something like it is.)
+            for &i in &order[usize::from(!joining)..] {
+                let there = &mut self.slots[i];
+                let max = stack.max();
+                if stack.is_empty() || (joining && (there.is_empty() || !there.same(&stack))) || (!joining && !there.is_empty()) {
+                    continue;
+                }
+                let n = stack.count.min(max - there.count.max(0));
+                if n > 0 {
+                    *there = Stack { count: there.count.max(0) + n, ..stack.clone() };
+                    stack.split(n);
+                }
+            }
+        }
+        if !stack.is_empty() {
+            self.dropped.push(stack);
+        }
     }
 
     /// `MerchantContainer.updateSellItem`: the offer the two payments buy,
@@ -302,14 +337,36 @@ impl Menu {
             self.refresh_result();
             return;
         }
+        if matches!(self.kind, MenuKind::Furnace(_)) && i == 2 {
+            self.took_result = true;
+        }
         if self.result_slot() == Some(i) {
-            if let MenuKind::Station(station, n, _) = self.kind {
+            if let MenuKind::Station(station, n, pick) = self.kind {
+                if let Some((recipe, _)) = crate::station::recipe(station, &self.slots[..n - 1], pick) {
+                    let with = self.slots[..n - 1].iter().filter(|s| !s.is_empty()).map(|s| s.item).collect();
+                    self.used.push((recipe, with));
+                }
                 crate::station::take(station, &mut self.slots[..n - 1]);
                 self.took_result = true;
             }
             if let Some((range, _)) = self.grid() {
-                for s in &mut self.slots[range] {
-                    s.split(1);
+                let left = self.making.as_ref().map(|r| r.leaves(&self.slots[range.clone()]));
+                if let Some(recipe) = self.making.clone() {
+                    self.used.push((recipe, self.slots[range.clone()].iter().filter(|s| !s.is_empty()).map(|s| s.item).collect()));
+                }
+                for (i, left) in range.zip(left.unwrap_or_default()) {
+                    self.slots[i].split(1);
+                    if left.is_empty() {
+                        continue;
+                    }
+                    let there = &mut self.slots[i];
+                    if there.is_empty() {
+                        *there = left;
+                    } else if there.same(&left) {
+                        there.count += left.count;
+                    } else {
+                        self.hand_back(left);
+                    }
                 }
             }
             self.refresh_result();
@@ -429,11 +486,11 @@ impl Menu {
                 let inputs = if station.makes_something() { n - 1 } else { n };
                 if i < n { self.move_to(&mut moving, n, n + 36, i >= inputs) } else { self.move_to(&mut moving, 0, inputs, false) }
             }
-            MenuKind::Furnace => match i {
+            MenuKind::Furnace(place) => match i {
                 2 => self.move_to(&mut moving, 3, 39, true),
                 0 | 1 => self.move_to(&mut moving, 3, 39, false),
                 _ => {
-                    if crate::smelting::smelts_to(moving.item, 0).is_some() {
+                    if crate::smelting::cooks(moving.item, place) {
                         self.move_to(&mut moving, 0, 1, false)
                     } else if crate::smelting::burn_time(moving.item).is_some() {
                         self.move_to(&mut moving, 1, 2, false)
@@ -851,9 +908,51 @@ mod tests {
     }
 
     #[test]
+    fn a_bucket_comes_back_empty_from_a_cake() {
+        let mut slots = vec![Stack::EMPTY; 46];
+        let row = |slots: &mut Vec<Stack>, at: usize, names: [&str; 3]| names.iter().enumerate().for_each(|(i, n)| slots[at + i] = Stack::new(item(n), 1));
+        row(&mut slots, 1, ["milk_bucket"; 3]);
+        row(&mut slots, 4, ["sugar", "egg", "sugar"]);
+        row(&mut slots, 7, ["wheat"; 3]);
+        let mut m = Menu::new(MenuKind::Crafting, slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());
+        m.refresh_result();
+        m.click(0, 0, 0);
+        assert_eq!(m.carried.item, item("cake"));
+        assert!(m.slots[1..4].iter().all(|s| *s == Stack::new(item("bucket"), 1)) && m.slots[4..10].iter().all(Stack::is_empty));
+        assert_eq!((m.used.len(), &*m.used[0].0.id, m.used[0].1.len()), (1, "cake", 9));
+        // Where more lies in the slot than was used, the bottle goes with the player's own things.
+        let mut slots = vec![Stack::EMPTY; 46];
+        slots[1] = Stack::new(item("honey_bottle"), 2);
+        slots[40] = Stack::new(item("glass_bottle"), 3);
+        let mut m = Menu::new(MenuKind::Crafting, slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());
+        m.refresh_result();
+        assert_eq!(m.slots[0], Stack::new(item("sugar"), 3));
+        m.click(0, 0, 0);
+        assert_eq!((m.slots[1].count, m.slots[40].count), (1, 4));
+    }
+
+    #[test]
+    fn limited_crafting_makes_only_what_is_known() {
+        let mut slots = vec![Stack::EMPTY; 46];
+        slots[1] = Stack::new(item("oak_log"), 1);
+        let mut m = Menu::new(MenuKind::Crafting, slots, Stack::EMPTY, Stack::EMPTY, false, DragState::default());
+        m.only = Some(HashSet::new());
+        m.refresh_result();
+        assert!(m.slots[0].is_empty());
+        m.only = Some(HashSet::from(["oak_planks".into()]));
+        m.refresh_result();
+        assert_eq!(m.slots[0].item, item("oak_planks"));
+        // Those that are in no book can always be made.
+        m.only = Some(HashSet::new());
+        (m.slots[1], m.slots[2]) = (Stack::new(item("paper"), 1), Stack::new(item("gunpowder"), 1));
+        m.refresh_result();
+        assert_eq!(m.slots[0].item, item("firework_rocket"));
+    }
+
+    #[test]
     fn a_furnace_takes_only_fuel_below_and_shift_click_sorts_items() {
         let (coal, iron, stone) = (item("coal"), item("raw_iron"), item("stone"));
-        let mut m = Menu::new(MenuKind::Furnace, vec![Stack::EMPTY; 39], Stack::new(stone, 1), Stack::EMPTY, false, DragState::default());
+        let mut m = Menu::new(MenuKind::Furnace(0), vec![Stack::EMPTY; 39], Stack::new(stone, 1), Stack::EMPTY, false, DragState::default());
         m.click(1, 0, 0);
         assert!(m.slots[1].is_empty(), "stone is not fuel");
         m.carried = Stack::EMPTY;

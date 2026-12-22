@@ -331,6 +331,8 @@ struct Member {
     fed: (i32, f32),
     /// Their health, as their connection last told them.
     health: f32,
+    /// The recipes they know.
+    book: crate::recipebook::Book,
 }
 
 /// A player as commands see them: uuid, entity id, name, how they are, where, and their experience.
@@ -349,7 +351,7 @@ pub struct PluginView {
 
 impl Member {
     fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
-        crate::playerdata::PlayerData { position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, world_seed, dim: self.dim }
+        crate::playerdata::PlayerData { position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, world_seed, dim: self.dim, book: self.book.clone() }
     }
 
     /// What they hold and wear, if anything.
@@ -697,6 +699,11 @@ impl Players {
     pub fn data_of(&self, uuid: Uuid) -> Option<crate::playerdata::PlayerData> {
         let seed = self.world_seed();
         self.members().get(&uuid).map(|m| m.data(seed))
+    }
+
+    /// Looks at, or changes, the recipes a player knows.
+    pub fn with_book<R>(&self, uuid: Uuid, what: impl FnOnce(&mut crate::recipebook::Book) -> R) -> Option<R> {
+        self.members().get_mut(&uuid).map(|m| what(&mut m.book))
     }
 
     /// Whether a player is in creative.
@@ -1079,6 +1086,7 @@ impl Players {
         let mut bed = None;
         let mut spawn_forced = false;
         let mut saved_dim = 0;
+        let mut book = crate::recipebook::Book::default();
         // A place saved in another world (one made again with another seed) would put them anywhere, even underground.
         let saved = saved.map(|mut data| {
             if data.world_seed.is_some_and(|seed| Some(seed) != self.world_seed()) {
@@ -1101,6 +1109,7 @@ impl Players {
             bed = data.bed.map(|(x, y, z)| (f64::from(x) + 0.5, f64::from(y) + 0.6, f64::from(z) + 0.5));
             spawn_forced = data.respawn_forced;
             saved_dim = data.dim;
+            book = data.book;
         }
         members.insert(
             uuid,
@@ -1138,6 +1147,7 @@ impl Players {
                 food: 20,
                 fed: (0, 0.0),
                 health: 20.0,
+                book,
             },
         );
         drop(members);
@@ -1319,6 +1329,14 @@ impl PlayerSlot<'_> {
 
     pub fn uuid(&self) -> Uuid {
         self.uuid
+    }
+
+    /// The items the player has that are not in `seen` yet (they are put in it), and in
+    /// how many places they have anything.
+    pub fn new_items(&self, seen: &mut std::collections::HashSet<i32>) -> (Vec<i32>, usize) {
+        let members = self.players.members();
+        let Some(m) = members.get(&self.uuid) else { return (Vec::new(), 0) };
+        (m.slots.values().filter_map(|s| crate::container::item_of(s)).filter(|i| seen.insert(*i)).collect(), m.slots.len())
     }
 
     /// Inventory slots the server changed, with what is in them now, for the client.
@@ -1858,7 +1876,7 @@ impl Drop for PlayerSlot<'_> {
         let announced = gone.as_ref().is_some_and(|m| m.announced);
         if let (Some(m), Some(dir)) = (&gone, self.players.data_dir()) {
             if m.announced {
-                let data = crate::playerdata::PlayerData { position: (m.motion.x, m.motion.y, m.motion.z), yaw: m.motion.yaw, pitch: m.motion.pitch, game_mode: m.game_mode, xp: m.xp, slots: m.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: m.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: m.spawn_forced, world_seed: self.players.world_seed(), dim: m.dim };
+                let data = m.data(self.players.world_seed());
                 if let Err(e) = data.save(&dir, self.uuid) {
                     warn!("could not save the data of {}: {e}", self.name);
                 }

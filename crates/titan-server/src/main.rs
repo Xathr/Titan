@@ -68,6 +68,7 @@ mod script;
 mod sculk;
 mod maps;
 mod raids;
+mod recipebook;
 mod statistics;
 mod advancements;
 mod spawns;

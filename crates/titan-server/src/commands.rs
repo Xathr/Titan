@@ -275,7 +275,7 @@ const HELP: [(&str, &str, &str, &str); 80] = [
     ("Player", "/spectate [target] [player]", "see with another's eyes (spectators)", ""),
     ("Player", "/spreadplayers <x z> <apart> <range> <teams together> <targets>", "scatter players or creatures", ""),
     ("Player", "/swing [targets] [hand]", "swing an arm", ""),
-    ("Player", "/recipe <give|take> <players> ...", "every recipe is known here already", ""),
+    ("Player", "/recipe <give|take> <players> <recipe|*>", "Put recipes in players' recipe books, or take them out", ""),
     ("Chat", "/playsound <sound> [source] [players] [x y z] [volume] [pitch]", "play a sound", ""),
     ("Chat", "/stopsound <players> [source] [sound]", "stop sounds", ""),
     ("Chat", "/trigger <objective> [add|set <value>]", "change a trigger score of your own", ""),
@@ -820,6 +820,9 @@ fn gamerule(command: &str, ctx: &Context<'_>) -> Vec<String> {
                 // What the client shows itself follows at once.
                 if rule == "immediate_respawn" {
                     server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event: 11, value: if now == "true" { 1.0 } else { 0.0 } }));
+                }
+                if rule == "limited_crafting" {
+                    server.players.broadcast_everywhere(crate::players::frame(&titan_protocol::packets::play::GameEvent { event: 12, value: if now == "true" { 1.0 } else { 0.0 } }));
                 }
                 if rule == "advance_time" {
                     server.players.broadcast_everywhere(server.time_frame());

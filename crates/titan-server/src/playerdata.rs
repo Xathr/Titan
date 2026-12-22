@@ -36,6 +36,8 @@ pub struct PlayerData {
     pub world_seed: Option<i64>,
     /// The dimension: 0 the overworld, 1 the nether.
     pub dim: u8,
+    /// The recipes they know.
+    pub book: crate::recipebook::Book,
 }
 
 impl PlayerData {
@@ -87,7 +89,7 @@ impl PlayerData {
         if !f64s.iter().all(|v| v.is_finite()) || !(0..=3).contains(&game_mode) {
             return None;
         }
-        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, respawn_forced: false, world_seed: Some(42), dim: 0 })
+        Some(Self { position: (f64s[0], f64s[1], f64s[2]), yaw, pitch, game_mode, xp, slots, bed: None, respawn_forced: false, world_seed: Some(42), dim: 0, book: Default::default() })
     }
 
     /// The player as the game saves one.
@@ -109,6 +111,7 @@ impl PlayerData {
             ("Dimension", Tag::String(dimension_name(self.dim).into())),
             ("UUID", Tag::IntArray(vec![(a >> 32) as i32, a as i32, (b >> 32) as i32, b as i32])),
             ("Inventory", Tag::List(inventory)),
+            ("recipeBook", self.book.to_nbt()),
         ]);
         if let (Some(seed), Tag::Compound(items)) = (self.world_seed, &mut tag) {
             items.push(("TitanWorldSeed".to_owned(), Tag::Long(seed)));
@@ -153,7 +156,7 @@ impl PlayerData {
             Some("minecraft:the_nether") => 1,
             Some("minecraft:the_end") => 2,
             _ => 0,
-        } })
+        }, book: crate::recipebook::Book::from_nbt(tag.get("recipeBook")) })
     }
 
     pub fn load(dir: &Path, uuid: Uuid) -> Option<Self> {
@@ -295,7 +298,7 @@ mod tests {
     use super::*;
 
     fn sample() -> PlayerData {
-        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0 }
+        PlayerData { position: (12.5, 70.0, -3.25), yaw: 90.0, pitch: -10.0, game_mode: 0, respawn_forced: false, xp: 0, slots: vec![(36, vec![1, 1, 0, 0]), (44, vec![64, 0xB2, 0x01, 1, 0, 0x05, 0xFF, 0xFF])], bed: None, world_seed: Some(42), dim: 0, book: Default::default() }
     }
 
     #[test]

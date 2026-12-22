@@ -1259,14 +1259,31 @@ fn insert(src: &Source, at: Cell, stack: &[u8]) {
     }
 }
 
-/// `/recipe`: every player's game has every recipe from the start here.
+/// `/recipe <give|take> <players> <recipe|*>`.
 pub fn recipe(src: &Source, r: &mut Reader<'_>) -> Deed {
-    let how = word(r, "give or take")?;
+    let give = match word(r, "give or take")? {
+        "give" => true,
+        "take" => false,
+        other => return Err(format!("! {other}? Use give or take")),
+    };
     let who = players(src, r)?;
-    match how {
-        "give" => Err(format!("! {} already know every recipe: Titan locks none of them", whom(&who))),
-        "take" => Err("! Titan locks no recipes, so none can be taken".to_owned()),
-        other => Err(format!("! {other}? Use give or take")),
+    let name = word(r, "The recipe, or *")?;
+    end(r)?;
+    let table = crate::crafting::table();
+    let which: Vec<usize> = if name == "*" { (0..table.list.len()).collect() } else { vec![table.named(name).ok_or_else(|| format!("! Unknown recipe: {name}"))?] };
+    let mut changed = Vec::new();
+    for b in &who {
+        let n = if give { crate::recipebook::learn(&src.shared, b.uuid, which.iter().copied()) } else { crate::recipebook::forget(&src.shared, b.uuid, &which) };
+        if n > 0 {
+            changed.push((n, b));
+        }
+    }
+    let total: usize = changed.iter().map(|c| c.0).sum();
+    let (did, to) = if give { ("Unlocked", "for") } else { ("Took", "from") };
+    match changed[..] {
+        [] => Err(if give { "! No new recipes were learned" } else { "! No recipes could be forgotten" }.to_owned()),
+        [(n, b)] => Ok((n as i32, format!("{did} {n} recipe(s) {to} {}", b.name))),
+        _ => Ok((total as i32, format!("{did} {total} recipe(s) {to} {} players", changed.len()))),
     }
 }
 

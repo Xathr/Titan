@@ -8777,8 +8777,8 @@ fn variety_only(m: &Mob) -> Vec<DataEntry> {
 /// (`DyeColor.getMixedColor`): what crafting the two dyes together makes, else one of them.
 fn mixed_colour(a: u8, b: u8, rng: &mut Rng) -> u8 {
     let dye = |c: u8| COLOURS.get(usize::from(c)).and_then(|name| crate::drops::item_named(&format!("{name}_dye")));
-    let crafted = dye(a).zip(dye(b)).and_then(|(x, y)| crate::crafting::craft(&[Some(x), Some(y)], 2, 1));
-    let made = crafted.and_then(|(item, _)| crate::drops::item_name(item)?.strip_suffix("_dye").and_then(|n| COLOURS.iter().position(|c| *c == n)));
+    let crafted = dye(a).zip(dye(b)).and_then(|(x, y)| crate::crafting::craft(&[crate::menu::Stack::new(x, 1), crate::menu::Stack::new(y, 1)], 2, &[]));
+    let made = crafted.and_then(|c| crate::drops::item_name(c.stack.item)?.strip_suffix("_dye").and_then(|n| COLOURS.iter().position(|c| *c == n)));
     match made {
         Some(c) => c as u8,
         None if rng.next() % 2 == 0 => a,

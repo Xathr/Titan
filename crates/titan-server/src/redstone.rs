@@ -1262,34 +1262,42 @@ fn craft(v: &View<'_>, p: Pos) {
     };
     let Some(mut items) = shared.world.entities().chest(p) else { return };
     items.resize(9, crate::blockentity::EMPTY.to_vec());
-    let grid: Vec<Option<i32>> = items.iter().map(|s| crate::container::item_of(s)).collect();
-    let Some((item, count)) = crate::crafting::craft(&grid, 3, 3) else {
+    let grid: Vec<crate::menu::Stack> = items.iter().map(|s| crate::menu::Stack::from_raw(s)).collect();
+    let full_maps = shared.maps.full(grid.iter().filter(|s| s.data.len() > 2).filter_map(|s| crate::maps::id_of(&s.to_raw())));
+    let Some(crafted) = crate::crafting::craft(&grid, 3, &full_maps) else {
         sound(shared, "block.crafter.fail", p, 1.0, 1.0);
         shared.players.broadcast_near(frame(&titan_protocol::packets::play::LevelEvent { event: 1050, pos: p, data: 0 }), p.0, p.2);
         return;
     };
-    for slot in items.iter_mut() {
-        let Some(used) = crate::container::item_of(slot) else { continue };
-        // A bucket in a recipe is given back empty.
-        let left = match crate::drops::item_name(used) {
-            Some("milk_bucket" | "water_bucket" | "lava_bucket") => crate::drops::item_named("bucket").map(|b| crate::drops::stack_of(b, 1)),
-            _ => None,
-        };
-        *slot = left.unwrap_or_else(|| crate::drops::one_less(slot).flatten().unwrap_or_else(|| crate::blockentity::EMPTY.to_vec()));
+    let mut out = vec![if crate::crafting::unfinished_map(&crafted.stack) { shared.maps.zoomed_out(&crafted.stack) } else { crafted.stack.clone() }];
+    // A bucket in a recipe comes out empty after what it made.
+    out.extend(crafted.recipe.leaves(&grid).into_iter().filter(|s| !s.is_empty()));
+    for slot in items.iter_mut().filter(|s| crate::container::item_of(s).is_some()) {
+        *slot = crate::drops::one_less(slot).flatten().unwrap_or_else(|| crate::blockentity::EMPTY.to_vec());
     }
     shared.world.entities().set_chest(p, items);
-    let made = crate::drops::stack_of(item, count);
     let front = add(p, face);
-    let into_container = shared.world.entities().chest(front).is_some_and(|mut theirs| {
-        let put = crate::hopper::put(&mut theirs, &made);
-        if put {
-            shared.world.entities().set_chest(front, theirs);
+    let mut thrown = false;
+    for made in out.iter().map(crate::menu::Stack::to_raw) {
+        let into_container = shared.world.entities().chest(front).is_some_and(|mut theirs| {
+            let put = crate::hopper::put(&mut theirs, &made);
+            if put {
+                shared.world.entities().set_chest(front, theirs);
+            }
+            put
+        });
+        if !into_container {
+            let at = (f64::from(p.0) + 0.5 + f64::from(face.0) * 0.7, f64::from(p.1) + 0.5 + f64::from(face.1) * 0.7, f64::from(p.2) + 0.5 + f64::from(face.2) * 0.7);
+            shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), at, (f64::from(face.0) * 0.1, f64::from(face.1) * 0.1, f64::from(face.2) * 0.1), made, 10);
+            thrown = true;
         }
-        put
-    });
-    if !into_container {
-        let at = (f64::from(p.0) + 0.5 + f64::from(face.0) * 0.7, f64::from(p.1) + 0.5 + f64::from(face.1) * 0.7, f64::from(p.2) + 0.5 + f64::from(face.2) * 0.7);
-        shared.drops.spawn_moving(&shared.players, shared.next_entity_id(), at, (f64::from(face.0) * 0.1, f64::from(face.1) * 0.1, f64::from(face.2) * 0.1), made, 10);
+    }
+    if thrown {
+        for (who, _, _, _, at, _) in shared.players.everyone().into_iter().filter(|e| e.3.dim == shared.dim) {
+            if (at.0 - f64::from(p.0) - 0.5).abs() < 8.8 && (at.2 - f64::from(p.2) - 0.5).abs() < 8.8 && at.1 < f64::from(p.1) + 9.0 && at.1 + 1.8 > f64::from(p.1) - 8.0 {
+                crate::advancements::award(shared, who, "crafter_recipe_crafted", &crate::advancements::Event { recipe: Some(&crafted.recipe.id), ..Default::default() });
+            }
+        }
     }
     v.set(p, &[("crafting", "true")]);
     shared.schedule(6, p);

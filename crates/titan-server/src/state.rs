@@ -515,12 +515,6 @@ impl Shared {
         }
     }
 
-    /// The recipes packet every joining player is sent, made once.
-    pub fn recipes(&self) -> &[u8] {
-        static BODY: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
-        BODY.get_or_init(crate::station::recipes_packet)
-    }
-
     /// Cooks in every furnace one tick and lights or darkens the ones that changed.
     pub fn tick_furnaces(&self) {
         let changed = self.world.entities().tick_furnaces(|p| self.world.is_resident(p.0 >> 4, p.2 >> 4));
@@ -615,6 +609,9 @@ impl Shared {
             let sign_gone = entities.get(pos).is_some() && !kind.is_some_and(|n| n.ends_with("_sign"));
             let chest_gone = entities.chest(pos).is_some() && !kind.is_some_and(crate::container::holds_items);
             let furnace_gone = entities.furnace(pos).is_some() && !kind.is_some_and(|n| crate::container::furnace_kind(n).is_some());
+            if furnace_gone {
+                crate::container::furnace_experience(self, pos, (f64::from(pos.0) + 0.5, f64::from(pos.1) + 0.5, f64::from(pos.2) + 0.5));
+            }
             if sign_gone || chest_gone || furnace_gone {
                 self.world.entities().remove(pos);
                 self.world.forget_encoding((pos.0 >> 4, pos.2 >> 4));

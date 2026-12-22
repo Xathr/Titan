@@ -197,6 +197,7 @@ pub fn tick(shared: &Arc<Shared>, now: i64) {
 /// Reads the data packs again, and has their `load` functions run.
 pub fn reload(shared: &Arc<Shared>) {
     let Some(dir) = shared.script.world() else { return };
+    let recipes = crate::crafting::table().version;
     let packs = super::packs::Packs::load(&dir);
     shared.advancements.set_pack(&packs.advancements);
     let (n, functions) = (packs.list.iter().filter(|p| p.1).count(), packs.functions.len());
@@ -209,6 +210,11 @@ pub fn reload(shared: &Arc<Shared>) {
         if let Some((uuid, _)) = shared.players.uuid_of(&name) {
             if let Some(id) = shared.players.entity_id_of(uuid) {
                 shared.players.send_to(id, shared.advancements.join_packet(uuid).into());
+                if crate::crafting::table().version != recipes {
+                    for told in crate::recipebook::told(shared, uuid) {
+                        shared.players.send_to(id, told);
+                    }
+                }
             }
         }
     }

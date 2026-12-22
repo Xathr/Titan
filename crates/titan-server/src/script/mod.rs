@@ -24,6 +24,7 @@ use std::sync::atomic::{AtomicI32, Ordering};
 pub use select::{Being, Who};
 use snbt::Reader;
 pub use function::{reload, run_for, tick as run_functions};
+pub use packs::{from_json, game_item_tag};
 pub use state::{Script, keep_forced};
 
 use crate::state::Shared;
