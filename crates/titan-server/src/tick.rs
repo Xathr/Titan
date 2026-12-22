@@ -94,6 +94,9 @@ pub async fn run(shared: Arc<Shared>) {
         shared.plugins.deliver_network(&shared);
         lap.mark("plugin network");
         shared.players.sync_entities();
+        for dim in shared.dimensions() {
+            crate::attributes::tick(&dim);
+        }
         shared.locator.tick(&shared, ticks);
         lap.mark("entity sync");
         if ticks % CLOCK_SYNC_TICKS == 0 {

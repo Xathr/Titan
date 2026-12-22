@@ -328,6 +328,13 @@ struct Member {
     effects_in: Vec<crate::effects::Effect>,
     /// How fast they dig, from their effects (1 normally).
     dig_speed: f32,
+    /// What their effects lay on their attributes, all of those as last worked out, and a
+    /// mark of what they were worked out from (0 to have them worked out afresh).
+    laid: Vec<(&'static str, crate::attributes::Laid)>,
+    sheet: crate::attributes::Sheet,
+    worked_from: u64,
+    /// Their health, hunger and effects, as their connection last told them, to be saved.
+    body: Option<crate::vitals::Body>,
     /// Seconds to set the player burning for (a blaze's fireball), for their connection to take.
     ignite: u32,
     /// How full the player is (as their connection last said), and food given
@@ -373,7 +380,7 @@ pub struct PluginView {
 
 impl Member {
     fn data(&self, world_seed: Option<i64>) -> crate::playerdata::PlayerData {
-        crate::playerdata::PlayerData { position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, world_seed, dim: self.dim, book: self.book.clone() }
+        crate::playerdata::PlayerData { position: (self.motion.x, self.motion.y, self.motion.z), yaw: self.motion.yaw, pitch: self.motion.pitch, game_mode: self.game_mode, xp: self.xp, slots: self.slots.iter().map(|(k, v)| (*k, v.clone())).collect(), bed: self.bed.map(|b| (b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32)), respawn_forced: self.spawn_forced, world_seed, dim: self.dim, book: self.book.clone(), body: self.body.clone() }
     }
 
     /// What they hold and wear, if anything.
@@ -417,6 +424,8 @@ const FLAT_SPAWN: (f64, f64, f64) = (0.5, crate::world::SURFACE_Y as f64, 0.5);
 pub struct Peer {
     pub entry: PlayerListEntry,
     pub spawn: SpawnPlayer,
+    /// What others see of their attributes, if any of it is not as usual.
+    pub attributes: Option<Vec<u8>>,
     /// Their sneaking, skin layers and so on.
     pub data: SetEntityData,
     /// What they hold and wear.
@@ -755,6 +764,57 @@ impl Players {
     /// Everyone here that can be pushed: who, where, and whether they are crouching.
     pub fn solid_bodies(&self) -> Vec<(Uuid, (f64, f64, f64), bool)> {
         self.members().iter().filter(|(_, m)| m.announced && self.sees(m) && m.game_mode != 3 && m.health > 0.0).map(|(id, m)| (*id, (m.motion.x, m.motion.y, m.motion.z), m.look.sneaking)).collect()
+    }
+
+    /// What an attribute of a player comes to.
+    pub fn attribute(&self, who: Uuid, name: &str) -> f64 {
+        match self.members().get(&who) {
+            Some(m) => m.sheet.value(name),
+            None => crate::attributes::Sheet::default().value(name),
+        }
+    }
+
+    /// All there is of one attribute of a player.
+    pub fn instance(&self, who: Uuid, which: usize) -> Option<crate::attributes::Instance> {
+        self.members().get(&who)?.sheet.0.get(&which).cloned()
+    }
+
+    /// What a player's attributes go by.
+    pub fn look_of(&self, who: Uuid) -> Option<crate::attributes::Look> {
+        self.members().get(&who).map(|m| crate::attributes::Look {
+            entity_id: m.entity_id,
+            gear: crate::attributes::SLOTS.map(|(_, key)| m.slots.get(&key.unwrap_or(36 + m.selected)).map_or(crate::menu::Stack::EMPTY, |raw| crate::menu::Stack::from_raw(raw))),
+            creative: m.game_mode == 1,
+            sprinting: m.look.sprinting,
+            sneaking: m.look.sneaking,
+            effects: m.laid.clone(),
+        })
+    }
+
+    /// Takes on a player's attributes as worked out; what they were before, if they are here.
+    pub fn set_sheet(&self, who: Uuid, sheet: &crate::attributes::Sheet) -> Option<crate::attributes::Sheet> {
+        let mut members = self.members();
+        let m = members.get_mut(&who).filter(|m| m.announced)?;
+        Some(if m.sheet == *sheet { sheet.clone() } else { std::mem::replace(&mut m.sheet, sheet.clone()) })
+    }
+
+    /// The players whose attributes may have changed since this was last asked.
+    pub fn changed_looks(&self) -> Vec<Uuid> {
+        use std::hash::{Hash, Hasher};
+        let mut changed = Vec::new();
+        for (who, m) in self.members().iter_mut().filter(|(_, m)| m.announced) {
+            let mut mark = std::collections::hash_map::DefaultHasher::new();
+            for (_, key) in crate::attributes::SLOTS {
+                m.slots.get(&key.unwrap_or(36 + m.selected)).hash(&mut mark);
+            }
+            (m.game_mode == 1, m.look.sprinting, m.look.sneaking).hash(&mut mark);
+            let mark = mark.finish().max(1);
+            if m.worked_from != mark {
+                m.worked_from = mark;
+                changed.push(*who);
+            }
+        }
+        changed
     }
 
     pub fn game_mode_of(&self, uuid: Uuid) -> Option<i32> {
@@ -1167,6 +1227,7 @@ impl Players {
         let mut spawn_forced = false;
         let mut saved_dim = 0;
         let mut book = crate::recipebook::Book::default();
+        let mut body = None;
         // A place saved in another world (one made again with another seed) would put them anywhere, even underground.
         let mut fresh = saved.is_none();
         let saved = saved.map(|mut data| {
@@ -1192,6 +1253,7 @@ impl Players {
             spawn_forced = data.respawn_forced;
             saved_dim = data.dim;
             book = data.book;
+            body = data.body;
         }
         members.insert(
             uuid,
@@ -1226,6 +1288,10 @@ impl Players {
                 asleep_since: None,
                 effects_in: Vec::new(),
                 dig_speed: 1.0,
+                laid: Vec::new(),
+                sheet: crate::attributes::Sheet::default(),
+                worked_from: 0,
+                body,
                 ignite: 0,
                 food: 20,
                 fed: (0, 0.0),
@@ -1375,6 +1441,47 @@ impl PlayerSlot<'_> {
         self.players.members().get_mut(&self.uuid).map(|m| std::mem::take(&mut m.effects_in)).unwrap_or_default()
     }
 
+    /// What an attribute of theirs comes to.
+    pub fn attribute(&self, name: &str) -> f64 {
+        self.players.attribute(self.uuid, name)
+    }
+
+    /// Whether a block is in their reach.
+    pub fn reaches(&self, block: (i32, i32, i32)) -> bool {
+        crate::building::within_reach(self.position(), block, self.attribute("block_interaction_range") - 4.5)
+    }
+
+    pub fn on_ground(&self) -> bool {
+        self.players.members().get(&self.uuid).is_none_or(|m| m.motion.on_ground)
+    }
+
+    /// Takes on what their effects lay on their attributes.
+    pub fn lay_effects(&self, laid: Vec<(&'static str, crate::attributes::Laid)>) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.laid = laid;
+            m.worked_from = 0;
+        }
+    }
+
+    /// Their game starts afresh (another dimension, or after dying) and has to be told of all their attributes again.
+    pub fn forget_attributes(&self) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.sheet = crate::attributes::Sheet::default();
+            m.worked_from = 0;
+        }
+    }
+
+    /// Their health, hunger and effects as they were saved.
+    pub fn body(&self) -> Option<crate::vitals::Body> {
+        self.players.members().get(&self.uuid).and_then(|m| m.body.clone())
+    }
+
+    pub fn set_body(&self, body: crate::vitals::Body) {
+        if let Some(m) = self.players.members().get_mut(&self.uuid) {
+            m.body = Some(body);
+        }
+    }
+
     /// How fast the player digs, from their effects.
     pub fn dig_speed(&self) -> f32 {
         self.players.members().get(&self.uuid).map_or(1.0, |m| m.dig_speed)
@@ -1485,7 +1592,7 @@ impl PlayerSlot<'_> {
     pub fn armour(&self) -> (f32, f32) {
         let members = self.players.members();
         let Some(m) = members.get(&self.uuid) else { return (0.0, 0.0) };
-        crate::combat::armour((5..=8u8).filter_map(|s| m.slots.get(&s)).filter_map(|raw| crate::container::item_of(raw)).filter_map(crate::drops::item_name))
+        (m.sheet.value("armor").floor() as f32, m.sheet.value("armor_toughness") as f32)
     }
 
     /// The names of what the player wears.
@@ -1787,6 +1894,7 @@ impl PlayerSlot<'_> {
                 spawn: SpawnPlayer { entity_id: m.entity_id, uuid: *id, x: m.motion.base[0], y: m.motion.base[1], z: m.motion.base[2], yaw: m.motion.base_yaw, pitch: m.motion.base_pitch },
                 data: SetEntityData { entity_id: m.entity_id, entries: m.look.entries() },
                 equipment: m.equipment(),
+                attributes: crate::attributes::seen_packet(&m.sheet, m.entity_id),
                 here: true,
             })
             .collect()
@@ -1936,6 +2044,7 @@ impl PlayerSlot<'_> {
                 },
                 data: SetEntityData { entity_id: m.entity_id, entries: m.look.entries() },
                 equipment: m.equipment(),
+                attributes: crate::attributes::seen_packet(&m.sheet, m.entity_id),
                 here: m.dim == mine,
             })
             .collect();

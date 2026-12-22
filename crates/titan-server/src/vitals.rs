@@ -5,6 +5,8 @@
 //! for it, and an empty stomach starves them down to half a heart.
 
 
+use crate::nbt::Tag;
+
 /// Full health, in half hearts.
 pub const MAX_HEALTH: f32 = 20.0;
 /// Lowest height before the world's edge starts to hurt.
@@ -31,11 +33,13 @@ pub struct Vitals {
     pub effects: crate::effects::Active,
     /// Extra hearts that take hits first (a golden apple's).
     absorption: f32,
+    /// The most health there can be.
+    most: f32,
 }
 
 impl Default for Vitals {
     fn default() -> Self {
-        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, effects: crate::effects::Active::default(), absorption: 0.0, hungry: true, dead: false, peak: None, timer: 0, age: 0 }
+        Self { health: MAX_HEALTH, food: 20, saturation: 5.0, exhaustion: 0.0, starving: false, effects: crate::effects::Active::default(), absorption: 0.0, most: MAX_HEALTH, hungry: true, dead: false, peak: None, timer: 0, age: 0 }
     }
 }
 
@@ -96,7 +100,7 @@ impl Vitals {
     /// Health back (regeneration, a potion of healing), up to full.
     pub fn heal(&mut self, amount: f32) {
         if !self.dead {
-            self.health = (self.health + amount).min(MAX_HEALTH);
+            self.health = (self.health + amount).min(self.most);
         }
     }
 
@@ -190,8 +194,8 @@ impl Vitals {
         self.age = self.age.wrapping_add(ticks);
         if peaceful && regen {
             let passed = |every: u32| self.age / every != before / every;
-            if self.health < MAX_HEALTH && passed(20) {
-                self.health = (self.health + 1.0).min(MAX_HEALTH);
+            if self.health < self.most && passed(20) {
+                self.health = (self.health + 1.0).min(self.most);
                 changed = true;
             }
             if self.food < 20 && passed(10) {
@@ -199,12 +203,12 @@ impl Vitals {
                 changed = true;
             }
         }
-        let can_heal = self.health > 0.0 && self.health < MAX_HEALTH;
+        let can_heal = self.health > 0.0 && self.health < self.most;
         if regen && self.saturation > 0.0 && can_heal && self.food >= 20 {
             self.timer += ticks;
             if self.timer >= 10 {
                 let spent = self.saturation.min(6.0);
-                self.health = (self.health + spent / 6.0).min(MAX_HEALTH);
+                self.health = (self.health + spent / 6.0).min(self.most);
                 self.exhaust(spent);
                 self.timer = 0;
                 changed = true;
@@ -212,7 +216,7 @@ impl Vitals {
         } else if regen && self.food >= 18 && can_heal {
             self.timer += ticks;
             if self.timer >= 80 {
-                self.health = (self.health + 1.0).min(MAX_HEALTH);
+                self.health = (self.health + 1.0).min(self.most);
                 self.exhaust(6.0);
                 self.timer = 0;
                 changed = true;
@@ -228,6 +232,70 @@ impl Vitals {
             self.timer = 0;
         }
         changed
+    }
+
+    /// Takes on the most health there can be. Returns whether there was more than that.
+    pub fn set_most(&mut self, most: f32) -> bool {
+        self.most = most.max(1.0);
+        let over = self.health > self.most;
+        self.health = self.health.min(self.most);
+        over
+    }
+
+    /// Fills up to the most there can be, as on coming back to life.
+    pub fn fill(&mut self) {
+        self.health = self.most;
+    }
+
+    /// All of it that is saved.
+    pub fn body(&self) -> Body {
+        Body { health: self.health, food: self.food, saturation: self.saturation, exhaustion: self.exhaustion, absorption: self.absorption, effects: self.effects.list().to_vec() }
+    }
+
+    /// As it was saved.
+    pub fn of(body: Body) -> Self {
+        let mut effects = crate::effects::Active::default();
+        for e in body.effects {
+            effects.add(e, &mut crate::effects::Outcome::default());
+        }
+        Self { health: body.health.clamp(0.0, 1024.0), food: body.food.clamp(0, 20), saturation: body.saturation.max(0.0), exhaustion: body.exhaustion.clamp(0.0, 40.0), absorption: body.absorption.max(0.0), dead: body.health <= 0.0, most: 1024.0, effects, ..Self::default() }
+    }
+}
+
+/// Health, hunger and effects, as they are saved.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Body {
+    pub health: f32,
+    pub food: i32,
+    pub saturation: f32,
+    pub exhaustion: f32,
+    pub absorption: f32,
+    pub effects: Vec<crate::effects::Effect>,
+}
+
+impl Body {
+    /// The fields the game keeps them in.
+    pub fn to_nbt(&self) -> Vec<(String, Tag)> {
+        let effects = self.effects.iter().filter_map(|e| Some(crate::nbt::compound([("id", Tag::String(format!("minecraft:{}", crate::effects::effect_name(e.id)?))), ("amplifier", Tag::Byte(e.amplifier as i8)), ("duration", Tag::Int(e.ticks)), ("show_icon", Tag::Byte(1))]))).collect();
+        [
+            ("Health", Tag::Float(self.health)),
+            ("foodLevel", Tag::Int(self.food)),
+            ("foodSaturationLevel", Tag::Float(self.saturation)),
+            ("foodExhaustionLevel", Tag::Float(self.exhaustion)),
+            ("AbsorptionAmount", Tag::Float(self.absorption)),
+            ("active_effects", Tag::List(effects)),
+        ]
+        .map(|(k, v)| (k.to_owned(), v))
+        .into()
+    }
+
+    pub fn from_nbt(tag: &Tag) -> Option<Self> {
+        let number = |key: &str| tag.get(key).and_then(crate::script::snbt::number).filter(|n| n.is_finite());
+        let effects = tag.get("active_effects").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|e| {
+            let whole = |key: &str| e.get(key).and_then(crate::script::snbt::number).unwrap_or(0.0) as i32;
+            Some(crate::effects::Effect { id: crate::effects::effect_id(e.get("id")?.as_str()?)?, amplifier: whole("amplifier") as u8, ticks: whole("duration") })
+        });
+        Some(Self { health: number("Health")? as f32, food: number("foodLevel").unwrap_or(20.0) as i32, saturation: number("foodSaturationLevel").unwrap_or(5.0) as f32, exhaustion: number("foodExhaustionLevel").unwrap_or(0.0) as f32, absorption: number("AbsorptionAmount").unwrap_or(0.0) as f32, effects: effects.collect() })
     }
 }
 

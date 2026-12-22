@@ -15,6 +15,7 @@ use uuid::Uuid;
 
 use super::snbt::{self, Reader};
 use super::{Cell, Res, Source, V3, bare, done, number, position, take, word};
+use crate::attributes::{ALL as ATTRIBUTES, Instance};
 use crate::nbt::{Tag, compound};
 use crate::state::Shared;
 
@@ -103,47 +104,13 @@ impl TickRate {
     }
 }
 
-/// An attribute changed by `/attribute`: its base, and what is laid on it (id, amount, and
-/// 0 added, 1 a share of the base, 2 a share of the whole).
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Attribute {
-    base: Option<f64>,
-    laid: Vec<(String, f64, i32)>,
-}
-
-impl Attribute {
-    /// What it comes to (`AttributeInstance.calculateValue`).
-    fn value(&self, usual: f64) -> f64 {
-        let of = |op: i32| self.laid.iter().filter(move |l| l.2 == op).map(|l| l.1);
-        let base = self.base.unwrap_or(usual) + of(0).sum::<f64>();
-        of(2).fold(base + of(1).map(|a| base * a).sum::<f64>(), |v, a| v * (1.0 + a))
-    }
-}
-
-/// The attributes Titan can change: name, the game's number, what a player usually has, the
-/// least and most it can be, and whether a player's, a creature's or both.
-/// (A player's game works out its own moves by these; the server goes by the rest itself.)
-const ATTRIBUTES: [(&str, i32, f64, f64, f64, bool, bool); 14] = [
-    ("movement_speed", 26, 0.1, 0.0, 1024.0, true, true),
-    ("scale", 30, 1.0, 0.0625, 16.0, true, true),
-    ("max_health", 23, 20.0, 1.0, 1024.0, false, true),
-    ("jump_strength", 19, 0.42, 0.0, 32.0, true, false),
-    ("gravity", 18, 0.08, -1.0, 1.0, true, false),
-    ("step_height", 33, 0.6, 0.0, 10.0, true, false),
-    ("safe_fall_distance", 29, 3.0, -1024.0, 1024.0, true, false),
-    ("fall_damage_multiplier", 14, 1.0, 0.0, 100.0, true, false),
-    ("sneaking_speed", 31, 0.3, 0.0, 1.0, true, false),
-    ("movement_efficiency", 25, 0.0, 0.0, 1.0, true, false),
-    ("water_movement_efficiency", 37, 0.0, 0.0, 1.0, true, false),
-    ("camera_distance", 11, 4.0, 0.0, 32.0, true, false),
-    ("name_tag_distance", 27, 64.0, 0.0, 512.0, true, true),
-    ("friction_modifier", 17, 1.0, 0.0, 2048.0, true, false),
-];
+/// The attributes `/attribute` can change on a creature. (Players have them all.)
+const OF_CREATURES: [&str; 4] = ["movement_speed", "scale", "max_health", "name_tag_distance"];
 
 #[derive(Default)]
 struct Kept {
     /// Attributes changed, by who and which.
-    attributes: HashMap<Uuid, BTreeMap<&'static str, Attribute>>,
+    attributes: HashMap<Uuid, BTreeMap<usize, Instance>>,
     tags: HashMap<Uuid, Vec<String>>,
     storage: BTreeMap<String, Tag>,
     markers: Vec<Marker>,
@@ -255,10 +222,10 @@ impl Script {
                 }
                 for a in list("attributes") {
                     let (Some(Tag::IntArray(u)), Some(name)) = (a.get("who"), a.get("id").and_then(Tag::as_str)) else { continue };
-                    let Some(known) = ATTRIBUTES.iter().find(|k| k.0 == name) else { continue };
+                    let Some(which) = crate::attributes::id_of(name) else { continue };
                     let who = Uuid::from_u128(u.iter().fold(0u128, |a, &p| (a << 32) | u128::from(p as u32)));
                     let laid = a.get("laid").and_then(Tag::as_list).unwrap_or(&[]).iter().filter_map(|l| Some((l.get("id")?.as_str()?.to_owned(), l.get("amount").and_then(snbt::number)?, l.get("operation").and_then(Tag::as_int)?))).collect();
-                    kept.attributes.entry(who).or_default().insert(known.0, Attribute { base: a.get("base").and_then(snbt::number), laid });
+                    kept.attributes.entry(who).or_default().insert(which, Instance { base: a.get("base").and_then(snbt::number), laid });
                 }
                 if let Some(Tag::Compound(all)) = root.get("locator_bar_icons") {
                     for (who, icon) in all {
@@ -344,7 +311,7 @@ impl Script {
             ("schedule", Tag::List(kept.schedule.iter().map(|(at, id)| compound([("at", Tag::Long(*at)), ("function", Tag::String(id.clone()))])).collect())),
             ("forced", Tag::List(kept.forced.iter().map(|(d, x, z)| Tag::IntArray(vec![i32::from(*d), *x, *z])).collect())),
             ("attributes", Tag::List(kept.attributes.iter().flat_map(|(who, all)| all.iter().map(|(name, a)| {
-                let mut f = vec![("who".to_owned(), ints(*who)), ("id".to_owned(), Tag::String((*name).to_owned())), ("laid".to_owned(), Tag::List(a.laid.iter().map(|l| compound([("id", Tag::String(l.0.clone())), ("amount", Tag::Double(l.1)), ("operation", Tag::Int(l.2))])).collect()))];
+                let mut f = vec![("who".to_owned(), ints(*who)), ("id".to_owned(), Tag::String(ATTRIBUTES[*name].name.to_owned())), ("laid".to_owned(), Tag::List(a.laid.iter().map(|l| compound([("id", Tag::String(l.0.clone())), ("amount", Tag::Double(l.1)), ("operation", Tag::Int(l.2))])).collect()))];
                 f.extend(a.base.map(|b| ("base".to_owned(), Tag::Double(b))));
                 Tag::Compound(f)
             }).collect::<Vec<_>>()).collect())),
@@ -448,19 +415,15 @@ impl Script {
         self.kept().forced.iter().filter(|f| f.0 == dim).map(|f| (f.1, f.2)).collect()
     }
 
-    /// What a player's attribute comes to, if it was changed.
-    pub fn attribute_of(&self, who: Uuid, name: &str) -> Option<f64> {
-        let known = ATTRIBUTES.iter().find(|k| k.0 == name)?;
-        self.kept().attributes.get(&who)?.get(known.0).map(|a| a.value(known.2).clamp(known.3, known.4))
+    /// What `/attribute` changed on someone.
+    pub fn attributes_of(&self, who: Uuid) -> BTreeMap<usize, Instance> {
+        self.kept().attributes.get(&who).cloned().unwrap_or_default()
     }
 
-    /// The packet that tells games of the attributes changed on someone, if any were.
+    /// The packet that tells games of the attributes changed on a creature, if any were.
     pub fn attribute_packet(&self, who: Uuid, entity_id: i32, usual: &dyn Fn(&str) -> Option<f64>) -> Option<Vec<u8>> {
         let all = self.kept().attributes.get(&who)?.clone();
-        let list: Vec<crate::effects::Attribute> = all.into_iter().filter_map(|(name, a)| {
-            let known = ATTRIBUTES.iter().find(|k| k.0 == name)?;
-            Some((known.1, a.base.or_else(|| usual(name)).unwrap_or(known.2), a.laid))
-        }).collect();
+        let list: Vec<crate::effects::Attribute> = all.into_iter().map(|(id, a)| (id as i32, a.base.or_else(|| usual(ATTRIBUTES[id].name)).unwrap_or(ATTRIBUTES[id].usual), a.laid)).collect();
         (!list.is_empty()).then(|| crate::effects::attribute_packet(entity_id, &list))
     }
 
@@ -672,27 +635,31 @@ pub fn middle(c: Cell) -> V3 {
 
 /// `/attribute <target> <attribute> <get|base|modifier> ...`.
 pub fn attribute(src: &Source, b: &super::Being, r: &mut Reader<'_>) -> Res<(i32, String)> {
-    let name = bare(word(r, "The attribute")?).trim_start_matches("generic.").trim_start_matches("player.").to_owned();
-    if crate::script::ATTRIBUTE_NAMES.iter().all(|n| *n != name) {
-        return Err(format!("! There is no attribute {name}"));
-    }
+    let name = word(r, "The attribute")?;
+    let Some(which) = crate::attributes::id_of(name) else { return Err(format!("! There is no attribute {name}")) };
+    let known = &ATTRIBUTES[which];
+    let name = known.name;
     let player = b.who == super::Who::Player;
     if !matches!(b.who, super::Who::Player | super::Who::Creature) {
         return Err(format!("! {} is not a valid entity for this command", b.name));
     }
-    let Some(known) = ATTRIBUTES.iter().find(|k| k.0 == name && if player { k.5 } else { k.6 }) else {
-        let can: Vec<&str> = ATTRIBUTES.iter().filter(|k| if player { k.5 } else { k.6 }).map(|k| k.0).collect();
-        return Err(format!("! Titan does not change {name} on {} (it does: {})", if player { "players" } else { "creatures" }, can.join(", ")));
-    };
+    if !player && !OF_CREATURES.contains(&name) {
+        return Err(format!("! Titan does not change {name} on creatures (it does: {})", OF_CREATURES.join(", ")));
+    }
+    if player && matches!(name, "flying_speed" | "follow_range" | "spawn_reinforcements" | "tempt_range") {
+        return Err(format!("! Entity {} has no attribute {name}", b.name));
+    }
     let home = b.home(src);
-    let usual = if player { known.2 } else { home.mobs.usual(b.id, known.0).unwrap_or(known.2) };
+    let usual = if player { known.usual } else { home.mobs.usual(b.id, name).unwrap_or(known.usual) };
     let script = &src.shared.script;
-    let now = script.kept().attributes.get(&b.uuid).and_then(|a| a.get(known.0)).cloned().unwrap_or_default();
+    let own = script.kept().attributes.get(&b.uuid).and_then(|a| a.get(&which)).cloned().unwrap_or_default();
+    // What a player wears, holds and is under is laid on too.
+    let now = if player { home.players.instance(b.uuid, which).unwrap_or_else(|| own.clone()) } else { own.clone() };
     let scaled = |r: &mut Reader<'_>, v: f64| -> Res<i32> { Ok((v * super::maybe(r, "The scale", 1.0f64)?) as i32) };
-    let mut new = now.clone();
+    let mut new = own.clone();
     let line = match word(r, "get, base or modifier")? {
         "get" => {
-            let v = now.value(usual).clamp(known.3, known.4);
+            let v = now.value(usual).clamp(known.least, known.most);
             return Ok((scaled(r, v)?, format!("Value of attribute {name} for entity {} is {v}", b.name)));
         }
         "base" => match word(r, "get, set or reset")? {
@@ -742,7 +709,9 @@ pub fn attribute(src: &Source, b: &super::Being, r: &mut Reader<'_>) -> Res<(i32
                     format!("Added modifier {id} to attribute {name} for entity {}", b.name)
                 }
                 "remove" => {
-                    new.laid.remove(at.ok_or_else(missing)?);
+                    at.ok_or_else(missing)?;
+                    let at = own.laid.iter().position(|l| l.0 == id).ok_or_else(|| format!("! Modifier {id} on {} comes from what they hold, wear or are under", b.name))?;
+                    new.laid.remove(at);
                     format!("Removed modifier {id} from attribute {name} for entity {}", b.name)
                 }
                 other => return Err(format!("! {other}? Use add, remove or value")),
@@ -751,16 +720,18 @@ pub fn attribute(src: &Source, b: &super::Being, r: &mut Reader<'_>) -> Res<(i32
         other => return Err(format!("! {other}? Use get, base or modifier")),
     };
     super::end(r)?;
-    let value = new.value(usual).clamp(known.3, known.4);
-    script.change(|k| k.attributes.entry(b.uuid).or_default().insert(known.0, new.clone()));
-    if !player {
-        home.mobs.set_attribute(b.id, known.0, value);
+    let value = new.value(usual).clamp(known.least, known.most);
+    script.change(|k| k.attributes.entry(b.uuid).or_default().insert(which, new.clone()));
+    if player {
+        crate::attributes::refresh(&home, b.uuid);
+    } else {
+        home.mobs.set_attribute(b.id, name, value);
+        if let Some(packet) = script.attribute_packet(b.uuid, b.id, &|n| home.mobs.usual(b.id, n)) {
+            home.players.broadcast(packet.into());
+        }
     }
-    if let Some(packet) = script.attribute_packet(b.uuid, b.id, &|n| home.mobs.usual(b.id, n)) {
-        home.players.broadcast(packet.into());
-    }
-    if new == Attribute::default() {
-        script.change(|k| k.attributes.get_mut(&b.uuid).map(|a| a.remove(known.0)));
+    if new == Instance::default() {
+        script.change(|k| k.attributes.get_mut(&b.uuid).map(|a| a.remove(&which)));
     }
     Ok((1, line))
 }

@@ -67,11 +67,12 @@ impl Hotbar {
     }
 }
 
-pub fn within_reach(feet: (f64, f64, f64), block: (i32, i32, i32)) -> bool {
+/// Whether a block is in reach of a player whose reach is `further` than the usual.
+pub fn within_reach(feet: (f64, f64, f64), block: (i32, i32, i32), further: f64) -> bool {
     let dx = f64::from(block.0) + 0.5 - feet.0;
     let dy = f64::from(block.1) + 0.5 - (feet.1 + EYE_HEIGHT);
     let dz = f64::from(block.2) + 0.5 - feet.2;
-    dx * dx + dy * dy + dz * dz <= MAX_REACH * MAX_REACH
+    dx * dx + dy * dy + dz * dz <= (MAX_REACH + further).max(0.0).powi(2)
 }
 
 /// Tells one player what a block really is, undoing whatever their client
@@ -95,7 +96,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
     let mode = slot.game_mode();
     let pos = action.pos;
     // Hitting a note block in survival plays it.
-    if mode == 0 && action.action == BlockAction::StartDestroy && within_reach(slot.position(), pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "note_block") {
+    if mode == 0 && action.action == BlockAction::StartDestroy && slot.reaches(pos) && shared.world.block_at(pos.0, pos.1, pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "note_block") {
         crate::redstone::play_note(shared, pos);
     }
     // Survival digging takes the time the game says it does for this block and tool.
@@ -108,9 +109,16 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         let block = shared.world.block_at(pos.0, pos.1, pos.2).map(|s| shared.world.blocks().name_of(s));
         if let Some(block) = block.filter(|b| crate::mining::breakable(b)) {
             let tool = slot.held_item().and_then(crate::drops::item_name);
-            let ticks = crate::mining::break_ticks_with(block, tool, crate::enchant::level(&slot.held_stack(), "efficiency"));
             // Haste digs faster and mining fatigue slower, as the player's own game reckons.
-            let ticks = if ticks == 0 { 0 } else { (ticks as f32 / slot.dig_speed()).round() as u32 };
+            let by = slot.dig_speed() * slot.attribute("block_break_speed") as f32;
+            let progress = crate::mining::progress(block, tool, slot.attribute("mining_efficiency") as f32, by);
+            // Under water and off the ground it goes slower. (They may be out of it again by
+            // the end, so only blocks that break at once are held to it.)
+            let (x, y, z) = slot.position();
+            let eyes = shared.world.block_at_resident(x.floor() as i32, (y + EYE_HEIGHT).floor() as i32, z.floor() as i32);
+            let wet = eyes.and_then(|s| shared.world.blocks().fluid_of(s)).is_some_and(|f| f.0 == crate::fluid::Fluid::Water);
+            let hindered = if wet { slot.attribute("submerged_mining_speed") as f32 } else { 1.0 } * if slot.on_ground() { 1.0 } else { 0.2 };
+            let ticks = crate::mining::ticks(progress * if action.action == BlockAction::StartDestroy { hindered } else { 1.0 });
             match action.action {
                 // Things that break at once (plants, torches) go on the first packet.
                 BlockAction::StartDestroy if ticks == 0 => breaks_now = true,
@@ -166,7 +174,7 @@ pub fn handle_action(shared: &Shared, slot: &PlayerSlot<'_>, action: &PlayerActi
         BlockAction::StartDestroy | BlockAction::StopDestroy => {
             slot.stop_dig();
             let allowed = World::in_bounds(pos.0, pos.1, pos.2)
-                && within_reach(slot.position(), pos)
+                && slot.reaches(pos)
                 && shared
                     .world
                     .block_at(pos.0, pos.1, pos.2)
@@ -509,7 +517,7 @@ pub fn handle_use(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click
         return;
     }
     // A bell rings when struck, and the villages hear it.
-    if !click.off_hand && clicked == "bell" && within_reach(slot.position(), click.pos) {
+    if !click.off_hand && clicked == "bell" && slot.reaches(click.pos) {
         shared.mobs.ring_bell(shared, click.pos, i32::from(click.face));
         shared.statistics.one(slot.uuid(), "bell_ring");
         acknowledge(shared, slot, click.sequence);
@@ -586,7 +594,7 @@ fn use_vehicle(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> boo
     let Some(held) = slot.held_item().and_then(crate::drops::item_name).filter(|n| *n == "minecart" || n.ends_with("_boat") || n.ends_with("_raft")) else { return false };
     let Some((dx, dy, dz)) = face_offset(click.face) else { return false };
     let beside = (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz);
-    if !within_reach(slot.position(), click.pos) || !shared.vehicles.place(shared, held, click.pos, beside, slot.rotation().0) {
+    if !slot.reaches(click.pos) || !shared.vehicles.place(shared, held, click.pos, beside, slot.rotation().0) {
         return false;
     }
     if slot.spends() {
@@ -599,7 +607,7 @@ fn use_vehicle(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> boo
 /// A trial key used on a vault.
 fn use_key(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
     let Some(key) = slot.held_item().and_then(crate::drops::item_name).filter(|n| matches!(*n, "trial_key" | "ominous_trial_key")) else { return false };
-    if !within_reach(slot.position(), click.pos) || !shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "vault") {
+    if !slot.reaches(click.pos) || !shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| shared.world.blocks().name_of(s) == "vault") {
         return false;
     }
     if shared.vaults.open(shared, click.pos, slot.uuid(), key) && slot.spends() {
@@ -611,7 +619,7 @@ fn use_key(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
 
 /// An end crystal put on obsidian or bedrock.
 fn use_crystal(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool {
-    if slot.held_item().and_then(crate::drops::item_name) != Some("end_crystal") || !within_reach(slot.position(), click.pos) || !shared.fight.place_crystal(shared, click.pos) {
+    if slot.held_item().and_then(crate::drops::item_name) != Some("end_crystal") || !slot.reaches(click.pos) || !shared.fight.place_crystal(shared, click.pos) {
         return false;
     }
     if slot.spends() {
@@ -633,7 +641,7 @@ fn use_frame(shared: &Shared, slot: &PlayerSlot<'_>, click: &UseItemOn) -> bool 
     // (An armor stand takes the place of grass, as a block does.)
     let soft = held == "armor_stand" && shared.world.block_at(click.pos.0, click.pos.1, click.pos.2).is_some_and(|s| replaceable(shared.world.blocks().name_of(s)));
     let beside = if soft { click.pos } else { (click.pos.0 + dx, click.pos.1 + dy, click.pos.2 + dz) };
-    if !within_reach(slot.position(), click.pos) || slot.game_mode() == 2 || !shared.props.place(shared, &slot.held_stack().to_raw(), beside, click.face, slot.rotation().0) {
+    if !slot.reaches(click.pos) || slot.game_mode() == 2 || !shared.props.place(shared, &slot.held_stack().to_raw(), beside, click.face, slot.rotation().0) {
         return false;
     }
     if slot.spends() {
@@ -731,7 +739,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
     // (made by the terrain, or by an older version) gets an empty one.
     let name = blocks.name_of(state);
     let has_window = matches!(name, "chest" | "trapped_chest" | "crafting_table" | "ender_chest") || crate::container::furnace_kind(name).is_some() || crate::container::box_of(name).is_some() || crate::container::bench_of(name).is_some();
-    if has_window && within_reach(slot.position(), click.pos) {
+    if has_window && slot.reaches(click.pos) {
         if let Some(stat) = statistic_of(name) {
             shared.statistics.one(slot.uuid(), stat);
         }
@@ -752,7 +760,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
         }
         return true;
     }
-    if crate::script::blocks::is_command_block(name) && crate::script::blocks::may(slot) && within_reach(slot.position(), click.pos) {
+    if crate::script::blocks::is_command_block(name) && crate::script::blocks::may(slot) && slot.reaches(click.pos) {
         crate::script::blocks::open(shared, slot, click.pos);
         return true;
     }
@@ -760,7 +768,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
     // Redstone parts set by hand: a repeater's delay, a comparator's mode, a
     // note block's note, a daylight detector turned night-side up, dust as a
     // dot or a cross.
-    if within_reach(slot.position(), click.pos) {
+    if slot.reaches(click.pos) {
         let changed = match def.name.as_str() {
             "repeater" => {
                 let next = match def.get(state, "delay") { Some("1") => "2", Some("2") => "3", Some("3") => "4", _ => "1" };
@@ -804,7 +812,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
             return true;
         }
     }
-    if is_sign(blocks, state) && shared.world.entities().get(click.pos).is_some_and(|s| !s.waxed) && within_reach(slot.position(), click.pos) {
+    if is_sign(blocks, state) && shared.world.entities().get(click.pos).is_some_and(|s| !s.waxed) && slot.reaches(click.pos) {
         shared.players.send_to(slot.entity_id(), frame(&OpenSignEditor { pos: click.pos, front: true }));
         return true;
     }
@@ -814,7 +822,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
         "powered"
     } else if def.name.ends_with("_button") {
         // A button stays pressed for a moment, then pops back out.
-        if within_reach(slot.position(), click.pos) && def.get(state, "powered") == Some("false") {
+        if slot.reaches(click.pos) && def.get(state, "powered") == Some("false") {
             let _ = shared.edit_block(click.pos, def.with(state, &[("powered", "true")]));
             shared.schedule(if def.name.contains("stone") { 20 } else { 30 }, click.pos);
         }
@@ -822,7 +830,7 @@ fn interact(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotbar, click: &Use
     } else {
         return false;
     };
-    if !within_reach(slot.position(), click.pos) {
+    if !slot.reaches(click.pos) {
         return false;
     }
     let flipped = if def.get(state, property) == Some("true") { "false" } else { "true" };
@@ -852,7 +860,7 @@ fn try_place(
     let held = blocks.state_for_item(slot.held_item()?)?;
     let (cx, cy, cz) = click.pos;
     let clicked = shared.world.block_at(cx, cy, cz)?;
-    if blocks.is_air(clicked) || !within_reach(slot.position(), click.pos) {
+    if blocks.is_air(clicked) || !slot.reaches(click.pos) {
         return None;
     }
     let (yaw, pitch) = slot.rotation();
@@ -878,7 +886,7 @@ fn try_place(
     let existing = shared.world.block_at(x, y, z)?;
     let replaced = replaceable(blocks.name_of(existing)).then(|| blocks.name_of(existing).to_owned());
     let free = blocks.is_air(existing) || blocks.fluid_of(existing).is_some() || replaced.is_some() || placement.pos == click.pos;
-    let ok = free && within_reach(slot.position(), placement.pos);
+    let ok = free && slot.reaches(placement.pos);
     if !ok
         || !supported(shared, placement.pos, placement.state, false)
         || !shared.world.block_at(x, y - 1, z).is_none_or(|below| placement::ground_suits(blocks.name_of(placement.state), blocks.name_of(below)))
@@ -963,7 +971,7 @@ fn is_sign(blocks: &crate::world::WorldBlocks, state: u16) -> bool {
 
 /// The player finished writing on a sign.
 pub fn handle_sign_update(shared: &Shared, slot: &PlayerSlot<'_>, update: &UpdateSign) {
-    if slot.game_mode() >= 2 || !within_reach(slot.position(), update.pos) {
+    if slot.game_mode() >= 2 || !slot.reaches(update.pos) {
         return;
     }
     let lines: [String; 4] = std::array::from_fn(|i| update.lines[i].chars().filter(|c| !c.is_control()).take(crate::blockentity::MAX_LINE).collect());
@@ -997,12 +1005,12 @@ mod tests {
     #[test]
     fn reach_is_measured_from_the_eyes() {
         let feet = (0.5, -60.0, 0.5);
-        assert!(within_reach(feet, (0, -61, 0)));
-        assert!(within_reach(feet, (5, -60, 0)));
-        assert!(!within_reach(feet, (20, -60, 0)));
-        assert!(!within_reach(feet, (0, 40, 0)));
+        assert!(within_reach(feet, (0, -61, 0), 0.0));
+        assert!(within_reach(feet, (5, -60, 0), 0.0));
+        assert!(!within_reach(feet, (20, -60, 0), 0.0));
+        assert!(!within_reach(feet, (0, 40, 0), 0.0));
         // Eight blocks straight up from the eyes is just reachable.
-        assert!(within_reach((0.5, 0.0, 0.5), (0, 8, 0)));
-        assert!(!within_reach((0.5, 0.0, 0.5), (0, 12, 0)));
+        assert!(within_reach((0.5, 0.0, 0.5), (0, 8, 0), 0.0));
+        assert!(!within_reach((0.5, 0.0, 0.5), (0, 12, 0), 0.0));
     }
 }

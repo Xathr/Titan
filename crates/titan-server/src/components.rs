@@ -86,7 +86,7 @@ fn effects() -> &'static [String] {
 
 fn attributes() -> &'static [String] {
     static LIST: OnceLock<Vec<String>> = OnceLock::new();
-    LIST.get_or_init(|| full(crate::script::ATTRIBUTE_NAMES.iter().map(|e| (*e).to_owned())))
+    LIST.get_or_init(|| full(crate::attributes::ALL.iter().map(|e| e.name.to_owned())))
 }
 
 fn kinds() -> &'static [String] {

@@ -298,7 +298,7 @@ fn within(v: &Value, n: f64) -> bool {
 }
 
 /// A value that goes by an enchantment's level.
-fn by_level(v: &Value, level: i32) -> f64 {
+pub fn by_level(v: &Value, level: i32) -> f64 {
     let f = |k: &str| v[k].as_f64().unwrap_or(0.0);
     let l = f64::from(level);
     match kind(v) {

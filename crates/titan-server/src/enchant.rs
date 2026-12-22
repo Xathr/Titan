@@ -262,6 +262,12 @@ pub fn of(stack: &Stack) -> Vec<(i32, i32)> {
     out
 }
 
+/// The enchantments at work on a stack: not those an enchanted book only stores.
+pub fn on(stack: &Stack) -> Vec<(i32, i32)> {
+    // (Most stacks have no data at all.)
+    if matches!(stack.data[..], [] | [0, 0]) || crate::drops::item_name(stack.item) == Some("enchanted_book") { Vec::new() } else { of(stack) }
+}
+
 /// The level of one enchantment on a stack, 0 if it has none.
 pub fn level(stack: &Stack, name: &str) -> i32 {
     let Some(e) = named(name) else { return 0 };

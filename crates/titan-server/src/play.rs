@@ -331,6 +331,7 @@ where
             if let Some(equipment) = &peer.equipment {
                 encode_typed(&mut out, equipment)?;
             }
+            out.extend_from_slice(peer.attributes.as_deref().unwrap_or_default());
         }
     }
     if slot.xp() > 0 {
@@ -355,11 +356,25 @@ where
     if let Some(pace) = shared.script.rate.join_packet() {
         encode_typed(&mut out, &pace)?;
     }
-    // Attributes changed by `/attribute`: the player's own, and those of everyone here.
-    for being in crate::script::select::everyone(&shared).into_iter().filter(|b| b.dim == shared.dim) {
-        out.extend(shared.script.attribute_packet(being.uuid, being.id, &|_| None).unwrap_or_default());
+    creature_attributes(&shared, &mut out);
+    // Their health, hunger and effects are as they left them.
+    let mut vitals = slot.body().map(crate::vitals::Vitals::of).unwrap_or_default();
+    vitals.hungry = shared.config.hunger;
+    for e in vitals.effects.list() {
+        out.extend(crate::effects::show(slot.entity_id(), e));
     }
+    slot.lay_effects(vitals.effects.laid());
+    slot.set_dig_speed(vitals.effects.dig_speed());
+    slot.set_veiled(vitals.effects.has(crate::effects::id::INVISIBILITY), vitals.effects.has(crate::effects::id::GLOWING));
+    crate::attributes::refresh(&shared, slot.uuid());
+    vitals.set_most(slot.attribute("max_health") as f32);
     w.write_all(&out).await.map_err(ProtocolError::from)?;
+    if vitals.absorption() > 0.0 {
+        write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: slot.entity_id(), entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
+    }
+    if slot.body().is_some() {
+        send_health(w, &shared, slot, &vitals).await?;
+    }
     let from = slot.address().map_or_else(String::new, |a| format!(" from {}", a.ip()));
     info!("§a+ §f{name}§r joined the game§7{from} ({}/{} online)", shared.players.online(), shared.players.max());
     let (x, y, z) = slot.position();
@@ -391,8 +406,6 @@ where
     // Chunks a spectator goes without, where the rules keep them from having new ones made.
     let mut withheld: Vec<(i32, i32)> = Vec::new();
     let mut hotbar = Hotbar::default();
-    let mut vitals = crate::vitals::Vitals::default();
-    vitals.hungry = shared.config.hunger;
     // What was come across that teaches recipes.
     let mut found = crate::recipebook::Found::default();
     let mut been_in_water = false;
@@ -576,7 +589,7 @@ where
                                 crate::movement::Verdict::Fine => crate::movement::Verdict::Fine,
                                 _ if shared.vehicles.ridden_by(slot.uuid()).is_some() || shared.mobs.ridden_by(slot.uuid()).is_some() => crate::movement::Verdict::Fine,
                                 // Another size or step than usual: the server's own replay of the move does not hold.
-                                _ if ["scale", "step_height"].iter().any(|a| shared.script.attribute_of(slot.uuid(), a).is_some()) => crate::movement::Verdict::Fine,
+                                _ if slot.attribute("scale") != 1.0 || slot.attribute("step_height") != 0.6 => crate::movement::Verdict::Fine,
                                 refused => refused,
                             }
                         }
@@ -729,11 +742,9 @@ where
                                     n if n.ends_with("_bed") => 0.5,
                                     _ => 1.0,
                                 };
-                                // Jump boost lets each level fall a block further unharmed.
-                                let safe = 3.0 + vitals.effects.amplifier(crate::effects::id::JUMP_BOOST).map_or(0.0, |a| f64::from(a) + 1.0) - if spike { 2.5 } else { 0.0 };
-                                // And `/attribute` may set both.
-                                let safe = safe - 3.0 + shared.script.attribute_of(slot.uuid(), "safe_fall_distance").unwrap_or(3.0);
-                                let multiplier = multiplier * shared.script.attribute_of(slot.uuid(), "fall_damage_multiplier").unwrap_or(1.0);
+                                // (Jump boost lets each level fall a block further unharmed.)
+                                let safe = slot.attribute("safe_fall_distance") - if spike { 2.5 } else { 0.0 };
+                                let multiplier = multiplier * slot.attribute("fall_damage_multiplier");
                                 let fell = vitals.fallen(y);
                                 let damage = vitals.moved_onto(y, mv.on_ground, soft || !shared.rules.on(crate::gamerules::rule::FALL_DAMAGE) && y > -64.0, safe, multiplier);
                                 // A hard landing throws up dust from the block landed on, more the further the fall,
@@ -992,9 +1003,10 @@ where
                                 _ => false,
                             };
                             // A swing made before the weapon has recovered is weaker (`Player.attack`).
-                            let strength = if old { 1.0 } else { crate::combat::charge(last_attack.elapsed().as_secs_f32(), crate::combat::attack_cooldown(item)) };
+                            let recovered = if old { 1.0 } else { crate::combat::recovered(last_attack.elapsed().as_secs_f32(), slot.attribute("attack_speed") as f32) };
+                            let strength = crate::combat::charge(recovered);
                             last_attack = Instant::now();
-                            let full = strength > 0.9;
+                            let full = recovered > 0.9;
                             // A full swing while sprinting knocks further.
                             let sprint_blow = full && slot.is_sprinting();
                             // A full one while falling is a critical hit: not sprinting, not blinded,
@@ -1002,9 +1014,9 @@ where
                             let falling = last_move.is_some_and(|(_, on_ground)| !on_ground) && vitals.is_falling();
                             // (1.8 let a sprinting player strike one too.)
                             let critical = full && falling && (old || !slot.is_sprinting()) && !vitals.effects.has(crate::effects::id::BLINDNESS);
-                            // Strength adds to a hit and weakness takes from it.
-                            let damage = if old { crate::combat::old_attack_damage(item) } else { crate::combat::attack_damage(item) };
-                            let base = (damage + vitals.effects.attack_bonus()).max(0.0) * strength * if critical { 1.5 } else { 1.0 };
+                            // (Strength adds to a hit and weakness takes from it.)
+                            let damage = if old { (crate::combat::old_attack_damage(item) + vitals.effects.attack_bonus()).max(0.0) } else { slot.attribute("attack_damage") as f32 };
+                            let base = damage * strength * if critical { 1.5 } else { 1.0 };
                             // A full swing of a sword, on the ground and moving no faster than a walk, sweeps.
                             let walking = stride.is_some_and(|(_, at, across, on_ground)| on_ground && (at.elapsed() > std::time::Duration::from_millis(100) || across < 0.25));
                             let sweep = !old && full && !critical && !sprint_blow && walking && item.is_some_and(|n| n.ends_with("_sword"));
@@ -1018,7 +1030,7 @@ where
                                 // Another player, if fighting is allowed and they are in reach.
                                 if let Some((target, at)) = shared.players.target_by_entity(hit.entity_id).filter(|(id, _)| *id != slot.uuid()) {
                                     let (dx, dy, dz) = (at.0 - me.0, at.1 - me.1, at.2 - me.2);
-                                    if (dx * dx + dy * dy + dz * dz).sqrt() <= crate::mobs::ATTACK_REACH {
+                                    if (dx * dx + dy * dy + dz * dz).sqrt() <= crate::mobs::ATTACK_REACH + slot.attribute("entity_interaction_range") - 3.0 {
                                         let victim = shared.players.name_of_uuid(target).unwrap_or_default();
                                         // Teammates with friendly fire off, or a plugin, may stop the blow.
                                         if shared.scoreboard.may_hurt(slot.name(), &victim) && !(shared.plugins.wants("on_attack") && shared.plugins.on_attack(&shared, slot.name(), &victim)) {
@@ -1066,7 +1078,7 @@ where
                         let mut r = titan_protocol::Reader::new(&packet.body);
                         let wanted = if packet.id == serverbound::PICK_ITEM_FROM_BLOCK {
                             let pos = titan_protocol::packets::play::unpack_position(r.read_i64()?);
-                            building::within_reach(slot.position(), pos).then(|| shared.world.block_at(pos.0, pos.1, pos.2)).flatten().and_then(|state| crate::drops::item_of_block(shared.world.blocks().name_of(state)))
+                            slot.reaches(pos).then(|| shared.world.block_at(pos.0, pos.1, pos.2)).flatten().and_then(|state| crate::drops::item_of_block(shared.world.blocks().name_of(state)))
                         } else {
                             let entity = r.read_varint()?;
                             shared.props.picked(entity).or_else(|| shared.mobs.spawn_egg(entity))
@@ -1103,6 +1115,10 @@ where
                         }
                         if command.action == 0 && vitals.is_dead() {
                             vitals.revive();
+                            slot.lay_effects(Vec::new());
+                            crate::attributes::refresh(&shared, slot.uuid());
+                            vitals.set_most(slot.attribute("max_health") as f32);
+                            vitals.fill();
                             shared.plugins.on_respawn(&shared, name);
                             // Back to their bed if it is still there, or to the world's spawn: in the overworld.
                             let bed = slot.bed().filter(|b| slot.spawn_forced() || home.world.block_at(b.0.floor() as i32, b.1.floor() as i32, b.2.floor() as i32).is_some_and(|s| home.world.blocks().name_of(s).ends_with("_bed")));
@@ -1438,7 +1454,7 @@ where
                             harm.feel(heat, if heat >= 4.0 { "lava" } else { "in_fire" });
                         }
                         let lasts = if heat >= 4.0 { 15 } else { 8 };
-                        burning_until = Some(now + std::time::Duration::from_secs(lasts));
+                        burning_until = Some(now + std::time::Duration::from_secs_f64(lasts as f64 * slot.attribute("burning_time")));
                     } else if burning_until.is_some_and(|t| t > now) && !wet && fire_hurts && burn_beat {
                         // Burning on after stepping out: a point a second.
                         harm.feel(1.0, "on_fire");
@@ -1447,7 +1463,7 @@ where
                     // A blaze's fireball sets you alight.
                     let lit = slot.take_ignite();
                     if lit > 0 && fire_hurts && !wet {
-                        let until = now + std::time::Duration::from_secs(u64::from(lit));
+                        let until = now + std::time::Duration::from_secs_f64(f64::from(lit) * slot.attribute("burning_time"));
                         burning_until = Some(burning_until.map_or(until, |t| t.max(until)));
                     }
                     if wet {
@@ -1672,10 +1688,10 @@ where
                     let under = water(y + eye) && !bubbles;
                     let breathes = vitals.effects.has(12) || vitals.effects.has(28);
                     if under && !breathes {
-                        let respiration = slot.armour_enchantment("respiration");
+                        let respiration = slot.attribute("oxygen_bonus");
                         for _ in 0..5 {
                             // Respiration lets a breath last longer: a chance each tick that none is used.
-                            if respiration > 0 && shared.drops.roll() * f64::from(respiration + 1) >= 1.0 {
+                            if respiration > 0.0 && shared.drops.roll() * (respiration + 1.0) >= 1.0 {
                                 continue;
                             }
                             air -= 1;
@@ -1753,7 +1769,8 @@ where
                 if crate::vitals::Vitals::vulnerable(slot.game_mode()) {
                     // Peaceful: no hunger, and health and food come back on their own.
                     vitals.hungry = shared.config.hunger && shared.rules.difficulty() > 0;
-                    changed = vitals.tick(5, shared.rules.on(crate::gamerules::rule::NATURAL_REGENERATION), shared.rules.difficulty() == 0, shared.rules.starving_floor());
+                    let over = vitals.set_most(slot.attribute("max_health") as f32);
+                    changed = over | vitals.tick(5, shared.rules.on(crate::gamerules::rule::NATURAL_REGENERATION), shared.rules.difficulty() == 0, shared.rules.starving_floor());
                     if vitals.take_starving() {
                         hurt(w, &shared, slot, &mut vitals, 1.0, "starve", None).await?;
                     }
@@ -1800,6 +1817,7 @@ where
                 if changed {
                     send_health(w, &shared, slot, &vitals).await?;
                 }
+                slot.set_body(vitals.body());
                 if let Some(total) = slot.take_xp_change() {
                     write_typed(w, &experience(total)).await?;
                 }
@@ -1919,6 +1937,9 @@ where
             center = ((to.0.floor() as i32) >> 4, (to.2.floor() as i32) >> 4);
             let out = arrival(home, &shared, slot, &vitals, to, keep, center, &peers)?;
             w.write_all(&out).await.map_err(ProtocolError::from)?;
+            // Their game made its player anew: their effects and attributes are told again.
+            slot.forget_attributes();
+            crate::attributes::refresh(&shared, slot.uuid());
             if changed {
                 let dimension = shared.dimension_name().trim_start_matches("minecraft:");
                 crate::advancements::award(&shared, slot.uuid(), "changed_dimension", &crate::advancements::Event { dimension: Some(dimension), ..Default::default() });
@@ -1997,6 +2018,10 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
         if let Some(equipment) = &peer.equipment {
             encode_typed(&mut out, equipment)?;
         }
+        out.extend_from_slice(peer.attributes.as_deref().unwrap_or_default());
+    }
+    for e in vitals.effects.list() {
+        out.extend(crate::effects::show(slot.entity_id(), e));
     }
     shared.drops.join_packets(&mut out)?;
     shared.mobs.join_packets(&mut out)?;
@@ -2004,6 +2029,7 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
     shared.orbs.join_packets(&mut out);
     shared.vehicles.join_packets(&mut out)?;
     shared.shots.join_packets(&mut out);
+    creature_attributes(shared, &mut out);
     if let Some(bar) = shared.raids.join_packets() {
         encode_typed(&mut out, &bar)?;
     }
@@ -2012,6 +2038,13 @@ fn arrival(home: &Shared, shared: &Shared, slot: &PlayerSlot<'_>, vitals: &crate
         encode_typed(&mut out, &crate::dragon::Fight::leave_packet())?;
     }
     Ok(out)
+}
+
+/// Tells a player's game of the creatures' attributes `/attribute` changed.
+fn creature_attributes(shared: &Shared, out: &mut Vec<u8>) {
+    for being in crate::script::select::everyone(shared).into_iter().filter(|b| b.dim == shared.dim && b.who == crate::script::Who::Creature) {
+        out.extend(shared.script.attribute_packet(being.uuid, being.id, &|n| shared.mobs.usual(being.id, n)).unwrap_or_default());
+    }
 }
 
 /// How long eating takes, in the game's default of 1.6 seconds.
@@ -2075,7 +2108,7 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
         attributes = true;
     }
     let mut changed = false;
-    if out.heal > 0.0 && vitals.health() < 20.0 {
+    if out.heal > 0.0 {
         vitals.heal(out.heal);
         changed = true;
     }
@@ -2087,10 +2120,9 @@ async fn take_effects<W: AsyncWrite + Unpin>(w: &mut W, shared: &Shared, slot: &
         changed = true;
     }
     if attributes {
-        w.write_all(&vitals.effects.attributes(me)).await.map_err(ProtocolError::from)?;
-        if let Some(own) = shared.script.attribute_packet(slot.uuid(), me, &|_| None) {
-            w.write_all(&own).await.map_err(ProtocolError::from)?;
-        }
+        slot.lay_effects(vitals.effects.laid());
+        crate::attributes::refresh(shared, slot.uuid());
+        changed |= vitals.set_most(slot.attribute("max_health") as f32);
         slot.set_dig_speed(vitals.effects.dig_speed());
         slot.set_veiled(vitals.effects.has(crate::effects::id::INVISIBILITY), vitals.effects.has(crate::effects::id::GLOWING));
         write_typed(w, &titan_protocol::packets::play::SetEntityData { entity_id: me, entries: vec![titan_protocol::packets::play::DataEntry::Float(17, vitals.absorption())] }).await?;
@@ -2210,8 +2242,7 @@ fn sweep_round(shared: &Shared, slot: &PlayerSlot<'_>, struck: i32, base: f32, w
     let Some((at, width, height)) = body else { return };
     let half = width / 2.0 + 1.0;
     let (lo, hi) = ((at.0 - half, at.1 - 0.25, at.2 - half), (at.0 + half, at.1 + height + 0.25, at.2 + half));
-    let level = crate::enchant::level(weapon, "sweeping_edge").max(0) as f32;
-    let damage = (1.0 + level / (level + 1.0) * base) * strength;
+    let damage = (1.0 + slot.attribute("sweeping_damage_ratio") as f32 * base) * strength;
     let near = |p: (f64, f64, f64)| (p.0 - me.0).powi(2) + (p.1 - me.1).powi(2) + (p.2 - me.2).powi(2) < 9.0;
     for (id, pos) in shared.mobs.touching(lo, hi) {
         if id != struck && near(pos) && !shared.mobs.owned_by(id, slot.uuid()) {
@@ -2844,7 +2875,7 @@ mod tests {
             let mut out = crate::effects::Outcome::default();
             a.add(crate::effects::Effect { id: 0, amplifier: 1, ticks: 600 }, &mut out);
             a.add(crate::effects::Effect { id: 21, amplifier: 0, ticks: 600 }, &mut out);
-            o.extend_from_slice(&a.attributes(5));
+            o.extend(crate::effects::attribute_packet(5, &[(26, 0.1, a.laid().into_iter().map(|l| l.1).collect())]));
         });
         add("PotionSlot", &|o| encode_typed(o, &ContainerSetSlot { window: 0, state_id: 0, slot: 36, stack: crate::effects::potion_stack("splash_potion", "strong_healing", 1).unwrap() }).unwrap());
         add("Passengers", &|o| encode_typed(o, &SetPassengers { vehicle: 9, passengers: vec![5] }).unwrap());

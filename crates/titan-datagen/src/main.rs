@@ -226,6 +226,42 @@ fn nbt_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+/// What each item lays on whoever holds or wears it: the item, then for each the slots,
+/// attribute, id, how much and how (0 added, 1 a share of the base, 2 a share of the whole).
+fn item_attributes(dir: &Path) -> Result<String> {
+    let mut out = String::new();
+    let mut items = serde_json::Map::new();
+    collect_json(dir, "", &mut items)?;
+    for (item, json) in &items {
+        let list = json["components"]["minecraft:attribute_modifiers"].as_array();
+        let mut line = String::new();
+        for m in list.into_iter().flatten() {
+            let text = |k: &str| m[k].as_str().unwrap_or("any").trim_start_matches("minecraft:").to_owned();
+            let how = match text("operation").as_str() {
+                "add_value" => 0,
+                "add_multiplied_base" => 1,
+                _ => 2,
+            };
+            line += &format!(" {} {} {} {} {how}", text("slot"), text("type"), text("id"), m["amount"]);
+        }
+        if !line.is_empty() {
+            out += &format!("{}{line}\n", item.trim_start_matches("minecraft:"));
+        }
+    }
+    Ok(out)
+}
+
+/// What each enchantment does and in which slots, as the game writes it.
+fn enchantment_effects(dir: &Path) -> Result<String> {
+    let mut out = String::new();
+    let mut all = serde_json::Map::new();
+    collect_json(dir, "", &mut all)?;
+    for (name, json) in &all {
+        out += &format!("{} {}\n", name, serde_json::json!({ "slots": json["slots"], "effects": json["effects"] })).replace("minecraft:", "");
+    }
+    Ok(out)
+}
+
 /// The game's loot tables as they are, a line each in the order of their names: the name, a
 /// space and the table (without `minecraft:`, which goes without saying, and the name of the
 /// row of random numbers it takes).
@@ -730,6 +766,8 @@ fn run(input: &Path, output: &Path) -> Result<()> {
     write(output.join("advancements.json"), &advancements(&data.join("advancement"))?)?;
     write(output.join("trades.txt"), &villager_trades(&data)?)?;
     write(output.join("enchantments.txt"), &enchantments(&data, &input.join("reports/minecraft/components/item"), lookup.get("minecraft:enchantment").ok_or("no enchantment registry")?, item_ids, &tags)?)?;
+    write(output.join("item_attributes.txt"), &item_attributes(&input.join("reports/minecraft/components/item"))?)?;
+    write(output.join("enchantment_effects.txt"), &enchantment_effects(&data.join("enchantment"))?)?;
     write(output.join("fuel.txt"), &fuels(&input.join("reports/minecraft/components/item"), &data.join("context_int_provider/cooking"))?)?;
     let block_ids = lookup.get("minecraft:block").ok_or("no block registry")?;
     write(output.join("mining.txt"), &mining(input, block_ids, tags.get("block").ok_or("no block tags")?)?)?;

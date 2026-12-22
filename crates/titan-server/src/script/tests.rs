@@ -10,11 +10,13 @@ pub fn flat(dir: Option<&std::path::Path>) -> Arc<Shared> {
     shared
 }
 
-fn player(shared: &Arc<Shared>, name: &str, at: V3) {
+pub fn player(shared: &Arc<Shared>, name: &str, at: V3) -> uuid::Uuid {
     let slot = shared.players.reserve(uuid::Uuid::from_u128(name.len() as u128 + 77), name, shared.next_entity_id()).unwrap();
     let _ = slot.announce();
     slot.apply_move(&titan_protocol::packets::play::PlayerMove { position: Some(at), rotation: Some((90.0, 0.0)), on_ground: true });
+    let who = slot.uuid();
     std::mem::forget(slot);
+    who
 }
 
 /// What a command came to for the server: its number, or what went wrong.
@@ -182,7 +184,8 @@ fn players_and_creatures_are_moved_marked_and_changed() {
     say(&shared, "attribute @e[tag=c,limit=1] max_health base set 40").unwrap();
     say(&shared, "attribute @e[tag=c,limit=1] max_health modifier add t:x 0.5 add_multiplied_total").unwrap();
     assert_eq!(say(&shared, "attribute @e[tag=c,limit=1] max_health get"), Ok(60));
-    assert!(say(&shared, "attribute Amy luck get").unwrap_err().contains("Titan does not change"));
+    assert_eq!(say(&shared, "attribute Amy luck get"), Ok(0));
+    assert!(say(&shared, "attribute @e[tag=c,limit=1] luck get").unwrap_err().contains("Titan does not change"));
     say(&shared, "xp set Amy 5 levels").unwrap();
     say(&shared, "xp add Amy 3").unwrap();
     assert_eq!((say(&shared, "xp query Amy levels"), say(&shared, "xp query Amy points")), (Ok(5), Ok(3)));

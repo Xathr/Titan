@@ -38,6 +38,8 @@ pub mod id {
     pub const SATURATION: u8 = 22;
     pub const JUMP_BOOST: u8 = 7;
     pub const LEVITATION: u8 = 24;
+    pub const LUCK: u8 = 25;
+    pub const UNLUCK: u8 = 26;
     pub const SLOW_FALLING: u8 = 27;
     pub const BLINDNESS: u8 = 14;
     pub const INVISIBILITY: u8 = 13;
@@ -106,6 +108,10 @@ const POTION_CONTENTS: u32 = 54;
 pub fn effect_id(name: &str) -> Option<u8> {
     let name = name.strip_prefix("minecraft:").unwrap_or(name);
     EFFECTS.iter().position(|e| *e == name).map(|i| i as u8)
+}
+
+pub fn effect_name(id: u8) -> Option<&'static str> {
+    EFFECTS.get(usize::from(id)).copied()
 }
 
 /// The potions, by number.
@@ -339,57 +345,23 @@ impl Active {
         haste * fatigue
     }
 
-    /// The attributes the effects change, for the player's game: movement
-    /// speed, attack speed, attack damage, the most health and absorption.
-    pub fn attributes(&self, entity_id: i32) -> Vec<u8> {
-        // (attribute id, its base, [(modifier, amount, operation)])
-        let level = |id: u8| self.amplifier(id).map(|a| f64::from(a) + 1.0);
-        type Modifier = (&'static str, f64, i32);
-        let mut attrs: Vec<(i32, f64, Vec<Modifier>)> = Vec::new();
-        let mut speed = Vec::new();
-        if let Some(l) = level(id::SPEED) {
-            speed.push(("minecraft:effect.speed", 0.2 * l, 2));
-        }
-        if let Some(l) = level(id::SLOWNESS) {
-            speed.push(("minecraft:effect.slowness", -0.15 * l, 2));
-        }
-        attrs.push((26, 0.1, speed));
-        let mut swing = Vec::new();
-        if let Some(l) = level(id::HASTE) {
-            swing.push(("minecraft:effect.haste", 0.1 * l, 2));
-        }
-        if let Some(l) = level(id::MINING_FATIGUE) {
-            swing.push(("minecraft:effect.mining_fatigue", -0.1 * l, 2));
-        }
-        attrs.push((5, 4.0, swing));
-        let mut damage = Vec::new();
-        if let Some(l) = level(id::STRENGTH) {
-            damage.push(("minecraft:effect.strength", 3.0 * l, 0));
-        }
-        if let Some(l) = level(id::WEAKNESS) {
-            damage.push(("minecraft:effect.weakness", -4.0 * l, 0));
-        }
-        attrs.push((3, 1.0, damage));
-        let health = level(id::HEALTH_BOOST).map(|l| vec![("minecraft:effect.health_boost", 4.0 * l, 0)]).unwrap_or_default();
-        attrs.push((23, 20.0, health));
-        let absorb = level(id::ABSORPTION).map(|l| vec![("minecraft:effect.absorption", 4.0 * l, 0)]).unwrap_or_default();
-        attrs.push((22, 0.0, absorb));
-        let mut body = Vec::new();
-        body.write_varint(entity_id);
-        body.write_varint(attrs.len() as i32);
-        for (attr, base, modifiers) in attrs {
-            body.write_varint(attr);
-            body.write_f64(base);
-            body.write_varint(modifiers.len() as i32);
-            for (name, amount, op) in modifiers {
-                body.write_string(name);
-                body.write_f64(amount);
-                body.write_varint(op);
-            }
-        }
-        let mut out = Vec::new();
-        titan_protocol::encode_frame(&mut out, UPDATE_ATTRIBUTES, &body).expect("encodes");
-        out
+    /// What the effects lay on the player's attributes.
+    pub fn laid(&self) -> Vec<(&'static str, crate::attributes::Laid)> {
+        const EACH: [(u8, &str, &str, f64, i32); 12] = [
+            (id::SPEED, "movement_speed", "speed", 0.2f32 as f64, 2),
+            (id::SLOWNESS, "movement_speed", "slowness", -0.15f32 as f64, 2),
+            (id::HASTE, "attack_speed", "haste", 0.1f32 as f64, 2),
+            (id::MINING_FATIGUE, "attack_speed", "mining_fatigue", -0.1f32 as f64, 2),
+            (id::STRENGTH, "attack_damage", "strength", 3.0, 0),
+            (id::JUMP_BOOST, "safe_fall_distance", "jump_boost", 1.0, 0),
+            (id::INVISIBILITY, "waypoint_transmit_range", "waypoint_transmit_range_hide", -1.0, 2),
+            (id::WEAKNESS, "attack_damage", "weakness", -4.0, 0),
+            (id::HEALTH_BOOST, "max_health", "health_boost", 4.0, 0),
+            (id::ABSORPTION, "max_absorption", "absorption", 4.0, 0),
+            (id::LUCK, "luck", "luck", 1.0, 0),
+            (id::UNLUCK, "luck", "unluck", -1.0, 0),
+        ];
+        EACH.iter().filter_map(|(id, attribute, name, each, how)| Some((*attribute, (format!("minecraft:effect.{name}"), each * (f64::from(self.amplifier(*id)?) + 1.0), *how)))).collect()
     }
 }
 

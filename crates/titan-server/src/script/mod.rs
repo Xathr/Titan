@@ -340,8 +340,6 @@ pub const NAMES: [&str; 51] = [
 ];
 
 /// Every attribute of the game.
-pub const ATTRIBUTE_NAMES: [&str; 40] = ["air_drag_modifier", "armor", "armor_toughness", "attack_damage", "attack_knockback", "attack_speed", "below_name_distance", "block_break_speed", "block_interaction_range", "bounciness", "burning_time", "camera_distance", "explosion_knockback_resistance", "entity_interaction_range", "fall_damage_multiplier", "flying_speed", "follow_range", "friction_modifier", "gravity", "jump_strength", "knockback_resistance", "luck", "max_absorption", "max_health", "mining_efficiency", "movement_efficiency", "movement_speed", "name_tag_distance", "oxygen_bonus", "safe_fall_distance", "scale", "sneaking_speed", "spawn_reinforcements", "step_height", "submerged_mining_speed", "sweeping_damage_ratio", "tempt_range", "water_movement_efficiency", "waypoint_transmit_range", "waypoint_receive_range"];
-
 /// Runs a command.
 pub fn run(src: &Source, line: &str) -> Out {
     let line = line.trim().trim_start_matches('/');

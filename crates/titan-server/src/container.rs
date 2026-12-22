@@ -9,7 +9,7 @@ use titan_protocol::packets::play::{BlockEvent, Sound, sound_source, ContainerCl
 use crate::menu::{Menu, MenuKind, Stack};
 
 use crate::blockentity::{CHEST_SLOTS, EMPTY};
-use crate::building::{Hotbar, within_reach};
+use crate::building::Hotbar;
 use crate::players::{PlayerSlot, frame};
 use crate::state::Shared;
 
@@ -622,11 +622,11 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             (MenuKind::Crafting, slots)
         }
         Some(Kind::Furnace(pos)) => match shared.world.entities().furnace(*pos) {
-            Some(found) if within_reach(slot.position(), *pos) => (MenuKind::Furnace(found.kind), found.items.iter().map(|s| Stack::from_raw(s)).collect()),
+            Some(found) if slot.reaches(*pos) => (MenuKind::Furnace(found.kind), found.items.iter().map(|s| Stack::from_raw(s)).collect()),
             _ => return close(&mut guard),
         },
         Some(Kind::Box(pos)) => match shared.world.entities().chest(*pos) {
-            Some(items) if within_reach(slot.position(), *pos) => (MenuKind::Chest(items.len()), items.iter().map(|s| Stack::from_raw(s)).collect()),
+            Some(items) if slot.reaches(*pos) => (MenuKind::Chest(items.len()), items.iter().map(|s| Stack::from_raw(s)).collect()),
             _ => return close(&mut guard),
         },
         Some(Kind::Ender(_)) => (MenuKind::Chest(CHEST_SLOTS), shared.world.entities().ender(&slot.uuid().to_string()).iter().map(|s| Stack::from_raw(s)).collect()),
@@ -636,7 +636,7 @@ pub fn handle_click(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &mut Hotbar,
             let mut slots = Vec::new();
             for part in parts {
                 match shared.world.entities().chest(*part) {
-                    Some(items) if within_reach(slot.position(), *part) => slots.extend(items.iter().map(|s| Stack::from_raw(s))),
+                    Some(items) if slot.reaches(*part) => slots.extend(items.iter().map(|s| Stack::from_raw(s))),
                     _ => return close(&mut guard),
                 }
             }
@@ -894,7 +894,7 @@ pub fn handle_place_recipe(shared: &Shared, slot: &PlayerSlot<'_>, hotbar: &Hotb
         return;
     }
     let furnace = match guard.as_ref().map(|w| &w.kind) {
-        Some(Kind::Furnace(pos)) if within_reach(slot.position(), *pos) => match shared.world.entities().furnace(*pos) {
+        Some(Kind::Furnace(pos)) if slot.reaches(*pos) => match shared.world.entities().furnace(*pos) {
             Some(f) => Some((*pos, f)),
             None => return,
         },

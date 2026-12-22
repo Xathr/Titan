@@ -17,8 +17,6 @@ use crate::state::Shared;
 
 /// Further than this only the direction is told.
 const REALLY_FAR: f64 = 332.0;
-/// How far players are seen, and see, unless a command changed it.
-const RANGE: f64 = 60_000_000.0;
 /// The direction is told again when it changed by more than half a degree.
 const TURN: f32 = std::f32::consts::PI / 360.0;
 /// The most players whose bars are looked at in one tick.
@@ -75,8 +73,8 @@ impl Locator {
             return;
         }
         for s in &mut seen {
-            s.transmits = shared.script.attribute_of(s.uuid, "waypoint_transmit_range").unwrap_or(RANGE);
-            s.receives = shared.script.attribute_of(s.uuid, "waypoint_receive_range").unwrap_or(RANGE);
+            s.transmits = shared.players.attribute(s.uuid, "waypoint_transmit_range");
+            s.receives = shared.players.attribute(s.uuid, "waypoint_receive_range");
         }
         // Those who left are off every bar.
         let here: HashMap<Uuid, i32> = seen.iter().map(|s| (s.uuid, s.id)).collect();

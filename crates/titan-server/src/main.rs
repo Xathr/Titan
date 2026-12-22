@@ -3,6 +3,8 @@ mod admin;
 mod bossbars;
 mod world_border;
 mod arrows;
+mod attributes;
+mod powers;
 mod anvil;
 mod blockdef;
 mod blockentity;
